@@ -8,7 +8,11 @@ verify_container() {
 }
 
 verify_container "$1" || exit $?
-# Forward stdin until the Engine closes its HTTP response. An early EOF can
-# cancel the request on the daemon.
-LC_ALL=C docker system dial-stdio || exit $?
+if [ "$#" -eq 2 ]; then
+    LC_ALL=C docker container cp -- "$1:$2" - || exit $?
+else
+    # Forward stdin until the Engine closes its HTTP response. An early EOF can
+    # cancel the request on the daemon.
+    LC_ALL=C docker system dial-stdio || exit $?
+fi
 verify_container "$1"

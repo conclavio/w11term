@@ -3,6 +3,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $trace = Join-Path $fixture 'docker-trace'
@@ -621,6 +623,9 @@ try {
         (Find-Element '4 of 4 filesystem changes') -and (Find-Element $escapedChangePath) -and
             (Find-Element '/data/settings.conf') -and (Find-Element '/old/removed.cfg')
     }
+    if (Find-Element 'Save container file /old/removed.cfg' $button) {
+        throw 'A deleted path is available to save'
+    }
     Select-NativeComboItem 'Filesystem change type' 'Added' -Close
     $null = Wait-Until 'filtering by change kind keeps the two added paths' {
         (Find-Element '2 of 4 filesystem changes') -and !(Find-Element '/data/settings.conf')
@@ -631,6 +636,22 @@ try {
         (Find-Element '1 of 4 filesystem changes') -and (Find-Element $escapedChangePath) -and
             !(Find-Element '/tmp/other.txt')
     }
+    $copiedFile = Join-Path $State 'container-copy.bin'
+    Click-Docker "Save container file $escapedChangePath"
+    $dialog = Wait-OwnedDialog 'Save container file'
+    $null = Wait-Until 'the container file dialog accepts the selected Windows path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $copiedFile) -or
+            [FixtureDialog]::SetFilename($dialog, $copiedFile, 'container-file')
+    }
+    $null = Wait-Until 'confirm saving the selected container file' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the selected binary file is published at the chosen path' { [IO.File]::Exists($copiedFile) }
+    if ([BitConverter]::ToString([IO.File]::ReadAllBytes($copiedFile)) -cne '77-00-7A-0A') {
+        throw 'Docker file copy changed the binary contents'
+    }
+    if ((Get-Content -LiteralPath $copiedFile -Stream Zone.Identifier -Raw) -notmatch 'ZoneId=3') {
+        throw 'Docker file copy was missing its download marker'
+    }
+    Assert-LiveShell 'shell-after-docker-file-save/'
     [IO.File]::WriteAllText($filesystemMode, 'replaced')
     Click-Docker 'Refresh filesystem changes'
     $null = Wait-Until 'a container replacement during the read retains the previous filtered result' {
@@ -904,7 +925,9 @@ try {
         $usage -and $usage.Contains("Last sampled${dot}") -and $usage.Contains(" $offset") -and
             $usage.Contains("CPU${dot}23.75%") -and $usage.Contains('32MiB / 256MiB (12.50%)') -and
             $usage.Contains('20kB / 5kB') -and $usage.Contains('9kB / 3kB') -and
-            $usage.Contains("Processes and threads${dot}7")
+            $usage.Contains("Processes and threads${dot}7") -and
+            (Find-Element "CPU history${dot}Peak 23.75%") -and
+            (Find-Element "Memory limit usage history${dot}Peak 12.50%")
     }
     $usageMode = Join-Path $fixture 'docker-usage-mode'
     [IO.File]::WriteAllText($usageMode, 'hold')
@@ -917,6 +940,7 @@ try {
     $null = Wait-Until 'pause closes the running stats request and keeps the last reading' {
         $usage = Get-DockerDetails 'usage'
         $usage -and $usage.Contains("Paused${dot}") -and $usage.Contains('23.75%') -and
+            (Find-Element "CPU history${dot}Peak 23.75%") -and
             (Read-LiveLogTrace (Join-Path $fixture 'health-trace') | Where-Object { $_ -ceq "close $held" })
     }
     [IO.File]::WriteAllText($usageMode, 'replaced')
@@ -924,7 +948,11 @@ try {
     $null = Wait-Until 'usage refresh of a different Docker ID preserves the last verified reading' {
         $usage = Get-DockerDetails 'usage'
         $usage -and $usage.Contains('Docker no longer reports the selected container ID') -and
-            $usage.Contains('23.75%')
+            $usage.Contains('23.75%') -and (Find-Element "CPU history${dot}Peak 23.75%")
+    }
+    [IO.File]::WriteAllText($usageMode, 'multicore')
+    $null = Wait-Until 'Docker CPU history includes readings over 100 percent' {
+        Find-Element "CPU history${dot}Peak 218.75%"
     }
     Click-Docker 'Back to project containers'
     $null = Wait-Until 'return from inspection keeps the project filter' {

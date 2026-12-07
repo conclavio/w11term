@@ -197,6 +197,14 @@ impl DiagnosticStdout for Vec<u8> {
     }
 }
 
+impl DiagnosticStdout for tokio::fs::File {
+    async fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        tokio::io::AsyncWriteExt::write_all(self, bytes)
+            .await
+            .context("Staging the SSH output")
+    }
+}
+
 #[derive(Default)]
 struct ReportStream {
     report: Vec<u8>,
