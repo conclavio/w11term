@@ -85,6 +85,7 @@ pub enum Action {
     ClearEvidence(u64),
     ClearEarlierEvidence(u64),
     Run(u64),
+    Cancel(u64),
     Finished(u64, Result<Completed, String>),
     ShowFindings(u64, NonZeroU64),
     BackToResults(u64),
@@ -444,9 +445,23 @@ impl State {
         }
     }
 
+    fn cancel(&mut self, revision: u64) {
+        let Some(review) = self.review_mut(revision) else {
+            return;
+        };
+        let Some(running) = review.running.take() else {
+            return;
+        };
+        drop(running);
+        review.feedback = Some("Deployment check cancelled.".into());
+        // A delayed completion from this run must not consume a subsequent run's handles.
+        self.revision += 1;
+    }
+
     pub(super) fn view(&self, id: TabId, ctx: &ViewContext<TerminalApp>) -> Option<View> {
         let review = self.review.as_ref()?;
         let revision = self.revision;
+        let running = review.running.is_some();
         if let Some(pane) = review.finding_pane
             && let Some(result) = &review.result
             && let Some(member) = review.members.iter().find(|member| member.pane == pane)
@@ -474,7 +489,7 @@ impl State {
                         .text_wrapping(TextWrapping::Wrap),
                 ))
         };
-        let feedback = if review.running.is_some() {
+        let feedback = if running {
             "Checking deployments…"
         } else if let Some(feedback) = &review.feedback {
             feedback
@@ -572,10 +587,17 @@ impl State {
                                     )
                                     .content("Run deployment check"),
                                 Button::new()
-                                    .on_click(
-                                        ctx.callback(move |_| message(id, Action::Back(revision))),
-                                    )
-                                    .content(if review.running.is_some() {
+                                    .on_click(ctx.callback(move |_| {
+                                        message(
+                                            id,
+                                            if running {
+                                                Action::Cancel(revision)
+                                            } else {
+                                                Action::Back(revision)
+                                            },
+                                        )
+                                    }))
+                                    .content(if running {
                                         "Cancel check"
                                     } else {
                                         "Back to host group"
@@ -683,6 +705,11 @@ impl TerminalApp {
                 }
             }
             Action::Run(revision) => self.run_host_group_deployment(id, revision, ctx),
+            Action::Cancel(revision) => {
+                if let Some(page) = self.host_group_mut(id) {
+                    page.deployment.cancel(revision);
+                }
+            }
             Action::Finished(revision, result) => {
                 if let Some(review) = self.deployment_review(id, revision)
                     && review.running.take().is_some()
@@ -970,6 +997,79 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancel_keeps_deployment_review_and_retires_the_running_revision() {
+        let mut review = Review::new(Vec::new());
+        review.apply_picked(PickedInput::Loaded(
+            DeploymentCheckSettings {
+                reference_file: PathBuf::from("baseline.w11folder"),
+                policy_file: PathBuf::from("policy.json"),
+                current_root: "/deployment".into(),
+                earlier_evidence: Some(EarlierEvidence::Unpinned(PathBuf::from("previous.zip"))),
+                timeout_seconds: 90,
+            }
+            .into_inputs(true),
+        ));
+        let destination = PathBuf::from("next.zip");
+        review.evidence = Some(evidence::Output::Zip(destination.clone()));
+        review.preflight = preflight::State::Finished {
+            kind: preflight::Kind::Verify,
+            result: Err("Missing local input".into()),
+            expanded: true,
+        };
+        let inputs = review.settings().unwrap();
+        let (stop, mut stopped) = oneshot::channel();
+        let cancel = TransferCancel::default();
+        review.running = Some(Running {
+            _stop: stop,
+            cancel: cancel.clone(),
+        });
+        let mut state = State {
+            revision: 4,
+            review: Some(Box::new(review)),
+        };
+
+        state.cancel(3);
+        assert!(!cancel.is_cancelled());
+        state.cancel(4);
+        assert!(cancel.is_cancelled());
+        assert!(matches!(
+            stopped.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        assert!(state.review_mut(4).is_none());
+        let review = state.review_mut(5).unwrap();
+        assert!(review.editable());
+        assert!(review.ready());
+        assert_eq!(
+            review.feedback.as_deref(),
+            Some("Deployment check cancelled.")
+        );
+        let retained = review.settings().unwrap();
+        assert_eq!(retained.current_root, inputs.current_root);
+        assert_eq!(retained.timeout_seconds, inputs.timeout_seconds);
+        assert_eq!(retained.reference_file, inputs.reference_file);
+        assert_eq!(retained.policy_file, inputs.policy_file);
+        assert_eq!(retained.earlier_evidence, inputs.earlier_evidence);
+        assert!(
+            matches!(review.evidence.as_ref(), Some(evidence::Output::Zip(path)) if path == &destination)
+        );
+        assert!(
+            matches!(&review.preflight, preflight::State::Finished { result: Err(error), expanded: true, .. } if error == "Missing local input")
+        );
+
+        state.cancel(5);
+        let retry_cancel = TransferCancel::default();
+        let (stop, _stopped) = oneshot::channel();
+        state.review_mut(5).unwrap().running = Some(Running {
+            _stop: stop,
+            cancel: retry_cancel.clone(),
+        });
+        assert!(state.review_mut(4).is_none());
+        assert!(state.review_mut(5).unwrap().running.is_some());
+        assert!(!retry_cancel.is_cancelled());
+    }
 
     #[test]
     fn deployment_review_keeps_loaded_input_provenance_on_selection_and_save() {

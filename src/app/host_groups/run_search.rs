@@ -25,12 +25,14 @@ impl HostGroup {
             && !self.prompt_setup.is_open()
             && !self.transfer.is_open()
             && !self.deployment.is_open()
+            && !self.health_check.is_open()
             && !self.environment.is_open()
     }
 
-    fn can_open_window_run(&self, scope: WindowRunScope, run: u64) -> bool {
+    pub(super) fn can_open_window_run(&self, scope: WindowRunScope, run: u64) -> bool {
         self.can_view_run()
             || (scope == WindowRunScope::ArmedOutputAlerts
+                && !self.health_check.is_open()
                 && self
                     .live_output
                     .as_ref()
