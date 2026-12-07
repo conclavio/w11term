@@ -36,6 +36,7 @@ pub use docker::{
     DockerVolumeDetails, DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeRow,
     DockerVolumeTarget, ImageDiskRow,
 };
+pub use docker::{ContainerFilesystemChange, FilesystemChangeKind};
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use journal_boots::{JournalBoot, JournalBootId};
 pub use log_range::{LOG_RANGE_MAX_BYTES, LogRange, parse_time as parse_log_time};
@@ -161,7 +162,7 @@ impl Target {
     fn read_blocking(
         self,
         operation: &'static str,
-        command: String,
+        command: impl Into<triage::DiagnosticCommand>,
         deadline: Duration,
         limit: usize,
         cancel: oneshot::Receiver<()>,
@@ -172,7 +173,7 @@ impl Target {
     fn read_output(
         self,
         operation: &'static str,
-        command: String,
+        command: impl Into<triage::DiagnosticCommand>,
         deadline: Duration,
         limit: usize,
         mut cancel: oneshot::Receiver<()>,
@@ -190,7 +191,7 @@ impl Target {
     async fn read_on_connection(
         &self,
         operation: &'static str,
-        command: String,
+        command: impl Into<triage::DiagnosticCommand>,
         deadline: Duration,
         limit: usize,
         combined: bool,
@@ -204,7 +205,7 @@ impl Target {
     async fn read_on_connection_into(
         &self,
         operation: &'static str,
-        command: String,
+        command: impl Into<triage::DiagnosticCommand>,
         deadline: Duration,
         limit: usize,
         combined: bool,

@@ -578,6 +578,25 @@ impl Session {
         )
     }
 
+    /// Run an explicit startup on the caller's authenticated SSH transport.
+    pub fn start_ssh_on_connection_with_startup(
+        options: crate::options::SshOptions,
+        size: TerminalSize,
+        preferences: impl Into<PanePreferences>,
+        startup: crate::workspace::SshStartup,
+        connection: ssh::ConnectionShare,
+    ) -> Self {
+        Self::start_worker(
+            Source::Ssh(options),
+            Some(size),
+            preferences.into(),
+            Some(ssh::ConnectionOffer::Require(connection)),
+            None,
+            Some(startup),
+            None,
+        )
+    }
+
     pub fn start_group_ssh(
         options: crate::options::SshOptions,
         size: TerminalSize,

@@ -22,6 +22,7 @@ enum Section {
     ContainerRestart(container_restart::Draft),
     ContainerHealth(container_health::History),
     ContainerEvents(container_events::History),
+    ContainerFilesystemChanges(container_filesystem_changes::Panel),
     ContainerProcesses(container_processes::Panel),
     ContainerNetwork(container_network::Panel),
     ContainerVolume(container_volume::Panel),
@@ -57,6 +58,7 @@ impl Inspection {
             (Section::ContainerRestart(_), _) => "Container restart policy",
             (Section::ContainerHealth(_), _) => "Docker health checks",
             (Section::ContainerEvents(_), _) => "Docker container events",
+            (Section::ContainerFilesystemChanges(_), _) => "Container filesystem changes",
             (Section::ContainerProcesses(_), _) => "Docker container processes",
             (Section::ContainerNetwork(_), _) => "Docker network details",
             (Section::ContainerVolume(_), _) => "Docker volume details",
@@ -74,6 +76,7 @@ impl Inspection {
             (Section::ContainerRestart(_), _) => "Refresh container details",
             (Section::ContainerHealth(_), _) => "Refresh health checks",
             (Section::ContainerEvents(_), _) => "Refresh container events",
+            (Section::ContainerFilesystemChanges(_), _) => "Refresh filesystem changes",
             (Section::ContainerProcesses(_), _) => "Refresh container processes",
             (Section::ContainerNetwork(_), _) => "Refresh Docker network",
             (Section::ContainerVolume(_), _) => "Refresh Docker volume",
@@ -95,6 +98,7 @@ impl Inspection {
             }
             Section::ContainerHealth(history) => history.requested = true,
             Section::ContainerEvents(history) => history.requested = true,
+            Section::ContainerFilesystemChanges(panel) => panel.requested = true,
             Section::ContainerProcesses(panel) => panel.requested = true,
             Section::ContainerNetwork(panel) => panel.requested = true,
             Section::ContainerVolume(panel) => panel.refresh(),
@@ -121,6 +125,7 @@ impl Inspection {
             self.view,
             Section::ContainerHealth(_)
                 | Section::ContainerEvents(_)
+                | Section::ContainerFilesystemChanges(_)
                 | Section::ContainerProcesses(_)
                 | Section::ContainerNetwork(_)
                 | Section::ContainerVolume(_)
@@ -211,6 +216,7 @@ impl Inspection {
         matches!(&self.view, Section::Dependencies(picker) if picker.has_filter())
             || matches!(&self.view, Section::Runs(picker) if picker.has_peer_service_filter(app))
             || matches!(&self.view, Section::ContainerProcesses(panel) if panel.has_filter())
+            || matches!(&self.view, Section::ContainerFilesystemChanges(_))
             || matches!(&self.view, Section::ContainerNetwork(panel) if panel.has_filter())
             || matches!(&self.view, Section::ContainerVolume(panel) if panel.has_filter())
             || matches!(&self.view, Section::ContainerImage(panel) if panel.has_filter())
@@ -303,6 +309,38 @@ impl Inspection {
         if let Section::ContainerEvents(history) = &mut self.view {
             history.select(visit, window);
         }
+    }
+
+    pub fn open_container_filesystem_changes(&mut self, visit: &Arc<()>) {
+        if Arc::ptr_eq(&self.visit, visit)
+            && self.showing_details()
+            && self.current_container().is_some()
+        {
+            self.view =
+                Section::ContainerFilesystemChanges(container_filesystem_changes::Panel::new());
+        }
+    }
+
+    pub fn edit_container_filesystem_changes(
+        &mut self,
+        visit: &Arc<()>,
+        edit: container_filesystem_changes::Edit,
+    ) {
+        if let Section::ContainerFilesystemChanges(panel) = &mut self.view {
+            panel.edit(visit, edit);
+        }
+    }
+
+    pub fn container_file_target(
+        &self,
+        visit: &Arc<()>,
+        path: &str,
+    ) -> Option<(&ContainerId, &str)> {
+        let Section::ContainerFilesystemChanges(panel) = &self.view else {
+            return None;
+        };
+        let name = panel.export_name(visit, path)?;
+        Some((self.current_container()?.0, name))
     }
 
     pub fn edit_container_restart_policy(
@@ -434,6 +472,20 @@ impl Inspection {
         Some((id, details))
     }
 
+    pub fn container_shell_target(&self, visit: &Arc<()>) -> Option<(&ContainerId, &str)> {
+        if !Arc::ptr_eq(&self.visit, visit) || !self.showing_details() {
+            return None;
+        }
+        let (id, details) = self.current_container()?;
+        let name = details.name.trim_start_matches('/');
+        let name = if name.is_empty() {
+            &id.full()[..12]
+        } else {
+            name
+        };
+        (details.status == "running").then_some((id, name))
+    }
+
     pub fn refresh_container_after_restart_policy(
         &mut self,
         change: &ContainerRestartChange,
@@ -523,6 +575,13 @@ impl Inspection {
                 return std::mem::take(&mut history.requested)
                     .then(|| Request::ContainerEvents(id.clone(), history.window));
             }
+            Section::ContainerFilesystemChanges(panel) => {
+                let InventoryTarget::Container(id) = &self.target else {
+                    return None;
+                };
+                return std::mem::take(&mut panel.requested)
+                    .then(|| Request::ContainerFilesystemChanges(id.clone()));
+            }
             Section::ContainerNetwork(panel) => {
                 return std::mem::take(&mut panel.requested)
                     .then(|| Request::ContainerNetwork(panel.id.clone()));
@@ -603,6 +662,15 @@ impl Inspection {
                     _ => {}
                 }
             }
+            (Request::ContainerFilesystemChanges(_), result)
+                if let Section::ContainerFilesystemChanges(panel) = &mut self.view =>
+            {
+                match result {
+                    Ok(Data::ContainerFilesystemChanges(changes)) => panel.finish(Ok(changes)),
+                    Err(error) => panel.finish(Err(error)),
+                    _ => {}
+                }
+            }
             (Request::ContainerNetwork(id), result)
                 if let Section::ContainerNetwork(panel) = &mut self.view
                     && &panel.id == id =>
@@ -677,6 +745,9 @@ impl Inspection {
                 .map(|(id, _, _)| draft.fields(id, change_allowed && pending.is_none(), ctx)),
             Section::ContainerHealth(history) => Some(history.fields(pending.is_some(), ctx)),
             Section::ContainerEvents(history) => Some(history.fields(pending.is_some(), ctx)),
+            Section::ContainerFilesystemChanges(panel) => {
+                Some(panel.fields(pending.is_some(), app.export.pending.is_none(), ctx))
+            }
             Section::ContainerProcesses(panel) => Some(panel.fields(pending.is_some(), ctx)),
             Section::ContainerNetwork(panel) => {
                 Some(panel.fields(pending.is_some(), can_navigate, ctx))
@@ -714,6 +785,20 @@ impl Inspection {
         }
         match &self.details {
             Some(Details::Container(details)) => {
+                if self.container_shell_target(&self.visit).is_some() {
+                    let visit = self.visit.clone();
+                    fields.push(KeyedView::new(
+                        "inspect-container-shell",
+                        Button::new()
+                            .style(ButtonStyle::Subtle)
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .is_enabled(pending.is_none() && app.container_shell_source().is_some())
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::OpenContainerShell(visit.clone()))
+                            }))
+                            .content("Open container shell"),
+                    ));
+                }
                 if self.can_open_container_health_checks() {
                     let visit = self.visit.clone();
                     fields.push(KeyedView::new(
@@ -731,6 +816,7 @@ impl Inspection {
                 if self.showing_details() && self.current_container().is_some() {
                     let events = self.visit.clone();
                     let processes = self.visit.clone();
+                    let filesystem = self.visit.clone();
                     fields.push(KeyedView::new(
                         "container-diagnostics",
                         StackPanel::new()
@@ -753,6 +839,16 @@ impl Inspection {
                                         message(Action::OpenContainerProcesses(processes.clone()))
                                     }))
                                     .content("Processes"),
+                                Button::new()
+                                    .style(ButtonStyle::Subtle)
+                                    .automation_name("Container filesystem changes")
+                                    .is_enabled(pending.is_none())
+                                    .on_click(ctx.callback(move |_| {
+                                        message(Action::OpenContainerFilesystemChanges(
+                                            filesystem.clone(),
+                                        ))
+                                    }))
+                                    .content("Files changed"),
                             )),
                     ));
                 }

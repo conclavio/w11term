@@ -3,6 +3,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/ssh-log-follow.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
 $trace = Join-Path $fixture 'docker-trace'
@@ -605,6 +607,66 @@ try {
             $networks -and $networks.Contains("bridge${dot}172.17.0.2")
     }
     Assert-LiveShell 'shell-during-docker-inspection/'
+    $filesystemMode = Join-Path $fixture 'docker-filesystem-mode'
+    if (Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'filesystem-changes *' }) {
+        throw 'Ordinary Docker details read filesystem changes'
+    }
+    Click-Docker 'Container filesystem changes'
+    $null = Wait-Until 'filesystem changes wait on a separate SSH tool channel' {
+        (Find-Element "Reading Docker filesystem changes$([char]0x2026)") -and
+            (Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'filesystem-changes * hold *' })
+    }
+    Assert-LiveShell 'shell-during-docker-filesystem-changes/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-filesystem-release'), '')
+    $escapedChangePath = '/data/new file\nD forged'
+    $null = Wait-Until 'Docker shows all change kinds and the newline path remains one entry' {
+        (Find-Element '4 of 4 filesystem changes') -and (Find-Element $escapedChangePath) -and
+            (Find-Element '/data/settings.conf') -and (Find-Element '/old/removed.cfg')
+    }
+    if (Find-Element 'Save container file /old/removed.cfg' $button) {
+        throw 'A deleted path is available to save'
+    }
+    Select-NativeComboItem 'Filesystem change type' 'Added' -Close
+    $null = Wait-Until 'filtering by change kind keeps the two added paths' {
+        (Find-Element '2 of 4 filesystem changes') -and !(Find-Element '/data/settings.conf')
+    }
+    $filesystemFilter = Find-Element 'Filter container filesystem changes'
+    $filesystemFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('/DATA/')
+    $null = Wait-Until 'the path and kind filters combine' {
+        (Find-Element '1 of 4 filesystem changes') -and (Find-Element $escapedChangePath) -and
+            !(Find-Element '/tmp/other.txt')
+    }
+    $copiedFile = Join-Path $State 'container-copy.bin'
+    Click-Docker "Save container file $escapedChangePath"
+    $dialog = Wait-OwnedDialog 'Save container file'
+    $null = Wait-Until 'the container file dialog accepts the selected Windows path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $copiedFile) -or
+            [FixtureDialog]::SetFilename($dialog, $copiedFile, 'container-file')
+    }
+    $null = Wait-Until 'confirm saving the selected container file' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the selected binary file is published at the chosen path' { [IO.File]::Exists($copiedFile) }
+    if ([BitConverter]::ToString([IO.File]::ReadAllBytes($copiedFile)) -cne '77-00-7A-0A') {
+        throw 'Docker file copy changed the binary contents'
+    }
+    if ((Get-Content -LiteralPath $copiedFile -Stream Zone.Identifier -Raw) -notmatch 'ZoneId=3') {
+        throw 'Docker file copy was missing its download marker'
+    }
+    Assert-LiveShell 'shell-after-docker-file-save/'
+    [IO.File]::WriteAllText($filesystemMode, 'replaced')
+    Click-Docker 'Refresh filesystem changes'
+    $null = Wait-Until 'a container replacement during the read retains the previous filtered result' {
+        (Find-Element '1 of 4 filesystem changes') -and (Find-Element $escapedChangePath) -and
+            ((Get-NativeTextLabels) -like "Previous result${dot}*Docker no longer reports the selected container ID*")
+    }
+    [IO.File]::WriteAllText($filesystemMode, 'empty')
+    Click-Docker 'Refresh filesystem changes'
+    $null = Wait-Until 'a successful empty refresh replaces the previous results' {
+        (Find-Element '0 of 0 filesystem changes') -and !(Find-Element $escapedChangePath)
+    }
+    Click-Docker 'Back to container details'
+    $null = Wait-Until 'back from filesystem changes restores the same inspector' {
+        Find-Element 'Container filesystem changes' $button
+    }
     $healthTrace = Join-Path $fixture 'docker-health-trace'
     if (Read-LiveLogTrace $healthTrace) { throw 'Ordinary Docker details read probe output' }
     Click-Docker 'Health checks'
@@ -863,7 +925,9 @@ try {
         $usage -and $usage.Contains("Last sampled${dot}") -and $usage.Contains(" $offset") -and
             $usage.Contains("CPU${dot}23.75%") -and $usage.Contains('32MiB / 256MiB (12.50%)') -and
             $usage.Contains('20kB / 5kB') -and $usage.Contains('9kB / 3kB') -and
-            $usage.Contains("Processes and threads${dot}7")
+            $usage.Contains("Processes and threads${dot}7") -and
+            (Find-Element "CPU history${dot}Peak 23.75%") -and
+            (Find-Element "Memory limit usage history${dot}Peak 12.50%")
     }
     $usageMode = Join-Path $fixture 'docker-usage-mode'
     [IO.File]::WriteAllText($usageMode, 'hold')
@@ -876,6 +940,7 @@ try {
     $null = Wait-Until 'pause closes the running stats request and keeps the last reading' {
         $usage = Get-DockerDetails 'usage'
         $usage -and $usage.Contains("Paused${dot}") -and $usage.Contains('23.75%') -and
+            (Find-Element "CPU history${dot}Peak 23.75%") -and
             (Read-LiveLogTrace (Join-Path $fixture 'health-trace') | Where-Object { $_ -ceq "close $held" })
     }
     [IO.File]::WriteAllText($usageMode, 'replaced')
@@ -883,7 +948,11 @@ try {
     $null = Wait-Until 'usage refresh of a different Docker ID preserves the last verified reading' {
         $usage = Get-DockerDetails 'usage'
         $usage -and $usage.Contains('Docker no longer reports the selected container ID') -and
-            $usage.Contains('23.75%')
+            $usage.Contains('23.75%') -and (Find-Element "CPU history${dot}Peak 23.75%")
+    }
+    [IO.File]::WriteAllText($usageMode, 'multicore')
+    $null = Wait-Until 'Docker CPU history includes readings over 100 percent' {
+        Find-Element "CPU history${dot}Peak 218.75%"
     }
     Click-Docker 'Back to project containers'
     $null = Wait-Until 'return from inspection keeps the project filter' {
@@ -1445,7 +1514,32 @@ try {
     $null = Wait-Until 'PowerShell becomes the active pane' { (Sessions | Where-Object id -eq $local).active }
     Wait-LiveLogClose $followTrace $channel
     if (Find-Element 'Container logs') { throw 'The old container log survived switching to PowerShell' }
-    Click-Docker 'Close SSH Health'
+    $null = Control @('focus-pane','--pane',"$remote")
+    $null = Wait-Until 'returning to the original SSH pane restores its Health sidebar' {
+        (Sessions | Where-Object id -eq $remote).active -and (Find-Element 'Inspect container web' $button)
+    }
+    Click-Docker 'Inspect container web'
+    $null = Wait-Until 'a nonrunning container has no shell action' {
+        (Get-DockerDetails 'runtime') -and !(Find-Element 'Open container shell' $button)
+    }
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-inspect-mode'), 'running')
+    Click-Docker 'Refresh container details'
+    Click-Docker 'Open container shell'
+    $container = Wait-Until 'the container shell gets its own active tab' {
+        $session = Sessions | Where-Object { $_.id -ne $remote -and $_.id -ne $local -and $_.active }
+        if ($session) { $session.id }
+    }
+    $null = Control @('wait-ssh-connected','--pane',"$container",'--timeout','10')
+    $null = Control @('wait-for-text','--pane',"$container",'--timeout','5','container-shell-ready')
+    Assert-LiveShell 'original-shell-during-container/'
+    $probe = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("container-probe`r"))
+    $null = Control @('send-text','--pane',"$container",'--no-paste','--base64',$probe)
+    $null = Control @('wait-for-text','--pane',"$container",'--timeout','5','container-shell-reply')
+    $exit = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("exit`r"))
+    $null = Control @('send-text','--pane',"$container",'--no-paste','--base64',$exit)
+    $null = Control @('wait-for-text','--pane',"$container",'--timeout','5','container-shell-ended')
+    $null = Control @('close-pane','--pane',"$container")
+    Assert-LiveShell 'original-shell-after-container-exit/'
 } catch {
     $failure = $_
     $labels = try { (Get-NativeTextLabels) -join ' | ' } catch { $_.Exception.Message }
