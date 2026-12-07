@@ -6,11 +6,13 @@ use tokio::sync::oneshot;
 
 mod build_cache_disk_usage;
 mod compose_configuration;
+mod compose_dependencies;
 mod compose_logs;
 mod compose_resources;
 mod container_disk_usage;
 mod disk_usage;
 mod events;
+mod filesystem_changes;
 mod health;
 mod image;
 mod image_disk_usage;
@@ -23,6 +25,9 @@ mod volume;
 mod volume_disk_usage;
 pub use build_cache_disk_usage::DockerBuildCacheDiskUsage;
 pub use compose_configuration::{ComposeConfiguration, ComposeConfigurationSource};
+pub use compose_dependencies::{
+    ComposeDependencies, ComposeDependency, ComposeDependencyReplica, ComposeReplicaSummary,
+};
 pub use compose_logs::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, ComposeLogFailure, ComposeLogSnapshot,
     ComposeLogSource,
@@ -33,6 +38,7 @@ pub use disk_usage::DockerDiskUsage;
 pub use events::{
     ComposeActivityScope, ContainerEvent, ContainerEventsWindow, DockerEvent, DockerEventResource,
 };
+pub use filesystem_changes::{ContainerFilesystemChange, FilesystemChangeKind};
 pub use health::{ContainerHealthCheck, ContainerHealthChecks};
 pub use image::{DockerImageConsumers, DockerImageDetails, DockerImageId, DockerImageRow};
 pub use image_disk_usage::{DockerImageDiskUsage, ImageDiskRow};
@@ -53,11 +59,19 @@ pub const CONTAINER_LOG_LINES: usize = 200;
 const LIST_FORMAT: &str = include_str!("docker/list.gotmpl");
 
 fn inspect_command(id: &ContainerId, format: &str) -> String {
+    inspect_members_command(std::slice::from_ref(id), format)
+}
+
+fn inspect_members_command(ids: &[ContainerId], format: &str) -> String {
     let format: String = format.lines().map(str::trim).collect();
+    let ids = ids
+        .iter()
+        .map(ContainerId::full)
+        .collect::<Vec<_>>()
+        .join(" ");
     format!(
-        "LC_ALL=C docker container inspect --format {} -- {}",
+        "LC_ALL=C docker container inspect --format {} -- {ids}",
         triage::quote(&format),
-        id.full()
     )
 }
 
@@ -78,6 +92,15 @@ impl ContainerId {
 
     pub fn full(&self) -> &str {
         &self.0
+    }
+
+    pub fn shell_command(&self) -> String {
+        let script = include_str!("docker/container_shell.sh");
+        format!(
+            "/bin/sh -c {} w11term-docker-container-shell {}",
+            triage::quote(script),
+            self.full()
+        )
     }
 
     fn change_command(&self, action: ControlAction) -> String {

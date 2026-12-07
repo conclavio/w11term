@@ -197,6 +197,14 @@ impl DiagnosticStdout for Vec<u8> {
     }
 }
 
+impl DiagnosticStdout for tokio::fs::File {
+    async fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        tokio::io::AsyncWriteExt::write_all(self, bytes)
+            .await
+            .context("Staging the SSH output")
+    }
+}
+
 #[derive(Default)]
 struct ReportStream {
     report: Vec<u8>,
@@ -390,10 +398,33 @@ pub(super) async fn read_diagnostic(
     read_diagnostic_streams(link, operation, command, stdout_limit, stdout, stop, false).await
 }
 
+pub(super) struct DiagnosticCommand {
+    command: String,
+    stdin: Option<String>,
+}
+
+impl DiagnosticCommand {
+    pub(super) fn with_input(command: String, stdin: String) -> Self {
+        Self {
+            command,
+            stdin: Some(stdin),
+        }
+    }
+}
+
+impl From<String> for DiagnosticCommand {
+    fn from(command: String) -> Self {
+        Self {
+            command,
+            stdin: None,
+        }
+    }
+}
+
 pub(super) async fn read_diagnostic_streams(
     link: &ConnectionShare,
     operation: &str,
-    command: String,
+    command: impl Into<DiagnosticCommand>,
     stdout_limit: usize,
     stdout: &mut impl DiagnosticStdout,
     stop: Option<&CaptureStop>,
@@ -406,7 +437,11 @@ pub(super) async fn read_diagnostic_streams(
             .with_context(|| format!("Opening SSH channel for {operation}"))?,
     ));
     let channel = channel.0.as_mut().expect("opened channel");
-    channel.exec(true, command).await?;
+    let command = command.into();
+    channel.exec(true, command.command).await?;
+    if let Some(input) = command.stdin {
+        channel.data(input.as_bytes()).await?;
+    }
     let mut received = 0;
     let mut stderr = Vec::new();
     let mut result = None;

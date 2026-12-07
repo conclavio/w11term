@@ -1,0 +1,12 @@
+{{$labels := index .Config "Labels"}}
+{{$depends := ""}}{{$reported := false}}
+{{range $key, $value := $labels}}{{if eq $key "com.docker.compose.depends_on"}}
+{{$depends = $value}}{{$reported = true}}{{end}}{{end}}
+{"id":{{json .Id}},"name":{{json .Name}},
+"project":{{with $labels}}{{json (index . "com.docker.compose.project")}}{{else}}null{{end}},
+"service":{{with $labels}}{{json (index . "com.docker.compose.service")}}{{else}}null{{end}},
+"one_off":{{with $labels}}{{json (index . "com.docker.compose.oneoff")}}{{else}}null{{end}},
+"depends_on":{{if $reported}}{{json $depends}}{{else}}null{{end}},
+"state":{{json .State.Status}},
+"health":{{with index .State "Health"}}{{json .Status}}{{else}}null{{end}},
+"exit_code":{{json (index .State "ExitCode")}}}

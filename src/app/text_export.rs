@@ -64,6 +64,7 @@ pub struct FolderComparisonTarget {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Subject {
+    DockerFile,
     Scrollback(u64),
     PaneImage(u64),
     PaneText(u64),
@@ -165,6 +166,7 @@ pub enum Subject {
 impl Subject {
     fn label(self) -> String {
         match self {
+            Self::DockerFile => "Docker container file".into(),
             Self::Scrollback(pane) => format!("scrollback for pane {pane}"),
             Self::PaneImage(pane) => format!("image of pane {pane}"),
             Self::PaneText(pane) => format!("visible text from pane {pane}"),
@@ -277,6 +279,7 @@ impl Subject {
 
     fn picker(self) -> Option<file_picker::Purpose> {
         Some(match self {
+            Self::DockerFile => return None,
             Self::Scrollback(_) => file_picker::Purpose::Scrollback,
             Self::PaneImage(_) => file_picker::Purpose::PaneImage,
             Self::PaneText(_) => return None,
@@ -598,6 +601,7 @@ impl TerminalApp {
                 match result {
                     Ok(text) => self.save_export(
                         subject,
+                        None,
                         move |file, _| file.write_all(text.as_bytes()),
                         context,
                     ),
@@ -815,6 +819,7 @@ impl TerminalApp {
         self.export.bundle_job = Some(job);
         self.begin_export(
             Subject::SshLogTimelineBundle,
+            None,
             move |file, selection| {
                 let store = selection
                     .include_log_bookmarks
@@ -840,7 +845,21 @@ impl TerminalApp {
         write: impl FnOnce(&mut File) -> io::Result<()> + Send + 'static,
         context: &ComponentContext<Self>,
     ) {
-        self.begin_export(subject, move |file, _| write(file), context);
+        self.begin_export(subject, None, move |file, _| write(file), context);
+    }
+
+    pub(super) fn begin_docker_file_export(
+        &mut self,
+        suggestion: String,
+        write: impl FnOnce(&mut File) -> io::Result<()> + Send + 'static,
+        context: &ComponentContext<Self>,
+    ) {
+        self.begin_export(
+            Subject::DockerFile,
+            Some(file_picker::Purpose::SaveDockerFile(suggestion)),
+            move |file, _| write(file),
+            context,
+        );
     }
 
     pub(super) fn begin_comparison_export(
@@ -851,6 +870,7 @@ impl TerminalApp {
     ) {
         self.begin_export(
             subject,
+            None,
             move |file, selection| {
                 let format = selection.comparison_format.ok_or_else(|| {
                     io::Error::new(
@@ -867,6 +887,7 @@ impl TerminalApp {
     fn begin_export(
         &mut self,
         subject: Subject,
+        picker: Option<file_picker::Purpose>,
         write: impl FnOnce(&mut File, &file_picker::Selection) -> io::Result<()> + Send + 'static,
         context: &ComponentContext<Self>,
     ) {
@@ -878,12 +899,13 @@ impl TerminalApp {
         if let Subject::FolderComparison(_) = subject {
             self.export.folder_feedback = None;
         }
-        self.save_export(subject, write, context);
+        self.save_export(subject, picker, write, context);
     }
 
     fn save_export(
         &mut self,
         subject: Subject,
+        picker: Option<file_picker::Purpose>,
         write: impl FnOnce(&mut File, &file_picker::Selection) -> io::Result<()> + Send + 'static,
         context: &ComponentContext<Self>,
     ) {
@@ -899,8 +921,8 @@ impl TerminalApp {
                     if cancel.is_cancelled() {
                         return Ok(None);
                     }
-                    let purpose = subject
-                        .picker()
+                    let purpose = picker
+                        .or_else(|| subject.picker())
                         .context("This capture does not use a file picker")?;
                     let Some(file) = file_picker::pick(owner, purpose)? else {
                         return Ok(None);
@@ -926,7 +948,7 @@ impl TerminalApp {
                         None
                     };
                     let mut staged = None;
-                    w11term::transcript::save_with(&file.path, file.overwrite, |output| {
+                    let stage = |output: &mut File| {
                         write(output, &file)?;
                         if let Some((line, label)) = bookmark {
                             staged = Some(
@@ -934,8 +956,17 @@ impl TerminalApp {
                                     .map_err(io::Error::other)?,
                             );
                         }
-                        Ok(())
-                    })?;
+                        Ok::<_, io::Error>(())
+                    };
+                    if subject == Subject::DockerFile {
+                        w11term::sftp::export_editor_file(&file.path, |output| {
+                            stage(output)?;
+                            anyhow::ensure!(!cancel.is_cancelled(), "Container file save canceled");
+                            Ok(())
+                        })?;
+                    } else {
+                        w11term::transcript::save_with(&file.path, file.overwrite, stage)?;
+                    }
                     let bookmark_error = staged
                         .and_then(|bookmark| bookmark.register().err())
                         .map(|error| format!("{error:#}"));
