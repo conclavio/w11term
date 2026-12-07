@@ -103,9 +103,17 @@ pub(in crate::app::file_drawer) fn confirmed_draft(path: &Path) -> Result<Option
 }
 
 pub(super) fn saved_text(draft: &Path, work: &Path) -> Result<String> {
+    saved_content(draft, work).map(|(text, _)| text)
+}
+
+/// Returns the saved text and whether it came from a verified deployment.
+pub(super) fn saved_content(draft: &Path, work: &Path) -> Result<(String, bool)> {
     match receipt(draft)? {
-        Some(receipt) => checked_snapshot(draft, &receipt.sha256),
-        None => w11term::sftp::local_preview_text(work, &TransferCancel::default()),
+        Some(receipt) => Ok((checked_snapshot(draft, &receipt.sha256)?, true)),
+        None => Ok((
+            w11term::sftp::local_preview_text(work, &TransferCancel::default())?,
+            false,
+        )),
     }
 }
 
