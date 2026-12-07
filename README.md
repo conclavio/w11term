@@ -1737,6 +1737,8 @@ For focus-independent automation, raw SSH input, screen text, PNG capture, and l
 
 Choose **Roster actions → Collect Linux triage…** in an SSH group, or use `w11term-cli linux-triage-many`, to run the 60-second Linux checklist across two to four connected SSH panes. Use **Compare with batch…** in Diagnostics or `w11term-cli compare-linux-triage-batches` to compare saved runs and drill into a host's measurements. [Collect Linux triage across SSH panes](CONTROL.md#collect-linux-triage-across-ssh-panes)
 
+Use `w11term-cli check-linux-triage-batches` to apply one set of regression limits to two saved fleet runs and report a verdict for CI. [Check fleet regression budgets](CONTROL.md#check-fleet-regression-budgets)
+
 | Input | Behavior |
 | --- | --- |
 | Ctrl+Tab / Ctrl+Shift+Tab | Open/cycle the tab switcher; release Ctrl to commit; Escape cancels |

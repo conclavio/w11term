@@ -652,6 +652,7 @@ async fn main() -> ExitCode {
         println!("{}", triage::COMPARE_HELP);
         println!("{}", triage::COMPARE_BATCHES_HELP);
         println!("{}", triage::CHECK_HELP);
+        println!("{}", triage::CHECK_BATCHES_HELP);
         println!("{}", triage::SAVE_SETTINGS_HELP);
         println!(
             "\n{}\n{}\n{}\n{}\n{}\n{}\n{}",

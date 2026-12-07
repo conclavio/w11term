@@ -18,7 +18,9 @@ pub(super) mod pidstat;
 pub(crate) mod syscall_capture;
 pub(crate) use batch::{BATCH_SUMMARY_NAME, batch_report_name};
 pub use batch::{TriageBatch, TriageBatchOutcome, TriageBatchStatus, TriageBatchTarget};
-pub use batch_comparison::{TriageBatchComparison, TriageBatchComparisonRow};
+pub use batch_comparison::{
+    TriageBatchComparison, TriageBatchComparisonRow, TriageFleetBudgetReport,
+};
 pub(crate) use findings::{CpuRows, DiskRows, InterfaceRows, NamedPeaks, PeakReading, Unit};
 pub use findings::{Delta, Finding, Metric, Resource};
 
