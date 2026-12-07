@@ -17,6 +17,8 @@ $after = Join-Path $State 'docker-usage-after.json'
 $archive = Join-Path $State 'docker-usage-archive.json'
 $recording = Join-Path $State 'docker-recording-view.json'
 $deployedRecording = Join-Path $State 'docker-recording-deployed.json'
+$regressionBefore = Join-Path $State 'docker-regression-before.json'
+$regressionAfter = Join-Path $State 'docker-regression-after.json'
 $differentHost = Join-Path $State 'docker-usage-other-host.json'
 $future = Join-Path $State 'future-docker-usage.json'
 $profiles = Join-Path $State 'profiles.json'
@@ -94,6 +96,20 @@ $deployedEndLocal = $deployedEnd.ToLocalTime().ToString(
             @{ id = $replacementId; name = 'cpu-heavy renamed'; usage = (Reading 25000 128MB 5000 '128MiB / 256MiB') },
             @{ id = $stableId; name = 'stable app'; usage = (Reading 1000 16MB 2000 '16MiB / 80MiB') }
         ) }
+    )
+} | ConvertTo-Json -Depth 7))
+[IO.File]::Copy($deployedRecording, $regressionBefore)
+$regressionStart = $deployedEnd.AddMinutes(1).ToString('o')
+[IO.File]::WriteAllText($regressionAfter, (@{
+    kind = 'w11term-docker-usage-recording'; schema_version = 1
+    endpoint = $baseline.endpoint; scope = $baseline.scope; sort = 'cpu'
+    started_at = $regressionStart; interval_seconds = 5; duration_seconds = 5
+    samples = @(
+        @{ offset_seconds = 0; status = 'captured'; sampled_at = $regressionStart; containers = @(
+            @{ id = $replacementId; name = 'cpu-heavy renamed'; usage = (Reading 28000 128MB 5000 '128MiB / 256MiB') },
+            @{ id = $stableId; name = 'stable app'; usage = (Reading 1000 16MB 2000 '16MiB / 80MiB') }
+        ) },
+        @{ offset_seconds = 5; status = 'gap'; reason = 'capture-failed' }
     )
 } | ConvertTo-Json -Depth 7))
 $document.endpoint.host = 'other.example'
@@ -492,6 +508,65 @@ try {
     if (!$archiveReply.comparison) { throw 'The control plane did not identify the portable archive as a comparison' }
     $null = Wait-Until 'control opens the complete portable comparison without the original files' {
         Find-Element "Replacement matched by name${dot}Observed change 0 B${dot}Partial evidence"
+    }
+    Set-NativeExpansion 'Docker peak increase budgets' $true
+    $limit = Wait-Until 'CPU increase limit is editable after opening the archive' {
+        Find-Element 'Max CPU peak increase (pp)' $editType
+    }
+    $limit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('25')
+    $null = Wait-Until 'the budget names the incompatible schedules as the reason' {
+        (Find-Element 'Docker regression budget inconclusive') -and
+            (Find-Element "CPU${dot}Inconclusive${dot}Limit 25.00 pp") -and
+            (Find-Element "cpu-heavy renamed${dot}Sampling schedules differ")
+    }
+    $regressionOutput = Join-Path $State 'docker-recording-regression.json'
+    Click ('Save Docker regression verdict' + [char]0x2026)
+    $save = Wait-OwnedDialog 'Save Docker regression verdict'
+    $null = Wait-Until 'enter the regression verdict filename' {
+        [FixtureDialog]::SetCommonDialogFilename($save, $regressionOutput) -or
+            [FixtureDialog]::SetFilename($save, $regressionOutput, 'docker-recording-regression.json')
+    }
+    $null = Wait-Until 'confirm the regression verdict save' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'the regression verdict was saved' { [IO.File]::Exists($regressionOutput) }
+    $priorNativePreference = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $cliRegression = & $Cli check-docker-usage-recordings $pairArchive --max-cpu-increase-pp 25
+        if ($LASTEXITCODE -ne 1) { throw 'The CLI did not report the same inconclusive archived check' }
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $priorNativePreference
+    }
+    $guiRegression = [IO.File]::ReadAllText($regressionOutput).Replace("`r`n", "`n").Trim()
+    if ($guiRegression -cne ($cliRegression -join "`n").Trim()) {
+        throw 'The native regression verdict differed from the CLI JSON'
+    }
+    Click 'Open After peak for cpu-heavy renamed'
+    Click 'Back to recording comparison'
+    $null = Wait-Until 'returning from a peak restores the regression panel and its limit' {
+        Find-Element "CPU${dot}Inconclusive${dot}Limit 25.00 pp"
+    }
+
+    Click 'Return to diagnostics overview'
+    Invoke-NativeMenuAction 'More diagnostic file actions' ('Compare saved diagnostics' + [char]0x2026)
+    Pick-File 'Choose baseline diagnostic' $regressionBefore
+    Pick-File 'Choose after Docker usage recording' $regressionAfter
+    $field = Wait-Until 'the new recording comparison filter is ready' { Find-Element 'Filter compared Docker recordings' }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('fffff')
+    Set-NativeExpansion 'Docker peak increase budgets' $true
+    $limit = Wait-Until 'CPU limit in the comparison with a complete Before capture' {
+        Find-Element 'Max CPU peak increase (pp)' $editType
+    }
+    $limit = $limit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $limit.SetValue('30')
+    $null = Wait-Until 'an After gap makes a result at the threshold inconclusive' {
+        (Find-Element 'Docker regression budget inconclusive') -and
+            (Find-Element "cpu-heavy renamed${dot}Incomplete After readings")
+    }
+    $limit.SetValue('29.99')
+    $null = Wait-Until 'the measured breach is decisive despite the After gap' {
+        (Find-Element 'Docker regression budget exceeded') -and
+            (Find-Element "CPU${dot}Exceeded${dot}Limit 29.99 pp") -and
+            (Find-Element "cpu-heavy renamed${dot}Observed increase 30.00 pp")
     }
     if ((@((Control @('list')).sessions | ForEach-Object { $_.id }) -join ',') -ne $demoPanes) {
         throw 'An offline report opened an additional terminal pane'

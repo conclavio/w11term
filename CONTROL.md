@@ -2622,6 +2622,8 @@ An archive supplies its saved filter, sort, and matching mode. Use `--filter`, `
 
 Exit code `0` requires matching scopes and schedules, at least one selected container, both recordings fully captured, and every requested metric measured and within its limit for each pair. An unpaired container makes that check inconclusive. Exit code `2` means at least one measured After peak exceeds the allowed increase from a complete Before baseline in matching captures. That breach remains decisive if the After capture has gaps or missing readings. Exit code `1` covers inconclusive results and errors, including an incomplete Before baseline.
 
+In Diagnostics, expand **Docker peak increase budgets** in the recording comparison. Enter any of the limits and review the result for the filtered containers. **Save Docker regression verdict…** saves the versioned JSON with the comparison evidence.
+
 ### Collect an SSH group Health snapshot
 
 Use `list-ssh-groups` to find the window and tab IDs, then collect a snapshot from the checked hosts shown by that group's current roster filter. The command captures the roster order and connection generations at launch and leaves the active pane in place.

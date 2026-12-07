@@ -29,8 +29,7 @@ pub enum Edit {
     Compare,
     Save,
     SaveRecording,
-    BudgetExpanded(bool),
-    BudgetLimit(usize, String),
+    Budget(budget::DraftEdit),
     SaveBudget,
     BackToComparison,
 }
@@ -632,14 +631,9 @@ impl TerminalApp {
                         let recording = browser.recording.clone();
                         self.save_docker_usage_recording(recording, ctx);
                     }
-                    Edit::BudgetExpanded(expanded) => browser.budget.expanded = expanded,
-                    Edit::BudgetLimit(index, text) => {
-                        if let Some(limit) = browser.budget.limits.get_mut(index) {
-                            *limit = text;
-                        }
-                    }
+                    Edit::Budget(edit) => browser.budget.update(edit),
                     Edit::SaveBudget if browser.budget.expanded => {
-                        let Ok(limits) = browser.budget.budgets() else {
+                        let Ok(limits) = browser.budget.budgets(budget::Kind::Peak) else {
                             return;
                         };
                         if limits.is_empty() {
