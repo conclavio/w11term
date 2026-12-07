@@ -8927,7 +8927,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         ]
     );
     let peer = fs::read_to_string(root.join("docker-peer-trace")).unwrap();
-    assert_eq!(peer.lines().count(), 6);
+    assert_eq!(peer.lines().count(), 7);
     for line in peer.lines() {
         let (channel, command) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell);
