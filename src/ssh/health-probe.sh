@@ -1,4 +1,3 @@
-# w11term-health-v1
 set -eu
 LC_ALL=C
 export LC_ALL
@@ -132,7 +131,7 @@ if [ "${1:-}" = processes ] || [ "${1:-}" = processes-io ]; then
         scope=process
         if [ "$1" = processes-io ]; then scope=process-io; fi
         printf '%s-units\t%s\t%s\t%s\n' "$scope" "$sample_uptime" "$ticks" "$page"
-        if printf '%s\n' /proc/[0-9]*/stat | timeout -k 1 2 awk -v scope="$scope" '
+        printf '%s\n' /proc/[0-9]*/stat | emit_health_scan process-end timeout -k 1 2 awk -v scope="$scope" '
             BEGIN { OFS = "\t" }
             function read_stat(path, record, line, status) {
                 if ((getline record < path) <= 0) { close(path); return "" }
@@ -178,11 +177,7 @@ if [ "${1:-}" = processes ] || [ "${1:-}" = processes-io ]; then
                     print "process-io-linked", pid, f[2], f[20], f[12], f[13], f[22], name, storage(path, pid, f[20]), faults
                 else
                     print "process-linked", pid, f[2], f[20], f[12], f[13], f[22], name, faults
-            }'; then
-            printf 'process-end\tcomplete\n'
-        else
-            printf 'process-end\tpartial\n'
-        fi
+            }'
     else
         printf 'process-end\tunavailable\n'
     fi
