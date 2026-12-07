@@ -346,30 +346,21 @@ impl Browser {
                 label, container.id, reading.measured_samples, container.present_samples
             );
             let peak_view = if let Some(peak) = &reading.peak {
-                let offset = peak.offset_seconds;
-                let visit = self.visit.clone();
-                let id = container.id.to_owned();
-                let peak_value = match Sort::OPTIONS[self.metric].0 {
-                    Sort::Memory => format!("{} B", peak.value),
-                    _ => format_percent(peak.value),
-                };
-                Grid::new()
-                    .columns([GridLength::Star(1.0), GridLength::Auto])
-                    .column_spacing(6.0)
-                    .children((
-                        caption(&format!(
-                            "{label} peak {peak_value} · +{offset} s · {}",
-                            local_time(peak.sampled_at)
-                        )),
-                        Button::new()
-                            .grid_column(1)
-                            .style(ButtonStyle::Subtle)
-                            .automation_name(format!("Open {label} peak for {name}"))
-                            .on_click(ctx.callback(move |_| {
-                                message(Action::Jump(visit.clone(), index, offset, id.clone()))
-                            }))
-                            .content("Open sample"),
-                    ))
+                let detail = peak_detail(
+                    Sort::OPTIONS[self.metric].0,
+                    peak.value,
+                    peak.offset_seconds,
+                    peak.sampled_at,
+                );
+                usage_row_actions(
+                    caption(&format!("{label} peak {detail}")).into(),
+                    self.sample_button(
+                        "Open sample",
+                        format!("Open {label} peak for {name}"),
+                        (index, peak.offset_seconds, container.id),
+                        ctx,
+                    ),
+                )
             } else {
                 caption(&format!("{label} peak unavailable")).into()
             };
@@ -397,6 +388,34 @@ impl Browser {
                 .children((heading, side_view(0), side_view(1))),
         )
     }
+
+    fn sample_button(
+        &self,
+        label: &'static str,
+        automation_name: String,
+        (side, offset, id): (usize, u64, &str),
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let visit = self.visit.clone();
+        let id = id.to_owned();
+        Button::new()
+            .style(ButtonStyle::Subtle)
+            .automation_name(automation_name)
+            .on_click(
+                ctx.callback(move |_| {
+                    message(Action::Jump(visit.clone(), side, offset, id.clone()))
+                }),
+            )
+            .content(label)
+    }
+}
+
+fn peak_detail(metric: Sort, value: u64, offset: u64, sampled_at: &str) -> String {
+    let value = match metric {
+        Sort::Memory => format!("{value} B"),
+        _ => format_percent(value),
+    };
+    format!("{value} · +{offset} s · {}", local_time(sampled_at))
 }
 
 fn pair_name([before, after]: [Option<&str>; 2]) -> String {

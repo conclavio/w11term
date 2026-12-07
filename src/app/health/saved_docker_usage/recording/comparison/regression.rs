@@ -46,11 +46,7 @@ fn result(
         if check.containers.is_empty() {
             continue;
         }
-        let name = match check.metric {
-            Sort::Cpu => "CPU",
-            Sort::Memory => "Memory used",
-            Sort::MemoryLimit => "Memory limit usage",
-        };
+        let name = metric_label(check.metric);
         let breached = check
             .containers
             .iter()
@@ -81,7 +77,11 @@ fn result(
                     },
                     |reason| reason.label().into(),
                 );
-                caption(&format!("{} · {detail}", diagnostics::safe_text(name))).into()
+                let name = diagnostics::safe_text(name);
+                StackPanel::new().spacing(2.0).children((
+                    caption(&format!("{name} · {detail}")),
+                    peak_samples(browser, compared, check.metric, &name, ctx),
+                ))
             });
         fields.push(KeyedView::new(
             name,
@@ -109,6 +109,52 @@ fn result(
             .content(SAVE),
     ));
     StackPanel::new().spacing(6.0).keyed_children(fields)
+}
+
+fn peak_samples(
+    browser: &Browser,
+    row: &RecordingComparisonRow<'_>,
+    metric: Sort,
+    name: &str,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let index = Sort::OPTIONS
+        .iter()
+        .position(|(sort, _)| *sort == metric)
+        .expect("recordings summarize each Docker usage metric");
+    let readings = &row.metrics[index];
+    let metric_name = metric_label(metric);
+    let side = |index: usize, side: &'static str, button| {
+        let container = [row.before.as_ref(), row.after.as_ref()][index];
+        let reading = [readings.before.as_ref(), readings.after.as_ref()][index];
+        let Some((container, peak)) =
+            container.zip(reading.and_then(|reading| reading.peak.as_ref()))
+        else {
+            return View::empty();
+        };
+        let detail = peak_detail(metric, peak.value, peak.offset_seconds, peak.sampled_at);
+        usage_row_actions(
+            caption(&format!("{side} observed peak {detail}")).into(),
+            browser.sample_button(
+                button,
+                format!("Open {side} {metric_name} peak for {name}"),
+                (index, peak.offset_seconds, container.id),
+                ctx,
+            ),
+        )
+    };
+    StackPanel::new().spacing(2.0).children((
+        side(0, "Before", "Open Before"),
+        side(1, "After", "Open After"),
+    ))
+}
+
+fn metric_label(metric: Sort) -> &'static str {
+    match metric {
+        Sort::Cpu => "CPU",
+        Sort::Memory => "Memory used",
+        Sort::MemoryLimit => "Memory limit usage",
+    }
 }
 
 fn amount(metric: Sort, value: u64) -> String {
