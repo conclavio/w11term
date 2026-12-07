@@ -1296,27 +1296,67 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if self.root.join("docker-compose-activity").is_file()
+            && let Ok(command) = std::str::from_utf8(command)
+            && let Some(options) = command.strip_prefix(
+                "LC_ALL=C docker events --since=1h --until=-1s --filter=type=container ",
+            )
+            && let Some(options) =
+                options.strip_prefix("--filter 'label=com.docker.compose.project=edge-prod' ")
+        {
+            let scope = if options.starts_with("--format ") {
+                "project"
+            } else if options
+                .starts_with("--filter 'label=com.docker.compose.service=worker' --format ")
+            {
+                "worker"
+            } else {
+                s.channel_failure(c)?;
+                return Ok(());
+            };
+            trace_live_log(&self.root, &format!("compose-activity {c} {scope}"))?;
+            let events = fs::read(self.root.join("docker-compose-activity"))?;
+            s.channel_success(c)?;
+            s.data(c, events)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if self.root.join("docker-activity-live-output").is_file()
             && let Ok(command) = std::str::from_utf8(command)
-            && let Some(window) = ["15m", "1h", "24h"].into_iter().find(|window| {
-                command.starts_with(&format!(
-                    "exec env LC_ALL=C docker events --since={window} --format "
-                ))
+            && let Some((window, compose_worker)) = ["15m", "1h", "24h"].into_iter().find_map(|window| {
+                let options = command.strip_prefix(&format!("exec env LC_ALL=C docker events --since={window} "))?;
+                if options.starts_with("--format ") {
+                    Some((window, false))
+                } else if options.starts_with(
+                    "--filter=type=container --filter 'label=com.docker.compose.project=edge-prod' --filter 'label=com.docker.compose.service=worker' --format "
+                ) {
+                    Some((window, true))
+                } else {
+                    None
+                }
             })
         {
             if command.contains("--until")
-                || command.contains("--filter")
                 || !command.contains(r#"index .Actor.Attributes "name""#)
                 || command.contains("{{json .Actor.Attributes}}")
             {
                 s.channel_failure(c)?;
                 return Ok(());
             }
-            trace_live_log(&self.root, &format!("activity-follow {c} {window}"))?;
+            let fixture = if compose_worker {
+                trace_live_log(&self.root, &format!("compose-activity-follow {c} {window} worker"))?;
+                "docker-compose-activity"
+            } else {
+                trace_live_log(&self.root, &format!("activity-follow {c} {window}"))?;
+                "docker-activity"
+            };
             s.channel_success(c)?;
             let root = self.root.clone();
-            let output = root.join("docker-activity-live-output");
-            let replay = fs::read(root.join("docker-activity"))?;
+            let output = root.join(format!("{fixture}-live-output"));
+            let replay = fs::read(root.join(fixture))?;
             let handle = s.handle();
             tokio::spawn(async move {
                 let closed = format!("close {c}");

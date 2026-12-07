@@ -37,7 +37,7 @@ impl Snapshot {
         }
     }
 
-    fn accept(&mut self, raw: LogFollowSnapshot) {
+    fn accept(&mut self, raw: LogFollowSnapshot, scope: Option<&ComposeActivityScope>) {
         let Some(tail) = &mut self.tail else {
             return;
         };
@@ -58,8 +58,9 @@ impl Snapshot {
             if line.trim().is_empty() {
                 continue;
             }
-            match DockerEvent::from_activity_line(line) {
-                Ok(event) => self.events.push_front((raw.first + index, event)),
+            match DockerEvent::from_scoped_activity_line(line, scope) {
+                Ok(Some(event)) => self.events.push_front((raw.first + index, event)),
+                Ok(None) => (),
                 Err(_) => tail.invalid_record = true,
             }
         }
@@ -69,6 +70,7 @@ impl Snapshot {
 
 pub(super) struct History {
     visit: Arc<()>,
+    scope: Option<ComposeActivityScope>,
     requested: bool,
     window: ContainerEventsWindow,
     snapshot: Option<Snapshot>,
@@ -80,9 +82,10 @@ pub(super) struct History {
 }
 
 impl History {
-    pub fn new() -> Self {
+    pub fn new(scope: Option<ComposeActivityScope>) -> Self {
         Self {
             visit: Arc::new(()),
+            scope,
             requested: true,
             window: ContainerEventsWindow::default(),
             snapshot: None,
@@ -94,19 +97,51 @@ impl History {
         }
     }
 
+    pub fn scope(&self) -> Option<&ComposeActivityScope> {
+        self.scope.as_ref()
+    }
+
+    pub fn title(&self) -> &'static str {
+        if self.scope.is_some() {
+            "Compose container activity"
+        } else {
+            "Docker activity"
+        }
+    }
+
+    pub fn inspection_back_label(&self) -> &'static str {
+        if self.scope.is_some() {
+            "Back to Compose activity"
+        } else {
+            "Back to Docker activity"
+        }
+    }
+
+    pub fn back_label(&self) -> &'static str {
+        match self.scope() {
+            Some(scope) if scope.service().is_some() => "Back to service containers",
+            Some(_) => "Back to project containers",
+            None => "Back to containers",
+        }
+    }
+
     pub fn refresh(&mut self) {
         self.pause_follow();
         self.requested = true;
     }
 
     pub fn next_request(&mut self) -> Option<Request> {
-        std::mem::take(&mut self.requested).then_some(Request::DockerActivity(self.window))
+        std::mem::take(&mut self.requested)
+            .then(|| Request::DockerActivity(self.window, self.scope.clone()))
     }
 
     pub fn finish(&mut self, request: &Request, result: Result<Data, String>) {
-        let Request::DockerActivity(window) = request else {
+        let Request::DockerActivity(window, scope) = request else {
             return;
         };
+        if self.scope != *scope {
+            return;
+        }
         match result {
             Ok(Data::DockerActivity(events)) => {
                 self.snapshot = Some(Snapshot {
@@ -160,7 +195,7 @@ impl History {
                 self.snapshot = Some(Snapshot::live(self.window));
             }
             if let Some(snapshot) = &mut self.snapshot {
-                snapshot.accept(raw);
+                snapshot.accept(raw, self.scope.as_ref());
             }
             self.set_page(self.page);
         }
@@ -228,12 +263,14 @@ impl History {
             .flat_map(|snapshot| snapshot.events.iter().map(|(index, row)| (*index, row)))
             .filter(move |(_, row)| {
                 let haystack = format!(
-                    "{} {} {} {} {}",
+                    "{} {} {} {} {} {} {}",
                     row.kind,
                     row.event.action,
                     row.name.as_deref().unwrap_or_default(),
                     row.id,
                     row.scope.as_deref().unwrap_or_default(),
+                    row.compose_project.as_deref().unwrap_or_default(),
+                    row.compose_service.as_deref().unwrap_or_default(),
                 )
                 .to_lowercase();
                 filter
@@ -295,6 +332,14 @@ impl History {
                     .content(follow_label),
             ),
         ];
+        if let Some(scope) = self.scope() {
+            let project = diagnostics::safe_text(scope.project());
+            let title = match scope.service() {
+                Some(service) => format!("{project} / {}", diagnostics::safe_text(service)),
+                None => project,
+            };
+            fields.insert(0, KeyedView::new("activity-compose-scope", caption(&title)));
+        }
         if loading {
             fields.push(KeyedView::new(
                 "activity-loading",
@@ -449,10 +494,10 @@ mod tests {
         let b = r#"{"id":"b","kind":"network","action":"connect","time_nano":2,"time":0}"#;
         let c = r#"{"id":"c","kind":"container","action":"die","time_nano":3,"time":0}"#;
         let mut snapshot = Snapshot::live(ContainerEventsWindow::Hour);
-        snapshot.accept(update(0, &[a, b, "invalid"], false));
-        snapshot.accept(update(0, &[a, b, "invalid"], false));
+        snapshot.accept(update(0, &[a, b, "invalid"], false), None);
+        snapshot.accept(update(0, &[a, b, "invalid"], false), None);
         assert_eq!(snapshot.events.len(), 2);
-        snapshot.accept(update(1, &[b, "invalid", c], true));
+        snapshot.accept(update(1, &[b, "invalid", c], true), None);
         let ids = snapshot
             .events
             .iter()
