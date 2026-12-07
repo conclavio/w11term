@@ -98,6 +98,7 @@ pub enum Action {
     Sort(Arc<()>, usize),
     ChangesOnly(Arc<()>, bool),
     Export(Arc<()>, Export),
+    BackToRecording(Arc<()>),
     Recording(recording::Action),
 }
 
@@ -109,6 +110,7 @@ pub(super) enum State {
         query: String,
         sort: Sort,
         changes_only: bool,
+        return_recording: Option<Box<recording::Browser>>,
     },
     Failed(String, bool),
     Recording(recording::State),
@@ -150,18 +152,38 @@ impl State {
                 query,
                 sort,
                 changes_only,
+                return_recording,
             } => match &loaded.after {
-                Some(after) => comparison::view(
-                    visit,
-                    &loaded.before,
-                    after,
-                    Selection {
-                        query,
-                        sort: *sort,
-                        changes_only: *changes_only,
-                    },
-                    ctx,
-                ),
+                Some(after) => {
+                    let body = comparison::view(
+                        visit,
+                        &loaded.before,
+                        after,
+                        Selection {
+                            query,
+                            sort: *sort,
+                            changes_only: *changes_only,
+                        },
+                        ctx,
+                    );
+                    if return_recording.is_some() {
+                        let visit = visit.clone();
+                        StackPanel::new()
+                            .spacing(8.0)
+                            .children((
+                                Button::new()
+                                    .horizontal_alignment(HorizontalAlignment::Left)
+                                    .on_click(ctx.callback(move |_| {
+                                        message(Action::BackToRecording(visit.clone()))
+                                    }))
+                                    .content("Back to recording"),
+                                body,
+                            ))
+                            .into()
+                    } else {
+                        body
+                    }
+                }
                 None => report_view(visit, &loaded.before, query, *sort, ctx),
             },
         };
@@ -491,6 +513,7 @@ impl TerminalApp {
                             loaded,
                             query,
                             changes_only,
+                            return_recording: None,
                         }))
                     }
                     Err(error) => Some(saved::ViewState::DockerUsage(State::Failed(
@@ -543,6 +566,7 @@ impl TerminalApp {
                     query,
                     sort,
                     changes_only,
+                    ..
                 })) = &self.health.saved
                 else {
                     return;
@@ -588,6 +612,20 @@ impl TerminalApp {
                     },
                     ctx,
                 );
+            }
+            Action::BackToRecording(visit) => {
+                if let Some(saved::ViewState::DockerUsage(State::Ready {
+                    visit: current,
+                    return_recording,
+                    ..
+                })) = &mut self.health.saved
+                    && Arc::ptr_eq(&visit, current)
+                    && let Some(browser) = return_recording.take()
+                {
+                    self.health.saved = Some(saved::ViewState::DockerUsage(State::Recording(
+                        recording::State::Ready(browser),
+                    )));
+                }
             }
         }
     }

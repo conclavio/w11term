@@ -20,6 +20,8 @@ pub enum Edit {
     Peaks(bool),
     Page(usize),
     Jump(u64, String),
+    Baseline,
+    Compare,
     Save,
 }
 
@@ -52,6 +54,7 @@ pub(in crate::app::health) struct Browser {
     recording: Arc<Recording>,
     labels: Vec<String>,
     selected: usize,
+    baseline: Option<u64>,
     query: String,
     sort: Sort,
     show_peaks: bool,
@@ -78,6 +81,7 @@ impl Browser {
             sort: recording.sort(),
             recording,
             selected: 0,
+            baseline: None,
             query: String::new(),
             show_peaks: false,
             page: 0,
@@ -180,6 +184,12 @@ impl Browser {
         if self.show_peaks {
             self.append_peaks(&mut fields, ctx);
         } else if let Some(slot) = self.recording.slots().get(self.selected) {
+            if let Some(offset) = self.baseline {
+                fields.push(KeyedView::new(
+                    "baseline",
+                    caption(&format!("Baseline · +{offset} s")),
+                ));
+            }
             self.append_sample(&mut fields, slot, export_idle, ctx);
         }
         StackPanel::new().spacing(8.0).keyed_children(fields)
@@ -219,6 +229,25 @@ impl Browser {
                         .on_click(ctx.callback(move |_| edit(&save, Edit::Save)))
                         .content(SAVE),
                 ));
+                let baseline = self.visit.clone();
+                let compare = self.visit.clone();
+                let is_baseline = self.baseline == Some(slot.offset_seconds);
+                fields.push(KeyedView::new(
+                    "comparison",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            Button::new()
+                                .is_enabled(!is_baseline)
+                                .on_click(ctx.callback(move |_| edit(&baseline, Edit::Baseline)))
+                                .content("Set baseline"),
+                            Button::new()
+                                .is_enabled(self.baseline.is_some() && !is_baseline)
+                                .on_click(ctx.callback(move |_| edit(&compare, Edit::Compare)))
+                                .content("Compare with baseline"),
+                        )),
+                ));
                 append_usage_rows(
                     fields,
                     containers,
@@ -236,6 +265,35 @@ impl Browser {
                 )),
             )),
         }
+    }
+
+    fn selected_capture(&self) -> Option<u64> {
+        self.recording
+            .slots()
+            .get(self.selected)
+            .filter(|slot| matches!(slot.sample, RecordingSample::Captured { .. }))
+            .map(|slot| slot.offset_seconds)
+    }
+
+    fn comparison(&self) -> Option<Loaded> {
+        let before = self.baseline?;
+        let after = self.selected_capture().filter(|offset| *offset != before)?;
+        let name = self
+            .path
+            .file_name()
+            .unwrap_or(self.path.as_os_str())
+            .to_string_lossy();
+        let snapshot = |offset| {
+            Snapshot::from_report(
+                PathBuf::from(format!("{name} (+{offset} s)")),
+                self.recording.snapshot_at(offset)?,
+            )
+        };
+        Some(Loaded {
+            before: snapshot(before).ok()?,
+            after: Some(snapshot(after).ok()?),
+            archive: None,
+        })
     }
 
     fn append_peaks(&self, fields: &mut Vec<KeyedView>, ctx: &ViewContext<TerminalApp>) {
@@ -472,16 +530,38 @@ impl TerminalApp {
                             browser.show_peaks = false;
                         }
                     }
-                    Edit::Save if self.export.pending.is_none() => {
-                        let Some(slot) = browser
-                            .recording
-                            .slots()
-                            .get(browser.selected)
-                            .filter(|slot| matches!(slot.sample, RecordingSample::Captured { .. }))
+                    Edit::Baseline => {
+                        if let Some(offset) = browser.selected_capture() {
+                            browser.baseline = Some(offset);
+                        }
+                    }
+                    Edit::Compare => {
+                        let Some(loaded) = browser.comparison() else {
+                            return;
+                        };
+                        let query = browser.query.clone();
+                        let sort = browser.sort;
+                        let Some(saved::ViewState::DockerUsage(super::State::Recording(
+                            State::Ready(mut browser),
+                        ))) = self.health.saved.take()
                         else {
                             return;
                         };
-                        let offset = slot.offset_seconds;
+                        browser.visit = Arc::new(());
+                        self.health.saved =
+                            Some(saved::ViewState::DockerUsage(super::State::Ready {
+                                visit: Arc::new(()),
+                                loaded: Arc::new(loaded),
+                                query,
+                                sort,
+                                changes_only: false,
+                                return_recording: Some(browser),
+                            }));
+                    }
+                    Edit::Save if self.export.pending.is_none() => {
+                        let Some(offset) = browser.selected_capture() else {
+                            return;
+                        };
                         let recording = browser.recording.clone();
                         self.begin_text_export(
                             text_export::Subject::DockerUsageSnapshot,
