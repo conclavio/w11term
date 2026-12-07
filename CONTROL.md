@@ -81,12 +81,17 @@ The reply contains `name`, `window_id`, and `tabs` in saved order. Each tab cont
 & $ctl --pid 12345 rename-workspace --name 'Fleet Ops' --to 'Production Ops'
 ```
 
+## Portable workspace files
+
 Export, inspect, and import individual workspace files offline.
 
 ```powershell
 & $ctl export-workspace --name 'Fleet Ops' --output-file '.\fleet-ops.json'
 & $ctl inspect-workspace-file '.\fleet-ops.json' --profiles '.\profiles.json'
-& $ctl import-workspace '.\fleet-ops.json' --name 'Fleet Ops copy'
+$review = & $ctl import-workspace '.\fleet-ops.json' --name 'Fleet Ops copy' | ConvertFrom-Json
+$review.result | ConvertTo-Json -Depth 100
+# After reviewing the recipe, approve the same import.
+& $ctl import-workspace '.\fleet-ops.json' --name 'Fleet Ops copy' --review $review.result.review
 ```
 
 Export writes a new portable workspace JSON file. It refuses an existing destination. Inspect
@@ -95,27 +100,41 @@ plus the absolute `file_path`. When a profile catalog is checked, `profile_check
 absolute `profiles_path` and sorted `missing_ssh_profiles`. The field is null when inspection
 skips the catalog.
 
-Import saves a new catalog entry with the name from the file unless you supply `--name`. It
-refuses an existing name. A workspace can be imported before its SSH profiles are available.
-Import saves the launch recipe for later use. Export and import return `name`, the absolute
-`file_path`, `tab_count`, and `pane_count` in the JSON reply. Both use the local workspace catalog
-under `W11TERM_DATA_DIR` when set, or the app’s normal data directory.
+Import first returns `applied: false`, a `review` token, and the validated `recipe` that would
+be saved. Review the local executable, arguments and working directory, recording paths, and
+any SSH startup commands or connection options in the recipe. `resolved_ssh_profiles` gives the
+target and ordered jump hosts for available referenced profiles. `profile_check` reports any
+missing profiles. The preview reads only the workspace file and the profile catalog.
+
+Repeat the same command with `--review TOKEN` to save a new catalog entry. The token binds the
+source and destination paths, the name, the recipe after remapping, and the referenced profile
+settings. If those change, preview the import again. The confirmed reply has `applied: true`.
+The name defaults to the one from the file, and confirmation refuses an existing name. You can
+save a workspace before its SSH profiles are available and open it separately when it is ready.
+Export and import return `name`, the absolute `file_path`, `tab_count`, and `pane_count`. Import
+also returns `workspace_catalog_path`. The catalog is under `W11TERM_DATA_DIR` when set, or the
+app’s normal data directory.
 
 Use `--replace OLD NEW` on inspect or import to map a saved SSH profile name to a name in the
 destination catalog. Repeat it for each source name. The default profile catalog supplies the
 replacement targets unless you pass `--profiles PATH`. Both commands report the resulting
 `profile_check` and a `profile_remap` with the `replacements` object and `updated_panes` count.
-Import also reports `profile_check` when you pass `--profiles` on its own.
+Confirmation retains `profile_check` when `--profiles` or `--replace` was supplied.
 
 ```powershell
 & $ctl inspect-workspace-file '.\fleet-ops.json' --profiles '.\profiles.json' --replace 'Build old' 'Build here'
-& $ctl import-workspace '.\fleet-ops.json' --name 'Fleet Ops copy' --profiles '.\profiles.json' --replace 'Build old' 'Build here'
+$review = & $ctl import-workspace '.\fleet-ops.json' --name 'Fleet Ops copy' --profiles '.\profiles.json' --replace 'Build old' 'Build here' | ConvertFrom-Json
+$review.result | ConvertTo-Json -Depth 100
+# After reviewing the remapped recipe, approve with the same options.
+& $ctl import-workspace '.\fleet-ops.json' --name 'Fleet Ops copy' --profiles '.\profiles.json' --replace 'Build old' 'Build here' --review $review.result.review
 ```
 
 The mapping applies to every reference to the source name, even when that name exists in the
 destination catalog. Each replacement must be a saved SSH profile, and startup commands and
 durable sessions keep their existing host and account checks. An invalid mapping prevents the
 whole import. The original JSON file remains available for use on another machine.
+
+## Panes and terminal input
 
 `resize` routes to the window that owns the pane, including after a live tab transfer. Closing one window leaves the process pipe and the remaining windows’ sessions accessible.
 

@@ -877,6 +877,8 @@ Choose **Manage… → Export workspace…** to save one workspace as a JSON fil
 
 Run `w11term --import-workspace "shared desk.json"` to open the same review directly. Add `--profiles PATH` to pick the profile catalog used by the review. The new window starts on Workspaces, and saving adds the reviewed layout to the catalog for a separate launch.
 
+Use `w11term-cli import-workspace "shared desk.json"` to review the structured launch recipe offline. Repeat with the returned `--review` token and the same options to save it. [CLI workspace import](CONTROL.md#portable-workspace-files)
+
 If an SSH profile was renamed or removed, choose **Manage… → Repair SSH profiles…**. Choose a saved profile for each missing name you want to replace. A choice applies to every pane that refers to that name. Startup commands and durable sessions still require compatible SSH accounts. The repaired layout takes effect the next time you open it.
 
 Existing catalogs load automatically. Saving or editing a workspace writes catalog version 2, which requires a build with workspace management support.
