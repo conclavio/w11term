@@ -6,12 +6,12 @@ use tokio::sync::oneshot;
 
 const FORMAT: &str = include_str!("network.gotmpl");
 const LIST_FORMAT: &str = include_str!("network_list.gotmpl");
-const MAX_OUTPUT: usize = 384 * 1024;
+pub(super) const MAX_OUTPUT: usize = 384 * 1024;
 const MAX_NETWORKS: usize = 2_048;
 const MAX_ENDPOINTS: usize = 1024;
 const MAX_SUBNETS: usize = 64;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DockerNetworkId(String);
 
 impl DockerNetworkId {
@@ -37,6 +37,7 @@ pub struct DockerNetworkRow {
     pub driver: String,
     pub scope: String,
     pub compose_project: String,
+    pub compose_network: String,
 }
 
 #[derive(Deserialize)]
@@ -46,6 +47,8 @@ struct NetworkRecord {
     driver: String,
     scope: String,
     compose_project: String,
+    #[serde(default)]
+    compose_network: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,14 +91,9 @@ impl Target {
         self,
         cancel: oneshot::Receiver<()>,
     ) -> Result<Vec<DockerNetworkRow>> {
-        let template: String = LIST_FORMAT.lines().map(str::trim).collect();
-        let command = format!(
-            "LC_ALL=C docker network ls --no-trunc --format {}",
-            triage::quote(&template)
-        );
         let bytes = self.read_blocking(
             "SSH Docker network list",
-            command,
+            list_command(),
             DEADLINE,
             MAX_OUTPUT,
             cancel,
@@ -119,7 +117,15 @@ impl Target {
     }
 }
 
-fn parse_list(bytes: &[u8]) -> Result<Vec<DockerNetworkRow>> {
+pub(super) fn list_command() -> String {
+    let template: String = LIST_FORMAT.lines().map(str::trim).collect();
+    format!(
+        "LC_ALL=C docker network ls --no-trunc --format {}",
+        triage::quote(&template)
+    )
+}
+
+pub(super) fn parse_list(bytes: &[u8]) -> Result<Vec<DockerNetworkRow>> {
     let text = std::str::from_utf8(bytes).context("Invalid UTF-8 in Docker network list")?;
     let mut rows = Vec::new();
     let mut ids = HashSet::new();
@@ -141,6 +147,7 @@ fn parse_list(bytes: &[u8]) -> Result<Vec<DockerNetworkRow>> {
             driver: record.driver,
             scope: record.scope,
             compose_project: record.compose_project,
+            compose_network: record.compose_network,
         });
     }
     rows.sort_unstable_by(|left, right| {

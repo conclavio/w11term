@@ -8539,6 +8539,44 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-activity-mode"), "hold").unwrap();
     fs::write(root.join("docker-activity-trace"), []).unwrap();
     fs::write(root.join("docker-activity-live-output"), []).unwrap();
+    fs::write(root.join("docker-compose-activity-live-output"), []).unwrap();
+    let compose_activity = [
+        (
+            "container",
+            selected.as_str(),
+            "web",
+            "edge-prod",
+            "gateway",
+        ),
+        (
+            "container",
+            sibling.as_str(),
+            "web-shadow",
+            "edge-prod",
+            "worker",
+        ),
+        (
+            "container",
+            sibling.as_str(),
+            "staging-worker",
+            "edge-prod-staging",
+            "worker",
+        ),
+        ("volume", "edge_data", "edge_data", "edge-prod", "worker"),
+    ];
+    fs::write(
+        root.join("docker-compose-activity"),
+        compose_activity
+            .map(|(kind, id, name, project, service)| {
+                json!({
+                    "id": id, "name": name, "kind": kind, "action": "start", "time": 1782864300,
+                    "time_nano": 0, "compose_project": project, "compose_service": service,
+                })
+                .to_string()
+            })
+            .join("\n"),
+    )
+    .unwrap();
     let image_id = format!("sha256:{}", "e".repeat(64));
     let mut activity = vec![json!({
         "id":"edge_data","kind":"volume","scope":"local","action":"mount",
@@ -8571,6 +8609,18 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-processes-trace"), []).unwrap();
     let network_id = "b".repeat(64);
     let unused_network_id = format!("{}c", "b".repeat(63));
+    fs::write(root.join("docker-compose-resources-mode"), "hold").unwrap();
+    let resource_rows = [
+        json!({"id":selected,"project":"edge-prod","network_ids":[network_id],
+            "volumes":[{"name":"edge_data","driver":"local"},{"name":"edge_data","driver":"local"}]}),
+        json!({"id":sibling,"project":"edge-prod","network_ids":[network_id,""],
+            "volumes":[{"name":"edge_data","driver":"local"},{"name":"backup-00","driver":"local"}]}),
+    ];
+    fs::write(
+        root.join("docker-compose-resources"),
+        resource_rows.map(|row| row.to_string()).join("\n"),
+    )
+    .unwrap();
     fs::write(root.join("docker-network-id"), &network_id).unwrap();
     fs::write(root.join("docker-network-unused-id"), &unused_network_id).unwrap();
     fs::write(root.join("docker-network-mode"), "hold").unwrap();
@@ -8578,7 +8628,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-networks-mode"), "hold").unwrap();
     let networks = [
         json!({"id":network_id,"name":"bridge","driver":"bridge","scope":"local","compose_project":""}),
-        json!({"id":unused_network_id,"name":"spare-net","driver":"bridge","scope":"local","compose_project":"edge-prod"}),
+        json!({"id":unused_network_id,"name":"spare-net","driver":"bridge","scope":"local","compose_project":"edge-prod","compose_network":"internal-net"}),
         json!({"id":"abcdef0123456789swarm1234","name":"shared-net","driver":"overlay","scope":"swarm","compose_project":""}),
     ];
     fs::write(
@@ -8861,7 +8911,9 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             "list mixed",
             "inspect mixed",
             "list replaced",
-            "inspect replaced"
+            "inspect replaced",
+            "list replaced",
+            "list replaced",
         ]
     );
     let disk_trace = fs::read_to_string(root.join("docker-disk-usage-trace")).unwrap();
@@ -8945,6 +8997,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     let expected_networks = [
         &network_id,
         &network_id,
+        &network_id,
         &unused_network_id,
         &network_id,
         &network_id,
@@ -8965,7 +9018,17 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             mode
         })
         .collect();
-    assert_eq!(network_queries, ["hold", "invalid"]);
+    assert_eq!(network_queries, ["compose", "hold", "invalid"]);
+    let attachment_reads: Vec<_> = live_trace
+        .lines()
+        .filter_map(|line| line.strip_prefix("compose-resources "))
+        .map(|line| {
+            let (channel, mode) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            mode
+        })
+        .collect();
+    assert_eq!(attachment_reads, ["hold", "invalid"]);
     let compose_trace = fs::read_to_string(root.join("docker-compose-logs-trace")).unwrap();
     let mut queries: Vec<_> = compose_trace
         .lines()
@@ -9040,6 +9103,26 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         })
         .collect();
     assert_eq!(live_activity_channels.len(), 2);
+    let compose_activity_scopes: Vec<_> = live
+        .lines()
+        .filter_map(|line| line.strip_prefix("compose-activity "))
+        .map(|line| {
+            let (channel, scope) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            scope
+        })
+        .collect();
+    assert_eq!(compose_activity_scopes, ["project", "worker"]);
+    let compose_follow: Vec<_> = live
+        .lines()
+        .filter_map(|line| line.strip_prefix("compose-activity-follow "))
+        .collect();
+    let (channel, query) = compose_follow[0].split_once(' ').unwrap();
+    assert_eq!(compose_follow.len(), 1);
+    assert_eq!(query, "1h worker");
+    assert_ne!(channel, shell);
+    assert!(live.lines().any(|line| line == format!("term {channel}")));
+    assert!(live.lines().any(|line| line == format!("close {channel}")));
     let volumes = fs::read_to_string(root.join("docker-volume-trace")).unwrap();
     let volume_calls: Vec<_> = volumes
         .lines()
@@ -9052,6 +9135,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     assert_eq!(
         volume_calls,
         [
+            "edge_data",
             "edge_data",
             "edge_data",
             "edge_data",
@@ -9072,7 +9156,10 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             mode
         })
         .collect();
-    assert_eq!(volume_catalog_calls, ["ok", "ok", "hold", "invalid"]);
+    assert_eq!(
+        volume_catalog_calls,
+        ["compose", "ok", "ok", "hold", "invalid"]
+    );
     let image_trace = fs::read_to_string(root.join("docker-image-trace")).unwrap();
     let image_calls: Vec<_> = image_trace
         .lines()

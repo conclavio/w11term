@@ -1,6 +1,7 @@
 use super::*;
+use std::collections::HashMap;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Network,
     Volume,
@@ -25,7 +26,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Id {
     Network(DockerNetworkId),
     Volume(DockerVolumeName),
@@ -44,6 +45,7 @@ impl Id {
 
 pub enum Edit {
     Filter(String),
+    ResourceKind(Kind),
     UntaggedOnly(bool),
     Page(usize),
     Open(Id),
@@ -56,6 +58,14 @@ enum Row {
 }
 
 impl Row {
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Network(_) => Kind::Network,
+            Self::Volume(_) => Kind::Volume,
+            Self::Image(_) => Kind::Image,
+        }
+    }
+
     fn id(&self) -> Id {
         match self {
             Self::Network(row) => Id::Network(row.id.clone()),
@@ -97,7 +107,7 @@ impl Row {
                 &row.driver,
                 &row.scope,
                 &row.compose_project,
-                "",
+                &row.compose_network,
             ],
             Self::Volume(row) => [
                 self.name(),
@@ -150,6 +160,10 @@ impl Row {
                 summary.push_str(" · Compose ");
                 summary.push_str(project);
             }
+            if !alias.is_empty() {
+                summary.push_str(" · Network ");
+                summary.push_str(alias);
+            }
             return summary;
         }
         let mut parts = Vec::new();
@@ -197,6 +211,65 @@ enum Origin {
     Containers,
     ActivityDetails,
     ActivityVolume(DockerVolumeName),
+    ComposeProject(String),
+}
+
+struct ComposeReport {
+    checked: usize,
+    candidates: usize,
+    moved: usize,
+    unresolved: usize,
+    usage: HashMap<Id, ComposeResourceUse>,
+}
+
+impl ComposeReport {
+    fn separate(resources: ComposeResources) -> (Vec<Row>, Self) {
+        let rows_with_usage = resources
+            .networks
+            .into_iter()
+            .map(|(row, usage)| (Row::Network(row), usage))
+            .chain(
+                resources
+                    .volumes
+                    .into_iter()
+                    .map(|(row, usage)| (Row::Volume(row), usage)),
+            );
+        let mut rows = Vec::new();
+        let mut usage = HashMap::new();
+        for (row, links) in rows_with_usage {
+            usage.insert(row.id(), links);
+            rows.push(row);
+        }
+        (
+            rows,
+            Self {
+                checked: resources.checked,
+                candidates: resources.candidates,
+                moved: resources.moved,
+                unresolved: resources.unresolved,
+                usage,
+            },
+        )
+    }
+
+    fn caption(&self) -> String {
+        let mut text = format!(
+            "{} of {} project containers checked",
+            self.checked, self.candidates
+        );
+        if self.moved > 0 {
+            text.push_str(&format!(" · {} with a changed project label", self.moved));
+        }
+        if self.unresolved > 0 {
+            let noun = if self.unresolved == 1 {
+                "attachment"
+            } else {
+                "attachments"
+            };
+            text.push_str(&format!(" · {} unresolved {noun}", self.unresolved));
+        }
+        text
+    }
 }
 
 pub(super) struct Panel {
@@ -205,6 +278,7 @@ pub(super) struct Panel {
     visit: Arc<()>,
     requested: bool,
     snapshot: Option<Vec<Row>>,
+    compose_report: Option<ComposeReport>,
     error: Option<String>,
     query: String,
     untagged_only: bool,
@@ -220,11 +294,19 @@ impl Panel {
             visit: Arc::new(()),
             requested: true,
             snapshot: None,
+            compose_report: None,
             error: None,
             query: String::new(),
             untagged_only: false,
             page: 0,
             detail: None,
+        }
+    }
+
+    pub fn from_compose_project(project: String) -> Self {
+        Self {
+            origin: Origin::ComposeProject(project),
+            ..Self::new(Kind::Network)
         }
     }
 
@@ -259,6 +341,9 @@ impl Panel {
             (_, None) if matches!(self.origin, Origin::ActivityVolume(_)) => {
                 "Current Docker volume"
             }
+            (_, None) if matches!(self.origin, Origin::ComposeProject(_)) => {
+                "Compose project resources"
+            }
             (Kind::Network, None) => "Docker networks",
             (Kind::Volume, None) => "Docker volumes",
             (Kind::Image, None) => "Docker images",
@@ -270,6 +355,9 @@ impl Panel {
             (_, Some(Detail::Network(_))) => "Refresh Docker network",
             (_, Some(Detail::Volume(_))) => "Refresh Docker volume",
             (_, Some(Detail::Image(image))) => image.refresh_label(),
+            (_, None) if matches!(self.origin, Origin::ComposeProject(_)) => {
+                "Refresh Compose resources"
+            }
             (Kind::Network, None) => "Refresh Docker networks",
             (Kind::Volume, None) => "Refresh Docker volumes",
             (Kind::Image, None) => "Refresh Docker images",
@@ -283,6 +371,8 @@ impl Panel {
                 "Back to Docker activity"
             }
             (Origin::ActivityVolume(_), Some(_)) => "Back to volume lookup",
+            (Origin::ComposeProject(_), None) => "Back to project containers",
+            (Origin::ComposeProject(_), Some(_)) => "Back to Compose resources",
             (_, Some(Detail::Network(_))) => "Back to Docker networks",
             (_, Some(Detail::Volume(_))) => "Back to Docker volumes",
             (_, Some(Detail::Image(_))) => "Back to Docker images",
@@ -357,10 +447,16 @@ impl Panel {
                 .then(|| Request::ContainerNetwork(detail.id.clone())),
             Some(Detail::Volume(detail)) => detail.next_request(),
             Some(Detail::Image(detail)) => detail.next_request(),
-            None => std::mem::take(&mut self.requested).then_some(match self.kind {
-                Kind::Network => Request::DockerNetworks,
-                Kind::Volume => Request::DockerVolumes,
-                Kind::Image => Request::DockerImages,
+            None => std::mem::take(&mut self.requested).then(|| {
+                if let Origin::ComposeProject(project) = &self.origin {
+                    Request::ComposeResources(project.clone())
+                } else {
+                    match self.kind {
+                        Kind::Network => Request::DockerNetworks,
+                        Kind::Volume => Request::DockerVolumes,
+                        Kind::Image => Request::DockerImages,
+                    }
+                }
             }),
         }
     }
@@ -378,6 +474,20 @@ impl Panel {
                 Detail::Volume(detail) => detail.finish(request, result),
                 Detail::Image(detail) => detail.finish(request, result),
                 _ => {}
+            }
+            return;
+        }
+        if let Origin::ComposeProject(project) = &self.origin {
+            if matches!(request, Request::ComposeResources(requested) if requested == project) {
+                match result {
+                    Ok(Data::ComposeResources(resources)) => {
+                        let (rows, report) = ComposeReport::separate(resources);
+                        self.compose_report = Some(report);
+                        self.set_rows(rows);
+                    }
+                    Err(error) => self.error = Some(error),
+                    _ => {}
+                }
             }
             return;
         }
@@ -399,6 +509,10 @@ impl Panel {
             }
             _ => return,
         };
+        self.set_rows(rows);
+    }
+
+    fn set_rows(&mut self, rows: Vec<Row>) {
         self.snapshot = Some(rows);
         self.error = None;
         self.set_page(self.page);
@@ -411,6 +525,15 @@ impl Panel {
         match edit {
             Edit::Filter(query) if self.query != query => {
                 self.query = query;
+                self.page = 0;
+            }
+            Edit::ResourceKind(kind)
+                if matches!(self.origin, Origin::ComposeProject(_))
+                    && matches!(kind, Kind::Network | Kind::Volume)
+                    && !pending
+                    && self.kind != kind =>
+            {
+                self.kind = kind;
                 self.page = 0;
             }
             Edit::UntaggedOnly(checked)
@@ -439,6 +562,9 @@ impl Panel {
     fn matches(&self) -> impl Iterator<Item = &Row> {
         let query = self.query.to_lowercase();
         self.snapshot.iter().flatten().filter(move |row| {
+            if row.kind() != self.kind {
+                return false;
+            }
             if let Origin::ActivityVolume(name) = &self.origin {
                 return matches!(row, Row::Volume(row) if &row.name == name);
             }
@@ -460,6 +586,7 @@ impl Panel {
         }
         let singular = self.kind.singular();
         let plural = self.kind.plural();
+        let busy = pending || self.requested;
         let search = self.visit.clone();
         let lookup = match &self.origin {
             Origin::ActivityVolume(name) => Some(name),
@@ -487,6 +614,44 @@ impl Panel {
                     })),
             )
         }];
+        if let Origin::ComposeProject(project) = &self.origin {
+            let visit = self.visit.clone();
+            fields.insert(
+                0,
+                KeyedView::new(
+                    "compose-resource-project",
+                    detail(project, "Compose project"),
+                ),
+            );
+            fields.insert(
+                1,
+                KeyedView::new(
+                    "compose-resource-type",
+                    ComboBox::new()
+                        .automation_name("Compose resource type")
+                        .items_source(["Networks", "Volumes"])
+                        .selected_index(Some(usize::from(self.kind == Kind::Volume)))
+                        .is_enabled(!busy)
+                        .on_selection_changed(ctx.callback(move |index| {
+                            let kind = match index {
+                                Some(0) => Kind::Network,
+                                Some(1) => Kind::Volume,
+                                _ => return Message::ControlIdle,
+                            };
+                            message(Action::DockerCatalog(
+                                visit.clone(),
+                                Edit::ResourceKind(kind),
+                            ))
+                        })),
+                ),
+            );
+            if let Some(report) = &self.compose_report {
+                fields.push(KeyedView::new(
+                    "compose-resources-coverage",
+                    caption(&report.caption()),
+                ));
+            }
+        }
         if matches!(self.kind, Kind::Image) {
             let visit = self.visit.clone();
             fields.push(KeyedView::new(
@@ -503,11 +668,14 @@ impl Panel {
                     .content("Untagged only"),
             ));
         }
-        let busy = pending || self.requested;
         if busy {
             fields.push(KeyedView::new(
                 "loading",
-                caption(&format!("Reading Docker {plural}…")),
+                caption(&if matches!(self.origin, Origin::ComposeProject(_)) {
+                    "Reading Compose resources…".to_owned()
+                } else {
+                    format!("Reading Docker {plural}…")
+                }),
             ));
         }
         if let Some(error) = &self.error {
@@ -534,7 +702,14 @@ impl Panel {
         }
         fields.push(KeyedView::new(
             "docker-catalog-count",
-            caption(&format!("{} of {} {plural}", rows.len(), snapshot.len())),
+            caption(&format!(
+                "{} of {} {plural}",
+                rows.len(),
+                snapshot
+                    .iter()
+                    .filter(|row| row.kind() == self.kind)
+                    .count()
+            )),
         ));
         let pages = rows.len().div_ceil(PAGE);
         if pages > 1 {
@@ -576,6 +751,25 @@ impl Panel {
                     let visit = self.visit.clone();
                     let id = row.id();
                     let name = row.display_name(&query);
+                    let mut subtitle = row.subtitle();
+                    if let Some(usage) = self
+                        .compose_report
+                        .as_ref()
+                        .and_then(|report| report.usage.get(&id))
+                    {
+                        if usage.project_label {
+                            subtitle.push_str(" · Project label");
+                        } else {
+                            subtitle.push_str(" · From container attachments");
+                        }
+                        let noun = if usage.containers == 1 {
+                            "container"
+                        } else {
+                            "containers"
+                        };
+                        subtitle
+                            .push_str(&format!(" · {} project {noun} attached", usage.containers));
+                    }
                     KeyedView::new(
                         format!("docker-catalog-{singular}:{}", id.as_str()),
                         Button::new()
@@ -591,7 +785,7 @@ impl Panel {
                                     Edit::Open(id.clone()),
                                 ))
                             }))
-                            .content(detail(&name, &diagnostics::safe_text(&row.subtitle()))),
+                            .content(detail(&name, &diagnostics::safe_text(&subtitle))),
                     )
                 }),
         );

@@ -1,9 +1,12 @@
 {{ $action := printf "%s" .Action }}
+{{ $kind := printf "%s" .Type }}
 {
   "id":{{json .Actor.ID}},
   "kind":{{json .Type}},
   "name":{{json (index .Actor.Attributes "name")}},
   "scope":{{json .Scope}},
+  "compose_project":{{if eq $kind "container"}}{{json (index .Actor.Attributes "com.docker.compose.project")}}{{else}}null{{end}},
+  "compose_service":{{if eq $kind "container"}}{{json (index .Actor.Attributes "com.docker.compose.service")}}{{else}}null{{end}},
   "action":{{if or (eq $action "health_status: starting") (eq $action "health_status: healthy") (eq $action "health_status: unhealthy")}}{{json $action}}{{else}}{{json (index (split $action ":") 0)}}{{end}},
   "time_nano":{{json .TimeNano}},
   "time":{{json .Time}},

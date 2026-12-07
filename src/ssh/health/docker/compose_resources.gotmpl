@@ -1,0 +1,12 @@
+{{$labels := index .Config "Labels"}}
+{
+  "id":{{json .Id}},
+  "project":{{with $labels}}{{json (index . "com.docker.compose.project")}}{{else}}null{{end}},
+  "network_ids":[{{$first := true}}{{range $network := index .NetworkSettings "Networks"}}{{if $network}}
+    {{if $first}}{{$first = false}}{{else}},{{end}}{{json (index $network "NetworkID")}}
+  {{end}}{{end}}],
+  "volumes":[{{$first := true}}{{range $mount := index . "Mounts"}}{{if eq $mount.Type "volume"}}
+    {{if $first}}{{$first = false}}{{else}},{{end}}
+    {"name":{{json (index $mount "Name")}},"driver":{{json (index $mount "Driver")}}}
+  {{end}}{{end}}]
+}
