@@ -954,6 +954,42 @@ try {
     $null = Wait-Until 'Docker CPU history includes readings over 100 percent' {
         Find-Element "CPU history${dot}Peak 218.75%"
     }
+    [IO.File]::WriteAllText($usageMode, 'ok')
+    $null = Wait-Until 'the current reading falls below the recorded CPU peak' {
+        $usage = Get-DockerDetails 'usage'
+        $usage -and $usage.Contains("CPU${dot}23.75%")
+    }
+    Click-Docker 'Pause live usage'
+    $prefix = "CPU peak${dot}218.75% at "
+    $peak = Wait-Until 'the peak has a Windows-local sample time' {
+        Get-NativeTextLabels | Where-Object { $_.StartsWith($prefix, [StringComparison]::Ordinal) } |
+            Select-Object -First 1
+    }
+    $invariant = [Globalization.CultureInfo]::InvariantCulture
+    $at = [DateTimeOffset]::ParseExact($peak.Substring($prefix.Length), 'yyyy-MM-dd HH:mm:ss zzz', $invariant).ToUniversalTime()
+    $from = $at.AddSeconds(-150).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", $invariant)
+    $until = $at.AddSeconds(149).ToString("yyyy-MM-dd'T'HH:mm:ss'.999999999Z'", $invariant)
+    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-command-windows'), @('', "--since=$from --until=$until"))
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-trace'), '')
+    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-mode'), 'command-window')
+    Click-Docker 'Logs around peak'
+    $menu = [System.Windows.Automation.ControlType]::MenuItem
+    $null = Wait-Until 'memory is also available in the peak menu' { Find-Element 'Memory peak' $menu }
+    Invoke-Button (Wait-Until 'the CPU peak log action' { Find-Element 'CPU peak' $menu })
+    $id = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
+    $null = Wait-Until 'the CPU peak opens the exact container and five-minute time range' {
+        (Get-ContainerLog) -like '*command window docker stderr*' -and
+            (Read-LiveLogTrace (Join-Path $fixture 'log-history-trace') | Where-Object {
+                $_.EndsWith(" docker container logs --timestamps --since=$from --until=$until -- $id", [StringComparison]::Ordinal)
+            })
+    }
+    Assert-LiveShell 'shell-during-docker-peak-logs/'
+    Click-Docker 'Back to container details'
+    $null = Wait-Until 'going back restores the paused history and its original peak time' {
+        $usage = Get-DockerDetails 'usage'
+        $usage -and $usage.Contains("Paused${dot}") -and (Find-Element $peak)
+    }
+    [IO.File]::Delete((Join-Path $fixture 'log-history-mode'))
     Click-Docker 'Back to project containers'
     $null = Wait-Until 'return from inspection keeps the project filter' {
         $filter = Find-Element 'Filter project containers'

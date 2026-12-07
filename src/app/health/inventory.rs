@@ -329,6 +329,7 @@ pub enum Action {
     InspectMainProcess(Arc<()>, ServiceMainProcess),
     BrowseMainProcessDirectory(Arc<()>),
     MonitorContainerUsage(Arc<()>, bool),
+    OpenContainerUsageLogs(Arc<()>, LogRange),
     OpenContainerHealthChecks(Arc<()>),
     SelectContainerHealthCheck(Arc<()>, usize),
     OpenContainerEvents(Arc<()>),
@@ -1715,6 +1716,7 @@ impl Browser {
                     self.selected_target_view(&mut body, target, change_allowed, ctx);
                     if target.available()
                         && self.action_review.is_none()
+                        && self.return_browser.is_none()
                         && !self.lists_journal_services()
                     {
                         body.push(KeyedView::new(
@@ -2527,6 +2529,9 @@ impl TerminalApp {
         if let Action::OpenContainerShell(visit) = &action {
             return self.open_container_shell(visit, ctx);
         }
+        if let Action::OpenContainerUsageLogs(visit, range) = &action {
+            return self.open_container_usage_logs(visit, *range);
+        }
         if let Action::SaveContainerFile(visit, path) = &action {
             return self.save_container_file(visit, path, ctx);
         }
@@ -2961,6 +2966,7 @@ impl TerminalApp {
                     && browser.inspection.is_none()
                     && browser.timers.is_none()
                     && browser.action_review.is_none()
+                    && browser.return_browser.is_none()
                     && browser.can_refresh()
                     && !browser.lists_journal_services()
                     && !browser.shows_compose_index()
@@ -3359,6 +3365,47 @@ impl TerminalApp {
             LogSource::Invocation(unit, id, JournalFilter::default()),
             name,
         );
+        self.health.inventory = Some(browser);
+    }
+
+    fn open_container_usage_logs(&mut self, visit: &Arc<()>, range: LogRange) {
+        let Some((target, name)) =
+            self.health
+                .inventory
+                .as_ref()
+                .filter(|browser| {
+                    browser.action_review.is_none()
+                        && browser.return_browser.is_none()
+                        && browser.pending.as_ref().is_none_or(|pending| {
+                            matches!(pending.request, Request::ContainerUsage(_))
+                        })
+                })
+                .and_then(|browser| {
+                    browser
+                        .inspection
+                        .as_ref()?
+                        .container_usage_log_target(visit)
+                })
+        else {
+            return;
+        };
+        let mut parent = self
+            .health
+            .inventory
+            .take()
+            .expect("container inspection is open");
+        parent.pending = None;
+        if let Some(log) = &mut parent.log {
+            log.pause_follow();
+        }
+        let mut browser = Browser {
+            return_browser: Some(Box::new(parent)),
+            return_label: "Back to container details",
+            start_range: Some(range),
+            direct: true,
+            ..Browser::new(Kind::Docker)
+        };
+        browser.select_target_log(target, name);
         self.health.inventory = Some(browser);
     }
 
