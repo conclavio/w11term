@@ -424,6 +424,9 @@ impl server::Handler for Peer {
         if compose_follow_startup::respond(&self.root, command, c, s)? {
             return Ok(());
         }
+        if docker_bounded_logs::respond(&self.root, command, c, s)? {
+            return Ok(());
+        }
         if recent_journal::respond(&self.root, command, c, s)? {
             return Ok(());
         }
@@ -5185,6 +5188,8 @@ mod cancellation;
 mod checksum;
 #[path = "sftp/compose_follow_startup.rs"]
 mod compose_follow_startup;
+#[path = "sftp/docker_bounded_logs.rs"]
+mod docker_bounded_logs;
 #[path = "sftp/dotfiles.rs"]
 mod dotfiles;
 #[path = "sftp/download_folder.rs"]

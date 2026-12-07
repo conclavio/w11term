@@ -461,19 +461,19 @@ impl LogSource {
             let snapshot = match self {
                 Self::Host(scope, filter) => target
                     .journal_snapshot_blocking(scope.journal(&filter), cancel)
-                    .map(log::Snapshot::from_journal),
+                    .map(log::Snapshot::from_recent),
                 Self::Timer(unit, filter) => target
                     .journal_snapshot_blocking(Journal::Timer(&unit, &filter), cancel)
-                    .map(log::Snapshot::from_journal),
+                    .map(log::Snapshot::from_recent),
                 Self::Invocation(unit, id, filter) => target
                     .journal_snapshot_blocking(Journal::Invocation(&unit, &id, &filter), cancel)
-                    .map(log::Snapshot::from_journal),
+                    .map(log::Snapshot::from_recent),
                 Self::Target(InventoryTarget::Service(unit), filter) => target
                     .journal_snapshot_blocking(Journal::Service(&unit, &filter), cancel)
-                    .map(log::Snapshot::from_journal),
+                    .map(log::Snapshot::from_recent),
                 Self::Target(InventoryTarget::Container(id), _) => target
-                    .container_logs_blocking(id, cancel)
-                    .map(|text| log::Snapshot::new(&text)),
+                    .container_log_snapshot_blocking(id, cancel)
+                    .map(log::Snapshot::from_recent),
                 Self::Compose(_) => unreachable!("Compose sources have their own bounded reader"),
             }?;
             Ok((snapshot, Vec::new()))

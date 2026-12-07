@@ -1,5 +1,8 @@
-use super::{ChangeOutcome, ControlAction, LogFollow, LogRange, Target, triage};
-use anyhow::{Context, Result, ensure};
+use super::{
+    ChangeOutcome, ControlAction, LogFollow, LogRange, RecentLogSnapshot, Target, snapshot_tail,
+    triage,
+};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::{collections::HashSet, time::Duration};
 use tokio::sync::oneshot;
@@ -242,15 +245,33 @@ impl Target {
         id: ContainerId,
         cancel: oneshot::Receiver<()>,
     ) -> Result<String> {
-        let bytes = self.read_output(
-            "SSH Docker container logs",
-            id.logs_command(false),
-            DEADLINE,
-            256 * 1024,
-            cancel,
-            true,
-        )?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        Ok(self.container_log_snapshot_blocking(id, cancel)?.text)
+    }
+
+    pub fn container_log_snapshot_blocking(
+        self,
+        id: ContainerId,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<RecentLogSnapshot> {
+        let operation = "SSH Docker container logs";
+        let command = id.logs_command(false);
+        crate::ssh::NETWORK.block_on(async move {
+            let mut output = snapshot_tail::Tail::new(snapshot_tail::RETAINED_BYTES, None, false);
+            let read = self.read_on_connection_into(
+                operation,
+                command,
+                DEADLINE,
+                snapshot_tail::WIRE_BYTES,
+                true,
+                &mut output,
+            );
+            tokio::select! {
+                biased;
+                _ = &mut cancel => bail!("{operation} was canceled"),
+                result = read => result?,
+            }
+            Ok(output.finish_docker().0)
+        })
     }
 
     pub fn container_log_range_blocking(

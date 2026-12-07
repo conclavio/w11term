@@ -379,12 +379,13 @@ impl Snapshot {
         };
         let (body, dropped, shortened) = match destination {
             Destination::Container(id) => {
-                let body = if let Some(range) = range {
-                    Body::Range(target.container_log_range_blocking(id, range, &mut cancel)?)
+                if let Some(range) = range {
+                    let body = target.container_log_range_blocking(id, range, &mut cancel)?;
+                    (Body::Range(body), 0, false)
                 } else {
-                    Body::Text(target.container_logs_blocking(id, cancel)?)
-                };
-                (body, 0, false)
+                    let recent = target.container_log_snapshot_blocking(id, cancel)?;
+                    (Body::Text(recent.text), recent.dropped, recent.shortened)
+                }
             }
             destination => {
                 let journal = match &destination {
@@ -502,6 +503,53 @@ mod tests {
             );
         let legacy_header = Header::read(&mut legacy.as_bytes())?;
         assert_eq!(legacy_header.dropped, 42);
+        assert!(legacy_header.shortened);
+        Ok(())
+    }
+
+    #[test]
+    fn recent_docker_retention_keeps_the_container_identity_and_plain_log_body() -> Result<()> {
+        let id = ContainerId::parse("a".repeat(64))?;
+        let body = "2026-07-10T12:00:00Z first retained\n2026-07-10T12:00:01Z newest retained\n";
+        let mut snapshot = Snapshot {
+            header: Header {
+                endpoint: "dev@example:22".into(),
+                source: format!("{DOCKER_LOGS_SOURCE_PREFIX}{}", id.full()),
+                container_id: Some(id.full().into()),
+                severity: JournalSeverity::All,
+                boot: None,
+                watch_round: None,
+                docker_sample: None,
+                scope: Scope::Recent,
+                clock: Clock::Original,
+                dropped: 23,
+                shortened: true,
+                body_offset: 0,
+            },
+            body: Body::Text(body.into()),
+        };
+        let mut output = Vec::new();
+        snapshot.write(&mut output)?;
+        let output = String::from_utf8(output)?;
+        assert!(output.contains("23 earlier Docker log lines omitted\n"));
+        assert!(output.contains("Incomplete or oversized final Docker log lines omitted\n\n"));
+        let mut input = output.as_bytes();
+        let saved = Header::read(&mut input)?;
+        assert_eq!(saved.scope, Scope::Recent);
+        assert_eq!(saved.container_id.as_deref(), Some(id.full()));
+        assert_eq!(saved.dropped, 23);
+        assert!(saved.shortened);
+        assert_eq!(&output.as_bytes()[saved.body_offset as usize..], input);
+        assert_eq!(input, body.as_bytes());
+
+        let legacy = output
+            .replace(
+                "earlier Docker log lines omitted",
+                "earlier live lines dropped",
+            )
+            .replace(saved.shortened_label(), "Some live lines were shortened");
+        let legacy_header = Header::read(&mut legacy.as_bytes())?;
+        assert_eq!(legacy_header.dropped, 23);
         assert!(legacy_header.shortened);
         Ok(())
     }

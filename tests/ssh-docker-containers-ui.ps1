@@ -1346,7 +1346,26 @@ try {
         $text = Get-ContainerLog
         $text -and $text.Contains('[web] gateway error') -and !$text.Contains('[web-shadow] worker saved') -and
             (Find-Element 'Received logs from 1 of 2 containers') -and
-            ((Get-NativeTextLabels) -like "web-shadow${dot}*project log access denied")
+            ((Get-NativeTextLabels) -like "web-shadow${dot}*project log access denied") -and
+            (Find-Element 'Some log lines were omitted or shortened')
+    }
+    $partialComposeLog = Join-Path $State 'partial-compose-range.txt'
+    Click-Docker ('Save log snapshot' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH log snapshot'
+    $null = Wait-Until 'enter the partial Compose log snapshot path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $partialComposeLog) -or
+            [FixtureDialog]::SetFilename($dialog, $partialComposeLog, 'ssh-log-snapshot.txt')
+    }
+    $null = Wait-Until 'save the partial Compose log snapshot' {
+        [FixtureDialog]::ClickButton($dialog, 1)
+    }
+    $null = Wait-Until 'the partial Compose log snapshot is published' {
+        Test-Path -LiteralPath $partialComposeLog
+    }
+    $savedSearch = & $Cli search-ssh-log $partialComposeLog 'gateway error' | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$savedSearch.ok -or !$savedSearch.result.shortened -or
+        $savedSearch.result.dropped_lines -ne 0 -or $savedSearch.result.matches[0].line -ne 2) {
+        throw 'The saved Compose range lost its incomplete coverage or original merged line positions'
     }
     [IO.File]::WriteAllText($composeMode, 'denied')
     Click-Docker 'Refresh Compose logs'

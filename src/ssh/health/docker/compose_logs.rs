@@ -1,5 +1,12 @@
 use super::{ContainerId, LogRange, Target, triage};
-use crate::ssh::{ConnectionShare, NETWORK, health::log_snapshot::text::label_container_line};
+use crate::ssh::{
+    ConnectionShare, NETWORK,
+    health::{
+        RecentLogSnapshot,
+        log_snapshot::text::label_container_line,
+        snapshot_tail::{Tail, WIRE_BYTES},
+    },
+};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
 use std::{collections::HashSet, fmt::Write, time::Duration};
@@ -130,7 +137,9 @@ impl Target {
         while let Some(result) = jobs.join_next().await {
             let (index, result) = result.context("Reading a project container's logs failed")?;
             match result {
-                Ok(output) => batch.add(index, &sources[index], &output),
+                Ok((output, prior_timestamp)) => {
+                    batch.add(index, &sources[index], output, prior_timestamp);
+                }
                 Err(error) => batch.failed.push((
                     index,
                     ComposeLogFailure {
@@ -152,25 +161,25 @@ async fn read_source(
     source: &ComposeLogSource,
     range: Option<LogRange>,
     deadline: Instant,
-) -> Result<Vec<u8>> {
+) -> Result<(RecentLogSnapshot, Option<DateTime<Utc>>)> {
     let now = Instant::now();
     ensure!(now < deadline, "The project log request timed out");
-    let mut bytes = Vec::new();
+    let mut tail = Tail::new(MAX_BYTES_PER_CONTAINER, Some(COMPOSE_LOG_LINES), true);
     tokio::time::timeout_at(
         deadline.min(now + PER_CONTAINER_DEADLINE),
         triage::read_diagnostic_streams(
             link,
             "SSH Docker project logs",
             source.command(range),
-            MAX_BYTES_PER_CONTAINER,
-            &mut bytes,
+            WIRE_BYTES,
+            &mut tail,
             None,
             true,
         ),
     )
     .await
     .context("Reading this container's logs timed out")??;
-    Ok(bytes)
+    Ok(tail.finish_docker())
 }
 
 type SortKey = (bool, Option<DateTime<Utc>>, usize, usize);
@@ -183,17 +192,25 @@ struct Timeline {
 }
 
 impl Timeline {
-    fn add(&mut self, source_index: usize, source: &ComposeLogSource, output: &[u8]) {
-        let text = String::from_utf8_lossy(output);
-        let skip = text.lines().count().saturating_sub(COMPOSE_LOG_LINES);
-        self.shortened |= skip != 0;
-        let mut last_time = None;
-        for (sequence, line) in text.lines().skip(skip).enumerate() {
+    fn add(
+        &mut self,
+        source_index: usize,
+        source: &ComposeLogSource,
+        output: RecentLogSnapshot,
+        mut last_time: Option<DateTime<Utc>>,
+    ) {
+        self.shortened |= output.dropped != 0 || output.shortened;
+        for (sequence, line) in output.text.lines().enumerate() {
             let (instant, text) = label_container_line(source.name(), line);
             if let Some(instant) = instant {
                 last_time = Some(instant);
             }
-            let order = (last_time.is_none(), last_time, source_index, sequence);
+            let order = (
+                last_time.is_none(),
+                last_time,
+                source_index,
+                output.dropped + sequence,
+            );
             self.entries.push((order, text));
         }
     }
@@ -211,6 +228,7 @@ impl Timeline {
             );
         }
         self.entries.sort_unstable_by_key(|(order, _)| *order);
+        self.shortened |= !self.failed.is_empty();
         let mut text = String::new();
         for (_, entry) in self.entries {
             let _ = writeln!(text, "{entry}");
@@ -246,13 +264,26 @@ mod tests {
         assert!(!command.contains("--tail"));
         assert!(api.command(None).contains("--timestamps --tail=100 -- "));
         let mut timeline = Timeline::default();
-        timeline.add(1, &worker, b"2026-07-01T00:00:00.123456788-07:00 begin\n");
-        timeline.add(
-            0,
-            &api,
-            b"2026-07-01T07:00:00.123456789Z next\n  continuation\n",
-        );
-        timeline.add(1, &worker, b"warning without a timestamp\n");
+        for (index, source, text) in [
+            (1, &worker, "2026-07-01T00:00:00.123456788-07:00 begin\n"),
+            (
+                0,
+                &api,
+                "2026-07-01T07:00:00.123456789Z next\n  continuation\n",
+            ),
+            (1, &worker, "warning without a timestamp\n"),
+        ] {
+            timeline.add(
+                index,
+                source,
+                RecentLogSnapshot {
+                    text: text.into(),
+                    dropped: 0,
+                    shortened: false,
+                },
+                None,
+            );
+        }
         let snapshot = timeline.finish(&[api, worker])?;
         assert_eq!(
             snapshot.text.lines().collect::<Vec<_>>(),
