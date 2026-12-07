@@ -65,6 +65,28 @@ fn unit_name_syntax(name: &str) -> bool {
             .all(|part| part.is_ascii_alphanumeric() || b":-_.@\\".contains(&part))
 }
 
+fn parse_unit_name_list(value: &str, error: &'static str) -> Result<Vec<String>> {
+    // Older systemctl versions print raw names. Newer versions double the
+    // backslashes inside quoted names. Only remove that outer quoting layer.
+    value
+        .split_ascii_whitespace()
+        .map(|word| {
+            let name = match word
+                .strip_prefix('"')
+                .and_then(|word| word.strip_suffix('"'))
+            {
+                Some(quoted) => {
+                    ensure!(quoted.split(r"\\").all(|part| !part.contains('\\')), error);
+                    quoted.replace(r"\\", r"\")
+                }
+                None => word.to_owned(),
+            };
+            ensure!(unit_name_syntax(&name), error);
+            Ok(name)
+        })
+        .collect()
+}
+
 impl ServiceUnit {
     pub(super) fn parse(name: &str) -> Result<Self> {
         ensure!(
