@@ -1221,24 +1221,32 @@ impl server::Handler for Peer {
                 "{c} {mode} {}",
                 ids.join(" ")
             )?;
+            s.channel_success(c)?;
+            if mode == "hold" {
+                return Ok(());
+            }
             let selected_id = if mode == "replaced" {
                 "c".repeat(64)
             } else {
                 selected
             };
+            let (cpu, memory) = match mode.as_str() {
+                "live" => ("128.50%", "64MiB / 128MiB"),
+                "export" => ("64.25%", "32MiB / 64MiB"),
+                _ => ("218.75%", "32MiB / 64MiB"),
+            };
             let primary = json!({
-                "ID": selected_id, "CPUPerc": "218.75%", "MemUsage": "32MiB / 64MiB",
+                "ID": selected_id, "CPUPerc": cpu, "MemUsage": memory,
                 "MemPerc": "50.00%", "NetIO": "--", "BlockIO": "--", "PIDs": "7"
             });
             let mut output = format!("{primary}\n");
-            if ids.len() == 2 && mode == "ok" {
+            if ids.len() == 2 && matches!(mode.as_str(), "ok" | "live" | "export") {
                 let peer = json!({
                     "ID": sibling, "CPUPerc": "23.75%", "MemUsage": "1.25GiB / 4GiB",
                     "MemPerc": "31.25%", "NetIO": "--", "BlockIO": "--", "PIDs": "1"
                 });
                 output.insert_str(0, &format!("{peer}\n"));
             }
-            s.channel_success(c)?;
             s.data(c, output.into_bytes())?;
             s.exit_status_request(c, 0)?;
             s.eof(c)?;

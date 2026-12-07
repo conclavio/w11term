@@ -1,34 +1,15 @@
-use super::*;
+use super::{docker_usage_poll::Poll, *};
 use chrono::Local;
+use w11term::ssh::health::saved::docker_usage::Sort;
+
+mod export;
 
 pub(super) const TITLE: &str = "Docker container usage";
-
-#[derive(Clone, Copy)]
-enum Sort {
-    Cpu,
-    Memory,
-    MemoryLimit,
-}
-
-impl Sort {
-    const OPTIONS: [(Self, &'static str); 3] = [
-        (Self::Cpu, "CPU usage"),
-        (Self::Memory, "Memory used"),
-        (Self::MemoryLimit, "Memory limit usage"),
-    ];
-
-    fn value(self, reading: &ContainerUsage) -> Option<u64> {
-        match self {
-            Self::Cpu => reading.cpu_basis_points(),
-            Self::Memory => reading.memory_used_bytes(),
-            Self::MemoryLimit => reading.memory_basis_points(),
-        }
-    }
-}
 
 pub(super) struct Panel {
     subjects: Vec<(ContainerId, String)>,
     requested: bool,
+    poll: Poll,
     snapshot: Option<ContainerUsageSnapshot>,
     error: Option<String>,
     sort: usize,
@@ -39,6 +20,7 @@ impl Panel {
         Self {
             requested: (1..=CONTAINER_USAGE_LIMIT).contains(&subjects.len()),
             subjects,
+            poll: Poll::default(),
             snapshot: None,
             error: None,
             sort: 0,
@@ -49,8 +31,16 @@ impl Panel {
         self.requested = (1..=CONTAINER_USAGE_LIMIT).contains(&self.subjects.len());
     }
 
+    pub fn monitor(&mut self, enabled: bool) {
+        let enabled = enabled && (1..=CONTAINER_USAGE_LIMIT).contains(&self.subjects.len());
+        self.poll.set_enabled(enabled, Instant::now());
+        if !enabled {
+            self.requested = false;
+        }
+    }
+
     pub(super) fn next_request(&mut self) -> Option<Request> {
-        std::mem::take(&mut self.requested).then(|| {
+        (std::mem::take(&mut self.requested) || self.poll.due(Instant::now())).then(|| {
             Request::ContainerUsageSnapshot(
                 self.subjects.iter().map(|(id, _)| id.clone()).collect(),
             )
@@ -58,6 +48,7 @@ impl Panel {
     }
 
     pub(super) fn finish(&mut self, result: Result<Data, String>) {
+        self.poll.finished(Instant::now());
         match result {
             Ok(Data::ContainerUsageSnapshot(snapshot)) => {
                 self.snapshot = Some(snapshot);
@@ -81,7 +72,30 @@ impl Panel {
             .find_map(|(candidate, name)| (candidate == id).then_some(name.as_str()))
     }
 
-    pub fn fields(&self, browser: &Browser, ctx: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
+    fn ranked_rows(&self, snapshot: &ContainerUsageSnapshot) -> Vec<&(ContainerId, String)> {
+        let metric = Sort::OPTIONS[self.sort].0;
+        let mut rows: Vec<_> = self.subjects.iter().collect();
+        let value = |id| {
+            snapshot
+                .readings
+                .get(id)
+                .and_then(|reading| metric.live_value(reading))
+        };
+        rows.sort_unstable_by(|(left_id, left_name), (right_id, right_name)| {
+            value(right_id)
+                .cmp(&value(left_id))
+                .then_with(|| left_name.cmp(right_name))
+                .then_with(|| left_id.full().cmp(right_id.full()))
+        });
+        rows
+    }
+
+    pub fn fields(
+        &self,
+        browser: &Browser,
+        can_save: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Vec<KeyedView> {
         if self.subjects.len() > CONTAINER_USAGE_LIMIT {
             return vec![KeyedView::new(
                 "limit",
@@ -91,6 +105,63 @@ impl Panel {
             )];
         }
         let mut fields = Vec::new();
+        let visit = browser.visit.clone();
+        let live = self.poll.enabled();
+        let (label, action) = if live {
+            ("Pause live", "Pause live Docker comparison")
+        } else {
+            ("Start live", "Start live Docker comparison")
+        };
+        let monitor = Button::new()
+            .style(ButtonStyle::Subtle)
+            .grid_column(1)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .automation_name(action)
+            .on_click(
+                ctx.callback(move |_| message(Action::MonitorDockerUsage(visit.clone(), !live))),
+            )
+            .content(label);
+        let sort: View = if self.snapshot.is_some() {
+            let visit = browser.visit.clone();
+            ComboBox::new()
+                .automation_name("Sort Docker usage")
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .items_source(Sort::OPTIONS.map(|(_, label)| label))
+                .selected_index(Some(self.sort))
+                .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                    index.map_or(Message::ControlIdle, |index| {
+                        message(Action::SortDockerUsage(visit.clone(), index))
+                    })
+                }))
+                .into()
+        } else {
+            View::empty()
+        };
+        let save = if self.snapshot.is_some() {
+            const LABEL: &str = "Save Docker usage snapshot";
+            let visit = browser.visit.clone();
+            title_tools::button(LABEL)
+                .grid_column(2)
+                .width(32.0)
+                .is_enabled(can_save)
+                .on_click(
+                    ctx.callback(move |_| message(Action::SaveDockerUsageSnapshot(visit.clone()))),
+                )
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e81c}")
+                        .tooltip_with(title_tools::below(LABEL)),
+                )
+        } else {
+            View::empty()
+        };
+        fields.push(KeyedView::new(
+            "controls",
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Auto, GridLength::Auto])
+                .column_spacing(6.0)
+                .children((sort, monitor, save)),
+        ));
         if self.requested || browser.pending() {
             fields.push(KeyedView::new("loading", caption("Reading Docker usage…")));
         }
@@ -106,49 +177,19 @@ impl Panel {
         let Some(snapshot) = &self.snapshot else {
             return fields;
         };
-        let visit = browser.visit.clone();
-        fields.extend([
-            KeyedView::new(
-                "coverage",
-                caption(&format!(
-                    "Usage reported for {} of {} containers · {}",
-                    snapshot.readings.len(),
-                    self.subjects.len(),
-                    snapshot
-                        .sampled_at
-                        .with_timezone(&Local)
-                        .format("%Y-%m-%d %H:%M:%S %:z"),
-                )),
-            ),
-            KeyedView::new(
-                "sort",
-                ComboBox::new()
-                    .automation_name("Sort Docker usage")
-                    .horizontal_alignment(HorizontalAlignment::Left)
-                    .items_source(Sort::OPTIONS.map(|(_, label)| label))
-                    .selected_index(Some(self.sort))
-                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                        index.map_or(Message::ControlIdle, |index| {
-                            message(Action::SortDockerUsage(visit.clone(), index))
-                        })
-                    })),
-            ),
-        ]);
-        let metric = Sort::OPTIONS[self.sort].0;
-        let mut rows: Vec<_> = self.subjects.iter().collect();
-        let value = |id| {
-            snapshot
-                .readings
-                .get(id)
-                .and_then(|reading| metric.value(reading))
-        };
-        rows.sort_unstable_by(|(left_id, left_name), (right_id, right_name)| {
-            value(right_id)
-                .cmp(&value(left_id))
-                .then_with(|| left_name.cmp(right_name))
-                .then_with(|| left_id.full().cmp(right_id.full()))
-        });
-        fields.extend(rows.into_iter().map(|(id, name)| {
+        fields.push(KeyedView::new(
+            "coverage",
+            caption(&format!(
+                "Usage reported for {} of {} containers · {}",
+                snapshot.readings.len(),
+                self.subjects.len(),
+                snapshot
+                    .sampled_at
+                    .with_timezone(&Local)
+                    .format("%Y-%m-%d %H:%M:%S %:z"),
+            )),
+        ));
+        fields.extend(self.ranked_rows(snapshot).into_iter().map(|(id, name)| {
             let name = diagnostics::safe_text(name);
             let summary = snapshot.readings.get(id).map_or_else(
                 || "No usage reported".into(),

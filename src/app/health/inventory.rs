@@ -39,6 +39,7 @@ mod container_volume;
 mod docker_activity;
 mod docker_catalog;
 mod docker_disk_usage;
+mod docker_usage_poll;
 mod docker_usage_ranking;
 mod history;
 mod inspection;
@@ -314,6 +315,8 @@ pub enum Action {
     DockerDiskUsage(Arc<()>, docker_disk_usage::Edit),
     OpenDockerUsageRanking(Arc<()>),
     SortDockerUsage(Arc<()>, usize),
+    MonitorDockerUsage(Arc<()>, bool),
+    SaveDockerUsageSnapshot(Arc<()>),
     OpenDockerCatalog(Arc<()>, docker_catalog::Kind),
     DockerCatalog(Arc<()>, docker_catalog::Edit),
     OpenDockerActivity(Arc<()>),
@@ -1340,6 +1343,16 @@ impl Browser {
         self.pending.is_some()
     }
 
+    fn reading_docker_usage(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| matches!(pending.request, Request::ContainerUsageSnapshot(_)))
+    }
+
+    fn can_inspect_target(&self) -> bool {
+        self.can_refresh() || self.reading_docker_usage()
+    }
+
     pub(super) fn handle_identity(&self, owner: &Arc<()>) -> Option<(NonZeroU32, u64)> {
         self.inspection.as_ref()?.handle_identity(owner)
     }
@@ -1684,7 +1697,7 @@ impl Browser {
             return body;
         }
         if let Some(usage) = &self.docker_usage_ranking {
-            body.extend(usage.fields(self, ctx));
+            body.extend(usage.fields(self, can_save, ctx));
             return body;
         }
         if let Some(catalog) = &self.docker_catalog {
@@ -2420,13 +2433,14 @@ impl Browser {
         let target = target.clone();
         let action = ctx.callback(move |_| message(Action::Inspect(visit.clone(), target.clone())));
         let label = format!("Inspect {noun} {name}");
+        let enabled = self.can_inspect_target();
         if icon {
             title_tools::button(&label)
                 .grid_column(1)
                 .width(32.0)
                 .height(32.0)
                 .vertical_alignment(VerticalAlignment::Center)
-                .is_enabled(self.can_refresh())
+                .is_enabled(enabled)
                 .on_click(action)
                 .content(
                     FontIcon::new()
@@ -2438,7 +2452,7 @@ impl Browser {
                 .automation_name(&label)
                 .style(ButtonStyle::Subtle)
                 .horizontal_alignment(HorizontalAlignment::Left)
-                .is_enabled(self.can_refresh())
+                .is_enabled(enabled)
                 .on_click(action)
                 .content(format!("Inspect {noun}"))
         }
@@ -2549,6 +2563,9 @@ impl TerminalApp {
         if self.health.command_logs.is_some() && self.health_log_session().is_none() {
             self.close_health();
             return;
+        }
+        if let Action::SaveDockerUsageSnapshot(visit) = &action {
+            return self.save_docker_usage_snapshot(visit, ctx);
         }
         if let Action::Document(visit, log::Action::Save(kind)) = &action {
             self.save_health_log(visit, *kind, ctx);
@@ -2974,6 +2991,16 @@ impl TerminalApp {
             {
                 usage.set_sort(index);
             }
+            Action::MonitorDockerUsage(visit, enabled)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.inspection.is_none()
+                    && let Some(usage) = &mut browser.docker_usage_ranking =>
+            {
+                usage.monitor(enabled);
+                if !enabled && browser.reading_docker_usage() {
+                    browser.pending = None;
+                }
+            }
             Action::DockerCatalog(visit, edit)
                 if browser.inspection.is_none()
                     && let Some(catalog) = &mut browser.docker_catalog =>
@@ -3065,7 +3092,7 @@ impl TerminalApp {
                     && browser.timers.is_none()
                     && browser.action_review.is_none()
                     && !browser.usage_peak_log()
-                    && browser.can_refresh()
+                    && browser.can_inspect_target()
                     && !browser.lists_journal_services()
                     && !browser.shows_compose_index()
                     && !browser.shows_compose_services()
@@ -3094,7 +3121,11 @@ impl TerminalApp {
                         })
                 };
                 if let Some(name) = name {
-                    browser.inspection = Some(inspection::Inspection::new(target, name.to_owned()));
+                    let inspection = inspection::Inspection::new(target, name.to_owned());
+                    if browser.reading_docker_usage() {
+                        browser.pending = None;
+                    }
+                    browser.inspection = Some(inspection);
                 }
             }
             Action::MonitorContainerUsage(visit, enabled)
@@ -3249,6 +3280,7 @@ impl TerminalApp {
             Action::SaveOomEvidence(_)
             | Action::FollowDockerActivity(_)
             | Action::OpenContainerShell(_)
+            | Action::SaveDockerUsageSnapshot(_)
             | Action::SaveContainerFile(..) => (),
             Action::Finished(ticket, result) => {
                 let Some(pending) = browser

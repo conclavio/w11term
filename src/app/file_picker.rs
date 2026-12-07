@@ -93,6 +93,7 @@ pub(super) enum Purpose {
     DeploymentSettingsParent,
     Save(String),
     SaveDockerFile(String),
+    DockerUsageSnapshot,
     SaveWindowsZip(String),
     SaveSearchResults,
     Scrollback,
@@ -590,6 +591,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("Deployment settings packages"),
                                 pszSpec: w!("*.w11rollout"),
+                            }),
+                        ),
+                        Kind::DockerUsageSnapshot => (
+                            w!("Choose after Docker usage snapshot"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("Docker usage snapshots"),
+                                pszSpec: w!("*.json"),
                             }),
                         ),
                         Kind::HealthSnapshot | Kind::HealthComparison => (
@@ -1688,6 +1696,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLogSourceComparisonMarkdown
             | Purpose::SshLogTimelineBundle
             | Purpose::SshOomEvidence
+            | Purpose::DockerUsageSnapshot
             | Purpose::SshHealthSnapshot
             | Purpose::SshGroupHealth
             | Purpose::SshGroupHealthRolloutSetup
@@ -1823,6 +1832,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Save Linux triage bundle"),
                         "linux-triage-comparison.w11triage",
                         w!("w11triage"),
+                    ),
+                    Purpose::DockerUsageSnapshot => (
+                        w!("Save Docker usage snapshot"),
+                        "docker-usage.json",
+                        w!("json"),
                     ),
                     Purpose::SshHealthSnapshot => (
                         w!("Save SSH Health snapshot"),

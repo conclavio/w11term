@@ -1,6 +1,7 @@
-use super::{inspection, *};
+use super::{docker_usage_poll::Poll, inspection, *};
 use chrono::{DateTime, Local};
 use std::collections::VecDeque;
+use w11term::ssh::health::saved::docker_usage::format_percent;
 use w11term::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS};
 
 #[derive(Clone, Copy)]
@@ -22,7 +23,7 @@ impl UsageMetric {
 
 #[derive(Default)]
 pub(super) struct Usage {
-    next: Option<Instant>,
+    poll: Poll,
     sample: Option<(DateTime<Local>, Option<Box<ContainerUsage>>)>,
     error: Option<String>,
     history: UsageHistory,
@@ -30,7 +31,7 @@ pub(super) struct Usage {
 
 impl Usage {
     pub fn due(&self) -> bool {
-        self.next.is_some_and(|next| Instant::now() >= next)
+        self.poll.due(Instant::now())
     }
 
     pub fn peak_log_range(&self, metric: UsageMetric) -> Option<LogRange> {
@@ -38,10 +39,10 @@ impl Usage {
     }
 
     pub fn monitor(&mut self, enabled: bool) {
-        if !enabled && self.next.is_some() {
+        if !enabled && self.poll.enabled() {
             self.history.paused = true;
         }
-        self.next = enabled.then(Instant::now);
+        self.poll.set_enabled(enabled, Instant::now());
     }
 
     pub fn finish(&mut self, result: Result<Option<Box<ContainerUsage>>, String>) {
@@ -59,9 +60,7 @@ impl Usage {
             }
             Err(error) => self.error = Some(error),
         }
-        if self.next.is_some() {
-            self.next = Some(now + HISTORY_INTERVAL);
-        }
+        self.poll.finished(now);
     }
 
     pub fn fields(
@@ -71,7 +70,7 @@ impl Usage {
         can_open_logs: bool,
         ctx: &ViewContext<TerminalApp>,
     ) {
-        let enabled = self.next.is_some();
+        let enabled = self.poll.enabled();
         let monitor_visit = visit.clone();
         fields.push(KeyedView::new(
             "monitor-usage",
@@ -272,10 +271,6 @@ impl Component for PeakLogsMenu {
                 }),
             ))
     }
-}
-
-fn format_percent(basis_points: u64) -> String {
-    format!("{}.{:02}%", basis_points / 100, basis_points % 100)
 }
 
 pub(super) fn fields(
