@@ -269,6 +269,133 @@ mod tests {
     }
 
     #[test]
+    fn saved_report_keeps_live_handle_reads_moving_without_revealing_paths() {
+        let load_ticket = Arc::new(());
+        let count_ticket = Arc::new(());
+        let (cancel_load, _load) = oneshot::channel();
+        let (cancel_count, _count) = oneshot::channel();
+        let mut panel = Panel {
+            open: true,
+            saved: Some(saved::ViewState::Loading {
+                ticket: Arc::new(()),
+                comparison: false,
+            }),
+            handles: Some(Browser {
+                visit: Arc::new(()),
+                live: Some(LiveProcess {
+                    owner: Arc::new(()),
+                    source: Connection {
+                        pane: 2,
+                        generation: 1,
+                    },
+                }),
+                identity: (NonZeroU32::new(3).unwrap(), 4),
+                pending: Some(Pending {
+                    ticket: load_ticket.clone(),
+                    _cancel: cancel_load,
+                }),
+                result: None,
+                baseline: None,
+                changes_only: false,
+                error: None,
+                reveal: reveal::State::default(),
+                watch: State {
+                    next: Some(Instant::now()),
+                    pending: Some((
+                        Pending {
+                            ticket: count_ticket.clone(),
+                            _cancel: cancel_count,
+                        },
+                        1,
+                    )),
+                    ..State::default()
+                },
+                query: String::new(),
+                page: 0,
+            }),
+            ..Panel::default()
+        };
+        let stale = Arc::new(());
+        assert!(
+            panel
+                .finish_process_handle_read(Action::Loaded(stale.clone(), Err("stale".into())))
+                .is_none()
+        );
+        assert!(
+            panel
+                .finish_process_handle_read(Action::CountSample(
+                    stale.clone(),
+                    Ok(sample(99, true, "boot")),
+                ))
+                .is_none()
+        );
+        let browser = panel.handles.as_ref().unwrap();
+        assert!(browser.pending());
+        assert!(browser.watch.pending.is_some());
+        assert!(browser.watch.history().is_none());
+        assert!(
+            panel
+                .finish_process_handle_read(Action::Loaded(
+                    load_ticket,
+                    Ok(ProcessHandles {
+                        entries: Vec::new(),
+                        boot_id: Some("boot".into()),
+                        usage: None,
+                        limited: false,
+                        sockets_limited: false,
+                        capture_namespace: None,
+                    }),
+                ))
+                .is_none()
+        );
+        assert!(
+            panel
+                .finish_process_handle_read(Action::CountSample(
+                    count_ticket,
+                    Ok(sample(12, true, "boot")),
+                ))
+                .is_none()
+        );
+        let browser = panel.handles.as_mut().unwrap();
+        assert!(!browser.pending());
+        assert!(browser.result.is_some());
+        assert!(browser.watch.pending.is_none());
+        assert!(browser.watch.next.is_some());
+        assert_eq!(
+            browser
+                .watch
+                .history()
+                .unwrap()
+                .latest()
+                .unwrap()
+                .usage
+                .count,
+            12
+        );
+        let (path_ticket, _path) = browser.reveal.begin(7);
+        let location = || HandleLocation {
+            directory: "/tmp".into(),
+            name: Some("test.log".into()),
+        };
+        assert!(
+            panel
+                .finish_process_handle_read(Action::PathRead(stale, Ok(location())))
+                .is_none()
+        );
+        assert!(panel.handles.as_ref().unwrap().pending());
+        assert!(
+            panel
+                .finish_process_handle_read(Action::PathRead(path_ticket, Ok(location())))
+                .is_none()
+        );
+        assert!(!panel.handles.as_ref().unwrap().pending());
+        assert!(matches!(
+            panel.saved,
+            Some(saved::ViewState::Loading { .. })
+        ));
+    }
+
+    #[test]
     fn watch_keeps_missing_and_partial_buckets_distinct_from_zero() {
         let mut watch = State::default();
         watch.record(0, sample(0, true, "boot"));

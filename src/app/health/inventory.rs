@@ -739,6 +739,7 @@ pub(super) struct Browser {
     loaded_filter: JournalFilter,
     boots: boots::Picker,
     resume_follow_on_load: bool,
+    deferred_follow: Option<Arc<()>>,
     start_range: Option<LogRange>,
     start_boot: Option<JournalBootId>,
     interval_services: Option<IntervalServices>,
@@ -903,6 +904,7 @@ impl Browser {
             loaded_filter: JournalFilter::default(),
             boots: boots::Picker::default(),
             resume_follow_on_load: false,
+            deferred_follow: None,
             start_range: None,
             start_boot: None,
             interval_services: None,
@@ -944,6 +946,7 @@ impl Browser {
 
     fn select_log(&mut self, source: LogSource, name: String) {
         self.pending = None;
+        self.deferred_follow = None;
         self.selected = Some((source, name));
         self.compose_log_failures.clear();
         self.history.requested = self.start_range;
@@ -2641,9 +2644,6 @@ impl TerminalApp {
             self.close_health();
             return;
         }
-        if let Action::SaveDockerUsageSnapshot(visit) = &action {
-            return self.save_docker_usage_snapshot(visit, ctx);
-        }
         if let Action::Document(visit, log::Action::Save(kind)) = &action {
             self.save_health_log(visit, *kind, ctx);
             return;
@@ -2660,20 +2660,33 @@ impl TerminalApp {
             self.copy_health_log_entry(visit);
             return;
         }
-        if let Some(saved::ViewState::Log(snapshot)) = &mut self.health.saved {
+        // A saved view leaves the live browser and its outstanding reads in place.
+        if self.health.saved.is_some() && !matches!(&action, Action::Finished(..)) {
             if let Action::Document(visit, action) = action {
-                snapshot.update(&visit, action, self.export.pending.is_none(), ctx);
+                if matches!(
+                    &action,
+                    log::Action::Found(..)
+                        | log::Action::MatchResultsReady(..)
+                        | log::Action::PageReady(..)
+                ) && let Some(document) = self
+                    .health
+                    .inventory
+                    .as_mut()
+                    .and_then(|browser| browser.log.as_mut())
+                    .filter(|document| document.matches_visit(&visit))
+                {
+                    document.update(&visit, action, ctx);
+                } else if let Some(saved::ViewState::Log(snapshot)) = &mut self.health.saved {
+                    snapshot.update(&visit, action, self.export.pending.is_none(), ctx);
+                }
             }
             return;
         }
-        if self.health.saved.is_some() {
-            return;
+        if let Action::SaveDockerUsageSnapshot(visit) = &action {
+            return self.save_docker_usage_snapshot(visit, ctx);
         }
         if let Action::Open(kind) = action {
-            if self.health.saved.is_none()
-                && self.health.log_inspection.is_none()
-                && self.health.command_logs.is_none()
-            {
+            if self.health.log_inspection.is_none() && self.health.command_logs.is_none() {
                 self.open_health_inventory(Browser::new(kind));
             }
             return;
@@ -2907,6 +2920,7 @@ impl TerminalApp {
                 browser.loaded_filter = JournalFilter::default();
                 browser.boots = boots::Picker::default();
                 browser.resume_follow_on_load = false;
+                browser.deferred_follow = None;
                 browser.history = history::History::default();
                 browser.error = None;
                 browser.started = browser.list_loaded;
@@ -3443,8 +3457,8 @@ impl TerminalApp {
                             browser.log = Some(log::Document::new(snapshot));
                         }
                         if resume_follow && let Some(log) = &browser.log {
-                            let visit = log.visit();
-                            self.follow_health_log(&visit, ctx);
+                            // Resume only when reconcile_inventory can run with the live view visible.
+                            browser.deferred_follow = Some(log.visit());
                         }
                     }
                     Ok(Data::ProcessService(unit)) => {
@@ -3781,6 +3795,14 @@ impl TerminalApp {
         connection: Connection,
         ctx: &ComponentContext<Self>,
     ) {
+        if let Some(visit) = self
+            .health
+            .inventory
+            .as_mut()
+            .and_then(|browser| browser.deferred_follow.take())
+        {
+            self.follow_health_log(&visit, ctx);
+        }
         let Some(browser) = &mut self.health.inventory else {
             return;
         };

@@ -2726,7 +2726,29 @@ impl server::Handler for Peer {
                 )?;
                 s.exit_status_request(c, 1)?;
             } else {
-                s.data(c, fs::read(self.root.join("process-handles-output"))?)?;
+                let response = fs::read(self.root.join("process-handles-output"))?;
+                let gate = self.root.join("hold-process-handles-reply");
+                if gate.is_file() {
+                    let handle = s.handle();
+                    tokio::spawn(async move {
+                        if tokio::time::timeout(Duration::from_secs(10), async {
+                            while gate.is_file() {
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                            }
+                        })
+                        .await
+                        .is_err()
+                        {
+                            return;
+                        }
+                        let _ = handle.data(c, response).await;
+                        let _ = handle.exit_status_request(c, 0).await;
+                        let _ = handle.eof(c).await;
+                        let _ = handle.close(c).await;
+                    });
+                    return Ok(());
+                }
+                s.data(c, response)?;
                 s.exit_status_request(c, 0)?;
             }
             s.eof(c)?;
