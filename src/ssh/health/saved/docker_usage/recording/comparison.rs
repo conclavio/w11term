@@ -1,5 +1,5 @@
 use super::{ContainerSummary, Endpoint, Gap, ObservedPeak, Recording, Scope, Sort};
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use serde::Serialize;
 use std::{
     borrow::Cow,
@@ -158,10 +158,7 @@ impl Recording {
         [before_path, after_path]: [&'a Path; 2],
         options: Options<'a>,
     ) -> Result<Comparison<'a>> {
-        ensure!(
-            self.endpoint() == after.endpoint(),
-            "Docker usage recordings must have the same SSH endpoint"
-        );
+        self.ensure_same_endpoint(after)?;
         let before_capture = Capture::new(self, before_path);
         let after_capture = Capture::new(after, after_path);
         let scope_matches = before_capture.scope == after_capture.scope;

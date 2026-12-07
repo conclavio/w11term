@@ -97,6 +97,7 @@ pub(super) enum Purpose {
     DockerUsageRecording,
     DockerUsageRecordingCheck,
     DockerUsageRecordingComparison,
+    DockerUsageRecordingArchive,
     DockerUsageArchive,
     DockerUsageComparisonMarkdown,
     SaveWindowsZip(String),
@@ -616,6 +617,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             w!("Choose after Docker usage recording"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("Docker usage recordings"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
+                        Kind::DockerUsageRecordingArchive => (
+                            w!("Open Docker recording comparison archive"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("Docker recording comparison archives"),
                                 pszSpec: w!("*.json"),
                             }),
                         ),
@@ -1719,6 +1727,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::DockerUsageRecording
             | Purpose::DockerUsageRecordingCheck
             | Purpose::DockerUsageRecordingComparison
+            | Purpose::DockerUsageRecordingArchive
             | Purpose::DockerUsageArchive
             | Purpose::DockerUsageComparisonMarkdown
             | Purpose::SshHealthSnapshot
@@ -1875,6 +1884,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::DockerUsageRecordingComparison => (
                         w!("Save Docker recording comparison"),
                         "docker-recording-comparison.json",
+                        w!("json"),
+                    ),
+                    Purpose::DockerUsageRecordingArchive => (
+                        w!("Save reopenable Docker recording comparison"),
+                        "docker-recording-comparison-archive.json",
                         w!("json"),
                     ),
                     Purpose::DockerUsageArchive => (

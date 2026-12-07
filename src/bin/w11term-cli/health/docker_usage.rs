@@ -9,8 +9,8 @@ use w11term::{
     control::Request,
     ssh::health::{
         saved::docker_usage::{
-            Archive, ArchiveView, Budget, Recording, RecordingComparisonOptions, Report, Scope,
-            Selection, Sort,
+            Archive, ArchiveView, Budget, Recording, RecordingArchive, RecordingArchiveView,
+            RecordingComparisonOptions, Report, Scope, Selection, Sort,
         },
         validate_record_duration,
     },
@@ -36,9 +36,9 @@ pub(crate) const CHECK_RECORDING_HELP: &str = concat!(
 );
 pub(crate) const COMPARE_RECORDINGS_VERB: &str = "compare-docker-usage-recordings";
 pub(crate) const COMPARE_RECORDINGS_HELP: &str = concat!(
-    "w11term-cli compare-docker-usage-recordings BEFORE AFTER ",
+    "w11term-cli compare-docker-usage-recordings (BEFORE AFTER | ARCHIVE) ",
     "[--sort cpu|memory|memory-limit] [--filter QUERY] ",
-    "[--match-replacements-by-name] [--output-file PATH]"
+    "[--match-replacements-by-name | --match-by-id] [--archive] [--output-file PATH]"
 );
 pub(crate) const CAPTURE_VERB: &str = "ssh-docker-usage-snapshot";
 pub(crate) const CAPTURE_HELP: &str = concat!(
@@ -291,26 +291,40 @@ pub(crate) fn check_recording(args: &[String], stdout: &mut dyn Write) -> Result
 }
 
 pub(crate) fn compare_recordings(args: &[String], stdout: &mut dyn Write) -> Result<()> {
-    let [before, after, rest @ ..] = args else {
-        bail!("Provide Before and After Docker usage recordings");
+    let [first, rest @ ..] = args else {
+        bail!("Provide Before and After Docker usage recordings or an archive");
     };
     ensure!(
-        [before, after]
-            .into_iter()
-            .all(|path| !path.is_empty() && !path.starts_with("--")),
-        "Provide Before and After Docker usage recordings"
+        !first.is_empty() && !first.starts_with("--"),
+        "Provide Before and After Docker usage recordings or an archive"
     );
+    let (after, rest) = match rest {
+        [after, flags @ ..] if !after.starts_with("--") => {
+            ensure!(!after.is_empty(), "Provide an After Docker usage recording");
+            (Some(after), flags)
+        }
+        _ => (None, rest),
+    };
     let (mut sort, mut filter, mut output) = (None, None, None);
-    let mut match_replacements_by_name = false;
+    let mut match_names = None;
+    let mut archive = false;
     let mut flags = rest.iter().peekable();
     while let Some(flag) = flags.next() {
         let target = match flag.as_str() {
             "--sort" => &mut sort,
             "--filter" => &mut filter,
             "--output-file" => &mut output,
-            "--match-replacements-by-name" => {
-                ensure!(!match_replacements_by_name, "specify {flag} only once");
-                match_replacements_by_name = true;
+            "--match-replacements-by-name" | "--match-by-id" => {
+                ensure!(
+                    match_names.is_none(),
+                    "specify only one of --match-replacements-by-name or --match-by-id"
+                );
+                match_names = Some(flag == "--match-replacements-by-name");
+                continue;
+            }
+            "--archive" => {
+                ensure!(!archive, "specify {flag} only once");
+                archive = true;
                 continue;
             }
             _ => bail!("unknown option {flag} for {COMPARE_RECORDINGS_VERB}"),
@@ -325,14 +339,29 @@ pub(crate) fn compare_recordings(args: &[String], stdout: &mut dyn Write) -> Res
                 .as_str(),
         );
     }
-    let options = RecordingComparisonOptions {
-        filter: filter.unwrap_or_default(),
-        sort: sort.map(parse_sort).transpose()?.unwrap_or_default(),
-        match_replacements_by_name,
+    let (paths, [before, after], view) = if let Some(after) = after {
+        let paths = [PathBuf::from(first), PathBuf::from(after)];
+        let before =
+            Recording::open(&paths[0]).context("Opening the Before Docker usage recording")?;
+        let after =
+            Recording::open(&paths[1]).context("Opening the After Docker usage recording")?;
+        (paths, [before, after], RecordingArchiveView::default())
+    } else {
+        RecordingArchive::open(Path::new(first))
+            .context("Opening the Docker recording comparison archive")?
+            .into_parts()
     };
-    let paths = [Path::new(before), Path::new(after)];
-    let before = Recording::open(paths[0]).context("Opening the Before Docker usage recording")?;
-    let after = Recording::open(paths[1]).context("Opening the After Docker usage recording")?;
+    let options = RecordingComparisonOptions {
+        filter: filter.unwrap_or(&view.query),
+        sort: sort.map(parse_sort).transpose()?.unwrap_or(view.sort),
+        match_replacements_by_name: match_names.unwrap_or(view.match_replacements_by_name),
+    };
+    let paths = paths.each_ref().map(PathBuf::as_path);
+    if archive {
+        return offline::write_report(stdout, output, |file| {
+            before.write_comparison_archive(&after, paths, options, file)
+        });
+    }
     let comparison = before.compare_peaks(&after, paths, options)?;
     offline::write_report(stdout, output, |file| comparison.write(file))
 }

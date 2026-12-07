@@ -1,11 +1,13 @@
 use super::*;
 use w11term::ssh::health::saved::docker_usage::{
-    RecordingChangeDirection, RecordingComparison, RecordingComparisonOptions,
-    RecordingComparisonRow, RecordingMatchKind, format_points,
+    RecordingArchive, RecordingArchiveView, RecordingChangeDirection, RecordingComparison,
+    RecordingComparisonOptions, RecordingComparisonRow, RecordingMatchKind, format_points,
 };
 
 pub(in crate::app::health) const TITLE: &str = "Docker recording comparison";
 const SAVE: &str = "Save Docker recording comparison…";
+const SAVE_ARCHIVE: &str = "Save reopenable Docker recording comparison…";
+const EXPORT_MENU: &str = "Export Docker recording comparison";
 const PAGE_SIZE: usize = 12;
 const METRICS: [&str; 3] = [
     "CPU peak change",
@@ -20,27 +22,55 @@ pub enum Action {
     MatchNames(Arc<()>, bool),
     Page(Arc<()>, usize),
     Jump(Arc<()>, usize, u64, String),
-    Save(Arc<()>),
+    Save(Arc<()>, Export),
+}
+
+pub enum Export {
+    Report,
+    Archive,
+}
+
+enum Input {
+    Pair([PathBuf; 2]),
+    Archive(PathBuf),
 }
 
 pub struct Loaded {
     paths: [PathBuf; 2],
     recordings: [Arc<Recording>; 2],
+    initial_view: RecordingArchiveView,
+    archive: Option<PathBuf>,
 }
 
 impl Loaded {
-    fn open(paths: [PathBuf; 2]) -> anyhow::Result<Self> {
-        let before = Recording::open(&paths[0]).context("Opening the Before Docker recording")?;
-        let after = Recording::open(&paths[1]).context("Opening the After Docker recording")?;
-        before.compare_peaks(
-            &after,
-            paths.each_ref().map(PathBuf::as_path),
-            Default::default(),
-        )?;
-        Ok(Self {
-            paths,
-            recordings: [Arc::new(before), Arc::new(after)],
-        })
+    fn open(input: Input) -> anyhow::Result<Self> {
+        match input {
+            Input::Pair(paths) => {
+                let before =
+                    Recording::open(&paths[0]).context("Opening the Before Docker recording")?;
+                let after =
+                    Recording::open(&paths[1]).context("Opening the After Docker recording")?;
+                anyhow::ensure!(
+                    before.endpoint() == after.endpoint(),
+                    "Docker usage recordings must have the same SSH endpoint"
+                );
+                Ok(Self {
+                    paths,
+                    recordings: [Arc::new(before), Arc::new(after)],
+                    initial_view: RecordingArchiveView::default(),
+                    archive: None,
+                })
+            }
+            Input::Archive(path) => {
+                let (paths, recordings, initial_view) = RecordingArchive::open(&path)?.into_parts();
+                Ok(Self {
+                    paths,
+                    recordings: recordings.map(Arc::new),
+                    initial_view,
+                    archive: Some(path),
+                })
+            }
+        }
     }
 
     fn report<'a>(
@@ -106,6 +136,12 @@ impl Browser {
                 endpoint.port,
             ))),
         )];
+        if let Some(path) = &self.loaded.archive {
+            fields.push(KeyedView::new(
+                "archive",
+                caption(&diagnostics::safe_text(&path.to_string_lossy())),
+            ));
+        }
         for (index, label) in ["Before", "After"].into_iter().enumerate() {
             let recording = &self.loaded.recordings[index];
             let path = &self.loaded.paths[index];
@@ -150,7 +186,6 @@ impl Browser {
         let filter = self.visit.clone();
         let metric = self.visit.clone();
         let names = self.visit.clone();
-        let save = self.visit.clone();
         fields.extend([
             KeyedView::new(
                 "filter",
@@ -189,12 +224,11 @@ impl Browser {
                             .content("Match replacements by name"),
                         Border::new()
                             .grid_column(1)
-                            .content(saved::comparison_button(
-                                SAVE,
-                                "\u{e74e}",
-                                export_idle,
-                                ctx.callback(move |_| message(Action::Save(save.clone()))),
-                            )),
+                            .content(View::component::<ExportMenu>(ExportMenuInput {
+                                visit: self.visit.clone(),
+                                enabled: export_idle,
+                                sender: ctx.sender(),
+                            })),
                     )),
             ),
             KeyedView::new(
@@ -339,6 +373,57 @@ impl Browser {
     }
 }
 
+#[derive(Clone)]
+struct ExportMenuInput {
+    visit: Arc<()>,
+    enabled: bool,
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for ExportMenuInput {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.visit, &other.visit) && self.enabled == other.enabled
+    }
+}
+
+struct ExportMenu;
+
+impl Component for ExportMenu {
+    type Input = ExportMenuInput;
+    type Message = ();
+
+    fn create(_: &Self::Input, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &Self::Input, _: &mut ViewContext<Self>) -> View {
+        let visit = input.visit.clone();
+        crate::app::title_tools::button(EXPORT_MENU)
+            .width(32.0)
+            .height(32.0)
+            .is_enabled(input.enabled)
+            .content(
+                FontIcon::new()
+                    .glyph("\u{e72d}")
+                    .tooltip_with(crate::app::title_tools::below(EXPORT_MENU)),
+            )
+            .menu(Menu::new(
+                [
+                    MenuItem::item("report", SAVE),
+                    MenuItem::item("archive", SAVE_ARCHIVE),
+                ],
+                input.sender.callback(move |label: String| {
+                    let format = match label.as_str() {
+                        SAVE => Export::Report,
+                        SAVE_ARCHIVE => Export::Archive,
+                        _ => return Message::ControlIdle,
+                    };
+                    message(Action::Save(visit.clone(), format))
+                }),
+            ))
+    }
+}
+
 fn message(action: Action) -> Message {
     super::message(super::Action::CompareRecordings(action))
 }
@@ -352,6 +437,19 @@ impl TerminalApp {
         if self.health.snapshot_ticket().is_some() {
             return false;
         }
+        self.begin_docker_recording_comparison(Input::Pair(paths), ctx);
+        true
+    }
+
+    pub(in crate::app) fn open_archived_docker_recordings(
+        &mut self,
+        path: PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_docker_recording_comparison(Input::Archive(path), ctx);
+    }
+
+    fn begin_docker_recording_comparison(&mut self, input: Input, ctx: &ComponentContext<Self>) {
         self.close_health();
         self.command_reference.close();
         self.set_diagnostics_drawer(None);
@@ -371,7 +469,7 @@ impl TerminalApp {
                 let result = if scope.is_cancelled() {
                     Ok(None)
                 } else {
-                    Loaded::open(paths)
+                    Loaded::open(input)
                         .map(|loaded| Some(Arc::new(loaded)))
                         .map_err(|error| format!("{error:#}"))
                 };
@@ -379,7 +477,6 @@ impl TerminalApp {
             },
             rejected,
         );
-        true
     }
 
     pub(super) fn docker_recording_comparison_action(
@@ -388,6 +485,10 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         if let Action::Loaded(ticket, result) = action {
+            if matches!(&result, Ok(Some(_))) {
+                self.diagnostic_control.set_comparison(&ticket, true);
+            }
+            self.diagnostic_control.finish(&ticket, &result);
             let expected = matches!(&self.health.saved,
                 Some(saved::ViewState::DockerUsage(super::super::State::Recording(
                     super::State::Comparison(State::Loading(current)),
@@ -397,23 +498,39 @@ impl TerminalApp {
             }
             self.health.saved = match result {
                 Ok(Some(loaded)) => {
-                    for path in &loaded.paths {
-                        self.remember_diagnostic(Kind::DockerUsageRecording, [path.clone()], ctx);
+                    if let Some(path) = &loaded.archive {
+                        self.remember_diagnostic(
+                            Kind::DockerUsageRecordingArchive,
+                            [path.clone()],
+                            ctx,
+                        );
+                    } else {
+                        for path in &loaded.paths {
+                            self.remember_diagnostic(
+                                Kind::DockerUsageRecording,
+                                [path.clone()],
+                                ctx,
+                            );
+                        }
+                        self.remember_diagnostic_comparison(
+                            Kind::DockerUsageRecording,
+                            loaded.paths.each_ref().map(|path| vec![path.clone()]),
+                            ctx,
+                        );
                     }
-                    self.remember_diagnostic_comparison(
-                        Kind::DockerUsageRecording,
-                        loaded.paths.each_ref().map(|path| vec![path.clone()]),
-                        ctx,
-                    );
+                    let metric = Sort::OPTIONS
+                        .iter()
+                        .position(|(sort, _)| *sort == loaded.initial_view.sort)
+                        .unwrap_or_default();
                     Some(saved::ViewState::DockerUsage(
                         super::super::State::Recording(super::State::Comparison(State::Ready(
                             Box::new(Browser {
                                 visit: ticket,
-                                loaded,
-                                query: String::new(),
-                                metric: 0,
-                                match_names: false,
+                                query: loaded.initial_view.query.clone(),
+                                metric,
+                                match_names: loaded.initial_view.match_replacements_by_name,
                                 page: 0,
+                                loaded,
                             }),
                         ))),
                     ))
@@ -437,7 +554,7 @@ impl TerminalApp {
             | Action::MatchNames(visit, _)
             | Action::Page(visit, _)
             | Action::Jump(visit, ..)
-            | Action::Save(visit) => visit,
+            | Action::Save(visit, _) => visit,
             Action::Loaded(..) => return,
         };
         if !Arc::ptr_eq(&browser.visit, visit) {
@@ -457,22 +574,35 @@ impl TerminalApp {
                 browser.page = 0;
             }
             Action::Page(_, page) => browser.page = page,
-            Action::Save(_) => {
+            Action::Save(_, format) => {
                 let loaded = browser.loaded.clone();
                 let query = browser.query.clone();
                 let sort = Sort::OPTIONS[browser.metric].0;
                 let match_replacements_by_name = browser.match_names;
+                let subject = match format {
+                    Export::Report => text_export::Subject::DockerUsageRecordingComparison,
+                    Export::Archive => text_export::Subject::DockerUsageRecordingArchive,
+                };
                 self.begin_text_export(
-                    text_export::Subject::DockerUsageRecordingComparison,
+                    subject,
                     move |file| {
-                        loaded
-                            .report(RecordingComparisonOptions {
-                                filter: &query,
-                                sort,
-                                match_replacements_by_name,
-                            })
-                            .map_err(std::io::Error::other)?
-                            .write(file)
+                        let options = RecordingComparisonOptions {
+                            filter: &query,
+                            sort,
+                            match_replacements_by_name,
+                        };
+                        match format {
+                            Export::Report => loaded
+                                .report(options)
+                                .map_err(std::io::Error::other)?
+                                .write(file),
+                            Export::Archive => loaded.recordings[0].write_comparison_archive(
+                                &loaded.recordings[1],
+                                loaded.paths.each_ref().map(PathBuf::as_path),
+                                options,
+                                file,
+                            ),
+                        }
                     },
                     ctx,
                 );

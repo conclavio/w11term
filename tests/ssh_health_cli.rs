@@ -320,6 +320,123 @@ fn docker_recording_budgets_reject_bad_options_before_creating_a_file() {
 const COMPARE_DOCKER_RECORDINGS: &str = "compare-docker-usage-recordings";
 
 #[test]
+fn docker_recording_archive_restores_the_comparison_after_the_originals_move() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let mut before = docker_recording_with_middle_peak();
+    before["samples"][0]["containers"][0]["name"] = json!("gateway");
+    before["samples"][1]["containers"][0]["name"] = json!("gateway");
+    let mut after = before.clone();
+    for index in 0..2 {
+        after["samples"][index]["containers"][0]["id"] = json!("d".repeat(64));
+    }
+    after["samples"][1]["containers"][0]["usage"]["memory_used_bytes"] = json!(7000);
+    fs::create_dir(dir.join("originals")).unwrap();
+    fs::write(dir.join("originals/before.json"), before.to_string()).unwrap();
+    fs::write(dir.join("originals/after.json"), after.to_string()).unwrap();
+    let pair = [
+        "originals/before.json",
+        "originals/after.json",
+        "--sort",
+        "memory",
+        "--filter",
+        "gateway",
+        "--match-replacements-by-name",
+    ];
+    let direct = run(dir, COMPARE_DOCKER_RECORDINGS, &pair);
+    assert!(direct.status.success(), "{direct:?}");
+    let args = [
+        pair.as_slice(),
+        &["--archive", "--output-file", "portable.json"],
+    ]
+    .concat();
+    let saved = run(dir, COMPARE_DOCKER_RECORDINGS, &args);
+    assert!(saved.status.success(), "{saved:?}");
+    let archive_path = dir.join("portable.json");
+    let archive: Value = serde_json::from_slice(&fs::read(&archive_path).unwrap()).unwrap();
+    assert_eq!(
+        archive["kind"],
+        "w11term-docker-usage-recording-comparison-archive"
+    );
+    assert_eq!(archive["before"]["name"], "before.json");
+    assert_eq!(archive["after"]["name"], "after.json");
+    assert_eq!(archive["before"]["report"], before);
+    assert_eq!(archive["after"]["report"], after);
+    assert_eq!(
+        w11term::ssh::health::saved::artifact_kind(&archive_path),
+        Some(w11term::diagnostic_history::Kind::DockerUsageRecordingArchive)
+    );
+    fs::rename(dir.join("originals"), dir.join("moved")).unwrap();
+    let reopened = run(dir, COMPARE_DOCKER_RECORDINGS, &["portable.json"]);
+    assert!(reopened.status.success(), "{reopened:?}");
+    assert_eq!(reopened.stdout, direct.stdout);
+
+    let overrides = run(
+        dir,
+        COMPARE_DOCKER_RECORDINGS,
+        &[
+            "portable.json",
+            "--sort",
+            "cpu",
+            "--filter",
+            "",
+            "--match-by-id",
+        ],
+    );
+    assert!(overrides.status.success(), "{overrides:?}");
+    let report: Value = serde_json::from_slice(&overrides.stdout).unwrap();
+    assert_eq!(report["sort"], "cpu");
+    assert_eq!(report["filter"], "");
+    assert_eq!(report["match_replacements_by_name"], false);
+    assert_eq!(report["counts"]["matched_by_name"], 0);
+    assert_eq!(report["counts"]["before_only"], 1);
+    assert_eq!(report["counts"]["after_only"], 1);
+}
+
+#[test]
+fn docker_recording_archive_rejects_bad_embedded_evidence() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let recording = docker_recording_with_middle_peak();
+    let intact = json!({
+        "kind": "w11term-docker-usage-recording-comparison-archive", "schema_version": 1,
+        "view": {"query": "", "sort": "cpu", "match_replacements_by_name": false},
+        "before": {"name": "before.json", "report": recording},
+        "after": {"name": "after.json", "report": recording},
+    });
+    let mut bad_source = intact.clone();
+    bad_source["before"]["name"] = json!("../before.json");
+    let mut bad_schedule = intact.clone();
+    bad_schedule["after"]["report"]["samples"][1]["offset_seconds"] = json!(0);
+    let mut bad_host = intact.clone();
+    bad_host["after"]["report"]["endpoint"]["host"] = json!("different.example");
+    let mut bad_version = intact;
+    bad_version["schema_version"] = json!(2);
+    for (bad, expected) in [
+        (bad_source, "Invalid source name"),
+        (bad_schedule, "Invalid Docker usage recording sample offset"),
+        (bad_host, "same SSH endpoint"),
+        (
+            bad_version,
+            "Unsupported Docker recording comparison archive version",
+        ),
+    ] {
+        fs::write(dir.join("bad.json"), bad.to_string()).unwrap();
+        let output = run(
+            dir,
+            COMPARE_DOCKER_RECORDINGS,
+            &["bad.json", "--output-file", "result.json"],
+        );
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{output:?}"
+        );
+        assert!(!dir.join("result.json").exists());
+    }
+}
+
+#[test]
 fn docker_recording_comparison_ranks_peaks_across_both_recordings() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();
