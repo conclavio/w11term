@@ -16,7 +16,9 @@ use w11term::ssh::health::{
     ServiceEnablement, ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer,
     SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget, TimerUnit,
 };
-use w11term::ssh::health::{ComposeDependencies, ComposeDependency, ComposeReplicaSummary};
+use w11term::ssh::health::{
+    ComposeDependencies, ComposeDependency, ComposeDependencyReplica, ComposeReplicaSummary,
+};
 
 mod boots;
 mod compose_configuration;
@@ -1136,8 +1138,8 @@ impl Browser {
             activity.title()
         } else if self.compose_configuration.is_some() {
             "Compose configuration"
-        } else if self.compose_dependencies.is_some() {
-            "Compose dependencies"
+        } else if let Some(dependencies) = &self.compose_dependencies {
+            dependencies.title()
         } else if self.is_process_service() {
             "Process service"
         } else if self.listing() && self.shows_compose_index() {
@@ -1523,6 +1525,8 @@ impl Browser {
                 catalog.inspection_back_label().into()
             } else if let Some(activity) = &self.docker_activity {
                 activity.inspection_back_label().into()
+            } else if self.compose_dependencies.is_some() {
+                "Back to dependency replicas".into()
             } else if self.listing() {
                 if self.compose_project().is_some() {
                     self.compose_containers_back_label().into()
@@ -1549,8 +1553,8 @@ impl Browser {
             activity.back_label().into()
         } else if self.compose_configuration.is_some() {
             "Back to project containers".into()
-        } else if self.compose_dependencies.is_some() {
-            "Back to Compose services".into()
+        } else if let Some(dependencies) = &self.compose_dependencies {
+            dependencies.back_label().into()
         } else if self.listing() && self.shows_compose_index() {
             "Back to containers".into()
         } else if self.listing() && self.shows_compose_services() {
@@ -2601,10 +2605,12 @@ impl TerminalApp {
                 browser.pending = None;
                 browser.visit = Arc::new(());
             }
-            Action::Back if browser.compose_dependencies.is_some() => {
-                browser.compose_dependencies = None;
+            Action::Back if let Some(dependencies) = &mut browser.compose_dependencies => {
+                if !dependencies.close_replicas() {
+                    browser.compose_dependencies = None;
+                    browser.visit = Arc::new(());
+                }
                 browser.pending = None;
-                browser.visit = Arc::new(());
             }
             Action::Back if !browser.listing() && !browser.direct => {
                 browser.pending = None;
@@ -2706,9 +2712,12 @@ impl TerminalApp {
                     Some(compose_dependencies::Panel::new(project.to_owned()));
                 browser.visit = Arc::new(());
             }
-            Action::ComposeDependencies(visit, edit) => {
-                if let Some(dependencies) = &mut browser.compose_dependencies {
-                    dependencies.edit(&visit, edit);
+            Action::ComposeDependencies(visit, edit) if browser.inspection.is_none() => {
+                let pending = browser.pending();
+                if let Some(dependencies) = &mut browser.compose_dependencies
+                    && let Some((id, name)) = dependencies.edit(&visit, edit, pending)
+                {
+                    browser.inspect_peer(id, name);
                 }
             }
             Action::OpenComposeResources(visit)

@@ -8492,10 +8492,10 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-compose-config-trace"), []).unwrap();
     fs::write(root.join("docker-compose-dependencies-mode"), "hold").unwrap();
     let dependency_rows = [
-        json!({"id":selected, "project":"edge-prod", "service":"gateway", "one_off":"False",
+        json!({"id":selected, "name":"/web", "project":"edge-prod", "service":"gateway", "one_off":"False",
             "depends_on":"worker:service_healthy:true,cache:service_started:false",
             "state":"exited", "health":null, "exit_code":0}),
-        json!({"id":sibling, "project":"edge-prod", "service":"worker", "one_off":"False",
+        json!({"id":sibling, "name":"/web-shadow", "project":"edge-prod", "service":"worker", "one_off":"False",
             "depends_on":"", "state":"exited", "health":"unhealthy", "exit_code":137}),
     ];
     fs::write(
@@ -9100,7 +9100,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         ]
     );
     let peer = fs::read_to_string(root.join("docker-peer-trace")).unwrap();
-    assert_eq!(peer.lines().count(), 11);
+    assert_eq!(peer.lines().count(), 12);
     for line in peer.lines() {
         let (channel, command) = line.split_once(' ').unwrap();
         assert_ne!(channel, shell);

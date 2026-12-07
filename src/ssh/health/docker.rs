@@ -24,7 +24,9 @@ mod volume;
 mod volume_disk_usage;
 pub use build_cache_disk_usage::DockerBuildCacheDiskUsage;
 pub use compose_configuration::{ComposeConfiguration, ComposeConfigurationSource};
-pub use compose_dependencies::{ComposeDependencies, ComposeDependency, ComposeReplicaSummary};
+pub use compose_dependencies::{
+    ComposeDependencies, ComposeDependency, ComposeDependencyReplica, ComposeReplicaSummary,
+};
 pub use compose_logs::{
     COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, ComposeLogFailure, ComposeLogSnapshot,
     ComposeLogSource,

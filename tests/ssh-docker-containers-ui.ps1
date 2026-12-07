@@ -481,16 +481,48 @@ try {
             (Find-Element "Dependency: 0 of 1 running${dot}0 healthy${dot}1 needs attention")
     }
     $dependenciesFilter = Find-Element 'Filter Compose dependencies'
+    $dependenciesFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('HEALTHY')
+    $null = Wait-Until 'the dependency filter narrows to the matching startup condition' {
+        (Find-Element '1 of 2 relationships') -and (Find-Element 'Inspect dependency gateway to worker' $button)
+    }
+    Click-Docker 'Inspect dependency gateway to worker'
+    $null = Wait-Until 'the dependency and the source reporting that relationship are both available' {
+        (Find-Element 'Inspect dependency replica web-shadow' $button) -and
+            (Find-Element 'Inspect reporting replica web' $button) -and
+            (Find-Element "Dependency replica${dot}exited${dot}unhealthy${dot}Exit 137")
+    }
+    Click-Docker 'Inspect dependency replica web-shadow'
+    $null = Wait-Until 'the dependency replica resolves through the exact container inspector' {
+        (Find-Element 'canonical-peer') -and (Find-Element 'Back to dependency replicas' $button)
+    }
+    Click-Docker 'Back to dependency replicas'
+    $null = Wait-Until 'back from the container restores the selected relationship' {
+        Find-Element 'Inspect dependency replica web-shadow' $button
+    }
+    Click-Docker 'Back to Compose dependencies'
+    $dependenciesFilter = Wait-Until 'back from replicas restores the relationship query' {
+        $filter = Find-Element 'Filter Compose dependencies'
+        if ($filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'HEALTHY') { $filter }
+    }
     $dependenciesFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('CACHE')
     $null = Wait-Until 'search by dependency name preserves the unobserved target' {
         (Find-Element '1 of 2 relationships') -and (Find-Element "gateway $arrow cache") -and
             (Find-Element 'No dependency replicas observed')
     }
+    Click-Docker 'Inspect dependency gateway to cache'
+    $null = Wait-Until 'a missing dependency can still show its reporting replica' {
+        (Find-Element 'No dependency replicas observed') -and (Find-Element 'Inspect reporting replica web' $button) -and
+            !(Find-Element 'Inspect dependency replica web-shadow' $button)
+    }
     [IO.File]::WriteAllText($composeDependenciesMode, 'invalid')
     Click-Docker 'Refresh Compose dependencies'
-    $null = Wait-Until 'the previous filtered graph survives an invalid refresh' {
-        (Find-Element '1 of 2 relationships') -and
+    $null = Wait-Until 'the selected relationship survives an invalid refresh' {
+        (Find-Element 'Inspect reporting replica web' $button) -and
             ((Get-NativeTextLabels) -like "Previous result${dot}*Invalid Compose dependency record*")
+    }
+    Click-Docker 'Back to Compose dependencies'
+    $null = Wait-Until 'the previous filtered graph is still visible' {
+        (Find-Element '1 of 2 relationships') -and (Find-Element 'Inspect dependency gateway to cache' $button)
     }
     Click-Docker 'Back to Compose services'
     $null = Wait-Until 'back from dependencies restores the existing service filter' {

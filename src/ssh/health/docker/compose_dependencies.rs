@@ -7,7 +7,7 @@ use crate::ssh::NETWORK;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     time::Duration,
 };
 use tokio::sync::oneshot;
@@ -28,37 +28,39 @@ pub struct ComposeDependencies {
     pub missing_label: usize,
     pub invalid_label: usize,
     pub services: BTreeMap<String, ComposeReplicaSummary>,
-    pub relationships: Vec<ComposeDependency>,
+    pub relationships: BTreeMap<ComposeDependency, Vec<ContainerId>>,
 }
 
 #[derive(Debug, Default)]
 pub struct ComposeReplicaSummary {
-    pub total: usize,
+    pub replicas: Vec<ComposeDependencyReplica>,
     pub running: usize,
     pub healthy: usize,
     pub completed: usize,
     pub needs_attention: usize,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ComposeDependency {
     pub source: String,
     pub target: String,
     pub condition: Option<String>,
     pub restart: Option<bool>,
-    pub reporting_replicas: usize,
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Declaration {
-    target: String,
-    condition: Option<String>,
-    restart: Option<bool>,
+#[derive(Debug)]
+pub struct ComposeDependencyReplica {
+    pub id: ContainerId,
+    pub name: String,
+    pub state: String,
+    pub health: Option<String>,
+    pub exit_code: Option<i32>,
 }
 
 #[derive(Deserialize)]
 struct WireRow {
     id: String,
+    name: String,
     project: Option<String>,
     service: Option<String>,
     one_off: Option<String>,
@@ -97,7 +99,6 @@ impl Target {
             inspected,
             ..Default::default()
         };
-        let mut relationships = BTreeMap::new();
         for expected in ids[..inspected].chunks(BATCH_SIZE) {
             let output = self
                 .read_on_connection(
@@ -108,19 +109,23 @@ impl Target {
                     false,
                 )
                 .await?;
-            for row in parse_rows(&output, expected)? {
-                report.record(project, row, &mut relationships);
+            for (id, row) in parse_rows(&output, expected)? {
+                report.record(project, id, row);
             }
         }
-        report.set_relationships(relationships);
+        for service in report.services.values_mut() {
+            service.replicas.sort_unstable_by(|left, right| {
+                left.name
+                    .cmp(&right.name)
+                    .then_with(|| left.id.full().cmp(right.id.full()))
+            });
+        }
         Ok(report)
     }
 }
 
-type Relationships = BTreeMap<(String, Declaration), usize>;
-
 impl ComposeDependencies {
-    fn record(&mut self, project: &str, row: WireRow, relationships: &mut Relationships) {
+    fn record(&mut self, project: &str, id: ContainerId, row: WireRow) {
         if row.project.as_deref() != Some(project) {
             self.moved += 1;
             return;
@@ -137,7 +142,6 @@ impl ComposeDependencies {
             return;
         };
         let replicas = self.services.entry(service.clone()).or_default();
-        replicas.total += 1;
         let running = row.state == "running";
         let exited = row.state == "exited";
         let healthy = row.health.as_deref() == Some("healthy");
@@ -150,32 +154,33 @@ impl ComposeDependencies {
                 || matches!(row.state.as_str(), "dead" | "restarting")
                 || (exited && row.exit_code.is_some_and(|code| code != 0)),
         );
+        let name = row.name.trim_start_matches('/');
+        let name = if name.is_empty() {
+            &id.full()[..12]
+        } else {
+            name
+        };
+        replicas.replicas.push(ComposeDependencyReplica {
+            id: id.clone(),
+            name: name.to_owned(),
+            state: row.state,
+            health: row.health,
+            exit_code: row.exit_code,
+        });
         let Some(label) = row.depends_on else {
             self.missing_label += 1;
             return;
         };
-        let Some(declarations) = parse_label(&label) else {
+        let Some(declarations) = parse_label(&service, &label) else {
             self.invalid_label += 1;
             return;
         };
         for declaration in declarations {
-            *relationships
-                .entry((service.clone(), declaration))
-                .or_default() += 1;
+            self.relationships
+                .entry(declaration)
+                .or_default()
+                .push(id.clone());
         }
-    }
-
-    fn set_relationships(&mut self, relationships: Relationships) {
-        self.relationships = relationships
-            .into_iter()
-            .map(|((source, declaration), count)| ComposeDependency {
-                source,
-                target: declaration.target,
-                condition: declaration.condition,
-                restart: declaration.restart,
-                reporting_replicas: count,
-            })
-            .collect();
     }
 }
 
@@ -187,7 +192,7 @@ fn valid_label_component(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
 }
 
-fn parse_label(label: &str) -> Option<Vec<Declaration>> {
+fn parse_label(source: &str, label: &str) -> Option<Vec<ComposeDependency>> {
     if label.is_empty() {
         return Some(Vec::new());
     }
@@ -216,7 +221,8 @@ fn parse_label(label: &str) -> Option<Vec<Declaration>> {
         {
             return None;
         }
-        dependencies.push(Declaration {
+        dependencies.push(ComposeDependency {
+            source: source.into(),
             target: target.into(),
             condition: condition.map(str::to_owned),
             restart,
@@ -225,18 +231,23 @@ fn parse_label(label: &str) -> Option<Vec<Declaration>> {
     Some(dependencies)
 }
 
-fn parse_rows(bytes: &[u8], expected: &[ContainerId]) -> Result<Vec<WireRow>> {
+fn parse_rows(bytes: &[u8], expected: &[ContainerId]) -> Result<Vec<(ContainerId, WireRow)>> {
     let output = std::str::from_utf8(bytes).context("Docker dependency records are not UTF-8")?;
-    let mut pending: HashSet<_> = expected.iter().map(ContainerId::full).collect();
+    let mut pending: HashMap<_, _> = expected.iter().map(|id| (id.full(), id)).collect();
     let mut records = Vec::new();
     for line in output.lines().filter(|line| !line.trim().is_empty()) {
         let row: WireRow =
             serde_json::from_str(line).context("Invalid Compose dependency record")?;
+        let id = pending
+            .remove(row.id.as_str())
+            .context("Docker returned an unexpected container ID")?;
         ensure!(
-            pending.remove(row.id.as_str()),
-            "Docker returned an unexpected container ID"
+            row.name.len() <= 1024
+                && row.state.len() <= 128
+                && row.health.as_ref().is_none_or(|health| health.len() <= 128),
+            "Docker dependency replica record is too large"
         );
-        records.push(row);
+        records.push((id.clone(), row));
     }
     ensure!(
         pending.is_empty(),
@@ -252,19 +263,20 @@ mod tests {
 
     #[test]
     fn reads_legacy_and_current_reported_dependencies() {
-        let current = parse_label("cache:service_started:false,db:service_healthy:true").unwrap();
+        let current =
+            parse_label("web", "cache:service_started:false,db:service_healthy:true").unwrap();
         assert_eq!(current[0].target, "cache");
         assert_eq!(current[0].condition.as_deref(), Some("service_started"));
         assert_eq!(current[0].restart, Some(false));
         assert_eq!(current[1].target, "db");
         assert_eq!(current[1].condition.as_deref(), Some("service_healthy"));
         assert_eq!(current[1].restart, Some(true));
-        let legacy = parse_label("cache,db:running_or_healthy").unwrap();
+        let legacy = parse_label("web", "cache,db:running_or_healthy").unwrap();
         assert_eq!(legacy[0].condition, None);
         assert_eq!(legacy[0].restart, None);
         assert_eq!(legacy[1].condition.as_deref(), Some("running_or_healthy"));
         assert_eq!(legacy[1].restart, None);
-        assert!(parse_label("").unwrap().is_empty());
+        assert!(parse_label("web", "").unwrap().is_empty());
         for invalid in [
             "cache,cache:service_started:true",
             "cache:service_started:yes",
@@ -272,14 +284,14 @@ mod tests {
             "cache,",
             "../cache:service_started:false",
         ] {
-            assert!(parse_label(invalid).is_none(), "{invalid}");
+            assert!(parse_label("web", invalid).is_none(), "{invalid}");
         }
         let too_many = (0..=MAX_DEPENDENCIES_PER_REPLICA)
             .map(|index| format!("cache-{index}"))
             .collect::<Vec<_>>()
             .join(",");
-        assert!(parse_label(&too_many).is_none());
-        assert!(parse_label(&"a".repeat(MAX_LABEL_BYTES + 1)).is_none());
+        assert!(parse_label("web", &too_many).is_none());
+        assert!(parse_label("web", &"a".repeat(MAX_LABEL_BYTES + 1)).is_none());
     }
 
     #[test]
@@ -316,7 +328,8 @@ mod tests {
             let id = format!("{index:064x}");
             rows.push(
                 json!({
-                    "id": id, "project": project, "service": service,
+                    "id": id, "name": if index == 5 { String::new() } else { format!("/replica-{index}") },
+                    "project": project, "service": service,
                     "one_off": one_off, "depends_on": label,
                     "state": if index == 4 { "running" } else { "exited" },
                     "health": if index == 4 { Some("healthy") } else { None },
@@ -329,28 +342,33 @@ mod tests {
         assert!(parse_rows(rows[0].as_bytes(), &ids).is_err());
         assert!(parse_rows(rows.join("\n").as_bytes(), &ids[1..]).is_err());
         let mut report = ComposeDependencies::default();
-        let mut relationships = Relationships::new();
-        for row in parse_rows(rows.join("\n").as_bytes(), &ids)? {
-            report.record("edge", row, &mut relationships);
+        for (id, row) in parse_rows(rows.join("\n").as_bytes(), &ids)? {
+            report.record("edge", id, row);
         }
-        report.set_relationships(relationships);
         assert_eq!(
             (report.moved, report.one_off, report.without_service),
             (1, 1, 1)
         );
         assert_eq!((report.invalid_label, report.missing_label), (1, 1));
-        assert_eq!(report.services["web"].total, 4);
+        assert_eq!(report.services["web"].replicas.len(), 4);
         let db = &report.services["db"];
         assert_eq!(
-            (db.total, db.running, db.healthy, db.completed),
+            (db.replicas.len(), db.running, db.healthy, db.completed),
             (2, 1, 1, 1)
         );
+        assert_eq!(db.replicas[0].id, ids[4]);
+        assert_eq!(db.replicas[0].name, "replica-4");
+        assert_eq!(db.replicas[1].id, ids[5]);
+        assert_eq!(db.replicas[1].name, &ids[5].full()[..12]);
         assert_eq!(report.relationships.len(), 2);
-        let healthy = &report.relationships[0];
+        let mut relationships = report.relationships.iter();
+        let (healthy, reporters) = relationships.next().unwrap();
         assert_eq!((&*healthy.source, &*healthy.target), ("web", "db"));
         assert_eq!(healthy.condition.as_deref(), Some("service_healthy"));
-        assert_eq!(healthy.reporting_replicas, 2);
-        assert_eq!(report.relationships[1].reporting_replicas, 1);
+        assert_eq!(reporters, &ids[..2]);
+        let (started, reporters) = relationships.next().unwrap();
+        assert_eq!(started.condition.as_deref(), Some("service_started"));
+        assert_eq!(reporters, &ids[2..3]);
         let command = inspect_members_command(&ids, FORMAT);
         assert!(command.starts_with("LC_ALL=C docker container inspect --format "));
         assert!(command.ends_with(ids.last().unwrap().full()));
