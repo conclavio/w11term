@@ -288,6 +288,74 @@ fn custom_timing_cutoffs_pick_qualifying_evidence_and_preserve_outcome_changes()
 }
 
 #[test]
+fn completed_exits_pass_unchanged_and_budget_checks_but_unknown_calls_do_not() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let working = path.join("working.strace");
+    let failing = path.join("failing.strace");
+    let finished = |pid, status, unknown| {
+        let read = if unknown {
+            format!("{pid} read(0, 0x0, 1) = ?\n")
+        } else {
+            String::new()
+        };
+        format!(
+            "{pid} execve(\"/bin/true\", [\"true\"], NULL) = 0\n{read}\
+             {pid} exit_group({status}) = ?\n{pid} +++ exited with 0 +++\n"
+        )
+    };
+    let args = ["--working", "working.strace", "--failing", "failing.strace"];
+    let checked = [&args[..], &["--fail-on-change"]].concat();
+    let summary = |code| {
+        let output = Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .current_dir(path)
+            .env_remove("LOCALAPPDATA")
+            .arg("compare-syscall-summaries")
+            .args(args)
+            .args(["--max-call-increase", "exit_group=0"])
+            .output()
+            .unwrap();
+        report_with_code(&output, code)
+    };
+
+    fs::write(&working, finished(21, 0, false)).unwrap();
+    fs::write(&failing, finished(77, 0, false)).unwrap();
+    let unchanged = report(&compare(path, &checked));
+    assert_eq!(unchanged["changes"], json!([]));
+    assert_eq!(unchanged["change_check"]["status"], "unchanged");
+    assert_eq!(unchanged["change_check"]["working_incomplete_records"], 0);
+    let budgets = summary(0);
+    assert_eq!(budgets["budget_check"]["status"], "passed");
+    assert_eq!(budgets["budget_check"]["limits"][0]["matched_syscalls"], 1);
+
+    // Linux masks the exit status to eight bits for the process exit marker.
+    fs::write(&failing, finished(77, 256, false)).unwrap();
+    let changed = report_with_code(&compare(path, &checked), 2);
+    let rows = changed["changes"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["kind"], "result");
+    assert_eq!(rows[0]["syscall"], "exit_group");
+    assert_eq!(
+        rows[0]["representative_working_result"],
+        "No return (exit status 0)"
+    );
+    assert_eq!(
+        rows[0]["representative_failing_result"],
+        "No return (exit status 256)"
+    );
+    assert_eq!(changed["change_check"]["status"], "changed");
+
+    fs::write(&working, finished(21, 0, true)).unwrap();
+    fs::write(&failing, finished(77, 0, true)).unwrap();
+    let unknown = report_with_code(&compare(path, &checked), 1);
+    assert_eq!(unknown["change_check"]["status"], "inconclusive");
+    assert_eq!(unknown["change_check"]["working_incomplete_records"], 1);
+    let budgets = summary(1);
+    assert_eq!(budgets["budget_check"]["status"], "inconclusive");
+    assert_eq!(budgets["budget_check"]["working_incomplete_records"], 1);
+}
+
+#[test]
 fn change_check_reports_uncertain_matches_and_incomplete_records_as_inconclusive() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

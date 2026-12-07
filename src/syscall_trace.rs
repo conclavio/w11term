@@ -81,7 +81,7 @@ impl Filter {
     ];
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Success,
@@ -1073,12 +1073,13 @@ fn classify(body: &str) -> Parsed<'_> {
         return parsed;
     };
     parsed.resource = resource(name, arguments);
-    let result = result.trim_start();
-    if let Some((_, duration)) = result
+    let mut result = result.trim();
+    if let Some((value, duration)) = result
         .rsplit_once(" <")
-        .and_then(|(a, b)| Some((a, b.strip_suffix('>')?)))
+        .and_then(|(value, duration)| Some((value, nanos(duration.strip_suffix('>')?)?)))
     {
-        parsed.duration = nanos(duration);
+        result = value.trim_end();
+        parsed.duration = Some(duration);
     }
     let mut words = result.split_ascii_whitespace();
     match words.next() {
@@ -1089,6 +1090,14 @@ fn classify(body: &str) -> Parsed<'_> {
             } else {
                 Outcome::Success
             };
+        }
+        // strace uses a bare `?` for these calls because they end the thread.
+        Some("?")
+            if matches!(name, "exit" | "exit_group")
+                && result == "?"
+                && arguments.trim().parse::<i32>().is_ok() =>
+        {
+            parsed.outcome = Outcome::Success;
         }
         Some("?") | None => parsed.error = words.next().filter(|word| errno(word)),
         Some("0") if matches!(name, "read" | "pread64" | "readv" | "preadv" | "preadv2") => {
@@ -1387,6 +1396,28 @@ mod tests {
         assert_eq!(trace.filtered(Filter::Slow, "90"), [2]);
         assert_eq!(trace.filtered(Filter::Incomplete, ""), [4, 5, 8]);
         assert_eq!(trace.incomplete, 3);
+    }
+
+    #[test]
+    fn recognizes_complete_no_return_exits_and_keeps_process_markers_separate() {
+        let trace = parse(concat!(
+            "21 exit(0) = ?\n",
+            "21 +++ exited with 0 +++\n",
+            "22 exit_group(7) = ? <0.000001>\n",
+            "22 +++ exited with 7 +++\n",
+            "23 read(0, 0x0, 1) = ?\n",
+            "24 exit_group(0) = ? ERESTARTSYS\n",
+            "25 exit() = ?\n",
+            "26 exit_group(0) = ?",
+        ));
+        assert_eq!(trace.events[0].outcome, Outcome::Success);
+        assert_eq!(trace.events[1].outcome, Outcome::Exit);
+        assert_eq!(trace.events[2].outcome, Outcome::Success);
+        assert_eq!(trace.events[2].duration, Some(1_000));
+        assert_eq!(trace.events[3].outcome, Outcome::AbnormalExit);
+        assert_eq!(trace.filtered(Filter::Errors, ""), [3]);
+        assert_eq!(trace.filtered(Filter::Incomplete, ""), [4, 5, 6, 7]);
+        assert_eq!(trace.incomplete, 4);
     }
 
     #[test]
