@@ -321,7 +321,8 @@ fn fixture_picker_folder(dialog: &IFileDialog, variable: &str) -> wincore::Resul
 
 // FOS_OVERWRITEPROMPT lets the shell ask for confirmation. Remember the destination it
 // asked about so a new file appearing after Save can't turn into an implicit overwrite.
-#[implement(IFileDialogEvents)]
+// The callback and its Rc state belong to the file picker's STA.
+#[implement(IFileDialogEvents, Agile = false)]
 struct SaveEvents {
     path: Rc<RefCell<Option<PathBuf>>>,
     bookmark_name: Option<Rc<RefCell<Option<String>>>>,
@@ -406,6 +407,16 @@ fn pick_items(
 }
 
 fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Result<Vec<Selection>> {
+    let trace_enabled = cfg!(feature = "ui-smoke")
+        && matches!(&purpose, Purpose::SshLogMatches)
+        && std::env::var_os("W11TERM_SFTP_LOG_PICKER_TRACE").is_some_and(|flag| flag == "1");
+    let trace = |stage| {
+        if trace_enabled {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr(), "w11term SFTP log match picker: {stage}");
+        }
+    };
+    trace("starting STA setup");
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         struct Apartment;
@@ -481,6 +492,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             FileSaveDialog
         };
         let dialog: IFileDialog = CoCreateInstance(&clsid, None, CLSCTX_INPROC_SERVER)?;
+        trace("COM dialog created");
         let mut options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR;
         let confirmed = Rc::new(RefCell::new(None));
         let multiple = matches!(
@@ -2258,7 +2270,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         if let Some(variable) = fixture_start_folder {
             fixture_picker_folder(&dialog, variable)?;
         }
+        trace("calling Show");
         let shown = dialog.Show(Some(HWND(owner as *mut _)));
+        trace("Show returned");
         if let Some(cookie) = cookie {
             dialog.Unadvise(cookie)?;
         }
@@ -2312,5 +2326,27 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             include_log_bookmarks,
             log_bookmark_name: bookmark_name.and_then(|name| name.take()),
         }])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::{Foundation::E_NOINTERFACE, System::Com::IAgileObject};
+
+    #[test]
+    fn save_events_are_apartment_bound() {
+        let events: IFileDialogEvents = SaveEvents {
+            path: Rc::new(RefCell::new(None)),
+            bookmark_name: None,
+        }
+        .into();
+        assert_eq!(
+            events
+                .cast::<IAgileObject>()
+                .err()
+                .map(|error| error.code()),
+            Some(E_NOINTERFACE)
+        );
     }
 }

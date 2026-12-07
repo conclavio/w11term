@@ -14,6 +14,7 @@ if ($verifyClipboard) {
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
+$env:W11TERM_SFTP_LOG_PICKER_TRACE = '1'
 $profiles = Join-Path $State 'profiles.json'
 $button = [System.Windows.Automation.ControlType]::Button
 $fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-root'))
@@ -100,8 +101,64 @@ function Save-LogTo([IntPtr]$Dialog, [string]$Path, [string]$Kind, [string]$Sugg
     $saved
 }
 
-$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+function Find-LogFixtureFault([int]$ProcessId, [DateTime]$StartedAt) {
+    $filter = @{
+        LogName = 'Application'
+        ProviderName = 'Application Error'
+        Id = 1000
+        StartTime = $StartedAt
+    }
+    $hexId = '0x{0:x}' -f $ProcessId
+    $image = [IO.Path]::GetFileName($Gui)
+    # The Application Error event can be published shortly after the process signals exit.
+    $until = [DateTime]::UtcNow.AddSeconds(2)
+    do {
+        $events = $null
+        try {
+            $events = Get-WinEvent -FilterHashtable $filter -ErrorAction Stop
+        } catch {
+            if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') {
+                return "Application Error lookup failed ($($_.Exception.GetType().Name))"
+            }
+        }
+        foreach ($event in $events) {
+            $xml = [xml]$event.ToXml()
+            $fields = @{}
+            foreach ($field in $xml.Event.EventData.Data) {
+                $fields[$field.GetAttribute('Name')] = $field.InnerText
+            }
+            $eventProcessId = $fields['ProcessId'] -replace '^0x0+', '0x'
+            if ($fields['AppName'] -eq $image -and $eventProcessId -in @($hexId, [string]$ProcessId)) {
+                return "Application Error 1000 (record $($event.RecordId)): module $($fields['ModuleName']), exception $($fields['ExceptionCode']), offset $($fields['FaultingOffset'])"
+            }
+        }
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $until)
+    'Application Error lookup returned no matching event'
+}
+
+function Preserve-LogFixtureFailure([string]$Report, [string]$GuiLog) {
+    if (!$verifyClipboard -or !$env:GITHUB_WORKSPACE) { return }
+    try {
+        $root = Join-Path $env:GITHUB_WORKSPACE '.local/windows-smoke/sftp-log-document'
+        [void][IO.Directory]::CreateDirectory($root)
+        $prefix = "sftp-log-document-$PID"
+        [IO.File]::WriteAllText((Join-Path $root "$prefix-failure.log"), $Report)
+        if ([IO.File]::Exists($GuiLog)) {
+            [IO.File]::Copy($GuiLog, (Join-Path $root "$prefix-gui.log"))
+        }
+    } catch {
+        Write-Warning "SFTP log fixture artifact copy failed: $($_.Exception.Message)"
+    }
+}
+
+$app = $null
+$guiLog = Join-Path $State 'gui.log'
 try {
+    $appStartedAt = Get-Date
+    $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError $guiLog
+    # Retain the process handle so Windows PowerShell can read ExitCode after redirected startup.
+    $null = $app.Handle
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $pane = (Control @('list')).sessions[0]
@@ -339,6 +396,11 @@ try {
 
     Close-FixtureApp $app
     $app = $null
+    $pickerLog = [IO.File]::ReadAllText($guiLog)
+    if (!$pickerLog.Contains('w11term SFTP log match picker: calling Show') -or
+        !$pickerLog.Contains('w11term SFTP log match picker: Show returned')) {
+        throw 'The native save dialog did not record its Show boundaries'
+    }
     $search = & $Cli search-ssh-log $snapshotPath --original-timestamps '[redacted]' | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$search.ok -or $search.result.endpoint -cne $endpoint -or
         $search.result.source -cne 'SFTP log /shell directory/server.log' -or
@@ -347,7 +409,10 @@ try {
         $search.result.matches[1].text -cne "$summer ERROR [redacted] late marker") {
         throw 'Offline CLI search lost the original SFTP source, line number, or timestamp'
     }
-    $app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log',('"' + $bookmarkPath + '"'),'--line','9999') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'offline-gui.log')
+    $guiLog = Join-Path $State 'offline-gui.log'
+    $appStartedAt = Get-Date
+    $app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log',('"' + $bookmarkPath + '"'),'--line','9999') -WindowStyle Hidden -PassThru -RedirectStandardError $guiLog
+    $null = $app.Handle
     $window = Wait-InputWindow
     $null = Wait-Until 'the saved SFTP log opens offline at the original line' {
         (Find-Element 'Saved SSH log snapshot') -and (Find-Element 'Captured SFTP file') -and
@@ -361,7 +426,25 @@ try {
         (Find-Element 'Open bookmark line 9999' $button) -and (Find-Element "${bookmarkName}${dot}Line 9999")
     }
 } catch {
-    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
+    $failure = $_
+    $details = @($failure.Exception.Message, $failure.ScriptStackTrace)
+    if ($app) {
+        try {
+            if ($app.HasExited) {
+                $exitCode = $app.ExitCode
+                $status = if ($null -eq $exitCode) { 'unavailable' } else { "$exitCode (0x$('{0:X8}' -f $exitCode))" }
+                $details += "w11term PID $($app.Id) exit status: $status"
+                $details += Find-LogFixtureFault $app.Id $appStartedAt
+            } else {
+                $details += "w11term PID $($app.Id) was still running"
+            }
+        } catch {
+            $details += "Process diagnostics failed: $($_.Exception.Message)"
+        }
+    }
+    $report = $details -join [Environment]::NewLine
+    Preserve-LogFixtureFailure $report $guiLog
+    throw $report
 } finally {
     if ($app) { Close-FixtureApp $app }
 }
