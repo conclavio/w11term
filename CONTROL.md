@@ -3881,6 +3881,8 @@ The defaults are 10 seconds, 99 Hz, and frame pointers. Choose 1–30 seconds, 1
 
 The capture uses a sibling SSH exec channel, with up to 32 MiB for the temporary recording and 4 MiB for the `perf script` output. The worker has a deadline and its private files are removed at completion. w11term folds the captured stacks into a new Windows file and reports the sample count, unresolved frames, and any diagnostics printed by perf, including lost-sample warnings when reported. [perf script](https://github.com/torvalds/linux/blob/master/tools/perf/Documentation/perf-script.txt)
 
+Captures use the flame graph viewer's limits of 16 MiB and 250,000 distinct call-tree frames. If folding exceeds either limit, w11term reports the error and preserves any requested, verified raw perf recording. The folded file and its capture report are only published for a completed fold.
+
 #### View and share the flame graph
 
 Open **CPU flame graph** from **More** or the command palette, then choose **Open folded stacks**. The viewer reads local UTF-8 folded stacks from w11term and tools that use the same format. It works offline and accepts files up to 16 MiB.

@@ -6122,7 +6122,7 @@ async fn cpu_profile_raw_export_keeps_valid_recording_when_folding_fails() {
         .await
         .unwrap();
     let plan = &preview["plan"];
-    let request = |name, perf_data_file, report_file| Request::CaptureCpuProfile {
+    let request = |name: &str, perf_data_file, report_file| Request::CaptureCpuProfile {
         pane: 1,
         options,
         connection_generation: plan["connection_generation"]
@@ -6160,22 +6160,47 @@ async fn cpu_profile_raw_export_keeps_valid_recording_when_folding_fails() {
     assert!(format!("{same_report:#}").contains("different destinations"));
     assert_eq!(opens.load(Ordering::SeqCst), before);
 
-    let preserved = local.path().join("preserved.perf.data");
-    fs::write(
-        &profile,
-        "w11term-cpu-profile-v1\t800\td29ya2Vy\n\nw11term-cpu-profile-end\n",
-    )
-    .unwrap();
-    let error = registry
-        .execute(
-            request("empty.folded", preserved.clone(), None),
-            capture.clone(),
+    let deep_sample = format!(
+        "42 22.01: cpu-clock:u:\n{}",
+        " ab recursive (worker)\n".repeat(513)
+    );
+    for (stem, stacks, reason) in [
+        ("empty", "", "perf recorded no CPU samples"),
+        (
+            "deep",
+            deep_sample.as_str(),
+            "CPU sample exceeds the stack depth limit",
+        ),
+    ] {
+        let preserved = local.path().join(format!("{stem}.perf.data"));
+        let incomplete_report = local.path().join(format!("{stem}.json"));
+        let folded_name = format!("{stem}.folded");
+        fs::write(
+            &profile,
+            format!("w11term-cpu-profile-v1\t800\td29ya2Vy\n{stacks}\nw11term-cpu-profile-end\n"),
         )
-        .await
-        .unwrap_err();
-    assert!(format!("{error:#}").contains("Raw perf recording saved"));
-    assert!(!local.path().join("empty.folded").exists());
-    assert_eq!(fs::read(preserved).unwrap(), PERF_DATA_FIXTURE);
+        .unwrap();
+        let error = registry
+            .execute(
+                request(
+                    &folded_name,
+                    preserved.clone(),
+                    Some(incomplete_report.clone()),
+                ),
+                capture.clone(),
+            )
+            .await
+            .unwrap_err();
+        let diagnostic = format!("{error:#}");
+        assert!(
+            diagnostic.contains("Raw perf recording saved"),
+            "{diagnostic}"
+        );
+        assert!(diagnostic.contains(reason), "{diagnostic}");
+        assert!(!local.path().join(&folded_name).exists());
+        assert!(!incomplete_report.exists());
+        assert_eq!(fs::read(preserved).unwrap(), PERF_DATA_FIXTURE);
+    }
 
     let raw = local.path().join("run.perf.data");
     let report = local.path().join("run report.json");
