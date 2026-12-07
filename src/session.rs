@@ -3,11 +3,12 @@ use crate::{
     demo,
     events::{RunningCommandTarget, ShellPrompt},
     options::{ColorScheme, Source},
+    recorder::{RawView, WorkspaceRecordingMode},
     ssh,
     terminal::{self, FrameStore, Snapshot, TransportInput},
 };
 use anyhow::Context as _;
-use std::{sync::Arc, thread};
+use std::{path::Path, sync::Arc, thread};
 use termwiz::surface::CursorShape;
 use tokio::sync::mpsc;
 use wezterm_term::{KeyCode, KeyModifiers, MouseEvent, TerminalSize};
@@ -548,9 +549,15 @@ impl Session {
         preferences: impl Into<PanePreferences>,
         connection: Option<ssh::ConnectionShare>,
     ) -> Self {
+        let initial_grid = match &source {
+            Source::WorkspaceRecording(recording) if !recording.mode().is_timed() => {
+                has_cell_pixels(size).then_some(size)
+            }
+            _ => Some(size),
+        };
         Self::start_worker(
             source,
-            Some(size),
+            initial_grid,
             preferences.into(),
             connection.map(ssh::ConnectionOffer::Prefer),
             None,
@@ -806,7 +813,10 @@ impl Session {
         terminal.set_default_cursor_shape(preferences.default_cursor_shape);
         let output_viewer = matches!(
             source,
-            Source::TimedReplay(_) | Source::PausedReplay(_) | Source::ViewRecording(_)
+            Source::TimedReplay(_)
+                | Source::PausedReplay(_)
+                | Source::ViewRecording(_)
+                | Source::WorkspaceRecording(_)
         );
         let remote_clipboard = Arc::new(RemoteClipboardAccess::new(if output_viewer {
             RemoteClipboardPolicy::Disabled
@@ -957,8 +967,8 @@ async fn run(
     let (output_tx, mut output) = mpsc::channel(32);
     let is_demo = matches!(source, Source::Demo);
     let is_ssh = matches!(source, Source::Ssh(_));
-    let is_timed_replay = matches!(source, Source::TimedReplay(_) | Source::PausedReplay(_));
-    let start_paused = matches!(source, Source::PausedReplay(_));
+    let is_timed_replay = source.is_timed_replay();
+    let start_paused = source.recording_mode() == Some(WorkspaceRecordingMode::Paused);
     let interactive = is_ssh || matches!(source, Source::Local(_));
     // A durable backend may reconstruct an old screen at any time. Its OSC
     // 133 bytes cannot be used to announce a newly completed command.
@@ -1003,6 +1013,13 @@ async fn run(
     let mut demo_loaded = false;
     let mut replay = None;
     let mut playback = None;
+    let mut prepare_raw = |path: &Path, capture: anyhow::Result<RawView>| match capture {
+        Ok(capture) => {
+            replay = Some(capture);
+            format!("Replay · {}", path.display())
+        }
+        Err(error) => format!("Replay: {error:#}"),
+    };
     let mut transports = tokio::task::JoinSet::new();
     match source {
         Source::Local(_) | Source::Ssh(_) => {
@@ -1010,19 +1027,13 @@ async fn run(
         }
         Source::Replay(ref path) | Source::ViewRecording(ref path) => {
             let capture = if matches!(source, Source::ViewRecording(_)) {
-                crate::recorder::RawView::open(path)
+                RawView::open(path)
             } else {
                 std::fs::read(path)
-                    .map(|bytes| crate::recorder::RawView { bytes, grid: None })
+                    .map(|bytes| RawView { bytes, grid: None })
                     .map_err(Into::into)
             };
-            match capture {
-                Ok(capture) => {
-                    replay = Some(capture);
-                    status = format!("Replay · {}", path.display());
-                }
-                Err(error) => status = format!("Replay: {error}"),
-            }
+            status = prepare_raw(path, capture);
             // Keep consuming engine replies; replay has no peer to answer them.
             transports.spawn(async move { while transport_input.recv().await.is_some() {} });
         }
@@ -1030,6 +1041,17 @@ async fn run(
             let reader = timed_replay::Playback::open(path, start_paused);
             status = reader.label();
             playback = Some(reader);
+            transports.spawn(async move { while transport_input.recv().await.is_some() {} });
+        }
+        Source::WorkspaceRecording(recording) => {
+            let path = recording.path();
+            if is_timed_replay {
+                let reader = timed_replay::Playback::open_workspace(path.to_owned(), start_paused);
+                status = reader.label();
+                playback = Some(reader);
+            } else {
+                status = prepare_raw(path, recording.open_raw());
+            }
             transports.spawn(async move { while transport_input.recv().await.is_some() {} });
         }
         Source::Demo => {
@@ -2243,6 +2265,7 @@ fn can_watch_commands(source: &Source) -> bool {
         | Source::ViewRecording(_)
         | Source::TimedReplay(_)
         | Source::PausedReplay(_)
+        | Source::WorkspaceRecording(_)
         | Source::Demo => false,
     }
 }

@@ -34,6 +34,11 @@ foreach ($operation in 'Missing','Cancel','Save') {
             if ($field.GetCurrentPattern($value).Current.Value -cne 'Portable cockpit') {
                 throw 'The import review lost the portable name'
             }
+            $null = Wait-Until 'the review explains the change to inline SSH authentication' {
+                Get-NativeTextLabels | Where-Object {
+                    $_.StartsWith('Inline SSH credentials and device keys were omitted.')
+                }
+            }
             if ($operation -eq 'Cancel') {
                 Invoke-Button (Find-Element 'Cancel' ([System.Windows.Automation.ControlType]::Button))
                 $null = Wait-Until 'the cancelled review returns to Workspaces' { !(Find-Element 'Review imported workspace') }

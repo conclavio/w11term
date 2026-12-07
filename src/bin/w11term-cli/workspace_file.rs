@@ -11,7 +11,10 @@ use w11term::{
     control::{Reply, WorkspaceProfileReplacement, workspace_profile_replacements},
     options::{SshOptions, default_profiles_path},
     profiles::ProfileStore,
-    workspace::{Workspace, WorkspaceFile, WorkspacePreview, WorkspaceStore, validate_name},
+    workspace::{
+        Workspace, WorkspaceFile, WorkspaceImport, WorkspaceImportRestriction, WorkspacePreview,
+        WorkspaceStore, validate_name,
+    },
 };
 
 pub(super) const EXPORT_VERB: &str = "export-workspace";
@@ -39,7 +42,7 @@ pub(super) fn export(args: &[String], output: &mut dyn Write) -> Result<()> {
     let layout = WorkspaceStore::open()?.entry(name)?.layout;
     let document = WorkspaceFile::new(name.clone(), layout);
     document.export(&path)?;
-    reply(output, receipt(name, &path, &document))
+    reply(output, receipt(name, &path, &document.layout))
 }
 
 pub(super) fn inspect(args: &[String], output: &mut dyn Write) -> Result<()> {
@@ -51,8 +54,14 @@ pub(super) fn inspect(args: &[String], output: &mut dyn Write) -> Result<()> {
         Inspection {
             file_path: &path,
             preview: WorkspacePreview::new(&prepared.document.name, &prepared.document.layout),
-            profile_check: prepared.profile_check,
-            profile_remap: prepared.profile_remap,
+            recipe: &prepared.document.layout,
+            restrictions: &prepared.document.restrictions,
+            resolved_ssh_profiles: prepared
+                .profile_check
+                .is_some()
+                .then(|| prepared.resolved_ssh_profiles()),
+            profile_check: prepared.profile_check.as_ref(),
+            profile_remap: prepared.profile_remap.as_ref(),
         },
     )
 }
@@ -82,11 +91,12 @@ pub(super) fn import(args: &[String], output: &mut dyn Write) -> Result<()> {
     reply(
         output,
         ImportReceipt {
-            workspace: receipt(name, &path, &prepared.document),
+            workspace: receipt(name, &path, &prepared.document.layout),
             workspace_catalog_path: &workspace_catalog_path,
             applied,
             review: (!applied).then_some(token.as_str()),
             recipe: (!applied).then_some(&prepared.document.layout),
+            restrictions: &prepared.document.restrictions,
             resolved_ssh_profiles: (!applied).then(|| prepared.resolved_ssh_profiles()),
             profile_check: if !applied || explicit_profile_check {
                 prepared.profile_check.as_ref()
@@ -150,7 +160,7 @@ enum Purpose {
 }
 
 struct Prepared {
-    document: WorkspaceFile,
+    document: WorkspaceImport,
     profile_check: Option<ProfileCheck>,
     profile_remap: Option<ProfileRemap>,
     referenced_profiles: BTreeMap<String, SshOptions>,
@@ -158,7 +168,7 @@ struct Prepared {
 
 impl Prepared {
     fn open(path: &Path, options: FileOptions<'_>, purpose: Purpose) -> Result<Self> {
-        let mut document = WorkspaceFile::open(path)?;
+        let mut document = WorkspaceFile::open_for_import(path)?;
         if matches!(purpose, Purpose::Inspect)
             && options.profiles.is_none()
             && options.replacements.is_none()
@@ -212,12 +222,13 @@ impl Prepared {
 
     fn review_token(&self, name: &str, source: &Path, workspace_catalog: &Path) -> Result<String> {
         // Bind the complete options of the referenced profiles while reporting only their routes.
-        let mut digest = Sha256::new_with_prefix(b"w11term-workspace-import-v1\0");
+        let mut digest = Sha256::new_with_prefix(b"w11term-workspace-import-v2\0");
         digest.update(serde_json::to_vec(&(
             name,
             source,
             workspace_catalog,
             &self.document.layout,
+            &self.document.restrictions,
             &self.profile_check,
             &self.profile_remap,
             &self.referenced_profiles,
@@ -258,9 +269,14 @@ struct Inspection<'a> {
     file_path: &'a Path,
     #[serde(flatten)]
     preview: WorkspacePreview<'a>,
-    profile_check: Option<ProfileCheck>,
+    recipe: &'a Workspace,
+    #[serde(skip_serializing_if = "<[WorkspaceImportRestriction]>::is_empty")]
+    restrictions: &'a [WorkspaceImportRestriction],
     #[serde(skip_serializing_if = "Option::is_none")]
-    profile_remap: Option<ProfileRemap>,
+    resolved_ssh_profiles: Option<BTreeMap<&'a str, ResolvedProfile<'a>>>,
+    profile_check: Option<&'a ProfileCheck>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile_remap: Option<&'a ProfileRemap>,
 }
 
 #[derive(Serialize)]
@@ -328,6 +344,8 @@ struct ImportReceipt<'a> {
     review: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     recipe: Option<&'a Workspace>,
+    #[serde(skip_serializing_if = "<[WorkspaceImportRestriction]>::is_empty")]
+    restrictions: &'a [WorkspaceImportRestriction],
     #[serde(skip_serializing_if = "Option::is_none")]
     resolved_ssh_profiles: Option<BTreeMap<&'a str, ResolvedProfile<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -352,12 +370,12 @@ fn input_path(args: &[String]) -> Result<(PathBuf, &[String])> {
     Ok((path::absolute(file)?, rest))
 }
 
-fn receipt<'a>(name: &'a str, path: &'a Path, document: &WorkspaceFile) -> Receipt<'a> {
+fn receipt<'a>(name: &'a str, path: &'a Path, layout: &Workspace) -> Receipt<'a> {
     Receipt {
         name,
         file_path: path,
-        tab_count: document.layout.tabs.len(),
-        pane_count: document.layout.pane_count(),
+        tab_count: layout.tabs.len(),
+        pane_count: layout.pane_count(),
     }
 }
 

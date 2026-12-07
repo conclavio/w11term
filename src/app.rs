@@ -1823,6 +1823,14 @@ fn source_label(source: &Source) -> String {
         Source::TimedReplay(path) | Source::PausedReplay(path) => {
             format!("Timed replay · {}", path.display())
         }
+        Source::WorkspaceRecording(recording) => {
+            let kind = if source.is_timed_replay() {
+                "Timed replay"
+            } else {
+                "Replay"
+            };
+            format!("{kind} · {}", recording.path().display())
+        }
         Source::Ssh(ssh) => format!("{}@{}:{}", ssh.user, ssh.host, ssh.port),
     }
 }

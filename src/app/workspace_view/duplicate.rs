@@ -32,7 +32,8 @@ fn eligible(source: &Source, discovery: bool, startup: Option<&SshStartup>) -> R
         | Source::Replay(_)
         | Source::ViewRecording(_)
         | Source::TimedReplay(_)
-        | Source::PausedReplay(_) => {
+        | Source::PausedReplay(_)
+        | Source::WorkspaceRecording(_) => {
             bail!("Only tabs containing interactive SSH and local shells can be duplicated")
         }
     }

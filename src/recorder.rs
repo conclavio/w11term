@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use wezterm_term::TerminalSize;
+use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
 mod timed;
 use timed::TimelineWriter;
@@ -30,19 +31,102 @@ pub(crate) fn check_raw_file(path: &Path) -> Result<()> {
 
 fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    read_bounded_file(file, path, limit)
+}
+
+fn recording_size(file: &File, path: &Path, limit: u64) -> Result<u64> {
     let metadata = file.metadata()?;
     ensure!(
         metadata.is_file() && metadata.len() <= limit,
         "Invalid or oversized recording file {}",
         path.display()
     );
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    Ok(metadata.len())
+}
+
+fn read_bounded_file(file: File, path: &Path, limit: u64) -> Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(recording_size(&file, path, limit)? as usize);
     file.take(limit + 1).read_to_end(&mut bytes)?;
     ensure!(
         bytes.len() as u64 <= limit,
         "Recording file exceeds its size limit"
     );
     Ok(bytes)
+}
+
+fn open_local_recording(path: &Path, limit: u64) -> Result<Option<File>> {
+    let file = crate::local_files::open_read_only(path, FILE_SHARE_READ)
+        .with_context(|| format!("opening local recording {}", path.display()))?;
+    if let Some(file) = &file {
+        recording_size(file, path, limit)?;
+    }
+    Ok(file)
+}
+
+fn require_local_recording(path: &Path, limit: u64) -> Result<File> {
+    open_local_recording(path, limit)?.with_context(|| {
+        format!(
+            "Workspace recording file is unavailable: {}",
+            path.display()
+        )
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkspaceRecordingMode {
+    Replay,
+    View,
+    Timed,
+    Paused,
+}
+
+impl WorkspaceRecordingMode {
+    pub(crate) fn is_timed(self) -> bool {
+        matches!(self, Self::Timed | Self::Paused)
+    }
+}
+
+/// A recording whose path came from a workspace recipe. Its playback mode
+/// and local-file policy travel with the source when a pane is split.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceRecording {
+    path: PathBuf,
+    mode: WorkspaceRecordingMode,
+}
+
+impl WorkspaceRecording {
+    pub(crate) fn checked(path: PathBuf, mode: WorkspaceRecordingMode) -> Result<Self> {
+        let _file = require_local_recording(&path, MAX_BYTES)?;
+        if mode.is_timed() {
+            TimedReplay::check_local_index(&path)?;
+        } else if mode == WorkspaceRecordingMode::View {
+            local_raw_grid(&path)?;
+        }
+        Ok(Self { path, mode })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn mode(&self) -> WorkspaceRecordingMode {
+        self.mode
+    }
+
+    pub(crate) fn open_raw(&self) -> Result<RawView> {
+        let file = require_local_recording(&self.path, MAX_BYTES)?;
+        let grid = match self.mode {
+            WorkspaceRecordingMode::View => local_raw_grid(&self.path)?,
+            WorkspaceRecordingMode::Replay => None,
+            WorkspaceRecordingMode::Timed | WorkspaceRecordingMode::Paused => {
+                anyhow::bail!("A timed workspace recording must be opened with its index")
+            }
+        };
+        Ok(RawView {
+            bytes: read_bounded_file(file, &self.path, MAX_BYTES)?,
+            grid,
+        })
+    }
 }
 
 pub(crate) struct RawView {
@@ -64,14 +148,24 @@ pub(crate) fn raw_grid(path: &Path) -> Result<Option<(usize, usize)>> {
     if !sidecar.try_exists()? {
         return Ok(None);
     }
+    parse_grid(&read_bounded(&sidecar, 64 * 1024)?).map(Some)
+}
+
+fn local_raw_grid(path: &Path) -> Result<Option<(usize, usize)>> {
+    let sidecar = path.with_extension("vt.json");
+    open_local_recording(&sidecar, 64 * 1024)?
+        .map(|file| parse_grid(&read_bounded_file(file, &sidecar, 64 * 1024)?))
+        .transpose()
+}
+
+fn parse_grid(bytes: &[u8]) -> Result<(usize, usize)> {
     #[derive(serde::Deserialize)]
     struct Grid {
         version: u32,
         cols: usize,
         rows: usize,
     }
-    let grid: Grid = serde_json::from_slice(&read_bounded(&sidecar, 64 * 1024)?)
-        .context("reading VT recording geometry")?;
+    let grid: Grid = serde_json::from_slice(bytes).context("reading VT recording geometry")?;
     ensure!(
         grid.version == 1,
         "Unsupported VT recording geometry version"
@@ -80,7 +174,7 @@ pub(crate) fn raw_grid(path: &Path) -> Result<Option<(usize, usize)>> {
         valid_grid(grid.cols, grid.rows),
         "Invalid VT recording geometry"
     );
-    Ok(Some((grid.cols, grid.rows)))
+    Ok((grid.cols, grid.rows))
 }
 
 pub struct Recorder {
@@ -184,6 +278,32 @@ impl Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_raw_recordings_check_the_actual_capture_and_geometry_sidecar() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("session.vt");
+        let metadata = path.with_extension("vt.json");
+        std::fs::write(&path, b"ready")?;
+        let view = WorkspaceRecording::checked(path.clone(), WorkspaceRecordingMode::View)?;
+        assert_eq!(view.open_raw()?.grid, None);
+
+        std::fs::write(&metadata, br#"{"version":1,"cols":45,"rows":12}"#)?;
+        let capture = view.open_raw()?;
+        assert_eq!(capture.bytes, b"ready");
+        assert_eq!(capture.grid, Some((45, 12)));
+
+        std::fs::remove_file(&metadata)?;
+        std::fs::create_dir(&metadata)?;
+        assert!(view.open_raw().is_err());
+        let plain = WorkspaceRecording::checked(path.clone(), WorkspaceRecordingMode::Replay)?;
+        assert_eq!(plain.open_raw()?.bytes, b"ready");
+
+        std::fs::remove_file(&path)?;
+        std::fs::create_dir(&path)?;
+        assert!(plain.open_raw().is_err());
+        Ok(())
+    }
 
     #[test]
     fn starting_a_recording_preserves_existing_capture_or_sidecar() {

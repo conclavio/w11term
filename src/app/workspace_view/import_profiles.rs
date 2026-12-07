@@ -103,7 +103,7 @@ impl Draft {
     fn label(&self, name: &str) -> String {
         let ssh = &self.profiles[name];
         let address = host_groups::ssh_address(&ssh.user, &ssh.host, ssh.port);
-        diagnostics::safe_text(&format!("{name} · {address}"))
+        review::visible_text(&format!("{name} · {address}"))
     }
 
     pub(super) fn rows(&self, id: TabId, context: &ViewContext<TerminalApp>) -> Vec<KeyedView> {
@@ -125,12 +125,22 @@ impl Draft {
                 } else {
                     " · Missing profile"
                 };
-                let caption = diagnostics::safe_text(&format!(
+                let caption = review::visible_text(&format!(
                     "{} · {} {}{availability}",
                     source,
                     row.panes,
                     if row.panes == 1 { "pane" } else { "panes" }
                 ));
+                let details = target
+                    .or_else(|| compatible.then_some(&source))
+                    .map(|target| profile_details(&self.profiles[target]))
+                    .filter(|details| !details.is_empty())
+                    .map_or_else(View::empty, |details| {
+                        TextBlock::new()
+                            .text(details)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .into()
+                    });
                 let mut alternatives = Self::alternatives(row).peekable();
                 let picker: View = if alternatives.peek().is_some() {
                     let selected = target
@@ -138,7 +148,7 @@ impl Draft {
                         .map_or(0, |index| index + 1);
                     let generation = self.generation.clone();
                     ComboBox::new()
-                        .automation_name(diagnostics::safe_text(&format!(
+                        .automation_name(review::visible_text(&format!(
                             "Imported SSH profile {source}"
                         )))
                         .items_source(
@@ -179,9 +189,87 @@ impl Draft {
                             .text(caption)
                             .text_wrapping(TextWrapping::Wrap),
                         picker,
+                        details,
                     )),
                 )
             })
             .collect()
+    }
+}
+
+fn profile_details(profile: &SshOptions) -> String {
+    fn endpoint(label: &str, address: String, pin: Option<&str>, alias: Option<&str>) -> String {
+        use std::fmt::Write as _;
+        let mut line = format!("{label} {address}");
+        if let Some(alias) = alias {
+            let _ = write!(line, " · Host-key alias {alias}");
+        }
+        if let Some(pin) = pin {
+            let _ = write!(line, " · Host-key pin {pin}");
+        }
+        review::visible_text(&line)
+    }
+
+    let mut lines = profile
+        .proxy_jump
+        .iter()
+        .map(|hop| {
+            endpoint(
+                "Jump host",
+                host_groups::ssh_address(&hop.user, &hop.host, hop.port),
+                hop.host_key.as_deref(),
+                hop.host_key_alias.as_deref(),
+            )
+        })
+        .collect::<Vec<_>>();
+    if profile.host_key.is_some() || profile.host_key_alias.is_some() {
+        lines.push(endpoint(
+            "Destination",
+            host_groups::ssh_address(&profile.user, &profile.host, profile.port),
+            profile.host_key.as_deref(),
+            profile.host_key_alias.as_deref(),
+        ));
+    }
+    if profile.dotfiles.is_some() {
+        lines.push("Uses this profile’s approved dotfile sync".into());
+    }
+    if profile.tool_bundle.is_some() {
+        lines.push("Uses this profile’s approved SSH tool sync".into());
+    }
+    for forward in &profile.local_forwards {
+        if forward.start_on_connect {
+            let (local, remote) = forward.ports();
+            lines.push(format!("Starts local forward {local} → remote {remote}"));
+        }
+    }
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_review_shows_the_local_route_pins_and_automatic_forwards() {
+        let profile = serde_json::from_value(serde_json::json!({
+            "host": "app.example.test", "user": "ops", "auth": "none",
+            "host_key_alias": "app-production", "host_key": "SHA256:destination",
+            "proxy_jump": [{
+                "host": "bastion.example.test", "user": "ops", "port": 2222,
+                "auth": "none", "host_key": "SHA256:bastion"
+            }],
+            "local_forwards": [
+                {"local_port": 8000, "remote_port": 80, "start_on_connect": true},
+                {"local_port": 8443, "remote_port": 443}
+            ]
+        }))
+        .unwrap();
+
+        assert_eq!(
+            profile_details(&profile),
+            "Jump host ops@bastion.example.test:2222 · Host-key pin SHA256:bastion\n\
+             Destination ops@app.example.test:22 · Host-key alias app-production · Host-key pin SHA256:destination\n\
+             Starts local forward 8000 → remote 80"
+        );
     }
 }

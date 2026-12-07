@@ -53,6 +53,13 @@ pub(crate) fn open_directory(path: &Path, share: FILE_SHARE_MODE) -> Result<Opti
     open(path, share, true)
 }
 
+/// Check a file-supplied path's local drive syntax without touching the disk.
+pub(crate) fn validate_drive_path(path: &Path, directory: bool) -> Result<()> {
+    let (_, tail) = drive_relative(path)?;
+    ensure!(directory || !tail.is_empty(), "Expected a local file path");
+    Ok(())
+}
+
 fn open(path: &Path, share: FILE_SHARE_MODE, directory: bool) -> Result<Option<File>> {
     let (drive, mut tail) = drive_relative(path)?;
     ensure!(directory || !tail.is_empty(), "Expected a local file path");

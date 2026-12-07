@@ -3,6 +3,7 @@
 use crate::durable::DurableReference;
 use crate::options::{Authentication, ProfileTextSize, Source, SshOptions, TabColor};
 use crate::pane_layout::{Axis, Layout};
+use crate::recorder::{WorkspaceRecording, WorkspaceRecordingMode};
 use crate::tabs::TabTitle;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -15,11 +16,13 @@ use std::path::{Path, PathBuf};
 const VERSION: u32 = 2;
 const MAX_DEPTH: usize = 32;
 const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_WORKSPACE_TABS: usize = 64;
+const MAX_WORKSPACE_PANES: usize = 256;
 mod portable;
 mod preview;
 mod profile_repair;
 mod startup;
-pub use portable::WorkspaceFile;
+pub use portable::{WorkspaceFile, WorkspaceImport, WorkspaceImportRestriction};
 pub use preview::WorkspacePreview;
 pub use profile_repair::{MissingProfile, ProfileReference};
 pub use startup::SshStartup;
@@ -139,6 +142,15 @@ impl SavedSource {
                     Self::TimedReplay(path)
                 }
             }
+            (Source::WorkspaceRecording(recording), _) => {
+                let path = recording.path().to_owned();
+                match recording.mode() {
+                    WorkspaceRecordingMode::Replay => Self::Replay(path),
+                    WorkspaceRecordingMode::View => Self::ViewRecording(path),
+                    WorkspaceRecordingMode::Timed => Self::TimedReplay(path),
+                    WorkspaceRecordingMode::Paused => Self::PausedReplay(path),
+                }
+            }
             (Source::Ssh(_), Some(name)) => Self::SavedProfile(name.into()),
             (Source::Ssh(options), None) => {
                 let mut options = options.clone();
@@ -239,6 +251,9 @@ impl SavedSource {
 
     pub fn resolve(&self, profiles: &BTreeMap<String, SshOptions>) -> Result<Source> {
         self.validate()?;
+        let recording = |path: &Path, mode| {
+            WorkspaceRecording::checked(path.to_owned(), mode).map(Source::WorkspaceRecording)
+        };
         Ok(match self {
             Self::Startup { connection, launch } => {
                 let source = connection.resolve(profiles)?;
@@ -274,32 +289,14 @@ impl SavedSource {
                 Source::Ssh(options)
             }
             Self::Demo => Source::Demo,
-            Self::ViewRecording(path) => {
-                crate::recorder::check_raw_file(path)?;
-                crate::recorder::raw_grid(path)?;
-                Source::ViewRecording(path.clone())
-            }
             Self::Local { shell, .. } => {
                 shell.check_launch_paths()?;
                 Source::Local(shell.clone())
             }
-            Self::Replay(path) | Self::TimedReplay(path) | Self::PausedReplay(path) => {
-                ensure!(
-                    path.is_file(),
-                    "Workspace replay file is unavailable: {}",
-                    path.display()
-                );
-                if matches!(self, Self::TimedReplay(_) | Self::PausedReplay(_)) {
-                    crate::recorder::TimedReplay::read_initial_size(path)?;
-                    if matches!(self, Self::PausedReplay(_)) {
-                        Source::PausedReplay(path.clone())
-                    } else {
-                        Source::TimedReplay(path.clone())
-                    }
-                } else {
-                    Source::Replay(path.clone())
-                }
-            }
+            Self::Replay(path) => recording(path, WorkspaceRecordingMode::Replay)?,
+            Self::ViewRecording(path) => recording(path, WorkspaceRecordingMode::View)?,
+            Self::TimedReplay(path) => recording(path, WorkspaceRecordingMode::Timed)?,
+            Self::PausedReplay(path) => recording(path, WorkspaceRecordingMode::Paused)?,
             Self::Ssh(options) => Source::Ssh(options.as_ref().clone()),
         })
     }
@@ -496,8 +493,27 @@ impl Workspace {
                 layout,
             });
         }
+        saved.validate_launch_limits()?;
         saved.validate()?;
         Ok(saved)
+    }
+
+    fn validate_launch_limits(&self) -> Result<()> {
+        ensure!(
+            self.tabs.len() <= MAX_WORKSPACE_TABS,
+            "A workspace can have at most {MAX_WORKSPACE_TABS} tabs"
+        );
+        let pane_count = self
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.layout.panes())
+            .take(MAX_WORKSPACE_PANES + 1)
+            .count();
+        ensure!(
+            pane_count <= MAX_WORKSPACE_PANES,
+            "A workspace can have at most {MAX_WORKSPACE_PANES} panes"
+        );
+        Ok(())
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -538,6 +554,7 @@ impl Workspace {
         &self,
         profiles: &BTreeMap<String, SshOptions>,
     ) -> Result<BTreeMap<u64, Source>> {
+        self.validate_launch_limits()?;
         self.validate()?;
         let mut sources = BTreeMap::new();
         for tab in &self.tabs {
@@ -764,6 +781,7 @@ impl WorkspaceStore {
         prepare: impl FnOnce(&WorkspaceIdentity) -> Result<T>,
     ) -> Result<T> {
         validate_name(name)?;
+        workspace.validate_launch_limits()?;
         workspace.validate()?;
         self.edit(|catalog| {
             match condition {
@@ -887,6 +905,74 @@ mod tests {
 
     fn demo() -> Workspace {
         Workspace::capture([(&Layout::Leaf(42), 42)], 0, |_| Ok(SavedSource::Demo)).unwrap()
+    }
+
+    #[test]
+    fn workspace_launch_limits_allow_boundaries_and_keep_old_catalogs_manageable() {
+        fn tree(slot: u64, count: usize) -> SavedLayout {
+            if count == 1 {
+                return SavedLayout::Leaf(SavedPane {
+                    slot,
+                    source: SavedSource::Demo,
+                    pane_name: None,
+                    font_size: None,
+                });
+            }
+            let first = count / 2;
+            SavedLayout::Split {
+                axis: Axis::Columns,
+                ratio: 0.5,
+                first: Box::new(tree(slot, first)),
+                second: Box::new(tree(slot + first as u64, count - first)),
+            }
+        }
+
+        let tab = |slot, count| WorkspaceTab {
+            title: None,
+            tab_color: None,
+            pinned: false,
+            focused: slot,
+            layout: tree(slot, count),
+        };
+        let mut layout = Workspace {
+            active_tab: 0,
+            tabs: (1..=MAX_WORKSPACE_TABS as u64)
+                .map(|slot| tab(slot, 1))
+                .collect(),
+        };
+        assert!(layout.resolve_sources(&BTreeMap::new()).is_ok());
+        layout.tabs.push(tab(MAX_WORKSPACE_TABS as u64 + 1, 1));
+        assert!(
+            layout
+                .resolve_sources(&BTreeMap::new())
+                .unwrap_err()
+                .to_string()
+                .contains("64 tabs")
+        );
+        layout.tabs = vec![tab(1, MAX_WORKSPACE_PANES)];
+        assert!(layout.resolve_sources(&BTreeMap::new()).is_ok());
+        layout.tabs = vec![tab(1, MAX_WORKSPACE_PANES + 1)];
+        assert!(
+            layout
+                .resolve_sources(&BTreeMap::new())
+                .unwrap_err()
+                .to_string()
+                .contains("256 panes")
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = WorkspaceStore::new(dir.path().join("workspaces.json"));
+        std::fs::write(
+            store.path(),
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "workspaces": {"Older workspace": layout, "Desk": demo()},
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(store.load().unwrap().len(), 2);
+        assert_eq!(store.entry("Desk").unwrap().layout, demo());
     }
 
     fn ssh(host: &str) -> SshOptions {
@@ -1076,7 +1162,12 @@ mod tests {
         let profiles = BTreeMap::from([("admin".to_owned(), ssh("new-host.example"))]);
         let sources = captured.resolve_sources(&profiles).unwrap();
         assert_eq!(sources[&2], Source::Ssh(ssh("new-host.example")));
-        assert_eq!(sources[&3], Source::Replay(replay));
+        assert_eq!(
+            sources[&3],
+            Source::WorkspaceRecording(
+                WorkspaceRecording::checked(replay, WorkspaceRecordingMode::Replay).unwrap()
+            )
+        );
     }
 
     #[test]
@@ -1674,19 +1765,36 @@ mod tests {
         let paused_json = serde_json::to_value(&paused_recipe).unwrap();
         assert_eq!(paused_json["kind"], "paused_replay");
         let reopened: SavedSource = serde_json::from_value(paused_json).unwrap();
-        assert_eq!(reopened.resolve(&BTreeMap::new()).unwrap(), paused);
+        let resolved = reopened.resolve(&BTreeMap::new()).unwrap();
+        assert_eq!(
+            resolved,
+            Source::WorkspaceRecording(
+                WorkspaceRecording::checked(path.clone(), WorkspaceRecordingMode::Paused).unwrap()
+            )
+        );
+        assert_eq!(
+            SavedSource::capture(&resolved, None).unwrap(),
+            paused_recipe
+        );
         let saved = SavedSource::capture(&source, None).unwrap();
         let serialized = serde_json::to_value(&saved).unwrap();
         assert_eq!(serialized["kind"], "timed_replay");
         let restored: SavedSource = serde_json::from_value(serialized).unwrap();
-        assert_eq!(restored.resolve(&BTreeMap::new()).unwrap(), source);
+        assert_eq!(
+            restored.resolve(&BTreeMap::new()).unwrap(),
+            Source::WorkspaceRecording(
+                WorkspaceRecording::checked(path.clone(), WorkspaceRecordingMode::Timed).unwrap()
+            )
+        );
         std::fs::remove_file(path.with_extension("vt.jsonl")).unwrap();
         assert!(restored.resolve(&BTreeMap::new()).is_err());
         assert_eq!(
             SavedSource::Replay(path.clone())
                 .resolve(&BTreeMap::new())
                 .unwrap(),
-            Source::Replay(path)
+            Source::WorkspaceRecording(
+                WorkspaceRecording::checked(path, WorkspaceRecordingMode::Replay).unwrap()
+            )
         );
     }
 
