@@ -930,7 +930,9 @@ impl VTParser {
         if let Some(c) = decoder.codepoint {
             if decoder.invalid
                 && self.utf8_return_state == State::OscString
-                && self.osc.literal_field.is_some()
+                && (self.osc.literal_field.is_some()
+                    || self.osc.is_hyperlink()
+                    || self.osc.rejected_hyperlink)
             {
                 self.osc.discard_literal();
                 self.state = State::OscString;
@@ -1240,6 +1242,27 @@ mod test {
                         .map(|field| field.to_vec())
                         .collect::<Vec<_>>(),
                     vec![b"8".to_vec(), Vec::new(), Vec::new()],
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_hyperlink_utf8_does_not_consume_its_terminator() {
+        for fill in [0, MAX_OSC_HYPERLINK_PARAMS_BYTES + 1] {
+            let mut parser = VTParser::new();
+            let mut actor = CollectingVTActor::default();
+            parser.parse(b"\x1b]8;id=", &mut actor);
+            parser.parse(&vec![b'a'; fill], &mut actor);
+            parser.parse(b"\xc3", &mut actor);
+            parser.parse(b"\x07x", &mut actor);
+            assert_eq!(
+                actor.actions,
+                vec![
+                    VTAction::OscDispatch(
+                        REJECTED_OSC_HYPERLINK.iter().map(|field| field.to_vec()).collect()
+                    ),
+                    VTAction::Print('x'),
                 ]
             );
         }
