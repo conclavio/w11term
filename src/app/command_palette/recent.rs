@@ -3,20 +3,27 @@ use std::{
     collections::VecDeque,
     mem::{Discriminant, discriminant},
 };
+use w11term::palette_pins::Kind;
 
 const LIMIT: usize = 6;
 
 #[derive(Default)]
 pub(in crate::app) struct RecentActions(VecDeque<RecentAction>);
 
-struct RecentAction {
-    kind: Discriminant<CommandId>,
-    label: String,
+enum RecentAction {
+    Toggle((Kind, &'static str)),
+    Label {
+        kind: Discriminant<CommandId>,
+        label: String,
+    },
 }
 
 impl RecentAction {
     fn matches(&self, row: &Row) -> bool {
-        self.kind == discriminant(&row.id) && self.label == row.label
+        match self {
+            Self::Toggle(identity) => row.toggle_identity() == Some(*identity),
+            Self::Label { kind, label } => *kind == discriminant(&row.id) && *label == row.label,
+        }
     }
 
     fn enabled_index(&self, rows: &[Row]) -> Option<usize> {
@@ -33,10 +40,15 @@ impl RecentActions {
     pub(in crate::app) fn record(&mut self, row: &Row) {
         self.0.retain(|action| !action.matches(row));
         // The window's live rows supply the current target when this action is run again.
-        self.0.push_front(RecentAction {
-            kind: discriminant(&row.id),
-            label: row.label.clone(),
-        });
+        let action = if let Some(identity) = row.toggle_identity() {
+            RecentAction::Toggle(identity)
+        } else {
+            RecentAction::Label {
+                kind: discriminant(&row.id),
+                label: row.label.clone(),
+            }
+        };
+        self.0.push_front(action);
         self.0.truncate(LIMIT);
     }
 
@@ -112,5 +124,39 @@ mod tests {
         assert_eq!(recent.promote(&mut rows), 1);
         assert_eq!(rows[0].label, "Action 1");
         assert_eq!(rows[1].label, "Command reference");
+    }
+
+    #[test]
+    fn stateful_recents_follow_menu_and_shortcut_state_without_duplicate_history() {
+        use super::super::Shortcut;
+
+        let shortcut = |shortcut, label: &str| Row {
+            id: CommandId::Shortcut(shortcut),
+            ..menu(label)
+        };
+        let mut recent = RecentActions::default();
+        recent.record(&menu("Mute: Off"));
+        recent.record(&shortcut(Shortcut::Fullscreen, "Fullscreen: Off"));
+        recent.record(&shortcut(Shortcut::FocusMode, "Enter focus mode"));
+        recent.record(&menu("Settings: Off"));
+        recent.record(&menu("Mute: On"));
+        assert_eq!(recent.0.len(), 4);
+
+        let mut rows = [
+            menu("Settings: On"),
+            shortcut(Shortcut::Fullscreen, "Fullscreen: On"),
+            shortcut(Shortcut::FocusMode, "Exit focus mode"),
+            menu("Mute: Off"),
+        ];
+        assert_eq!(recent.promote(&mut rows), 3);
+        assert_eq!(
+            rows.map(|row| row.label),
+            [
+                "Mute: Off",
+                "Exit focus mode",
+                "Fullscreen: On",
+                "Settings: On"
+            ]
+        );
     }
 }
