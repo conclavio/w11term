@@ -237,14 +237,14 @@ impl server::Handler for Peer {
     async fn auth_publickey_offered(
         &mut self,
         _user: &str,
-        key: &russh::keys::PublicKey,
+        offer: server::PublicKeyOffer<'_>,
     ) -> anyhow::Result<server::Auth> {
         let path = self.root.join("offered-key-trace");
         if path.is_file() {
             writeln!(
                 fs::OpenOptions::new().append(true).open(path)?,
                 "{}",
-                key.fingerprint(russh::keys::HashAlg::Sha256)
+                offer.public_key.fingerprint(russh::keys::HashAlg::Sha256)
             )?;
         }
         Ok(server::Auth::Accept)
@@ -253,14 +253,14 @@ impl server::Handler for Peer {
     async fn auth_publickey(
         &mut self,
         _user: &str,
-        key: &russh::keys::PublicKey,
+        key: server::VerifiedPublicKey<'_>,
     ) -> anyhow::Result<server::Auth> {
         let allowed = self.root.join("authorized-key");
         if !allowed.is_file() {
             return Ok(server::Auth::reject());
         }
         let expected = russh::keys::PublicKey::from_openssh(&fs::read_to_string(allowed)?)?;
-        Ok(if key.key_data() == expected.key_data() {
+        Ok(if key.public_key.key_data() == expected.key_data() {
             server::Auth::Accept
         } else {
             server::Auth::reject()
