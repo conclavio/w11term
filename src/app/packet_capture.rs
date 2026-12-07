@@ -2117,7 +2117,6 @@ impl TerminalApp {
             LoadedCapture::Local(_) => None,
         };
         let capture = capture.path().to_owned();
-        panel.report = None;
         let ticket = panel.begin("Choosing a packet capture report to verify…");
         work(ctx, ticket, move || {
             let purpose = file_picker::Purpose::CaptureReport {
