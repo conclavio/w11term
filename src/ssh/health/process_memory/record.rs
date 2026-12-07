@@ -1,5 +1,7 @@
 use super::{Target, history::History};
-use crate::ssh::health::{HISTORY_INTERVAL, ProcessRecordingEnd, validate_record_duration};
+use crate::ssh::health::{
+    HISTORY_INTERVAL, ProcessRecordingEnd, record::sample_recording_slot, validate_record_duration,
+};
 use anyhow::{Context, Result, bail, ensure};
 use std::num::NonZeroU32;
 use tokio::{
@@ -44,19 +46,14 @@ impl Target {
                 _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
                 _ = time::sleep_until(scheduled) => {}
             }
-            let deadline = scheduled + HISTORY_INTERVAL;
-            if Instant::now() >= deadline {
-                buckets.push(None);
-                continue;
-            }
-            let bucket = match time::timeout_at(
-                deadline,
+            let bucket = match sample_recording_slot(
+                scheduled + HISTORY_INTERVAL,
                 self.collect_process_memory_report(pid, start_ticks),
             )
             .await
             {
-                Ok(Ok(report)) => Some(report),
-                Ok(Err(error)) => {
+                Ok(report) => report,
+                Err(error) => {
                     if let Some(end) = ProcessRecordingEnd::from_error(&error, index)
                         && buckets.iter().any(Option::is_some)
                     {
@@ -68,7 +65,6 @@ impl Target {
                         format!("Collecting process memory sample {}", index + 1)
                     });
                 }
-                Err(_) => None,
             };
             buckets.push(bucket);
         }

@@ -4,7 +4,8 @@ use super::{
     saved::{Endpoint, Report, Snapshot},
 };
 use crate::ssh::health::{
-    HISTORY_INTERVAL, HISTORY_SLOTS, ProcessRecordingEnd, validate_record_duration,
+    HISTORY_INTERVAL, HISTORY_SLOTS, ProcessRecordingEnd, record::sample_recording_slot,
+    validate_record_duration,
 };
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Local;
@@ -33,26 +34,29 @@ impl Target {
                 _ = time::sleep_until(scheduled) => {}
             }
             let is_final = index + 1 == slots;
-            if !is_final && Instant::now() >= scheduled + HISTORY_INTERVAL {
-                continue;
-            }
             let (detail_rows, response_limit) = if is_final {
                 (MAX_HANDLES, MAX_RESPONSE)
             } else {
                 (0, COUNT_MAX_RESPONSE)
             };
             let command = handle_command(pid, start_time_ticks, detail_rows);
-            let response = self
-                .read_on_connection(
+            // The final sample requests descriptor details as well as the count.
+            // Give it the full read budget because no next slot is waiting.
+            let slot_budget = if is_final { DEADLINE } else { HISTORY_INTERVAL };
+            let response = sample_recording_slot(
+                scheduled + slot_budget,
+                self.read_on_connection(
                     "SSH descriptor recording",
                     command,
                     DEADLINE,
                     response_limit,
                     false,
-                )
-                .await;
+                ),
+            )
+            .await;
             let response = match response {
-                Ok(response) => response,
+                Ok(Some(response)) => response,
+                Ok(None) => continue,
                 Err(error) => {
                     if let Some(termination) = ProcessRecordingEnd::from_error(&error, index as u32)
                         && last_snapshot.is_some()
@@ -86,6 +90,7 @@ impl Target {
             "The selected SSH connection closed or changed"
         );
         let (observed_at, handles) = last_snapshot.context("No descriptor sample was collected")?;
+        history.anchor_latest()?;
         let current = Snapshot {
             observed_at,
             handles: Arc::new(handles),

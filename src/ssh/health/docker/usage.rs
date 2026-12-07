@@ -1,6 +1,7 @@
 use super::{Container, ContainerId, DEADLINE, Target, valid_compose_project};
 use crate::ssh::health::{
     HISTORY_INTERVAL,
+    record::sample_recording_slot,
     saved::docker_usage::{Endpoint, GapReason, Reading, Recording, Report, Row, Scope, Sort},
     validate_record_duration,
 };
@@ -199,18 +200,27 @@ impl Target {
                     _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
                     _ = time::sleep_until(scheduled) => {}
                 }
-                if Instant::now() >= scheduled + HISTORY_INTERVAL {
-                    recording.push_gap(GapReason::MissedInterval);
-                    continue;
-                }
             }
-            let result = self.sample_docker_usage(&recording.scope, sort).await;
+            // The baseline needs both the container inventory and its stats.
+            // Keep their combined read budget without extending later slots.
+            let slot_budget = if slot == 0 {
+                DEADLINE * 2
+            } else {
+                HISTORY_INTERVAL
+            };
+            let result = sample_recording_slot(
+                scheduled + slot_budget,
+                self.sample_docker_usage(&recording.scope, sort),
+            )
+            .await;
             ensure!(
                 matches!(lease.has_changed(), Ok(false)),
                 "The selected SSH connection closed or changed"
             );
             match result {
-                Ok((timestamp, containers)) => recording.push_capture(timestamp, containers),
+                Ok(Some((timestamp, containers))) => recording.push_capture(timestamp, containers),
+                Ok(None) if slot == 0 => bail!("Taking the first Docker usage sample timed out"),
+                Ok(None) => recording.push_gap(GapReason::MissedInterval),
                 Err(error) if slot == 0 => {
                     return Err(error).context("Taking the first Docker usage sample");
                 }

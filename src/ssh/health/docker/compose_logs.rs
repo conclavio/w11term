@@ -102,12 +102,14 @@ impl Target {
             "Duplicate project log source ID"
         );
         NETWORK.block_on(async {
-            let mut lease = self.lease.clone();
             tokio::select! {
                 biased;
                 _ = &mut cancel => bail!("SSH Compose logs were canceled"),
-                _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
-                result = self.compose_logs(sources, range) => result,
+                result = super::super::run_queued(
+                    self.lease.clone(),
+                    self.link.lock_health(),
+                    self.compose_logs(sources, range),
+                ) => result,
             }
         })
     }
@@ -118,9 +120,6 @@ impl Target {
         range: Option<LogRange>,
     ) -> Result<ComposeLogSnapshot> {
         let deadline = Instant::now() + DEADLINE;
-        let _permit = tokio::time::timeout_at(deadline, self.link.lock_health())
-            .await
-            .context("Waiting for the SSH Health channel timed out")?;
         let mut jobs = JoinSet::new();
         let mut inputs = sources.iter().cloned().enumerate();
         let start = |jobs: &mut JoinSet<_>, (index, source)| {

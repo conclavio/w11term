@@ -3927,16 +3927,21 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
     };
     let mut read = BufReader::new(pipe).take(reply_limit);
     let mut response = Vec::new();
+    let health_queue = crate::ssh::health::QUEUE_TIMEOUT.as_secs();
     tokio::time::timeout(
         Duration::from_secs(match request {
             Request::OpenDiagnostic { .. } => DIAGNOSTIC_OPEN_TIMEOUT.as_secs() + 5,
             Request::SshHealthSnapshot { .. }
             | Request::SshDockerUsageSnapshot { .. }
-            | Request::SshProcessMemorySnapshot { .. }
-            | Request::SshHealthHistory { .. }
+            | Request::SshHealthTimer {
+                calendar_rule: Some(_),
+                ..
+            } => TIMEOUT.as_secs() + 20 + 2 * health_queue,
+            Request::SshProcessMemorySnapshot { .. }
             | Request::SshHealthServiceRuns { .. }
             | Request::SshHealthTimers { .. }
-            | Request::SshHealthTimer { .. } => TIMEOUT.as_secs() + 20,
+            | Request::SshHealthTimer { .. } => TIMEOUT.as_secs() + 20 + health_queue,
+            Request::SshHealthHistory { .. } => TIMEOUT.as_secs() + 20,
             Request::SshGroupHealthSnapshot {
                 timeout_seconds,
                 wait_connected_seconds,
@@ -3950,7 +3955,7 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
                     + 10
             }
             Request::SshHealthLog { .. } | Request::SshHealthOomLog { .. } => {
-                TIMEOUT.as_secs() + 55
+                TIMEOUT.as_secs() + 55 + health_queue
             }
             Request::CompareSshDockerPeakEvidence(_)
             | Request::CompareSshWatchJournals(_)
@@ -3961,17 +3966,22 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             | Request::CompareSshServiceRuns {
                 after_range: Some(_),
                 ..
-            }
-            | Request::CompareSshServiceRuns {
+            } => 180,
+            Request::CompareSshServiceRuns {
                 first_seconds: Some(_),
                 ..
-            } => 180,
-            Request::CompareSshServiceRuns { .. } => TIMEOUT.as_secs() + 35,
+            } => 180 + 2 * health_queue,
+            Request::CompareSshServiceRuns { .. } => TIMEOUT.as_secs() + 35 + 2 * health_queue,
             Request::SshHealthRecord {
                 seconds,
                 oom_evidence_file: Some(_),
                 ..
-            } => (*seconds).min(crate::ssh::health::RECORD_MAX_SECONDS) + TIMEOUT.as_secs() + 85,
+            } => {
+                (*seconds).min(crate::ssh::health::RECORD_MAX_SECONDS)
+                    + TIMEOUT.as_secs()
+                    + 85
+                    + health_queue
+            }
             Request::SshHealthRecord { seconds, .. }
             | Request::SshDockerUsageRecord { seconds, .. }
             | Request::SshDescriptorRecord { seconds, .. }
