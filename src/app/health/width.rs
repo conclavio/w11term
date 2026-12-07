@@ -221,9 +221,11 @@ impl TerminalApp {
         if let Some(next) = self.health.resize.update(epoch, action, self.width, saved)
             && next != saved
         {
-            let mut appearance = self.appearance.read().unwrap().clone();
-            appearance.ssh_health_width = next;
-            self.save_preferences(appearance);
+            let previous = self.appearance.read().unwrap().clone();
+            let mut updated = previous.clone();
+            updated.ssh_health_width = next;
+            self.persist_preferences(&previous, &updated);
+            self.appearance.write().unwrap().ssh_health_width = next;
         }
     }
 

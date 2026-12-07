@@ -75,7 +75,8 @@ impl TerminalApp {
             }
             Edit::Save | Edit::Remove => {
                 let Some(draft) = &page.draft else { return };
-                let mut settings = self.appearance.read().unwrap().clone();
+                let previous = self.appearance.read().unwrap().clone();
+                let mut settings = previous.clone();
                 let result = (|| -> anyhow::Result<()> {
                     if matches!(edit, Edit::Remove) {
                         if let Some(index) = draft.index {
@@ -86,7 +87,7 @@ impl TerminalApp {
                             .hint_patterns
                             .save(draft.index, &draft.name, &draft.expression)?;
                     }
-                    settings.save(&Appearance::path()?)
+                    previous.save_changes(&Appearance::path()?, &settings)
                 })();
                 match result {
                     Ok(()) => {

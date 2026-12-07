@@ -153,6 +153,14 @@ try {
     Resize-HealthFixture 860
     $initial = Open-Health
 
+    # Change the on-disk settings after this window has loaded them.
+    $external = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
+    $external | Add-Member -NotePropertyName interaction -NotePropertyValue ([pscustomobject]@{
+        copyOnSelect = $false
+        futureSetting = 'keep this value'
+    }) -Force
+    [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($external | ConvertTo-Json -Depth 8))
+
     $divider = Wait-Until 'visible native sidebar divider' { Find-Divider }
     $left = $divider.X + [int][Math]::Round(2 * $scale)
     $y = $divider.Y
@@ -178,6 +186,11 @@ try {
     $pressed = $false
     $saved = Wait-Until 'completed drag saves its width' { Get-SavedWidth }
     if ([Math]::Abs($saved - $initial - 120) -gt 5) { throw "Unexpected saved width $saved after dragging from $initial" }
+    $afterDrag = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
+    if ($afterDrag.interaction.copyOnSelect -ne $false -or
+        $afterDrag.interaction.futureSetting -cne 'keep this value') {
+        throw 'Resizing discarded settings written by another window'
+    }
 
     $marker = 'shell-still-usable-with-wide-health/'
     $crlf = [string][char]13 + [char]10

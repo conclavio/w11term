@@ -43,9 +43,12 @@ impl TerminalApp {
             Edit::Change(text) => page.draft = text,
             Edit::RestoreDefault => page.draft = Interaction::default().word_delimiters,
             Edit::Save => {
-                let mut settings = self.appearance.read().unwrap().clone();
+                let previous = self.appearance.read().unwrap().clone();
+                let mut settings = previous.clone();
                 settings.interaction.word_delimiters.clone_from(&page.draft);
-                if let Err(error) = Appearance::path().and_then(|path| settings.save(&path)) {
+                if let Err(error) =
+                    Appearance::path().and_then(|path| previous.save_changes(&path, &settings))
+                {
                     page.error = Some(format!(
                         "Could not save word selection delimiters · {error:#}"
                     ));

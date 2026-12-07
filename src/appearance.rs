@@ -1,9 +1,11 @@
 //! Curated terminal font choices and per-user appearance preferences.
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::{
     collections::BTreeMap,
-    io::Write,
+    fs::{File, OpenOptions, TryLockError},
+    io::{ErrorKind, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -151,42 +153,144 @@ impl Appearance {
         Ok(crate::keys::data_dir()?.join("settings.json"))
     }
     pub fn load(path: &Path) -> Result<Self> {
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                let settings: Self =
-                    serde_json::from_slice(&bytes).context("Reading appearance settings")?;
-                settings
-                    .shortcuts
-                    .keymap()
-                    .context("Checking keyboard shortcuts")?;
-                Ok(settings)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e.into()),
-        }
+        read_settings(path)?.map_or_else(|| Ok(Self::default()), |bytes| Self::decode(&bytes))
     }
-    pub fn save(&self, path: &Path) -> Result<()> {
-        let parent = path
-            .parent()
-            .context("Settings path has no parent directory")?;
-        std::fs::create_dir_all(parent)?;
+
+    /// Save the changes between two snapshots of the same window's settings.
+    pub fn save_changes(&self, path: &Path, updated: &Self) -> Result<()> {
+        let before = self.editable_fields()?;
+        let after = updated.editable_fields()?;
+        let _lock = lock_settings(path, std::thread::sleep)?;
+        let original = read_settings(path)?;
+        let mut document = match original.as_deref() {
+            Some(bytes) => {
+                Self::decode(bytes)?;
+                serde_json::from_slice(bytes).context("Expected an appearance settings object")?
+            }
+            None => Map::new(),
+        };
+        if before == after {
+            return Ok(());
+        }
+        merge_fields(&mut document, &before, &after)?;
+        let merged = Value::Object(document);
+        Self::deserialize(&merged)
+            .context("Checking merged appearance settings")?
+            .validate()?;
+
+        let parent = settings_parent(path)?;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer_pretty(&mut file, self)?;
+        serde_json::to_writer_pretty(&mut file, &merged)?;
         file.write_all(b"\n")?;
         file.as_file().sync_all()?;
-        persist_settings(file, path, std::thread::sleep)
+        persist_settings(file, path, original.as_deref(), std::thread::sleep)
     }
+
+    fn editable_fields(&self) -> Result<Map<String, Value>> {
+        let Value::Object(mut fields) = serde_json::to_value(self)? else {
+            anyhow::bail!("Expected an appearance settings object");
+        };
+        for key in self.extra.keys() {
+            fields.remove(key);
+        }
+        Ok(fields)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        let settings: Self =
+            serde_json::from_slice(bytes).context("Reading appearance settings")?;
+        settings.validate()?;
+        Ok(settings)
+    }
+
+    fn validate(&self) -> Result<()> {
+        self.shortcuts
+            .keymap()
+            .context("Checking keyboard shortcuts")?;
+        Ok(())
+    }
+}
+
+fn read_settings(path: &Path) -> Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn settings_parent(path: &Path) -> Result<&Path> {
+    path.parent()
+        .context("Settings path has no parent directory")
+}
+
+fn lock_settings(path: &Path, mut wait: impl FnMut(Duration)) -> Result<File> {
+    std::fs::create_dir_all(settings_parent(path)?)?;
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".w11term.lock");
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)
+        .context("Opening appearance settings lock")?;
+    let mut delays_ms = [10, 25, 50].into_iter();
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(TryLockError::WouldBlock) => {
+                let Some(delay) = delays_ms.next() else {
+                    anyhow::bail!("Another window is updating settings. Try again.");
+                };
+                wait(Duration::from_millis(delay));
+            }
+            Err(error) => return Err(error).context("Locking appearance settings"),
+        }
+    }
+}
+
+fn merge_fields(
+    document: &mut Map<String, Value>,
+    before: &Map<String, Value>,
+    after: &Map<String, Value>,
+) -> Result<()> {
+    for key in before.keys().filter(|key| !after.contains_key(*key)) {
+        document.remove(key);
+    }
+    for (key, value) in after {
+        let old = before.get(key);
+        if old == Some(value) {
+            continue;
+        }
+        if let (Some(Value::Object(before)), Value::Object(after)) = (old, value) {
+            let fields = document
+                .entry(key.clone())
+                .or_insert_with(|| Value::Object(Map::new()))
+                .as_object_mut()
+                .context("Expected nested appearance settings to be an object")?;
+            merge_fields(fields, before, after)?;
+        } else {
+            document.insert(key.clone(), value.clone());
+        }
+    }
+    Ok(())
 }
 
 fn persist_settings(
     mut file: tempfile::NamedTempFile,
     path: &Path,
+    original: Option<&[u8]>,
     mut wait: impl FnMut(Duration),
 ) -> Result<()> {
     // Windows can report either code while another process has the destination
-    // open. Retry only the atomic replacement and keep the already-synced file.
+    // open. Keep the synced replacement while the original bytes still match.
     let mut delays_ms = [10, 25, 50].into_iter();
     loop {
+        ensure!(
+            read_settings(path)?.as_deref() == original,
+            "Appearance settings changed while saving. Try again."
+        );
         match file.persist(path) {
             Ok(_) => return Ok(()),
             Err(error) => {
@@ -257,6 +361,8 @@ pub fn installed_fonts() -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shortcuts::Action;
+    use serde_json::json;
 
     #[test]
     fn windows_text_size_combines_with_zoom_and_only_saves_the_preference() {
@@ -313,10 +419,15 @@ mod tests {
         let path = directory.path().join("settings.json");
         std::fs::write(
             &path,
-            r#"{"font_family":"Consolas","interaction":{"copyOnSelect":false},"other_setting":42}"#,
+            r#"{
+                "font_family":"Consolas",
+                "interaction":{"copyOnSelect":false,"multiLinePasteWarning":false,"future":42},
+                "other_setting":42
+            }"#,
         )
         .unwrap();
-        let mut appearance = Appearance::load(&path).unwrap();
+        let before = Appearance::load(&path).unwrap();
+        let mut appearance = before.clone();
         assert!(appearance.ligatures);
         assert!(!appearance.interaction.application_tab_titles);
         assert!(appearance.interaction.failed_command_marks);
@@ -329,7 +440,7 @@ mod tests {
         appearance.interaction.failed_command_marks = false;
         appearance.interaction.sticky_command_context = false;
         appearance.interaction.visual_bell = true;
-        appearance.save(&path).unwrap();
+        before.save_changes(&path, &appearance).unwrap();
         let saved = Appearance::load(&path).unwrap();
         assert_eq!(saved.font_family, "Fira Code");
         assert!(!saved.ligatures);
@@ -339,35 +450,196 @@ mod tests {
         assert!(saved.interaction.visual_bell);
         assert!(!saved.interaction.copy_on_select);
         assert_eq!(saved.extra["other_setting"], 42);
+        let raw: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(raw["interaction"]["future"], 42);
+        assert_eq!(raw["interaction"]["multiLinePasteWarning"], false);
     }
 
     #[test]
-    fn saving_preferences_retries_atomic_replace_after_a_windows_reader_closes() {
+    fn stale_windows_preserve_width_and_other_preferences_in_either_save_order() {
+        let directory = tempfile::tempdir().unwrap();
+        for width_first in [false, true] {
+            let path = directory
+                .path()
+                .join(format!("settings-{width_first}.json"));
+            std::fs::write(&path, r#"{"ssh_health_width":340,"future":{"version":1}}"#).unwrap();
+            let health_window = Appearance::load(&path).unwrap();
+            let settings_window = Appearance::load(&path).unwrap();
+            let mut width = health_window.clone();
+            width.ssh_health_width = Some(528);
+            let mut settings = settings_window.clone();
+            settings.font_family = "Fira Code".into();
+            settings.interaction.visual_bell = true;
+            settings
+                .shortcuts
+                .set(Action::MoveTabLeft, Some("F7".parse().unwrap()))
+                .unwrap();
+
+            std::fs::write(&path, r#"{"ssh_health_width":340,"future":{"version":2}}"#).unwrap();
+            let save_width = || health_window.save_changes(&path, &width).unwrap();
+            let save_settings = || settings_window.save_changes(&path, &settings).unwrap();
+            if width_first {
+                save_width();
+                save_settings();
+            } else {
+                save_settings();
+                save_width();
+            }
+            let actual: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(actual["ssh_health_width"], 528);
+            assert_eq!(actual["font_family"], "Fira Code");
+            assert_eq!(actual["interaction"]["visualBell"], true);
+            assert_eq!(actual["shortcuts"]["move_tab_left"], "F7");
+            assert_eq!(actual["future"]["version"], 2);
+
+            let mut reset = width.clone();
+            reset.ssh_health_width = None;
+            width.save_changes(&path, &reset).unwrap();
+            let raw: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert!(raw.get("ssh_health_width").is_none());
+            assert_eq!(raw["font_family"], "Fira Code");
+        }
+    }
+
+    #[test]
+    fn stale_nested_edits_preserve_other_shortcuts_and_interaction_fields() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "interaction":{"copyOnSelect":true,"future":"kept"},
+                "shortcuts":{"move_tab_left":"F7","new_tab":"control+alt+F18","future_action":"F20"}
+            }"#,
+        )
+        .unwrap();
+        let before = Appearance::load(&path).unwrap();
+        let mut first = before.clone();
+        let mut second = before.clone();
+        first.interaction.copy_on_select = false;
+        first.shortcuts.restore(Action::MoveTabLeft).unwrap();
+        second.interaction.word_delimiters = " ._/".into();
+        second
+            .shortcuts
+            .set(Action::MoveTabRight, Some("F8".parse().unwrap()))
+            .unwrap();
+        before.save_changes(&path, &first).unwrap();
+        before.save_changes(&path, &second).unwrap();
+
+        let raw: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            raw,
+            json!({
+                "interaction":{
+                    "copyOnSelect": false, "wordDelimiters": " ._/", "future": "kept"
+                },
+                "shortcuts":{
+                    "move_tab_right":"F8", "new_tab":"control+alt+F18", "future_action":"F20"
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn saving_width_preserves_invalid_settings_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let before = Appearance::default();
+        let mut width = before.clone();
+        width.ssh_health_width = Some(420);
+        for invalid in [
+            r#"{"font_family":"Consolas""#,
+            r#"{"interaction":null}"#,
+            r#"{"font_family":"Consolas","font_family":"Fira Code"}"#,
+            r#"{"shortcuts":{"move_tab_left":"F7","move_tab_right":"F7"}}"#,
+        ] {
+            std::fs::write(&path, invalid).unwrap();
+            assert!(Appearance::load(&path).is_err(), "{invalid}");
+            assert!(before.save_changes(&path, &width).is_err(), "{invalid}");
+            assert_eq!(std::fs::read(&path).unwrap(), invalid.as_bytes());
+        }
+    }
+
+    #[test]
+    fn concurrent_shortcut_assignments_cannot_persist_a_conflicting_keymap() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let before = Appearance::load(&path).unwrap();
+        let mut first = before.clone();
+        let mut second = before.clone();
+        let chord = Some("F17".parse().unwrap());
+        first.shortcuts.set(Action::MoveTabLeft, chord).unwrap();
+        second.shortcuts.set(Action::MoveTabRight, chord).unwrap();
+        before.save_changes(&path, &first).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        assert!(before.save_changes(&path, &second).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+    }
+
+    #[test]
+    fn settings_use_a_bounded_per_path_lock_and_keep_missing_defaults_implicit() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let other = directory.path().join("other-settings.json");
+        let before = Appearance::load(&path).unwrap();
+        let mut width = before.clone();
+        width.ssh_health_width = Some(420);
+        let lock = lock_settings(&path, |_| panic!("settings are unlocked")).unwrap();
+        let mut delays = Vec::new();
+        assert!(lock_settings(&path, |delay| delays.push(delay)).is_err());
+        assert_eq!(delays, [10, 25, 50].map(Duration::from_millis));
+        before.save_changes(&other, &width).unwrap();
+        assert!(before.save_changes(&path, &width).is_err());
+        assert!(!path.exists());
+        drop(lock);
+
+        before.save_changes(&path, &before).unwrap();
+        assert!(!path.exists());
+        before.save_changes(&path, &width).unwrap();
+        let raw: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(raw, json!({"ssh_health_width":420}));
+    }
+
+    #[test]
+    fn saving_preferences_retries_replace_only_if_the_original_settings_still_match() {
         use std::os::windows::fs::OpenOptionsExt;
         use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");
-        std::fs::write(&path, r#"{"interaction":{"copyOnSelect":true}}"#).unwrap();
-        let mut reader = Some(
-            std::fs::OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ.0)
-                .open(&path)
-                .unwrap(),
-        );
-        let mut replacement = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
-        replacement
-            .write_all(br#"{"interaction":{"copyOnSelect":false}}"#)
-            .unwrap();
-        replacement.as_file().sync_all().unwrap();
+        let original = br#"{"interaction":{"copyOnSelect":true}}"#;
+        let updated = br#"{"interaction":{"copyOnSelect":false}}"#;
+        let external_edit = br#"{"interaction":"unfinished""#;
+        for changed_while_waiting in [false, true] {
+            std::fs::write(&path, original).unwrap();
+            let mut reader = Some(
+                OpenOptions::new()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ.0)
+                    .open(&path)
+                    .unwrap(),
+            );
+            let mut replacement = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
+            replacement.write_all(updated).unwrap();
+            replacement.as_file().sync_all().unwrap();
 
-        persist_settings(replacement, &path, |_| {
-            assert!(Appearance::load(&path).unwrap().interaction.copy_on_select);
-            drop(reader.take().expect("first retry closes the reader"));
-        })
-        .unwrap();
-        assert!(reader.is_none(), "an open reader must exercise the retry");
-        assert!(!Appearance::load(&path).unwrap().interaction.copy_on_select);
+            let result = persist_settings(replacement, &path, Some(original), |_| {
+                assert!(Appearance::load(&path).unwrap().interaction.copy_on_select);
+                drop(reader.take().expect("first retry closes the reader"));
+                if changed_while_waiting {
+                    std::fs::write(&path, external_edit).unwrap();
+                }
+            });
+            assert!(reader.is_none(), "an open reader must exercise the retry");
+            let expected: &[u8] = if changed_while_waiting {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("changed while saving"), "{error}");
+                external_edit
+            } else {
+                result.unwrap();
+                updated
+            };
+            assert_eq!(std::fs::read(&path).unwrap(), expected);
+        }
     }
 }
