@@ -489,13 +489,45 @@ try {
         ((Get-NativeTextLabels) -like 'Usage reported for 1 of 2 containers*') -and
             (Find-Element 'No usage reported') -and !(Find-Element $workerUsage)
     }
+    $rankingTrace = Join-Path $fixture 'docker-ranking-trace'
+    $healthTrace = Join-Path $fixture 'health-trace'
+    [IO.File]::WriteAllText($rankingMode, 'hold')
+    Click-Docker 'Start live Docker comparison'
+    $inspectHeld = Wait-Until 'an opted-in read starts without clicking Refresh' {
+        $entry = Read-LiveLogTrace $rankingTrace | Where-Object { $_ -like '* hold *' } | Select-Object -First 1
+        if ($entry) { $entry.Split(' ')[0] }
+    }
+    Assert-LiveShell 'shell-during-live-usage-comparison/'
     Click-Docker 'Inspect container web'
     $null = Wait-Until 'the usage row inspects its exact container' {
-        Find-Element ('ID ' + [IO.File]::ReadAllText((Join-Path $fixture 'docker-id')))
+        (Find-Element ('ID ' + [IO.File]::ReadAllText((Join-Path $fixture 'docker-id')))) -and
+            (Read-LiveLogTrace $healthTrace | Where-Object { $_ -ceq "close $inspectHeld" })
     }
+    [IO.File]::WriteAllText($rankingMode, 'live')
     Click-Docker 'Back to Docker usage'
-    $null = Wait-Until 'returning from the inspector preserves the usage snapshot' {
-        Find-Element 'No usage reported'
+    $liveUsage = "CPU 128.50%${dot}Memory 64MiB / 128MiB (50.00%)"
+    $null = Wait-Until 'Back resumes live comparison with the same memory order' {
+        $labels = @(Get-NativeTextLabels)
+        $gatewayIndex = [Array]::IndexOf($labels, $liveUsage)
+        $workerIndex = [Array]::IndexOf($labels, $workerUsage)
+        $workerIndex -ge 0 -and $gatewayIndex -gt $workerIndex -and
+            (Find-Element 'Pause live Docker comparison' $button)
+    }
+    [IO.File]::WriteAllText($rankingMode, 'hold')
+    $pauseHeld = Wait-Until 'the next periodic read starts without an action' {
+        $entries = @(Read-LiveLogTrace $rankingTrace | Where-Object { $_ -like '* hold *' })
+        if ($entries.Count -ge 2) { $entries[1].Split(' ')[0] }
+    }
+    Click-Docker 'Pause live Docker comparison'
+    $null = Wait-Until 'pausing closes the tools channel and retains the snapshot' {
+        (Read-LiveLogTrace $healthTrace | Where-Object { $_ -ceq "close $pauseHeld" }) -and
+            (Find-Element $liveUsage) -and (Find-Element 'Start live Docker comparison' $button)
+    }
+    [IO.File]::WriteAllText($rankingMode, 'unavailable')
+    $pausedRequests = @(Read-LiveLogTrace $rankingTrace).Count
+    Start-Sleep -Milliseconds 5500
+    if (@(Read-LiveLogTrace $rankingTrace).Count -ne $pausedRequests) {
+        throw 'Pausing live Docker usage allowed an unsolicited refresh'
     }
     Click-Docker 'Back to project containers'
     $projectFilter = Wait-Until 'returning to the original container filter' { Find-Element 'Filter project containers' }
