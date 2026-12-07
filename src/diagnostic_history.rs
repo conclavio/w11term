@@ -26,6 +26,7 @@ pub enum Kind {
     TriageReport,
     TriageComparisonBundle,
     HealthSnapshot,
+    DockerUsageSnapshot,
     GroupHealthReport,
     GroupHealthRolloutSetup,
     GroupHealthCheck,

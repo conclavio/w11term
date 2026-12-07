@@ -1,34 +1,10 @@
 use super::{docker_usage_poll::Poll, *};
 use chrono::Local;
+use w11term::ssh::health::saved::docker_usage::Sort;
 
 mod export;
 
 pub(super) const TITLE: &str = "Docker container usage";
-
-#[derive(Clone, Copy, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Sort {
-    Cpu,
-    #[serde(rename = "memory_used")]
-    Memory,
-    MemoryLimit,
-}
-
-impl Sort {
-    const OPTIONS: [(Self, &'static str); 3] = [
-        (Self::Cpu, "CPU usage"),
-        (Self::Memory, "Memory used"),
-        (Self::MemoryLimit, "Memory limit usage"),
-    ];
-
-    fn value(self, reading: &ContainerUsage) -> Option<u64> {
-        match self {
-            Self::Cpu => reading.cpu_basis_points(),
-            Self::Memory => reading.memory_used_bytes(),
-            Self::MemoryLimit => reading.memory_basis_points(),
-        }
-    }
-}
 
 pub(super) struct Panel {
     subjects: Vec<(ContainerId, String)>,
@@ -103,7 +79,7 @@ impl Panel {
             snapshot
                 .readings
                 .get(id)
-                .and_then(|reading| metric.value(reading))
+                .and_then(|reading| metric.live_value(reading))
         };
         rows.sort_unstable_by(|(left_id, left_name), (right_id, right_name)| {
             value(right_id)

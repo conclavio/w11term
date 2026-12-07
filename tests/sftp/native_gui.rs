@@ -33,6 +33,13 @@ fn native_saved_group_health_reports_compare_offline() {
     drive_gui("ssh-group-health-offline-ui.ps1", state.path());
 }
 
+#[test]
+#[ignore = "opens and reranks a saved Docker usage snapshot without an SSH connection"]
+fn native_saved_docker_usage_opens_offline() {
+    let state = tempfile::tempdir().unwrap();
+    drive_gui("docker-usage-offline-ui.ps1", state.path());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "round-trips syscall settings and reports, then repeats a stopped native SSH trace"]
 async fn native_syscall_capture_reviews_stops_and_opens_the_verified_trace() {

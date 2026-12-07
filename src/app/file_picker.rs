@@ -593,6 +593,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.w11rollout"),
                             }),
                         ),
+                        Kind::DockerUsageSnapshot => (
+                            w!("Choose after Docker usage snapshot"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("Docker usage snapshots"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
                         Kind::HealthSnapshot | Kind::HealthComparison => (
                             w!("Choose after SSH Health snapshot"),
                             Some(COMDLG_FILTERSPEC {

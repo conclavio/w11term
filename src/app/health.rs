@@ -29,6 +29,7 @@ mod recording;
 mod report;
 mod resource_history;
 mod saved;
+mod saved_docker_usage;
 mod saved_logs;
 mod width;
 pub(super) use inventory::LogDestination;
@@ -80,6 +81,7 @@ pub enum Action {
     OpenOomJournal(oom::Request),
     SavedPeakJournal(saved_logs::PeakRequest),
     SaveSnapshot(flame_graph::Connection),
+    SavedDockerUsage(saved_docker_usage::Action),
     SaveHistory(flame_graph::Connection),
     Recording(recording::Action),
     CompareLive(flame_graph::Connection),
@@ -193,6 +195,11 @@ impl Panel {
             &self.saved,
             Some(saved::ViewState::HistoryComparison(
                 history_comparison::State::Ready(_)
+            ))
+        ) || matches!(
+            &self.saved,
+            Some(saved::ViewState::DockerUsage(
+                saved_docker_usage::State::Ready { .. }
             ))
         ) || matches!(&self.saved, Some(saved::ViewState::Log(state)) if state.can_search())
             || matches!(
@@ -897,6 +904,7 @@ impl TerminalApp {
                 }
             }
             Action::SavedLoaded(ticket, result) => self.health_snapshot_loaded(ticket, result, ctx),
+            Action::SavedDockerUsage(action) => self.saved_docker_usage_action(action, ctx),
             Action::SavedHistoryLoaded(ticket, result) => {
                 self.health_history_loaded(ticket, result, ctx)
             }

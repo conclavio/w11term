@@ -1,0 +1,288 @@
+use super::{
+    super::{CONTAINER_USAGE_LIMIT, ContainerId, ContainerUsage},
+    read_bounded,
+};
+use anyhow::{Context, Result, ensure};
+use chrono::{DateTime, FixedOffset, SecondsFormat};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashSet,
+    io::{self, Write},
+    path::Path,
+};
+
+mod comparison;
+pub use comparison::Change;
+
+pub(super) const KIND: &str = "w11term-docker-usage";
+const SCHEMA_VERSION: u8 = 1;
+const MAX_BYTES: u64 = 1024 * 1024;
+
+#[derive(Serialize, Deserialize)]
+pub struct Report {
+    kind: String,
+    schema_version: u8,
+    pub endpoint: Endpoint,
+    sampled_at: String,
+    pub stale: bool,
+    pub scope: Scope,
+    pub sort: Sort,
+    pub reported_containers: usize,
+    pub containers: Vec<Row>,
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+pub struct Endpoint {
+    pub host: String,
+    pub user: String,
+    pub port: u16,
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scope {
+    pub compose_project: Option<String>,
+    pub compose_service: Option<String>,
+    pub filter: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sort {
+    Cpu,
+    #[serde(rename = "memory_used")]
+    Memory,
+    MemoryLimit,
+}
+
+impl Sort {
+    pub const OPTIONS: [(Self, &'static str); 3] = [
+        (Self::Cpu, "CPU usage"),
+        (Self::Memory, "Memory used"),
+        (Self::MemoryLimit, "Memory limit usage"),
+    ];
+
+    pub fn live_value(self, reading: &ContainerUsage) -> Option<u64> {
+        match self {
+            Self::Cpu => reading.cpu_basis_points(),
+            Self::Memory => reading.memory_used_bytes(),
+            Self::MemoryLimit => reading.memory_basis_points(),
+        }
+    }
+
+    pub fn saved_value(self, reading: &Reading) -> Option<u64> {
+        match self {
+            Self::Cpu => reading.cpu_basis_points,
+            Self::Memory => reading.memory_used_bytes,
+            Self::MemoryLimit => reading.memory_limit_basis_points,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Row {
+    pub id: String,
+    pub name: String,
+    pub usage: Option<Reading>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Reading {
+    pub cpu_basis_points: Option<u64>,
+    pub memory_used_bytes: Option<u64>,
+    pub memory_limit_basis_points: Option<u64>,
+    pub memory_display: String,
+    pub network_display: String,
+    pub block_io_display: String,
+    pub tasks: Option<u64>,
+}
+
+impl From<&ContainerUsage> for Reading {
+    fn from(reading: &ContainerUsage) -> Self {
+        Self {
+            cpu_basis_points: reading.cpu_basis_points(),
+            memory_used_bytes: reading.memory_used_bytes(),
+            memory_limit_basis_points: reading.memory_basis_points(),
+            memory_display: reading.memory.clone(),
+            network_display: reading.network.clone(),
+            block_io_display: reading.block_io.clone(),
+            tasks: reading.pids.parse().ok(),
+        }
+    }
+}
+
+pub fn format_percent(basis_points: u64) -> String {
+    format!("{}.{:02}%", basis_points / 100, basis_points % 100)
+}
+
+impl Report {
+    pub fn new(
+        endpoint: Endpoint,
+        sampled_at: DateTime<FixedOffset>,
+        stale: bool,
+        scope: Scope,
+        sort: Sort,
+        containers: Vec<Row>,
+    ) -> Self {
+        let reported_containers = containers.iter().filter(|row| row.usage.is_some()).count();
+        Self {
+            kind: KIND.into(),
+            schema_version: SCHEMA_VERSION,
+            endpoint,
+            sampled_at: sampled_at.to_rfc3339_opts(SecondsFormat::Millis, false),
+            stale,
+            scope,
+            sort,
+            reported_containers,
+            containers,
+        }
+    }
+
+    pub fn open(path: &Path) -> Result<Self> {
+        let bytes = read_bounded(path, MAX_BYTES, "Docker usage snapshot exceeds 1 MiB")?;
+        Self::parse(&bytes)
+    }
+
+    pub fn sampled_at(&self) -> Result<DateTime<FixedOffset>> {
+        DateTime::parse_from_rfc3339(&self.sampled_at).context("Invalid Docker usage sample time")
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Self> {
+        let report: Self =
+            serde_json::from_slice(bytes).context("Invalid Docker usage snapshot JSON")?;
+        ensure!(report.kind == KIND, "Choose a Docker usage snapshot");
+        ensure!(
+            report.schema_version == SCHEMA_VERSION,
+            "Unsupported Docker usage snapshot version {}",
+            report.schema_version
+        );
+        report.sampled_at()?;
+        ensure!(
+            !report.endpoint.host.trim().is_empty()
+                && !report.endpoint.user.trim().is_empty()
+                && report.endpoint.port != 0,
+            "Invalid Docker usage snapshot SSH endpoint"
+        );
+        ensure!(
+            report.scope.compose_service.is_none() || report.scope.compose_project.is_some(),
+            "Docker usage snapshot service has no Compose project"
+        );
+        ensure!(
+            (1..=CONTAINER_USAGE_LIMIT).contains(&report.containers.len()),
+            "Invalid container count in Docker usage snapshot"
+        );
+        ensure!(
+            report.reported_containers
+                == report
+                    .containers
+                    .iter()
+                    .filter(|row| row.usage.is_some())
+                    .count(),
+            "Docker usage snapshot coverage does not match its readings"
+        );
+        let mut seen = HashSet::new();
+        for row in &report.containers {
+            let id = ContainerId::parse(row.id.clone())?;
+            ensure!(
+                seen.insert(id),
+                "Duplicate container ID in Docker usage snapshot"
+            );
+        }
+        Ok(report)
+    }
+
+    pub fn write(&self, mut output: impl Write) -> io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        if bytes.len() as u64 >= MAX_BYTES {
+            return Err(io::Error::other("Docker usage snapshot exceeds 1 MiB"));
+        }
+        output.write_all(&bytes)?;
+        output.write_all(b"\n")?;
+        output.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_the_exported_schema_and_rejects_invalid_identity_coverage_and_versions() -> Result<()>
+    {
+        let id = "a".repeat(64);
+        let mut report = json!({
+            "kind": KIND, "schema_version": 1,
+            "endpoint": {"host": "docker.example", "user": "test", "port": 2222},
+            "sampled_at": "2026-01-01T00:05:00.000-08:00", "stale": true,
+            "scope": {"compose_project": "edge", "compose_service": null, "filter": "web"},
+            "sort": "memory_used", "reported_containers": 0,
+            "containers": [{"id": id, "name": "web", "usage": null}]
+        });
+        let parsed = Report::parse(report.to_string().as_bytes())?;
+        let mut written = Vec::new();
+        parsed.write(&mut written)?;
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&written)?,
+            report
+        );
+        assert_eq!(parsed.sampled_at()?.offset().local_minus_utc(), -28_800);
+
+        report["schema_version"] = json!(2);
+        assert!(
+            Report::parse(report.to_string().as_bytes())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("version")
+        );
+        report["schema_version"] = json!(1);
+        report["reported_containers"] = json!(1);
+        assert!(Report::parse(report.to_string().as_bytes()).is_err());
+        report["reported_containers"] = json!(0);
+        let duplicate = report["containers"][0].clone();
+        report["containers"].as_array_mut().unwrap().push(duplicate);
+        assert!(Report::parse(report.to_string().as_bytes()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn serializes_unknown_metrics_without_inventing_zero_usage() {
+        let reading = serde_json::from_value(json!({
+            "ID": "a".repeat(64), "CPUPerc": "0.00%", "MemUsage": "-- / 128MiB",
+            "MemPerc": "--", "NetIO": "--", "BlockIO": "--", "PIDs": "--"
+        }))
+        .unwrap();
+        let encoded = serde_json::to_value(Reading::from(&reading)).unwrap();
+        assert_eq!(encoded["cpu_basis_points"], 0);
+        assert!(encoded["memory_used_bytes"].is_null());
+        assert!(encoded["memory_limit_basis_points"].is_null());
+        assert!(encoded["tasks"].is_null());
+    }
+
+    #[test]
+    fn refuses_to_write_a_snapshot_the_reader_would_reject_for_size() {
+        let report = Report::new(
+            Endpoint {
+                host: "docker.example".into(),
+                user: "test".into(),
+                port: 22,
+            },
+            DateTime::from_timestamp(0, 0).unwrap().fixed_offset(),
+            false,
+            Scope {
+                compose_project: None,
+                compose_service: None,
+                filter: "a".repeat(MAX_BYTES as usize),
+            },
+            Sort::Cpu,
+            vec![Row {
+                id: "a".repeat(64),
+                name: "worker".into(),
+                usage: None,
+            }],
+        );
+        let mut written = Vec::new();
+        assert!(report.write(&mut written).is_err());
+        assert!(written.is_empty());
+    }
+}
