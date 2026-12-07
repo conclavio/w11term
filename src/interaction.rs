@@ -2,7 +2,11 @@
 use crate::terminal::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
+use termwiz::escape::osc::Hyperlink;
 mod find;
 pub use find::FindSelection;
 
@@ -479,39 +483,76 @@ pub struct Link {
     pub spans: Vec<(isize, Range<usize>)>,
 }
 pub fn safe_url(uri: &str) -> bool {
-    let lower = uri.to_ascii_lowercase();
-    !uri.chars().any(char::is_control)
-        && (lower.starts_with("http://")
-            || lower.starts_with("https://")
-            || lower.starts_with("mailto:"))
+    ["http://", "https://", "mailto:"].iter().any(|prefix| {
+        uri.get(..prefix.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+    }) && !uri.chars().any(char::is_control)
 }
+
+pub fn safe_terminal_url(uri: &str) -> bool {
+    uri.len() <= Hyperlink::MAX_URI_BYTES && safe_url(uri)
+}
+
+fn blocked_explicit_link(link: &Hyperlink) -> bool {
+    link.uri().is_empty() || link.uri().len() > Hyperlink::MAX_URI_BYTES
+}
+
+fn hyperlink_spans(frame: &Snapshot, link: &Arc<Hyperlink>) -> Vec<(isize, Range<usize>)> {
+    let mut same_destination = HashMap::new();
+    let mut spans: Vec<(isize, Range<usize>)> = Vec::new();
+    for (index, line) in frame.rows.iter().enumerate() {
+        let row = frame.first_stable_row + index as isize;
+        for cell in line
+            .visible_cells()
+            .take_while(|cell| cell.cell_index() < frame.cols)
+        {
+            let Some(candidate) = cell.attrs().hyperlink() else {
+                continue;
+            };
+            // Cells in one run share an Arc. For separately emitted links,
+            // check the destination once per Arc to preserve URI highlighting.
+            if !Arc::ptr_eq(candidate, link)
+                && !*same_destination
+                    .entry(Arc::as_ptr(candidate))
+                    .or_insert_with(|| candidate.uri() == link.uri())
+            {
+                continue;
+            }
+            let start = cell.cell_index();
+            let end = (start + cell.width()).min(frame.cols);
+            if let Some((last_row, cols)) = spans.last_mut()
+                && *last_row == row
+                && cols.end == start
+            {
+                cols.end = end;
+            } else {
+                spans.push((row, start..end));
+            }
+        }
+    }
+    spans
+}
+
 pub fn link_at(frame: &Snapshot, point: Point, detect: bool) -> Option<Link> {
+    if point.col >= frame.cols {
+        return None;
+    }
     let index = usize::try_from(point.row - frame.first_stable_row).ok()?;
     let line = frame.rows.get(index)?;
     if let Some(cell) = line
         .visible_cells()
         .find(|c| c.cell_index() <= point.col && c.cell_index() + c.width() > point.col)
         && let Some(link) = cell.attrs().hyperlink()
-        && safe_url(link.uri())
     {
-        let uri = link.uri().to_owned();
-        let spans = frame
-            .rows
-            .iter()
-            .enumerate()
-            .flat_map(|(y, line)| {
-                line.visible_cells()
-                    .filter(|c| c.attrs().hyperlink().is_some_and(|link| link.uri() == uri))
-                    .map(|c| {
-                        (
-                            frame.first_stable_row + y as isize,
-                            c.cell_index()..c.cell_index() + c.width(),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        return Some(Link { uri, spans });
+        if blocked_explicit_link(link) {
+            return None;
+        }
+        if safe_terminal_url(link.uri()) {
+            return Some(Link {
+                uri: link.uri().to_owned(),
+                spans: hyperlink_spans(frame, link),
+            });
+        }
     }
     if !detect {
         return None;
@@ -539,24 +580,28 @@ pub fn link_at(frame: &Snapshot, point: Point, detect: bool) -> Option<Link> {
                     row: frame.first_stable_row + y as isize,
                     col: cell.cell_index(),
                 },
-                cell.width(),
+                cell.width().min(frame.cols - cell.cell_index()),
+                cell.attrs()
+                    .hyperlink()
+                    .is_some_and(|link| blocked_explicit_link(link)),
             ));
         }
     }
-    for (range, uri) in text_urls(&text) {
-        let spans: Vec<_> = map
-            .iter()
-            .filter(|(r, _, _)| r.start < range.end && r.end > range.start)
-            .map(|(_, p, width)| (p.row, p.col..p.col + width))
-            .collect();
-        if spans
-            .iter()
-            .any(|(row, cols)| *row == point.row && cols.contains(&point.col))
-        {
-            return Some(Link { uri, spans });
-        }
+    let (at_pointer, ..) = map.iter().find(|(_, p, width, _)| {
+        p.row == point.row && (p.col..p.col + width).contains(&point.col)
+    })?;
+    let overlaps = |left: &Range<usize>, right: &Range<usize>| {
+        left.start < right.end && right.start < left.end
+    };
+    let (range, uri) = text_urls(&text).find(|(range, _)| overlaps(at_pointer, range))?;
+    let cells = map.iter().filter(|(bytes, ..)| overlaps(bytes, &range));
+    if cells.clone().any(|(_, _, _, blocked)| *blocked) {
+        return None;
     }
-    None
+    let spans = cells
+        .map(|(_, p, width, _)| (p.row, p.col..p.col + width))
+        .collect();
+    Some(Link { uri, spans })
 }
 
 /// Shared by pointer hit testing and keyboard hints, including punctuation rules.
@@ -565,7 +610,10 @@ pub(crate) fn text_urls(text: &str) -> impl Iterator<Item = (Range<usize>, Strin
         regex::Regex::new(r#"(?i)(?:https?://|mailto:|www\.)[^\s\p{Cc}<>"'`]*"#).unwrap()
     });
     URL.find_iter(text).filter_map(|m| {
-        let mut url = m.as_str();
+        let mut url = m.as_str().trim_end_matches(['.', ',', ';', '!', '?']);
+        if url.len() > Hyperlink::MAX_URI_BYTES {
+            return None;
+        }
         let surplus = |open, close| {
             url.matches(close)
                 .count()
@@ -583,12 +631,14 @@ pub(crate) fn text_urls(text: &str) -> impl Iterator<Item = (Range<usize>, Strin
             }
             url = &url[..url.len() - 1];
         }
-        let uri = if url.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("www.")) {
-            format!("https://{url}")
+        let range = m.start()..m.start() + url.len();
+        if url.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("www.")) {
+            const SCHEME: &str = "https://";
+            (url.len() <= Hyperlink::MAX_URI_BYTES - SCHEME.len())
+                .then(|| (range, format!("{SCHEME}{url}")))
         } else {
-            url.to_owned()
-        };
-        safe_url(&uri).then_some((m.start()..m.start() + url.len(), uri))
+            safe_url(url).then(|| (range, url.to_owned()))
+        }
     })
 }
 
@@ -622,7 +672,9 @@ mod tests {
             },
             tx,
         );
-        terminal.advance_bytes(bytes);
+        for chunk in bytes.chunks(7) {
+            terminal.advance_bytes(chunk);
+        }
         Snapshot::capture(&terminal, None, 1, 0, "test".into(), 0)
     }
     fn selection(
@@ -834,6 +886,175 @@ mod tests {
         assert!(!safe_url("javascript:alert(1)"));
         assert!(!safe_url("file:///C:/Windows/notepad.exe"));
         assert!(!safe_url("https://example.com\nattack"));
+    }
+
+    #[test]
+    fn inferred_urls_enforce_the_destination_byte_limit_without_cutting_a_url() {
+        let prefix = "HTTPS://example.test/";
+        let remaining = Hyperlink::MAX_URI_BYTES - prefix.len();
+        let exact = format!(
+            "{prefix}{}{}",
+            "é".repeat(remaining / 2),
+            "x".repeat(remaining % 2)
+        );
+        let longer = format!("{exact}x");
+        assert!(safe_terminal_url(&exact));
+        assert!(!safe_terminal_url(&longer));
+        assert!(safe_url(&longer));
+        let text = format!("{exact}. {longer} https://example.test/next");
+        assert_eq!(
+            text_urls(&text).map(|(_, uri)| uri).collect::<Vec<_>>(),
+            [exact, "https://example.test/next".to_owned()]
+        );
+
+        let prefix = "www.example.test/";
+        let token = format!(
+            "{prefix}{}",
+            "x".repeat(Hyperlink::MAX_URI_BYTES - "https://".len() - prefix.len())
+        );
+        assert_eq!(
+            text_urls(&token).next().unwrap().1.len(),
+            Hyperlink::MAX_URI_BYTES
+        );
+        assert!(text_urls(&format!("{token}x")).next().is_none());
+    }
+
+    #[test]
+    fn hyperlink_parser_counts_uri_separators_and_preserves_rejected_labels() {
+        let tail = "a".repeat(Hyperlink::MAX_URI_BYTES - 2);
+        let allowed = Hyperlink::parse(&[b"8", b"id=example", b"x", tail.as_bytes()])
+            .unwrap()
+            .unwrap();
+        assert_eq!(allowed.uri().len(), Hyperlink::MAX_URI_BYTES);
+        assert!(allowed.uri().starts_with("x;"));
+        assert_eq!(
+            allowed.params().get("id").map(String::as_str),
+            Some("example")
+        );
+
+        let rejected = Hyperlink::parse(&[b"8", b"", b"xx", tail.as_bytes()])
+            .unwrap()
+            .unwrap();
+        assert!(rejected.uri().is_empty());
+        let marker = rejected.to_string();
+        assert!(marker.len() < 64);
+        let fields: Vec<_> = marker.as_bytes().split(|byte| *byte == b';').collect();
+        assert_eq!(Hyperlink::parse(&fields).unwrap(), Some(rejected));
+
+        let params = format!("id={}", "a".repeat(Hyperlink::MAX_PARAMS_BYTES - 3));
+        assert_eq!(
+            Hyperlink::parse(&[b"8", params.as_bytes(), b"https://example.test"])
+                .unwrap()
+                .unwrap()
+                .uri(),
+            "https://example.test"
+        );
+        let params = format!("{params}a");
+        assert!(
+            Hyperlink::parse(&[b"8", params.as_bytes(), b"https://example.test"])
+                .unwrap()
+                .unwrap()
+                .uri()
+                .is_empty()
+        );
+        assert!(Hyperlink::parse(&[b"8", b"", b""]).unwrap().is_none());
+    }
+
+    #[test]
+    fn osc8_keeps_semicolon_urls_across_fragments_and_rejects_the_whole_overlong_link() {
+        let uri = format!("https://example.test/{}last", "item;".repeat(80));
+        let overlong = format!("{uri}{}", "x".repeat(Hyperlink::MAX_URI_BYTES));
+        let bytes = format!(
+            "\x1b]8;id=first;{uri}\x1b\\first \x1b]8;;{overlong}\x1b\\second\x1b]8;;\x1b\\"
+        );
+        let frame = screen(bytes.as_bytes(), 20);
+        let row = frame.first_stable_row;
+        assert_eq!(
+            link_at(&frame, Point { row, col: 0 }, false).unwrap().uri,
+            uri
+        );
+        assert!(link_at(&frame, Point { row, col: 6 }, true).is_none());
+        let cell = frame.rows[0]
+            .visible_cells()
+            .find(|c| c.cell_index() == 6)
+            .unwrap();
+        assert!(cell.attrs().hyperlink().unwrap().uri().is_empty());
+    }
+
+    #[test]
+    fn explicit_hover_groups_visible_cells_by_destination() {
+        let frame = screen(
+            concat!(
+                "\x1b]8;id=first;https://example.test/a\x07hello\x1b]8;;\x07\r\n",
+                "\x1b]8;id=second;https://example.test/a\x1b\\same\x1b]8;;\x1b\\ ",
+                "\x1b]8;id=second;https://example.test/b\x07other\x1b]8;;\x07",
+            )
+            .as_bytes(),
+            20,
+        );
+        let first = frame.first_stable_row;
+        let link = link_at(&frame, Point { row: first, col: 1 }, false).unwrap();
+        assert_eq!(link.uri, "https://example.test/a");
+        assert_eq!(link.spans, [(first, 0..5), (first + 1, 0..4)]);
+        assert!(
+            link_at(
+                &frame,
+                Point {
+                    row: first,
+                    col: frame.cols
+                },
+                true
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn rejected_explicit_links_block_hover_for_their_label_and_overlapping_urls() {
+        let params = format!("id={}", "a".repeat(Hyperlink::MAX_PARAMS_BYTES));
+        let label = "https://example.test/label";
+        let nearby = "https://example.test/nearby";
+        let contents = format!(
+            concat!(
+                "\x1b]8;;https://example.test/old\x07old ",
+                "\x1b]8;{0};https://example.test/destination\x07{1}\x1b]8;;\x07 {2}\r\n",
+                "https://example.test/\x1b]8;{0};https://example.test/destination\x07part\x1b]8;;\x07",
+            ),
+            params, label, nearby
+        );
+        let frame = screen(contents.as_bytes(), 80);
+        let first = frame.first_stable_row;
+        assert_eq!(
+            link_at(&frame, Point { row: first, col: 1 }, true)
+                .unwrap()
+                .uri,
+            "https://example.test/old"
+        );
+        assert!(link_at(&frame, Point { row: first, col: 5 }, true).is_none());
+        assert_eq!(
+            link_at(
+                &frame,
+                Point {
+                    row: first,
+                    col: 5 + label.len()
+                },
+                true
+            )
+            .unwrap()
+            .uri,
+            nearby
+        );
+        assert!(
+            link_at(
+                &frame,
+                Point {
+                    row: first + 1,
+                    col: 5
+                },
+                true
+            )
+            .is_none()
+        );
     }
     #[test]
     fn clearing_scrollback_invalidates_only_selections_touching_erased_rows() {

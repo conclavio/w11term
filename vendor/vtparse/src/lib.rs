@@ -336,6 +336,10 @@ const MAX_OSC_TEXT_SIZE_BYTES: usize = 4096;
 const MAX_NOTIFICATION_METADATA: usize = 1024;
 const MAX_NOTIFICATION_WIRE_PAYLOAD: usize = 4096;
 pub const MAX_REPORTED_COMMAND_BYTES: usize = 4096;
+pub const MAX_OSC_HYPERLINK_URI_BYTES: usize = 8 * 1024;
+pub const MAX_OSC_HYPERLINK_PARAMS_BYTES: usize = 1024;
+// Nonempty parameters keep the empty destination distinct from a link close.
+pub const REJECTED_OSC_HYPERLINK: [&[u8]; 3] = [b"8", b"id=w11term-ignored", b""];
 const MAX_OSC_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PARAMS: usize = 256;
 
@@ -352,9 +356,14 @@ struct OscState {
     // (value offset, discarded). A following parameter is still parsed.
     command_field: Option<(usize, bool)>,
     vscode_limit: Option<usize>,
+    rejected_hyperlink: bool,
 }
 
 impl OscState {
+    fn is_hyperlink(&self) -> bool {
+        self.num_params >= 2 && self.param_indices[0] == 1 && self.buffer.starts_with(b"8")
+    }
+
     fn put(&mut self, param: char) {
         if self.full {
             return;
@@ -372,6 +381,14 @@ impl OscState {
         let text_size_metadata = self.num_params == 2
             && self.param_indices[0] == 2
             && self.buffer.starts_with(b"66");
+        let hyperlink_params = self.num_params == 2 && self.is_hyperlink();
+        if hyperlink_params
+            && param != ';'
+            && self.buffer.len() + param.len_utf8() > 1 + MAX_OSC_HYPERLINK_PARAMS_BYTES
+        {
+            self.reject_hyperlink();
+            return;
+        }
         if notification_metadata
             && param != ';'
             && (!param.is_ascii_graphic()
@@ -413,6 +430,11 @@ impl OscState {
             }
             if text_size_metadata {
                 self.literal_field = Some((self.buffer.len(), MAX_OSC_TEXT_SIZE_BYTES));
+            }
+            if hyperlink_params {
+                // The destination may contain semicolons. Retain one literal field
+                // and apply its byte limit before buffering any excess text.
+                self.literal_field = Some((self.buffer.len(), MAX_OSC_HYPERLINK_URI_BYTES));
             }
             if self.num_params == 2 && self.param_indices[0] == 1 && self.buffer.as_slice() == b"99"
             {
@@ -511,8 +533,15 @@ impl OscState {
         self.full = true;
     }
 
+    fn reject_hyperlink(&mut self) {
+        self.discard_osc();
+        self.rejected_hyperlink = true;
+    }
+
     fn discard_literal(&mut self) {
-        if let Some((prefix, _)) = self.literal_field {
+        if self.is_hyperlink() {
+            self.reject_hyperlink();
+        } else if let Some((prefix, _)) = self.literal_field {
             if self.num_params == 3 && self.param_indices[0] == 2 && self.buffer.starts_with(b"99")
                 || self.buffer.get(..prefix) == Some(b"22")
             {
@@ -633,6 +662,7 @@ impl VTParser {
                 literal_field: None,
                 command_field: None,
                 vscode_limit: None,
+                rejected_hyperlink: false,
             },
 
             params: [CsiParam::default(); MAX_PARAMS],
@@ -707,6 +737,7 @@ impl VTParser {
                 self.osc.literal_field = None;
                 self.osc.command_field = None;
                 self.osc.vscode_limit = None;
+                self.osc.rejected_hyperlink = false;
                 self.num_params = 0;
                 self.params_full = false;
                 self.current_param.take();
@@ -796,6 +827,7 @@ impl VTParser {
                 self.osc.literal_field = None;
                 self.osc.command_field = None;
                 self.osc.vscode_limit = None;
+                self.osc.rejected_hyperlink = false;
             }
             Action::OscPut => self.osc.put(param as char),
             Action::OscIgnore => {
@@ -805,12 +837,15 @@ impl VTParser {
             }
 
             Action::OscEnd => {
-                if !matches!(param, 0x07 | 0x1b | 0x9c) {
+                let terminated = matches!(param, 0x07 | 0x1b | 0x9c);
+                if !terminated {
                     self.osc.discard_command();
                     self.osc.discard_literal();
                     self.osc.discard_vscode();
                 }
-                if self.osc.num_params == 0 {
+                if self.osc.rejected_hyperlink && terminated {
+                    actor.osc_dispatch(&REJECTED_OSC_HYPERLINK);
+                } else if self.osc.num_params == 0 {
                     actor.osc_dispatch(&[]);
                 } else {
                     let mut params: [&[u8]; MAX_OSC] = [b""; MAX_OSC];
@@ -957,7 +992,12 @@ impl VTParser {
                 // The ESC may have arrived at the end of a read. Commit the
                 // literal only for ST, then process this byte in Escape as usual.
                 if byte != b'\\' {
-                    self.osc.discard_literal();
+                    if self.osc.is_hyperlink() || self.osc.rejected_hyperlink {
+                        self.osc.discard_osc();
+                        self.osc.rejected_hyperlink = false;
+                    } else {
+                        self.osc.discard_literal();
+                    }
                 }
                 self.action(Action::OscEnd, 0x1b, actor);
                 self.state = State::Escape;
@@ -978,7 +1018,7 @@ impl VTParser {
             }
             if self.state == State::OscString
                 && state == State::Escape
-                && self.osc.literal_field.is_some()
+                && (self.osc.literal_field.is_some() || self.osc.rejected_hyperlink)
             {
                 self.state = State::OscLiteralEscape;
                 return;
@@ -1164,6 +1204,42 @@ mod test {
                 vec![
                     VTAction::OscDispatch(vec![b"1337".to_vec(), b"CurrentDir=".to_vec()]),
                     VTAction::OscDispatch(vec![b"1337".to_vec(), b"RemoteHost=u@h".to_vec()]),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn hyperlink_overflow_discards_its_payload_before_dispatch() {
+        for (start, limit) in [
+            (&b"\x1b]8;"[..], MAX_OSC_HYPERLINK_PARAMS_BYTES),
+            (&b"\x1b]8;;"[..], MAX_OSC_HYPERLINK_URI_BYTES),
+        ] {
+            let mut parser = VTParser::new();
+            let mut actor = CollectingVTActor::default();
+            parser.parse(start, &mut actor);
+            parser.parse(&vec![b'a'; limit], &mut actor);
+            assert_eq!(parser.osc.buffer.len(), 1 + limit);
+            parser.parse(b"extra;parts\x1b", &mut actor);
+            assert!(parser.osc.buffer.is_empty());
+            assert!(actor.actions.is_empty());
+            parser.parse(b"\\\x1b]8;;\x07", &mut actor);
+            let dispatches: Vec<_> = actor
+                .actions
+                .into_iter()
+                .filter_map(|action| match action {
+                    VTAction::OscDispatch(fields) => Some(fields),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                dispatches,
+                [
+                    REJECTED_OSC_HYPERLINK
+                        .iter()
+                        .map(|field| field.to_vec())
+                        .collect::<Vec<_>>(),
+                    vec![b"8".to_vec(), Vec::new(), Vec::new()],
                 ]
             );
         }
