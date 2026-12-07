@@ -1,6 +1,6 @@
 use super::{docker_usage_poll::Poll, *};
 use chrono::Local;
-use w11term::ssh::health::saved::docker_usage::Sort;
+use w11term::ssh::health::saved::docker_usage::{Scope, Sort};
 
 mod export;
 
@@ -63,6 +63,12 @@ impl Panel {
         if index < Sort::OPTIONS.len() {
             self.sort = index;
         }
+    }
+
+    fn recording_sort(&self) -> Option<Sort> {
+        (1..=CONTAINER_USAGE_LIMIT)
+            .contains(&self.subjects.len())
+            .then_some(Sort::OPTIONS[self.sort].0)
     }
 
     pub fn name(&self, id: &ContainerId) -> Option<&str> {
@@ -210,5 +216,41 @@ impl Panel {
             )
         }));
         fields
+    }
+}
+
+impl Browser {
+    fn docker_usage_scope(&self) -> Scope {
+        Scope {
+            compose_project: self.compose_project().map(str::to_owned),
+            compose_service: self.compose_service().map(str::to_owned),
+            filter: self.query.clone(),
+        }
+    }
+
+    fn docker_recording_sort(&self) -> Option<Sort> {
+        self.docker_usage_ranking
+            .as_ref()
+            .filter(|_| self.inspection.is_none())?
+            .recording_sort()
+    }
+
+    pub(in crate::app::health) fn docker_recording_scope(
+        &self,
+        visit: &Arc<()>,
+    ) -> Option<(Scope, Sort)> {
+        if !Arc::ptr_eq(&self.visit, visit) {
+            return None;
+        }
+        Some((self.docker_usage_scope(), self.docker_recording_sort()?))
+    }
+
+    pub(in crate::app::health) fn docker_recording_button(
+        &self,
+        state: &recording::State,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<View> {
+        self.docker_recording_sort()?;
+        Some(state.docker_button(&self.visit, ctx))
     }
 }

@@ -66,6 +66,7 @@ pub struct FolderComparisonTarget {
 pub enum Subject {
     DockerFile,
     DockerUsageSnapshot,
+    DockerUsageRecording,
     DockerUsageArchive,
     DockerUsageComparisonMarkdown,
     Scrollback(u64),
@@ -171,6 +172,7 @@ impl Subject {
         match self {
             Self::DockerFile => "Docker container file".into(),
             Self::DockerUsageSnapshot => "Docker usage snapshot".into(),
+            Self::DockerUsageRecording => "Docker usage recording".into(),
             Self::DockerUsageArchive => "Docker usage comparison archive".into(),
             Self::DockerUsageComparisonMarkdown => "Docker usage comparison Markdown".into(),
             Self::Scrollback(pane) => format!("scrollback for pane {pane}"),
@@ -287,6 +289,7 @@ impl Subject {
         Some(match self {
             Self::DockerFile => return None,
             Self::DockerUsageSnapshot => file_picker::Purpose::DockerUsageSnapshot,
+            Self::DockerUsageRecording => file_picker::Purpose::DockerUsageRecording,
             Self::DockerUsageArchive => file_picker::Purpose::DockerUsageArchive,
             Self::DockerUsageComparisonMarkdown => {
                 file_picker::Purpose::DockerUsageComparisonMarkdown
@@ -623,6 +626,7 @@ impl TerminalApp {
                 use w11term::diagnostic_history::Kind;
                 let artifact = match subject {
                     Subject::DockerUsageSnapshot => Some(Kind::DockerUsageSnapshot),
+                    Subject::DockerUsageRecording => Some(Kind::DockerUsageRecording),
                     Subject::DockerUsageArchive => Some(Kind::DockerUsageArchive),
                     Subject::SshHealthSnapshot => Some(Kind::HealthSnapshot),
                     Subject::SshGroupHealth => Some(Kind::GroupHealthReport),

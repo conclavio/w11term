@@ -3,11 +3,13 @@ use std::num::NonZeroU32;
 use w11term::ssh::health::{
     process_io::{StorageDirection, history::Report as StorageReport},
     process_memory::history::History as MemoryHistory,
+    saved::docker_usage::{Recording as DockerRecording, Scope as DockerScope, Sort as DockerSort},
 };
 
 pub(super) const SAVE: &str = "Save SSH Health recording…";
 pub(super) const PROCESS_SAVE: &str = "Save process storage recording…";
 pub(super) const MEMORY_SAVE: &str = "Save process memory recording…";
+pub(super) const DOCKER_SAVE: &str = "Save Docker usage recording…";
 
 struct Labels {
     start: &'static str,
@@ -58,6 +60,18 @@ const MEMORY: Labels = Labels {
     progress: "Process memory recording progress",
     final_sample: "Waiting for the final memory sample…",
 };
+const DOCKER: Labels = Labels {
+    start: "Record Docker usage",
+    cancel: "Cancel Docker usage recording",
+    inspect: "Inspect Docker usage recording",
+    save: DOCKER_SAVE,
+    dismiss: "Dismiss Docker usage recording",
+    activity: "Docker usage",
+    ready: "Docker usage recording ready",
+    canceled: "Docker usage recording canceled",
+    progress: "Docker usage recording progress",
+    final_sample: "Waiting for the final Docker usage sample…",
+};
 
 const DURATIONS: [(u64, &str); 5] = [
     (5, "Record for 5 seconds"),
@@ -71,6 +85,7 @@ const DURATIONS: [(u64, &str); 5] = [
 pub enum Selection {
     Health(flame_graph::Connection),
     Process(ProcessMetric, Arc<()>),
+    Docker(Arc<()>),
 }
 
 impl PartialEq for Selection {
@@ -80,22 +95,25 @@ impl PartialEq for Selection {
             (Self::Process(a, visit_a), Self::Process(b, visit_b)) => {
                 a == b && Arc::ptr_eq(visit_a, visit_b)
             }
+            (Self::Docker(a), Self::Docker(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum Subject {
     Health,
     Process(ProcessMetric, NonZeroU32, u64),
+    Docker(DockerScope, DockerSort),
 }
 
 impl Subject {
-    fn labels(self) -> &'static Labels {
+    fn labels(&self) -> &'static Labels {
         match self {
             Self::Health => &HEALTH,
             Self::Process(kind, ..) => kind.labels(),
+            Self::Docker(..) => &DOCKER,
         }
     }
 }
@@ -120,6 +138,7 @@ pub enum Completed {
     Health(Arc<RecordedHistory>),
     Storage(Arc<StorageReport>),
     Memory(Arc<MemoryHistory>),
+    Docker(Arc<DockerRecording>),
 }
 
 pub enum Action {
@@ -183,6 +202,10 @@ impl State {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         self.menu(Selection::Process(kind, visit.clone()), ctx)
+    }
+
+    pub(super) fn docker_button(&self, visit: &Arc<()>, ctx: &ViewContext<TerminalApp>) -> View {
+        self.menu(Selection::Docker(visit.clone()), ctx)
     }
 
     fn menu(&self, selection: Selection, ctx: &ViewContext<TerminalApp>) -> View {
@@ -283,6 +306,21 @@ impl State {
                         }
                         (format!("{endpoint} · PID {pid}"), summary)
                     }
+                    Completed::Docker(recording) => {
+                        let endpoint = recording.endpoint();
+                        (
+                            diagnostics::ssh_endpoint(
+                                &endpoint.user,
+                                &endpoint.host,
+                                endpoint.port,
+                            ),
+                            format!(
+                                "{} of {} Docker samples captured",
+                                recording.captured_samples(),
+                                recording.scheduled_samples()
+                            ),
+                        )
+                    }
                 };
                 row(
                     StackPanel::new().spacing(3.0).children((
@@ -370,6 +408,7 @@ impl Component for DurationMenu {
         let label = match selection {
             Selection::Health(_) => HEALTH.start,
             Selection::Process(kind, _) => kind.labels().start,
+            Selection::Docker(_) => DOCKER.start,
         };
         let menu = Menu::new(
             DURATIONS.map(|(seconds, name)| MenuItem::item(seconds, name)),
@@ -431,7 +470,7 @@ impl TerminalApp {
                     };
                     self.health.recording = State::Finished {
                         ticket,
-                        subject: *subject,
+                        subject: subject.clone(),
                         result,
                     };
                 }
@@ -453,6 +492,11 @@ impl TerminalApp {
                                 process_inspection::review::State::recording(ticket, history),
                             ));
                         }
+                        Completed::Docker(recording) => {
+                            self.health.saved = Some(saved::ViewState::DockerUsage(
+                                saved_docker_usage::State::captured(recording),
+                            ));
+                        }
                     }
                 }
             }
@@ -461,6 +505,7 @@ impl TerminalApp {
                     Some(saved::ViewState::History(state)) => state.recording_visit(),
                     Some(saved::ViewState::ProcessMemory(state)) => state.recording_visit(),
                     Some(saved::ViewState::ProcessStorageHistory(state)) => state.recording_visit(),
+                    Some(saved::ViewState::DockerUsage(state)) => state.captured_recording_visit(),
                     _ => None,
                 };
                 if current.is_some_and(|current| Arc::ptr_eq(current, &visit)) {
@@ -495,6 +540,9 @@ impl TerminalApp {
                     move |file| history.write(file),
                     ctx,
                 ),
+                Some(Completed::Docker(recording)) => {
+                    self.save_docker_usage_recording(recording, ctx)
+                }
                 None => {}
             },
             Action::Dismiss(ticket) => {
@@ -514,6 +562,18 @@ impl TerminalApp {
         self.begin_text_export(
             text_export::Subject::SshHealthHistory,
             move |file| report.write(file),
+            ctx,
+        );
+    }
+
+    pub(super) fn save_docker_usage_recording(
+        &mut self,
+        recording: Arc<DockerRecording>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.begin_text_export(
+            text_export::Subject::DockerUsageRecording,
+            move |file| recording.write(file),
             ctx,
         );
     }
@@ -549,6 +609,19 @@ impl TerminalApp {
                 };
                 (source, Subject::Process(kind, pid, started))
             }
+            Selection::Docker(visit) => {
+                let Some(source) = health.connection else {
+                    return;
+                };
+                let Some((scope, sort)) = health
+                    .inventory
+                    .as_ref()
+                    .and_then(|inventory| inventory.docker_recording_scope(&visit))
+                else {
+                    return;
+                };
+                (source, Subject::Docker(scope, sort))
+            }
         };
         let ticket = Arc::new(());
         let target = self
@@ -578,11 +651,14 @@ impl TerminalApp {
         self.health.recording = State::Running {
             ticket: ticket.clone(),
             cancel: Some(cancel),
-            endpoint: match subject {
+            endpoint: match &subject {
                 Subject::Health => endpoint,
                 Subject::Process(_, pid, _) => format!("{endpoint} · PID {pid}"),
+                Subject::Docker(scope, _) => {
+                    format!("{endpoint} · {}", diagnostics::safe_text(&scope.label()))
+                }
             },
-            subject,
+            subject: subject.clone(),
             started: Instant::now(),
             seconds,
         };
@@ -606,6 +682,9 @@ impl TerminalApp {
                     Subject::Process(ProcessMetric::Memory, pid, started) => target
                         .record_process_memory_blocking(pid, started, seconds, canceled)
                         .map(|history| Completed::Memory(Arc::new(history))),
+                    Subject::Docker(scope, sort) => target
+                        .record_docker_usage_blocking(scope, sort, seconds, canceled)
+                        .map(|recording| Completed::Docker(Arc::new(recording))),
                 }
                 .map_err(|error| format!("{error:#}"));
                 message(Action::Finish(ticket, result))

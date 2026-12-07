@@ -9326,6 +9326,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         })
         .collect();
     let project = std::collections::BTreeSet::from([selected.as_str(), sibling.as_str()]);
+    let gateway = std::collections::BTreeSet::from([selected.as_str()]);
     assert_eq!(
         ranking_requests,
         [
@@ -9336,10 +9337,10 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             ("live", project.clone()),
             ("export", project.clone()),
             ("hold", project.clone()),
-            (
-                "unavailable",
-                std::collections::BTreeSet::from([selected.as_str()])
-            ),
+            ("unavailable", gateway.clone()),
+            ("hold", gateway.clone()),
+            ("ok", gateway.clone()),
+            ("live", gateway),
             ("unavailable", project.clone()),
             ("ok", project.clone()),
             ("live", project.clone()),

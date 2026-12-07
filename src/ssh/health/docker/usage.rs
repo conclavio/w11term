@@ -157,6 +157,22 @@ impl Target {
         ))
     }
 
+    pub fn record_docker_usage_blocking(
+        self,
+        scope: Scope,
+        sort: Sort,
+        seconds: u64,
+        mut cancel: tokio::sync::oneshot::Receiver<()>,
+    ) -> Result<Recording> {
+        crate::ssh::NETWORK.block_on(async {
+            tokio::select! {
+                biased;
+                _ = &mut cancel => bail!("Docker usage recording canceled"),
+                result = self.record_docker_usage(scope, sort, seconds) => result,
+            }
+        })
+    }
+
     pub(crate) async fn record_docker_usage(
         &self,
         scope: Scope,

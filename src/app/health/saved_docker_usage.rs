@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use w11term::{
     diagnostic_history::Kind,
     ssh::health::saved::{
-        docker_usage::{Archive, ArchiveView, Report, Row, Selection, Sort, format_percent},
+        docker_usage::{
+            Archive, ArchiveView, Recording, Report, Row, Selection, Sort, format_percent,
+        },
         history::format_sample_time,
     },
 };
@@ -117,6 +119,17 @@ pub(super) enum State {
 }
 
 impl State {
+    pub(super) fn captured(report: Arc<Recording>) -> Self {
+        Self::Recording(recording::State::captured(report))
+    }
+
+    pub(super) fn captured_recording_visit(&self) -> Option<&Arc<()>> {
+        match self {
+            Self::Recording(recording::State::Ready(browser)) => browser.captured_visit(),
+            _ => None,
+        }
+    }
+
     pub(super) fn pending(&self) -> Option<Arc<()>> {
         match self {
             Self::Loading(ticket, _) => Some(ticket.clone()),
@@ -129,6 +142,9 @@ impl State {
         let comparison = match self {
             Self::Loading(_, comparison) | Self::Failed(_, comparison) => *comparison,
             Self::Ready { loaded, .. } => loaded.after.is_some(),
+            Self::Recording(_) if self.captured_recording_visit().is_some() => {
+                return "Docker usage recording";
+            }
             Self::Recording(_) => return recording::TITLE,
         };
         if comparison { COMPARISON_TITLE } else { TITLE }
@@ -142,6 +158,47 @@ impl State {
     }
 
     pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        let (header_action, back) = if let Some(visit) = self.captured_recording_visit() {
+            let save = visit.clone();
+            let visit = visit.clone();
+            (
+                Some(saved::comparison_button(
+                    super::recording::DOCKER_SAVE,
+                    "\u{e74e}",
+                    export_idle,
+                    ctx.callback(move |_| {
+                        message(Action::Recording(recording::Action::Edit(
+                            save.clone(),
+                            recording::Edit::SaveRecording,
+                        )))
+                    }),
+                )),
+                Some((
+                    "Return to SSH Health",
+                    ctx.callback(move |_| {
+                        super::recording::message(super::recording::Action::ReturnFromInspection(
+                            visit.clone(),
+                        ))
+                    }),
+                )),
+            )
+        } else if let Self::Ready {
+            visit,
+            return_recording: Some(_),
+            ..
+        } = self
+        {
+            let visit = visit.clone();
+            (
+                None,
+                Some((
+                    "Back to recording",
+                    ctx.callback(move |_| message(Action::BackToRecording(visit.clone()))),
+                )),
+            )
+        } else {
+            (None, None)
+        };
         let body = match self {
             Self::Loading(..) => caption("Opening saved Docker usage…").into(),
             Self::Failed(error, _) => caption(&diagnostics::safe_text(error)).into(),
@@ -152,47 +209,35 @@ impl State {
                 query,
                 sort,
                 changes_only,
-                return_recording,
+                ..
             } => match &loaded.after {
-                Some(after) => {
-                    let body = comparison::view(
-                        visit,
-                        &loaded.before,
-                        after,
-                        Selection {
-                            query,
-                            sort: *sort,
-                            changes_only: *changes_only,
-                        },
-                        ctx,
-                    );
-                    if return_recording.is_some() {
-                        let visit = visit.clone();
-                        StackPanel::new().spacing(8.0).children((
-                            Button::new()
-                                .horizontal_alignment(HorizontalAlignment::Left)
-                                .on_click(ctx.callback(move |_| {
-                                    message(Action::BackToRecording(visit.clone()))
-                                }))
-                                .content("Back to recording"),
-                            body,
-                        ))
-                    } else {
-                        body
-                    }
-                }
+                Some(after) => comparison::view(
+                    visit,
+                    &loaded.before,
+                    after,
+                    Selection {
+                        query,
+                        sort: *sort,
+                        changes_only: *changes_only,
+                    },
+                    ctx,
+                ),
                 None => report_view(visit, &loaded.before, query, *sort, ctx),
             },
         };
         Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
             .children((
-                Border::new().margin(10.0).content(diagnostics::header(
-                    self.title(),
-                    "Close saved Docker usage",
-                    ctx.callback(|_| Message::Health(super::Action::Close)),
-                    ctx,
-                )),
+                Border::new()
+                    .margin(10.0)
+                    .content(diagnostics::header_with_action(
+                        self.title(),
+                        "Close saved Docker usage",
+                        ctx.callback(|_| Message::Health(super::Action::Close)),
+                        header_action,
+                        back,
+                        ctx,
+                    )),
                 Border::new()
                     .grid_row(1)
                     .padding(10.0)
