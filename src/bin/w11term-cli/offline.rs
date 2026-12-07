@@ -293,6 +293,7 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             syscall_capture::verify_report,
         ),
         triage::COMPARE_VERB => (triage::COMPARE_HELP, triage::compare_files),
+        triage::COMPARE_BATCHES_VERB => (triage::COMPARE_BATCHES_HELP, triage::compare_batches),
         triage::SAVE_SETTINGS_VERB => (triage::SAVE_SETTINGS_HELP, triage::save_settings),
         health::COMPARE_VERB => (health::COMPARE_HELP, health::compare_files),
         health::docker_usage::VERB => (health::docker_usage::HELP, health::docker_usage::compare),

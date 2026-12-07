@@ -7,6 +7,8 @@ use std::{
     sync::Arc,
 };
 
+mod export;
+
 pub struct TriageBatchComparison {
     batches: [Arc<TriageBatch>; 2],
     rows: Vec<TriageBatchComparisonRow>,
@@ -69,6 +71,16 @@ impl TriageBatchComparison {
         &self.rows
     }
 
+    /// Find a row by the same canonical endpoint used to pair the batches.
+    pub fn find_row(&self, endpoint: &str) -> Result<usize> {
+        let key = Endpoint::from_display(endpoint)
+            .context("Invalid SSH endpoint. Use user@host:port.")?;
+        self.rows
+            .iter()
+            .position(|row| Endpoint::from_display(row.endpoint()).as_ref() == Some(&key))
+            .context("SSH endpoint was not found in either Linux triage batch")
+    }
+
     /// Return the saved target for row `index` on side 0 (Before) or 1 (After).
     pub fn side(&self, index: usize, side: usize) -> Option<&TriageBatchTarget> {
         let batch = self.batches.get(side)?;
@@ -76,6 +88,7 @@ impl TriageBatchComparison {
         batch.targets().get(target)
     }
 
+    /// Whether both summaries declare a collected report for this row.
     pub fn has_report_pair(&self, index: usize) -> bool {
         (0..2).all(|side| {
             self.side(index, side)
@@ -134,6 +147,7 @@ mod tests {
         BATCH_SUMMARY_NAME, Collection, DEADLINE, Output, PROBES, Plan, Probe, STREAM_BYTES,
         Sample, SampleStatus, batch_report_name,
     };
+    use serde_json::{Value, json};
     use std::{fs, num::NonZeroU64};
 
     fn saved_batch(
@@ -223,6 +237,94 @@ mod tests {
         assert!(comparison.has_report_pair(0));
         assert!(!comparison.has_report_pair(1));
         assert!(comparison.load_reports(1).is_err());
+        assert_eq!(comparison.find_row("ops@alpha.example:22")?, 0);
+        assert_eq!(comparison.find_row("ops@realm@[2001:db8::1]:2222")?, 3);
+        assert_eq!(comparison.find_row("Ops@alpha.example:22")?, 4);
+        assert_eq!(comparison.find_row("ops@delta.example:2222")?, 5);
+        assert!(
+            comparison
+                .find_row("ops@alpha.example:2200")
+                .unwrap_err()
+                .to_string()
+                .contains("not found")
+        );
+        assert!(
+            comparison
+                .find_row("ops@alpha.example")
+                .unwrap_err()
+                .to_string()
+                .contains("Invalid SSH endpoint")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn exports_manifest_matrix_without_opening_per_host_reports() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let before = saved_batch(
+            root,
+            "before",
+            &[
+                (3, "ops@ALPHA.example:22", None),
+                (
+                    4,
+                    "ops@beta.example:22",
+                    Some("Permission denied\t(no exec)\u{1b}"),
+                ),
+            ],
+        )?;
+        let after = saved_batch(
+            root,
+            "after",
+            &[
+                (23, "ops@delta.example:22", None),
+                (24, "ops@alpha.example:22", None),
+            ],
+        )?;
+        let comparison = TriageBatchComparison::new(before, after)?;
+        let [before, after] = comparison.paths();
+        assert!(before.is_absolute() && after.is_absolute());
+        assert!(comparison.has_report_pair(0));
+        assert!(comparison.load_reports(0).is_err());
+        let mut json_bytes = Vec::new();
+        comparison.write_json(&mut json_bytes)?;
+        let exported: Value = serde_json::from_slice(&json_bytes)?;
+        assert_eq!(
+            exported,
+            json!({
+                "kind": "w11term-linux-triage-batch-comparison",
+                "schema_version": 1,
+                "before": { "path": before, "outcome": "partial" },
+                "after": { "path": after, "outcome": "complete" },
+                "rows": [
+                    {
+                        "endpoint": "ops@ALPHA.example:22", "has_report_pair": true,
+                        "before": { "status": "collected", "pane": 3, "connection_generation": 103, "report": "host-01.json" },
+                        "after": { "status": "collected", "pane": 24, "connection_generation": 124, "report": "host-02.json" },
+                    },
+                    {
+                        "endpoint": "ops@beta.example:22", "has_report_pair": false,
+                        "before": { "status": "failed", "pane": 4, "connection_generation": 104, "error": "Permission denied\t(no exec)\\u{1b}" },
+                        "after": { "status": "absent" },
+                    },
+                    {
+                        "endpoint": "ops@delta.example:22", "has_report_pair": false,
+                        "before": { "status": "absent" },
+                        "after": { "status": "collected", "pane": 23, "connection_generation": 123, "report": "host-01.json" },
+                    },
+                ],
+            })
+        );
+        let mut text_bytes = Vec::new();
+        comparison.write_text(&mut text_bytes)?;
+        let text = String::from_utf8(text_bytes)?;
+        assert!(text.contains(
+            "ops@ALPHA.example:22\n  Before collected (pane 3, generation 103) · host-01.json"
+        ));
+        assert!(text.contains("ops@beta.example:22\n  Before failed (pane 4, generation 104) · Permission denied\\t(no exec)\\u{1b}\n  After absent"));
+        assert!(text.contains("ops@delta.example:22\n  Before absent\n  After collected (pane 23, generation 123) · host-01.json"));
+        assert!(!text.contains(['\t', '\u{1b}']));
         Ok(())
     }
 

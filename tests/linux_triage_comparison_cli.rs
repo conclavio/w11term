@@ -87,6 +87,288 @@ fn save_budget_settings(directory: &Path, options: &[&str]) -> Output {
         .unwrap()
 }
 
+const BATCH_BEFORE: &str = "batch before/summary.json";
+const BATCH_AFTER: &str = "batch after/summary.json";
+
+fn compare_batches(directory: &Path, options: &[&str]) -> Output {
+    cli(directory)
+        .args(["compare-linux-triage-batches", BATCH_BEFORE, BATCH_AFTER])
+        .args(options)
+        .output()
+        .unwrap()
+}
+
+fn write_batch_fixtures(directory: &Path) {
+    for (summary, targets) in [
+        (
+            BATCH_BEFORE,
+            json!([
+                {"endpoint":"operator@lab.example:22", "pane":11, "connection_generation":21,
+                 "status":"collected", "report":"host-01.json"},
+                {"endpoint":"operator@old.example:2222", "pane":12, "connection_generation":22,
+                 "status":"failed", "error":"The old endpoint refused collection"},
+                {"endpoint":"operator@rotate.example:2200", "pane":13, "connection_generation":23,
+                 "status":"collected", "report":"host-03.json"},
+            ]),
+        ),
+        (
+            BATCH_AFTER,
+            json!([
+                {"endpoint":"operator@ROTATE.example:2200", "pane":31, "connection_generation":41,
+                 "status":"collected", "report":"host-01.json"},
+                {"endpoint":"operator@new.example:2223", "pane":32, "connection_generation":42,
+                 "status":"failed", "error":"The new endpoint did not respond"},
+                {"endpoint":"operator@LAB.EXAMPLE:22", "pane":33, "connection_generation":43,
+                 "status":"collected", "report":"host-03.json"},
+            ]),
+        ),
+    ] {
+        let path = directory.join(summary);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            serde_json::to_vec(&json!({
+                "kind": "w11term-linux-triage-batch", "schema_version": 1,
+                "outcome": "partial", "targets": targets,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn triage_batch_matrix_is_ordered_and_does_not_require_report_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_batch_fixtures(path);
+
+    let output = compare_batches(path, &[]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!({
+            "kind": "w11term-linux-triage-batch-comparison", "schema_version": 1,
+            "before": {"path": path.join("batch before").join("summary.json"), "outcome": "partial"},
+            "after": {"path": path.join("batch after").join("summary.json"), "outcome": "partial"},
+            "rows": [
+                {"endpoint":"operator@lab.example:22", "has_report_pair":true,
+                 "before":{"status":"collected", "pane":11, "connection_generation":21, "report":"host-01.json"},
+                 "after":{"status":"collected", "pane":33, "connection_generation":43, "report":"host-03.json"}},
+                {"endpoint":"operator@old.example:2222", "has_report_pair":false,
+                 "before":{"status":"failed", "pane":12, "connection_generation":22, "error":"The old endpoint refused collection"},
+                 "after":{"status":"absent"}},
+                {"endpoint":"operator@rotate.example:2200", "has_report_pair":true,
+                 "before":{"status":"collected", "pane":13, "connection_generation":23, "report":"host-03.json"},
+                 "after":{"status":"collected", "pane":31, "connection_generation":41, "report":"host-01.json"}},
+                {"endpoint":"operator@new.example:2223", "has_report_pair":false,
+                 "before":{"status":"absent"},
+                 "after":{"status":"failed", "pane":32, "connection_generation":42, "error":"The new endpoint did not respond"}},
+            ],
+        })
+    );
+    let text = compare_batches(path, &["--format", "text"]);
+    assert!(text.status.success(), "{text:?}");
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.starts_with("Linux triage batch comparison"), "{text}");
+    assert!(
+        text.contains("The old endpoint refused collection"),
+        "{text}"
+    );
+    assert!(text.contains("The new endpoint did not respond"), "{text}");
+    let mut previous = 0;
+    for endpoint in [
+        "operator@lab.example:22",
+        "operator@old.example:2222",
+        "operator@rotate.example:2200",
+        "operator@new.example:2223",
+    ] {
+        let position = text.find(endpoint).unwrap();
+        assert!(position > previous, "{text}");
+        previous = position;
+    }
+
+    let destination = path.join("matrix.json");
+    let saved = compare_batches(path, &["--output-file", "matrix.json"]);
+    assert!(saved.status.success(), "{saved:?}");
+    let receipt: Value = serde_json::from_slice(&saved.stdout).unwrap();
+    assert_eq!(receipt["ok"], true);
+    assert_eq!(receipt["result"]["path"], json!(destination));
+    assert_eq!(fs::read(destination).unwrap(), output.stdout);
+
+    for summary in [BATCH_BEFORE, BATCH_AFTER] {
+        let file = path.join(summary);
+        let mut summary: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        summary["outcome"] = json!("failed");
+        for target in summary["targets"].as_array_mut().unwrap() {
+            target.as_object_mut().unwrap().remove("report");
+            target["status"] = json!("failed");
+            target["error"] = json!("Every collection failed in this batch");
+        }
+        fs::write(file, serde_json::to_vec(&summary).unwrap()).unwrap();
+    }
+    let failed = compare_batches(path, &[]);
+    assert!(failed.status.success(), "{failed:?}");
+    let failed: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(failed["before"]["outcome"], "failed");
+    assert_eq!(failed["after"]["outcome"], "failed");
+    assert_eq!(failed["rows"].as_array().unwrap().len(), 4);
+    assert!(
+        failed["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["has_report_pair"].as_bool() == Some(false))
+    );
+}
+
+#[test]
+fn triage_batch_selected_report_pair_exports_and_reopens_without_its_inputs() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_batch_fixtures(path);
+    let files = ["batch before/host-01.json", "batch after/host-03.json"];
+    for (index, (file, generation)) in files.into_iter().zip([21, 43]).enumerate() {
+        let mut report = fixture(index == 1);
+        report["target"]["connection_generation"] = json!(generation);
+        if index == 1 {
+            report["target"]["host"] = json!("LAB.EXAMPLE");
+        }
+        fs::write(path.join(file), serde_json::to_vec(&report).unwrap()).unwrap();
+    }
+    let view = ["--scope", "disks", "--query", "busy", "--changes-only"];
+    let selected = [&["--endpoint", "operator@lAb.Example:22"][..], &view].concat();
+    let direct = |options: &[&str]| {
+        cli(path)
+            .arg("compare-linux-triage")
+            .args(files)
+            .args(view)
+            .args(options)
+            .output()
+            .unwrap()
+    };
+    let structured = compare_batches(path, &selected);
+    let direct_json = direct(&[]);
+    assert!(structured.status.success(), "{structured:?}");
+    assert!(direct_json.status.success(), "{direct_json:?}");
+    assert_eq!(structured.stdout, direct_json.stdout);
+    let report: Value = serde_json::from_slice(&structured.stdout).unwrap();
+    assert_eq!(report["same_endpoint"], true);
+    assert_eq!(report["before"]["file_name"], "host-01.json");
+    assert_eq!(report["after"]["file_name"], "host-03.json");
+    assert_eq!(report["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(report["changes"][0]["title"], "sda · Peak device busy time");
+    assert_eq!(report["changes"][0]["delta"]["amount"], 55.0);
+
+    let text_options = ["--format", "text"];
+    let text = compare_batches(path, &[selected.as_slice(), &text_options].concat());
+    let direct_text = direct(&text_options);
+    assert!(text.status.success(), "{text:?}");
+    assert!(direct_text.status.success(), "{direct_text:?}");
+    assert_eq!(text.stdout, direct_text.stdout);
+
+    let saved_name = "selected report pair.w11triage";
+    let export = [
+        selected.as_slice(),
+        &["--format", "bundle", "--output-file", saved_name],
+    ]
+    .concat();
+    let saved = compare_batches(path, &export);
+    assert!(saved.status.success(), "{saved:?}");
+    let bytes = fs::read(path.join(saved_name)).unwrap();
+    let collision = compare_batches(path, &export);
+    assert_eq!(collision.status.code(), Some(1), "{collision:?}");
+    assert_eq!(fs::read(path.join(saved_name)).unwrap(), bytes);
+    for folder in ["batch before", "batch after"] {
+        fs::rename(path.join(folder), path.join(format!("moved {folder}"))).unwrap();
+    }
+    let reopened = cli(path)
+        .args(["compare-linux-triage", saved_name])
+        .output()
+        .unwrap();
+    assert!(reopened.status.success(), "{reopened:?}");
+    assert_eq!(reopened.stdout, structured.stdout);
+}
+
+#[test]
+fn triage_batch_selected_pair_rejects_missing_unpaired_and_rotated_reports() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_batch_fixtures(path);
+    for (index, (file, generation, host, fingerprint)) in [
+        (
+            "batch before/host-03.json",
+            23,
+            "rotate.example",
+            "SHA256:before-key",
+        ),
+        (
+            "batch after/host-01.json",
+            41,
+            "ROTATE.example",
+            "SHA256:after-key",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut report = fixture(index == 1);
+        report["target"]["connection_generation"] = json!(generation);
+        report["target"]["host"] = json!(host);
+        report["target"]["port"] = json!(2200);
+        report["target"]["host_key_fingerprint"] = json!(fingerprint);
+        fs::write(path.join(file), serde_json::to_vec(&report).unwrap()).unwrap();
+    }
+    for (options, reason) in [
+        (
+            &[
+                "--endpoint",
+                "operator@lab.example:22",
+                "--format",
+                "bundle",
+            ][..],
+            "Opening the Before Linux triage report",
+        ),
+        (
+            &[
+                "--endpoint",
+                "operator@old.example:2222",
+                "--format",
+                "bundle",
+            ],
+            "absent from the After batch",
+        ),
+        (
+            &[
+                "--endpoint",
+                "operator@rotate.example:2200",
+                "--format",
+                "bundle",
+            ],
+            "different SSH endpoints or host keys",
+        ),
+        (
+            &["--format", "bundle"],
+            "--format bundle requires --endpoint",
+        ),
+        (
+            &["--scope", "summary"],
+            "Scope and filtering require --endpoint",
+        ),
+    ] {
+        let output = compare_batches(
+            path,
+            &[options, &["--output-file", "unpublished.w11triage"]].concat(),
+        );
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(reply["ok"], false);
+        assert!(reply["error"].as_str().unwrap().contains(reason), "{reply}");
+        assert!(!path.join("unpublished.w11triage").exists());
+    }
+}
+
 #[test]
 fn comparison_bundle_reopens_without_sources_and_keeps_the_saved_scope() {
     let directory = tempfile::tempdir().unwrap();

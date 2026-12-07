@@ -3698,6 +3698,20 @@ The JSON pipe request uses `verb: "linux-triage-many"`, a `targets` array of `{p
 
 Exit code `0` means `complete`, `2` means `partial`, and `1` means `failed` or a request error. A finished batch returns its summary even when every remote collection fails. A preflight or local publishing error leaves no new output directory.
 
+#### Compare saved batches from a script
+
+`compare-linux-triage-batches` reads saved batches without a running w11term instance. It lists the hosts in Before order, followed by hosts found only in After. By default it prints a version 1 JSON matrix with the Before and After summaries, their outcomes, and `rows` with a `collected`, `failed`, or `absent` status for each side. `has_report_pair` means both summaries declare a collected report. Use `--format text` for a readable list.
+
+```powershell
+& $ctl compare-linux-triage-batches '.\before\summary.json' '.\after\summary.json'
+& $ctl compare-linux-triage-batches '.\before\summary.json' '.\after\summary.json' `
+    --endpoint 'ops@build.example:22' --format bundle --output-file '.\build.w11triage'
+```
+
+`--endpoint` verifies the selected host’s two report files and host keys. It enables the same scope, filtering, and JSON or text output as `compare-linux-triage`. Use `--format bundle` with an endpoint to save a reopenable per-host `.w11triage` file. `--output-file` saves to a new file and returns its path in the JSON reply.
+
+Valid summaries produce a matrix and exit `0` even when collection failed. An ambiguous endpoint, a missing or mismatched report for a selected host, or a request error exits `1`.
+
 ### Review terminal text with OpenRouter
 
 Open **Settings → OpenRouter assistance** to save an API key protected by Windows and enter a model ID. **Refresh model catalog** fetches the public model list. **Save OpenRouter settings** remembers the model and routing preference. Zero Data Retention routing is required by default, and each request asks OpenRouter to exclude providers that collect data. [OpenRouter routing and data collection](https://openrouter.ai/docs/guides/routing/provider-selection) · [Zero Data Retention](https://openrouter.ai/docs/guides/features/zdr)

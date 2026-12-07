@@ -650,6 +650,7 @@ async fn main() -> ExitCode {
         println!("{}", sftp_folder_check::HELP);
         println!("{}", sftp_folder_check::SAVE_POLICY_HELP);
         println!("{}", triage::COMPARE_HELP);
+        println!("{}", triage::COMPARE_BATCHES_HELP);
         println!("{}", triage::CHECK_HELP);
         println!("{}", triage::SAVE_SETTINGS_HELP);
         println!(

@@ -8,7 +8,7 @@ use std::{
 };
 use w11term::{
     control::{LinuxTriageTarget, Request, validate_linux_triage_targets},
-    ssh::TriageReport,
+    ssh::{TriageBatch, TriageBatchComparison, TriageReport},
     triage_comparison::{Budget, Comparison, Filter, Scope},
 };
 
@@ -20,6 +20,14 @@ pub(super) const MANY_HELP: &str = concat!(
 );
 pub(super) const COMPARE_VERB: &str = "compare-linux-triage";
 pub(super) const COMPARE_HELP: &str = "w11term-cli compare-linux-triage BEFORE AFTER | BUNDLE\n  [--scope summary|disks|interfaces|cpus|processes] [--query TEXT] [--changes-only | --all-rows] [--format json|text|bundle] [--output-file PATH]";
+pub(super) const COMPARE_BATCHES_VERB: &str = "compare-linux-triage-batches";
+pub(super) const COMPARE_BATCHES_HELP: &str = concat!(
+    "w11term-cli compare-linux-triage-batches BEFORE_SUMMARY AFTER_SUMMARY\n",
+    "  [--endpoint USER@HOST:PORT] [--format json|text|bundle] [--output-file PATH]\n",
+    "  [--scope summary|disks|interfaces|cpus|processes] [--query TEXT] [--changes-only | --all-rows]\n",
+    "  Without --endpoint, report fleet collection status in Before order, followed by After-only hosts.\n",
+    "  Scope, filtering, and bundle export require --endpoint."
+);
 pub(super) const CHECK_VERB: &str = "check-linux-triage";
 pub(super) const SAVE_SETTINGS_VERB: &str = "save-linux-triage-budget-settings";
 macro_rules! budget_help {
@@ -93,62 +101,128 @@ pub(super) fn parse_many(args: impl Iterator<Item = String>) -> Result<Request> 
 
 pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     let (input, options) = CompareInput::split(args)?;
-    let mut args = options.iter();
-    let mut format = None;
-    let mut scope = None;
-    let mut query = None;
-    let mut changes_only = None;
-    let mut output_file = None;
-    while let Some(flag) = args.next() {
-        if matches!(flag.as_str(), "--changes-only" | "--all-rows") {
-            ensure!(
-                changes_only.replace(flag == "--changes-only").is_none(),
-                "Specify --changes-only or --all-rows once"
-            );
-            continue;
-        }
-        let target = match flag.as_str() {
-            "--format" => &mut format,
-            "--scope" => &mut scope,
-            "--query" => &mut query,
-            "--output-file" => &mut output_file,
-            _ => bail!("unknown option {flag} for {COMPARE_VERB}"),
-        };
-        ensure!(target.is_none(), "specify {flag} only once");
-        *target = Some(
-            args.next()
-                .with_context(|| format!("{flag} requires a value"))?
-                .as_str(),
+    let options = CompareOptions::parse(options, COMPARE_VERB)?;
+    let (comparison, filter) = input.load()?;
+    options.write_comparison(stdout, comparison, filter)
+}
+
+pub(super) fn compare_batches(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let [before, after, options @ ..] = args else {
+        bail!("Provide the Before and After Linux triage batch summaries");
+    };
+    ensure!(
+        [before, after]
+            .into_iter()
+            .all(|file| !file.is_empty() && !file.starts_with("--")),
+        "Provide the Before and After Linux triage batch summaries"
+    );
+    let options = CompareOptions::parse(options, COMPARE_BATCHES_VERB)?;
+    if options.endpoint.is_none() {
+        ensure!(
+            options.format != Some("bundle"),
+            "--format bundle requires --endpoint"
+        );
+        ensure!(
+            options.scope.is_none() && options.query.is_none() && options.changes_only.is_none(),
+            "Scope and filtering require --endpoint"
         );
     }
-    ensure!(
-        matches!(format, None | Some("json" | "text" | "bundle")),
-        "--format requires json, text, or bundle"
-    );
-    let scope = match scope {
-        None => None,
-        Some("summary") => Some(Scope::Summary),
-        Some("disks") => Some(Scope::Disks),
-        Some("interfaces") => Some(Scope::Interfaces),
-        Some("cpus") => Some(Scope::Cpus),
-        Some("processes") => Some(Scope::Processes),
-        Some(_) => bail!("--scope requires summary, disks, interfaces, cpus, or processes"),
-    };
-    let (mut comparison, mut filter) = input.load()?;
-    if let Some(scope) = scope.filter(|scope| *scope != comparison.scope()) {
-        comparison = comparison.with_scope(scope);
+    let before =
+        TriageBatch::load(Path::new(before)).context("Opening the Before Linux triage batch")?;
+    let after =
+        TriageBatch::load(Path::new(after)).context("Opening the After Linux triage batch")?;
+    let batches = TriageBatchComparison::new(Arc::new(before), Arc::new(after))?;
+    if let Some(endpoint) = options.endpoint {
+        let (reports, paths) = batches.load_reports(batches.find_row(endpoint)?)?;
+        let comparison = Comparison::new(reports.map(Arc::new), paths.map(Some));
+        return options.write_comparison(stdout, comparison, Filter::default());
     }
-    if let Some(query) = query {
-        filter.query = query.to_owned();
-    }
-    if let Some(changes_only) = changes_only {
-        filter.changes_only = changes_only;
-    }
-    offline::write_report(stdout, output_file, |dest| match format {
-        Some("text") => comparison.write_filtered_report(&filter, dest),
-        Some("bundle") => comparison.write_bundle(&filter, dest),
-        _ => comparison.write_filtered_json(&filter, dest),
+    offline::write_report(stdout, options.output_file, |dest| {
+        if options.format == Some("text") {
+            batches.write_text(dest)
+        } else {
+            batches.write_json(dest)
+        }
     })
+}
+
+#[derive(Default)]
+struct CompareOptions<'a> {
+    endpoint: Option<&'a str>,
+    format: Option<&'a str>,
+    scope: Option<Scope>,
+    query: Option<&'a str>,
+    changes_only: Option<bool>,
+    output_file: Option<&'a str>,
+}
+
+impl<'a> CompareOptions<'a> {
+    fn parse(args: &'a [String], command: &str) -> Result<Self> {
+        let mut parsed = Self::default();
+        let mut args = args.iter().map(String::as_str);
+        let mut scope = None;
+        while let Some(flag) = args.next() {
+            if matches!(flag, "--changes-only" | "--all-rows") {
+                ensure!(
+                    parsed
+                        .changes_only
+                        .replace(flag == "--changes-only")
+                        .is_none(),
+                    "Specify --changes-only or --all-rows once"
+                );
+                continue;
+            }
+            let target = match flag {
+                "--endpoint" if command == COMPARE_BATCHES_VERB => &mut parsed.endpoint,
+                "--format" => &mut parsed.format,
+                "--scope" => &mut scope,
+                "--query" => &mut parsed.query,
+                "--output-file" => &mut parsed.output_file,
+                _ => bail!("unknown option {flag} for {command}"),
+            };
+            ensure!(target.is_none(), "specify {flag} only once");
+            *target = Some(
+                args.next()
+                    .with_context(|| format!("{flag} requires a value"))?,
+            );
+        }
+        ensure!(
+            matches!(parsed.format, None | Some("json" | "text" | "bundle")),
+            "--format requires json, text, or bundle"
+        );
+        parsed.scope = match scope {
+            None => None,
+            Some("summary") => Some(Scope::Summary),
+            Some("disks") => Some(Scope::Disks),
+            Some("interfaces") => Some(Scope::Interfaces),
+            Some("cpus") => Some(Scope::Cpus),
+            Some("processes") => Some(Scope::Processes),
+            Some(_) => bail!("--scope requires summary, disks, interfaces, cpus, or processes"),
+        };
+        Ok(parsed)
+    }
+
+    fn write_comparison(
+        self,
+        stdout: &mut dyn Write,
+        mut comparison: Comparison,
+        mut filter: Filter,
+    ) -> Result<()> {
+        if let Some(scope) = self.scope.filter(|scope| *scope != comparison.scope()) {
+            comparison = comparison.with_scope(scope);
+        }
+        if let Some(query) = self.query {
+            filter.query = query.to_owned();
+        }
+        if let Some(changes_only) = self.changes_only {
+            filter.changes_only = changes_only;
+        }
+        offline::write_report(stdout, self.output_file, |dest| match self.format {
+            Some("text") => comparison.write_filtered_report(&filter, dest),
+            Some("bundle") => comparison.write_bundle(&filter, dest),
+            _ => comparison.write_filtered_json(&filter, dest),
+        })
+    }
 }
 
 pub(super) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
