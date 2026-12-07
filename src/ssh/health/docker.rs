@@ -30,7 +30,9 @@ pub use compose_logs::{
 pub use compose_resources::{ComposeResourceUse, ComposeResources};
 pub use container_disk_usage::{ContainerDiskRow, DockerContainerDiskUsage};
 pub use disk_usage::DockerDiskUsage;
-pub use events::{ContainerEvent, ContainerEventsWindow, DockerEvent, DockerEventResource};
+pub use events::{
+    ComposeActivityScope, ContainerEvent, ContainerEventsWindow, DockerEvent, DockerEventResource,
+};
 pub use health::{ContainerHealthCheck, ContainerHealthChecks};
 pub use image::{DockerImageConsumers, DockerImageDetails, DockerImageId, DockerImageRow};
 pub use image_disk_usage::{DockerImageDiskUsage, ImageDiskRow};

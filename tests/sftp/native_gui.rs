@@ -8539,6 +8539,44 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-activity-mode"), "hold").unwrap();
     fs::write(root.join("docker-activity-trace"), []).unwrap();
     fs::write(root.join("docker-activity-live-output"), []).unwrap();
+    fs::write(root.join("docker-compose-activity-live-output"), []).unwrap();
+    let compose_activity = [
+        (
+            "container",
+            selected.as_str(),
+            "web",
+            "edge-prod",
+            "gateway",
+        ),
+        (
+            "container",
+            sibling.as_str(),
+            "web-shadow",
+            "edge-prod",
+            "worker",
+        ),
+        (
+            "container",
+            sibling.as_str(),
+            "staging-worker",
+            "edge-prod-staging",
+            "worker",
+        ),
+        ("volume", "edge_data", "edge_data", "edge-prod", "worker"),
+    ];
+    fs::write(
+        root.join("docker-compose-activity"),
+        compose_activity
+            .map(|(kind, id, name, project, service)| {
+                json!({
+                    "id": id, "name": name, "kind": kind, "action": "start", "time": 1782864300,
+                    "time_nano": 0, "compose_project": project, "compose_service": service,
+                })
+                .to_string()
+            })
+            .join("\n"),
+    )
+    .unwrap();
     let image_id = format!("sha256:{}", "e".repeat(64));
     let mut activity = vec![json!({
         "id":"edge_data","kind":"volume","scope":"local","action":"mount",
@@ -9065,6 +9103,26 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         })
         .collect();
     assert_eq!(live_activity_channels.len(), 2);
+    let compose_activity_scopes: Vec<_> = live
+        .lines()
+        .filter_map(|line| line.strip_prefix("compose-activity "))
+        .map(|line| {
+            let (channel, scope) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            scope
+        })
+        .collect();
+    assert_eq!(compose_activity_scopes, ["project", "worker"]);
+    let compose_follow: Vec<_> = live
+        .lines()
+        .filter_map(|line| line.strip_prefix("compose-activity-follow "))
+        .collect();
+    let (channel, query) = compose_follow[0].split_once(' ').unwrap();
+    assert_eq!(compose_follow.len(), 1);
+    assert_eq!(query, "1h worker");
+    assert_ne!(channel, shell);
+    assert!(live.lines().any(|line| line == format!("term {channel}")));
+    assert!(live.lines().any(|line| line == format!("close {channel}")));
     let volumes = fs::read_to_string(root.join("docker-volume-trace")).unwrap();
     let volume_calls: Vec<_> = volumes
         .lines()

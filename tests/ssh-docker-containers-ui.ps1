@@ -340,6 +340,18 @@ try {
     [IO.File]::WriteAllText($volumeMode, 'hold')
     [IO.File]::WriteAllText($networkListMode, 'hold')
     [IO.File]::WriteAllText($volumeCatalogMode, 'hold')
+    Click-Docker 'Compose activity'
+    $null = Wait-Until 'project activity includes both services despite the roster filter' {
+        (Find-Element 'Compose container activity') -and
+            (Find-Element "2 of 2 retained events${dot}Last hour") -and
+            (Find-Element 'Inspect container web' $button) -and
+            (Find-Element 'Inspect container web-shadow' $button)
+    }
+    Click-Docker 'Back to project containers'
+    $null = Wait-Until 'returning from activity restores the project filter' {
+        $filter = Find-Element 'Filter project containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'gateway'
+    }
     (Find-Element 'Filter project containers').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
     $null = Wait-Until 'both project containers are visible again' { Find-Element '2 of 2 containers' }
     $composeTrace = Join-Path $fixture 'docker-compose-logs-trace'
@@ -460,6 +472,32 @@ try {
     }
     $replicaFilter = Wait-Until 'the replica filter is available' { Find-Element 'Filter service containers' }
     $replicaFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('web-shadow')
+    Click-Docker 'Compose activity'
+    $null = Wait-Until 'worker activity selects the exact Compose project and service' {
+        (Find-Element 'edge-prod / worker') -and
+            (Find-Element "1 of 1 retained events${dot}Last hour") -and
+            (Find-Element 'Inspect container web-shadow' $button)
+    }
+    Click-Docker 'Follow Docker activity'
+    $composeActivityChannel = Wait-Until 'worker activity follows on a sibling SSH channel' {
+        $entry = Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'compose-activity-follow * 1h worker' } | Select-Object -First 1
+        if ($entry) { $entry.Split(' ')[1] }
+    }
+    Assert-LiveShell 'shell-during-compose-activity-follow/'
+    $null = Wait-Until 'the live replay keeps the same scope' {
+        (Find-Element '1 of 1 captured events') -and (Find-Element 'Inspect container web-shadow' $button)
+    }
+    $composeLiveEvent = '{"id":"worker-old","name":"retired-worker","kind":"container","action":"destroy","time":1782864310,"time_nano":0,"compose_project":"edge-prod","compose_service":"worker"}'
+    [IO.File]::AppendAllText((Join-Path $fixture 'docker-compose-activity-live-output'), $composeLiveEvent + "`n")
+    $null = Wait-Until 'a destroyed worker appears even after it leaves the container roster' {
+        (Find-Element '2 of 2 captured events') -and (Find-Element "container${dot}retired-worker")
+    }
+    Click-Docker 'Back to service containers'
+    Wait-LiveLogClose $followTrace $composeActivityChannel
+    $null = Wait-Until 'returning from activity restores the service filter' {
+        $filter = Find-Element 'Filter service containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'web-shadow'
+    }
     Click-Docker 'Service logs'
     $null = Wait-Until 'service logs only include the worker replica' {
         $text = Get-ContainerLog

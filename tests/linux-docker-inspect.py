@@ -446,6 +446,19 @@ def check_compose_inventory(directory, tag, standalone):
         ], members
         assert all(row["ComposeOneOff"].lower() == "false" for row in members if row is not one_off), members
         assert all(len(row["ID"]) == 64 for row in members), members
+        event_format = "".join(line.strip() for line in template.with_name("events.gotmpl").read_text().splitlines())
+        activity_args = ("events", "--since=1h", "--until=-1s", "--filter=type=container",
+                         "--filter", f"label=com.docker.compose.project={project}")
+        for service in (None, "worker"):
+            service_filter = ("--filter", f"label=com.docker.compose.service={service}") if service else ()
+            activity = docker(*activity_args, *service_filter, "--format", event_format)
+            events = [json.loads(line) for line in activity.splitlines()]
+            expected = {row["ID"] for row in members if service is None or row["ComposeService"] == service}
+            assert {event["id"] for event in events} == expected, events
+            assert all(event["kind"] == "container" and event["compose_project"] == project for event in events), events
+            services = {event["compose_service"] for event in events}
+            assert services == ({"gateway", "worker"} if service is None else {"worker"}), events
+            assert "w11term-unrequested-compose-label" not in activity
         separate = next(row for row in rows if row["ID"] == standalone)
         assert not any(separate[name] for name in ("ComposeProject", "ComposeService", "ComposeOneOff")), separate
         assert "w11term-unrequested-compose-label" not in output
