@@ -73,6 +73,10 @@ impl Panel {
         )
     }
 
+    pub fn from_catalog(volume: &DockerVolumeRow) -> Self {
+        Self::from_target(volume.target(), Vec::new(), None)
+    }
+
     fn from_target(
         target: DockerVolumeTarget,
         bindings: Vec<String>,
