@@ -3,6 +3,23 @@ use chrono::{DateTime, Local};
 use std::collections::VecDeque;
 use w11term::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS};
 
+#[derive(Clone, Copy)]
+pub enum UsageMetric {
+    Cpu,
+    Memory,
+}
+
+impl UsageMetric {
+    const ALL: [Self; 2] = [Self::Cpu, Self::Memory];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Cpu => "CPU peak",
+            Self::Memory => "Memory peak",
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Usage {
     next: Option<Instant>,
@@ -14,6 +31,10 @@ pub(super) struct Usage {
 impl Usage {
     pub fn due(&self) -> bool {
         self.next.is_some_and(|next| Instant::now() >= next)
+    }
+
+    pub fn peak_log_range(&self, metric: UsageMetric) -> Option<LogRange> {
+        LogRange::around_sample(self.history.peak(metric)?.1)
     }
 
     pub fn monitor(&mut self, enabled: bool) {
@@ -140,11 +161,11 @@ impl UsageHistory {
         self.paused = false;
     }
 
-    fn peak(&self, index: usize) -> Option<(u64, DateTime<Local>)> {
+    fn peak(&self, metric: UsageMetric) -> Option<(u64, DateTime<Local>)> {
         self.samples
             .iter()
             .flatten()
-            .filter_map(|sample| Some((sample.values[index]?, sample.at)))
+            .filter_map(|sample| Some((sample.values[metric as usize]?, sample.at)))
             .max_by_key(|&(value, _)| value)
     }
 
@@ -155,16 +176,18 @@ impl UsageHistory {
         can_open_logs: bool,
         ctx: &ViewContext<TerminalApp>,
     ) {
-        let mut items = Vec::new();
-        let mut ranges = Vec::new();
-        for (index, name) in ["CPU", "Memory limit usage"].into_iter().enumerate() {
-            let Some((peak, at)) = self.peak(index) else {
+        let mut available = [false; 2];
+        for (metric, name) in UsageMetric::ALL
+            .into_iter()
+            .zip(["CPU", "Memory limit usage"])
+        {
+            let Some((peak, at)) = self.peak(metric) else {
                 continue;
             };
             let points: Vec<_> = self
                 .samples
                 .iter()
-                .map(|sample| sample.and_then(|sample| sample.values[index]))
+                .map(|sample| sample.and_then(|sample| sample.values[metric as usize]))
                 .collect();
             let Some(chart) =
                 resource_history::chart(name, points, peak.max(10_000), 12.0, format_percent)
@@ -185,38 +208,72 @@ impl UsageHistory {
                     chart,
                 )),
             ));
-            if let Some(range) = LogRange::around_sample(at) {
-                let label = if index == 0 {
-                    "CPU peak"
-                } else {
-                    "Memory peak"
-                };
-                items.push(MenuItem::item(label, label));
-                ranges.push((label, range));
-            }
+            available[metric as usize] = LogRange::around_sample(at).is_some();
         }
-        if !items.is_empty() {
-            let visit = visit.clone();
+        if available.contains(&true) {
             fields.push(KeyedView::new(
                 "logs-around-usage-peak",
-                Button::new()
-                    .style(ButtonStyle::Subtle)
-                    .horizontal_alignment(HorizontalAlignment::Left)
-                    .is_enabled(can_open_logs)
-                    .content("Logs around peak")
-                    .menu(Menu::new(
-                        items,
-                        ctx.callback(move |label: String| {
-                            ranges.iter().find(|(item, _)| *item == label).map_or(
-                                Message::ControlIdle,
-                                |(_, range)| {
-                                    message(Action::OpenContainerUsageLogs(visit.clone(), *range))
-                                },
-                            )
-                        }),
-                    )),
+                View::component::<PeakLogsMenu>(PeakLogsMenuInput {
+                    visit: visit.clone(),
+                    enabled: can_open_logs,
+                    available,
+                    sender: ctx.sender(),
+                }),
             ));
         }
+    }
+}
+
+#[derive(Clone)]
+struct PeakLogsMenuInput {
+    visit: Arc<()>,
+    enabled: bool,
+    available: [bool; 2],
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for PeakLogsMenuInput {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.visit, &other.visit)
+            && self.enabled == other.enabled
+            && self.available == other.available
+    }
+}
+
+struct PeakLogsMenu;
+
+impl Component for PeakLogsMenu {
+    type Input = PeakLogsMenuInput;
+    type Message = ();
+
+    fn create(_: &Self::Input, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &Self::Input, _: &mut ViewContext<Self>) -> View {
+        let visit = input.visit.clone();
+        let metrics = UsageMetric::ALL
+            .into_iter()
+            .zip(input.available)
+            .filter_map(|(metric, available)| available.then_some(metric));
+        Button::new()
+            .style(ButtonStyle::Subtle)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .is_enabled(input.enabled)
+            .content("Logs around peak")
+            .menu(Menu::new(
+                metrics
+                    .clone()
+                    .map(|metric| MenuItem::item(metric.label(), metric.label())),
+                input.sender.callback(move |label: String| {
+                    metrics
+                        .clone()
+                        .find(|metric| metric.label() == label)
+                        .map_or(Message::ControlIdle, |metric| {
+                            message(Action::OpenContainerUsageLogs(visit.clone(), metric))
+                        })
+                }),
+            ))
     }
 }
 
@@ -462,7 +519,7 @@ mod usage_history_tests {
 
         history.push(now + HISTORY_INTERVAL * 4, at, None);
         assert_eq!(history.samples.len(), 6);
-        assert_eq!(history.peak(0), Some((0, at)));
+        assert_eq!(history.peak(UsageMetric::Cpu), Some((0, at)));
 
         history.push(now + HISTORY_INTERVAL * 150, at, None);
         assert_eq!(history.samples.len(), HISTORY_SLOTS);
@@ -487,7 +544,7 @@ mod usage_history_tests {
             ]),
             ..UsageHistory::default()
         };
-        assert_eq!(history.peak(0), Some((21_875, first)));
-        assert_eq!(history.peak(1), Some((1_250, last)));
+        assert_eq!(history.peak(UsageMetric::Cpu), Some((21_875, first)));
+        assert_eq!(history.peak(UsageMetric::Memory), Some((1_250, last)));
     }
 }

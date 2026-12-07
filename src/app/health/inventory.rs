@@ -329,7 +329,7 @@ pub enum Action {
     InspectMainProcess(Arc<()>, ServiceMainProcess),
     BrowseMainProcessDirectory(Arc<()>),
     MonitorContainerUsage(Arc<()>, bool),
-    OpenContainerUsageLogs(Arc<()>, LogRange),
+    OpenContainerUsageLogs(Arc<()>, container_details::UsageMetric),
     OpenContainerHealthChecks(Arc<()>),
     SelectContainerHealthCheck(Arc<()>, usize),
     OpenContainerEvents(Arc<()>),
@@ -2529,8 +2529,8 @@ impl TerminalApp {
         if let Action::OpenContainerShell(visit) = &action {
             return self.open_container_shell(visit, ctx);
         }
-        if let Action::OpenContainerUsageLogs(visit, range) = &action {
-            return self.open_container_usage_logs(visit, *range);
+        if let Action::OpenContainerUsageLogs(visit, metric) = &action {
+            return self.open_container_usage_logs(visit, *metric);
         }
         if let Action::SaveContainerFile(visit, path) = &action {
             return self.save_container_file(visit, path, ctx);
@@ -3368,8 +3368,12 @@ impl TerminalApp {
         self.health.inventory = Some(browser);
     }
 
-    fn open_container_usage_logs(&mut self, visit: &Arc<()>, range: LogRange) {
-        let Some((target, name)) =
+    fn open_container_usage_logs(
+        &mut self,
+        visit: &Arc<()>,
+        metric: container_details::UsageMetric,
+    ) {
+        let Some((target, name, range)) =
             self.health
                 .inventory
                 .as_ref()
@@ -3384,7 +3388,7 @@ impl TerminalApp {
                     browser
                         .inspection
                         .as_ref()?
-                        .container_usage_log_target(visit)
+                        .container_usage_log_target(visit, metric)
                 })
         else {
             return;

@@ -967,21 +967,24 @@ try {
     }
     $invariant = [Globalization.CultureInfo]::InvariantCulture
     $at = [DateTimeOffset]::ParseExact($peak.Substring($prefix.Length), 'yyyy-MM-dd HH:mm:ss zzz', $invariant).ToUniversalTime()
-    $from = $at.AddSeconds(-150).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", $invariant)
-    $until = $at.AddSeconds(149).ToString("yyyy-MM-dd'T'HH:mm:ss'.999999999Z'", $invariant)
-    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-command-windows'), @('', "--since=$from --until=$until"))
-    [IO.File]::WriteAllText((Join-Path $fixture 'log-history-trace'), '')
+    $dockerFrom = $at.AddSeconds(-150).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", $invariant)
+    $dockerUntil = $at.AddSeconds(149).ToString("yyyy-MM-dd'T'HH:mm:ss'.999999999Z'", $invariant)
+    $peakTrace = Join-Path $fixture 'log-history-trace'
+    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-command-windows'), [string[]]@('', "--since=$dockerFrom --until=$dockerUntil"))
+    [IO.File]::WriteAllText($peakTrace, '')
     [IO.File]::WriteAllText((Join-Path $fixture 'log-history-mode'), 'command-window')
     Click-Docker 'Logs around peak'
     $menu = [System.Windows.Automation.ControlType]::MenuItem
     $null = Wait-Until 'memory is also available in the peak menu' { Find-Element 'Memory peak' $menu }
     Invoke-Button (Wait-Until 'the CPU peak log action' { Find-Element 'CPU peak' $menu })
+    $null = Wait-Until 'the CPU peak opens the historical Docker logs' {
+        (Get-ContainerLog) -like '*command window docker stderr*'
+    }
     $id = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
-    $null = Wait-Until 'the CPU peak opens the exact container and five-minute time range' {
-        (Get-ContainerLog) -like '*command window docker stderr*' -and
-            (Read-LiveLogTrace (Join-Path $fixture 'log-history-trace') | Where-Object {
-                $_.EndsWith(" docker container logs --timestamps --since=$from --until=$until -- $id", [StringComparison]::Ordinal)
-            })
+    $expected = "LC_ALL=C docker container logs --timestamps --since=$dockerFrom --until=$dockerUntil -- $id"
+    $requests = @(Read-LiveLogTrace $peakTrace | ForEach-Object { $_.Split(' ', 2)[1] })
+    if ($requests.Count -ne 1 -or $requests[0] -cne $expected) {
+        throw "Expected the CPU peak to open '$expected'. Actual requests: $($requests -join ' | ')"
     }
     Assert-LiveShell 'shell-during-docker-peak-logs/'
     Click-Docker 'Back to container details'

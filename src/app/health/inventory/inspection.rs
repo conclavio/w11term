@@ -620,11 +620,20 @@ impl Inspection {
         self.usage.monitor(enabled);
     }
 
-    pub fn container_usage_log_target(&self, visit: &Arc<()>) -> Option<(InventoryTarget, String)> {
+    pub fn container_usage_log_target(
+        &self,
+        visit: &Arc<()>,
+        metric: container_details::UsageMetric,
+    ) -> Option<(InventoryTarget, String, LogRange)> {
         (self.showing_details()
             && Arc::ptr_eq(&self.visit, visit)
             && matches!(self.target, InventoryTarget::Container(_)))
-        .then(|| (self.target.clone(), self.name.clone()))
+        .then_some(())?;
+        Some((
+            self.target.clone(),
+            self.name.clone(),
+            self.usage.peak_log_range(metric)?,
+        ))
     }
 
     pub fn configuration_location<'a>(&self, path: &'a str) -> Option<(&'a str, &'a str)> {
