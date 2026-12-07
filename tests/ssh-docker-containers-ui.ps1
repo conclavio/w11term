@@ -277,6 +277,14 @@ function Test-NativeUsageRecording {
                 (Find-Element 'Docker usage recording (+5 s)')
         }
         Click-Docker 'Back to recording'
+        $filter = Wait-Until 'the recording filter is restored' { Find-Element 'Filter recording containers' }
+        $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('web')
+        Test-RecordingSampleLogs 'web' $id
+        $null = Wait-Until 'returning from logs restores the selected recording and review state' {
+            $filter = Find-Element 'Filter recording containers'
+            $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'web' -and
+                (Find-Element "Baseline${dot}+0 s") -and (Find-Element "CPU 128.50%${dot}Memory 64MiB / 128MiB (50.00%)")
+        }
         Click-Docker ('Save Docker usage recording' + [char]0x2026)
         $dialog = Wait-OwnedDialog 'Save Docker usage recording'
         $path = Join-Path $State 'docker-native-usage-recording.json'
@@ -307,6 +315,57 @@ function Test-NativeUsageRecording {
     } finally {
         [IO.File]::WriteAllText($rankingMode, $priorMode)
     }
+}
+
+function Test-RecordingSampleLogs([string]$Name, [string]$Id, [int]$LocalPane = 0) {
+    $samplePrefix = "Sampled${dot}"
+    $stamp = Wait-Until 'the recording displays the actual sample time' {
+        Get-NativeTextLabels | Where-Object { $_.StartsWith($samplePrefix, [StringComparison]::Ordinal) } |
+            Select-Object -First 1
+    }
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $at = [DateTimeOffset]::ParseExact($stamp.Substring($samplePrefix.Length), 'yyyy-MM-dd HH:mm:ss zzz', $culture).ToUniversalTime()
+    $since = $at.AddSeconds(-150).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", $culture)
+    $until = $at.AddSeconds(149).ToString("yyyy-MM-dd'T'HH:mm:ss'.999999999Z'", $culture)
+    $range = "--since=$since --until=$until"
+    $logTrace = Join-Path $fixture 'log-history-trace'
+    $logMode = Join-Path $fixture 'log-history-mode'
+    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-command-windows'), [string[]]@('', $range))
+    [IO.File]::WriteAllText($logTrace, '')
+    [IO.File]::WriteAllText($logMode, 'command-window')
+    try {
+        Click-Docker "Logs around sample for $Name"
+        $null = Wait-Until 'selected sample logs load from the captured full container ID' {
+            (Get-ContainerLog) -like '*command window docker stderr*'
+        }
+        $expected = "LC_ALL=C docker container logs --timestamps $range -- $Id"
+        $requests = @(Read-LiveLogTrace $logTrace | ForEach-Object { $_.Split(' ', 2)[1] })
+        if ($requests.Count -ne 1 -or $requests[0] -cne $expected) {
+            throw "Expected the recorded sample to open '$expected'. Actual requests: $($requests -join ' | ')"
+        }
+        if ($LocalPane -and !(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
+            throw 'Opening logs from a recorded sample changed the active PowerShell pane'
+        }
+        Assert-LiveShell "shell-during-recorded-docker-logs-$([Guid]::NewGuid().ToString('N'))/"
+        Click-Docker 'Back to Docker recording'
+        $null = Wait-Until 'Back returns to the exact captured sample' { Find-Element $stamp }
+    } finally {
+        [IO.File]::Delete($logMode)
+    }
+}
+
+function Test-BackgroundRecordingSampleLogs([int]$LocalPane) {
+    $path = Join-Path $State 'docker-recording.json'
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $id = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','docker-usage-recording','--file',$path)
+    Select-NativeComboItem 'Docker recording sample' "+5 s${dot}Capture failed" -Close
+    $null = Wait-Until 'a gap stays offline even with an eligible SSH pane' {
+        (Find-Element "+5 s${dot}Capture failed") -and !(Find-Element 'Logs around sample for web' $button)
+    }
+    Select-NativeComboItem 'Docker recording sample' "+10 s${dot}Captured" -Close
+    Test-RecordingSampleLogs 'web' $id $LocalPane
+    Click-Docker 'Close saved Docker usage'
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -1920,6 +1979,8 @@ try {
     $null = Control @('wait-for-text','--pane',"$container",'--timeout','5','container-shell-ended')
     $null = Control @('close-pane','--pane',"$container")
     Assert-LiveShell 'original-shell-after-container-exit/'
+    $null = Control @('focus-pane','--pane',"$local")
+    Test-BackgroundRecordingSampleLogs $local
 } catch {
     $failure = $_
     $labels = try { (Get-NativeTextLabels) -join ' | ' } catch { $_.Exception.Message }

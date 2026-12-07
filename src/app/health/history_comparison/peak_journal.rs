@@ -70,21 +70,11 @@ fn target(
 
 fn pair(browser: &Browser, app: &TerminalApp, row: usize) -> Option<[Target; 2]> {
     let [before, after] = browser.order;
-    let resolve = |endpoint: (&str, &str, u16)| app.peak_journal_connection(endpoint);
+    let resolve = |endpoint: (&str, &str, u16)| app.saved_log_connection(endpoint);
     Some([
         target(browser, row, before, resolve)?,
         target(browser, row, after, resolve)?,
     ])
-}
-
-fn choose_connection(
-    active: Option<Connection>,
-    mut matching: impl Iterator<Item = Connection>,
-) -> Option<Connection> {
-    active.or_else(|| {
-        let first = matching.next()?;
-        matching.next().is_none().then_some(first)
-    })
 }
 
 pub(super) fn compare_controls(
@@ -185,26 +175,6 @@ impl Component for PeakMenu {
 }
 
 impl TerminalApp {
-    fn peak_journal_sessions(&self) -> impl Iterator<Item = &Session> {
-        self.tabs
-            .entries()
-            .iter()
-            .filter_map(|entry| match &entry.value.page {
-                Page::Terminal(live) => Some(live.session.as_ref()),
-                _ => None,
-            })
-    }
-
-    fn peak_journal_connection(&self, endpoint: (&str, &str, u16)) -> Option<Connection> {
-        let active = self
-            .triage_session()
-            .and_then(|session| saved_logs::connection(session, endpoint));
-        let matching = self
-            .peak_journal_sessions()
-            .filter_map(|session| saved_logs::connection(session, endpoint));
-        choose_connection(active, matching)
-    }
-
     fn matched_peak_journal_pair(&self, request: &PairRequest) -> Option<[Target; 2]> {
         let Some(saved::ViewState::HistoryComparison(State::Ready(browser))) = &self.health.saved
         else {
@@ -227,7 +197,7 @@ impl TerminalApp {
         [before, after]: [Connection; 2],
     ) -> anyhow::Result<[w11term::ssh::health::Target; 2]> {
         let capture = |connection: Connection| {
-            self.peak_journal_sessions()
+            self.saved_log_sessions()
                 .find(|session| session.pane_id == connection.pane)
                 .context("The matching SSH pane closed")?
                 .health_target(connection.generation)
@@ -299,26 +269,5 @@ impl TerminalApp {
                 target.boot,
             ),
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn uses_the_active_match_or_one_unambiguous_background_connection() {
-        let first = Connection {
-            pane: 3,
-            generation: 2,
-        };
-        let second = Connection {
-            pane: 7,
-            generation: 9,
-        };
-        assert!(choose_connection(None, std::iter::empty()).is_none());
-        assert!(choose_connection(None, [first].into_iter()) == Some(first));
-        assert!(choose_connection(None, [first, second].into_iter()).is_none());
-        assert!(choose_connection(Some(second), [first, second].into_iter()) == Some(second));
     }
 }

@@ -119,7 +119,7 @@ impl ViewState {
         let export_idle = app.export.pending.is_none();
         let session = app.triage_session();
         if let Self::DockerUsage(state) = self {
-            return state.view(export_idle, ctx);
+            return state.view(app, export_idle, ctx);
         }
         if let Self::GroupHealth(state) = self {
             return state.view(app, ctx);

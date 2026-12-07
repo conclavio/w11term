@@ -624,13 +624,13 @@ impl Inspection {
         &self,
         visit: &Arc<()>,
         metric: container_details::UsageMetric,
-    ) -> Option<(InventoryTarget, String, LogRange)> {
-        (self.showing_details()
-            && Arc::ptr_eq(&self.visit, visit)
-            && matches!(self.target, InventoryTarget::Container(_)))
-        .then_some(())?;
+    ) -> Option<(ContainerId, String, LogRange)> {
+        let InventoryTarget::Container(id) = &self.target else {
+            return None;
+        };
+        (self.showing_details() && Arc::ptr_eq(&self.visit, visit)).then_some(())?;
         Some((
-            self.target.clone(),
+            id.clone(),
             self.name.clone(),
             self.usage.peak_log_range(metric)?,
         ))

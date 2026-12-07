@@ -783,6 +783,22 @@ impl LogDestination {
 }
 
 impl Browser {
+    pub(super) fn historical_container_log(
+        id: ContainerId,
+        name: String,
+        range: LogRange,
+        return_label: &'static str,
+    ) -> Self {
+        let mut browser = Self {
+            return_label,
+            start_range: Some(range),
+            direct: true,
+            ..Self::new(Kind::Docker)
+        };
+        browser.select_target_log(InventoryTarget::Container(id), name);
+        browser
+    }
+
     fn historical_host_journal(
         scope: HostJournal,
         range: LogRange,
@@ -1270,8 +1286,8 @@ impl Browser {
         matches!(self.selected, Some((LogSource::Invocation(..), _)))
     }
 
-    fn usage_peak_log(&self) -> bool {
-        self.kind == Kind::Docker && self.return_browser.is_some()
+    fn direct_container_log(&self) -> bool {
+        self.kind == Kind::Docker && self.direct
     }
 
     fn log_labels(&self) -> &LogLabels {
@@ -1772,7 +1788,7 @@ impl Browser {
                     self.selected_target_view(&mut body, target, change_allowed, ctx);
                     if target.available()
                         && self.action_review.is_none()
-                        && !self.usage_peak_log()
+                        && !self.direct_container_log()
                         && !self.lists_journal_services()
                     {
                         body.push(KeyedView::new(
@@ -3077,7 +3093,7 @@ impl TerminalApp {
                     && browser.inspection.is_none()
                     && browser.timers.is_none()
                     && browser.action_review.is_none()
-                    && !browser.usage_peak_log()
+                    && !browser.direct_container_log()
                     && browser.can_inspect_target()
                     && !browser.lists_journal_services()
                     && !browser.shows_compose_index()
@@ -3499,7 +3515,7 @@ impl TerminalApp {
         visit: &Arc<()>,
         metric: container_details::UsageMetric,
     ) {
-        let Some((target, name, range)) =
+        let Some((id, name, range)) =
             self.health
                 .inventory
                 .as_ref()
@@ -3528,14 +3544,9 @@ impl TerminalApp {
         if let Some(log) = &mut parent.log {
             log.pause_follow();
         }
-        let mut browser = Browser {
-            return_browser: Some(Box::new(parent)),
-            return_label: "Back to container details",
-            start_range: Some(range),
-            direct: true,
-            ..Browser::new(Kind::Docker)
-        };
-        browser.select_target_log(target, name);
+        let mut browser =
+            Browser::historical_container_log(id, name, range, "Back to container details");
+        browser.return_browser = Some(Box::new(parent));
         self.health.inventory = Some(browser);
     }
 
