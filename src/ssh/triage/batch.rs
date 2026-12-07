@@ -4,11 +4,12 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
-    fs::{self, File},
+    fs::File,
     io::Read,
     num::NonZeroU64,
     path::{Path, PathBuf},
 };
+use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
 
 pub(crate) const BATCH_SUMMARY_NAME: &str = "summary.json";
 const KIND: &str = "w11term-linux-triage-batch";
@@ -178,13 +179,10 @@ impl TriageBatch {
             .parent()
             .context("The Linux triage batch has no parent folder")?;
         let path = parent.join(batch_report_name(index));
-        ensure!(
-            fs::symlink_metadata(&path)
-                .context("Locating the Linux triage report beside its summary")?
-                .is_file(),
-            "Choose a regular report beside the Linux triage batch summary"
-        );
-        let report = Report::load(&path).context("Opening the collected Linux triage report")?;
+        let input = crate::local_files::open_read_only(&path, FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .context("Opening a local Linux triage report beside its summary")?
+            .context("The Linux triage report is missing from its batch folder")?;
+        let report = Report::read(input).context("Reading the collected Linux triage report")?;
         let plan = &report.target;
         ensure!(
             plan.connection_generation == target.connection_generation.get()
@@ -289,6 +287,7 @@ fn without_bom(bytes: &[u8]) -> &[u8] {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+    use std::fs;
 
     fn partial() -> Value {
         json!({
@@ -353,6 +352,24 @@ mod tests {
         assert!(!TriageBatch::has_format(
             &directory.path().join("missing.json")
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_batch_report_requires_a_regular_local_sibling() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let summary = directory.path().join(BATCH_SUMMARY_NAME);
+        fs::write(&summary, serde_json::to_vec(&partial())?)?;
+        let batch = TriageBatch::load(&summary)?;
+        assert!(
+            matches!(batch.load_report(0), Err(error) if error.to_string().contains("missing"))
+        );
+
+        fs::create_dir(directory.path().join("host-01.json"))?;
+        assert!(
+            matches!(batch.load_report(0), Err(error) if format!("{error:#}").contains("Unexpected local path type"))
+        );
+        assert_eq!(batch.targets()[0].pane.get(), 8);
         Ok(())
     }
 }
