@@ -1290,15 +1290,22 @@ try {
         if ($entries.Count -eq 2) { $entries | ForEach-Object { $_.Split(' ')[1] } }
     })
     Assert-LiveShell 'shell-during-compose-project-follow/'
-    $null = Wait-Until 'both container streams contribute to the live log' {
+    $null = Wait-Until 'the initial follow entries are ordered across both containers' {
         $text = Get-ContainerLog
-        (Find-Element 'Following 2 of 2 containers') -and $text -and
-            $text.Contains('[web] follow gateway') -and $text.Contains('[web-shadow] follow worker stderr')
+        if (!(Find-Element 'Following 2 of 2 containers') -or !$text) { return $false }
+        $gateway = $text.IndexOf('[web] follow gateway')
+        $worker = $text.IndexOf('[web-shadow] follow worker stderr')
+        $gateway -ge 0 -and $worker -gt $gateway
     }
-    [IO.File]::AppendAllText($projectLiveOutput, "2026-07-01T00:04:00.000000003Z live marker before pause`n")
-    $null = Wait-Until 'later project entries appear with their source' {
+    # The older timestamp must not move a live append into the published startup entries.
+    [IO.File]::AppendAllText($projectLiveOutput, "2026-07-01T00:03:59.999999999Z live marker before pause`n")
+    $null = Wait-Until 'a late-arriving entry appends after both initial follow entries' {
         $text = Get-ContainerLog
-        $text -and $text.Contains('[web] live marker before pause')
+        if (!$text) { return $false }
+        $gateway = $text.IndexOf('[web] follow gateway')
+        $worker = $text.IndexOf('[web-shadow] follow worker stderr')
+        $live = $text.IndexOf('[web] live marker before pause')
+        $gateway -ge 0 -and $worker -gt $gateway -and $live -gt $worker
     }
     Click-Docker 'Pause follow'
     foreach ($channel in $projectChannels) { Wait-LiveLogClose $followTrace $channel }
