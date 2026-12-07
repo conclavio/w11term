@@ -1,6 +1,9 @@
 //! Shared offline comparison of saved Linux triage reports.
 
-use crate::ssh::{TriageDelta, TriageFinding, TriageReport, TriageSampleStatus};
+use crate::{
+    diagnostic_text::escape_display,
+    ssh::{TriageDelta, TriageFinding, TriageReport, TriageSampleStatus},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
@@ -402,15 +405,18 @@ pub fn status_label(status: TriageSampleStatus) -> &'static str {
 }
 
 pub fn display_output(text: &str) -> String {
-    let mut display = String::with_capacity(text.len());
-    for c in text.chars() {
-        if (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
-            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        {
-            display.extend(c.escape_default());
-        } else {
-            display.push(c);
-        }
+    escape_display(text, |c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comparison_output_keeps_physical_lines_and_tabs() {
+        assert_eq!(
+            display_output("first\trow\r\nsecond\u{2028}third\u{2029}fourth\n\u{202e}\x1b"),
+            "first\trow\r\nsecond\\u{2028}third\\u{2029}fourth\n\\u{202e}\\u{1b}"
+        );
     }
-    display
 }

@@ -1,10 +1,32 @@
 //! Text formatting and number parsing shared by the diagnostic viewers and CLI.
 
 pub fn safe_text(text: &str) -> String {
+    escape_display(text, |c| c.is_control() && c != '\t')
+}
+
+/// Reveal invisible formatting characters in values the user is asked to approve.
+pub fn approval_text(text: &str) -> String {
+    escape_display(text, |c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{00ad}'
+                    | '\u{034f}'
+                    | '\u{180b}'..='\u{180f}'
+                    | '\u{200b}'..='\u{200d}'
+                    | '\u{2060}'..='\u{2065}'
+                    | '\u{206a}'..='\u{206f}'
+                    | '\u{feff}'
+                    | '\u{e0000}'..='\u{e007f}'
+            )
+    })
+}
+
+pub(crate) fn escape_display(text: &str, escape_other: impl Fn(char) -> bool) -> String {
     let mut safe = String::with_capacity(text.len());
     for c in text.chars() {
-        if (c.is_control() && c != '\t')
-            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        if escape_other(c)
+            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         {
             safe.extend(c.escape_default());
         } else {
@@ -73,4 +95,25 @@ pub fn markdown_literal(text: &str) -> String {
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let ticks = "`".repeat(longest + 1);
     format!("{ticks} {text} {ticks}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn label_escapes_layout_controls_and_line_breaks_but_keeps_tabs() {
+        assert_eq!(
+            safe_text("雪\t👩\u{200d}💻\r\n\u{2028}a\u{2029}b\u{202e}c\u{2066}d"),
+            "雪\t👩\u{200d}💻\\r\\n\\u{2028}a\\u{2029}b\\u{202e}c\\u{2066}d"
+        );
+    }
+
+    #[test]
+    fn approval_reveals_invisible_characters_including_emoji_joiners() {
+        assert_eq!(
+            approval_text("a\t\u{00ad}b\u{200b}c\u{2060}👩\u{200d}💻\u{e0061}"),
+            r"a\t\u{ad}b\u{200b}c\u{2060}👩\u{200d}💻\u{e0061}"
+        );
+    }
 }

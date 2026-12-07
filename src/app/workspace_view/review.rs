@@ -1,29 +1,7 @@
 use super::*;
-use diagnostics::safe_text;
 use std::fmt::Write as _;
+pub(super) use w11term::diagnostic_text::approval_text as visible_text;
 use w11term::pane_layout::Axis;
-
-pub(super) fn visible_text(text: &str) -> String {
-    let text = safe_text(text);
-    let mut visible = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '\t'
-            | '\u{00ad}'
-            | '\u{034f}'
-            | '\u{180b}'..='\u{180f}'
-            | '\u{200b}'..='\u{200d}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{2060}'..='\u{2065}'
-            | '\u{206a}'..='\u{206f}'
-            | '\u{feff}'
-            | '\u{e0000}'..='\u{e007f}' => visible.extend(ch.escape_default()),
-            _ => visible.push(ch),
-        }
-    }
-    visible
-}
 
 pub(super) fn changes(saved: &Workspace, replacement: &Workspace) -> String {
     let mut lines = Vec::new();

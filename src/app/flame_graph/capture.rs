@@ -6,6 +6,7 @@ use std::num::NonZeroU32;
 use std::path::PathBuf;
 use w11term::{
     control::{CpuCallGraph, CpuProfileOptions},
+    diagnostic_text::approval_text,
     ssh::{
         CaptureStop, CpuCaptureSettings, CpuLaunchOptions, CpuLaunchPlan, CpuProfileCaptureReport,
         CpuProfilePlan, TriageTarget,
@@ -467,7 +468,10 @@ impl ReviewedTarget {
                 Self::Process(plan) => {
                     fields.push(text(
                         "process",
-                        format!("PID {} · {}", plan.options.target_pid, plan.process_name),
+                        approval_text(&format!(
+                            "PID {} · {}",
+                            plan.options.target_pid, plan.process_name
+                        )),
                     ));
                     (
                         &plan.host,
@@ -483,16 +487,12 @@ impl ReviewedTarget {
                     )
                 }
                 Self::Command(plan) => {
+                    let [program, directory, arguments] =
+                        launch_review(&plan.program, &plan.directory, &plan.options.arguments);
                     fields.extend([
-                        text("command", format!("Executable {:?}", plan.program)),
-                        text(
-                            "directory-reviewed",
-                            format!("Working directory {:?}", plan.directory),
-                        ),
-                        text(
-                            "args-reviewed",
-                            format!("Arguments {}", serde_json::json!(plan.options.arguments)),
-                        ),
+                        text("command", program),
+                        text("directory-reviewed", directory),
+                        text("args-reviewed", arguments),
                     ]);
                     (
                         &plan.host,
@@ -510,7 +510,11 @@ impl ReviewedTarget {
             };
         fields.push(text(
             "endpoint",
-            format!("{user}@{host}:{port}\nHost key {key}"),
+            format!(
+                "{}\nHost key {}",
+                approval_text(&format!("{user}@{host}:{port}")),
+                approval_text(key)
+            ),
         ));
         let graph = match graph {
             CpuCallGraph::Fp => "Frame pointers",
@@ -522,6 +526,14 @@ impl ReviewedTarget {
             stack_bytes / (1024 * 1024),
         )));
     }
+}
+
+fn launch_review(program: &str, directory: &str, arguments: &[String]) -> [String; 3] {
+    [
+        approval_text(&format!("Executable {program:?}")),
+        approval_text(&format!("Working directory {directory:?}")),
+        approval_text(&format!("Arguments {}", serde_json::json!(arguments))),
+    ]
 }
 
 impl Options {
@@ -865,5 +877,45 @@ impl TerminalApp {
             },
             rejected,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approval_escapes_layout_controls_in_paths_and_argv_without_rewriting_the_launch() {
+        let options = CpuLaunchOptions {
+            program: "/jobs/a\u{2028}worker\u{200b}".into(),
+            directory: "/work/a\u{2029}dir\u{2069}end\u{00ad}".into(),
+            arguments: [
+                "left\u{202e}right",
+                r"left\u{202e}right",
+                "one\u{2028}\u{2029}two",
+                "tag\u{200b}\u{e0061}",
+                r"tag\u{200b}\u{e0061}",
+                "quote\" and\nnewline",
+            ]
+            .map(str::to_owned)
+            .into(),
+            seconds: 5,
+            frequency: 99,
+            call_graph: CpuCallGraph::Fp,
+        };
+        options.validate().unwrap();
+        let raw = serde_json::to_vec(&options).unwrap();
+        let [program, directory, arguments] =
+            launch_review(&options.program, &options.directory, &options.arguments);
+        assert_eq!(program, r#"Executable "/jobs/a\u{2028}worker\u{200b}""#);
+        assert_eq!(
+            directory,
+            r#"Working directory "/work/a\u{2029}dir\u{2069}end\u{ad}""#
+        );
+        assert_eq!(
+            arguments,
+            r#"Arguments ["left\u{202e}right","left\\u{202e}right","one\u{2028}\u{2029}two","tag\u{200b}\u{e0061}","tag\\u{200b}\\u{e0061}","quote\" and\nnewline"]"#
+        );
+        assert_eq!(serde_json::to_vec(&options).unwrap(), raw);
     }
 }

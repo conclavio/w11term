@@ -1,3 +1,4 @@
+use crate::diagnostic_text::escape_display;
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -308,22 +309,27 @@ impl Search {
 }
 
 fn display_symbol(name: &str) -> String {
-    let mut display = String::with_capacity(name.len());
-    for c in name.chars() {
-        if c.is_control()
-            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{fffe}' | '\u{ffff}')
-        {
-            display.extend(c.escape_default());
-        } else {
-            display.push(c);
-        }
-    }
-    display
+    escape_display(name, |c| {
+        c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}')
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn symbol_display_escapes_separators_and_keeps_the_raw_identity() {
+        let raw = "before\u{2028}line\u{2029}paragraph\t\u{2069}\u{ffff}after";
+        let profile = Profile::parse(&format!("app;{raw} 5\n")).unwrap();
+        let app = profile.row(0, 1)[0];
+        let symbol = profile.row(app, 1)[0];
+        assert_eq!(
+            profile.frame(symbol).name,
+            r"before\u{2028}line\u{2029}paragraph\t\u{2069}\u{ffff}after"
+        );
+        assert_eq!(profile.symbol(symbol), raw);
+    }
 
     #[test]
     fn merges_duplicate_stacks_and_preserves_self_samples_and_ancestry() {

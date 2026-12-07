@@ -937,6 +937,36 @@ fn replays_applied_options_from_a_comparison_report_with_explicit_inputs() {
         ),
         direct
     );
+
+    let directory_report = "comparison directory.json";
+    fs::create_dir(path.join(directory_report)).unwrap();
+    let oversized_report = "oversized comparison.json";
+    fs::File::create(path.join(oversized_report))
+        .unwrap()
+        .set_len(256 * 1024 * 1024 + 1)
+        .unwrap();
+    for (report, message) in [
+        (directory_report, "regular file"),
+        (
+            oversized_report,
+            "Syscall comparison report exceeds 256 MiB",
+        ),
+    ] {
+        let rejected = compare(
+            path,
+            &[&inputs[..], &["--options-from-report", report]].concat(),
+        );
+        assert_eq!(rejected.status.code(), Some(1), "{report}: {rejected:?}");
+        assert!(rejected.stdout.is_empty(), "{report}: {rejected:?}");
+        let error: Value = serde_json::from_slice(&rejected.stderr).unwrap();
+        assert_eq!(error["ok"], false, "{error}");
+        assert!(
+            error["error"].as_str().unwrap().contains(message),
+            "{error}"
+        );
+    }
+    fs::remove_file(path.join(oversized_report)).unwrap();
+
     let missing_inputs = compare(path, &["--options-from-report", file]);
     assert_eq!(missing_inputs.status.code(), Some(1));
     let failure: Value = serde_json::from_slice(&missing_inputs.stderr).unwrap();
