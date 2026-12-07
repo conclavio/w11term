@@ -164,7 +164,19 @@ impl State {
         )
     }
 
-    pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn return_from_logs(&mut self) -> Option<inventory::Browser> {
+        if let Self::Recording(recording::State::Ready(browser)) = self {
+            return browser.return_from_logs();
+        }
+        None
+    }
+
+    pub(super) fn view(
+        &self,
+        app: &TerminalApp,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         let (header_action, back) = if let Some(visit) = self.captured_recording_visit() {
             let save = visit.clone();
             let visit = visit.clone();
@@ -211,7 +223,7 @@ impl State {
         let body = match self {
             Self::Loading(..) => caption("Opening saved Docker usage…").into(),
             Self::Failed(error, _) => caption(&diagnostics::safe_text(error)).into(),
-            Self::Recording(state) => state.view(export_idle, ctx),
+            Self::Recording(state) => state.view(app, export_idle, ctx),
             Self::Ready {
                 visit,
                 loaded,
@@ -351,7 +363,14 @@ fn report_view(
         ));
     }
     fields.extend(controls(visit, query, sort, false, ctx));
-    append_usage_rows(&mut fields, &report.containers, report.sort, query, sort);
+    append_usage_rows(
+        &mut fields,
+        &report.containers,
+        report.sort,
+        query,
+        sort,
+        |_| None,
+    );
     StackPanel::new().spacing(8.0).keyed_children(fields)
 }
 
@@ -361,6 +380,7 @@ fn append_usage_rows(
     original_sort: Sort,
     query: &str,
     sort: Sort,
+    action: impl Fn(&Row) -> Option<View>,
 ) {
     let rows = matching_rows(containers, original_sort, query, sort);
     if rows.is_empty() {
@@ -375,14 +395,18 @@ fn append_usage_rows(
                 diagnostics::safe_text(&reading.block_io_display),
             )).into()
         });
-        KeyedView::new(
-            row.id.as_str(),
-            StackPanel::new().spacing(2.0).children((
-                detail(&diagnostics::safe_text(&row.name), &usage_summary(row)),
-                caption(&format!("ID {}", row.id)).is_text_selection_enabled(true),
-                io,
-            )),
-        )
+        let body = StackPanel::new().spacing(2.0).children((
+            detail(&diagnostics::safe_text(&row.name), &usage_summary(row)),
+            caption(&format!("ID {}", row.id)).is_text_selection_enabled(true),
+            io,
+        ));
+        let view = match action(row) {
+            Some(action) => Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((body, Border::new().grid_column(1).content(action))),
+            None => body,
+        };
+        KeyedView::new(row.id.as_str(), view)
     }));
 }
 

@@ -79,7 +79,8 @@ fn inspect_members_command(ids: &[ContainerId], format: &str) -> String {
 pub struct ContainerId(String);
 
 impl ContainerId {
-    pub(super) fn parse(value: String) -> Result<Self> {
+    /// Validate a full Docker container ID before using it in a Docker command.
+    pub fn parse(value: String) -> Result<Self> {
         ensure!(
             value.len() == 64
                 && value

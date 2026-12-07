@@ -1485,6 +1485,8 @@ In **Health → Docker containers → Usage**, open **Record Docker usage** and 
 
 Reopen the recording in **Diagnostics → Open saved diagnostic…** to navigate scheduled samples and gaps. Filter by container name or ID, use **Show peaks** to jump to a container’s peak by metric, or save the selected sample for a separate comparison.
 
+Use the log icon beside a captured container to view its logs for the five minutes centered on that sample’s actual timestamp. w11term uses the full recorded container ID and a live SSH pane with the same host, user, and port. It uses the active pane when it matches or the only matching background pane. **Back to Docker recording** restores the selected sample and review controls.
+
 Expand **Docker peak budgets** to set optional CPU, memory, and memory-limit ceilings for the recording. The check follows the container filter across recorded names and IDs. Open a metric’s peak sample to inspect the reading, or save the same JSON verdict the CLI produces.
 
 Use `w11term-cli compare-docker-usage-recordings BEFORE AFTER` to compare per-container peaks and capture coverage across two runs. For a deployment that recreates containers, `--match-replacements-by-name` pairs clearly identified replacements and records both IDs. [Compare Docker recordings](CONTROL.md#compare-peaks-across-docker-recordings)

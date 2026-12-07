@@ -96,6 +96,16 @@ fn same_endpoint((host, user, port): (&str, &str, u16), other: (&str, &str, u16)
     host.eq_ignore_ascii_case(other.0) && user == other.1 && port == other.2
 }
 
+fn choose_connection(
+    active: Option<Connection>,
+    mut matching: impl Iterator<Item = Connection>,
+) -> Option<Connection> {
+    active.or_else(|| {
+        let first = matching.next()?;
+        matching.next().is_none().then_some(first)
+    })
+}
+
 pub(super) fn range_around(time: DateTime<FixedOffset>) -> Option<LogRange> {
     LogRange::around_sample(time)
 }
@@ -231,6 +241,26 @@ impl TerminalApp {
         );
     }
 
+    pub(super) fn saved_log_sessions(&self) -> impl Iterator<Item = &Session> {
+        self.tabs
+            .entries()
+            .iter()
+            .filter_map(|entry| match &entry.value.page {
+                Page::Terminal(live) => Some(live.session.as_ref()),
+                _ => None,
+            })
+    }
+
+    pub(super) fn saved_log_connection(&self, endpoint: (&str, &str, u16)) -> Option<Connection> {
+        let active = self
+            .triage_session()
+            .and_then(|session| connection(session, endpoint));
+        let matching = self
+            .saved_log_sessions()
+            .filter_map(|session| connection(session, endpoint));
+        choose_connection(active, matching)
+    }
+
     pub(super) fn open_saved_health_logs(
         &mut self,
         source: Connection,
@@ -250,6 +280,7 @@ impl TerminalApp {
             return false;
         };
         self.health.pinned_saved_log = None;
+        self.health.inventory = None;
         match &mut state {
             saved::ViewState::History(resource_history::saved_view::State::Ready {
                 visit, ..
@@ -259,9 +290,11 @@ impl TerminalApp {
             saved::ViewState::HistoryComparison(state) => state.renew_log_visit(),
             saved::ViewState::ProcessMemory(state) => state.renew_log_visit(),
             saved::ViewState::ProcessStorageHistory(state) => state.renew_log_visit(),
+            saved::ViewState::DockerUsage(state) => {
+                self.health.inventory = state.return_from_logs();
+            }
             _ => {}
         }
-        self.health.inventory = None;
         self.health.next_sample = None;
         self.health.saved = Some(state);
         true
@@ -271,6 +304,22 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uses_the_active_match_or_one_unambiguous_background_connection() {
+        let first = Connection {
+            pane: 3,
+            generation: 2,
+        };
+        let second = Connection {
+            pane: 7,
+            generation: 9,
+        };
+        assert!(choose_connection(None, std::iter::empty()).is_none());
+        assert!(choose_connection(None, [first].into_iter()) == Some(first));
+        assert!(choose_connection(None, [first, second].into_iter()).is_none());
+        assert!(choose_connection(Some(second), [first, second].into_iter()) == Some(second));
+    }
 
     #[test]
     fn centers_the_range_on_the_selected_instant_across_a_repeated_hour() {

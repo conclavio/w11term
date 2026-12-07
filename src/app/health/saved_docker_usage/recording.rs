@@ -7,6 +7,7 @@ use w11term::{
 
 mod budget;
 pub(super) mod comparison;
+mod logs;
 
 pub(super) const TITLE: &str = "Saved Docker usage recording";
 const SAVE: &str = "Save selected Docker sample…";
@@ -16,6 +17,7 @@ pub enum Action {
     Loaded(Arc<()>, Result<Option<(PathBuf, Arc<Recording>)>, String>),
     Edit(Arc<()>, Edit),
     CompareRecordings(comparison::Action),
+    OpenLogs(Arc<()>, logs::Request),
 }
 
 pub enum Edit {
@@ -54,10 +56,15 @@ impl State {
         }
     }
 
-    pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn view(
+        &self,
+        app: &TerminalApp,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         match self {
             Self::Loading(_) => caption("Opening Docker usage recording…").into(),
-            Self::Ready(browser) => browser.view(export_idle, ctx),
+            Self::Ready(browser) => browser.view(app, export_idle, ctx),
             Self::Failed(error) => caption(&diagnostics::safe_text(error)).into(),
             Self::Comparison(state) => state.view(export_idle, ctx),
         }
@@ -77,6 +84,7 @@ pub(in crate::app::health) struct Browser {
     page: usize,
     budget: budget::Draft,
     return_comparison: Option<Box<comparison::Browser>>,
+    log_return_inventory: Option<Box<inventory::Browser>>,
 }
 
 impl Browser {
@@ -105,6 +113,7 @@ impl Browser {
             page: 0,
             budget: budget::Draft::default(),
             return_comparison: None,
+            log_return_inventory: None,
         }
     }
 
@@ -130,7 +139,7 @@ impl Browser {
             .unwrap_or_else(|| Path::new("Docker usage recording"))
     }
 
-    fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    fn view(&self, app: &TerminalApp, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
         let endpoint = self.recording.endpoint();
         let scope = self.recording.scope();
         let select = self.visit.clone();
@@ -239,7 +248,13 @@ impl Browser {
                     caption(&format!("Baseline · +{offset} s")),
                 ));
             }
-            self.append_sample(&mut fields, slot, export_idle, ctx);
+            self.append_sample(
+                &mut fields,
+                slot,
+                self.log_connection(app),
+                export_idle,
+                ctx,
+            );
         }
         StackPanel::new().spacing(8.0).keyed_children(fields)
     }
@@ -248,6 +263,7 @@ impl Browser {
         &self,
         fields: &mut Vec<KeyedView>,
         slot: &RecordingSlot,
+        source: Option<Connection>,
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) {
@@ -297,12 +313,23 @@ impl Browser {
                                 .content("Compare with baseline"),
                         )),
                 ));
+                if source.is_none() && !containers.is_empty() {
+                    fields.push(KeyedView::new(
+                        "sample-logs-unavailable",
+                        caption("Use a matching SSH pane to open logs around this sample"),
+                    ));
+                }
                 append_usage_rows(
                     fields,
                     containers,
                     self.recording.sort(),
                     &self.query,
                     self.sort,
+                    |row| {
+                        source.map(|source| {
+                            self.log_button(row, slot.offset_seconds, source, export_idle, ctx)
+                        })
+                    },
                 );
             }
             RecordingSample::Gap { reason } => fields.push(KeyedView::new(
@@ -510,6 +537,7 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         match action {
+            Action::OpenLogs(visit, request) => self.open_docker_recording_logs(&visit, request),
             Action::CompareRecordings(action) => {
                 self.docker_recording_comparison_action(action, ctx)
             }
