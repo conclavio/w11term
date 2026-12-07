@@ -102,12 +102,12 @@ try {
     [IO.File]::WriteAllText($mode, 'ok')
     [IO.File]::WriteAllText($release, '')
     $null = Wait-Until 'running and stopped containers are both listed' {
-        (Find-Element '4 of 4 containers') -and (Find-Element 'Logs for web-shadow' $button) -and
+        (Find-Element '5 of 5 containers') -and (Find-Element 'Logs for web-shadow' $button) -and
             (Find-Element 'Logs for plain' $button)
     }
     $field = Wait-Until 'Docker filter' { Find-Element 'Filter Docker containers' }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('nginx restarting')
-    $null = Wait-Until 'container filter combines image and state' { Find-Element '1 of 4 containers' }
+    $null = Wait-Until 'container filter combines image and state' { Find-Element '1 of 5 containers' }
     $requestsBeforeProjects = @(Read-LiveLogTrace $trace).Count
     $diskTrace = Join-Path $fixture 'docker-disk-usage-trace'
     $diskMode = Join-Path $fixture 'docker-disk-usage-mode'
@@ -177,7 +177,7 @@ try {
     $null = Wait-Until 'back restores the container filter during a pending refresh' {
         $filter = Find-Element 'Filter Docker containers'
         $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'nginx restarting' -and
-            (Find-Element '1 of 4 containers')
+            (Find-Element '1 of 5 containers')
     }
     Click-Docker 'Compose projects'
     $null = Wait-Until 'Compose groups show running and attention counts from the inventory' {
@@ -186,6 +186,23 @@ try {
             (Find-Element "2 services${dot}0 of 2 running${dot}1 needs attention") -and
             !(Find-Element 'Logs for plain' $button)
     }
+    Click-Docker 'Open Compose project edge-staging'
+    $null = Wait-Until 'the project lists the one-off container' {
+        (Find-Element '2 of 2 containers') -and (Find-Element 'Logs for staging-job' $button)
+    }
+    Click-Docker 'Services'
+    $null = Wait-Until 'a Compose run container is counted separately from replicas' {
+        (Find-Element '1 of 1 services') -and (Find-Element '1 one-off container in project containers') -and
+            (Find-Element "1 of 1 replicas running${dot}0 need attention")
+    }
+    Click-Docker 'Open Compose service gateway'
+    $null = Wait-Until 'the gateway service excludes the one-off and same-named service in another project' {
+        (Find-Element '1 of 1 containers') -and (Find-Element 'Logs for staging-gateway' $button) -and
+            !(Find-Element 'Logs for staging-job' $button) -and !(Find-Element 'Logs for web' $button)
+    }
+    Click-Docker 'Back to Compose services'
+    Click-Docker 'Back to project containers'
+    Click-Docker 'Back to Compose projects'
     $projectsFilter = Wait-Until 'the project filter is available' { Find-Element 'Filter Compose projects' }
     $projectsFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('worker')
     $null = Wait-Until 'a service search keeps only its Compose project' {
@@ -362,6 +379,42 @@ try {
         $text -and $text.Contains('[web] gateway error') -and !$text.Contains('[web-shadow]')
     }
     Click-Docker 'Back to project containers'
+    Click-Docker 'Services'
+    $null = Wait-Until 'the service roster is independent of the project container filter' {
+        (Find-Element '2 of 2 services') -and (Find-Element "0 of 1 replicas running${dot}1 needs attention") -and
+            (Find-Element "0 of 1 replicas running${dot}0 need attention")
+    }
+    $serviceFilter = Wait-Until 'the Compose service filter is available' { Find-Element 'Filter Compose services' }
+    $serviceFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('worker')
+    $null = Wait-Until 'filtering by service keeps only the worker' { Find-Element '1 of 2 services' }
+    Click-Docker 'Open Compose service worker'
+    $null = Wait-Until 'the worker includes its stopped replica' {
+        (Find-Element '1 of 1 containers') -and (Find-Element 'Logs for web-shadow' $button) -and
+            !(Find-Element 'Logs for web' $button)
+    }
+    $replicaFilter = Wait-Until 'the replica filter is available' { Find-Element 'Filter service containers' }
+    $replicaFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('web-shadow')
+    Click-Docker 'Service logs'
+    $null = Wait-Until 'service logs only include the worker replica' {
+        $text = Get-ContainerLog
+        $text -and $text.Contains('[web-shadow] worker saved') -and !$text.Contains('[web]')
+    }
+    Click-Docker 'Back to service containers'
+    $null = Wait-Until 'returning from service logs restores the replica filter' {
+        $filter = Find-Element 'Filter service containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'web-shadow'
+    }
+    Click-Docker 'Back to Compose services'
+    $null = Wait-Until 'returning to services restores the roster filter' {
+        $filter = Find-Element 'Filter Compose services'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'worker'
+    }
+    Click-Docker 'Back to project containers'
+    $null = Wait-Until 'returning to project containers restores the independent project filter' {
+        $filter = Find-Element 'Filter project containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'gateway' -and
+            (Find-Element '1 of 2 containers')
+    }
     Click-Docker 'Inspect container web'
     $created = [DateTimeOffset]::Parse('2026-01-01T00:05:00Z').ToLocalTime().ToString(
         'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
@@ -884,7 +937,7 @@ try {
     }
     Click-Docker 'Back to Docker disk usage'
     Click-Docker 'Back to containers'
-    $null = Wait-Until 'the original container filter is still selected' { Find-Element '1 of 4 containers' }
+    $null = Wait-Until 'the original container filter is still selected' { Find-Element '1 of 5 containers' }
     Click-Docker 'Back to Health'
     $null = Wait-Until 'systemd remains accessible from Health' { Find-Element 'Systemd services' $button }
     [IO.File]::WriteAllText($mode, 'ok')

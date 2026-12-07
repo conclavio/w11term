@@ -341,15 +341,20 @@ def check_compose_inventory(directory, tag, standalone):
     try:
         docker(*compose, "create", "--scale", "gateway=2")
         docker(*compose, "start", "gateway")
+        one_off_name = f"{project}-gateway-job"
+        docker(*compose, "run", "--detach", "--no-deps", "--name", one_off_name, "gateway")
         output = docker("container", "ls", "--all", "--no-trunc", "--format", projection)
         rows = [json.loads(line) for line in output.splitlines()]
         members = [row for row in rows if row["ComposeProject"] == project]
-        assert sorted((row["ComposeService"], row["State"]) for row in members) == [
+        one_off = next(row for row in members if row["Names"] == one_off_name)
+        assert one_off["ComposeService"] == "gateway" and one_off["ComposeOneOff"].lower() == "true", one_off
+        assert sorted((row["ComposeService"], row["State"]) for row in members if row is not one_off) == [
             ("gateway", "running"), ("gateway", "running"), ("worker", "created"),
         ], members
+        assert all(row["ComposeOneOff"].lower() == "false" for row in members if row is not one_off), members
         assert all(len(row["ID"]) == 64 for row in members), members
         separate = next(row for row in rows if row["ID"] == standalone)
-        assert not separate["ComposeProject"] and not separate["ComposeService"], separate
+        assert not any(separate[name] for name in ("ComposeProject", "ComposeService", "ComposeOneOff")), separate
         assert "w11term-unrequested-compose-label" not in output
         config_projection = "".join(line.strip() for line in template.with_name("compose_configuration.gotmpl").read_text().splitlines())
         ids = docker("container", "ls", "--all", "--no-trunc",
@@ -374,7 +379,7 @@ def check_compose_inventory(directory, tag, standalone):
             timestamp, message = stream.strip().split(" ", 1)
             assert "T" in timestamp and timestamp.endswith("Z") and message == expected, stream
     finally:
-        docker(*compose, "down", "--timeout", "0")
+        docker(*compose, "down", "--timeout", "0", "--remove-orphans")
 
 
 def check_container_processes(container, tag, private_argument):

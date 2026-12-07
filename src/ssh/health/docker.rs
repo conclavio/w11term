@@ -122,13 +122,15 @@ impl Container {
 pub struct ComposeMembership {
     pub project: String,
     pub service: Option<String>,
+    pub one_off: bool,
 }
 
 impl ComposeMembership {
-    fn from_labels(project: String, service: String) -> Option<Self> {
+    fn from_labels(project: String, service: String, one_off: &str) -> Option<Self> {
         valid_compose_project(&project).then_some(Self {
             project,
             service: (!service.is_empty()).then_some(service),
+            one_off: one_off.eq_ignore_ascii_case("true"),
         })
     }
 }
@@ -154,6 +156,8 @@ struct Record {
     compose_project: String,
     #[serde(default)]
     compose_service: String,
+    #[serde(default)]
+    compose_one_off: String,
 }
 
 impl Target {
@@ -241,7 +245,11 @@ fn parse(bytes: &[u8]) -> Result<Vec<Container>> {
             state: wire.state,
             status: wire.status,
             ports: wire.ports,
-            compose: ComposeMembership::from_labels(wire.compose_project, wire.compose_service),
+            compose: ComposeMembership::from_labels(
+                wire.compose_project,
+                wire.compose_service,
+                &wire.compose_one_off,
+            ),
         });
     }
     rows.sort_by(|left, right| {
@@ -301,15 +309,17 @@ mod tests {
             Some(ComposeMembership {
                 project: "edge-prod".into(),
                 service: Some("gateway".into()),
+                one_off: false,
             })
         );
         assert!(rows[1].compose.is_none());
-        assert!(ComposeMembership::from_labels("-invalid".into(), "web".into()).is_none());
+        assert!(ComposeMembership::from_labels("-invalid".into(), "web".into(), "").is_none());
         assert_eq!(
-            ComposeMembership::from_labels("a_project".into(), String::new()),
+            ComposeMembership::from_labels("a_project".into(), String::new(), "True"),
             Some(ComposeMembership {
                 project: "a_project".into(),
                 service: None,
+                one_off: true,
             })
         );
         assert!(ContainerId::parse("a".repeat(12)).is_err());
