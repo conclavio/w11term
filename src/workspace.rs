@@ -872,7 +872,8 @@ impl WorkspaceStore {
     }
 }
 
-fn validate_name(name: &str) -> Result<()> {
+/// Validate the name used when saving a workspace.
+pub fn validate_name(name: &str) -> Result<()> {
     ensure!(
         !name.is_empty() && name.trim() == name && !name.chars().any(char::is_control),
         "Enter a workspace name without leading spaces, trailing spaces or control characters"

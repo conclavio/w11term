@@ -39,7 +39,25 @@ fn rejected(output: Output, expected: &str) {
     );
 }
 
-fn layout() -> Workspace {
+fn review_token(preview: &Value) -> &str {
+    assert_eq!(preview["applied"], false);
+    let token = preview["review"].as_str().unwrap();
+    assert_eq!(token.len(), 64);
+    assert!(
+        token
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    );
+    token
+}
+
+fn apply_review(directory: &Path, args: &[&str], token: &str) -> Output {
+    let mut confirmed = args.to_vec();
+    confirmed.extend(["--review", token]);
+    run(directory, &confirmed)
+}
+
+fn layout(local_argument: &str) -> Workspace {
     let mut split = Layout::Leaf(1);
     assert!(split.split(1, 2, Axis::Columns));
     let mut workspace = Workspace::capture([(&split, 2), (&Layout::Leaf(3), 3)], 1, |id| {
@@ -50,7 +68,8 @@ fn layout() -> Workspace {
                 name: Some("Shell".into()),
                 shell: serde_json::from_value(json!({
                     "executable": r"C:\fixture\unused-shell.exe",
-                    "args": ["private-local-argument"],
+                    "args": [local_argument],
+                    "cwd": r"C:\fixture\shell working directory",
                 }))?,
             },
         })
@@ -67,7 +86,7 @@ fn round_trips_a_workspace_between_catalogs_and_checks_profiles_offline() {
     let destination = tempfile::tempdir().unwrap();
     let source_store = WorkspaceStore::new(source.path().join("workspaces.json"));
     let destination_store = WorkspaceStore::new(destination.path().join("workspaces.json"));
-    let layout = layout();
+    let layout = layout("private-local-argument");
     source_store.save("Fleet ops", &layout).unwrap();
 
     let export = [
@@ -88,7 +107,8 @@ fn round_trips_a_workspace_between_catalogs_and_checks_profiles_offline() {
     let bytes = fs::read(&exported).unwrap();
     rejected(run(source.path(), &export), "already exists");
     assert_eq!(fs::read(&exported).unwrap(), bytes);
-    fs::write(destination.path().join("fleet ops.json"), &bytes).unwrap();
+    let input = destination.path().join("fleet ops.json");
+    fs::write(&input, &bytes).unwrap();
 
     let preview = result(run(
         destination.path(),
@@ -103,6 +123,7 @@ fn round_trips_a_workspace_between_catalogs_and_checks_profiles_offline() {
     assert_eq!(preview["required_ssh_profiles"], json!(["logs", "primary"]));
     assert!(preview["profile_check"].is_null());
     assert!(!preview.to_string().contains("private-local-argument"));
+    assert!(!preview.to_string().contains("shell working directory"));
     assert!(!destination_store.path().exists());
 
     let profiles = destination.path().join("profiles.json");
@@ -130,12 +151,34 @@ fn round_trips_a_workspace_between_catalogs_and_checks_profiles_offline() {
     assert!(!destination_store.path().exists());
 
     let import = ["import-workspace", "fleet ops.json"];
-    let imported = result(run(destination.path(), &import));
+    let review = result(run(destination.path(), &import));
+    let token = review_token(&review);
+    assert_eq!(review["name"], "Fleet ops");
+    assert_eq!(review["file_path"], json!(input));
+    assert_eq!(
+        review["workspace_catalog_path"],
+        json!(destination_store.path())
+    );
+    assert_eq!(review["tab_count"], 2);
+    assert_eq!(review["pane_count"], 3);
+    assert_eq!(review["recipe"], json!(&layout));
+    assert_eq!(
+        review["recipe"]["tabs"][1]["layout"]["source"]["value"]["shell"],
+        json!({
+            "executable": r"C:\fixture\unused-shell.exe",
+            "args": ["private-local-argument"],
+            "cwd": r"C:\fixture\shell working directory",
+        })
+    );
+    assert!(!destination_store.path().exists());
+    let imported = result(apply_review(destination.path(), &import, token));
     assert_eq!(
         imported,
         json!({
+            "applied": true,
             "name": "Fleet ops",
-            "file_path": destination.path().join("fleet ops.json"),
+            "file_path": input,
+            "workspace_catalog_path": destination_store.path(),
             "tab_count": 2,
             "pane_count": 3,
         })
@@ -146,20 +189,30 @@ fn round_trips_a_workspace_between_catalogs_and_checks_profiles_offline() {
         entry.identity,
         source_store.entry("Fleet ops").unwrap().identity
     );
-    rejected(run(destination.path(), &import), "already exists");
+    rejected(
+        apply_review(destination.path(), &import, token),
+        "already exists",
+    );
     assert_eq!(destination_store.entry("Fleet ops").unwrap(), entry);
 
-    let renamed = result(run(
+    let rename = [
+        "import-workspace",
+        "fleet ops.json",
+        "--name",
+        "Fleet copy",
+        "--profiles",
+        "profiles.json",
+    ];
+    let rename_review = result(run(destination.path(), &rename));
+    assert_eq!(rename_review["name"], "Fleet copy");
+    assert_eq!(rename_review["profile_check"], checked["profile_check"]);
+    assert!(destination_store.entry("Fleet copy").is_err());
+    let renamed = result(apply_review(
         destination.path(),
-        &[
-            "import-workspace",
-            "fleet ops.json",
-            "--name",
-            "Fleet copy",
-            "--profiles",
-            "profiles.json",
-        ],
+        &rename,
+        review_token(&rename_review),
     ));
+    assert_eq!(renamed["applied"], true);
     assert_eq!(renamed["name"], "Fleet copy");
     assert_eq!(renamed["profile_check"], checked["profile_check"]);
     assert!(renamed.get("profile_remap").is_none());
@@ -167,6 +220,7 @@ fn round_trips_a_workspace_between_catalogs_and_checks_profiles_offline() {
         destination_store.entry("Fleet copy").unwrap().layout,
         layout
     );
+    assert_eq!(fs::read(&input).unwrap(), bytes);
 }
 
 #[test]
@@ -291,7 +345,21 @@ fn previews_and_imports_explicit_profile_mappings_without_changing_the_source_fi
     ];
     import.extend(profile_flags);
     import.extend(mapping_flags);
-    let saved = result(run(dir.path(), &import));
+    let review = result(run(dir.path(), &import));
+    let token = review_token(&review);
+    assert_eq!(review["name"], "This desk");
+    assert_eq!(review["profile_check"], preview["profile_check"]);
+    assert_eq!(review["profile_remap"], preview["profile_remap"]);
+    assert_eq!(
+        review["recipe"]["tabs"][0]["layout"]["first"]["source"]["value"],
+        json!({
+            "connection": {"kind": "saved_profile", "value": "Build here"},
+            "launch": startup,
+        })
+    );
+    assert!(!store.path().exists());
+    let saved = result(apply_review(dir.path(), &import, token));
+    assert_eq!(saved["applied"], true);
     assert_eq!(saved["name"], "This desk");
     assert_eq!(saved["tab_count"], 3);
     assert_eq!(saved["pane_count"], 4);
@@ -310,21 +378,26 @@ fn previews_and_imports_explicit_profile_mappings_without_changing_the_source_fi
         entry.layout.referenced_ssh_profiles().collect::<Vec<_>>(),
         ["Build here", "Logs here", "Build here", "Later"]
     );
-    rejected(run(dir.path(), &import), "already exists");
+    rejected(apply_review(dir.path(), &import, token), "already exists");
     assert_eq!(store.entry("This desk").unwrap(), entry);
     assert_eq!(fs::read(&original_path).unwrap(), original);
 
     fs::copy(&profiles_path, dir.path().join("profiles.json")).unwrap();
-    let using_default = result(run(
+    let default_import = [
+        "import-workspace",
+        "shared desk.json",
+        "--replace",
+        "Build old",
+        "Build here",
+    ];
+    let default_review = result(run(dir.path(), &default_import));
+    assert!(store.entry("Shared desk").is_err());
+    let using_default = result(apply_review(
         dir.path(),
-        &[
-            "import-workspace",
-            "shared desk.json",
-            "--replace",
-            "Build old",
-            "Build here",
-        ],
+        &default_import,
+        review_token(&default_review),
     ));
+    assert_eq!(using_default["applied"], true);
     assert_eq!(using_default["profile_remap"]["updated_panes"], 2);
     assert_eq!(
         using_default["profile_check"]["profiles_path"],
@@ -337,10 +410,99 @@ fn previews_and_imports_explicit_profile_mappings_without_changing_the_source_fi
 }
 
 #[test]
+fn workspace_import_review_is_bound_to_the_recipe_name_profiles_and_paths() {
+    let source = tempfile::tempdir().unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    let source_catalog = source.path().join("workspaces.json");
+    let store = WorkspaceStore::new(destination.path().join("workspaces.json"));
+    let input = source.path().join("desk.json");
+    let other_input = source.path().join("copy.json");
+    let profiles = destination.path().join("profiles.json");
+    let original_layout = layout("--read-only");
+    WorkspaceFile::new("Desk".into(), original_layout.clone())
+        .export(&input)
+        .unwrap();
+    let original = fs::read(&input).unwrap();
+    fs::write(&other_input, &original).unwrap();
+    let mut settings = json!({"profiles":{
+        "primary":{"host":"build.example.test","user":"build","auth":"none"},
+        "logs":{"host":"logs.example.test","user":"ops","auth":"none"}
+    }});
+    fs::write(&profiles, serde_json::to_vec(&settings).unwrap()).unwrap();
+
+    let import = [
+        "import-workspace",
+        input.to_str().unwrap(),
+        "--profiles",
+        profiles.to_str().unwrap(),
+    ];
+    let review = result(run(destination.path(), &import));
+    let token = review_token(&review);
+    assert_eq!(review["workspace_catalog_path"], json!(store.path()));
+    assert_eq!(
+        review["resolved_ssh_profiles"]["primary"]["host"],
+        "build.example.test"
+    );
+    assert!(!store.path().exists());
+    let stale = "Workspace import review is stale or does not match";
+
+    let mut renamed = import.to_vec();
+    renamed.extend(["--name", "Different desk"]);
+    rejected(apply_review(destination.path(), &renamed, token), stale);
+
+    let mut different_source = import;
+    different_source[1] = other_input.to_str().unwrap();
+    rejected(
+        apply_review(destination.path(), &different_source, token),
+        stale,
+    );
+    rejected(apply_review(source.path(), &import, token), stale);
+    assert!(!source_catalog.exists());
+    assert!(!store.path().exists());
+
+    let changed_layout = layout("--show-status");
+    let changed = serde_json::to_vec(&WorkspaceFile::new("Desk".into(), changed_layout)).unwrap();
+    fs::write(&input, &changed).unwrap();
+    rejected(apply_review(destination.path(), &import, token), stale);
+    assert_eq!(fs::read(&input).unwrap(), changed);
+    assert!(!store.path().exists());
+    fs::write(&input, &original).unwrap();
+
+    settings["profiles"]["primary"]["host"] = "new-build.example.test".into();
+    let updated_settings = serde_json::to_vec(&settings).unwrap();
+    fs::write(&profiles, &updated_settings).unwrap();
+    rejected(apply_review(destination.path(), &import, token), stale);
+    assert!(!store.path().exists());
+
+    let current = result(run(destination.path(), &import));
+    let current_token = review_token(&current);
+    assert_eq!(current["recipe"], review["recipe"]);
+    assert_eq!(
+        current["resolved_ssh_profiles"]["primary"]["host"],
+        "new-build.example.test"
+    );
+    assert_ne!(current_token, token);
+    assert!(!store.path().exists());
+    assert_eq!(
+        result(apply_review(destination.path(), &import, current_token))["applied"],
+        true
+    );
+    assert_eq!(store.entry("Desk").unwrap().layout, original_layout);
+    assert!(store.entry("Different desk").is_err());
+    assert!(!source_catalog.exists());
+    assert_eq!(fs::read(&input).unwrap(), original);
+    assert_eq!(fs::read(&other_input).unwrap(), original);
+    assert_eq!(fs::read(&profiles).unwrap(), updated_settings);
+}
+
+#[test]
 fn invalid_workspace_file_cannot_be_inspected_or_imported() {
     let dir = tempfile::tempdir().unwrap();
-    let mut future =
-        serde_json::to_value(WorkspaceFile::new("Fleet ops".into(), layout())).unwrap();
+    let mut future = serde_json::to_value(WorkspaceFile::new(
+        "Fleet ops".into(),
+        layout("private-local-argument"),
+    ))
+    .unwrap();
     future["version"] = 999.into();
     fs::write(
         dir.path().join("future.json"),
