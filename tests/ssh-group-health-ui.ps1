@@ -86,6 +86,37 @@ function Set-WatchComparisonOption([string]$Name, [bool]$Enabled) {
     }
 }
 
+function Wait-WatchComparisonHosts([string]$Stage, [int]$Total, [string[]]$Titles) {
+    $countLabel = "Showing $($Titles.Count) of $Total hosts"
+    $scan = @{ panel = $null; seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal) }
+    $null = Wait-Until $Stage {
+        try {
+            $count = Find-Element $countLabel $text
+            if (!$count) { return }
+            # WinUI can realize only one row at a time. The count and distinct identities prove the full set.
+            foreach ($title in $Titles) {
+                if (Find-Element "Compare watch history for $title" $button -Visible) {
+                    $null = $scan.seen.Add($title)
+                }
+            }
+            if ($scan.seen.Count -eq $Titles.Count) {
+                if ($scan.panel) { $scan.panel.SetScrollPercent(-1, 0) }
+                return $true
+            }
+            if (!$scan.panel) {
+                $scan.panel = Find-NativeVerticalScroll $count
+                if ($scan.panel) { $scan.panel.SetScrollPercent(-1, 0) }
+            } elseif ($scan.panel.Current.VerticalScrollPercent -lt 100) {
+                $scan.panel.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount,
+                    [System.Windows.Automation.ScrollAmount]::SmallIncrement)
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+            $scan.panel = $null
+        }
+    }
+}
+
 function Save-WatchJournalComparison([string]$File, [switch]$SourceWatches) {
     $action = if ($SourceWatches) { "Save with source watches$ellipsis" } else { "Save reopenable log comparison$ellipsis" }
     Invoke-NativeMenuAction 'Export log comparison' $action
@@ -1240,17 +1271,10 @@ try {
             (@($labels -like "Before $dot *Finished*ssh-group-health-watch.json").Count -eq 1)
     }
     Select-NativeComboItem $evidenceFilter 'Gaps in Before' -Close
-    $null = Wait-Until 'the gap filter finds the hosts missing from the recorded Before rounds' {
-        (Find-Element 'Showing 2 of 3 hosts' $text) -and
-            (Find-Element "Compare watch history for Fleet West $dot $($cliWest.endpoint)" $button) -and
-            (Find-Element "Compare watch history for Fleet East $dot $($cliEast.endpoint)" $button) -and
-            !(Find-Element "Compare watch history for Fleet South $dot $southEndpoint" $button)
-    }
+    $beforeGapHosts = @("Fleet West $dot $($cliWest.endpoint)", "Fleet East $dot $($cliEast.endpoint)")
+    Wait-WatchComparisonHosts 'the gap filter finds the hosts missing from the recorded Before rounds' 3 $beforeGapHosts
     Select-NativeComboItem $evidenceFilter 'Gaps in After' -Close
-    $null = Wait-Until 'the After gap filter finds the host with an inconclusive verdict' {
-        (Find-Element 'Showing 1 of 3 hosts' $text) -and
-            (Find-Element "Compare watch history for Fleet East $dot $($cliEast.endpoint)" $button)
-    }
+    Wait-WatchComparisonHosts 'the After gap filter finds the host with an inconclusive verdict' 3 @("Fleet East $dot $($cliEast.endpoint)")
     Select-NativeComboItem $evidenceFilter 'Breaches in both watches' -Close
     $null = Wait-Until 'the breach filter keeps the host with a breach in each watch' {
         (Find-Element 'Showing 1 of 3 hosts' $text) -and
@@ -1791,11 +1815,7 @@ try {
         Find-Element 'Find watch comparison hosts' ([System.Windows.Automation.ControlType]::Edit)
     }
     $hostSearch.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Fleet')
-    $null = Wait-Until 'the archive shows the two hosts with gaps in Before' {
-        (Find-Element 'Showing 2 of 3 hosts' $text) -and
-            (Find-Element "Compare watch history for Fleet East $dot $($cliEast.endpoint)" $button) -and
-            (Find-Element "Compare watch history for Fleet West $dot $($cliWest.endpoint)" $button)
-    }
+    Wait-WatchComparisonHosts 'the archive shows the two hosts with gaps in Before' 3 $beforeGapHosts
     $shownMarkdown = Join-Path $State 'ssh-group-health-watch-shown-hosts.md'
     Invoke-NativeMenuAction 'Export watch comparison' "Export shown hosts as Markdown$ellipsis"
     $dialog = Wait-OwnedDialog 'Export shown SSH group Health watch hosts as Markdown'
