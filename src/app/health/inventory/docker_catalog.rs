@@ -83,7 +83,7 @@ impl Row {
             });
             return selected.or_else(|| row.references().next()).map_or_else(
                 || format!("Untagged image · {}", short_image_id(&row.id)),
-                |reference| diagnostics::safe_text(reference),
+                diagnostics::safe_text,
             );
         }
         diagnostics::safe_text(self.name())
