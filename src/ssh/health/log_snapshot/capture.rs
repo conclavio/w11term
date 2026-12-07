@@ -478,7 +478,7 @@ mod tests {
         snapshot.write(&mut output)?;
         let output = String::from_utf8(output)?;
         assert!(output.contains("42 earlier journal lines omitted\n"));
-        assert!(output.contains("Unterminated final journal line omitted\n\n"));
+        assert!(output.contains("Incomplete or oversized final journal lines omitted\n\n"));
         let mut input = output.as_bytes();
         let saved = Header::read(&mut input)?;
         assert_eq!(saved.scope, Scope::Recent);
@@ -486,7 +486,7 @@ mod tests {
         assert!(saved.shortened);
         assert_eq!(
             saved.shortened_label(),
-            "Unterminated final journal line omitted"
+            "Incomplete or oversized final journal lines omitted"
         );
         assert_eq!(input, body.as_bytes());
         assert_eq!(&output.as_bytes()[saved.body_offset as usize..], input);
@@ -497,7 +497,7 @@ mod tests {
                 "earlier live lines dropped",
             )
             .replace(
-                "Unterminated final journal line omitted",
+                "Incomplete or oversized final journal lines omitted",
                 "Some live lines were shortened",
             );
         let legacy_header = Header::read(&mut legacy.as_bytes())?;

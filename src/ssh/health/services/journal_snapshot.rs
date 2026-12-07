@@ -10,7 +10,7 @@ pub struct JournalSnapshot {
     pub text: String,
     /// Complete lines omitted before the retained suffix.
     pub dropped: usize,
-    /// An unterminated line was omitted from the end of the command output.
+    /// Incomplete or oversized lines were omitted after the retained lines.
     pub shortened: bool,
 }
 
@@ -20,6 +20,7 @@ pub(super) struct Tail {
     rows: usize,
     pending: Vec<u8>,
     oversized: bool,
+    skipped_trailing: usize,
     dropped: usize,
 }
 
@@ -31,6 +32,7 @@ impl Tail {
             rows: 0,
             pending: Vec::new(),
             oversized: false,
+            skipped_trailing: 0,
             dropped: 0,
         }
     }
@@ -42,15 +44,19 @@ impl Tail {
                 self.pending.clear();
                 self.oversized = true;
                 if complete {
-                    // Leaving an oversized complete row out cuts off every earlier row too.
-                    self.dropped += self.rows + 1;
-                    self.rows = 0;
-                    self.retained.clear();
+                    self.skipped_trailing += 1;
                     self.oversized = false;
                 }
                 continue;
             }
             if complete {
+                if self.skipped_trailing != 0 {
+                    // A new retainable row starts a contiguous suffix after the gap.
+                    self.dropped += self.rows + self.skipped_trailing;
+                    self.rows = 0;
+                    self.retained.clear();
+                    self.skipped_trailing = 0;
+                }
                 let row_len = self.pending.len() + part.len();
                 while self.retained.len() + row_len > self.limit {
                     let end = self
@@ -76,7 +82,7 @@ impl Tail {
             text: String::from_utf8(self.retained.into())
                 .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()),
             dropped: self.dropped,
-            shortened: self.oversized || !self.pending.is_empty(),
+            shortened: self.oversized || !self.pending.is_empty() || self.skipped_trailing != 0,
         }
     }
 }
@@ -119,11 +125,11 @@ mod tests {
         assert!(!output.shortened);
 
         let mut tail = Tail::new(8);
-        tail.input(b"one\nnewest is too long\n");
+        tail.input(b"one\nnewest is too long\ncut");
         let output = tail.finish();
-        assert!(output.text.is_empty());
-        assert_eq!(output.dropped, 2);
-        assert!(!output.shortened);
+        assert_eq!(output.text, "one\n");
+        assert_eq!(output.dropped, 0);
+        assert!(output.shortened);
     }
 
     #[test]

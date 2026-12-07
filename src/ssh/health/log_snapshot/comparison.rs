@@ -1019,10 +1019,11 @@ mod tests {
             "{MAGIC}\nSSH test@example:22\nSystem journal\nRecent entries\nOriginal log timestamps\n"
         );
         std::fs::write(&paths[0], format!("{metadata}\nshared entry\n"))?;
+        let omitted_tail = super::super::OMITTED_JOURNAL_TAIL;
         std::fs::write(
             &paths[1],
             format!(
-                "{metadata}12 earlier journal lines omitted\nUnterminated final journal line omitted\n\nshared entry\nnew entry\n"
+                "{metadata}12 earlier journal lines omitted\n{omitted_tail}\n\nshared entry\nnew entry\n"
             ),
         )?;
 

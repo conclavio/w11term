@@ -141,6 +141,8 @@ async fn recent_journal_retains_whole_lines_from_real_ssh_and_saves_the_omission
         .await
         .unwrap();
     assert_eq!(receipt["snapshot_path"], json!(path));
+    assert_eq!(receipt["dropped_lines"], json!(DROPPED));
+    assert_eq!(receipt["some_lines_shortened"], json!(false));
     let saved = fs::read_to_string(path).unwrap();
     assert!(
         saved

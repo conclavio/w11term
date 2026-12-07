@@ -47,7 +47,7 @@ const DOCKER_EVENTS_SOURCE_PREFIX: &str = "Docker events for ";
 const DROPPED_LIVE_LINES: &str = " earlier live lines dropped";
 const SHORTENED_LIVE_LINES: &str = "Some live lines were shortened";
 const OMITTED_JOURNAL_LINES: &str = " earlier journal lines omitted";
-const OMITTED_JOURNAL_TAIL: &str = "Unterminated final journal line omitted";
+const OMITTED_JOURNAL_TAIL: &str = "Incomplete or oversized final journal lines omitted";
 // Display escapes can expand otherwise single-byte control characters sixfold.
 pub const MAX_BYTES: u64 = super::LOG_RANGE_MAX_BYTES as u64 * 6 + MAX_HEADER_BYTES as u64 + 1;
 
