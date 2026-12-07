@@ -68,7 +68,11 @@ pub use services::{
     TimerControlTarget, TimerUnit, UnitFileAction,
 };
 
-const PROBE: &str = include_str!("health-probe.sh");
+const PROBE: &str = concat!(
+    "# w11term-health-v1\n",
+    include_str!("health-scan-frames.sh"),
+    include_str!("health-probe.sh"),
+);
 const DEADLINE: Duration = Duration::from_secs(4);
 const MAX_OUTPUT: usize = 256 * 1024;
 const PROCESS_DEADLINE: Duration = Duration::from_secs(7);
@@ -583,6 +587,34 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_framed_partial_process_scan_keeps_complete_rows_and_resource_metrics() {
+        let snapshot = parse(
+            b"w11term-health-v1\n\
+            uptime\t105.50\nload\t1\t2\t3\ncpu\tcpu\t10\t0\t20\t50\n\
+            memory\tMemTotal\t8192\nmemory\tMemAvailable\t4096\nmemory\tMemFree\t2048\n\
+            process-units\t105.50\t100\t4096\n\
+            process-linked\t42\t1\t100\t5\t2\t8\tworker\t0\n\
+            process-end\tpartial\nend\n",
+        )
+        .unwrap();
+        let Processes::Sample(processes) = &snapshot.processes else {
+            panic!("expected a partial process sample");
+        };
+        assert!(processes.partial);
+        let readings = processes.readings(None);
+        assert_eq!(
+            readings
+                .iter()
+                .map(|(process, _)| (process.pid, process.name.as_str()))
+                .collect::<Vec<_>>(),
+            [(42, "worker")]
+        );
+        assert_eq!(snapshot.load, [1.0, 2.0, 3.0]);
+        assert_eq!(snapshot.cpu, CpuTicks([10, 0, 20, 50, 0, 0, 0, 0]));
+        assert_eq!(snapshot.memory.used(), 4096 * 1024);
+    }
 
     #[test]
     fn memory_activity_preserves_fractional_rates_and_ignores_unusable_counters() {

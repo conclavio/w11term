@@ -15,6 +15,7 @@ use tokio::sync::oneshot;
 const PROBE: &str = concat!(
     "# w11term-health-process-threads-v1\n",
     include_str!("../health-process-identity.sh"),
+    include_str!("../health-scan-frames.sh"),
     include_str!("../health-process-threads.sh"),
 );
 pub const LIMIT: usize = 256;

@@ -13,16 +13,82 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parent.parent
+SSH = ROOT / "src/ssh"
+
+
+def with_health_scan_frames(script):
+    return (SSH / "health-scan-frames.sh").read_bytes() + (SSH / script).read_bytes()
 
 
 class HealthProbe(unittest.TestCase):
-    def probe(self, *args):
+    def probe(self, *args, env=None):
         return subprocess.run(
-            ["/bin/sh", ROOT / "src/ssh/health-probe.sh", *args],
+            ["/bin/sh", "-s", "--", *args],
+            input=with_health_scan_frames("health-probe.sh"),
+            env=env,
             capture_output=True,
             check=True,
             timeout=7,
         ).stdout.splitlines()
+
+    def test_scan_frames_discard_only_the_unterminated_tail(self):
+        subprocess.run(
+            ["/bin/sh", ROOT / "tests/health-scan-frames.sh"],
+            check=True,
+            timeout=5,
+        )
+
+    def test_process_probe_retains_resources_after_a_partial_row(self):
+        real_timeout = shutil.which("timeout")
+        if real_timeout is None:
+            self.skipTest("Health process scans require timeout")
+        with tempfile.TemporaryDirectory(prefix="w11term-process-scan-") as directory:
+            timeout = Path(directory) / "timeout"
+            timeout.write_text(
+                """#!/bin/sh
+case "$4:$6" in
+    awk:scope=process)
+        cat >/dev/null
+        printf 'process-linked\\t42\\t1\\t100\\t5\\t2\\t8\\tworker\\t0\\n'
+        printf 'process-linked\\t43\\t1'
+        exit 124
+        ;;
+    awk:scope=process-io)
+        cat >/dev/null
+        printf 'process-io-linked\\t42\\t1\\t100\\t5\\t2\\t8\\tworker\\t1000\\t2000\\t0\\n'
+        printf 'process-io-linked\\t43\\t1'
+        exit 124
+        ;;
+esac
+exec "$W11TERM_TEST_REAL_TIMEOUT" "$@"
+""",
+                encoding="ascii",
+            )
+            timeout.chmod(0o700)
+            env = os.environ.copy()
+            env["PATH"] = directory + os.pathsep + env["PATH"]
+            env["W11TERM_TEST_REAL_TIMEOUT"] = real_timeout
+            for scope, units, row in [
+                (
+                    "processes",
+                    b"process-units\t",
+                    b"process-linked\t42\t1\t100\t5\t2\t8\tworker\t0",
+                ),
+                (
+                    "processes-io",
+                    b"process-io-units\t",
+                    b"process-io-linked\t42\t1\t100\t5\t2\t8\tworker\t1000\t2000\t0",
+                ),
+            ]:
+                with self.subTest(scope=scope):
+                    lines = self.probe(scope, env=env)
+                    self.assertEqual(lines[0], b"w11term-health-v1")
+                    self.assertEqual(lines[-1], b"end")
+                    self.assertTrue(any(line.startswith(b"cpu\tcpu\t") for line in lines))
+                    self.assertTrue(any(line.startswith(b"memory\tMemTotal\t") for line in lines))
+                    frame = [line for line in lines if line.startswith(b"process")]
+                    self.assertTrue(frame[0].startswith(units))
+                    self.assertEqual(frame[1:], [row, b"process-end\tpartial"])
 
     def test_collects_linux_inventory_and_counters(self):
         lines = self.probe()
@@ -82,7 +148,7 @@ class HealthProbe(unittest.TestCase):
     def test_vmstat_counters_are_optional_and_preserve_integer_precision(self):
         with tempfile.TemporaryDirectory(prefix="w11term-vmstat-") as directory:
             fixture = Path(directory) / "vmstat"
-            probe = (ROOT / "src/ssh/health-probe.sh").read_bytes().replace(
+            probe = with_health_scan_frames("health-probe.sh").replace(
                 b"/proc/vmstat", os.fsencode(fixture)
             )
             for contents, expected in [
@@ -114,7 +180,7 @@ class HealthProbe(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="w11term-pressure-") as directory:
             cpu = b"some avg10=12.34 avg60=5.60 avg300=1.23 total=123456"
             (Path(directory) / "cpu").write_bytes(cpu + b"\n")
-            probe = (ROOT / "src/ssh/health-probe.sh").read_bytes().replace(
+            probe = with_health_scan_frames("health-probe.sh").replace(
                 b"/proc/pressure/", os.fsencode(directory) + b"/"
             )
             lines = subprocess.run(
@@ -133,7 +199,7 @@ class HealthProbe(unittest.TestCase):
                 b"Inter-| Receive | Transmit\n face |bytes ...\n"
                 b"  lo: 18446744073709551615 7 8 9 10 11 12 13 2048 3 4 5 6 7 8 9\n"
             )
-            probe = (ROOT / "src/ssh/health-probe.sh").read_bytes().replace(
+            probe = with_health_scan_frames("health-probe.sh").replace(
                 b"/proc/net/dev", os.fsencode(device)
             )
             lines = subprocess.run(
@@ -168,7 +234,7 @@ class HealthProbe(unittest.TestCase):
             dev_block.mkdir()
             (dev_block / "259:0").symlink_to(device, target_is_directory=True)
             (dev_block / "259:1").symlink_to(partition, target_is_directory=True)
-            probe = (ROOT / "src/ssh/health-probe.sh").read_bytes().replace(
+            probe = with_health_scan_frames("health-probe.sh").replace(
                 b"/proc/diskstats", os.fsencode(stats)
             ).replace(b"/sys/dev/block/", os.fsencode(dev_block) + b"/")
             lines = subprocess.run(
@@ -275,7 +341,9 @@ sys.stdin.buffer.read()
 
     def test_process_threads_samples_live_cpu_and_marks_a_limited_scan(self):
         ssh = ROOT / "src/ssh"
-        probe = (ssh / "health-process-identity.sh").read_bytes() + (ssh / "health-process-threads.sh").read_bytes()
+        probe = (ssh / "health-process-identity.sh").read_bytes() + with_health_scan_frames(
+            "health-process-threads.sh"
+        )
         workers = r"""
 import ctypes, sys, threading
 ids = {}

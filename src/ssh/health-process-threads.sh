@@ -10,8 +10,8 @@ sample_threads() {
     read -r uptime idle < /proc/uptime || fail 'Linux uptime is unavailable.'
     printf 'sample\t%s\t%s\n' "$1" "$uptime"
     # Cap both enumeration and stat reads. The sentinel is emitted only on a successful scan.
-    if { find "$process/task" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -print 2>/dev/null && printf 'end\n'; } |
-        timeout -k 1 2 awk -v limit="$limit" '
+    { find "$process/task" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -print 2>/dev/null && printf 'end\n'; } |
+        emit_health_scan coverage timeout -k 1 2 awk -v limit="$limit" '
             BEGIN { OFS = "\t" }
             $0 == "end" { complete = 1; next }
             NR > limit { exit 3 }
@@ -36,11 +36,7 @@ sample_threads() {
                 print "thread", tid, f[20], f[12], f[13], f[1], cpu, name
             }
             END { if (!complete || partial) exit 3 }
-        '; then
-        printf 'coverage\tcomplete\n'
-    else
-        printf 'coverage\tpartial\n'
-    fi
+        '
     check_process
 }
 
