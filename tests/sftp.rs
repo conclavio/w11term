@@ -2056,6 +2056,52 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-compose-dependencies-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && let Some((projection, argument_ids)) = command.split_once(" -- ")
+            && let Some(format) = projection
+                .strip_prefix("LC_ALL=C docker container inspect --format '")
+                .and_then(|format| format.strip_suffix('\''))
+            && format
+                == include_str!("../src/ssh/health/docker/compose_dependencies.gotmpl")
+                    .lines()
+                    .map(str::trim)
+                    .collect::<String>()
+        {
+            let ids = fs::read_to_string(self.root.join("docker-compose-config-ids"))?;
+            if argument_ids != ids.lines().collect::<Vec<_>>().join(" ") {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            trace_live_log(&self.root, &format!("compose-dependencies {c} {mode}"))?;
+            let bytes = if mode == "invalid" {
+                b"malformed dependency data\n".to_vec()
+            } else {
+                fs::read(self.root.join("docker-compose-dependencies"))?
+            };
+            let release = self.root.join("docker-compose-dependencies-release");
+            s.channel_success(c)?;
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, bytes).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(mode) = fs::read_to_string(self.root.join("docker-compose-config-mode"))
             && let Ok(command) = std::str::from_utf8(command)
             && let Some(operation) = if command

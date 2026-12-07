@@ -8490,6 +8490,19 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     fs::write(root.join("docker-inspect-mode"), "ok").unwrap();
     fs::write(root.join("docker-compose-config-mode"), "hold").unwrap();
     fs::write(root.join("docker-compose-config-trace"), []).unwrap();
+    fs::write(root.join("docker-compose-dependencies-mode"), "hold").unwrap();
+    let dependency_rows = [
+        json!({"id":selected, "project":"edge-prod", "service":"gateway", "one_off":"False",
+            "depends_on":"worker:service_healthy:true,cache:service_started:false",
+            "state":"exited", "health":null, "exit_code":0}),
+        json!({"id":sibling, "project":"edge-prod", "service":"worker", "one_off":"False",
+            "depends_on":"", "state":"exited", "health":"unhealthy", "exit_code":137}),
+    ];
+    fs::write(
+        root.join("docker-compose-dependencies"),
+        dependency_rows.map(|row| row.to_string()).join("\n"),
+    )
+    .unwrap();
     fs::write(
         root.join("docker-compose-config-ids"),
         format!("{selected}\n{sibling}\n"),
@@ -8914,8 +8927,21 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             "inspect replaced",
             "list replaced",
             "list replaced",
+            "list replaced",
+            "list replaced",
         ]
     );
+    let dependency_trace = fs::read_to_string(root.join("live-log-trace")).unwrap();
+    let dependency_calls: Vec<_> = dependency_trace
+        .lines()
+        .filter_map(|line| line.strip_prefix("compose-dependencies "))
+        .map(|line| {
+            let (channel, mode) = line.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            mode
+        })
+        .collect();
+    assert_eq!(dependency_calls, ["hold", "invalid"]);
     let disk_trace = fs::read_to_string(root.join("docker-disk-usage-trace")).unwrap();
     let disk_calls: Vec<_> = disk_trace
         .lines()

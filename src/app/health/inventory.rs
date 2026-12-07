@@ -16,9 +16,11 @@ use w11term::ssh::health::{
     ServiceEnablement, ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer,
     SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget, TimerUnit,
 };
+use w11term::ssh::health::{ComposeDependencies, ComposeDependency, ComposeReplicaSummary};
 
 mod boots;
 mod compose_configuration;
+mod compose_dependencies;
 mod compose_projects;
 mod container_consumers;
 mod container_details;
@@ -297,6 +299,8 @@ pub enum Action {
     Page(usize),
     ComposeProjects(Arc<()>, compose_projects::Action),
     OpenComposeConfiguration(Arc<()>),
+    OpenComposeDependencies(Arc<()>),
+    ComposeDependencies(Arc<()>, compose_dependencies::Edit),
     OpenComposeResources(Arc<()>),
     ComposeConfigurationPage(Arc<()>, usize),
     OpenComposeLocation(Arc<()>, compose_configuration::Location),
@@ -379,6 +383,7 @@ pub enum Data {
     DockerVolumeDiskUsage(DockerVolumeDiskUsage),
     DockerBuildCacheDiskUsage(DockerBuildCacheDiskUsage),
     ComposeConfiguration(ComposeConfiguration),
+    ComposeDependencies(ComposeDependencies),
     ComposeResources(ComposeResources),
     ProcessService(ServiceUnit),
     Details(inspection::Details),
@@ -440,6 +445,7 @@ enum Request {
     DockerVolumeDiskUsage,
     DockerBuildCacheDiskUsage,
     ComposeConfiguration(String),
+    ComposeDependencies(String),
     ComposeResources(String),
     JournalServices(LogRange, Option<JournalBootId>),
     Log(LogSource, Option<LogRange>),
@@ -508,6 +514,9 @@ impl Request {
             Self::ComposeConfiguration(project) => target
                 .compose_configuration_blocking(&project, canceled)
                 .map(Data::ComposeConfiguration),
+            Self::ComposeDependencies(project) => target
+                .compose_dependencies_blocking(&project, canceled)
+                .map(Data::ComposeDependencies),
             Self::ComposeResources(project) => target
                 .compose_resources_blocking(&project, canceled)
                 .map(Data::ComposeResources),
@@ -653,6 +662,7 @@ pub(super) struct Browser {
     rows: Vec<Row>,
     compose_projects: Option<compose_projects::Projects>,
     compose_configuration: Option<compose_configuration::Panel>,
+    compose_dependencies: Option<compose_dependencies::Panel>,
     docker_disk_usage: Option<docker_disk_usage::Panel>,
     docker_catalog: Option<docker_catalog::Panel>,
     docker_activity: Option<docker_activity::History>,
@@ -785,6 +795,7 @@ impl Browser {
             rows: Vec::new(),
             compose_projects: None,
             compose_configuration: None,
+            compose_dependencies: None,
             docker_disk_usage: None,
             docker_catalog: None,
             docker_activity: None,
@@ -916,6 +927,9 @@ impl Browser {
         }
         if let Some(configuration) = &mut self.compose_configuration {
             return configuration.next_request();
+        }
+        if let Some(dependencies) = &mut self.compose_dependencies {
+            return dependencies.next_request();
         }
         if !self.started || self.refresh_state {
             let request = if !self.started
@@ -1122,6 +1136,8 @@ impl Browser {
             activity.title()
         } else if self.compose_configuration.is_some() {
             "Compose configuration"
+        } else if self.compose_dependencies.is_some() {
+            "Compose dependencies"
         } else if self.is_process_service() {
             "Process service"
         } else if self.listing() && self.shows_compose_index() {
@@ -1157,6 +1173,8 @@ impl Browser {
             "Refresh Docker activity"
         } else if self.compose_configuration.is_some() {
             "Refresh Compose configuration"
+        } else if self.compose_dependencies.is_some() {
+            "Refresh Compose dependencies"
         } else if self.listing() {
             if self.lists_journal_services() {
                 "Refresh services in interval"
@@ -1184,6 +1202,7 @@ impl Browser {
             && self.docker_catalog.is_none()
             && self.docker_activity.is_none()
             && self.compose_configuration.is_none()
+            && self.compose_dependencies.is_none()
             && !self.is_process_service()
     }
 
@@ -1530,6 +1549,8 @@ impl Browser {
             activity.back_label().into()
         } else if self.compose_configuration.is_some() {
             "Back to project containers".into()
+        } else if self.compose_dependencies.is_some() {
+            "Back to Compose services".into()
         } else if self.listing() && self.shows_compose_index() {
             "Back to containers".into()
         } else if self.listing() && self.shows_compose_services() {
@@ -1603,6 +1624,10 @@ impl Browser {
         }
         if let Some(configuration) = &self.compose_configuration {
             body.extend(configuration.fields(self.pending(), files_allowed, ctx));
+            return body;
+        }
+        if let Some(dependencies) = &self.compose_dependencies {
+            body.extend(dependencies.fields(self.pending(), ctx));
             return body;
         }
         if let Some((pid, _)) = self.process {
@@ -1745,6 +1770,7 @@ impl Browser {
                 | Request::DockerVolumeDiskUsage
                 | Request::DockerBuildCacheDiskUsage
                 | Request::ComposeConfiguration(_)
+                | Request::ComposeDependencies(_)
                 | Request::ComposeResources(_)
                 | Request::Timers { .. }
                 | Request::InspectTimer(_)
@@ -2575,6 +2601,11 @@ impl TerminalApp {
                 browser.pending = None;
                 browser.visit = Arc::new(());
             }
+            Action::Back if browser.compose_dependencies.is_some() => {
+                browser.compose_dependencies = None;
+                browser.pending = None;
+                browser.visit = Arc::new(());
+            }
             Action::Back if !browser.listing() && !browser.direct => {
                 browser.pending = None;
                 browser.selected = None;
@@ -2624,6 +2655,10 @@ impl TerminalApp {
                     configuration.refresh();
                     return;
                 }
+                if let Some(dependencies) = &mut browser.compose_dependencies {
+                    dependencies.refresh();
+                    return;
+                }
                 if let Some(log) = browser.log.as_mut() {
                     log.pause_follow();
                 }
@@ -2658,6 +2693,23 @@ impl TerminalApp {
                 browser.compose_configuration =
                     Some(compose_configuration::Panel::new(project.to_owned()));
                 browser.visit = Arc::new(());
+            }
+            Action::OpenComposeDependencies(visit)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.listing()
+                    && browser.inspection.is_none()
+                    && !browser.pending()
+                    && browser.shows_compose_services()
+                    && let Some(project) = browser.compose_project() =>
+            {
+                browser.compose_dependencies =
+                    Some(compose_dependencies::Panel::new(project.to_owned()));
+                browser.visit = Arc::new(());
+            }
+            Action::ComposeDependencies(visit, edit) => {
+                if let Some(dependencies) = &mut browser.compose_dependencies {
+                    dependencies.edit(&visit, edit);
+                }
             }
             Action::OpenComposeResources(visit)
                 if Arc::ptr_eq(&visit, &browser.visit)
@@ -2993,6 +3045,10 @@ impl TerminalApp {
                     configuration.finish(result);
                     return;
                 }
+                if let Some(dependencies) = &mut browser.compose_dependencies {
+                    dependencies.finish(result);
+                    return;
+                }
                 if matches!(pending.request, Request::JournalBoots) {
                     match result {
                         Ok(Data::JournalBoots(boots)) => browser.boots.replace(boots),
@@ -3059,6 +3115,7 @@ impl TerminalApp {
                         | Data::DockerVolumeDiskUsage(_)
                         | Data::DockerBuildCacheDiskUsage(_)
                         | Data::ComposeConfiguration(_)
+                        | Data::ComposeDependencies(_)
                         | Data::ComposeResources(_)
                         | Data::Details(_)
                         | Data::ContainerUsage(_)
@@ -3368,6 +3425,8 @@ impl TerminalApp {
                     activity.finish(&request, Err(error.to_string()));
                 } else if let Some(configuration) = &mut browser.compose_configuration {
                     configuration.finish(Err(error.to_string()));
+                } else if let Some(dependencies) = &mut browser.compose_dependencies {
+                    dependencies.finish(Err(error.to_string()));
                 } else if loading_boots {
                     browser.boots.error = Some(error.to_string());
                 } else {

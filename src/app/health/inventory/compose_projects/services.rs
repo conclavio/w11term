@@ -125,6 +125,7 @@ impl Roster {
     ) -> Vec<KeyedView> {
         let visible = self.visible(project, rows);
         let input = visit.clone();
+        let dependencies = visit.clone();
         let mut fields = vec![
             KeyedView::new(
                 "compose-services-project",
@@ -151,6 +152,17 @@ impl Roster {
                     visible.services.len(),
                     visible.total,
                 )),
+            ),
+            KeyedView::new(
+                "compose-services-dependencies",
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .is_enabled(!pending)
+                    .on_click(ctx.callback(move |_| {
+                        message(BrowserAction::OpenComposeDependencies(dependencies.clone()))
+                    }))
+                    .content("Dependencies"),
             ),
         ];
         if visible.one_off > 0 {

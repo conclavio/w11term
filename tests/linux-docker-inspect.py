@@ -423,6 +423,7 @@ def check_compose_inventory(directory, tag, standalone):
             "gateway": {
                 "image": tag, "command": ["/fixture"],
                 "labels": {"private-fixture": "w11term-unrequested-compose-label"},
+                "depends_on": {"worker": {"condition": "service_completed_successfully", "restart": True}},
             },
             "worker": {"image": tag, "command": ["/fixture", "emit"]},
         },
@@ -433,7 +434,10 @@ def check_compose_inventory(directory, tag, standalone):
     compose = ("compose", "-f", str(compose_file), "-f", str(override_file), "-p", project)
     try:
         docker(*compose, "create", "--scale", "gateway=2")
-        docker(*compose, "start", "gateway")
+        # Start the replicas directly so Compose does not run their dependency.
+        gateway_ids = docker(*compose, "ps", "--all", "--quiet", "gateway").splitlines()
+        assert len(gateway_ids) == 2, gateway_ids
+        docker("container", "start", "--", *gateway_ids)
         one_off_name = f"{project}-gateway-job"
         docker(*compose, "run", "--detach", "--no-deps", "--name", one_off_name, "gateway")
         output = docker("container", "ls", "--all", "--no-trunc", "--format", projection)
@@ -466,6 +470,20 @@ def check_compose_inventory(directory, tag, standalone):
         ids = docker("container", "ls", "--all", "--no-trunc",
                      "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.ID}}").splitlines()
         assert set(ids) == {row["ID"] for row in members}, ids
+        dependency_format = "".join(line.strip() for line in template.with_name("compose_dependencies.gotmpl").read_text().splitlines())
+        dependency_output = docker("container", "inspect", "--format", dependency_format, "--", *ids, standalone)
+        dependency_rows = [json.loads(line) for line in dependency_output.splitlines()]
+        assert len(dependency_rows) == len(ids) + 1, dependency_rows
+        for row in dependency_rows:
+            assert set(row) == {"id", "project", "service", "one_off", "depends_on", "state", "health", "exit_code"}, row
+            if row["id"] in gateway_ids:
+                assert row["project"] == project and row["state"] == "running" and row["service"] == "gateway", row
+                assert row["depends_on"] == "worker:service_completed_successfully:true", row
+            elif row["service"] == "worker":
+                assert row["depends_on"] == "" and row["state"] == "created", row
+            elif row["id"] == standalone:
+                assert row["depends_on"] is None, row
+        assert "w11term-unrequested-compose-label" not in dependency_output
         attachment_format = "".join(line.strip() for line in template.with_name("compose_resources.gotmpl").read_text().splitlines())
         attachments = [json.loads(line) for line in docker(
             "container", "inspect", "--format", attachment_format, "--", *ids

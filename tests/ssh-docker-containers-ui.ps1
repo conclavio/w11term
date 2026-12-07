@@ -465,6 +465,38 @@ try {
     $serviceFilter = Wait-Until 'the Compose service filter is available' { Find-Element 'Filter Compose services' }
     $serviceFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('worker')
     $null = Wait-Until 'filtering by service keeps only the worker' { Find-Element '1 of 2 services' }
+    $composeDependenciesMode = Join-Path $fixture 'docker-compose-dependencies-mode'
+    Click-Docker 'Dependencies'
+    $null = Wait-Until 'Compose dependency inspection waits on a tool channel' {
+        (Find-Element "Reading Compose dependencies$([char]0x2026)") -and
+            (Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'compose-dependencies * hold' })
+    }
+    Assert-LiveShell 'shell-during-compose-dependencies/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-compose-dependencies-release'), '')
+    $arrow = [char]0x2192
+    $null = Wait-Until 'dependencies show reported conditions and observed replica states' {
+        (Find-Element '2 of 2 project containers inspected') -and (Find-Element '2 of 2 relationships') -and
+            (Find-Element "gateway $arrow worker") -and
+            (Find-Element "Waits for healthy${dot}Restart on Compose update${dot}1 of 1 replicas report this") -and
+            (Find-Element "Dependency: 0 of 1 running${dot}0 healthy${dot}1 needs attention")
+    }
+    $dependenciesFilter = Find-Element 'Filter Compose dependencies'
+    $dependenciesFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('CACHE')
+    $null = Wait-Until 'search by dependency name preserves the unobserved target' {
+        (Find-Element '1 of 2 relationships') -and (Find-Element "gateway $arrow cache") -and
+            (Find-Element 'No dependency replicas observed')
+    }
+    [IO.File]::WriteAllText($composeDependenciesMode, 'invalid')
+    Click-Docker 'Refresh Compose dependencies'
+    $null = Wait-Until 'the previous filtered graph survives an invalid refresh' {
+        (Find-Element '1 of 2 relationships') -and
+            ((Get-NativeTextLabels) -like "Previous result${dot}*Invalid Compose dependency record*")
+    }
+    Click-Docker 'Back to Compose services'
+    $null = Wait-Until 'back from dependencies restores the existing service filter' {
+        $filter = Find-Element 'Filter Compose services'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'worker'
+    }
     Click-Docker 'Open Compose service worker'
     $null = Wait-Until 'the worker includes its stopped replica' {
         (Find-Element '1 of 1 containers') -and (Find-Element 'Logs for web-shadow' $button) -and
