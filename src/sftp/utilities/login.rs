@@ -18,11 +18,11 @@ impl ToolSyncResult {
 }
 
 pub(crate) async fn sync_login_tools(
-    session: &russh::client::Handle<crate::ssh::Handler>,
+    opener: &SessionOpener,
     settings: &ToolSync,
 ) -> Result<ToolSyncResult> {
     settings.validate_bundle_destination()?;
-    let engine = Engine::connect(session).await?;
+    let engine = Engine::connect(opener).await?;
     let home = engine.dotfile_home().await?;
     ensure!(
         home == settings.home,
@@ -57,7 +57,7 @@ pub(crate) async fn sync_login_tools(
     }
     settings.validate_manifest_destination(&bundle)?;
     let plan = engine
-        .utility_plan(session, bundle, InstallMode::Sync)
+        .utility_plan(opener, bundle, InstallMode::Sync)
         .await?;
     ensure!(
         plan.home == settings.home,
@@ -68,7 +68,7 @@ pub(crate) async fn sync_login_tools(
     }
     let mut stage = JobStage::Checking("Checking approved tool bundle");
     let result = engine
-        .activate_utility_plan(session, &plan, &mut stage)
+        .activate_utility_plan(opener, &plan, &mut stage)
         .await
         .with_context(|| stage.interrupted())?;
     let updated =
@@ -85,7 +85,7 @@ pub(crate) async fn sync_login_tools(
     if let Some(path) = &settings.add_to_path {
         // Profiles on separate connections can share the same shell startup files.
         let result = install::with_lock(
-            session,
+            opener,
             &home,
             engine.sync_tool_path(&home, &settings.bin_directory, path),
         )

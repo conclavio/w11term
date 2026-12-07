@@ -31,6 +31,17 @@ struct Peer {
     reject: bool,
 }
 
+fn trace_session_channel(root: &Path, event: &str, channel: ChannelId) -> anyhow::Result<()> {
+    let trace = root.join("session-channel-trace");
+    if trace.is_file() {
+        fs::OpenOptions::new()
+            .append(true)
+            .open(trace)?
+            .write_all(format!("{event} {channel}\n").as_bytes())?;
+    }
+    Ok(())
+}
+
 #[cfg(feature = "ui-smoke")]
 fn trace_live_log(root: &Path, event: &str) -> anyhow::Result<()> {
     let mut trace = fs::OpenOptions::new()
@@ -290,20 +301,21 @@ impl server::Handler for Peer {
         _: &mut server::Session,
     ) -> anyhow::Result<()> {
         self.opens.fetch_add(1, Ordering::Relaxed);
-        #[cfg(feature = "ui-smoke")]
-        {
-            let gate = self.root.join("hold-session-open");
-            while gate.is_file() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            if self.root.join("withhold-session-open").is_file() {
-                // Keep the SSH connection responsive while leaving the request unanswered.
-                self.withheld_session_open = Some(reply);
-                return Ok(());
-            }
+        let id = channel.id();
+        trace_session_channel(&self.root, "open", id)?;
+        let gate = self.root.join("hold-session-open");
+        while gate.is_file() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        self.channels.insert(channel.id(), channel);
+        #[cfg(feature = "ui-smoke")]
+        if self.root.join("withhold-session-open").is_file() {
+            // Keep the SSH connection responsive while leaving the request unanswered.
+            self.withheld_session_open = Some(reply);
+            return Ok(());
+        }
+        self.channels.insert(id, channel);
         reply.accept().await;
+        trace_session_channel(&self.root, "accepted", id)?;
         Ok(())
     }
     async fn channel_open_direct_tcpip(
@@ -408,6 +420,7 @@ impl server::Handler for Peer {
         command: &[u8],
         s: &mut server::Session,
     ) -> anyhow::Result<()> {
+        trace_session_channel(&self.root, "exec", c)?;
         if command.starts_with(b"LC_ALL=C docker container logs --timestamps ")
             && let Ok(id) = fs::read_to_string(self.root.join("docker-log-streams-id"))
         {
@@ -3990,6 +4003,7 @@ impl server::Handler for Peer {
         Ok(())
     }
     async fn channel_close(&mut self, c: ChannelId, _: &mut server::Session) -> anyhow::Result<()> {
+        trace_session_channel(&self.root, "close", c)?;
         #[cfg(feature = "ui-smoke")]
         if self.root.join("live-log-trace").is_file() {
             trace_live_log(&self.root, &format!("close {c}"))?;
@@ -6320,6 +6334,102 @@ async fn docker_log_snapshots_preserve_ssh_stream_lines_and_failure_diagnostics(
         "{error}"
     );
     assert!(!error.contains("unrelated stdout"), "{error}");
+    drop(pane);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn canceled_ssh_health_open_closes_a_late_channel_without_running_a_command() {
+    use tokio::{
+        sync::oneshot,
+        time::{sleep, timeout},
+    };
+    use w11term::ssh::health::ContainerId;
+
+    let limit = Duration::from_secs(5);
+    let (pane, _, remote, opens, server) = fixture(false).await;
+    let generation = pane.health_connection_generation().unwrap();
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    let trace = remote.path().join("session-channel-trace");
+    fs::write(&trace, []).unwrap();
+    let gate = tempfile::Builder::new()
+        .prefix("hold-session-open")
+        .rand_bytes(0)
+        .tempfile_in(remote.path())
+        .unwrap();
+    let target = pane.health_target(generation).unwrap();
+    let (cancel, canceled) = oneshot::channel();
+    let logs = tokio::task::spawn_blocking(move || {
+        let id = ContainerId::parse("a".repeat(64)).unwrap();
+        target.container_logs_blocking(id, canceled)
+    });
+
+    let channel = timeout(limit, async {
+        loop {
+            let events = fs::read_to_string(&trace).unwrap();
+            if let Some(id) = events
+                .split_inclusive('\n')
+                .find_map(|line| line.strip_prefix("open ")?.strip_suffix('\n'))
+            {
+                break id.to_owned();
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the SSH server should receive the second channel open");
+    cancel.send(()).unwrap();
+    let error = timeout(limit, logs)
+        .await
+        .expect("Health should return without the SSH channel confirmation")
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("was canceled"), "{error:#}");
+    let open = format!("open {channel}");
+    assert_eq!(fs::read_to_string(&trace).unwrap().trim_end(), open);
+    gate.close().unwrap();
+
+    let accepted = format!("accepted {channel}");
+    let closed = format!("close {channel}");
+    let events = timeout(limit, async {
+        loop {
+            let events = fs::read_to_string(&trace).unwrap();
+            if events.lines().any(|line| line == closed) {
+                break events;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the client should close the channel after the late confirmation");
+    assert_eq!(
+        events.lines().collect::<Vec<_>>(),
+        [open.as_str(), accepted.as_str(), closed.as_str()],
+        "the abandoned Health channel should never send an exec request"
+    );
+
+    let marker = "shell-after-canceled-health";
+    let (reply, response) = oneshot::channel();
+    pane.input
+        .send(Command::Raw(marker.as_bytes().to_vec(), reply))
+        .unwrap();
+    timeout(limit, response).await.unwrap().unwrap().unwrap();
+    registry(&pane)
+        .execute(
+            Request::WaitForText {
+                pane: 1,
+                pattern: marker.into(),
+                regex: false,
+                connection_generation: Some(generation.try_into().unwrap()),
+                after_frame: None,
+                screenshot_path: None,
+                timeout_seconds: limit.as_secs(),
+            },
+            Arc::new(|_, _, _| anyhow::bail!("unused")),
+        )
+        .await
+        .expect("the original shell should still receive its echo");
+    assert_eq!(opens.load(Ordering::Relaxed), 2);
     drop(pane);
     server.abort();
 }

@@ -19,7 +19,6 @@ const MAX_INSPECTED_BUNDLES: usize = 32;
 const MAX_LISTED_VERSIONS: usize = 32;
 const MUTATING: &str =
     "Tool bundle activation did not finish. Preview again to check the active version.";
-type Ssh = russh::client::Handle<crate::ssh::Handler>;
 
 fn valid_tool_permissions(attrs: &FileAttributes) -> bool {
     attrs.permissions.is_some_and(valid_tool_mode)
@@ -522,45 +521,45 @@ impl Engine {
 
     pub(in crate::sftp) async fn apply_utility_bundle(
         &self,
-        session: &Ssh,
+        opener: &SessionOpener,
         bundle: UtilityBundle,
         review: &str,
         stage: &mut JobStage,
     ) -> Result<Value> {
         let plan = self
-            .utility_plan(session, bundle, InstallMode::Replace)
+            .utility_plan(opener, bundle, InstallMode::Replace)
             .await?;
         self.check_utility_review(&plan.report, review)?;
-        self.activate_utility_plan(session, &plan, stage).await
+        self.activate_utility_plan(opener, &plan, stage).await
     }
 
     pub(in crate::sftp) async fn add_to_utility_bundle(
         &self,
-        session: &Ssh,
+        opener: &SessionOpener,
         bundle: UtilityBundle,
         review: Option<&str>,
         stage: &mut JobStage,
     ) -> Result<Value> {
-        let plan = self.utility_plan(session, bundle, InstallMode::Add).await?;
+        let plan = self.utility_plan(opener, bundle, InstallMode::Add).await?;
         let Some(review) = review else {
             return self.review_utility_plan(plan);
         };
         self.check_utility_review(&plan.report, review)?;
-        let mut result = self.activate_utility_plan(session, &plan, stage).await?;
+        let mut result = self.activate_utility_plan(opener, &plan, stage).await?;
         result["automatic_sync_paused"] = json!(plan.manual);
         Ok(result)
     }
 
     pub(in crate::sftp) async fn remove_from_utility_bundle(
         &self,
-        session: &Ssh,
+        opener: &SessionOpener,
         name: &str,
         tool: &str,
         review: Option<&str>,
         stage: &mut JobStage,
     ) -> Result<Value> {
         ensure!(valid_command_name(tool), "Invalid tool command name");
-        let (host, home) = tokio::try_join!(probe(session), self.dotfile_home())?;
+        let (host, home) = tokio::try_join!(probe(opener), self.dotfile_home())?;
         ensure!(
             home == host.home,
             "SSH probe and SFTP disagree on the account's home"
@@ -635,7 +634,7 @@ impl Engine {
             return self.review_utility_plan(plan);
         };
         self.check_utility_review(&plan.report, review)?;
-        let mut result = self.activate_utility_plan(session, &plan, stage).await?;
+        let mut result = self.activate_utility_plan(opener, &plan, stage).await?;
         result["removed"] = plan.report["removed"].clone();
         result["automatic_sync_paused"] = json!(true);
         Ok(result)
@@ -643,7 +642,7 @@ impl Engine {
 
     pub(super) async fn activate_utility_plan(
         &self,
-        session: &Ssh,
+        opener: &SessionOpener,
         plan: &InstallPlan,
         stage: &mut JobStage,
     ) -> Result<Value> {
@@ -659,7 +658,7 @@ impl Engine {
         self.create_utility_directories(&plan.managed).await?;
         let store = &plan.store;
         self.check_entry_parent(store).await?;
-        with_lock(session, store, async {
+        with_lock(opener, store, async {
             self.check_selector(store, &plan.selector).await?;
             if plan.configure_launchers {
                 self.check_launchers(&plan.home, store, &plan.release).await?;
@@ -671,7 +670,7 @@ impl Engine {
                 } else {
                     self.repair_utility_release(plan, id).await?
                 };
-                self.verify_utility_release(session, store, &plan.release.name, plan.release.architecture, id).await?;
+                self.verify_utility_release(opener, store, &plan.release.name, plan.release.architecture, id).await?;
                 (!repaired.is_empty(), Vec::new(), repaired)
             } else {
                 ensure!(plan.repairs.is_empty(), "The release to repair disappeared. Review the bundle again.");
@@ -696,7 +695,7 @@ impl Engine {
 
     pub(in crate::sftp) async fn rollback_utility_bundle(
         &self,
-        session: &Ssh,
+        opener: &SessionOpener,
         name: String,
         id: String,
         review: Option<&str>,
@@ -707,7 +706,7 @@ impl Engine {
             "Invalid tool bundle name"
         );
         let id = normalize_sha256(&id)?;
-        let (host, home) = tokio::try_join!(probe(session), self.dotfile_home())?;
+        let (host, home) = tokio::try_join!(probe(opener), self.dotfile_home())?;
         ensure!(
             home == host.home,
             "SSH probe and SFTP disagree on the account's home"
@@ -723,7 +722,7 @@ impl Engine {
         );
         let selector = self.utility_selector_state(&store, &plan).await?;
         let release = self
-            .verify_utility_release(session, &store, &name, host.architecture, &id)
+            .verify_utility_release(opener, &store, &name, host.architecture, &id)
             .await?;
         let previous;
         let active = match selector.version.as_deref() {
@@ -773,9 +772,9 @@ impl Engine {
         ensure!(ready, "Resolve the tool bundle conflicts before rollback");
         *stage = JobStage::Checking(MUTATING);
         self.check_entry_parent(&store).await?;
-        with_lock(session, &store, async {
+        with_lock(opener, &store, async {
             self.check_selector(&store, &selector).await?;
-            self.verify_utility_release(session, &store, &name, host.architecture, &id)
+            self.verify_utility_release(opener, &store, &name, host.architecture, &id)
                 .await?;
             self.create_launchers(&home, &store, &release, &bin).await?;
             let changed = self
@@ -791,7 +790,7 @@ impl Engine {
 
     pub(in crate::sftp) async fn set_utility_updates_paused(
         &self,
-        session: &Ssh,
+        opener: &SessionOpener,
         name: &str,
         id: &str,
         paused: bool,
@@ -852,7 +851,7 @@ impl Engine {
         *stage = JobStage::Checking(
             "The update policy change did not finish. Refresh versions to check the active release.",
         );
-        with_lock(session, &store, async {
+        with_lock(opener, &store, async {
             let changed = self
                 .switch_utility_selector(&store, &id, paused, &selector)
                 .await?;
@@ -1019,7 +1018,7 @@ impl Engine {
 
     pub(super) async fn verify_utility_release(
         &self,
-        session: &Ssh,
+        opener: &SessionOpener,
         store: &str,
         name: &str,
         architecture: UtilityArchitecture,
@@ -1030,7 +1029,7 @@ impl Engine {
             .await?;
         let directory = format!("{store}/versions/{id}");
         if !self
-            .verify_release_over_ssh(session, &directory, &release)
+            .verify_release_over_ssh(opener, &directory, &release)
             .await?
         {
             for tool in &release.tools {
@@ -1246,7 +1245,7 @@ fn quote_sh(value: &str) -> String {
 }
 
 pub(in crate::sftp) async fn with_lock<T>(
-    session: &Ssh,
+    opener: &SessionOpener,
     directory: &str,
     work: impl Future<Output = Result<T>>,
 ) -> Result<T> {
@@ -1256,8 +1255,8 @@ pub(in crate::sftp) async fn with_lock<T>(
         r#"/bin/sh -c 'exec 9<"$1" || exit 2; command -p flock -w 3 9 || exit 3; printf "%s\n" w11term-tools-locked-v1; command -p cat >/dev/null' w11term {}"#,
         quote_sh(directory)
     );
-    let mut lock = PendingChannel(Some(session.channel_open_session().await?));
-    let channel = lock.0.as_mut().expect("opened channel");
+    let mut lock = opener.open().await?;
+    let channel = lock.channel();
     channel.exec(true, command).await?;
     tokio::time::timeout(Duration::from_secs(8), async {
         let mut output = Vec::new();

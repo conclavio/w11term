@@ -441,13 +441,11 @@ pub(super) async fn read_diagnostic_streams(
     stop: Option<&CaptureStop>,
     combined: bool,
 ) -> Result<Vec<u8>> {
-    let mut channel = PendingChannel(Some(
-        link.handle()
-            .channel_open_session()
-            .await
-            .with_context(|| format!("Opening SSH channel for {operation}"))?,
-    ));
-    let channel = channel.0.as_mut().expect("opened channel");
+    let mut guard = link
+        .open_session()
+        .await
+        .with_context(|| format!("Opening SSH channel for {operation}"))?;
+    let channel = guard.channel();
     let command = command.into();
     channel.exec(true, command.command).await?;
     if let Some(input) = command.stdin {
@@ -598,16 +596,6 @@ impl ArtifactMessages {
             self.operation
         );
         Ok(())
-    }
-}
-
-struct PendingChannel(Option<Channel<client::Msg>>);
-
-impl Drop for PendingChannel {
-    fn drop(&mut self) {
-        if let Some(channel) = self.0.take() {
-            drop(channel.into_stream());
-        }
     }
 }
 

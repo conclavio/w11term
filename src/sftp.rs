@@ -1,4 +1,5 @@
 //! SFTP v3 on a sibling channel of the pane's authenticated SSH connection.
+use crate::ssh::SessionOpener;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use russh_sftp::{
@@ -140,7 +141,7 @@ pub(crate) fn digest_hex(digest: Sha256) -> String {
 }
 
 pub(crate) async fn stage_diagnostic_download(
-    session: &russh::client::Handle<crate::ssh::Handler>,
+    opener: &SessionOpener,
     remote: &str,
     parent: &Path,
     length: u64,
@@ -154,7 +155,7 @@ pub(crate) async fn stage_diagnostic_download(
     })
     .await??;
     let mut file = tokio::fs::File::from_std(file);
-    let engine = Engine::connect(session).await?;
+    let engine = Engine::connect(opener).await?;
     let handle = engine
         .raw
         .open(remote, OpenFlags::READ, FileAttributes::empty())
@@ -974,7 +975,7 @@ impl Drop for PendingReply {
 }
 
 pub(crate) async fn run(
-    session: Arc<russh::client::Handle<crate::ssh::Handler>>,
+    opener: SessionOpener,
     generation: u64,
     approved_tool_path: Option<crate::options::ToolSync>,
     mut jobs: mpsc::Receiver<Job>,
@@ -1290,7 +1291,7 @@ pub(crate) async fn run(
                 engine = Some(
                     tokio::time::timeout(
                         Duration::from_secs(DEFAULT_TIMEOUT),
-                        Engine::connect(&session),
+                        Engine::connect(&opener),
                     )
                     .await
                     .context("SFTP setup timed out")??,
@@ -1300,7 +1301,7 @@ pub(crate) async fn run(
                 .as_mut()
                 .unwrap()
                 .execute(
-                    &session,
+                    &opener,
                     approved_tool_path.as_ref(),
                     operation,
                     progress.as_ref(),
@@ -1409,24 +1410,10 @@ struct Engine {
     write_size: usize,
     dotfiles_review_scope: u128,
 }
-// Bare russh Channels do not close on drop. Guard negotiation too, so rejection
-// or cancellation cannot leave unused session channels on a long-lived SSH link.
-struct PendingChannel(Option<russh::Channel<russh::client::Msg>>);
-impl Drop for PendingChannel {
-    fn drop(&mut self) {
-        if let Some(channel) = self.0.take() {
-            drop(channel.into_stream());
-        }
-    }
-}
 impl Engine {
-    async fn connect(session: &russh::client::Handle<crate::ssh::Handler>) -> Result<Self> {
-        let channel = session
-            .channel_open_session()
-            .await
-            .context("opening SFTP channel")?;
-        let mut pending = PendingChannel(Some(channel));
-        let channel = pending.0.as_mut().unwrap();
+    async fn connect(opener: &SessionOpener) -> Result<Self> {
+        let mut session = opener.open().await.context("opening SFTP channel")?;
+        let channel = session.channel();
         channel.request_subsystem(true, "sftp").await?;
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -1441,7 +1428,7 @@ impl Engine {
         })
         .await
         .context("SFTP subsystem request timed out")??;
-        let mut raw = RawSftpSession::new(pending.0.take().unwrap().into_stream());
+        let mut raw = RawSftpSession::new(session.into_stream());
         let version = raw.init().await.context("initializing SFTP")?;
         ensure!(
             version.version == 3,
@@ -1748,7 +1735,7 @@ impl Engine {
 
     async fn execute(
         &mut self,
-        session: &russh::client::Handle<crate::ssh::Handler>,
+        opener: &SessionOpener,
         approved_tool_path: Option<&crate::options::ToolSync>,
         op: Operation,
         job_progress: Option<&JobProgress>,
@@ -1790,24 +1777,24 @@ impl Engine {
             ReviewToolPath { review } => {
                 let settings = approved_tool_path
                     .context("The verified SSH connection has no matching tool PATH approval")?;
-                self.review_tool_path(session, settings, review.as_deref(), stage)
+                self.review_tool_path(opener, settings, review.as_deref(), stage)
                     .await?
             }
             ReviewInstalledToolPath { installed, review } => {
-                self.review_installed_tool_path(session, installed, review.as_deref(), stage)
+                self.review_installed_tool_path(opener, installed, review.as_deref(), stage)
                     .await?
             }
-            PreviewToolBundle { bundle } => self.preview_utility_bundle(session, bundle).await?,
+            PreviewToolBundle { bundle } => self.preview_utility_bundle(opener, bundle).await?,
             ApplyToolBundle { bundle, review } => {
-                self.apply_utility_bundle(session, bundle, &review, stage)
+                self.apply_utility_bundle(opener, bundle, &review, stage)
                     .await?
             }
             AddToToolBundle { bundle, review } => {
-                self.add_to_utility_bundle(session, bundle, review.as_deref(), stage)
+                self.add_to_utility_bundle(opener, bundle, review.as_deref(), stage)
                     .await?
             }
             RemoveFromToolBundle { name, tool, review } => {
-                self.remove_from_utility_bundle(session, &name, &tool, review.as_deref(), stage)
+                self.remove_from_utility_bundle(opener, &name, &tool, review.as_deref(), stage)
                     .await?
             }
             RollbackToolBundle {
@@ -1815,7 +1802,7 @@ impl Engine {
                 bundle_sha256,
                 review,
             } => {
-                self.rollback_utility_bundle(session, name, bundle_sha256, review.as_deref(), stage)
+                self.rollback_utility_bundle(opener, name, bundle_sha256, review.as_deref(), stage)
                     .await?
             }
             PruneToolBundleRelease {
@@ -1824,7 +1811,7 @@ impl Engine {
                 review,
             } => {
                 self.prune_tool_bundle_release(
-                    session,
+                    opener,
                     &name,
                     &bundle_sha256,
                     review.as_deref(),
@@ -1838,7 +1825,7 @@ impl Engine {
                 review,
             } => {
                 self.set_utility_updates_paused(
-                    session,
+                    opener,
                     &name,
                     &bundle_sha256,
                     false,
@@ -1853,7 +1840,7 @@ impl Engine {
                 review,
             } => {
                 self.set_utility_updates_paused(
-                    session,
+                    opener,
                     &name,
                     &bundle_sha256,
                     true,

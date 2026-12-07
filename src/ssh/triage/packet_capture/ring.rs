@@ -51,7 +51,7 @@ fn manifest(json: &str, limits: Rotation) -> Result<Manifest> {
 }
 
 pub(super) async fn download(
-    handle: &russh::client::Handle<crate::ssh::Handler>,
+    session: &crate::ssh::SessionOpener,
     remote: &str,
     parent: &Path,
     limits: Rotation,
@@ -68,7 +68,7 @@ pub(super) async fn download(
         let slot = segment.sequence % u64::from(limits.files);
         let path = format!("{remote}/segment-{slot}.pcap");
         let file = crate::sftp::stage_diagnostic_download(
-            handle,
+            session,
             &path,
             parent,
             segment.bytes,
