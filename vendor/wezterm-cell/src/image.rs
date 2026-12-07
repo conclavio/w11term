@@ -20,6 +20,12 @@ use std::time::Duration;
 #[cfg(feature = "std")]
 use wezterm_blob_leases::{BlobLease, BlobManager};
 
+mod rgba_pixels;
+mod sixel;
+
+pub use rgba_pixels::RgbaPixels;
+pub use sixel::{SixelBudget, SixelImage, SixelReservation};
+
 #[cfg(feature = "use_serde")]
 fn deserialize_notnan<'de, D>(deserializer: D) -> Result<NotNan<f32>, D::Error>
 where
@@ -219,7 +225,7 @@ impl ImageCell {
 ///
 /// This is a value type, freely constructed and transformed independent of sharing.
 ///
-/// NOTE: The decoded RGBA variants cache a sha256 hash of their frame(s);
+/// NOTE: The mutable RGBA variants cache a sha256 hash of their frame(s);
 /// mutation through [`ImageData::data`] must refresh them.
 #[cfg_attr(feature = "use_serde", derive(Serialize, Deserialize))]
 #[derive(Clone, PartialEq, Eq)]
@@ -240,11 +246,11 @@ pub enum ImageDataType {
     ),
     /// Data is RGBA u8 data
     Rgba8 {
-        data: Vec<u8>,
+        data: RgbaPixels,
         width: u32,
         height: u32,
-        /// sha256 of `data`.
-        /// Must be updated whenever `data` changes.
+        /// SHA-256 of the pixel contents, including protocol and dimensions for sixel.
+        /// Must be updated when owned pixel data changes.
         hash: [u8; 32],
     },
     /// Data is an animated sequence
@@ -311,8 +317,24 @@ impl ImageDataType {
         Self::Rgba8 {
             width,
             height,
-            data,
+            data: data.into(),
             hash,
+        }
+    }
+
+    /// Store a decoded sixel frame with its lifetime pixel reservation.
+    pub fn new_sixel_frame(
+        width: u32,
+        height: u32,
+        data: Vec<u8>,
+        reservation: SixelReservation,
+    ) -> Self {
+        let image = SixelImage::new(width, height, data, reservation);
+        Self::Rgba8 {
+            width,
+            height,
+            hash: image.hash(),
+            data: RgbaPixels::from_sixel(image),
         }
     }
 
@@ -523,7 +545,7 @@ impl ImageDataType {
                 Self::Rgba8 {
                     width,
                     height,
-                    data,
+                    data: data.into(),
                     hash,
                 }
             }

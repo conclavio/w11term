@@ -27,6 +27,8 @@ mod program_status_tests;
 #[cfg(test)]
 mod scrollback_tests;
 #[cfg(test)]
+mod sixel_tests;
+#[cfg(test)]
 mod vscode_shell_tests;
 pub use export::viewport_text;
 pub(crate) use export::{export_text, retained_text_rows};
@@ -909,7 +911,7 @@ impl Snapshot {
                                     ImageDataType::Rgba8 {
                                         width: *width,
                                         height: *height,
-                                        data: frames[index].clone(),
+                                        data: frames[index].clone().into(),
                                         hash: hashes[index],
                                     }
                                 }

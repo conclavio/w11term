@@ -42,10 +42,21 @@ The engine's image table limits direct
 transmissions to 48 MiB encoded / 32 MiB inflated, limits decoded kitty frames to
 32 MiB, and rejects image-table growth past 64 MiB or 512 ids. Unreferenced images
 are pruned when the table exceeds 32 MiB. Remote SSH peers cannot request local
-file, temporary-file, or shared-memory kitty transports. These limits cover direct
-replacement; they do not establish a global RAM limit for sixel, iTerm images,
-images retained in primary scrollback or other image protocols. APC buffers are capped at 48 MiB; oversized strings are discarded through their terminator. Kitty animations are capped at 256 frames / 32 MiB and accounted in the 64 MiB table. The separate CPU dedup cache retains at most 4 MiB, and clears on deletion, reset and animation edits. Chunked animation frames and upload probes share the direct transmission budget.
+file, temporary-file, or shared-memory kitty transports. APC buffers are capped at
+48 MiB. Oversized strings are discarded through their terminator. Kitty
+animations are capped at 256 frames / 32 MiB and accounted in the 64 MiB table.
+Chunked animation frames and upload probes share the direct transmission budget.
+The separate CPU dedup cache retains at most 4 MiB and clears on deletion, reset,
+and animation edits.
 Large graphics or unused table entries may be rejected or evicted.
+
+Each terminal has a limit of 128 MiB of decoded sixel pixels and 4,096 live
+sixel images. The terminal reserves space before decoding. The screen,
+scrollback, and published frames share the same immutable pixels, and the
+reservation is released when the last reference goes away. Sixel admissions
+beyond the limit leave the current display and cursor intact while retaining
+shared palette definitions for later graphics. Reconnect keeps the budget for
+sixel pixels that survive in scrollback.
 
 DA1 includes attribute 4 and XTVERSION identifies `w11term <package-version>`.
 Both replies are tested as actual parser response bytes, alongside negotiated

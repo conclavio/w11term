@@ -12,12 +12,12 @@ use std::fmt::Write as _;
 use std::io::{BufWriter, Write};
 use std::num::NonZeroUsize;
 use std::sync::mpsc::{channel, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use terminfo::{Database, Value};
 use termwiz::input::KeyboardEncoding;
 use url::Url;
 use wezterm_bidi::ParagraphDirectionHint;
-use wezterm_cell::image::ImageData;
+use wezterm_cell::image::{ImageData, SixelBudget};
 use wezterm_cell::UnicodeVersion;
 use wezterm_escape_parser::csi::{
     Cursor, CursorStyle, CursorTabulationControl, DecPrivateMode, DecPrivateModeCode, Device, Edit,
@@ -585,6 +585,8 @@ pub struct TerminalState {
     parser_reply_writer: Option<BufWriter<Box<dyn std::io::Write + Send>>>,
 
     image_cache: lru::LruCache<[u8; 32], Arc<ImageData>>,
+    sixel_budget: SixelBudget,
+    sixel_cache: lru::LruCache<[u8; 32], Weak<ImageData>>,
     sixel_scrolls_right: bool,
 
     user_vars: HashMap<String, String>,
@@ -764,6 +766,11 @@ impl TerminalState {
         self.image_cache.iter().map(|(_, image)| image.len()).sum()
     }
 
+    /// Return the sixel bytes and images retained by this terminal and its snapshots.
+    pub fn sixel_image_usage(&self) -> (usize, usize) {
+        self.sixel_budget.usage()
+    }
+
     /// Constructs the terminal state.
     /// You generally want the `Terminal` struct rather than this one;
     /// Terminal contains and dereferences to `TerminalState`.
@@ -796,6 +803,7 @@ impl TerminalState {
         let color_map = default_color_map();
 
         let unicode_version = config.unicode_version();
+        let (sixel_bytes, sixel_images) = config.sixel_retained_image_limits();
 
         TerminalState {
             config,
@@ -871,6 +879,8 @@ impl TerminalState {
             writer: BufWriter::new(writer),
             parser_reply_writer: None,
             image_cache: lru::LruCache::new(NonZeroUsize::new(16).unwrap()),
+            sixel_budget: SixelBudget::new(sixel_bytes, sixel_images),
+            sixel_cache: lru::LruCache::new(NonZeroUsize::new(16).unwrap()),
             user_vars: HashMap::new(),
             kitty_img: Default::default(),
             inactive_kitty_img: Default::default(),

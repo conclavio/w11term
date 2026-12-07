@@ -1018,7 +1018,7 @@ impl TerminalState {
         let root_gap = durations[0];
         if remaining == 1 {
             *data = ImageDataType::Rgba8 {
-                data: frames.pop().unwrap(),
+                data: frames.pop().unwrap().into(),
                 width: *width,
                 height: *height,
                 hash: hashes[0],
@@ -1372,16 +1372,19 @@ impl TerminalState {
         );
 
         let source_data = match &*img {
-            ImageDataType::Rgba8 { data, .. } => data,
-            ImageDataType::AnimRgba8 { frames, .. } => &frames[source_index],
+            ImageDataType::Rgba8 { data, .. } => data.as_slice(),
+            ImageDataType::AnimRgba8 { frames, .. } => frames[source_index].as_slice(),
             _ => unreachable!("validated animation data"),
         };
-        let source = ImageBuffer::<Rgba<u8>, _>::from_raw(width, height, source_data.as_slice())
+        let source = ImageBuffer::<Rgba<u8>, _>::from_raw(width, height, source_data)
             .context("invalid source frame")?;
         let mut region = RgbaImage::new(w, h);
         region.copy_from(&*source.view(source_x, source_y, w, h), 0, 0)?;
         let (pixels, hash) = match &mut *img {
-            ImageDataType::Rgba8 { data, hash, .. } => (data, hash),
+            ImageDataType::Rgba8 { data, hash, .. } => (
+                data.owned_mut().context("expected mutable kitty frame")?,
+                hash,
+            ),
             ImageDataType::AnimRgba8 { frames, hashes, .. } => {
                 (&mut frames[target_index], &mut hashes[target_index])
             }
@@ -1422,8 +1425,12 @@ impl TerminalState {
                 width,
                 height,
                 ..
-            } => RgbaImage::from_vec(width, height, data)
-                .ok_or_else(|| anyhow::anyhow!("data isn't rgba8"))?,
+            } => RgbaImage::from_vec(
+                width,
+                height,
+                data.into_owned().context("expected owned kitty frame")?,
+            )
+            .context("data isn't rgba8")?,
             wat => anyhow::bail!("data isn't rgba8 {:?}", wat),
         };
 
@@ -1489,11 +1496,11 @@ impl TerminalState {
         if append {
             let mut new_frame = if let Some(base) = base_frame {
                 let base = match &*anim {
-                    ImageDataType::Rgba8 { data, .. } => data,
-                    ImageDataType::AnimRgba8 { frames, .. } => &frames[base as usize - 1],
+                    ImageDataType::Rgba8 { data, .. } => data.as_slice(),
+                    ImageDataType::AnimRgba8 { frames, .. } => frames[base as usize - 1].as_slice(),
                     _ => unreachable!("validated animation data"),
                 };
-                RgbaImage::from_vec(width, height, base.clone()).context("invalid base frame")?
+                RgbaImage::from_vec(width, height, base.to_vec()).context("invalid base frame")?
             } else {
                 RgbaImage::from_pixel(width, height, background_pixel)
             };
@@ -1502,6 +1509,7 @@ impl TerminalState {
             let new_hash = ImageDataType::hash_bytes(&new_data);
             match &mut *anim {
                 ImageDataType::Rgba8 { data, hash, .. } => {
+                    let data = data.owned_mut().context("expected mutable kitty frame")?;
                     let root_gap = self
                         .kitty_img
                         .playback
@@ -1530,7 +1538,11 @@ impl TerminalState {
         } else {
             let index = frame_no as usize - 1;
             let (data, hash, duration) = match &mut *anim {
-                ImageDataType::Rgba8 { data, hash, .. } => (data, hash, None),
+                ImageDataType::Rgba8 { data, hash, .. } => (
+                    data.owned_mut().context("expected mutable kitty frame")?,
+                    hash,
+                    None,
+                ),
                 ImageDataType::AnimRgba8 {
                     frames,
                     hashes,
