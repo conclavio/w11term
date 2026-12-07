@@ -1228,8 +1228,13 @@ impl server::Handler for Peer {
             } else {
                 selected
             };
+            let cpu = if mode == "multicore" {
+                "218.75%"
+            } else {
+                "23.75%"
+            };
             let usage = json!({
-                "ID": id, "CPUPerc": "23.75%", "MemUsage": "32MiB / 256MiB", "MemPerc": "12.50%",
+                "ID": id, "CPUPerc": cpu, "MemUsage": "32MiB / 256MiB", "MemPerc": "12.50%",
                 "NetIO": "20kB / 5kB", "BlockIO": "9kB / 3kB", "PIDs": "7"
             });
             s.data(c, serde_json::to_vec(&usage)?)?;

@@ -528,6 +528,7 @@ def check_image_consumers(tag, container, contents):
     try:
         docker("container", "start", peer)
         docker("container", "stop", "--timeout=0", peer)
+        docker("container", "wait", peer)
         output = docker("container", "ls", "--all", "--no-trunc",
                         "--filter", f"ancestor={pinned}", "--format", projection("list.gotmpl"))
         rows = [json.loads(line) for line in output.splitlines()]

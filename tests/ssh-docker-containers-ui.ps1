@@ -925,7 +925,9 @@ try {
         $usage -and $usage.Contains("Last sampled${dot}") -and $usage.Contains(" $offset") -and
             $usage.Contains("CPU${dot}23.75%") -and $usage.Contains('32MiB / 256MiB (12.50%)') -and
             $usage.Contains('20kB / 5kB') -and $usage.Contains('9kB / 3kB') -and
-            $usage.Contains("Processes and threads${dot}7")
+            $usage.Contains("Processes and threads${dot}7") -and
+            (Find-Element "CPU history${dot}Peak 23.75%") -and
+            (Find-Element "Memory limit usage history${dot}Peak 12.50%")
     }
     $usageMode = Join-Path $fixture 'docker-usage-mode'
     [IO.File]::WriteAllText($usageMode, 'hold')
@@ -938,6 +940,7 @@ try {
     $null = Wait-Until 'pause closes the running stats request and keeps the last reading' {
         $usage = Get-DockerDetails 'usage'
         $usage -and $usage.Contains("Paused${dot}") -and $usage.Contains('23.75%') -and
+            (Find-Element "CPU history${dot}Peak 23.75%") -and
             (Read-LiveLogTrace (Join-Path $fixture 'health-trace') | Where-Object { $_ -ceq "close $held" })
     }
     [IO.File]::WriteAllText($usageMode, 'replaced')
@@ -945,7 +948,11 @@ try {
     $null = Wait-Until 'usage refresh of a different Docker ID preserves the last verified reading' {
         $usage = Get-DockerDetails 'usage'
         $usage -and $usage.Contains('Docker no longer reports the selected container ID') -and
-            $usage.Contains('23.75%')
+            $usage.Contains('23.75%') -and (Find-Element "CPU history${dot}Peak 23.75%")
+    }
+    [IO.File]::WriteAllText($usageMode, 'multicore')
+    $null = Wait-Until 'Docker CPU history includes readings over 100 percent' {
+        Find-Element "CPU history${dot}Peak 218.75%"
     }
     Click-Docker 'Back to project containers'
     $null = Wait-Until 'return from inspection keeps the project filter' {
