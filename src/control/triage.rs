@@ -20,6 +20,7 @@ use crate::ssh::{
             capture as health_log,
             comparison::{CaptureRequest, CaptureSource, save_journal_archive},
         },
+        saved::docker_usage::{Scope as DockerUsageScope, Sort as DockerUsageSort},
         saved::history::{
             SavedHistory, SavedOomIncrease,
             oom::{latest_increase, select_increase},
@@ -822,6 +823,36 @@ impl Registry {
         } else {
             Ok(
                 json!({ "pane": pane, "connection_generation": connection_generation, "snapshot": report.document() }),
+            )
+        }
+    }
+
+    pub(super) async fn ssh_docker_usage_snapshot(
+        &self,
+        pane: u64,
+        generation: Option<NonZeroU64>,
+        scope: DockerUsageScope,
+        sort: DockerUsageSort,
+        output_file: Option<PathBuf>,
+    ) -> Result<Value> {
+        if let Some(path) = &output_file {
+            diagnostic_destination(path, "Docker usage snapshot")?;
+        }
+        let target = self.ssh_health_target(pane, generation).await?;
+        let connection_generation = target.connection_generation();
+        let report = target.capture_docker_usage(scope, sort).await?;
+        if let Some(path) = output_file {
+            let path = tokio::task::spawn_blocking(move || -> Result<_> {
+                crate::transcript::save_with(&path, false, |file| report.write(file))?;
+                Ok(path)
+            })
+            .await??;
+            Ok(
+                json!({ "pane": pane, "connection_generation": connection_generation, "snapshot_path": path }),
+            )
+        } else {
+            Ok(
+                json!({ "pane": pane, "connection_generation": connection_generation, "snapshot": report }),
             )
         }
     }

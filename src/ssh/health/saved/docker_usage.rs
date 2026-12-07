@@ -43,7 +43,7 @@ pub struct Endpoint {
     pub port: u16,
 }
 
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
     pub compose_project: Option<String>,
     pub compose_service: Option<String>,
@@ -60,9 +60,10 @@ impl Scope {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Sort {
+    #[default]
     Cpu,
     #[serde(rename = "memory_used")]
     Memory,

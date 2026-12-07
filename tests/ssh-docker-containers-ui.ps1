@@ -89,6 +89,69 @@ function Get-UsageRequests {
     Read-LiveLogTrace $trace | Where-Object { $_ -like '*docker container stats *' }
 }
 
+function Test-UsageCapture([int]$LocalPane) {
+    $rankingMode = Join-Path $fixture 'docker-ranking-mode'
+    $rankingTrace = Join-Path $fixture 'docker-ranking-trace'
+    $before = Join-Path $State 'docker-cli-before.json'
+    $after = Join-Path $State 'docker-cli-after.json'
+    $command = @('ssh-docker-usage-snapshot', '--pane', "$remote",
+        '--compose-project', 'edge-prod', '--filter', 'WEB', '--sort', 'memory')
+    $id = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
+    $peer = ('a' * 63) + '2'
+    [IO.File]::WriteAllText($rankingMode, 'unavailable')
+    try {
+        $inline = Control $command
+        $snapshot = $inline.snapshot
+        if ($inline.pane -ne $remote -or $inline.connection_generation -lt 1 -or
+            $snapshot.kind -cne 'w11term-docker-usage' -or $snapshot.schema_version -ne 1 -or
+            $snapshot.stale -or $snapshot.sort -cne 'memory_used' -or
+            $snapshot.scope.compose_project -cne 'edge-prod' -or $snapshot.scope.filter -cne 'WEB' -or
+            $snapshot.sampled_at -notmatch '[-+]\d{2}:\d{2}$' -or
+            $snapshot.reported_containers -ne 1 -or $snapshot.containers.Count -ne 2 -or
+            $snapshot.containers[0].id -cne $id -or $snapshot.containers[1].id -cne $peer -or
+            $null -ne $snapshot.containers[1].usage) {
+            throw 'Inline Docker capture lost its scope, exact IDs, missing reading, or client time zone'
+        }
+        $request = $command + @('--connection-generation', "$($inline.connection_generation)")
+        [IO.File]::WriteAllText($rankingMode, 'ok')
+        $saved = Control ($request + @('--output-file', $before))
+        if ($saved.snapshot_path -cne $before -or $saved.connection_generation -ne $inline.connection_generation) {
+            throw 'The Docker snapshot receipt lost the pinned generation or destination'
+        }
+        $original = [IO.File]::ReadAllText($before)
+        $savedSnapshot = $original | ConvertFrom-Json
+        if ($savedSnapshot.containers[0].id -cne $peer -or $savedSnapshot.containers[1].id -cne $id -or
+            $savedSnapshot.containers[1].usage.memory_used_bytes -ne 32MB) {
+            throw 'The saved Docker snapshot did not use the requested memory ranking'
+        }
+        $beforeRejected = @(Read-LiveLogTrace $rankingTrace).Count
+        $collision = & $Cli --pid $app.Id @request --output-file $before | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 1 -or $collision.ok -or [IO.File]::ReadAllText($before) -cne $original -or
+            @(Read-LiveLogTrace $rankingTrace).Count -ne $beforeRejected) {
+            throw 'An existing snapshot destination was overwritten or started a remote stats read'
+        }
+        $wrongGeneration = $inline.connection_generation + 1
+        $stale = & $Cli --pid $app.Id @command --connection-generation $wrongGeneration | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 1 -or $stale.ok -or @(Read-LiveLogTrace $rankingTrace).Count -ne $beforeRejected) {
+            throw 'The Docker capture accepted a different SSH connection generation'
+        }
+        [IO.File]::WriteAllText($rankingMode, 'live')
+        $null = Control ($request + @('--output-file', $after))
+        $check = & $Cli check-docker-usage $before $after --max-memory-increase-bytes 0 | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 2 -or $check.outcome -cne 'exceeded' -or
+            $check.checks[0].largest_increase.container_id -cne $id -or
+            $check.checks[0].largest_increase.increase -ne 32MB) {
+            throw 'The offline Docker check could not measure the change in the two CLI captures'
+        }
+        if (!(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
+            throw 'The background Docker capture changed the active PowerShell pane'
+        }
+        Assert-LiveShell 'shell-after-background-docker-capture/'
+    } finally {
+        [IO.File]::Delete($rankingMode)
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -1671,6 +1734,7 @@ try {
     $null = Wait-Until 'PowerShell becomes the active pane' { (Sessions | Where-Object id -eq $local).active }
     Wait-LiveLogClose $followTrace $channel
     if (Find-Element 'Container logs') { throw 'The old container log survived switching to PowerShell' }
+    Test-UsageCapture $local
     $null = Control @('focus-pane','--pane',"$remote")
     $null = Wait-Until 'returning to the original SSH pane restores its Health sidebar' {
         (Sessions | Where-Object id -eq $remote).active -and (Find-Element 'Inspect container web' $button)

@@ -2512,6 +2512,18 @@ Add `--compare-with AFTER` to either command to compare two saved SSH logs offli
 
 Use `w11term-cli compare-ssh-health BEFORE AFTER` to compare saved snapshots from the command line. One self-contained comparison file is also accepted as input. The default output is Markdown. Add `--changes-only` to keep just changed readings and coverage changes, or use `--format json` to create a self-contained file for the viewer. Use `--output-file PATH` to save to a new file.
 
+### Capture a Docker usage snapshot
+
+Use `ssh-docker-usage-snapshot` with an already connected SSH pane. The command reads the current container list and samples full container IDs on bounded SSH tool channels. It can use a background pane and leaves the active terminal and Health drawer alone.
+
+```powershell
+w11term-cli --pid 12345 ssh-docker-usage-snapshot --pane 7 --connection-generation 2 --compose-project edge --filter web --sort memory --output-file before.json
+```
+
+Use `--compose-project` to restrict the capture to an exact project, and `--compose-service` with a project to select the service replicas. The optional case-insensitive `--filter` matches all terms against the same container inventory fields as Health. The requested scope must match between 1 and 32 containers. Containers that return no stats are present with a missing usage reading. The default order is CPU usage, with `memory` and `memory-limit` also available through `--sort`.
+
+Without `--output-file`, the reply includes `result.snapshot`. Saving writes the same JSON format as **Save Docker usage snapshot…** to a new file and returns `result.snapshot_path`. Both replies include the pane and its connection generation. Direct control clients use `"verb":"ssh-docker-usage-snapshot"` with `pane`, optional `connection_generation`, `sort`, an absolute `output_file`, and an optional `scope` object with `filter`, `compose_project`, and `compose_service`. The wire sort values are `cpu`, `memory_used`, and `memory_limit`.
+
 ### Compare saved Docker usage
 
 Give `compare-docker-usage` two JSON snapshots from **Save Docker usage snapshot…** with the same recorded SSH endpoint. The command runs offline and matches rows by full container ID.

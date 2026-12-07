@@ -115,6 +115,17 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_file: Option<PathBuf>,
     },
+    SshDockerUsageSnapshot {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<NonZeroU64>,
+        #[serde(default)]
+        scope: crate::ssh::health::saved::docker_usage::Scope,
+        #[serde(default)]
+        sort: crate::ssh::health::saved::docker_usage::Sort,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_file: Option<PathBuf>,
+    },
     SshGroupHealthSnapshot {
         window_id: NonZeroU64,
         tab_id: NonZeroU64,
@@ -1911,6 +1922,22 @@ impl Registry {
                 self.ssh_health_snapshot(pane, connection_generation, scope, output_file)
                     .await
             }
+            Request::SshDockerUsageSnapshot {
+                pane,
+                connection_generation,
+                scope,
+                sort,
+                output_file,
+            } => {
+                self.ssh_docker_usage_snapshot(
+                    pane,
+                    connection_generation,
+                    scope,
+                    sort,
+                    output_file,
+                )
+                .await
+            }
             Request::SshGroupHealthSnapshot {
                 window_id,
                 tab_id,
@@ -3370,6 +3397,7 @@ async fn serve(
                 let is_wait = matches!(
                     r,
                     Request::SshHealthSnapshot { .. }
+                        | Request::SshDockerUsageSnapshot { .. }
                         | Request::SshGroupHealthSnapshot { .. }
                         | Request::SshHealthHistory { .. }
                         | Request::SshHealthLog { .. }
@@ -3777,6 +3805,7 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
         Duration::from_secs(match request {
             Request::OpenDiagnostic { .. } => DIAGNOSTIC_OPEN_TIMEOUT.as_secs() + 5,
             Request::SshHealthSnapshot { .. }
+            | Request::SshDockerUsageSnapshot { .. }
             | Request::SshProcessMemorySnapshot { .. }
             | Request::SshHealthHistory { .. }
             | Request::SshHealthServiceRuns { .. }

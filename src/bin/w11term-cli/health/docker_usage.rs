@@ -2,11 +2,14 @@ use super::{check_exit_code, offline};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     io::Write,
-    path::{Path, PathBuf},
+    path::{self, Path, PathBuf},
     process::ExitCode,
 };
-use w11term::ssh::health::saved::docker_usage::{
-    Archive, ArchiveView, Budget, Report, Selection, Sort,
+use w11term::{
+    control::Request,
+    ssh::health::saved::docker_usage::{
+        Archive, ArchiveView, Budget, Report, Scope, Selection, Sort,
+    },
 };
 
 pub(crate) const VERB: &str = "compare-docker-usage";
@@ -21,6 +24,72 @@ pub(crate) const CHECK_HELP: &str = concat!(
     "[--max-cpu-increase-pp N] [--max-memory-increase-bytes N] ",
     "[--max-memory-limit-increase-pp N] [--filter QUERY] [--output-file PATH]"
 );
+pub(crate) const CAPTURE_VERB: &str = "ssh-docker-usage-snapshot";
+pub(crate) const CAPTURE_HELP: &str = concat!(
+    "w11term-cli [--pid PID] ssh-docker-usage-snapshot --pane ID [--connection-generation N] ",
+    "[--compose-project NAME [--compose-service NAME]] [--filter QUERY] ",
+    "[--sort cpu|memory|memory-limit] [--output-file PATH]"
+);
+
+pub(crate) fn parse_capture(
+    mut args: impl Iterator<Item = String>,
+    mut pane: Option<u64>,
+) -> Result<Request> {
+    let (mut generation, mut output, mut sort, mut filter) = (None, None, None, None);
+    let mut scope = Scope::default();
+    while let Some(flag) = args.next() {
+        let value = args
+            .next()
+            .filter(|value| (flag == "--filter" || !value.is_empty()) && !value.starts_with("--"))
+            .with_context(|| format!("{flag} requires a value"))?;
+        let duplicate = match flag.as_str() {
+            "--pane" => pane
+                .replace(
+                    value
+                        .parse()
+                        .context("--pane requires a positive integer")?,
+                )
+                .is_some(),
+            "--connection-generation" => generation
+                .replace(
+                    value
+                        .parse()
+                        .context("--connection-generation requires a positive integer")?,
+                )
+                .is_some(),
+            "--compose-project" => scope.compose_project.replace(value).is_some(),
+            "--compose-service" => scope.compose_service.replace(value).is_some(),
+            "--filter" => filter.replace(value).is_some(),
+            "--sort" => sort.replace(parse_sort(&value)?).is_some(),
+            "--output-file" => output.replace(path::absolute(value)?).is_some(),
+            _ => bail!("unknown option {flag} for {CAPTURE_VERB}"),
+        };
+        ensure!(!duplicate, "specify {flag} only once");
+    }
+    ensure!(
+        scope.compose_service.is_none() || scope.compose_project.is_some(),
+        "--compose-service requires --compose-project"
+    );
+    scope.filter = filter.unwrap_or_default();
+    Ok(Request::SshDockerUsageSnapshot {
+        pane: pane
+            .filter(|&pane| pane > 0)
+            .context("Provide a positive --pane ID")?,
+        connection_generation: generation,
+        scope,
+        sort: sort.unwrap_or_default(),
+        output_file: output,
+    })
+}
+
+fn parse_sort(value: &str) -> Result<Sort> {
+    match value {
+        "cpu" => Ok(Sort::Cpu),
+        "memory" => Ok(Sort::Memory),
+        "memory-limit" => Ok(Sort::MemoryLimit),
+        _ => bail!("--sort requires cpu, memory, or memory-limit"),
+    }
+}
 
 fn input_paths(args: &[String]) -> Result<(&str, Option<&str>, &[String])> {
     let [first, rest @ ..] = args else {
@@ -78,13 +147,7 @@ pub(crate) fn compare(args: &[String], stdout: &mut dyn Write) -> Result<()> {
                 .as_str(),
         );
     }
-    let sort = match sort {
-        None => None,
-        Some("cpu") => Some(Sort::Cpu),
-        Some("memory") => Some(Sort::Memory),
-        Some("memory-limit") => Some(Sort::MemoryLimit),
-        _ => bail!("--sort requires cpu, memory, or memory-limit"),
-    };
+    let sort = sort.map(parse_sort).transpose()?;
     let Pair {
         reports: [before, after],
         paths,
