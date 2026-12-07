@@ -113,34 +113,43 @@ async fn raw_recording_viewer_uses_saved_grid_and_emits_only_title_alerts() {
     let source = Source::open_recording(path.clone()).unwrap();
     assert_eq!(source, Source::ViewRecording(path.clone()));
     let saved = crate::workspace::SavedSource::capture(&source, None).unwrap();
-    assert_eq!(saved.resolve(&Default::default()).unwrap(), source);
-    let pane = Session::start_view_recording_pane(path.clone(), TerminalSize::default());
-    assert_eq!(capture(&pane.input).await.bytes_received, 0);
-    pane.input
-        .send(Command::Resize(TerminalSize {
-            cols: 80,
-            rows: 24,
-            pixel_width: 800,
-            pixel_height: 480,
-            dpi: 96,
-        }))
-        .unwrap();
-    let frame = capture(&pane.input).await;
-    assert_eq!((frame.cols, frame.rows.len()), (37, 9));
+    let checked = saved.resolve(&Default::default()).unwrap();
+    assert!(matches!(&checked, Source::WorkspaceRecording(_)));
     assert_eq!(
-        (frame.size.pixel_width, frame.size.pixel_height),
-        (370, 180)
+        crate::workspace::SavedSource::capture(&checked, None).unwrap(),
+        saved
     );
-    assert!(frame.rows[8].as_str().starts_with("last row"));
-    assert_eq!(frame.title, "Viewer title");
-    assert!(!pane.remote_clipboard.writes_enabled());
-    let events = pane.events.since(0).events;
-    assert!(events.iter().any(|e| e.kind == "title"));
-    assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e.kind.as_str(), "bell" | "notification" | "sound"))
-    );
+    for pane in [
+        Session::start_view_recording_pane(path.clone(), TerminalSize::default()),
+        Session::start_configured(checked, TerminalSize::default(), true),
+    ] {
+        assert_eq!(capture(&pane.input).await.bytes_received, 0);
+        pane.input
+            .send(Command::Resize(TerminalSize {
+                cols: 80,
+                rows: 24,
+                pixel_width: 800,
+                pixel_height: 480,
+                dpi: 96,
+            }))
+            .unwrap();
+        let frame = capture(&pane.input).await;
+        assert_eq!((frame.cols, frame.rows.len()), (37, 9));
+        assert_eq!(
+            (frame.size.pixel_width, frame.size.pixel_height),
+            (370, 180)
+        );
+        assert!(frame.rows[8].as_str().starts_with("last row"));
+        assert_eq!(frame.title, "Viewer title");
+        assert!(!pane.remote_clipboard.writes_enabled());
+        let events = pane.events.since(0).events;
+        assert!(events.iter().any(|e| e.kind == "title"));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e.kind.as_str(), "bell" | "notification" | "sound"))
+        );
+    }
 
     std::fs::write(path.with_extension("vt.jsonl"), b"interrupted header").unwrap();
     assert!(Source::open_recording(path).is_err());

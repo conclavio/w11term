@@ -95,16 +95,25 @@ $review.result | ConvertTo-Json -Depth 100
 ```
 
 Export writes a new portable workspace JSON file. It refuses an existing destination. Inspect
-validates the file and returns the same layout and required SSH profile names as `get-workspace`,
-plus the absolute `file_path`. When a profile catalog is checked, `profile_check` gives its
-absolute `profiles_path` and sorted `missing_ssh_profiles`. The field is null when inspection
-skips the catalog.
+returns the absolute `file_path`, the layout summary and required SSH profile names, and the
+effective `recipe` with launch commands, executable arguments, and recording paths. When a profile
+catalog is checked, `profile_check` gives its absolute `profiles_path` and sorted
+`missing_ssh_profiles`. The field is null when inspection skips the catalog. Where it checks a
+catalog, inspection also returns `resolved_ssh_profiles` for the named profiles it found.
 
 Import first returns `applied: false`, a `review` token, and the validated `recipe` that would
 be saved. Review the local executable, arguments and working directory, recording paths, and
 any SSH startup commands or connection options in the recipe. `resolved_ssh_profiles` gives the
 target and ordered jump hosts for available referenced profiles. `profile_check` reports any
 missing profiles. The preview reads only the workspace file and the profile catalog.
+
+Inspect and import apply the same rules as the graphical review. Use a local SSH profile for
+custom routes or host-key lookup settings and for durable sessions. Inline file, agent, and
+saved SSH credentials become a password prompt. Inline sync approvals, forwards, group prompt
+patterns, and RustMUSH services are omitted. When a rule changes the recipe, `restrictions`
+describes the changes using `inline_credentials`, `inline_automatic_actions`, or
+`inline_game_integration`. Imports accept up to 64 tabs and 256 panes. A workspace recording and
+its sidecars must be regular files on a local drive when opened.
 
 Repeat the same command with `--review TOKEN` to save a new catalog entry. The token binds the
 source and destination paths, the name, the recipe after remapping, and the referenced profile

@@ -122,8 +122,8 @@ fn round_trips_a_workspace_between_catalogs_and_checks_profiles_offline() {
     assert_eq!(preview["tabs"][0]["layout"][0]["axis"], "columns");
     assert_eq!(preview["required_ssh_profiles"], json!(["logs", "primary"]));
     assert!(preview["profile_check"].is_null());
-    assert!(!preview.to_string().contains("private-local-argument"));
-    assert!(!preview.to_string().contains("shell working directory"));
+    assert_eq!(preview["recipe"], json!(&layout));
+    assert!(preview.get("resolved_ssh_profiles").is_none());
     assert!(!destination_store.path().exists());
 
     let profiles = destination.path().join("profiles.json");
@@ -148,6 +148,10 @@ fn round_trips_a_workspace_between_catalogs_and_checks_profiles_offline() {
         checked["profile_check"],
         json!({"profiles_path": profiles, "missing_ssh_profiles": ["logs"]})
     );
+    assert_eq!(
+        checked["resolved_ssh_profiles"]["primary"]["host"],
+        "test.example"
+    );
     assert!(!destination_store.path().exists());
 
     let import = ["import-workspace", "fleet ops.json"];
@@ -161,7 +165,7 @@ fn round_trips_a_workspace_between_catalogs_and_checks_profiles_offline() {
     );
     assert_eq!(review["tab_count"], 2);
     assert_eq!(review["pane_count"], 3);
-    assert_eq!(review["recipe"], json!(&layout));
+    assert_eq!(review["recipe"], preview["recipe"]);
     assert_eq!(
         review["recipe"]["tabs"][1]["layout"]["source"]["value"]["shell"],
         json!({
@@ -316,7 +320,6 @@ fn previews_and_imports_explicit_profile_mappings_without_changing_the_source_fi
     assert_eq!(preview["active_tab"], 1);
     assert_eq!(preview["tabs"][0]["focused_slot"], 2);
     assert_eq!(preview["tabs"][0]["layout"][1]["source"]["startup"], true);
-    assert!(!preview.to_string().contains("private-startup-command"));
     assert_eq!(
         preview["required_ssh_profiles"],
         json!(["Build here", "Later", "Logs here"])
@@ -350,6 +353,11 @@ fn previews_and_imports_explicit_profile_mappings_without_changing_the_source_fi
     assert_eq!(review["name"], "This desk");
     assert_eq!(review["profile_check"], preview["profile_check"]);
     assert_eq!(review["profile_remap"], preview["profile_remap"]);
+    assert_eq!(review["recipe"], preview["recipe"]);
+    assert_eq!(
+        review["resolved_ssh_profiles"],
+        preview["resolved_ssh_profiles"]
+    );
     assert_eq!(
         review["recipe"]["tabs"][0]["layout"]["first"]["source"]["value"],
         json!({
@@ -493,6 +501,63 @@ fn workspace_import_review_is_bound_to_the_recipe_name_profiles_and_paths() {
     assert_eq!(fs::read(&input).unwrap(), original);
     assert_eq!(fs::read(&other_input).unwrap(), original);
     assert_eq!(fs::read(&profiles).unwrap(), updated_settings);
+}
+
+#[test]
+fn inspects_and_saves_the_same_restricted_inline_ssh_recipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("portable.json");
+    let store = WorkspaceStore::new(dir.path().join("workspaces.json"));
+    let ssh: SshOptions = serde_json::from_value(json!({
+        "host": "shell.example.test",
+        "user": "ops",
+        "auth": "agent",
+        "agent_pipe": r"\\.\pipe\workspace-fixture-agent",
+        "dotfiles": {
+            "bundle": r"C:\workspace-fixtures\dotfiles.json",
+            "shell": "bash",
+            "host": "shell.example.test",
+            "user": "ops",
+            "port": 22,
+            "fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "home": "/home/ops"
+        }
+    }))
+    .unwrap();
+    let workspace = Workspace::capture([(&Layout::Leaf(1), 1)], 0, |_| {
+        Ok(SavedSource::Ssh(Box::new(ssh.clone())))
+    })
+    .unwrap();
+    WorkspaceFile::new("Portable".into(), workspace)
+        .export(&input)
+        .unwrap();
+    let original = fs::read(&input).unwrap();
+
+    let inspected = result(run(
+        dir.path(),
+        &["inspect-workspace-file", "portable.json"],
+    ));
+    let import = ["import-workspace", "portable.json"];
+    let review = result(run(dir.path(), &import));
+    assert_eq!(inspected["recipe"], review["recipe"]);
+    assert_eq!(inspected["restrictions"], review["restrictions"]);
+    assert!(!review["restrictions"].as_array().unwrap().is_empty());
+    let projected = &review["recipe"]["tabs"][0]["layout"]["source"]["value"];
+    assert_eq!(projected["host"], "shell.example.test");
+    assert_eq!(projected["user"], "ops");
+    assert_ne!(projected["auth"], "agent");
+    assert!(projected.get("agent_pipe").is_none());
+    assert!(projected.get("dotfiles").is_none());
+    assert!(!store.path().exists());
+
+    let saved = result(apply_review(dir.path(), &import, review_token(&review)));
+    assert_eq!(saved["applied"], true);
+    assert_eq!(saved["restrictions"], review["restrictions"]);
+    assert_eq!(
+        json!(store.entry("Portable").unwrap().layout),
+        review["recipe"]
+    );
+    assert_eq!(fs::read(input).unwrap(), original);
 }
 
 #[test]

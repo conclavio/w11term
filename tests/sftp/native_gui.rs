@@ -2170,6 +2170,19 @@ async fn native_workspace_file_opens_directly_into_import_review() {
         })
         .unwrap()
     };
+    let portable_layout = |profile: &str, authentication: Authentication| {
+        let mut inline = ssh.clone();
+        inline.host_key = None;
+        inline.set_authentication(authentication);
+        Workspace::capture([(&Layout::Leaf(1), 1), (&Layout::Leaf(2), 2)], 0, |pane| {
+            Ok(if pane == 1 {
+                SavedSource::SavedProfile(profile.into())
+            } else {
+                SavedSource::Ssh(Box::new(inline.clone()))
+            })
+        })
+        .unwrap()
+    };
     let store = WorkspaceStore::new(state.path().join("data").join("workspaces.json"));
     store.save("Startup desk", &layout("Test SSH")).unwrap();
     let startup = store.entry("Startup desk").unwrap().identity;
@@ -2183,15 +2196,18 @@ async fn native_workspace_file_opens_directly_into_import_review() {
         .unwrap(),
     )
     .unwrap();
-    WorkspaceFile::new("Portable cockpit".into(), layout("Old SSH"))
-        .export(&state.path().join("shared cockpit.json"))
-        .unwrap();
+    WorkspaceFile::new(
+        "Portable cockpit".into(),
+        portable_layout("Old SSH", Authentication::Agent),
+    )
+    .export(&state.path().join("shared cockpit.json"))
+    .unwrap();
 
     drive_gui("workspace-file-launch-ui.ps1", state.path());
     assert_eq!(transports.load(Ordering::Relaxed), 0);
     assert_eq!(
         store.entry("Reviewed cockpit").unwrap().layout,
-        layout("Test SSH")
+        portable_layout("Test SSH", Authentication::Password)
     );
     server.abort();
 }

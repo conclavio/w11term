@@ -1166,6 +1166,7 @@ pub enum Source {
     ViewRecording(PathBuf),
     TimedReplay(PathBuf),
     PausedReplay(PathBuf),
+    WorkspaceRecording(crate::recorder::WorkspaceRecording),
     Local(LocalOptions),
     Ssh(SshOptions),
 }
@@ -1192,6 +1193,22 @@ impl Source {
         }
     }
 
+    pub fn is_timed_replay(&self) -> bool {
+        self.recording_mode().is_some_and(|mode| mode.is_timed())
+    }
+
+    pub(crate) fn recording_mode(&self) -> Option<crate::recorder::WorkspaceRecordingMode> {
+        use crate::recorder::WorkspaceRecordingMode as Mode;
+        Some(match self {
+            Self::Replay(_) => Mode::Replay,
+            Self::ViewRecording(_) => Mode::View,
+            Self::TimedReplay(_) => Mode::Timed,
+            Self::PausedReplay(_) => Mode::Paused,
+            Self::WorkspaceRecording(recording) => recording.mode(),
+            Self::Demo | Self::Local(_) | Self::Ssh(_) => return None,
+        })
+    }
+
     pub fn color_scheme(&self) -> ColorScheme {
         match self {
             Self::Local(shell) => shell.color_scheme,
@@ -1200,7 +1217,8 @@ impl Source {
             | Self::Replay(_)
             | Self::ViewRecording(_)
             | Self::TimedReplay(_)
-            | Self::PausedReplay(_) => ColorScheme::default(),
+            | Self::PausedReplay(_)
+            | Self::WorkspaceRecording(_) => ColorScheme::default(),
         }
     }
 
@@ -1228,7 +1246,8 @@ impl Source {
             | Self::Replay(_)
             | Self::ViewRecording(_)
             | Self::TimedReplay(_)
-            | Self::PausedReplay(_) => ScrollbackLines::default(),
+            | Self::PausedReplay(_)
+            | Self::WorkspaceRecording(_) => ScrollbackLines::default(),
         }
     }
 }

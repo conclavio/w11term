@@ -81,6 +81,42 @@ async fn control(
 }
 
 #[tokio::test(start_paused = true)]
+async fn workspace_timed_recording_reopens_paused_with_its_local_index() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("workspace.vt");
+    let mut recording = Recorder::start_timed(&path, original_size()).unwrap();
+    advance(Duration::from_millis(20)).await;
+    recording.write(b"ready").unwrap();
+    advance(Duration::from_millis(20)).await;
+    recording.finish().unwrap();
+
+    let source = crate::workspace::SavedSource::PausedReplay(path)
+        .resolve(&Default::default())
+        .unwrap();
+    assert!(source.is_timed_replay());
+    let pane = Session::start_configured(source, TerminalSize::default(), true);
+    let paused = wait_for(&pane.input, |frame| {
+        frame.status.starts_with("Timed replay paused")
+    })
+    .await;
+    assert_eq!(paused.size, original_size());
+    assert_eq!(paused.bytes_received, 0);
+    assert_eq!(
+        control(&pane.input, ReplayAction::Step)
+            .await
+            .unwrap()
+            .position_us,
+        20_000
+    );
+    assert!(
+        capture(&pane.input).await.rows[0]
+            .as_str()
+            .starts_with("ready")
+    );
+    assert!(!pane.remote_clipboard.writes_enabled());
+}
+
+#[tokio::test(start_paused = true)]
 async fn timed_replay_restores_shared_sixel_pixels_at_the_recorded_time() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("sixel.vt");

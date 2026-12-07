@@ -1,7 +1,9 @@
 use super::*;
 use crate::workspace_window::shortcut;
 use std::{borrow::Cow, path::PathBuf};
-use w11term::workspace::{WorkspaceFile, WorkspaceIdentity};
+use w11term::workspace::{
+    WorkspaceFile, WorkspaceIdentity, WorkspaceImport, WorkspaceImportRestriction,
+};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -20,15 +22,47 @@ pub struct ImportDraft {
     name: String,
     layout: Workspace,
     summary: String,
+    restrictions: Vec<WorkspaceImportRestriction>,
     profiles: Option<Result<import_profiles::Draft, String>>,
 }
 
 impl ImportDraft {
+    fn open(path: PathBuf, profiles_path: &Path) -> anyhow::Result<Self> {
+        let WorkspaceImport {
+            name,
+            layout,
+            restrictions,
+        } = WorkspaceFile::open_for_import(&path)?;
+        let summary = review::summarize(&layout);
+        let profiles = layout.referenced_ssh_profiles().next().is_some().then(|| {
+            import_profiles::Draft::load(&layout, profiles_path)
+                .map_err(|error| format!("{error:#}"))
+        });
+        Ok(Self {
+            path,
+            name,
+            layout,
+            summary,
+            restrictions,
+            profiles,
+        })
+    }
+
     fn mapped_layout(&self) -> anyhow::Result<Cow<'_, Workspace>> {
         match &self.profiles {
             Some(Ok(review)) => review.mapped_layout(&self.layout),
             _ => Ok(Cow::Borrowed(&self.layout)),
         }
+    }
+
+    fn reviewed_layout(&self, profiles_path: &Path) -> anyhow::Result<Cow<'_, Workspace>> {
+        if let Some(review) = &self.profiles {
+            let review = review.as_ref().map_err(|error| {
+                anyhow::anyhow!("Could not review SSH profiles. Refresh SSH profiles. {error}")
+            })?;
+            review.check_current(profiles_path)?;
+        }
+        self.mapped_layout()
     }
 
     fn refresh_summary(&mut self) -> anyhow::Result<()> {
@@ -127,10 +161,7 @@ impl TerminalApp {
                 };
                 let name = draft.name.trim().to_owned();
                 let result = (|| -> anyhow::Result<search::Metadata> {
-                    if let Some(Ok(review)) = &draft.profiles {
-                        review.check_current(&profiles)?;
-                    }
-                    let layout = draft.mapped_layout()?;
+                    let layout = draft.reviewed_layout(&profiles)?;
                     let identity =
                         WorkspaceStore::open()?
                             .save_checked(&name, &layout, None, |identity| Ok(identity.clone()))?;
@@ -252,20 +283,7 @@ impl TerminalApp {
                     }
                     Ok(Some(match action {
                         Transfer::Import(profiles_path) => {
-                            let WorkspaceFile { name, layout, .. } = WorkspaceFile::open(&path)?;
-                            let summary = review::summarize(&layout);
-                            let profiles =
-                                layout.referenced_ssh_profiles().next().is_some().then(|| {
-                                    import_profiles::Draft::load(&layout, &profiles_path)
-                                        .map_err(|error| format!("{error:#}"))
-                                });
-                            Outcome::Import(ImportDraft {
-                                path,
-                                name,
-                                layout,
-                                summary,
-                                profiles,
-                            })
+                            Outcome::Import(ImportDraft::open(path, &profiles_path)?)
                         }
                         Transfer::Export(document) => {
                             document.export(&path)?;
@@ -302,7 +320,10 @@ pub(super) fn view(
             Err(error) => vec![KeyedView::new(
                 "profiles-error",
                 TextBlock::new()
-                    .text(format!("Could not load SSH profiles. {error}"))
+                    .text(format!(
+                        "Could not load SSH profiles. {}",
+                        review::visible_text(error)
+                    ))
                     .text_wrapping(TextWrapping::Wrap),
             )],
         };
@@ -319,6 +340,32 @@ pub(super) fn view(
     } else {
         View::empty()
     };
+    let restrictions = if draft.restrictions.is_empty() {
+        View::empty()
+    } else {
+        TextBlock::new()
+            .text(
+                draft
+                    .restrictions
+                    .iter()
+                    .map(|item| item.message())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+            .text_wrapping(TextWrapping::Wrap)
+            .into()
+    };
+    let visible_name = review::visible_text(&draft.name);
+    let name_preview = if visible_name == draft.name {
+        View::empty()
+    } else {
+        TextBlock::new()
+            .text(format!(
+                "Name with invisible characters shown · {visible_name}"
+            ))
+            .text_wrapping(TextWrapping::Wrap)
+            .into()
+    };
     ScrollViewer::new().content(
         StackPanel::new()
             .margin(24.0)
@@ -330,7 +377,7 @@ pub(super) fn view(
                     .text("Review imported workspace")
                     .font_size(24.0),
                 TextBlock::new()
-                    .text(diagnostics::safe_text(&draft.path.to_string_lossy()))
+                    .text(review::visible_text(&draft.path.to_string_lossy()))
                     .text_wrapping(TextWrapping::Wrap),
                 TextBox::new()
                     .automation_name("Imported workspace name")
@@ -338,11 +385,13 @@ pub(super) fn view(
                     .on_text_changed(ctx.callback(move |name| {
                         Message::Workspace(WorkspaceAction::Transfer(id, Action::Name(name)))
                     })),
+                name_preview,
                 TextBlock::new().text(format!(
                     "{} tabs · {} panes",
                     draft.layout.tabs.len(),
                     draft.layout.pane_count()
                 )),
+                restrictions,
                 profiles,
                 TextBlock::new()
                     .text(&draft.summary)
@@ -358,15 +407,80 @@ pub(super) fn view(
                             }))
                             .content("Cancel"),
                         Button::new()
-                            .is_enabled(!draft.name.trim().is_empty())
+                            .is_enabled(
+                                !draft.name.trim().is_empty()
+                                    && !draft.profiles.as_ref().is_some_and(Result::is_err),
+                            )
                             .on_click(ctx.callback(move |_| {
                                 Message::Workspace(WorkspaceAction::Transfer(id, Action::Save))
                             }))
                             .content("Save imported workspace"),
                     )),
                 TextBlock::new()
-                    .text(status)
+                    .text(review::visible_text(status))
                     .text_wrapping(TextWrapping::Wrap),
             )),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use w11term::pane_layout::Layout;
+
+    #[test]
+    fn import_draft_reviews_projected_inline_ssh_options_and_keeps_the_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("workspace.json");
+        let profiles = directory.path().join("profiles.json");
+        let ssh: SshOptions = serde_json::from_value(serde_json::json!({
+            "host": "example.test", "user": "ops", "auth": "agent"
+        }))
+        .unwrap();
+        let layout = Workspace::capture([(&Layout::Leaf(1), 1)], 0, |_| {
+            Ok(SavedSource::Ssh(Box::new(ssh.clone())))
+        })
+        .unwrap();
+        WorkspaceFile::new("SSH workspace".into(), layout)
+            .export(&path)
+            .unwrap();
+        let original = std::fs::read(&path).unwrap();
+
+        let draft = ImportDraft::open(path.clone(), &profiles).unwrap();
+        assert!(draft.summary.contains("ops@example.test:22"));
+        assert!(!draft.restrictions.is_empty());
+        let layout = draft.reviewed_layout(&profiles).unwrap();
+        let source = &layout.tabs[0].layout.panes().next().unwrap().source;
+        assert!(
+            matches!(source, SavedSource::Ssh(ssh) if !matches!(ssh.authentication, Authentication::Agent))
+        );
+        assert_eq!(std::fs::read(path).unwrap(), original);
+    }
+
+    #[test]
+    fn malformed_local_profile_catalog_requires_refresh_before_import_can_save() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("workspace.json");
+        let profiles = directory.path().join("profiles.json");
+        let layout = Workspace::capture([(&Layout::Leaf(1), 1)], 0, |_| {
+            Ok(SavedSource::SavedProfile("Saved SSH".into()))
+        })
+        .unwrap();
+        WorkspaceFile::new("SSH workspace".into(), layout)
+            .export(&path)
+            .unwrap();
+        std::fs::write(&profiles, "invalid profile catalog").unwrap();
+
+        let mut draft = ImportDraft::open(path, &profiles).unwrap();
+        assert!(draft.summary.contains("SSH profile Saved SSH"));
+        assert!(draft.reviewed_layout(&profiles).is_err());
+
+        std::fs::write(
+            &profiles,
+            r#"{"profiles":{"Saved SSH":{"host":"example.test","user":"ops","auth":"none"}}}"#,
+        )
+        .unwrap();
+        draft.refresh_profiles(&profiles).unwrap();
+        assert!(draft.reviewed_layout(&profiles).is_ok());
+    }
 }

@@ -56,8 +56,7 @@ enum Record {
     End,
 }
 
-fn read(path: &Path, tx: &mpsc::Sender<anyhow::Result<Record>>) -> anyhow::Result<()> {
-    let mut input = TimedReplay::open(path)?;
+fn read(mut input: TimedReplay, tx: &mpsc::Sender<anyhow::Result<Record>>) -> anyhow::Result<()> {
     let duration = input.duration();
     let mut current = input.next_event()?;
     let at = |entry: &Option<(Duration, ReplayEvent)>| entry.as_ref().map_or(duration, |e| e.0);
@@ -114,12 +113,24 @@ pub(super) struct Playback {
 
 impl Playback {
     pub fn open(path: PathBuf, start_paused: bool) -> Self {
+        Self::open_with(path, start_paused, TimedReplay::open)
+    }
+
+    pub fn open_workspace(path: PathBuf, start_paused: bool) -> Self {
+        Self::open_with(path, start_paused, TimedReplay::open_local)
+    }
+
+    fn open_with(
+        path: PathBuf,
+        start_paused: bool,
+        open: fn(&Path) -> anyhow::Result<TimedReplay>,
+    ) -> Self {
         let (tx, records) = mpsc::channel(1);
         let input = path.clone();
         let worker = std::thread::Builder::new()
             .name("vt-recording-reader".into())
             .spawn(move || {
-                if let Err(error) = read(&input, &tx) {
+                if let Err(error) = open(&input).and_then(|source| read(source, &tx)) {
                     let _ = tx.blocking_send(Err(error));
                 }
             });

@@ -92,7 +92,7 @@ impl TerminalApp {
                 anyhow::bail!("unknown terminal pane {pane}");
             };
             anyhow::ensure!(
-                !matches!(tab.source, Source::TimedReplay(_) | Source::PausedReplay(_)),
+                !tab.source.is_timed_replay(),
                 "The recording controls this pane’s grid during timed replay"
             );
             let visible = self.tabs.visible(id);

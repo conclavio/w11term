@@ -3,6 +3,28 @@ use diagnostics::safe_text;
 use std::fmt::Write as _;
 use w11term::pane_layout::Axis;
 
+pub(super) fn visible_text(text: &str) -> String {
+    let text = safe_text(text);
+    let mut visible = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\t'
+            | '\u{00ad}'
+            | '\u{034f}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200d}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{2060}'..='\u{2065}'
+            | '\u{206a}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{e0000}'..='\u{e007f}' => visible.extend(ch.escape_default()),
+            _ => visible.push(ch),
+        }
+    }
+    visible
+}
+
 pub(super) fn changes(saved: &Workspace, replacement: &Workspace) -> String {
     let mut lines = Vec::new();
     if saved.active_tab != replacement.active_tab {
@@ -37,7 +59,7 @@ pub(super) fn summarize(workspace: &Workspace) -> String {
         }
         let _ = write!(summary, "Tab {}", index + 1);
         if let Some(title) = &tab.title {
-            let _ = write!(summary, " · {}", safe_text(title.as_str()));
+            let _ = write!(summary, " · {}", visible_text(title.as_str()));
         }
         if index == workspace.active_tab {
             summary.push_str(" · Selected on open");
@@ -66,9 +88,9 @@ fn append_layout(
         SavedLayout::Leaf(pane) => {
             let _ = write!(summary, "Pane {}", pane.slot);
             if let Some(name) = &pane.pane_name {
-                let _ = write!(summary, " · {}", safe_text(name.as_str()));
+                let _ = write!(summary, " · {}", visible_text(name.as_str()));
             }
-            let _ = write!(summary, " · {}", safe_text(&describe(&pane.source)));
+            let _ = write!(summary, " · {}", visible_text(&describe(&pane.source)));
             if pane.slot == focused {
                 summary.push_str(" · Focused pane");
             }
@@ -194,6 +216,36 @@ mod tests {
             "Build output · SSH profile Build SSH · Directory /srv/build · Startup command make watch · Focused pane · Text size 17"
         ));
         assert!(details.contains("      Bottom · Pane 3"));
+    }
+
+    #[test]
+    fn layout_review_visibly_escapes_unicode_separators_and_format_characters() {
+        let ssh = serde_json::from_value(serde_json::json!({
+            "host": "example.test", "user": "ops", "auth": "none"
+        }))
+        .unwrap();
+        let mut workspace = Workspace::capture_panes([(&Layout::Leaf(1), 1)], 0, |_| {
+            Ok((
+                SavedSource::Startup {
+                    connection: Box::new(SavedSource::SavedProfile("Build SSH".into())),
+                    launch: SshStartup::new(
+                        &ssh,
+                        "/srv/build".into(),
+                        "printf\t'hello\u{200d}\u{e0061}'".into(),
+                    )?,
+                },
+                Some("Pane\u{2029}details".to_owned().try_into().unwrap()),
+                None,
+            ))
+        })
+        .unwrap();
+        workspace.tabs[0].title = Some("Tab\u{2028}details".to_owned().try_into().unwrap());
+
+        let details = summarize(&workspace);
+        assert!(details.contains(r"Tab\u{2028}details"));
+        assert!(details.contains(r"Pane\u{2029}details"));
+        assert!(details.contains(r"Startup command printf\t'hello\u{200d}\u{e0061}'"));
+        assert_eq!(details.lines().count(), 2);
     }
 
     #[test]
