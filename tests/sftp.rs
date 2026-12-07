@@ -623,6 +623,7 @@ impl server::Handler for Peer {
         if self.root.join("live-log-trace").is_file()
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("exec env LC_ALL=C ")
+            && !command.starts_with("exec env LC_ALL=C docker events ")
         {
             let docker = command.contains("docker container logs ");
             let invocation = command
@@ -1295,6 +1296,103 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if self.root.join("docker-compose-activity").is_file()
+            && let Ok(command) = std::str::from_utf8(command)
+            && let Some(options) = command.strip_prefix(
+                "LC_ALL=C docker events --since=1h --until=-1s --filter=type=container ",
+            )
+            && let Some(options) =
+                options.strip_prefix("--filter 'label=com.docker.compose.project=edge-prod' ")
+        {
+            let scope = if options.starts_with("--format ") {
+                "project"
+            } else if options
+                .starts_with("--filter 'label=com.docker.compose.service=worker' --format ")
+            {
+                "worker"
+            } else {
+                s.channel_failure(c)?;
+                return Ok(());
+            };
+            trace_live_log(&self.root, &format!("compose-activity {c} {scope}"))?;
+            let events = fs::read(self.root.join("docker-compose-activity"))?;
+            s.channel_success(c)?;
+            s.data(c, events)?;
+            s.exit_status_request(c, 0)?;
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if self.root.join("docker-activity-live-output").is_file()
+            && let Ok(command) = std::str::from_utf8(command)
+            && let Some((window, compose_worker)) = ["15m", "1h", "24h"].into_iter().find_map(|window| {
+                let options = command.strip_prefix(&format!("exec env LC_ALL=C docker events --since={window} "))?;
+                if options.starts_with("--format ") {
+                    Some((window, false))
+                } else if options.starts_with(
+                    "--filter=type=container --filter 'label=com.docker.compose.project=edge-prod' --filter 'label=com.docker.compose.service=worker' --format "
+                ) {
+                    Some((window, true))
+                } else {
+                    None
+                }
+            })
+        {
+            if command.contains("--until")
+                || !command.contains(r#"index .Actor.Attributes "name""#)
+                || command.contains("{{json .Actor.Attributes}}")
+            {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            let fixture = if compose_worker {
+                trace_live_log(&self.root, &format!("compose-activity-follow {c} {window} worker"))?;
+                "docker-compose-activity"
+            } else {
+                trace_live_log(&self.root, &format!("activity-follow {c} {window}"))?;
+                "docker-activity"
+            };
+            s.channel_success(c)?;
+            let root = self.root.clone();
+            let output = root.join(format!("{fixture}-live-output"));
+            let replay = fs::read(root.join(fixture))?;
+            let handle = s.handle();
+            tokio::spawn(async move {
+                let closed = format!("close {c}");
+                let Ok(mut lines) = fs::read(&output) else {
+                    return;
+                };
+                let mut sent = lines.len();
+                let mut first = replay;
+                first.push(b'\n');
+                first.append(&mut lines);
+                if handle.data(c, first).await.is_err() {
+                    return;
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(45), async {
+                    loop {
+                        if fs::read_to_string(root.join("live-log-trace"))
+                            .is_ok_and(|trace| trace.lines().any(|line| line == closed))
+                        {
+                            break;
+                        }
+                        if let Ok(bytes) = fs::read(&output)
+                            && let Some(extra) = bytes.get(sent..).filter(|extra| !extra.is_empty())
+                        {
+                            if handle.data(c, extra.to_vec()).await.is_err() {
+                                break;
+                            }
+                            sent = bytes.len();
+                        }
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                })
+                .await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if self.root.join("docker-events-mode").is_file()
             && let Ok(command) = std::str::from_utf8(command)
             && command.starts_with("LC_ALL=C docker events --since=")
@@ -1663,9 +1761,15 @@ impl server::Handler for Peer {
             && let Ok(command) = std::str::from_utf8(command)
             && let Some((name, arguments)) = if command
                 .starts_with("LC_ALL=C docker image inspect --format ")
-                && command.ends_with(&format!(" -- {id}"))
             {
-                Some(("docker-image", id.clone()))
+                if command.ends_with(&format!(" -- {id}")) {
+                    Some(("docker-image", id.clone()))
+                } else {
+                    fs::read_to_string(self.root.join("docker-image-untagged-id"))
+                        .ok()
+                        .filter(|id| command.ends_with(&format!(" -- {id}")))
+                        .map(|id| ("docker-image-untagged", id))
+                }
             } else if command.starts_with(&format!(
                 "LC_ALL=C docker container ls --all --no-trunc --filter 'ancestor={id}' --format "
             )) {
@@ -1807,15 +1911,24 @@ impl server::Handler for Peer {
                     "LC_ALL=C docker network ls --no-trunc --format ",
                 ),
                 ("volumes", "LC_ALL=C docker volume ls --format "),
+                (
+                    "images",
+                    "LC_ALL=C docker image ls --no-trunc --digests --format ",
+                ),
             ]
             .into_iter()
             .find(|(_, operation)| command.starts_with(operation))
             && let Ok(mode) = fs::read_to_string(self.root.join(format!("docker-{kind}-mode")))
         {
-            if !command.contains("com.docker.compose.project")
-                || command.contains(".Labels")
-                || (kind == "volumes" && !command.contains("com.docker.compose.volume"))
-            {
+            let projected_fields = match kind {
+                "images" => command.contains(".Digest") && command.contains(".Repository"),
+                "volumes" => {
+                    command.contains("com.docker.compose.project")
+                        && command.contains("com.docker.compose.volume")
+                }
+                _ => command.contains("com.docker.compose.project"),
+            };
+            if !projected_fields || command.contains(".Labels") || command.contains(".Config") {
                 s.channel_failure(c)?;
                 return Ok(());
             }
@@ -1877,6 +1990,50 @@ impl server::Handler for Peer {
             }
             let bytes = serde_json::to_vec(&reply)?;
             let release = self.root.join("docker-network-release");
+            s.channel_success(c)?;
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, bytes).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-compose-resources-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("LC_ALL=C docker container inspect --format ")
+            && command.contains("\"network_ids\"")
+        {
+            let ids = fs::read_to_string(self.root.join("docker-compose-config-ids"))?;
+            if !command.ends_with(&format!(
+                " -- {}",
+                ids.lines().collect::<Vec<_>>().join(" ")
+            )) || command.contains("\"Source\"")
+                || command.contains(".Env")
+            {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            trace_live_log(&self.root, &format!("compose-resources {c} {mode}"))?;
+            let bytes = if mode == "invalid" {
+                b"malformed project attachments\n".to_vec()
+            } else {
+                fs::read(self.root.join("docker-compose-resources"))?
+            };
+            let release = self.root.join("docker-compose-resources-release");
             s.channel_success(c)?;
             let handle = s.handle();
             tokio::spawn(async move {

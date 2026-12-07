@@ -1,19 +1,20 @@
 use super::*;
 use std::num::NonZeroU32;
 use w11term::ssh::health::{
-    COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, ComposeConfiguration,
-    ComposeConfigurationSource, ComposeLogFailure, ComposeLogSource, Container, ContainerDetails,
-    ContainerEvent, ContainerEventsWindow, ContainerHealthCheck, ContainerHealthChecks,
-    ContainerId, ContainerProcess, ContainerProcesses, ContainerRestartChange,
-    ContainerRestartPolicy, ContainerUsage, DockerBuildCacheDiskUsage, DockerContainerDiskUsage,
-    DockerDiskUsage, DockerEvent, DockerImageConsumers, DockerImageDetails, DockerImageDiskUsage,
-    DockerImageId, DockerNetworkDetails, DockerNetworkId, DockerNetworkRow, DockerVolumeDetails,
-    DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeRow, DockerVolumeTarget, HostJournal,
-    InvocationId, JOURNAL_LINES, Journal, JournalBoot, JournalBootId, JournalFilter,
-    JournalServices, JournalSeverity, LogFollow, LogFollowState, LogRange, ProcessDetails, Service,
-    ServiceDependency, ServiceDetails, ServiceEnablement, ServiceMainProcess, ServiceRunList,
-    ServiceUnit, SystemdTimer, SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget,
-    TimerUnit,
+    COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, ComposeActivityScope,
+    ComposeConfiguration, ComposeConfigurationSource, ComposeLogFailure, ComposeLogSource,
+    ComposeResourceUse, ComposeResources, Container, ContainerDetails, ContainerEvent,
+    ContainerEventsWindow, ContainerHealthCheck, ContainerHealthChecks, ContainerId,
+    ContainerProcess, ContainerProcesses, ContainerRestartChange, ContainerRestartPolicy,
+    ContainerUsage, DockerBuildCacheDiskUsage, DockerContainerDiskUsage, DockerDiskUsage,
+    DockerEvent, DockerEventResource, DockerImageConsumers, DockerImageDetails,
+    DockerImageDiskUsage, DockerImageId, DockerImageRow, DockerNetworkDetails, DockerNetworkId,
+    DockerNetworkRow, DockerVolumeDetails, DockerVolumeDiskUsage, DockerVolumeName,
+    DockerVolumeRow, DockerVolumeTarget, HostJournal, InvocationId, JOURNAL_LINES, Journal,
+    JournalBoot, JournalBootId, JournalFilter, JournalServices, JournalSeverity, LogFollow,
+    LogFollowState, LogRange, ProcessDetails, Service, ServiceDependency, ServiceDetails,
+    ServiceEnablement, ServiceMainProcess, ServiceRunList, ServiceUnit, SystemdTimer,
+    SystemdTimerDetails, SystemdTimerList, Target, TimerControlTarget, TimerUnit,
 };
 
 mod boots;
@@ -296,6 +297,7 @@ pub enum Action {
     Page(usize),
     ComposeProjects(Arc<()>, compose_projects::Action),
     OpenComposeConfiguration(Arc<()>),
+    OpenComposeResources(Arc<()>),
     ComposeConfigurationPage(Arc<()>, usize),
     OpenComposeLocation(Arc<()>, compose_configuration::Location),
     OpenDockerDiskUsage(Arc<()>),
@@ -303,7 +305,9 @@ pub enum Action {
     OpenDockerCatalog(Arc<()>, docker_catalog::Kind),
     DockerCatalog(Arc<()>, docker_catalog::Edit),
     OpenDockerActivity(Arc<()>),
+    OpenComposeActivity(Arc<()>),
     DockerActivity(Arc<()>, docker_activity::Edit),
+    FollowDockerActivity(Arc<()>),
     OpenComposeLogs(Arc<()>, String),
     Log(Arc<()>, InventoryTarget),
     Inspect(Arc<()>, InventoryTarget),
@@ -368,12 +372,14 @@ pub enum Data {
     DockerDiskUsage(DockerDiskUsage),
     DockerNetworks(Vec<DockerNetworkRow>),
     DockerVolumes(Vec<DockerVolumeRow>),
+    DockerImages(Vec<DockerImageRow>),
     DockerActivity(Vec<DockerEvent>),
     DockerContainerDiskUsage(DockerContainerDiskUsage),
     DockerImageDiskUsage(DockerImageDiskUsage),
     DockerVolumeDiskUsage(DockerVolumeDiskUsage),
     DockerBuildCacheDiskUsage(DockerBuildCacheDiskUsage),
     ComposeConfiguration(ComposeConfiguration),
+    ComposeResources(ComposeResources),
     ProcessService(ServiceUnit),
     Details(inspection::Details),
     MainProcess(Box<ProcessDetails>),
@@ -427,12 +433,14 @@ enum Request {
     DockerDiskUsage,
     DockerNetworks,
     DockerVolumes,
-    DockerActivity(ContainerEventsWindow),
+    DockerImages,
+    DockerActivity(ContainerEventsWindow, Option<ComposeActivityScope>),
     DockerContainerDiskUsage,
     DockerImageDiskUsage,
     DockerVolumeDiskUsage,
     DockerBuildCacheDiskUsage,
     ComposeConfiguration(String),
+    ComposeResources(String),
     JournalServices(LogRange, Option<JournalBootId>),
     Log(LogSource, Option<LogRange>),
     JournalBoots,
@@ -479,8 +487,11 @@ impl Request {
             Self::DockerVolumes => target
                 .docker_volumes_blocking(canceled)
                 .map(Data::DockerVolumes),
-            Self::DockerActivity(window) => target
-                .docker_activity_blocking(window, canceled)
+            Self::DockerImages => target
+                .docker_images_blocking(canceled)
+                .map(Data::DockerImages),
+            Self::DockerActivity(window, scope) => target
+                .activity_blocking(window, scope.as_ref(), canceled)
                 .map(Data::DockerActivity),
             Self::DockerContainerDiskUsage => target
                 .docker_container_disk_usage_blocking(canceled)
@@ -497,6 +508,9 @@ impl Request {
             Self::ComposeConfiguration(project) => target
                 .compose_configuration_blocking(&project, canceled)
                 .map(Data::ComposeConfiguration),
+            Self::ComposeResources(project) => target
+                .compose_resources_blocking(&project, canceled)
+                .map(Data::ComposeResources),
             Self::JournalServices(range, boot) => target
                 .journal_services_blocking(range, boot, canceled)
                 .map(Data::JournalServices),
@@ -959,6 +973,19 @@ impl Browser {
         self.compose_projects.is_some() && self.compose_project().is_none()
     }
 
+    fn compose_project_panel_source(&self) -> Option<&str> {
+        if self.listing()
+            && self.inspection.is_none()
+            && !self.pending()
+            && !self.shows_compose_services()
+            && self.compose_service().is_none()
+        {
+            self.compose_project()
+        } else {
+            None
+        }
+    }
+
     fn shows_compose_services(&self) -> bool {
         self.compose_projects
             .as_ref()
@@ -1091,8 +1118,8 @@ impl Browser {
             disk_usage.title()
         } else if let Some(catalog) = &self.docker_catalog {
             catalog.title()
-        } else if self.docker_activity.is_some() {
-            "Docker activity"
+        } else if let Some(activity) = &self.docker_activity {
+            activity.title()
         } else if self.compose_configuration.is_some() {
             "Compose configuration"
         } else if self.is_process_service() {
@@ -1475,8 +1502,8 @@ impl Browser {
                 disk_usage.inspection_back_label().into()
             } else if let Some(catalog) = &self.docker_catalog {
                 catalog.inspection_back_label().into()
-            } else if self.docker_activity.is_some() {
-                "Back to Docker activity".into()
+            } else if let Some(activity) = &self.docker_activity {
+                activity.inspection_back_label().into()
             } else if self.listing() {
                 if self.compose_project().is_some() {
                     self.compose_containers_back_label().into()
@@ -1499,8 +1526,8 @@ impl Browser {
             disk_usage.back_label().into()
         } else if let Some(catalog) = &self.docker_catalog {
             catalog.back_label().into()
-        } else if self.docker_activity.is_some() {
-            "Back to containers".into()
+        } else if let Some(activity) = &self.docker_activity {
+            activity.back_label().into()
         } else if self.compose_configuration.is_some() {
             "Back to project containers".into()
         } else if self.listing() && self.shows_compose_index() {
@@ -1711,12 +1738,14 @@ impl Browser {
                 | Request::DockerDiskUsage
                 | Request::DockerNetworks
                 | Request::DockerVolumes
-                | Request::DockerActivity(_)
+                | Request::DockerImages
+                | Request::DockerActivity(..)
                 | Request::DockerContainerDiskUsage
                 | Request::DockerImageDiskUsage
                 | Request::DockerVolumeDiskUsage
                 | Request::DockerBuildCacheDiskUsage
                 | Request::ComposeConfiguration(_)
+                | Request::ComposeResources(_)
                 | Request::Timers { .. }
                 | Request::InspectTimer(_)
                 | Request::CalendarOccurrences(_) => None,
@@ -1961,30 +1990,51 @@ impl Browser {
             };
             let project = project.to_owned();
             let visit = self.visit.clone();
+            let activity_visit = self.visit.clone();
             body.push(KeyedView::new(
-                "project-logs",
-                Button::new()
-                    .style(ButtonStyle::Subtle)
-                    .automation_name(log_label)
-                    .horizontal_alignment(HorizontalAlignment::Left)
-                    .is_enabled(!self.pending() && (1..=COMPOSE_LOG_CONTAINERS).contains(&count))
-                    .on_click(ctx.callback(move |_| {
-                        message(Action::OpenComposeLogs(visit.clone(), project.clone()))
-                    }))
-                    .content(title),
+                "project-logs-activity",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((
+                        Button::new()
+                            .style(ButtonStyle::Subtle)
+                            .automation_name(log_label)
+                            .is_enabled(
+                                !self.pending() && (1..=COMPOSE_LOG_CONTAINERS).contains(&count),
+                            )
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::OpenComposeLogs(visit.clone(), project.clone()))
+                            }))
+                            .content(title),
+                        Button::new()
+                            .style(ButtonStyle::Subtle)
+                            .automation_name("Compose activity")
+                            .is_enabled(!self.pending())
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::OpenComposeActivity(activity_visit.clone()))
+                            }))
+                            .content("Activity"),
+                    )),
             ));
             if service.is_none() {
-                let visit = self.visit.clone();
-                body.push(KeyedView::new(
-                    "project-configuration",
+                let panel = |label, action: fn(Arc<()>) -> Action| {
+                    let visit = self.visit.clone();
                     Button::new()
                         .style(ButtonStyle::Subtle)
-                        .horizontal_alignment(HorizontalAlignment::Left)
                         .is_enabled(!self.pending())
-                        .on_click(ctx.callback(move |_| {
-                            message(Action::OpenComposeConfiguration(visit.clone()))
-                        }))
-                        .content("Configuration sources"),
+                        .on_click(ctx.callback(move |_| message(action(visit.clone()))))
+                        .content(label)
+                };
+                body.push(KeyedView::new(
+                    "project-configuration-resources",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(6.0)
+                        .children((
+                            panel("Configuration sources", Action::OpenComposeConfiguration),
+                            panel("Resources", Action::OpenComposeResources),
+                        )),
                 ));
             }
             if count > COMPOSE_LOG_CONTAINERS {
@@ -2072,7 +2122,11 @@ impl Browser {
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
                         .spacing(6.0)
-                        .children((disk_usage, activity)),
+                        .children((
+                            catalog_button(docker_catalog::Kind::Image, "Images", "Docker images"),
+                            disk_usage,
+                            activity,
+                        )),
                 )),
             ));
         }
@@ -2340,6 +2394,9 @@ impl TerminalApp {
         if let Action::Document(visit, log::Action::StartFollow) = &action {
             return self.follow_health_log(visit, ctx);
         }
+        if let Action::FollowDockerActivity(visit) = &action {
+            return self.follow_docker_activity(visit, ctx);
+        }
         if let Action::OpenUnitFile(visit, path) = &action {
             return self.open_health_unit_file(visit, path, ctx);
         }
@@ -2470,6 +2527,8 @@ impl TerminalApp {
                     inspection.open_image_consumers(&visit);
                 } else if let Some(disk_usage) = &mut browser.docker_disk_usage {
                     disk_usage.open_image_consumers(&visit);
+                } else if let Some(catalog) = &mut browser.docker_catalog {
+                    catalog.open_image_consumers(&visit);
                 }
             }
             Action::EditContainerRestartPolicy(visit, edit)
@@ -2594,15 +2653,19 @@ impl TerminalApp {
             }
             Action::OpenComposeConfiguration(visit)
                 if Arc::ptr_eq(&visit, &browser.visit)
-                    && browser.listing()
-                    && browser.inspection.is_none()
-                    && !browser.pending()
-                    && !browser.shows_compose_services()
-                    && browser.compose_service().is_none()
-                    && let Some(project) = browser.compose_project() =>
+                    && let Some(project) = browser.compose_project_panel_source() =>
             {
                 browser.compose_configuration =
                     Some(compose_configuration::Panel::new(project.to_owned()));
+                browser.visit = Arc::new(());
+            }
+            Action::OpenComposeResources(visit)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && let Some(project) = browser.compose_project_panel_source() =>
+            {
+                browser.docker_catalog = Some(docker_catalog::Panel::from_compose_project(
+                    project.to_owned(),
+                ));
                 browser.visit = Arc::new(());
             }
             Action::ComposeConfigurationPage(visit, page)
@@ -2641,15 +2704,41 @@ impl TerminalApp {
             Action::OpenDockerActivity(visit)
                 if Arc::ptr_eq(&visit, &browser.visit) && browser.can_open_docker_views() =>
             {
-                browser.docker_activity = Some(docker_activity::History::new());
+                browser.docker_activity = Some(docker_activity::History::new(None));
+                browser.visit = Arc::new(());
+            }
+            Action::OpenComposeActivity(visit)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.listing()
+                    && browser.inspection.is_none()
+                    && !browser.pending()
+                    && !browser.shows_compose_services()
+                    && let Some(project) = browser.compose_project()
+                    && let Some(scope) =
+                        ComposeActivityScope::new(project, browser.compose_service()) =>
+            {
+                browser.docker_activity = Some(docker_activity::History::new(Some(scope)));
                 browser.visit = Arc::new(());
             }
             Action::DockerActivity(visit, edit)
                 if browser.inspection.is_none()
+                    && browser.docker_catalog.is_none()
                     && let Some(activity) = &mut browser.docker_activity =>
             {
-                if let Some((id, name)) = activity.edit(&visit, edit, browser.pending.is_some()) {
-                    browser.inspect_peer(id, name);
+                if let Some((resource, name)) =
+                    activity.edit(&visit, edit, browser.pending.is_some())
+                {
+                    use docker_catalog::Id;
+                    let id = match resource {
+                        DockerEventResource::Container(id) => {
+                            browser.inspect_peer(id, name);
+                            return;
+                        }
+                        DockerEventResource::Network(id) => Id::Network(id),
+                        DockerEventResource::Image(id) => Id::Image(id),
+                        DockerEventResource::CurrentVolume(name) => Id::Volume(name),
+                    };
+                    browser.docker_catalog = Some(docker_catalog::Panel::from_activity(id, name));
                 }
             }
             Action::DockerDiskUsage(visit, edit)
@@ -2872,7 +2961,7 @@ impl TerminalApp {
                     log.update(&visit, action, ctx);
                 }
             }
-            Action::SaveOomEvidence(_) => (),
+            Action::SaveOomEvidence(_) | Action::FollowDockerActivity(_) => (),
             Action::Finished(ticket, result) => {
                 let Some(pending) = browser
                     .pending
@@ -2963,12 +3052,14 @@ impl TerminalApp {
                         | Data::DockerDiskUsage(_)
                         | Data::DockerNetworks(_)
                         | Data::DockerVolumes(_)
+                        | Data::DockerImages(_)
                         | Data::DockerActivity(_)
                         | Data::DockerContainerDiskUsage(_)
                         | Data::DockerImageDiskUsage(_)
                         | Data::DockerVolumeDiskUsage(_)
                         | Data::DockerBuildCacheDiskUsage(_)
                         | Data::ComposeConfiguration(_)
+                        | Data::ComposeResources(_)
                         | Data::Details(_)
                         | Data::ContainerUsage(_)
                         | Data::ContainerHealthChecks(_)
@@ -3200,6 +3291,40 @@ impl TerminalApp {
         }
     }
 
+    fn follow_docker_activity(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
+        let Some((browser, connection)) =
+            self.health.inventory.as_ref().zip(self.health.connection)
+        else {
+            return;
+        };
+        let Some((window, scope)) = browser
+            .docker_activity
+            .as_ref()
+            .filter(|_| browser.inspection.is_none() && browser.docker_catalog.is_none())
+            .and_then(|activity| {
+                activity
+                    .follow_window(visit, browser.pending())
+                    .map(|window| (window, activity.scope()))
+            })
+        else {
+            return;
+        };
+        let result = self
+            .health_log_session()
+            .filter(|session| session.pane_id == connection.pane)
+            .context("The selected SSH pane changed")
+            .and_then(|session| session.health_target(connection.generation))
+            .map(|target| target.follow_activity(window, scope));
+        if let Some(activity) = self
+            .health
+            .inventory
+            .as_mut()
+            .and_then(|browser| browser.docker_activity.as_mut())
+        {
+            activity.start_follow(result, ctx);
+        }
+    }
+
     pub(super) fn reconcile_inventory(
         &mut self,
         connection: Connection,
@@ -3210,6 +3335,9 @@ impl TerminalApp {
         };
         if let Some(log) = &mut browser.log {
             log.poll_follow();
+        }
+        if let Some(activity) = &mut browser.docker_activity {
+            activity.poll_follow();
         }
         let Some(request) = browser.next_request() else {
             return;
@@ -3234,6 +3362,10 @@ impl TerminalApp {
                     timers.finish(&request, Err(error.to_string()));
                 } else if let Some(disk_usage) = &mut browser.docker_disk_usage {
                     disk_usage.finish(&request, Err(error.to_string()));
+                } else if let Some(catalog) = &mut browser.docker_catalog {
+                    catalog.finish(&request, Err(error.to_string()));
+                } else if let Some(activity) = &mut browser.docker_activity {
+                    activity.finish(&request, Err(error.to_string()));
                 } else if let Some(configuration) = &mut browser.compose_configuration {
                     configuration.finish(Err(error.to_string()));
                 } else if loading_boots {

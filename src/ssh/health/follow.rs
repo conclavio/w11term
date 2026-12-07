@@ -52,6 +52,12 @@ pub struct LogFollow {
     updates: watch::Receiver<LogFollowUpdate>,
 }
 
+#[derive(Clone, Copy)]
+enum FollowMode {
+    Text { combined: bool },
+    JsonLines,
+}
+
 impl LogFollow {
     pub fn poll(&mut self) -> Option<LogFollowUpdate> {
         match self.updates.has_changed() {
@@ -79,20 +85,24 @@ impl Target {
         command: String,
         combined: bool,
     ) -> LogFollow {
-        self.follow_with_rate(operation, command, combined, None)
+        self.follow_with_rate(operation, command, FollowMode::Text { combined }, None)
+    }
+
+    pub(super) fn follow_json_lines(self, operation: &'static str, command: String) -> LogFollow {
+        self.follow_with_rate(operation, command, FollowMode::JsonLines, None)
     }
 
     fn follow_with_rate(
         self,
         operation: &'static str,
         command: String,
-        combined: bool,
+        mode: FollowMode,
         rate: Option<Arc<Mutex<Rate>>>,
     ) -> LogFollow {
         let (follow, canceled, mut output) = Output::channel();
         super::super::NETWORK.spawn(async move {
             let result = self
-                .run_follow(operation, command, combined, canceled, &mut output, rate)
+                .run_follow(operation, command, mode, canceled, &mut output, rate)
                 .await;
             let state = match result {
                 Ok(()) => LogFollowState::Ended,
@@ -107,7 +117,7 @@ impl Target {
         self,
         operation: &'static str,
         command: String,
-        combined: bool,
+        mode: FollowMode,
         mut cancel: oneshot::Receiver<()>,
         output: &mut Output,
         rate: Option<Arc<Mutex<Rate>>>,
@@ -130,7 +140,7 @@ impl Target {
             biased;
             _ = &mut cancel => (true, Ok(())),
             _ = lease.changed() => (true, Err(anyhow::anyhow!("The selected SSH connection closed or changed"))),
-            result = stream(channel, operation, command, combined, deadline, output, rate.as_deref()) => (false, result),
+            result = stream(channel, operation, command, mode, deadline, output, rate.as_deref()) => (false, result),
         };
         if interrupted || result.is_err() {
             // Stop a quiet server-side process as well as retiring the SSH channel.
@@ -145,7 +155,7 @@ async fn stream(
     channel: &mut Channel<client::Msg>,
     operation: &str,
     command: String,
-    combined: bool,
+    mode: FollowMode,
     start_deadline: Instant,
     output: &mut Output,
     shared_rate: Option<&Mutex<Rate>>,
@@ -159,7 +169,10 @@ async fn stream(
     let mut exit_status = None;
     let mut eof = false;
     let mut rate = Rate::new();
-    let mut stdout = LineBuffer::default();
+    let mut stdout = LineBuffer {
+        json_lines: matches!(mode, FollowMode::JsonLines),
+        ..LineBuffer::default()
+    };
     // Project streams show timestamped Docker stderr as log data. Untimestamped
     // CLI diagnostics are reported through that container's follow status.
     let mut stderr = LineBuffer {
@@ -190,7 +203,7 @@ async fn stream(
                 rate.consume(shared_rate, data.len())?;
                 diagnostic
                     .extend_from_slice(&data[..data.len().min(MAX_DIAGNOSTIC - diagnostic.len())]);
-                if combined {
+                if matches!(mode, FollowMode::Text { combined: true }) {
                     stderr.input(&data, &mut output.tail);
                 }
             }
@@ -320,6 +333,7 @@ struct LineBuffer {
     bytes: Vec<u8>,
     shortened: bool,
     require_timestamp: bool,
+    json_lines: bool,
 }
 
 impl LineBuffer {
@@ -345,7 +359,16 @@ impl LineBuffer {
 
     fn push(&mut self, tail: &mut Tail) {
         let line = self.bytes.strip_suffix(b"\r").unwrap_or(&self.bytes);
-        if !self.require_timestamp || super::log_snapshot::text::leading_timestamp(line).is_some() {
+        if self.json_lines {
+            // Structured output is sanitized after decoding. Text escaping here
+            // could insert escapes that are invalid within JSON strings.
+            match std::str::from_utf8(line) {
+                Ok(text) if !self.shortened => tail.push(text.into(), false),
+                _ => tail.push(Arc::from(""), true),
+            }
+        } else if !self.require_timestamp
+            || super::log_snapshot::text::leading_timestamp(line).is_some()
+        {
             let line = String::from_utf8_lossy(line);
             let mut text = crate::triage_comparison::display_output(&line);
             if self.shortened {
@@ -445,5 +468,27 @@ mod tests {
         rate.window -= Duration::from_secs(2);
         assert!(rate.charge(7).is_ok());
         assert_eq!(rate.bytes, 7);
+    }
+
+    #[test]
+    fn json_lines_keep_wire_text_and_mark_invalid_utf8_or_oversized_records() {
+        let record = "{\"name\":\"test\u{202e}event\"}";
+        let mut tail = Tail::default();
+        let mut buffer = LineBuffer {
+            json_lines: true,
+            ..LineBuffer::default()
+        };
+        let (start, end) = record.as_bytes().split_at(15);
+        buffer.input(start, &mut tail);
+        assert!(tail.lines.is_empty());
+        buffer.input(end, &mut tail);
+        buffer.input(b"\r\n\xff\n", &mut tail);
+        buffer.input(&vec![b'a'; MAX_LINE + 1], &mut tail);
+        buffer.input(b"\n", &mut tail);
+        assert_eq!(
+            tail.lines.iter().map(AsRef::as_ref).collect::<Vec<&str>>(),
+            [record, "", ""]
+        );
+        assert!(tail.shortened);
     }
 }

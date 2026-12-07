@@ -23,15 +23,17 @@ pub use block_io::{
 pub use change::{ChangeOutcome, ControlAction, ControlAction as ServiceAction};
 pub use disk::{RemotePath, Usage as DiskUsage};
 pub use docker::{
-    COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, ComposeConfiguration,
-    ComposeConfigurationSource, ComposeLogFailure, ComposeLogSnapshot, ComposeLogSource, Container,
-    ContainerDetails, ContainerDiskRow, ContainerEvent, ContainerEventsWindow,
-    ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
+    COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, ComposeActivityScope,
+    ComposeConfiguration, ComposeConfigurationSource, ComposeLogFailure, ComposeLogSnapshot,
+    ComposeLogSource, ComposeResourceUse, ComposeResources, Container, ContainerDetails,
+    ContainerDiskRow, ContainerEvent, ContainerEventsWindow, ContainerHealthCheck,
+    ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
     ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerBuildCacheDiskUsage,
-    DockerContainerDiskUsage, DockerDiskUsage, DockerEvent, DockerImageConsumers,
-    DockerImageDetails, DockerImageDiskUsage, DockerImageId, DockerNetworkDetails,
-    DockerNetworkEndpoint, DockerNetworkId, DockerNetworkRow, DockerVolumeDetails,
-    DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeRow, DockerVolumeTarget, ImageDiskRow,
+    DockerContainerDiskUsage, DockerDiskUsage, DockerEvent, DockerEventResource,
+    DockerImageConsumers, DockerImageDetails, DockerImageDiskUsage, DockerImageId, DockerImageRow,
+    DockerNetworkDetails, DockerNetworkEndpoint, DockerNetworkId, DockerNetworkRow,
+    DockerVolumeDetails, DockerVolumeDiskUsage, DockerVolumeName, DockerVolumeRow,
+    DockerVolumeTarget, ImageDiskRow,
 };
 pub use follow::{LogFollow, LogFollowSnapshot, LogFollowState, LogFollowUpdate};
 pub use journal_boots::{JournalBoot, JournalBootId};
