@@ -605,6 +605,47 @@ try {
             $networks -and $networks.Contains("bridge${dot}172.17.0.2")
     }
     Assert-LiveShell 'shell-during-docker-inspection/'
+    $filesystemMode = Join-Path $fixture 'docker-filesystem-mode'
+    if (Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'filesystem-changes *' }) {
+        throw 'Ordinary Docker details read filesystem changes'
+    }
+    Click-Docker 'Container filesystem changes'
+    $null = Wait-Until 'filesystem changes wait on a separate SSH tool channel' {
+        (Find-Element "Reading Docker filesystem changes$([char]0x2026)") -and
+            (Read-LiveLogTrace $followTrace | Where-Object { $_ -like 'filesystem-changes * hold *' })
+    }
+    Assert-LiveShell 'shell-during-docker-filesystem-changes/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-filesystem-release'), '')
+    $escapedChangePath = '/data/new file\nD forged'
+    $null = Wait-Until 'Docker shows all change kinds and the newline path remains one entry' {
+        (Find-Element '4 of 4 filesystem changes') -and (Find-Element $escapedChangePath) -and
+            (Find-Element '/data/settings.conf') -and (Find-Element '/old/removed.cfg')
+    }
+    Select-NativeComboItem 'Filesystem change type' 'Added' -Close
+    $null = Wait-Until 'filtering by change kind keeps the two added paths' {
+        (Find-Element '2 of 4 filesystem changes') -and !(Find-Element '/data/settings.conf')
+    }
+    $filesystemFilter = Find-Element 'Filter container filesystem changes'
+    $filesystemFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('/DATA/')
+    $null = Wait-Until 'the path and kind filters combine' {
+        (Find-Element '1 of 4 filesystem changes') -and (Find-Element $escapedChangePath) -and
+            !(Find-Element '/tmp/other.txt')
+    }
+    [IO.File]::WriteAllText($filesystemMode, 'replaced')
+    Click-Docker 'Refresh filesystem changes'
+    $null = Wait-Until 'a container replacement during the read retains the previous filtered result' {
+        (Find-Element '1 of 4 filesystem changes') -and (Find-Element $escapedChangePath) -and
+            ((Get-NativeTextLabels) -like "Previous result${dot}*Docker no longer reports the selected container ID*")
+    }
+    [IO.File]::WriteAllText($filesystemMode, 'empty')
+    Click-Docker 'Refresh filesystem changes'
+    $null = Wait-Until 'a successful empty refresh replaces the previous results' {
+        (Find-Element '0 of 0 filesystem changes') -and !(Find-Element $escapedChangePath)
+    }
+    Click-Docker 'Back to container details'
+    $null = Wait-Until 'back from filesystem changes restores the same inspector' {
+        Find-Element 'Container filesystem changes' $button
+    }
     $healthTrace = Join-Path $fixture 'docker-health-trace'
     if (Read-LiveLogTrace $healthTrace) { throw 'Ordinary Docker details read probe output' }
     Click-Docker 'Health checks'

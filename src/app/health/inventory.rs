@@ -19,6 +19,7 @@ use w11term::ssh::health::{
 use w11term::ssh::health::{
     ComposeDependencies, ComposeDependency, ComposeDependencyReplica, ComposeReplicaSummary,
 };
+use w11term::ssh::health::{ContainerFilesystemChange, FilesystemChangeKind};
 
 mod boots;
 mod compose_configuration;
@@ -27,6 +28,7 @@ mod compose_projects;
 mod container_consumers;
 mod container_details;
 mod container_events;
+mod container_filesystem_changes;
 mod container_health;
 mod container_image;
 mod container_network;
@@ -331,6 +333,8 @@ pub enum Action {
     SelectContainerHealthCheck(Arc<()>, usize),
     OpenContainerEvents(Arc<()>),
     ContainerEventsWindow(Arc<()>, ContainerEventsWindow),
+    OpenContainerFilesystemChanges(Arc<()>),
+    ContainerFilesystemChanges(Arc<()>, container_filesystem_changes::Edit),
     OpenContainerProcesses(Arc<()>),
     ContainerProcesses(Arc<()>, container_processes::Edit),
     OpenContainerNetwork(Arc<()>, DockerNetworkId),
@@ -395,6 +399,7 @@ pub enum Data {
     ContainerUsage(Option<Box<ContainerUsage>>),
     ContainerHealthChecks(Box<ContainerHealthChecks>),
     ContainerEvents(Vec<ContainerEvent>),
+    ContainerFilesystemChanges(Vec<ContainerFilesystemChange>),
     ContainerProcesses(Box<ContainerProcesses>),
     ContainerNetwork(Box<DockerNetworkDetails>),
     ContainerVolume(Box<DockerVolumeDetails>),
@@ -465,6 +470,7 @@ enum Request {
     ContainerUsage(ContainerId),
     ContainerHealthChecks(ContainerId),
     ContainerEvents(ContainerId, ContainerEventsWindow),
+    ContainerFilesystemChanges(ContainerId),
     ContainerProcesses(ContainerId),
     ContainerNetwork(DockerNetworkId),
     ContainerVolume(DockerVolumeTarget),
@@ -564,6 +570,9 @@ impl Request {
             Self::ContainerEvents(id, window) => target
                 .container_events_blocking(id, window, canceled)
                 .map(Data::ContainerEvents),
+            Self::ContainerFilesystemChanges(id) => target
+                .container_filesystem_changes_blocking(id, canceled)
+                .map(Data::ContainerFilesystemChanges),
             Self::ContainerProcesses(id) => target
                 .container_processes_blocking(id, canceled)
                 .map(|snapshot| Data::ContainerProcesses(Box::new(snapshot))),
@@ -1784,6 +1793,7 @@ impl Browser {
                 | Request::ContainerUsage(_)
                 | Request::ContainerHealthChecks(_)
                 | Request::ContainerEvents(..)
+                | Request::ContainerFilesystemChanges(_)
                 | Request::ContainerProcesses(_)
                 | Request::ContainerNetwork(_)
                 | Request::ContainerVolume(_)
@@ -2520,6 +2530,18 @@ impl TerminalApp {
                     inspection.open_container_processes(&visit);
                 }
             }
+            Action::OpenContainerFilesystemChanges(visit)
+                if !browser.pending() && browser.action_review.is_none() =>
+            {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.open_container_filesystem_changes(&visit);
+                }
+            }
+            Action::ContainerFilesystemChanges(visit, edit) => {
+                if let Some(inspection) = &mut browser.inspection {
+                    inspection.edit_container_filesystem_changes(&visit, edit);
+                }
+            }
             Action::ContainerProcesses(visit, edit) => {
                 if let Some(inspection) = &mut browser.inspection {
                     inspection.edit_container_processes(&visit, edit);
@@ -3130,6 +3152,7 @@ impl TerminalApp {
                         | Data::ContainerUsage(_)
                         | Data::ContainerHealthChecks(_)
                         | Data::ContainerEvents(_)
+                        | Data::ContainerFilesystemChanges(_)
                         | Data::ContainerProcesses(_)
                         | Data::ContainerNetwork(_)
                         | Data::ContainerVolume(_)

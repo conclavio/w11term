@@ -12,6 +12,7 @@ mod compose_resources;
 mod container_disk_usage;
 mod disk_usage;
 mod events;
+mod filesystem_changes;
 mod health;
 mod image;
 mod image_disk_usage;
@@ -37,6 +38,7 @@ pub use disk_usage::DockerDiskUsage;
 pub use events::{
     ComposeActivityScope, ContainerEvent, ContainerEventsWindow, DockerEvent, DockerEventResource,
 };
+pub use filesystem_changes::{ContainerFilesystemChange, FilesystemChangeKind};
 pub use health::{ContainerHealthCheck, ContainerHealthChecks};
 pub use image::{DockerImageConsumers, DockerImageDetails, DockerImageId, DockerImageRow};
 pub use image_disk_usage::{DockerImageDiskUsage, ImageDiskRow};

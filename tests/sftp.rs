@@ -1239,6 +1239,63 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if command.starts_with(b"/bin/sh -c '# w11term-docker-filesystem-v1")
+            && let Ok(mode) = fs::read_to_string(self.root.join("docker-filesystem-mode"))
+        {
+            let id = fs::read_to_string(self.root.join("docker-id"))?;
+            let probe = include_str!("../src/ssh/health/docker/filesystem_changes.sh")
+                .replace('\'', "'\\''");
+            let expected = format!("/bin/sh -c '{probe}' w11term-docker-filesystem {id}");
+            if command != expected.as_bytes() {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            trace_live_log(&self.root, &format!("filesystem-changes {c} {mode} {id}"))?;
+            let body = if mode == "hold" {
+                fs::read(self.root.join("docker-filesystem-changes"))?
+            } else {
+                b"[]".to_vec()
+            };
+            let mut response = format!(
+                "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                body.len(),
+            )
+            .into_bytes();
+            response.extend(body);
+            let release = self.root.join("docker-filesystem-release");
+            s.channel_success(c)?;
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, response).await;
+                if mode == "replaced" {
+                    let _ = handle
+                        .extended_data(
+                            c,
+                            1,
+                            b"Docker no longer reports the selected container ID\n".to_vec(),
+                        )
+                        .await;
+                }
+                let _ = handle
+                    .exit_status_request(c, u32::from(mode == "replaced"))
+                    .await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if command.starts_with(b"/bin/sh -c '# w11term-health-docker-processes-v1")
             && let Ok(mode) = fs::read_to_string(self.root.join("docker-processes-mode"))
         {

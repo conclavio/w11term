@@ -8619,6 +8619,18 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     )
     .unwrap();
     fs::write(root.join("docker-processes-mode"), "hold").unwrap();
+    fs::write(root.join("docker-filesystem-mode"), "hold").unwrap();
+    fs::write(
+        root.join("docker-filesystem-changes"),
+        json!([
+            {"Path": "/data/new file\nD forged", "Kind": 1},
+            {"Path": "/tmp/other.txt", "Kind": 1},
+            {"Path": "/data/settings.conf", "Kind": 0},
+            {"Path": "/old/removed.cfg", "Kind": 2},
+        ])
+        .to_string(),
+    )
+    .unwrap();
     fs::write(root.join("docker-processes-trace"), []).unwrap();
     let network_id = "b".repeat(64);
     let unused_network_id = format!("{}c", "b".repeat(63));
@@ -9080,6 +9092,18 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
     expected.sort_unstable();
     assert_eq!(queries, expected);
     let live = fs::read_to_string(root.join("live-log-trace")).unwrap();
+    let filesystem_calls: Vec<_> = live
+        .lines()
+        .filter_map(|line| line.strip_prefix("filesystem-changes "))
+        .map(|line| {
+            let (channel, rest) = line.split_once(' ').unwrap();
+            let (mode, id) = rest.split_once(' ').unwrap();
+            assert_ne!(channel, shell);
+            assert_eq!(id, selected);
+            mode
+        })
+        .collect();
+    assert_eq!(filesystem_calls, ["hold", "replaced", "empty"]);
     let mut followed = Vec::new();
     for entry in live
         .lines()

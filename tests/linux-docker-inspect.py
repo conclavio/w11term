@@ -31,6 +31,19 @@ def fixture_image(directory):
             b"    }\n"
             b"    return fclose(file) == EOF ? 2 : 0;\n"
             b"  }\n"
+            b"  if (argc > 1 && strcmp(argv[1], \"--filesystem-changes\") == 0) {\n"
+            b"    FILE *file = fopen(\"/fixture-base\", \"ab\");\n"
+            b"    if (!file || fputs(\"changed\", file) < 0 || fclose(file) == EOF) return 2;\n"
+            b"    if (unlink(\"/fixture-obsolete\") != 0) return 2;\n"
+            b"    file = fopen(\"/new file\\nD fake path\", \"wb\");\n"
+            b"    if (!file || fclose(file) == EOF) return 2;\n"
+            b"    for (int i = 0; i < 96; ++i) {\n"
+            b"      char path[64]; snprintf(path, sizeof(path), \"/fixture-added-%03d\", i);\n"
+            b"      file = fopen(path, \"wb\");\n"
+            b"      if (!file || fclose(file) == EOF) return 2;\n"
+            b"    }\n"
+            b"    return 0;\n"
+            b"  }\n"
             b"  if (argc > 1 && strcmp(argv[1], \"--wait\") != 0) {\n"
             b"    puts(\"probe stdout\"); fputs(\"probe stderr\\n\", stderr); return 1;\n"
             b"  }\n"
@@ -43,6 +56,11 @@ def fixture_image(directory):
     contents = io.BytesIO()
     with tarfile.open(fileobj=contents, mode="w") as archive:
         archive.add(binary, arcname="fixture")
+        for name in ("fixture-base", "fixture-obsolete"):
+            baseline = b"image baseline"
+            entry = tarfile.TarInfo(name)
+            entry.size = len(baseline)
+            archive.addfile(entry, io.BytesIO(baseline))
     return contents.getvalue()
 
 
@@ -345,6 +363,33 @@ def check_container_disk_usage(directory, tag):
         assert set(written) == {"id", "name", "image", "state", "status", "size"}, written
 
 
+def check_container_filesystem_changes(tag):
+    probe = Path(__file__).resolve().parents[1] / "src/ssh/health/docker/filesystem_changes.sh"
+    with ExitStack() as cleanup:
+        target = docker("container", "create", tag, "/fixture")
+        cleanup.callback(docker, "container", "rm", "--force", target)
+        docker("container", "start", target)
+        docker("container", "exec", target, "/fixture", "--filesystem-changes")
+        for state in ("running", "exited"):
+            if state == "exited":
+                docker("container", "stop", "--timeout=0", target)
+            reply = subprocess.check_output(["sh", probe, target], timeout=15)
+            header, delimiter, body = reply.partition(b"\r\n\r\n")
+            assert delimiter and header.startswith(b"HTTP/1.0 200 ") and len(body) > 2048, header
+            changes = {row["Path"]: row["Kind"] for row in json.loads(body)}
+            assert changes["/fixture-base"] == 0, changes
+            assert changes["/new file\nD fake path"] == 1 and "/fake path" not in changes, changes
+            assert changes["/fixture-obsolete"] == 2, changes
+            assert all(changes.get(f"/fixture-added-{i:03}") == 1 for i in range(96)), changes
+
+        name = uuid.uuid4().hex + uuid.uuid4().hex
+        substitute = docker("container", "create", "--name", name, tag, "/fixture")
+        cleanup.callback(docker, "container", "rm", "--force", substitute)
+        rejected = subprocess.run(["sh", probe, name], capture_output=True, timeout=15)
+        assert rejected.returncode and rejected.stdout == b"", rejected
+        assert b"Docker no longer reports the selected container ID" in rejected.stderr, rejected
+
+
 def check_image_disk_usage(tag, container):
     template = Path(__file__).resolve().parents[1] / "src/ssh/health/docker/image_disk_usage.gotmpl"
     projection = "".join(line.strip() for line in template.read_text().splitlines())
@@ -645,6 +690,7 @@ def main():
                 check_disk_usage()
                 check_build_cache_disk_usage(directory)
                 check_container_disk_usage(directory, tag)
+                check_container_filesystem_changes(tag)
                 check_image_disk_usage(tag, container)
                 check_image_consumers(tag, container, contents)
                 check_compose_inventory(directory, tag, container)
