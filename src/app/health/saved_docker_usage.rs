@@ -21,11 +21,18 @@ impl Snapshot {
     fn open(path: PathBuf) -> anyhow::Result<Self> {
         let report = Report::open(&path)?;
         let sampled_at = report.sampled_at()?;
-        Ok(Self { path, sampled_at, report })
+        Ok(Self {
+            path,
+            sampled_at,
+            report,
+        })
     }
 
     fn captured(&self) -> String {
-        self.sampled_at.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S %:z").to_string()
+        self.sampled_at
+            .with_timezone(&Local)
+            .format("%Y-%m-%d %H:%M:%S %:z")
+            .to_string()
     }
 }
 
@@ -217,9 +224,16 @@ fn usage_summary(row: &Row) -> String {
     row.usage.as_ref().map_or_else(
         || "No usage reported".into(),
         |reading| {
-            let cpu = reading.cpu_basis_points.map_or_else(|| "Unavailable".into(), format_percent);
-            let memory = reading.memory_limit_basis_points.map_or_else(|| "Unavailable".into(), format_percent);
-            format!("CPU {cpu} · Memory {} ({memory})", diagnostics::safe_text(&reading.memory_display))
+            let cpu = reading
+                .cpu_basis_points
+                .map_or_else(|| "Unavailable".into(), format_percent);
+            let memory = reading
+                .memory_limit_basis_points
+                .map_or_else(|| "Unavailable".into(), format_percent);
+            format!(
+                "CPU {cpu} · Memory {} ({memory})",
+                diagnostics::safe_text(&reading.memory_display)
+            )
         },
     )
 }
@@ -234,7 +248,11 @@ fn controls(
     let filter_visit = visit.clone();
     let sort_visit = visit.clone();
     let labels = if compare {
-        ["Largest CPU change", "Largest memory change", "Largest memory limit change"]
+        [
+            "Largest CPU change",
+            "Largest memory change",
+            "Largest memory limit change",
+        ]
     } else {
         Sort::OPTIONS.map(|(_, label)| label)
     };
@@ -255,7 +273,7 @@ fn controls(
             ComboBox::new()
                 .automation_name("Sort saved Docker usage")
                 .horizontal_alignment(HorizontalAlignment::Left)
-                    .items_source(labels)
+                .items_source(labels)
                 .selected_index(Sort::OPTIONS.iter().position(|(option, _)| *option == sort))
                 .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                     index.map_or(Message::ControlIdle, |index| {
@@ -335,7 +353,8 @@ impl TerminalApp {
         match action {
             Action::Loaded(ticket, result) => {
                 if let Ok(Some(loaded)) = &result {
-                    self.diagnostic_control.set_comparison(&ticket, loaded.after.is_some());
+                    self.diagnostic_control
+                        .set_comparison(&ticket, loaded.after.is_some());
                 }
                 self.diagnostic_control.finish(&ticket, &result);
                 let Some(saved::ViewState::DockerUsage(State::Loading(pending, comparison))) =
@@ -354,7 +373,11 @@ impl TerminalApp {
                             ctx,
                         );
                         if let Some(after) = &loaded.after {
-                            self.remember_diagnostic(Kind::DockerUsageSnapshot, [after.path.clone()], ctx);
+                            self.remember_diagnostic(
+                                Kind::DockerUsageSnapshot,
+                                [after.path.clone()],
+                                ctx,
+                            );
                             self.remember_diagnostic_comparison(
                                 Kind::DockerUsageSnapshot,
                                 [vec![loaded.before.path.clone()], vec![after.path.clone()]],
@@ -363,12 +386,19 @@ impl TerminalApp {
                         }
                         Some(saved::ViewState::DockerUsage(State::Ready {
                             visit: ticket,
-                            sort: if loaded.after.is_some() { Sort::Cpu } else { loaded.before.report.sort },
+                            sort: if loaded.after.is_some() {
+                                Sort::Cpu
+                            } else {
+                                loaded.before.report.sort
+                            },
                             loaded,
                             query: String::new(),
                         }))
                     }
-                    Err(error) => Some(saved::ViewState::DockerUsage(State::Failed(error, *comparison))),
+                    Err(error) => Some(saved::ViewState::DockerUsage(State::Failed(
+                        error,
+                        *comparison,
+                    ))),
                     Ok(None) => None,
                 };
             }
