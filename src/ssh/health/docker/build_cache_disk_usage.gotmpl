@@ -1,0 +1,5 @@
+{{println "w11term-docker-build-cache-disk-v1"}}
+{{range .BuildCache}}
+{"id":{{json .ID}},"kind":{{json .CacheType}},"size":{{json .Size}},"in_use":{{json .InUse}},"shared":{{json .Shared}},"uses":{{json .UsageCount}},"last_used_at":{{json .LastUsedAt}}}
+{{println}}
+{{end}}

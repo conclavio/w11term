@@ -1542,6 +1542,109 @@ impl server::Handler for Peer {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
+        if let Ok(command) = std::str::from_utf8(command)
+            && let Some(format) = command
+                .strip_prefix("LC_ALL=C docker system df --verbose --format '")
+                .and_then(|format| format.strip_suffix('\''))
+            && !format.contains(".Labels")
+            && !format.contains(".Command")
+            && let Some((fixture, _)) = [
+                (
+                    "docker-container-disk",
+                    include_str!("../src/ssh/health/docker/container_disk_usage.gotmpl"),
+                ),
+                (
+                    "docker-image-disk",
+                    include_str!("../src/ssh/health/docker/image_disk_usage.gotmpl"),
+                ),
+                (
+                    "docker-volume-disk",
+                    include_str!("../src/ssh/health/docker/volume_disk_usage.gotmpl"),
+                ),
+                (
+                    "docker-build-cache-disk",
+                    include_str!("../src/ssh/health/docker/build_cache_disk_usage.gotmpl"),
+                ),
+            ]
+            .into_iter()
+            .find(|(_, template)| format == template.lines().map(str::trim).collect::<String>())
+            && let Ok(mode) = fs::read_to_string(self.root.join(format!("{fixture}-mode")))
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join(format!("{fixture}-trace")))?,
+                "{c} {mode}"
+            )?;
+            let bytes = match mode.as_str() {
+                "invalid" => b"invalid Docker response\n".to_vec(),
+                "empty" => fs::read(self.root.join(format!("{fixture}-empty")))?,
+                _ => fs::read(self.root.join(fixture))?,
+            };
+            let release = self.root.join(format!("{fixture}-release"));
+            s.channel_success(c)?;
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, bytes).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-disk-usage-mode"))
+            && command == b"LC_ALL=C docker system df --format '{{json .}}'"
+        {
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-disk-usage-trace"))?,
+                "{c} {mode}"
+            )?;
+            s.channel_success(c)?;
+            if mode == "cancel" {
+                return Ok(());
+            }
+            let summary = fs::read_to_string(self.root.join("docker-disk-usage"))?;
+            let bytes = if mode == "incomplete" {
+                summary.lines().next().unwrap_or("").as_bytes().to_vec()
+            } else {
+                summary.into_bytes()
+            };
+            let release = self.root.join("docker-disk-usage-release");
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, bytes).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if let Ok(id) = fs::read_to_string(self.root.join("docker-image-id"))
             && let Ok(command) = std::str::from_utf8(command)
             && let Some((name, arguments)) = if command
@@ -1612,8 +1715,14 @@ impl server::Handler for Peer {
             && command.starts_with("LC_ALL=C docker volume inspect --format ")
             && let Some((inspect, consumers)) = command.split_once('\n')
         {
-            if !inspect.ends_with(" -- edge_data || exit $?")
-                || !consumers.starts_with("exec env LC_ALL=C docker container ls --all --no-trunc --filter 'volume=edge_data' --format ")
+            let Some(name) = ["edge_data", "spare_data"]
+                .into_iter()
+                .find(|name| inspect.ends_with(&format!(" -- {name} || exit $?")))
+            else {
+                s.channel_failure(c)?;
+                return Ok(());
+            };
+            if !consumers.starts_with(&format!("exec env LC_ALL=C docker container ls --all --no-trunc --filter 'volume={name}' --format "))
                 || command.contains(".Labels") || command.contains("\"Options\"")
             {
                 s.channel_failure(c)?;
@@ -1623,15 +1732,21 @@ impl server::Handler for Peer {
                 fs::OpenOptions::new()
                     .append(true)
                     .open(self.root.join("docker-volume-trace"))?,
-                "{c} edge_data"
+                "{c} {name}"
             )?;
             let mut header: serde_json::Value =
                 serde_json::from_slice(&fs::read(self.root.join("docker-volume"))?)?;
+            if name == "spare_data" {
+                header["name"] = name.into();
+                header["mountpoint"] = "/var/lib/docker/volumes/spare_data/_data".into();
+            }
             if mode == "replaced" {
                 header["created"] = "2026-01-02T00:05:00Z".into();
             }
             let entries = fs::read_to_string(self.root.join("docker-volume-containers"))?;
-            let rows = if mode == "detached" {
+            let rows = if name == "spare_data" {
+                ""
+            } else if mode == "detached" {
                 entries.lines().next_back().unwrap_or("")
             } else {
                 &entries
@@ -1687,6 +1802,72 @@ impl server::Handler for Peer {
             let handle = s.handle();
             tokio::spawn(async move {
                 if mode == "hold"
+                    && tokio::time::timeout(Duration::from_secs(10), async {
+                        while !release.is_file() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, bytes).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(mode) = fs::read_to_string(self.root.join("docker-compose-config-mode"))
+            && let Ok(command) = std::str::from_utf8(command)
+            && let Some(operation) = if command
+                == "LC_ALL=C docker container ls --all --no-trunc --filter 'label=com.docker.compose.project=edge-prod' --format '{{.ID}}'"
+            {
+                Some("list")
+            } else if let Some((projection, _)) = command.split_once(" -- ")
+                && let Some(format) = projection
+                    .strip_prefix("LC_ALL=C docker container inspect --format '")
+                    .and_then(|format| format.strip_suffix('\''))
+                && format
+                    == include_str!("../src/ssh/health/docker/compose_configuration.gotmpl")
+                        .lines()
+                        .map(str::trim)
+                        .collect::<String>()
+            {
+                Some("inspect")
+            } else {
+                None
+            }
+        {
+            let ids = fs::read_to_string(self.root.join("docker-compose-config-ids"))?;
+            if operation == "inspect"
+                && !command.ends_with(&format!(
+                    " -- {}",
+                    ids.lines().collect::<Vec<_>>().join(" ")
+                ))
+            {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-compose-config-trace"))?,
+                "{c} {operation} {mode}"
+            )?;
+            let bytes = if operation == "list" {
+                ids.into_bytes()
+            } else {
+                fs::read(self.root.join(format!("docker-compose-config-{mode}")))?
+            };
+            let release = self.root.join("docker-compose-config-release");
+            s.channel_success(c)?;
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if operation == "inspect"
+                    && mode == "hold"
                     && tokio::time::timeout(Duration::from_secs(10), async {
                         while !release.is_file() {
                             tokio::time::sleep(Duration::from_millis(20)).await;

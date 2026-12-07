@@ -12,13 +12,13 @@ pub(super) struct Labels {
 }
 
 pub(super) struct List {
-    current: ContainerId,
+    current: Option<ContainerId>,
     query: String,
     page: usize,
 }
 
 impl List {
-    pub fn new(current: ContainerId) -> Self {
+    pub fn new(current: Option<ContainerId>) -> Self {
         Self {
             current,
             query: String::new(),
@@ -42,7 +42,7 @@ impl List {
     }
 
     pub fn peer_name(&self, rows: &[Container], id: &ContainerId) -> Option<String> {
-        if id == &self.current {
+        if Some(id) == self.current.as_ref() {
             return None;
         }
         self.matches(rows)
@@ -138,7 +138,7 @@ impl List {
                 .skip(self.page * PAGE)
                 .take(PAGE)
                 .map(|row| {
-                    let current = row.id == self.current;
+                    let current = Some(&row.id) == self.current.as_ref();
                     let name = diagnostics::safe_text(&row.name);
                     let mut parts = vec![row.status.as_str(), row.image.as_str()];
                     if current {

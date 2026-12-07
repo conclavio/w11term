@@ -1,11 +1,13 @@
 use super::*;
 use std::num::NonZeroU32;
 use w11term::ssh::health::{
-    COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, ComposeLogFailure,
-    ComposeLogSource, Container, ContainerDetails, ContainerEvent, ContainerEventsWindow,
-    ContainerHealthCheck, ContainerHealthChecks, ContainerId, ContainerProcess, ContainerProcesses,
-    ContainerRestartChange, ContainerRestartPolicy, ContainerUsage, DockerImageConsumers,
-    DockerImageDetails, DockerImageId, DockerNetworkDetails, DockerNetworkId, DockerVolumeDetails,
+    COMPOSE_LOG_CONTAINERS, COMPOSE_LOG_LINES, CONTAINER_LOG_LINES, ComposeConfiguration,
+    ComposeConfigurationSource, ComposeLogFailure, ComposeLogSource, Container, ContainerDetails,
+    ContainerEvent, ContainerEventsWindow, ContainerHealthCheck, ContainerHealthChecks,
+    ContainerId, ContainerProcess, ContainerProcesses, ContainerRestartChange,
+    ContainerRestartPolicy, ContainerUsage, DockerBuildCacheDiskUsage, DockerContainerDiskUsage,
+    DockerDiskUsage, DockerImageConsumers, DockerImageDetails, DockerImageDiskUsage, DockerImageId,
+    DockerNetworkDetails, DockerNetworkId, DockerVolumeDetails, DockerVolumeDiskUsage,
     DockerVolumeName, DockerVolumeTarget, HostJournal, InvocationId, JOURNAL_LINES, Journal,
     JournalBoot, JournalBootId, JournalFilter, JournalServices, JournalSeverity, LogFollow,
     LogFollowState, LogRange, ProcessDetails, Service, ServiceDependency, ServiceDetails,
@@ -14,6 +16,7 @@ use w11term::ssh::health::{
 };
 
 mod boots;
+mod compose_configuration;
 mod compose_projects;
 mod container_consumers;
 mod container_details;
@@ -24,6 +27,7 @@ mod container_network;
 mod container_processes;
 mod container_restart;
 mod container_volume;
+mod docker_disk_usage;
 mod history;
 mod inspection;
 mod log;
@@ -102,6 +106,13 @@ const COMPOSE_LOG_LABELS: LogLabels = LogLabels {
     loading: "Reading Compose project logs…",
     empty: "No logs reported by the selected project containers",
     lines: COMPOSE_LOG_LINES,
+};
+
+const COMPOSE_SERVICE_LOG_LABELS: LogLabels = LogLabels {
+    name: "Compose service logs",
+    loading: "Reading Compose service logs…",
+    empty: "No logs reported by the selected service containers",
+    ..COMPOSE_LOG_LABELS
 };
 
 impl Kind {
@@ -281,6 +292,11 @@ pub enum Action {
     Filter(String),
     Page(usize),
     ComposeProjects(Arc<()>, compose_projects::Action),
+    OpenComposeConfiguration(Arc<()>),
+    ComposeConfigurationPage(Arc<()>, usize),
+    OpenComposeLocation(Arc<()>, compose_configuration::Location),
+    OpenDockerDiskUsage(Arc<()>),
+    DockerDiskUsage(Arc<()>, docker_disk_usage::Edit),
     OpenComposeLogs(Arc<()>, String),
     Log(Arc<()>, InventoryTarget),
     Inspect(Arc<()>, InventoryTarget),
@@ -342,6 +358,12 @@ pub enum Data {
     Timers(SystemdTimerList),
     TimerDetails(Box<SystemdTimerDetails>),
     CalendarOccurrences(Vec<chrono::DateTime<chrono::Utc>>),
+    DockerDiskUsage(DockerDiskUsage),
+    DockerContainerDiskUsage(DockerContainerDiskUsage),
+    DockerImageDiskUsage(DockerImageDiskUsage),
+    DockerVolumeDiskUsage(DockerVolumeDiskUsage),
+    DockerBuildCacheDiskUsage(DockerBuildCacheDiskUsage),
+    ComposeConfiguration(ComposeConfiguration),
     ProcessService(ServiceUnit),
     Details(inspection::Details),
     MainProcess(Box<ProcessDetails>),
@@ -392,6 +414,12 @@ struct Pending {
 #[derive(Clone)]
 enum Request {
     Inventory(Kind),
+    DockerDiskUsage,
+    DockerContainerDiskUsage,
+    DockerImageDiskUsage,
+    DockerVolumeDiskUsage,
+    DockerBuildCacheDiskUsage,
+    ComposeConfiguration(String),
     JournalServices(LogRange, Option<JournalBootId>),
     Log(LogSource, Option<LogRange>),
     JournalBoots,
@@ -429,6 +457,24 @@ impl Request {
             Self::Inventory(Kind::Docker) => target
                 .containers_blocking(canceled)
                 .map(|rows| Data::List(rows.into_iter().map(Row::from).collect())),
+            Self::DockerDiskUsage => target
+                .docker_disk_usage_blocking(canceled)
+                .map(Data::DockerDiskUsage),
+            Self::DockerContainerDiskUsage => target
+                .docker_container_disk_usage_blocking(canceled)
+                .map(Data::DockerContainerDiskUsage),
+            Self::DockerImageDiskUsage => target
+                .docker_image_disk_usage_blocking(canceled)
+                .map(Data::DockerImageDiskUsage),
+            Self::DockerVolumeDiskUsage => target
+                .docker_volume_disk_usage_blocking(canceled)
+                .map(Data::DockerVolumeDiskUsage),
+            Self::DockerBuildCacheDiskUsage => target
+                .docker_build_cache_disk_usage_blocking(canceled)
+                .map(Data::DockerBuildCacheDiskUsage),
+            Self::ComposeConfiguration(project) => target
+                .compose_configuration_blocking(&project, canceled)
+                .map(Data::ComposeConfiguration),
             Self::JournalServices(range, boot) => target
                 .journal_services_blocking(range, boot, canceled)
                 .map(Data::JournalServices),
@@ -524,6 +570,7 @@ impl From<Container> for Row {
             .map(|membership| compose_projects::Member {
                 project: membership.project,
                 service: membership.service,
+                one_off: membership.one_off,
                 running,
                 needs_attention,
             });
@@ -538,6 +585,9 @@ impl From<Container> for Row {
         {
             description.push_str(" · Compose service ");
             description.push_str(service);
+        }
+        if compose.as_ref().is_some_and(|member| member.one_off) {
+            description.push_str(" · One-off");
         }
         Self {
             name: container.name,
@@ -566,6 +616,8 @@ pub(super) struct Browser {
     page: usize,
     rows: Vec<Row>,
     compose_projects: Option<compose_projects::Projects>,
+    compose_configuration: Option<compose_configuration::Panel>,
+    docker_disk_usage: Option<docker_disk_usage::Panel>,
     compose_log_failures: Vec<ComposeLogFailure>,
     matches: Vec<usize>,
     selected: Option<(LogSource, String)>,
@@ -694,6 +746,8 @@ impl Browser {
             page: 0,
             rows: Vec::new(),
             compose_projects: None,
+            compose_configuration: None,
+            docker_disk_usage: None,
             compose_log_failures: Vec::new(),
             matches: Vec::new(),
             selected: None,
@@ -811,6 +865,12 @@ impl Browser {
         if let Some(timers) = &mut self.timers {
             return timers.next_request();
         }
+        if let Some(disk_usage) = &mut self.docker_disk_usage {
+            return disk_usage.next_request();
+        }
+        if let Some(configuration) = &mut self.compose_configuration {
+            return configuration.next_request();
+        }
         if !self.started || self.refresh_state {
             let request = if !self.started
                 && let Some((source, _)) = &self.selected
@@ -867,12 +927,30 @@ impl Browser {
         self.compose_projects.is_some() && self.compose_project().is_none()
     }
 
+    fn shows_compose_services(&self) -> bool {
+        self.compose_projects
+            .as_ref()
+            .is_some_and(compose_projects::Projects::shows_services)
+    }
+
+    fn compose_service(&self) -> Option<&str> {
+        self.compose_projects
+            .as_ref()
+            .and_then(compose_projects::Projects::service)
+    }
+
+    fn compose_containers_back_label(&self) -> &'static str {
+        if self.compose_service().is_some() {
+            "Back to service containers"
+        } else {
+            "Back to project containers"
+        }
+    }
+
     fn includes_row(&self, row: &Row) -> bool {
-        self.compose_project().is_none_or(|project| {
-            row.compose
-                .as_ref()
-                .is_some_and(|member| member.project == project)
-        })
+        self.compose_projects
+            .as_ref()
+            .is_none_or(|projects| projects.includes(row.compose.as_ref()))
     }
 
     fn edit_compose_projects(&mut self, action: compose_projects::Action) {
@@ -883,6 +961,24 @@ impl Browser {
             return;
         }
         let pending = self.pending();
+        if matches!(
+            action,
+            compose_projects::Action::OpenServices | compose_projects::Action::Services(_)
+        ) {
+            if let Some(projects) = &mut self.compose_projects
+                && projects.edit_services(
+                    &self.rows,
+                    action,
+                    &mut self.query,
+                    &mut self.page,
+                    pending,
+                )
+            {
+                self.visit = Arc::new(());
+                self.update_matches();
+            }
+            return;
+        }
         if let Some(projects) = &mut self.compose_projects
             && let Some(project) = projects.edit(&self.rows, action, pending)
         {
@@ -891,26 +987,27 @@ impl Browser {
                 std::mem::take(&mut self.query),
                 std::mem::take(&mut self.page),
             );
+            self.visit = Arc::new(());
             self.update_matches();
         }
     }
 
     fn leave_compose_view(&mut self) {
-        if let Some((query, page)) = self
+        if self
             .compose_projects
             .as_mut()
-            .and_then(compose_projects::Projects::back_to_index)
+            .is_some_and(|projects| projects.back(&mut self.query, &mut self.page))
         {
-            self.query = query;
-            self.page = page;
             self.update_matches();
         } else {
             self.compose_projects = None;
         }
+        self.visit = Arc::new(());
     }
 
     fn open_compose_logs(&mut self, project: String) {
-        if self.compose_project() != Some(project.as_str())
+        if self.shows_compose_services()
+            || self.compose_project() != Some(project.as_str())
             || !(1..=COMPOSE_LOG_CONTAINERS).contains(&self.matches.len())
         {
             return;
@@ -929,7 +1026,11 @@ impl Browser {
             })
             .collect::<Vec<_>>();
         if !sources.is_empty() {
-            self.select_log(LogSource::Compose(sources.into()), project);
+            let name = self.compose_service().map_or_else(
+                || project.clone(),
+                |service| format!("{project} · {service}"),
+            );
+            self.select_log(LogSource::Compose(sources.into()), name);
         }
     }
 
@@ -954,10 +1055,18 @@ impl Browser {
             }
         } else if let Some(scope) = self.host_journal() {
             scope.label()
+        } else if let Some(disk_usage) = &self.docker_disk_usage {
+            disk_usage.title()
+        } else if self.compose_configuration.is_some() {
+            "Compose configuration"
         } else if self.is_process_service() {
             "Process service"
         } else if self.listing() && self.shows_compose_index() {
             "Compose projects"
+        } else if self.listing() && self.shows_compose_services() {
+            "Compose services"
+        } else if self.listing() && self.compose_service().is_some() {
+            "Compose service containers"
         } else if self.listing() && self.compose_project().is_some() {
             "Compose project containers"
         } else {
@@ -977,11 +1086,19 @@ impl Browser {
             } else {
                 "Refresh systemd timers"
             }
+        } else if let Some(disk_usage) = &self.docker_disk_usage {
+            disk_usage.refresh_label()
+        } else if self.compose_configuration.is_some() {
+            "Refresh Compose configuration"
         } else if self.listing() {
             if self.lists_journal_services() {
                 "Refresh services in interval"
             } else if self.shows_compose_index() {
                 "Refresh Compose projects"
+            } else if self.shows_compose_services() {
+                "Refresh Compose services"
+            } else if self.compose_service().is_some() {
+                "Refresh service containers"
             } else if self.compose_project().is_some() {
                 "Refresh project containers"
             } else {
@@ -995,7 +1112,19 @@ impl Browser {
     }
 
     pub(super) fn listing(&self) -> bool {
-        self.selected.is_none() && !self.is_process_service()
+        self.selected.is_none()
+            && self.docker_disk_usage.is_none()
+            && self.compose_configuration.is_none()
+            && !self.is_process_service()
+    }
+
+    fn can_open_docker_disk_usage(&self) -> bool {
+        self.kind == Kind::Docker
+            && self.listing()
+            && self.start_range.is_none()
+            && self.compose_projects.is_none()
+            && self.inspection.is_none()
+            && !self.pending()
     }
 
     fn host_journal(&self) -> Option<HostJournal> {
@@ -1011,6 +1140,9 @@ impl Browser {
 
     fn log_labels(&self) -> &LogLabels {
         match &self.selected {
+            Some((LogSource::Compose(_), _)) if self.compose_service().is_some() => {
+                &COMPOSE_SERVICE_LOG_LABELS
+            }
             Some((LogSource::Compose(_), _)) => &COMPOSE_LOG_LABELS,
             Some((LogSource::Invocation(..), _)) => &INVOCATION_LOG_LABELS,
             Some((LogSource::Timer(..), _)) => &TIMER_LOG_LABELS,
@@ -1025,6 +1157,8 @@ impl Browser {
             inspection.has_search_field(app)
         } else if let Some(timers) = &self.timers {
             !timers.showing_details()
+        } else if let Some(disk_usage) = &self.docker_disk_usage {
+            disk_usage.has_filter()
         } else {
             self.listing() || self.log.as_ref().is_some_and(log::Document::can_search)
         }
@@ -1119,9 +1253,14 @@ impl Browser {
 
     fn container_consumers(&mut self, visit: &Arc<()>, edit: container_consumers::Edit) {
         let can_open = !self.pending() && self.inspection_path.len() < MAX_INSPECTION_DEPTH;
-        if let Some(inspection) = &mut self.inspection
-            && let Some((id, name)) = inspection.edit_container_consumers(visit, edit, can_open)
-        {
+        let selection = if let Some(inspection) = &mut self.inspection {
+            inspection.edit_container_consumers(visit, edit, can_open)
+        } else if let Some(disk_usage) = &mut self.docker_disk_usage {
+            disk_usage.edit_consumers(visit, edit, can_open)
+        } else {
+            None
+        };
+        if let Some((id, name)) = selection {
             self.inspect_peer(id, name);
         }
     }
@@ -1281,9 +1420,11 @@ impl Browser {
                 label.into()
             } else if !self.inspection_path.is_empty() {
                 "Back to dependencies".into()
+            } else if let Some(disk_usage) = &self.docker_disk_usage {
+                disk_usage.inspection_back_label().into()
             } else if self.listing() {
                 if self.compose_project().is_some() {
-                    "Back to project containers".into()
+                    self.compose_containers_back_label().into()
                 } else {
                     format!("Back to {}", labels.plural)
                 }
@@ -1299,12 +1440,20 @@ impl Browser {
             } else {
                 timers.back_label().into()
             }
+        } else if let Some(disk_usage) = &self.docker_disk_usage {
+            disk_usage.back_label().into()
+        } else if self.compose_configuration.is_some() {
+            "Back to project containers".into()
         } else if self.listing() && self.shows_compose_index() {
             "Back to containers".into()
+        } else if self.listing() && self.shows_compose_services() {
+            "Back to project containers".into()
+        } else if self.listing() && self.compose_service().is_some() {
+            "Back to Compose services".into()
         } else if self.listing() && self.compose_project().is_some() {
             "Back to Compose projects".into()
         } else if !self.direct && self.compose_project().is_some() {
-            "Back to project containers".into()
+            self.compose_containers_back_label().into()
         } else if self.listing() || self.direct {
             self.return_label.into()
         } else {
@@ -1348,6 +1497,18 @@ impl Browser {
             } else {
                 body.extend(timers.fields(self.pending(), files_allowed, change_allowed, ctx));
             }
+            return body;
+        }
+        if let Some(disk_usage) = &self.docker_disk_usage {
+            body.extend(disk_usage.fields(
+                self.pending(),
+                self.inspection_path.len() < MAX_INSPECTION_DEPTH,
+                ctx,
+            ));
+            return body;
+        }
+        if let Some(configuration) = &self.compose_configuration {
+            body.extend(configuration.fields(self.pending(), files_allowed, ctx));
             return body;
         }
         if let Some((pid, _)) = self.process {
@@ -1480,6 +1641,12 @@ impl Browser {
                 Request::JournalServices(..) => Some("Finding services in the journal…"),
                 Request::Log(..) => Some(log_labels.loading),
                 Request::JournalBoots
+                | Request::DockerDiskUsage
+                | Request::DockerContainerDiskUsage
+                | Request::DockerImageDiskUsage
+                | Request::DockerVolumeDiskUsage
+                | Request::DockerBuildCacheDiskUsage
+                | Request::ComposeConfiguration(_)
                 | Request::Timers { .. }
                 | Request::InspectTimer(_)
                 | Request::CalendarOccurrences(_) => None,
@@ -1671,17 +1838,56 @@ impl Browser {
             body.extend(projects.fields(&self.rows, self.pending(), &self.visit, ctx));
             return;
         }
+        if self.shows_compose_services()
+            && let Some(projects) = &self.compose_projects
+        {
+            body.extend(projects.services_fields(&self.rows, self.pending(), &self.visit, ctx));
+            return;
+        }
         let project = self.compose_project();
+        let service = self.compose_service();
         if let Some(project) = project {
             body.push(KeyedView::new(
                 "project-name",
                 detail(project, "Compose project"),
             ));
-            let count = self.matches.len();
-            let title = if count == 1 {
-                "Project logs (1 container)".to_owned()
+            if let Some(service) = service {
+                body.push(KeyedView::new(
+                    "service-name",
+                    detail(service, "Compose service"),
+                ));
             } else {
-                format!("Project logs ({count} containers)")
+                let visit = self.visit.clone();
+                body.push(KeyedView::new(
+                    "project-services",
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .is_enabled(!self.pending())
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::ComposeProjects(
+                                visit.clone(),
+                                compose_projects::Action::OpenServices,
+                            ))
+                        }))
+                        .content("Services"),
+                ));
+            }
+            let count = self.matches.len();
+            let log_label = if service.is_some() {
+                "Service logs"
+            } else {
+                "Project logs"
+            };
+            let scope = if service.is_some() {
+                "service"
+            } else {
+                "project"
+            };
+            let title = if count == 1 {
+                format!("{log_label} (1 container)")
+            } else {
+                format!("{log_label} ({count} containers)")
             };
             let project = project.to_owned();
             let visit = self.visit.clone();
@@ -1689,7 +1895,7 @@ impl Browser {
                 "project-logs",
                 Button::new()
                     .style(ButtonStyle::Subtle)
-                    .automation_name("Project logs")
+                    .automation_name(log_label)
                     .horizontal_alignment(HorizontalAlignment::Left)
                     .is_enabled(!self.pending() && (1..=COMPOSE_LOG_CONTAINERS).contains(&count))
                     .on_click(ctx.callback(move |_| {
@@ -1697,18 +1903,30 @@ impl Browser {
                     }))
                     .content(title),
             ));
+            if service.is_none() {
+                let visit = self.visit.clone();
+                body.push(KeyedView::new(
+                    "project-configuration",
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .is_enabled(!self.pending())
+                        .on_click(ctx.callback(move |_| {
+                            message(Action::OpenComposeConfiguration(visit.clone()))
+                        }))
+                        .content("Configuration sources"),
+                ));
+            }
             if count > COMPOSE_LOG_CONTAINERS {
                 body.push(KeyedView::new("project-logs-limit", caption(&format!(
-                    "Filter to {COMPOSE_LOG_CONTAINERS} or fewer containers to open project logs."
+                    "Filter to {COMPOSE_LOG_CONTAINERS} or fewer containers to open {scope} logs."
                 ))));
             }
-        } else if self.kind == Kind::Docker && self.list_loaded {
-            let visit = self.visit.clone();
-            body.push(KeyedView::new(
-                "compose-projects",
+        } else if self.kind == Kind::Docker {
+            let projects = if self.list_loaded {
+                let visit = self.visit.clone();
                 Button::new()
                     .style(ButtonStyle::Subtle)
-                    .horizontal_alignment(HorizontalAlignment::Left)
                     .is_enabled(!self.pending())
                     .on_click(ctx.callback(move |_| {
                         message(Action::ComposeProjects(
@@ -1716,7 +1934,29 @@ impl Browser {
                             compose_projects::Action::Open,
                         ))
                     }))
-                    .content("Compose projects"),
+                    .content("Compose projects")
+            } else {
+                View::empty()
+            };
+            let disk_usage = if self.start_range.is_none() {
+                let visit = self.visit.clone();
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .automation_name(docker_disk_usage::TITLE)
+                    .is_enabled(self.can_open_docker_disk_usage())
+                    .on_click(
+                        ctx.callback(move |_| message(Action::OpenDockerDiskUsage(visit.clone()))),
+                    )
+                    .content("Disk usage")
+            } else {
+                View::empty()
+            };
+            body.push(KeyedView::new(
+                "docker-views",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((projects, disk_usage)),
             ));
         }
         if self.kind == Kind::Systemd {
@@ -1787,7 +2027,9 @@ impl Browser {
         body.push(KeyedView::new(
             "filter",
             TextBox::new()
-                .automation_name(if project.is_some() {
+                .automation_name(if service.is_some() {
+                    "Filter service containers"
+                } else if project.is_some() {
                     "Filter project containers"
                 } else {
                     labels.filter
@@ -2008,6 +2250,9 @@ impl TerminalApp {
         if let Action::BrowseMainProcessDirectory(visit) = &action {
             return self.open_main_process_directory(visit, ctx);
         }
+        if let Action::OpenComposeLocation(visit, location) = &action {
+            return self.open_compose_location(visit, *location, ctx);
+        }
         if matches!(
             action,
             Action::OpenContainerRestartPolicy(_) | Action::EditContainerRestartPolicy(..)
@@ -2106,6 +2351,8 @@ impl TerminalApp {
             {
                 if let Some(inspection) = &mut browser.inspection {
                     inspection.open_image_consumers(&visit);
+                } else if let Some(disk_usage) = &mut browser.docker_disk_usage {
+                    disk_usage.open_image_consumers(&visit);
                 }
             }
             Action::EditContainerRestartPolicy(visit, edit)
@@ -2127,6 +2374,18 @@ impl TerminalApp {
             }
             Action::Back if browser.return_browser.is_some() => {
                 self.health.inventory = browser.return_browser.take().map(|browser| *browser);
+            }
+            Action::Back if let Some(disk_usage) = &mut browser.docker_disk_usage => {
+                if !disk_usage.close_subview() {
+                    browser.docker_disk_usage = None;
+                    browser.visit = Arc::new(());
+                }
+                browser.pending = None;
+            }
+            Action::Back if browser.compose_configuration.is_some() => {
+                browser.compose_configuration = None;
+                browser.pending = None;
+                browser.visit = Arc::new(());
             }
             Action::Back if !browser.listing() && !browser.direct => {
                 browser.pending = None;
@@ -2161,6 +2420,14 @@ impl TerminalApp {
                     timers.refresh();
                     return;
                 }
+                if let Some(disk_usage) = &mut browser.docker_disk_usage {
+                    disk_usage.refresh();
+                    return;
+                }
+                if let Some(configuration) = &mut browser.compose_configuration {
+                    configuration.refresh();
+                    return;
+                }
                 if let Some(log) = browser.log.as_mut() {
                     log.pause_follow();
                 }
@@ -2172,6 +2439,7 @@ impl TerminalApp {
                     && browser.timers.is_none()
                     && browser.listing()
                     && !browser.shows_compose_index()
+                    && !browser.shows_compose_services()
                     && browser.query != query =>
             {
                 browser.query = query;
@@ -2182,9 +2450,29 @@ impl TerminalApp {
                 if browser.inspection.is_none()
                     && browser.timers.is_none()
                     && browser.listing()
+                    && !browser.shows_compose_services()
                     && !browser.shows_compose_index() =>
             {
                 browser.page = page.min(browser.matches.len().saturating_sub(1) / PAGE)
+            }
+            Action::OpenComposeConfiguration(visit)
+                if Arc::ptr_eq(&visit, &browser.visit)
+                    && browser.listing()
+                    && browser.inspection.is_none()
+                    && !browser.pending()
+                    && !browser.shows_compose_services()
+                    && browser.compose_service().is_none()
+                    && let Some(project) = browser.compose_project() =>
+            {
+                browser.compose_configuration =
+                    Some(compose_configuration::Panel::new(project.to_owned()));
+                browser.visit = Arc::new(());
+            }
+            Action::ComposeConfigurationPage(visit, page)
+                if let Some(configuration) = &mut browser.compose_configuration
+                    && Arc::ptr_eq(&visit, &configuration.visit) =>
+            {
+                configuration.set_page(page);
             }
             Action::ComposeProjects(visit, action)
                 if Arc::ptr_eq(&visit, &browser.visit)
@@ -2194,6 +2482,23 @@ impl TerminalApp {
                     && browser.action_review.is_none() =>
             {
                 browser.edit_compose_projects(action);
+            }
+            Action::OpenDockerDiskUsage(visit)
+                if Arc::ptr_eq(&visit, &browser.visit) && browser.can_open_docker_disk_usage() =>
+            {
+                browser.docker_disk_usage = Some(docker_disk_usage::Panel::new());
+                browser.visit = Arc::new(());
+            }
+            Action::DockerDiskUsage(visit, edit)
+                if browser.inspection.is_none()
+                    && let Some(disk_usage) = &mut browser.docker_disk_usage =>
+            {
+                if let Some((id, name)) = disk_usage.edit(&visit, edit, browser.pending.is_some()) {
+                    browser.inspection = Some(inspection::Inspection::new(
+                        InventoryTarget::Container(id),
+                        name,
+                    ));
+                }
             }
             Action::OpenComposeLogs(visit, project)
                 if Arc::ptr_eq(&visit, &browser.visit)
@@ -2211,6 +2516,7 @@ impl TerminalApp {
                     && browser.timers.is_none()
                     && browser.listing()
                     && !browser.shows_compose_index()
+                    && !browser.shows_compose_services()
                     && !browser.pending()
                     && target.available() =>
             {
@@ -2230,6 +2536,7 @@ impl TerminalApp {
                     && browser.can_refresh()
                     && !browser.lists_journal_services()
                     && !browser.shows_compose_index()
+                    && !browser.shows_compose_services()
                     && target.available() =>
             {
                 let name = if browser.listing() {
@@ -2418,6 +2725,14 @@ impl TerminalApp {
                     timers.finish(&pending.request, result);
                     return;
                 }
+                if let Some(disk_usage) = &mut browser.docker_disk_usage {
+                    disk_usage.finish(&pending.request, result);
+                    return;
+                }
+                if let Some(configuration) = &mut browser.compose_configuration {
+                    configuration.finish(result);
+                    return;
+                }
                 if matches!(pending.request, Request::JournalBoots) {
                     match result {
                         Ok(Data::JournalBoots(boots)) => browser.boots.replace(boots),
@@ -2474,6 +2789,12 @@ impl TerminalApp {
                         | Data::Timers(_)
                         | Data::TimerDetails(_)
                         | Data::CalendarOccurrences(_)
+                        | Data::DockerDiskUsage(_)
+                        | Data::DockerContainerDiskUsage(_)
+                        | Data::DockerImageDiskUsage(_)
+                        | Data::DockerVolumeDiskUsage(_)
+                        | Data::DockerBuildCacheDiskUsage(_)
+                        | Data::ComposeConfiguration(_)
                         | Data::Details(_)
                         | Data::ContainerUsage(_)
                         | Data::ContainerHealthChecks(_)
@@ -2642,6 +2963,37 @@ impl TerminalApp {
         }
     }
 
+    fn open_compose_location(
+        &mut self,
+        visit: &Arc<()>,
+        location: compose_configuration::Location,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(source) = self
+            .health
+            .connection
+            .filter(|&source| self.health.open && self.can_reveal_health_path(source))
+        else {
+            return;
+        };
+        let location = self
+            .health
+            .inventory
+            .as_ref()
+            .filter(|browser| !browser.pending())
+            .and_then(|browser| browser.compose_configuration.as_ref())
+            .and_then(|configuration| configuration.location(visit, location));
+        let Some((directory, file)) = location else {
+            return;
+        };
+        let action = if let Some(file) = file {
+            FileAction::RevealText(source.pane, source.generation, directory, file)
+        } else {
+            FileAction::Reveal(source.pane, source.generation, directory, None)
+        };
+        self.show_files_from_compose(source, action, ctx);
+    }
+
     fn follow_health_log(&mut self, visit: &Arc<()>, ctx: &ComponentContext<Self>) {
         let Some((browser, connection)) = self
             .health
@@ -2706,6 +3058,10 @@ impl TerminalApp {
                     inspection.finish(&request, Err(error.to_string()));
                 } else if let Some(timers) = &mut browser.timers {
                     timers.finish(&request, Err(error.to_string()));
+                } else if let Some(disk_usage) = &mut browser.docker_disk_usage {
+                    disk_usage.finish(&request, Err(error.to_string()));
+                } else if let Some(configuration) = &mut browser.compose_configuration {
+                    configuration.finish(Err(error.to_string()));
                 } else if loading_boots {
                     browser.boots.error = Some(error.to_string());
                 } else {
@@ -2724,6 +3080,8 @@ impl TerminalApp {
         });
         if let Some(timers) = &mut browser.timers {
             timers.clear_error();
+        } else if let Some(disk_usage) = &mut browser.docker_disk_usage {
+            disk_usage.clear_error();
         } else if loading_boots {
             browser.boots.error = None;
         } else {

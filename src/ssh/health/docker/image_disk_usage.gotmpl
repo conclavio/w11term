@@ -1,0 +1,5 @@
+{{println "w11term-docker-image-disk-v1"}}
+{{range .Images}}
+{"id":{{json .ID}},"repository":{{json .Repository}},"tag":{{json .Tag}},"size":{{json .Size}},"shared":{{json .SharedSize}},"unique":{{json .UniqueSize}},"containers":{{json .Containers}}}
+{{println}}
+{{end}}

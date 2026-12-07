@@ -102,13 +102,83 @@ try {
     [IO.File]::WriteAllText($mode, 'ok')
     [IO.File]::WriteAllText($release, '')
     $null = Wait-Until 'running and stopped containers are both listed' {
-        (Find-Element '4 of 4 containers') -and (Find-Element 'Logs for web-shadow' $button) -and
+        (Find-Element '5 of 5 containers') -and (Find-Element 'Logs for web-shadow' $button) -and
             (Find-Element 'Logs for plain' $button)
     }
     $field = Wait-Until 'Docker filter' { Find-Element 'Filter Docker containers' }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('nginx restarting')
-    $null = Wait-Until 'container filter combines image and state' { Find-Element '1 of 4 containers' }
+    $null = Wait-Until 'container filter combines image and state' { Find-Element '1 of 5 containers' }
     $requestsBeforeProjects = @(Read-LiveLogTrace $trace).Count
+    $diskTrace = Join-Path $fixture 'docker-disk-usage-trace'
+    $diskMode = Join-Path $fixture 'docker-disk-usage-mode'
+    if (Read-LiveLogTrace $diskTrace) { throw 'The Docker inventory fetched disk usage before it was opened' }
+    Click-Docker 'Docker disk usage'
+    $null = Wait-Until 'docker disk usage starts on demand' {
+        (Find-Element "Reading Docker disk usage$([char]0x2026)") -and (Read-LiveLogTrace $diskTrace)
+    }
+    Assert-LiveShell 'shell-during-docker-disk-usage/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-disk-usage-release'), '')
+    $null = Wait-Until 'all Docker storage categories are visible' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -contains 'Images') -and ($labels -contains 'Containers') -and
+            ($labels -contains 'Local Volumes') -and ($labels -contains 'Build Cache') -and
+            ($labels -like "*12 total${dot}3 active*9.1GB used${dot}6.2GB (68%) reclaimable") -and
+            ($labels -like "Sampled${dot}* $([DateTimeOffset]::Now.ToString('zzz'))")
+    }
+    $layerTrace = Join-Path $fixture 'docker-container-disk-trace'
+    $layerMode = Join-Path $fixture 'docker-container-disk-mode'
+    if (Read-LiveLogTrace $layerTrace) { throw 'The Docker summary fetched writable layers before they were opened' }
+    Click-Docker 'Container writable layers'
+    $null = Wait-Until 'container writable layers start on demand' {
+        (Find-Element "Reading container writable layers$([char]0x2026)") -and (Read-LiveLogTrace $layerTrace)
+    }
+    Assert-LiveShell 'shell-during-container-disk-usage/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-container-disk-release'), '')
+    $null = Wait-Until 'the stopped container with the largest layer ranks first' {
+        $labels = @(Get-NativeTextLabels)
+        $largest = [Array]::IndexOf($labels, 'web-shadow')
+        $middle = [Array]::IndexOf($labels, 'web')
+        $unknown = [Array]::IndexOf($labels, 'plain')
+        $largest -ge 0 -and $middle -gt $largest -and $unknown -gt $middle -and
+            ($labels -like "Writable layer${dot}1.25GB*Exited (0)${dot}alpine:latest") -and
+            ($labels -like "Writable layer${dot}Unavailable*")
+    }
+    $layerFilter = Wait-Until 'the container disk usage filter is available' { Find-Element 'Filter container disk usage' }
+    $layerFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('exited alpine')
+    $null = Wait-Until 'filtering by state and image keeps the stopped container' {
+        (Find-Element "1 of 3 containers${dot}Largest writable layers first") -and (Find-Element 'Inspect container web-shadow' $button)
+    }
+    Click-Docker 'Inspect container web-shadow'
+    $null = Wait-Until 'disk usage opens the stopped container by its full ID' { Find-Element 'canonical-peer' }
+    Click-Docker 'Back to container disk usage'
+    $null = Wait-Until 'returning from inspection keeps the writable layer filter' {
+        Find-Element "1 of 3 containers${dot}Largest writable layers first"
+    }
+    [IO.File]::WriteAllText($layerMode, 'invalid')
+    Click-Docker 'Refresh container disk usage'
+    $null = Wait-Until 'a failed refresh keeps the filtered writable layer rows' {
+        ((Get-NativeTextLabels) -like "Previous result${dot}*container disk usage list") -and
+            (Find-Element "1 of 3 containers${dot}Largest writable layers first")
+    }
+    Click-Docker 'Back to Docker disk usage'
+    $null = Wait-Until 'going back restores the Docker disk usage summary' { Find-Element 'Build Cache' }
+    [IO.File]::WriteAllText($diskMode, 'incomplete')
+    Click-Docker 'Refresh Docker disk usage'
+    $null = Wait-Until 'an incomplete summary preserves the last reading' {
+        $labels = @(Get-NativeTextLabels)
+        ($labels -like "Previous result${dot}*complete disk usage summary") -and ($labels -contains 'Build Cache')
+    }
+    [IO.File]::WriteAllText($diskMode, 'cancel')
+    Click-Docker 'Refresh Docker disk usage'
+    $null = Wait-Until 'a second Docker usage refresh is in flight' {
+        @(Read-LiveLogTrace $diskTrace).Count -eq 3 -and (Find-Element "Reading Docker disk usage$([char]0x2026)")
+    }
+    Click-Docker 'Back to containers'
+    $null = Wait-Until 'back restores the container filter during a pending refresh' {
+        $filter = Find-Element 'Filter Docker containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'nginx restarting' -and
+            (Find-Element '1 of 5 containers')
+    }
     Click-Docker 'Compose projects'
     $null = Wait-Until 'Compose groups show running and attention counts from the inventory' {
         (Find-Element '2 of 2 projects') -and (Find-Element 'Open Compose project edge-prod' $button) -and
@@ -116,6 +186,23 @@ try {
             (Find-Element "2 services${dot}0 of 2 running${dot}1 needs attention") -and
             !(Find-Element 'Logs for plain' $button)
     }
+    Click-Docker 'Open Compose project edge-staging'
+    $null = Wait-Until 'the project lists the one-off container' {
+        (Find-Element '2 of 2 containers') -and (Find-Element 'Logs for staging-job' $button)
+    }
+    Click-Docker 'Services'
+    $null = Wait-Until 'a Compose run container is counted separately from replicas' {
+        (Find-Element '1 of 1 services') -and (Find-Element '1 one-off container in project containers') -and
+            (Find-Element "1 of 1 replicas running${dot}0 need attention")
+    }
+    Click-Docker 'Open Compose service gateway'
+    $null = Wait-Until 'the gateway service excludes the one-off and same-named service in another project' {
+        (Find-Element '1 of 1 containers') -and (Find-Element 'Logs for staging-gateway' $button) -and
+            !(Find-Element 'Logs for staging-job' $button) -and !(Find-Element 'Logs for web' $button)
+    }
+    Click-Docker 'Back to Compose services'
+    Click-Docker 'Back to project containers'
+    Click-Docker 'Back to Compose projects'
     $projectsFilter = Wait-Until 'the project filter is available' { Find-Element 'Filter Compose projects' }
     $projectsFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('worker')
     $null = Wait-Until 'a service search keeps only its Compose project' {
@@ -127,6 +214,68 @@ try {
         (Find-Element '2 of 2 containers') -and (Find-Element 'Logs for web-shadow' $button) -and
             !(Find-Element 'Logs for staging-gateway' $button) -and !(Find-Element 'Logs for plain' $button)
     }
+    $projectConfigTrace = Join-Path $fixture 'docker-compose-config-trace'
+    $projectConfigMode = Join-Path $fixture 'docker-compose-config-mode'
+    if (Read-LiveLogTrace $projectConfigTrace) { throw 'Compose configuration was fetched before it was opened' }
+    $projectContainerFilter = Wait-Until 'the project container filter is available' { Find-Element 'Filter project containers' }
+    $projectContainerFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('gateway')
+    $null = Wait-Until 'the project filter narrows the visible roster' { Find-Element '1 of 2 containers' }
+    Click-Docker 'Configuration sources'
+    $null = Wait-Until 'configuration inspection starts on demand' {
+        (Find-Element "Reading Compose configuration$([char]0x2026)") -and
+            @(Read-LiveLogTrace $projectConfigTrace).Count -eq 2
+    }
+    Assert-LiveShell 'shell-during-compose-configuration/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-compose-config-release'), '')
+    $null = Wait-Until 'both project containers report the same ordered configuration' {
+        $labels = @(Get-NativeTextLabels)
+        $first = [Array]::IndexOf($labels, "1${dot}/srv/edge stack/compose.yaml")
+        $second = [Array]::IndexOf($labels, "2${dot}/srv/edge stack/override.yaml")
+        (Find-Element "2 of 2 containers checked${dot}1 configuration source") -and $first -ge 0 -and $second -gt $first
+    }
+    Click-Docker 'Open Compose configuration /srv/edge stack/override.yaml'
+    $null = Wait-Until 'the override opens in the Files preview on the same SSH session' {
+        $field = Find-Element 'File contents'
+        $field -and $field.Current.AutomationId -eq 'sftp-preview-text' -and
+            (Read-NativeDocumentText $field).Contains('exact compose override from SSH')
+    }
+    Click-Docker 'Close preview'
+    Click-Docker 'Close files'
+    $null = Wait-Until 'closing Files restores the same Compose configuration view' {
+        Find-Element "2 of 2 containers checked${dot}1 configuration source"
+    }
+    Click-Docker 'Browse Compose working directory /srv/edge stack'
+    $null = Wait-Until 'the Compose working directory opens in Files' {
+        (Find-Element '/srv/edge stack') -and (Find-Element 'override.yaml')
+    }
+    Click-Docker 'Close files'
+    $null = Wait-Until 'closing the directory restores the configuration sources again' {
+        Find-Element "2 of 2 containers checked${dot}1 configuration source"
+    }
+    [IO.File]::WriteAllText($projectConfigMode, 'mixed')
+    Click-Docker 'Refresh Compose configuration'
+    $null = Wait-Until 'configuration disagreements are displayed and non-file paths offer no actions' {
+        $labels = @(Get-NativeTextLabels)
+        (Find-Element "2 of 2 containers checked${dot}2 configuration sources") -and
+            (Find-Element 'Project containers report different configuration sources.') -and
+            ($labels -like '*https://example.test/override.yaml,-*') -and
+            !(Find-Element 'Open Compose configuration https://example.test/override.yaml' $button) -and
+            !(Find-Element 'Browse Compose working directory C:\edge' $button)
+    }
+    [IO.File]::WriteAllText($projectConfigMode, 'replaced')
+    Click-Docker 'Refresh Compose configuration'
+    $null = Wait-Until 'an unexpected container ID leaves the previous configuration visible' {
+        (Find-Element "2 of 2 containers checked${dot}2 configuration sources") -and
+            ((Get-NativeTextLabels) -like "Previous result${dot}*unexpected container ID")
+    }
+    Click-Docker 'Back to project containers'
+    $null = Wait-Until 'project container filter survives Compose configuration navigation' {
+        $filter = Find-Element 'Filter project containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'gateway' -and
+            (Find-Element '1 of 2 containers')
+    }
+    (Find-Element 'Filter project containers').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+    $null = Wait-Until 'both project containers are visible again' { Find-Element '2 of 2 containers' }
     $composeTrace = Join-Path $fixture 'docker-compose-logs-trace'
     $composeMode = Join-Path $fixture 'docker-compose-logs-mode'
     Click-Docker 'Project logs'
@@ -230,6 +379,42 @@ try {
         $text -and $text.Contains('[web] gateway error') -and !$text.Contains('[web-shadow]')
     }
     Click-Docker 'Back to project containers'
+    Click-Docker 'Services'
+    $null = Wait-Until 'the service roster is independent of the project container filter' {
+        (Find-Element '2 of 2 services') -and (Find-Element "0 of 1 replicas running${dot}1 needs attention") -and
+            (Find-Element "0 of 1 replicas running${dot}0 need attention")
+    }
+    $serviceFilter = Wait-Until 'the Compose service filter is available' { Find-Element 'Filter Compose services' }
+    $serviceFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('worker')
+    $null = Wait-Until 'filtering by service keeps only the worker' { Find-Element '1 of 2 services' }
+    Click-Docker 'Open Compose service worker'
+    $null = Wait-Until 'the worker includes its stopped replica' {
+        (Find-Element '1 of 1 containers') -and (Find-Element 'Logs for web-shadow' $button) -and
+            !(Find-Element 'Logs for web' $button)
+    }
+    $replicaFilter = Wait-Until 'the replica filter is available' { Find-Element 'Filter service containers' }
+    $replicaFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('web-shadow')
+    Click-Docker 'Service logs'
+    $null = Wait-Until 'service logs only include the worker replica' {
+        $text = Get-ContainerLog
+        $text -and $text.Contains('[web-shadow] worker saved') -and !$text.Contains('[web]')
+    }
+    Click-Docker 'Back to service containers'
+    $null = Wait-Until 'returning from service logs restores the replica filter' {
+        $filter = Find-Element 'Filter service containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'web-shadow'
+    }
+    Click-Docker 'Back to Compose services'
+    $null = Wait-Until 'returning to services restores the roster filter' {
+        $filter = Find-Element 'Filter Compose services'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'worker'
+    }
+    Click-Docker 'Back to project containers'
+    $null = Wait-Until 'returning to project containers restores the independent project filter' {
+        $filter = Find-Element 'Filter project containers'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'gateway' -and
+            (Find-Element '1 of 2 containers')
+    }
     Click-Docker 'Inspect container web'
     $created = [DateTimeOffset]::Parse('2026-01-01T00:05:00Z').ToLocalTime().ToString(
         'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
@@ -602,6 +787,157 @@ try {
         $filter = Find-Element 'Filter Docker containers'
         $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'nginx restarting'
     }
+    [IO.File]::WriteAllText($diskMode, 'ready')
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-image-mode'), 'ready')
+    $imageDiskTrace = Join-Path $fixture 'docker-image-disk-trace'
+    if (Read-LiveLogTrace $imageDiskTrace) { throw 'The Docker inventory fetched ranked images before they were opened' }
+    Click-Docker 'Docker disk usage'
+    Click-Docker 'Image disk usage'
+    $null = Wait-Until 'image disk usage starts on demand' {
+        (Find-Element "Reading image disk usage$([char]0x2026)") -and (Read-LiveLogTrace $imageDiskTrace)
+    }
+    Assert-LiveShell 'shell-during-image-disk-usage/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-image-disk-release'), '')
+    $null = Wait-Until 'an untagged image ranks by unique space ahead of a larger image' {
+        $labels = @(Get-NativeTextLabels)
+        $untagged = [Array]::IndexOf($labels, 'Untagged image ffffffffffff')
+        $tagged = [Array]::IndexOf($labels, 'nginx:current')
+        $untagged -ge 0 -and $tagged -gt $untagged -and
+            ($labels -like "Unique${dot}900MB*Shared${dot}11.1GB${dot}Total${dot}12GB*Containers${dot}2")
+    }
+    $imageDiskFilter = Wait-Until 'image disk usage filter' { Find-Element 'Filter image disk usage' }
+    $imageId = [IO.File]::ReadAllText((Join-Path $fixture 'docker-image-id'))
+    $imageDiskFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($imageId)
+    $imageResult = "1 of 2 images${dot}Largest unique sizes first"
+    $null = Wait-Until 'filtering by full image ID keeps the tagged image' {
+        (Find-Element $imageResult) -and (Find-Element 'Inspect image nginx:current' $button)
+    }
+    Click-Docker 'Inspect image nginx:current'
+    $null = Wait-Until 'the disk view opens the existing inspector by full image ID' {
+        (Find-Element "Image ID${dot}$imageId") -and (Find-Element 'Containers using this image' $button) -and
+            !((Get-NativeTextLabels) -like '*Requested reference*')
+    }
+    Click-Docker 'Containers using this image'
+    $null = Wait-Until 'host image inspection lists both exact consumers as inspectable' {
+        (Find-Element '2 of 2 containers using this image') -and (Find-Element 'Inspect container web' $button) -and
+            (Find-Element 'Inspect container web-shadow' $button) -and !(Find-Element 'Inspect container descendant' $button)
+    }
+    Click-Docker 'Inspect container web-shadow'
+    $null = Wait-Until 'the host image consumer opens by full container ID' { Find-Element 'canonical-peer' }
+    Click-Docker 'Back to image containers'
+    Click-Docker 'Back to image details'
+    Click-Docker 'Back to image disk usage'
+    $null = Wait-Until 'returning to image storage restores the image filter' { Find-Element $imageResult }
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-image-disk-mode'), 'invalid')
+    Click-Docker 'Refresh image disk usage'
+    $null = Wait-Until 'a failed image refresh keeps the filtered results' {
+        ((Get-NativeTextLabels) -like "Previous result${dot}*image disk usage list") -and (Find-Element $imageResult)
+    }
+    Click-Docker 'Back to Docker disk usage'
+    [IO.File]::WriteAllText($volumeMode, 'ready')
+    $volumeDiskTrace = Join-Path $fixture 'docker-volume-disk-trace'
+    if (Read-LiveLogTrace $volumeDiskTrace) { throw 'The Docker summary fetched ranked volumes before they were opened' }
+    Click-Docker 'Local volume disk usage'
+    $null = Wait-Until 'volume disk usage starts on demand' {
+        (Find-Element "Reading volume disk usage$([char]0x2026)") -and (Read-LiveLogTrace $volumeDiskTrace)
+    }
+    Assert-LiveShell 'shell-during-volume-disk-usage/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-volume-disk-release'), '')
+    $null = Wait-Until 'volume sizes are ranked and unknown references stay visible' {
+        $labels = @(Get-NativeTextLabels)
+        $spare = [Array]::IndexOf($labels, 'spare_data')
+        $edge = [Array]::IndexOf($labels, 'edge_data')
+        $unknown = [Array]::IndexOf($labels, 'unknown_data')
+        $spare -ge 0 -and $edge -gt $spare -and $unknown -gt $edge -and
+            ($labels -like "Size${dot}900MB${dot}References${dot}2*") -and
+            ($labels -like "Size${dot}Unavailable${dot}References${dot}Unavailable*")
+    }
+    (Wait-CheckBox 'Unreferenced only' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $volumeResult = "1 of 3 volumes${dot}Largest sizes first"
+    $null = Wait-Until 'unreferenced volumes exclude unknown reference counts' {
+        (Find-Element $volumeResult) -and (Find-Element 'Inspect volume spare_data' $button) -and
+            !(Find-Element 'Inspect volume unknown_data' $button)
+    }
+    Click-Docker 'Inspect volume spare_data'
+    $null = Wait-Until 'an unreferenced volume opens without a source container' {
+        (Find-Element '0 of 0 attached containers') -and
+            ((Get-NativeTextLabels) -like "*Mountpoint${dot}/var/lib/docker/volumes/spare_data/_data*") -and
+            !(Find-Element 'Attached here')
+    }
+    Click-Docker 'Back to volume disk usage'
+    $null = Wait-Until 'returning from the volume inspector keeps the unreferenced filter' { Find-Element $volumeResult }
+    (Wait-CheckBox 'Unreferenced only' ([System.Windows.Automation.ToggleState]::On)).Toggle()
+    $volumeDiskFilter = Wait-Until 'volume disk usage filter' { Find-Element 'Filter volume disk usage' }
+    $volumeDiskFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('edge local')
+    $null = Wait-Until 'volume name and driver can be filtered together' {
+        (Find-Element $volumeResult) -and (Find-Element 'Inspect volume edge_data' $button)
+    }
+    Click-Docker 'Inspect volume edge_data'
+    $null = Wait-Until 'volume details list both referenced containers including the stopped one' {
+        (Find-Element '2 of 2 attached containers') -and (Find-Element 'Inspect container web' $button) -and
+            (Find-Element 'Inspect container web-shadow' $button) -and ((Get-NativeTextLabels) -like "Exited (0)${dot}alpine*")
+    }
+    Click-Docker 'Inspect container web-shadow'
+    $null = Wait-Until 'the volume consumer opens the full container ID' { Find-Element 'canonical-peer' }
+    Click-Docker 'Back to volume details'
+    Click-Docker 'Back to volume disk usage'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-volume-disk-mode'), 'invalid')
+    Click-Docker 'Refresh volume disk usage'
+    $null = Wait-Until 'a failed volume usage refresh retains the name and driver filter' {
+        ((Get-NativeTextLabels) -like "Previous result${dot}*volume disk usage list") -and
+            (Find-Element $volumeResult) -and (Find-Element 'Inspect volume edge_data' $button)
+    }
+    Click-Docker 'Back to Docker disk usage'
+    $cacheTrace = Join-Path $fixture 'docker-build-cache-disk-trace'
+    $cacheMode = Join-Path $fixture 'docker-build-cache-disk-mode'
+    if (Read-LiveLogTrace $cacheTrace) { throw 'The summary fetched Build Cache records before they were opened' }
+    Click-Docker 'Build cache disk usage'
+    $null = Wait-Until 'a Docker daemon with an empty cache shows an empty state' {
+        Find-Element 'No build cache records reported'
+    }
+    [IO.File]::WriteAllText($cacheMode, 'hold')
+    Click-Docker 'Refresh build cache disk usage'
+    $null = Wait-Until 'a Build Cache refresh uses a tools channel' {
+        (Find-Element "Reading build cache disk usage$([char]0x2026)") -and
+            @(Read-LiveLogTrace $cacheTrace).Count -eq 2
+    }
+    Assert-LiveShell 'shell-during-build-cache-disk-usage/'
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-build-cache-disk-release'), '')
+    $lastUsed = [DateTimeOffset]::Parse('2026-07-01T00:06:00.0010203+05:30').ToLocalTime().ToString(
+        'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $null = Wait-Until 'cache records rank by size and show active, shared and local-time fields' {
+        $labels = @(Get-NativeTextLabels)
+        $active = [Array]::IndexOf($labels, 'active-big')
+        $idle = [Array]::IndexOf($labels, 'idle-shared')
+        $unknown = [Array]::IndexOf($labels, 'unknown-size')
+        $active -ge 0 -and $idle -gt $active -and $unknown -gt $idle -and
+            ($labels -like "Size${dot}1.25GB${dot}regular*In use${dot}Unshared${dot}Uses${dot}2*") -and
+            ($labels -like "Size${dot}900MB${dot}source.local*Idle${dot}Shared${dot}Uses${dot}5*Last used${dot}$lastUsed")
+    }
+    (Wait-CheckBox 'Not in use only' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $null = Wait-Until 'the activity filter keeps the two idle cache records' {
+        (Find-Element "2 of 3 records${dot}Largest sizes first") -and !(Find-Element 'active-big')
+    }
+    $cacheFilter = Wait-Until 'Build Cache disk usage filter' { Find-Element 'Filter build cache disk usage' }
+    $cacheFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('idle source.local')
+    $cacheResult = "1 of 3 records${dot}Largest sizes first"
+    $null = Wait-Until 'the Build Cache filter matches both ID and type' {
+        (Find-Element $cacheResult) -and (Find-Element 'idle-shared')
+    }
+    [IO.File]::WriteAllText($cacheMode, 'invalid')
+    Click-Docker 'Refresh build cache disk usage'
+    $null = Wait-Until 'failed cache refresh keeps the filtered ranking' {
+        ((Get-NativeTextLabels) -like "Previous result${dot}*build cache disk usage list") -and
+            (Find-Element $cacheResult) -and (Find-Element 'idle-shared')
+    }
+    Click-Docker 'Back to Docker disk usage'
+    Click-Docker 'Build cache disk usage'
+    $null = Wait-Until 'reopening Build Cache restores its filter and activity toggle' {
+        (Find-Element $cacheResult) -and (Wait-CheckBox 'Not in use only' ([System.Windows.Automation.ToggleState]::On))
+    }
+    Click-Docker 'Back to Docker disk usage'
+    Click-Docker 'Back to containers'
+    $null = Wait-Until 'the original container filter is still selected' { Find-Element '1 of 5 containers' }
     Click-Docker 'Back to Health'
     $null = Wait-Until 'systemd remains accessible from Health' { Find-Element 'Systemd services' $button }
     [IO.File]::WriteAllText($mode, 'ok')
@@ -632,9 +968,10 @@ try {
     if (Find-Element 'Container logs') { throw 'The old container log survived switching to PowerShell' }
     Click-Docker 'Close SSH Health'
 } catch {
-    $labels = (Get-NativeTextLabels) -join ' | '
-    $events = Get-DockerEventHistory
-    throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)$([char]10)Labels: $labels$([char]10)Events: $events"
+    $failure = $_
+    $labels = try { (Get-NativeTextLabels) -join ' | ' } catch { $_.Exception.Message }
+    $events = try { Get-DockerEventHistory } catch { $_.Exception.Message }
+    throw "$($failure.Exception.Message)$([char]10)$($failure.ScriptStackTrace)$([char]10)Labels: $labels$([char]10)Events: $events"
 } finally {
     Close-FixtureApp $app
 }
