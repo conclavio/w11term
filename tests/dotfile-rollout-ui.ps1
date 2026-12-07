@@ -32,6 +32,12 @@ function Wait-Control([string]$Name, $Type = $button) {
     }
 }
 function Click([string]$Name, $Type = $button) { Invoke-Button (Wait-Control $Name $Type) }
+function Save-ProfileDraft {
+    Invoke-Button (Wait-Until 'the profile save action is enabled' {
+        $save = Find-Element 'Save profile changes' $button
+        if ($save -and $save.Current.IsEnabled) { $save }
+    })
+}
 function Select-Tab([string]$Name) {
     $item = Wait-Until "open '$Name' tab" { Find-Element $Name $tab }
     $item.GetCurrentPattern($selection).Select()
@@ -221,15 +227,12 @@ try {
     }
     Click 'Close rollout receipt'
     $null = Wait-Until 'the initiating draft shows its restored pin' { Find-Element "Pinned dotfile version $oldPin" }
-    Invoke-Button (Wait-Until 'the profile save action is enabled' {
-        $save = Find-Element 'Save profile changes' $button
-        if ($save -and $save.Current.IsEnabled) { $save }
-    })
+    Save-ProfileDraft
     $null = Wait-Until 'the initiating draft can still be saved' { Find-Element 'Changes saved.' }
 
     Select-Tab 'Edit West'
     Wait-WestDraft $previous
-    Click 'Save profile changes'
+    Save-ProfileDraft
     $saved = Wait-Until 'the existing West draft saves its scrollback edit after rollback' {
         if (Find-Element 'Changes saved.') {
             $catalog = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles
