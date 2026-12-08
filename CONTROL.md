@@ -603,7 +603,7 @@ The reply contains `window_id`, the new group's `tab_id`, its saved `name`,
 and a `members` array in saved order. Each member has `profile`, `pane_id`,
 and `tab_id`. A successful reply acknowledges the launch while connections
 may still be queued or in progress. Pass the group ID to
-`wait-ssh-group-ready` to wait for verified prompts. If the launch is
+`wait-ssh-group-ready` to wait for fresh prompts. If the launch is
 unacknowledged, check `list-ssh-groups` before retrying.
 
 `get-ssh-group-roster --window ID --tab ID` returns the current roster for
@@ -627,7 +627,10 @@ button also depends on the current draft and review.
 The query leaves the group's selection and window focus in place.
 
 `wait-ssh-group-ready --window ID --tab ID [--pane ID ...] [--timeout SECONDS]`
-returns the roster once every selected recipient has a verified prompt.
+returns the roster once shell markers or a configured prompt pattern report a
+fresh prompt for every selected recipient. After a shell marker reports a
+command start, its pane waits for a matching explicit end and a fresh prompt,
+including after a display reset.
 With repeated `--pane` flags, it waits for those distinct panes in the
 group's roster scope even if the UI hides or unchecks them. A pane outside
 the scope, including one that leaves during the wait, returns an error.
@@ -649,7 +652,7 @@ background tab or window without changing selection or keyboard focus.
 sends one shell line of up to 4,096 UTF-8 bytes to explicitly named panes.
 Pass the command as one quoted argument to preserve spaces. Use `--` before
 a command beginning with two hyphens. The panes must be distinct, belong
-to the group's current roster scope, and each have a fresh verified prompt.
+to the group's current roster scope, and each have a fresh prompt.
 The host filter and checkboxes in the group UI have no bearing on this
 explicit recipient list. If a recipient fails validation, the entire request
 is rejected before dispatch. If a prompt changes after validation, the

@@ -247,6 +247,7 @@ struct CommandWatch {
     generation: u64,
     armed: Option<ManualCommandWatch>,
     running: Option<RunningCommand>,
+    prompt_command: Option<PromptCommand>,
     prompt: ShellPrompt,
     saw_markers: bool,
 }
@@ -278,15 +279,82 @@ impl CommandWatch {
             generation,
             armed: None,
             running: None,
+            prompt_command: None,
             prompt: ShellPrompt::Unverified,
             saw_markers: false,
         }
     }
 
     fn reset(&mut self) {
-        let saw_markers = self.saw_markers;
-        *self = Self::new(self.generation);
-        self.saw_markers = saw_markers;
+        self.armed = None;
+        self.running = None;
+        // Resetting the terminal drops its capture while the shell command can keep running.
+        self.prompt = if self.prompt_command.is_some() {
+            ShellPrompt::InUse
+        } else {
+            ShellPrompt::Unverified
+        };
+    }
+
+    fn observe_prompt(&mut self, marker: &wezterm_term::FinalTermSemanticPrompt, serial: &mut u64) {
+        use wezterm_term::{FinalTermPromptKind, FinalTermSemanticPrompt::*};
+        if matches!(
+            marker,
+            FreshLine | StartPrompt(FinalTermPromptKind::RightSide)
+        ) {
+            return;
+        }
+        self.saw_markers = true;
+        if let Some(command) = &self.prompt_command {
+            if command.ended_by(marker) {
+                self.prompt_command = None;
+            }
+            self.prompt = ShellPrompt::InUse;
+            return;
+        }
+        match marker {
+            MarkEndOfInputAndStartOfOutput { aid, .. } => {
+                self.prompt_command = Some(PromptCommand {
+                    aid: application_id(aid.as_deref()),
+                });
+                self.prompt = ShellPrompt::InUse;
+            }
+            FreshLineAndStartPrompt { .. } | StartPrompt(FinalTermPromptKind::Initial) => {
+                self.prompt = ShellPrompt::Opening;
+            }
+            MarkEndOfPromptAndStartOfInputUntilNextMarker
+            | MarkEndOfPromptAndStartOfInputUntilEndOfLine
+                if self.prompt == ShellPrompt::Opening =>
+            {
+                *serial += 1;
+                self.prompt = ShellPrompt::Ready(PromptToken {
+                    connection: self.generation,
+                    serial: *serial,
+                });
+            }
+            MarkEndOfPromptAndStartOfInputUntilNextMarker
+            | MarkEndOfPromptAndStartOfInputUntilEndOfLine
+                if self.prompt == ShellPrompt::Unverified => {}
+            _ => self.prompt = ShellPrompt::InUse,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct PromptCommand {
+    aid: Option<[u8; 32]>,
+}
+
+impl PromptCommand {
+    fn ended_by(&self, marker: &wezterm_term::FinalTermSemanticPrompt) -> bool {
+        use wezterm_term::FinalTermSemanticPrompt::*;
+        match marker {
+            CommandStatus { aid, .. } => self.aid == application_id(aid.as_deref()),
+            MarkEndOfCommandWithFreshLine { aid, .. } => {
+                self.aid.is_some() && self.aid == application_id(aid.as_deref())
+            }
+            _ => false,
+        }
     }
 }
 
@@ -740,7 +808,8 @@ impl Events {
         let Some(watch) = &mut state.command_watch else {
             return false;
         };
-        if !matches!(watch.prompt, ShellPrompt::Ready(current) | ShellPrompt::Matched(current) if current == token)
+        if watch.prompt_command.is_some()
+            || !matches!(watch.prompt, ShellPrompt::Ready(current) | ShellPrompt::Matched(current) if current == token)
         {
             return false;
         }
@@ -1067,43 +1136,15 @@ impl Events {
         use wezterm_term::FinalTermSemanticPrompt::*;
         let previous = state.watch_state();
         let notify_long_commands = state.notify_long_commands;
-        let input_marker = matches!(
-            marker,
-            MarkEndOfPromptAndStartOfInputUntilNextMarker
-                | MarkEndOfPromptAndStartOfInputUntilEndOfLine
-        );
-        let serial = if input_marker
-            && state
-                .command_watch
-                .as_ref()
-                .is_some_and(|watch| watch.prompt == ShellPrompt::Opening)
-        {
-            state.next_prompt += 1;
-            Some(state.next_prompt)
-        } else {
-            None
-        };
-        let Some(watch) = &mut state.command_watch else {
+        let State {
+            command_watch,
+            next_prompt,
+            ..
+        } = &mut *state;
+        let Some(watch) = command_watch else {
             return;
         };
-        use wezterm_term::FinalTermPromptKind;
-        if !matches!(
-            marker,
-            FreshLine | StartPrompt(FinalTermPromptKind::RightSide)
-        ) {
-            watch.saw_markers = true;
-            if matches!(watch.prompt, ShellPrompt::Matched(_)) {
-                watch.prompt = ShellPrompt::InUse;
-            }
-        }
-        match marker {
-            FreshLineAndStartPrompt { .. } | StartPrompt(FinalTermPromptKind::Initial) => {
-                watch.prompt = ShellPrompt::Opening;
-            }
-            FreshLine | StartPrompt(FinalTermPromptKind::RightSide) => {}
-            _ if !input_marker => watch.prompt = ShellPrompt::InUse,
-            _ => {}
-        }
+        watch.observe_prompt(marker, next_prompt);
         let (aid, exit_code) = match marker {
             MarkEndOfInputAndStartOfOutput { aid, .. } => {
                 if matches!(watch.armed, Some(ManualCommandWatch::Running(_))) {
@@ -1139,16 +1180,8 @@ impl Events {
                     .as_ref()
                     .is_some_and(|command| command.aid.is_none())
                 {
-                    watch.reset();
-                }
-                if let Some(serial) = serial {
-                    watch.prompt = ShellPrompt::Ready(PromptToken {
-                        connection: watch.generation,
-                        serial,
-                    });
-                } else if matches!(watch.prompt, ShellPrompt::Ready(_)) {
-                    // Redrawing a prompt suffix can leave partially edited input in place.
-                    watch.prompt = ShellPrompt::InUse;
+                    watch.running = None;
+                    watch.armed = None;
                 }
                 state.refresh_watch(previous);
                 return;
@@ -2150,6 +2183,72 @@ mod tests {
         assert!(missed.lost);
         assert!(missed.events.is_empty());
         assert_eq!(missed.next, scanned.next);
+    }
+
+    #[test]
+    fn group_readiness_waits_for_the_observed_command_to_end() {
+        use wezterm_term::{FinalTermPromptKind, FinalTermSemanticPrompt::*};
+        let events = Events::default();
+        let now = Instant::now();
+        let emit = |marker| events.semantic_prompt_at(&marker, None, now);
+        let start = |aid: &str| MarkEndOfInputAndStartOfOutput {
+            aid: Some(aid.into()),
+            command: None,
+        };
+        let end = |aid: &str| CommandStatus {
+            aid: Some(aid.into()),
+            status: Some(0),
+        };
+        let prompt_start = StartPrompt(FinalTermPromptKind::Initial);
+        let prompt_end = MarkEndOfPromptAndStartOfInputUntilNextMarker;
+        let prompt = || {
+            emit(prompt_start.clone());
+            emit(prompt_end.clone());
+            events.shell_prompt()
+        };
+
+        events.command_stream(Some(1));
+        let Some(ShellPrompt::Ready(reviewed)) = prompt() else {
+            panic!("expected a fresh initial prompt");
+        };
+        emit(start("outer"));
+        emit(start("nested"));
+        assert_eq!(prompt(), Some(ShellPrompt::InUse));
+        assert!(!events.claim_shell_prompt(reviewed));
+        emit(end("nested"));
+        assert_eq!(prompt(), Some(ShellPrompt::InUse));
+
+        events.reset_command_watch();
+        events.observe_matched_shell_prompt();
+        assert_eq!(prompt(), Some(ShellPrompt::InUse));
+        emit(MarkEndOfCommandWithFreshLine {
+            aid: None,
+            cl: None,
+        });
+        assert_eq!(prompt(), Some(ShellPrompt::InUse));
+        emit(end("outer"));
+        emit(prompt_end.clone());
+        assert_eq!(events.shell_prompt(), Some(ShellPrompt::InUse));
+        let Some(ShellPrompt::Ready(recovered)) = prompt() else {
+            panic!("expected a new prompt after the matching command end");
+        };
+        assert!(!events.claim_shell_prompt(reviewed));
+        assert!(events.claim_shell_prompt(recovered));
+
+        emit(start("outer"));
+        emit(MarkEndOfCommandWithFreshLine {
+            aid: Some("outer".into()),
+            cl: None,
+        });
+        assert!(matches!(prompt(), Some(ShellPrompt::Ready(_))));
+
+        emit(start("old connection"));
+        events.command_stream(Some(2));
+        let Some(ShellPrompt::Ready(reconnected)) = prompt() else {
+            panic!("expected readiness on the new connection");
+        };
+        assert!(!events.claim_shell_prompt(recovered));
+        assert!(events.claim_shell_prompt(reconnected));
     }
 
     #[test]

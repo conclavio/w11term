@@ -170,6 +170,8 @@ Choose **More → Panes → Broadcast typing to panes** or search for it in the 
 
 Choose **More → SSH host group** or search for it in the command palette to submit one shell command to selected SSH panes across this window’s tabs. Each target shows its profile or pane name, SSH address, and prompt state. A fresh OSC 133 or OSC 633 prompt with start and input markers reports **Ready**. The bundled Bash and Zsh integrations emit these markers. Typing into a pane uses its prompt until the shell reports a fresh one. Select one or more targets, enter the line, and choose **Send to _n_ hosts**. Each result reports whether the command reached that SSH channel. Use **Focus pane** to read its output or respond to an authentication prompt.
 
+When w11term sees a command start, the pane waits for an explicit end for that command and a fresh prompt before group sends resume. A prompt redraw or terminal reset can occur while a command is still running. Readiness reflects the shell's reported state. If a shell integration omits command ends, use the pane interactively and reconnect after updating the integration.
+
 For an appliance SSH shell, set **SSH group prompt regex** in its profile and open a new pane from that profile. For example, `rack-[12]>>` matches the visible prompt on either rack. The regex matches the full line up to the cursor with trailing spaces removed. A fresh match reports **Ready · prompt match**, and the next match after a submission reports **Prompt returned · exit status unavailable**. Inspect the pane for command output. OSC 133 and OSC 633 take precedence when present. Choose a pattern specific to the prompt because matching output can also mark the pane ready.
 
 Choose **Prompt setup…** on a connected host’s roster row to copy the Bash, Zsh, or Fish integration and open the pane to paste and run it. For an appliance, **Apply to pane** changes its prompt regex immediately and keeps the setting for reconnects in that pane. A blank regex disables matching. The pane waits for a freshly printed matching prompt after a change. Use the profile field to set the default for new panes.
@@ -182,7 +184,7 @@ The command bar above the host filter shows how many selected, visible hosts are
 
 Expand **Dispatch settings** to configure readiness, parallelism, pacing, expiry, and canary behavior. The collapsed header shows the active non-default settings. The adjacent **Preview send order** button shows how the current draft would run.
 
-Turn on **Require all recipients ready** to wait for every visible, checked host to have a verified prompt before **Send** or **Send and record** becomes available. Choose when to send once they are ready. The app checks every prompt again before dispatch, and each pane reports its own delivery outcome.
+Turn on **Require all recipients ready** to wait for every visible, checked host to have a fresh prompt before **Send** or **Send and record** becomes available. Choose when to send once they are ready. The app checks every prompt again before dispatch, and each pane reports its own delivery outcome.
 
 Set **Parallel SSH commands** to run a submission in batches. The default is **Unlimited**. With a limit, the results show queued hosts and the next host gets a slot when an earlier command settles. A queued command still needs the original verified prompt. **Cancel queued commands** withholds the remaining sends while active commands continue.
 

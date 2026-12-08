@@ -1371,7 +1371,7 @@ mod tests {
 
     #[test]
     fn group_result_follows_exact_shell_markers_and_keeps_its_exit_status() {
-        use crate::events::{GroupExecution, GroupOutput};
+        use crate::events::{GroupExecution, GroupOutput, ShellPrompt};
         let (mut term, events) = watched_terminal();
         events.command_stream(Some(1));
         term.advance_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07");
@@ -1441,6 +1441,31 @@ mod tests {
             matches!(&*prompt_only.borrow(), GroupExecution::Finished(result)
             if result.exit_code.is_none())
         );
+        term.advance_bytes(b"$ \x1b]133;B\x07");
+        assert!(term.at_shell_input_start());
+        assert_eq!(events.shell_prompt(), Some(ShellPrompt::InUse));
+        term.advance_bytes(b"\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+        assert!(matches!(events.shell_prompt(), Some(ShellPrompt::Ready(_))));
+    }
+
+    #[test]
+    fn osc_633_reports_command_end_to_readiness_after_a_display_reset() {
+        use crate::events::ShellPrompt;
+
+        let (mut term, events) = watched_terminal();
+        let prompt = b"\x1b]633;A\x07$ \x1b]633;B\x07";
+        events.command_stream(Some(1));
+        term.advance_bytes(prompt);
+        assert!(matches!(events.shell_prompt(), Some(ShellPrompt::Ready(_))));
+        term.advance_bytes(b"status\r\n\x1b]633;C\x07");
+        term.advance_bytes(b"\x1bc");
+        term.advance_bytes(prompt);
+        assert_eq!(events.shell_prompt(), Some(ShellPrompt::InUse));
+
+        term.advance_bytes(b"\x1b]633;D\x07");
+        assert!(term.command_history().is_empty());
+        term.advance_bytes(prompt);
+        assert!(matches!(events.shell_prompt(), Some(ShellPrompt::Ready(_))));
     }
 
     #[test]
