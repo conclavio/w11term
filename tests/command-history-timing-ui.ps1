@@ -84,7 +84,7 @@ try {
     Run-Palette ('Find command history' + [char]0x2026)
     Wait-PickerEditor 'Search commands across panes' 'window command history'
     $ssh = (Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json).profiles.'palette-ssh'
-    $source = "palette-ssh${dot}$($ssh.user)@$($ssh.host):$($ssh.port)${dot}Pane $pane"
+    $source = "Pane ${pane}${dot}$($ssh.user)@$($ssh.host):$($ssh.port)${dot}palette-ssh"
     $quickRow = "${source}${dot}exit 0${dot}timing quick"
     $slowRow = "${source}${dot}exit 2${dot}timing slow"
     $unknownRow = "${source}${dot}exit 9${dot}Command $($unknown.id)"

@@ -270,7 +270,30 @@ pub(super) struct WindowCapture {
     address: Option<String>,
     position: String,
     summary: String,
+    origin: String,
     frame: Arc<Snapshot>,
+}
+
+pub(super) fn command_picker_origin(pane: u64, source: &Source, name: &str) -> String {
+    use w11term::diagnostic_text::{approval_text_preview, ssh_endpoint};
+
+    let mut origin = format!("Pane {pane}");
+    if let Source::Ssh(ssh) = source {
+        let user = approval_text_preview(&ssh.user, 24);
+        let host = ssh
+            .host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+            .unwrap_or(&ssh.host);
+        let host = approval_text_preview(host, 55);
+        origin.push_str(" · ");
+        origin.push_str(&ssh_endpoint(&user, &host, ssh.port));
+    }
+    if !name.is_empty() {
+        origin.push_str(" · ");
+        origin.push_str(&approval_text_preview(name, 48));
+    }
+    origin
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -356,15 +379,18 @@ pub(super) fn window_history_rows(
             generation: capture.frame.connection_generation,
             id: command.id,
         };
-        let mut label = format!(
-            "{} · {} · {}",
-            capture.summary,
-            command_status(command),
-            command_name(command),
+        let status = command_status(command);
+        let caption = command.command.as_deref().map_or_else(
+            || format!("Command {}", command.id),
+            |text| w11term::diagnostic_text::approval_text_preview(text, 120),
         );
-        if let Some((output, hit)) = &output_match {
-            label = format!("{} · {label}", output_excerpt(output, hit));
-        }
+        let origin = &capture.origin;
+        let label = if let Some((output, hit)) = &output_match {
+            let excerpt = output_excerpt(output, hit);
+            format!("{origin} · {status} · {excerpt} · {caption}")
+        } else {
+            format!("{origin} · {status} · {caption}")
+        };
         let (duration, elapsed) = match options.order {
             HistoryOrder::Newest => (None, String::new()),
             HistoryOrder::Slowest => (
@@ -397,9 +423,10 @@ fn output_excerpt(output: &str, hit: &Range<usize>) -> String {
     let start = output.ceil_char_boundary(hit.start.saturating_sub(24));
     let end = output.floor_char_boundary(output.len().min(hit.start + 64));
     let excerpt = output[start..end]
-        .split_whitespace()
+        .split_ascii_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
+    let excerpt = w11term::diagnostic_text::approval_text_preview(&excerpt, 112);
     format!(
         "{}{excerpt}{}",
         if start > 0 { "…" } else { "" },
@@ -632,6 +659,7 @@ impl TerminalApp {
                 address,
                 position,
                 summary,
+                origin: command_picker_origin(pane, &live.source, label),
                 frame,
             });
         }
@@ -1686,25 +1714,28 @@ mod tests {
                 exit_code,
             })
         };
+        let output = "前\u{202e} pipeline |!";
         frame.command_history = Arc::new(VecDeque::from([
             entry(1, "git log | head", "older logs", Some(1)),
-            entry(2, "git status", "pipeline |!", Some(0)),
+            entry(2, "git status", output, Some(0)),
         ]));
         let frame = Arc::new(frame);
         let ssh: SshOptions = serde_json::from_value(serde_json::json!({
             "host": "fleet.example.test", "port": 2290, "user": "ops", "auth": "none"
         }))
         .unwrap();
-        let results = |query, fuzzy, status| {
+        let source = Source::Ssh(ssh);
+        let rows = |query, fuzzy, status| {
             window_history_rows(
                 vec![WindowCapture {
                     pane: 4,
-                    source: Source::Ssh(ssh.clone()),
+                    source: source.clone(),
                     label: "Customer logs".into(),
                     profile: Some("Fleet production".into()),
                     address: Some("ops@fleet.example.test:2290".into()),
                     position: "Pane 4".into(),
                     summary: "Customer logs · ops@fleet.example.test:2290 · Pane 4".into(),
+                    origin: command_picker_origin(4, &source, "Customer logs"),
                     frame: Arc::clone(&frame),
                 }],
                 query,
@@ -1716,21 +1747,59 @@ mod tests {
                 },
                 || false,
             )
-            .into_iter()
-            .map(|row| {
-                let command_palette::CommandId::OpenWindowCommand(_, link, hit) = row.id else {
-                    unreachable!()
-                };
-                (link.id, hit.is_some())
-            })
-            .collect::<Vec<_>>()
+        };
+        let results = |query, fuzzy, status| {
+            rows(query, fuzzy, status)
+                .into_iter()
+                .map(|row| {
+                    let command_palette::CommandId::OpenWindowCommand(_, link, hit) = row.id else {
+                        unreachable!()
+                    };
+                    (link.id, hit.is_some())
+                })
+                .collect::<Vec<_>>()
         };
         let all = CommandStatus::All;
         assert_eq!(results("log | head", false, all), [(1, false)]);
         assert_eq!(results("pipeline |!", false, all), [(2, true)]);
+        let matches = rows("pipeline |!", false, all);
+        let [row] = matches.as_slice() else {
+            panic!("expected one output hit")
+        };
+        assert_eq!(
+            row.label,
+            r"Pane 4 · ops@fleet.example.test:2290 · Customer logs · exit 0 · 前\u{202e} pipeline |! · git status"
+        );
+        let command_palette::CommandId::OpenWindowCommand(4, _, Some(hit)) = &row.id else {
+            panic!("expected the exact output match in pane 4");
+        };
+        assert_eq!(hit.start, "前\u{202e} ".len());
+        assert_eq!(&output[hit.clone()], "pipeline |!");
+        let no_hit = rows("git log", false, all);
+        assert_eq!(
+            no_hit[0].label,
+            "Pane 4 · ops@fleet.example.test:2290 · Customer logs · exit 1 · git log | head"
+        );
         assert!(results("pipeline", true, all).is_empty());
         let query = r"^git glg !status ^fleet ^ops@ :2290$ ^pane\ 4$ /srv/build$";
         assert_eq!(results(query, true, all), [(1, false)]);
         assert!(results(query, true, CommandStatus::Succeeded).is_empty());
+    }
+
+    #[test]
+    fn picker_origin_bounds_each_display_field_and_keeps_the_port_and_pane() {
+        let ssh: SshOptions = serde_json::from_value(serde_json::json!({
+            "host": "[2001:db8::8]", "port": 2290, "user": "雪".repeat(100), "auth": "none"
+        }))
+        .unwrap();
+        let name = format!("remote\u{202e}{}", "Z".repeat(200));
+        let origin = command_picker_origin(17, &Source::Ssh(ssh), &name);
+        let want = format!(
+            "Pane 17 · {}…@[2001:db8::8]:2290 · remote\\u{{202e}}",
+            "雪".repeat(23)
+        );
+        assert!(origin.starts_with(&want));
+        assert!(origin.ends_with('…'));
+        assert!(!origin.contains('\u{202e}'));
     }
 }

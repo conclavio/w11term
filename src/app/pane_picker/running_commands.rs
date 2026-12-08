@@ -285,8 +285,9 @@ impl TerminalApp {
             let started = running.started_at();
             let command = running.command.as_deref().map_or_else(
                 || "Command line unavailable".into(),
-                inspector::target_label,
+                |command| w11term::diagnostic_text::approval_text_preview(command, 160),
             );
+            let origin = command_history::command_picker_origin(pane, &live.source, name);
             rows.push((
                 (rank, started, pane),
                 Row {
@@ -294,7 +295,7 @@ impl TerminalApp {
                         pane,
                         RunningCommandTarget::new(generation, &running),
                     ),
-                    label: format!("{command} · {source}"),
+                    label: format!("{origin} · {command}"),
                     chord: format!("{} s", running.elapsed_ms() / 1000),
                     enabled: true,
                 },

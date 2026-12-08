@@ -17,6 +17,32 @@ pub fn approval_multiline_text(text: &str) -> String {
     })
 }
 
+/// Render a bounded, single-line preview without cutting through an escape.
+pub fn approval_text_preview(text: &str, max_chars: usize) -> String {
+    let mut preview = String::with_capacity(text.len().min(max_chars));
+    let mut remaining = max_chars;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let needs_escape = c == '\\' || approval_requires_escape(c) || layout_control(c);
+        let escape = needs_escape.then(|| c.escape_default());
+        let width = escape.as_ref().map_or(1, ExactSizeIterator::len);
+        let ellipsis = usize::from(chars.peek().is_some());
+        if width + ellipsis > remaining {
+            if remaining > 0 {
+                preview.push('…');
+            }
+            break;
+        }
+        if let Some(escape) = escape {
+            preview.extend(escape);
+        } else {
+            preview.push(c);
+        }
+        remaining -= width;
+    }
+    preview
+}
+
 fn approval_requires_escape(c: char) -> bool {
     static FORMAT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"[\p{Cf}\p{Default_Ignorable_Code_Point}]")
@@ -28,15 +54,17 @@ fn approval_requires_escape(c: char) -> bool {
 pub(crate) fn escape_display(text: &str, escape_other: impl Fn(char) -> bool) -> String {
     let mut safe = String::with_capacity(text.len());
     for c in text.chars() {
-        if escape_other(c)
-            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        {
+        if escape_other(c) || layout_control(c) {
             safe.extend(c.escape_default());
         } else {
             safe.push(c);
         }
     }
     safe
+}
+
+fn layout_control(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 pub fn ssh_endpoint(user: &str, host: &str, port: u16) -> String {
@@ -143,5 +171,17 @@ mod tests {
                 "\nnormal",
             ),
         );
+    }
+
+    #[test]
+    fn bounded_approval_preview_preserves_complete_escapes_and_utf8() {
+        assert_eq!(approval_text_preview("雪\u{200b}x", 10), r"雪\u{200b}x");
+        assert_eq!(approval_text_preview("雪\u{200b}x", 9), "雪…");
+        assert_eq!(
+            approval_text_preview("a\\u{200b}\u{200b}\n雪", 40),
+            r"a\\u{200b}\u{200b}\n雪"
+        );
+        assert_eq!(approval_text_preview("雪", 1), "雪");
+        assert_eq!(approval_text_preview("雪", 0), "");
     }
 }

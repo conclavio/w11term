@@ -54,13 +54,13 @@ try {
     $field = Find-Element 'Search commands across panes' $edit
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('RESULT')
     Press-Key 0x78 # Include retained output so both matches have excerpts
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-    $buttons = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+    $catalog = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles
+    $beforePeer = $catalog.'History before'
+    $afterPeer = $catalog.'History after'
+    $beforeRow = "Pane ${before}${dot}$($beforePeer.user)@$($beforePeer.host):$($beforePeer.port)${dot}History before${dot}exit 5${dot}unchanged old result${dot}check result"
+    $afterRow = "Pane ${after}${dot}$($afterPeer.user)@$($afterPeer.host):$($afterPeer.port)${dot}History after${dot}exit 0${dot}unchanged new result${dot}check result"
     Wait-ForHistoryText 'output matches from both SSH panes' {
-        $matched = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
-            Where-Object { $_.Current.Name.StartsWith('unchanged old result') -or $_.Current.Name.StartsWith('unchanged new result') })
-        $matched.Count -eq 2
+        (Find-Element $beforeRow $button -Visible) -and (Find-Element $afterRow $button -Visible)
     }
     Click "Save results as JSON$ellipsis"
     $dialog = Wait-Until 'owned history JSON dialog' { Find-OwnedDialog 'Save command history results as JSON' }

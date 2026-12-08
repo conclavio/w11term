@@ -116,7 +116,7 @@ async fn native_window_history_opens_the_selected_capture_and_manual() {
         b"",
         Some(concat!(
             "\x1b]133;A\x07$ \x1b]133;B\x07git log -5\r\n",
-            "\x1b]133;C\x07earlier output audit-token\r\n\x1b]133;D;5\x07",
+            "\x1b]133;C\x07earlier output audit-token v\u{34f}isible literal=\\u{34f}\r\n\x1b]133;D;5\x07",
             "\x1b]133;A\x07$ \x1b]133;B\x07git status --short\r\n",
             "\x1b]133;C\x07latest output audit-token\r\n\x1b]133;D;2\x07",
             "\x1b]133;A\x07$ \x1b]133;B\x07git diff\r\n",
@@ -2618,9 +2618,14 @@ async fn native_command_finish_is_one_shot_and_returns_to_the_same_ssh_pane() {
     let trace = remote.path().join("keyboard-input.bin");
     fs::write(&trace, []).unwrap();
     let start = "\x1b]133;A\x07$ \x1b]133;B\x07build\r\n\x1b]133;C\x07";
+    let command = "build v\u{200b}isible literal=\\u{200b}";
+    let reported =
+        percent_encoding::utf8_percent_encode(command, percent_encoding::NON_ALPHANUMERIC);
     fs::write(
         remote.path().join("copy-history.vt"),
-        format!("{start}command-started\r\n"),
+        format!(
+            "\x1b]133;A\x07$ \x1b]133;B\x07build\r\n\x1b]133;C;cmdline_url={reported}\x07command-started\r\n"
+        ),
     )
     .unwrap();
 
