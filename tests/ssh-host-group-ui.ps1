@@ -1490,8 +1490,8 @@ try {
     $direct = 'after-reconnect-review'
     $null = Set-DispatchDraft ($direct + $wireSuffix) 'Send to 1 host'
     Wait-EscapedCommand 'group composer' ($direct + $reviewSuffix)
-    $plan = Control @('submit-ssh-group-command','--window',"$groupWindow",'--tab',"$groupTab",
-        '--pane',"$west",'--dry-run','--',($direct + $wireSuffix))
+    $plan = (Control @('submit-ssh-group-command','--window',"$groupWindow",'--tab',"$groupTab",
+        '--pane',"$west",'--dry-run','--',($direct + $wireSuffix))).plan
     if ($plan.command -cne ($direct + $wireSuffix) -or $plan.command_preview -cne ($direct + $reviewSuffix) -or
         @($plan.recipients).Count -ne 1 -or $plan.recipients[0].pane_id -ne $west) {
         throw 'The dry-run plan did not preserve the exact command, escaped preview, and selected pane'
