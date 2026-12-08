@@ -1,0 +1,30 @@
+name: Linux admin tool provenance
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/admin-bundle-provenance.yml
+      - examples/tool-bundles/admin-additions*.json
+      - scripts/verify_admin_bundle_provenance.py
+      - tests/test_admin_bundle_provenance.py
+  workflow_dispatch:
+
+permissions:
+  attestations: read
+  contents: read
+
+jobs:
+  admin-bundle-provenance:
+    name: Verify the pinned Linux admin releases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@9f698171ed81b15d1823a05fc7211befd50c8ae0 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Exercise the verifier with local fixtures
+        run: python3 -B -m unittest discover -s tests -p test_admin_bundle_provenance.py
+      - name: Check archive pins, upstream checksums, and signed builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/verify_admin_bundle_provenance.py
