@@ -18,15 +18,39 @@ function Write-Bundle([string]$Prompt, [string]$Comment = '') {
     $data = @{ version = 1; environment = 'export EDITOR=vi'; bash = $bash }
     [IO.File]::WriteAllText($bundle, ($data | ConvertTo-Json))
 }
-function Click([string]$Name) {
+function Click([string]$Name, [string]$Stage) {
     $search = @{ scroll = $null }
-    Invoke-Button (Wait-Until "visible and enabled '$Name'" {
-        $control = Find-Element $Name $button
-        if ($control -and $control.Current.IsEnabled) {
-            if (!$control.Current.IsOffscreen) { return $control }
-            Move-NativeControlIntoView $control $search
+    $description = "visible and enabled '$Name'"
+    if ($Stage) { $description += " ($Stage)" }
+    try {
+        Invoke-Button (Wait-Until $description {
+            $control = Find-Element $Name $button
+            if ($control -and $control.Current.IsEnabled) {
+                if (!$control.Current.IsOffscreen) { return $control }
+                Move-NativeControlIntoView $control $search
+            }
+        })
+    } catch {
+        if (!$Stage) { throw }
+        $failure = $_
+        $details = @()
+        try {
+            $details = foreach ($label in @($Name, 'Preview dotfile changes', 'Save profile changes')) {
+                $item = Find-Element $label $button
+                if ($item) {
+                    $state = $item.Current
+                    "'$label' Enabled=$($state.IsEnabled) Offscreen=$($state.IsOffscreen) Bounds=$($state.BoundingRectangle)"
+                } else { "'$label' missing" }
+            }
+            if ($search.scroll) {
+                $scroll = $search.scroll.Current
+                $details += "Scroll=$($scroll.VerticalScrollPercent)% Viewport=$($scroll.VerticalViewSize)%"
+            }
+        } catch {
+            $details += "UI details unavailable ($_)"
         }
-    })
+        throw "$failure $($details -join ' | ')"
+    }
 }
 function Save-DotfileBundleDialog([string]$Path) {
     $dialog = Wait-OwnedDialog 'Save new dotfiles bundle'
@@ -422,13 +446,13 @@ try {
     $editedSnapshot = $originalSnapshot.Replace('verified> ', 'modified> ')
     if ($editedSnapshot -ceq $originalSnapshot) { throw 'The saved prompt was missing from the fixture' }
     [IO.File]::WriteAllText($profileSnapshot, $editedSnapshot)
-    Click 'Approve dotfiles sync'
+    Click 'Approve dotfiles sync' 'edited retained Bash snapshot'
     $null = Wait-Until 'approval refuses an edited snapshot' {
         Get-NativeTextLabels | Where-Object { $_.Contains("does not reproduce version $first") }
     }
     if ([IO.File]::ReadAllText($profiles) -cne $beforeProfile) { throw 'Opening the review changed the saved profile' }
     [IO.File]::WriteAllText($profileSnapshot, $originalSnapshot)
-    Click 'Approve dotfiles sync'
+    Click 'Approve dotfiles sync' 'restored retained Bash snapshot'
     $null = Wait-Until 'the exact saved version is pinned in the draft' {
         (Find-Element "Approved for ${target}${dot}/") -and (Find-Element "Pinned dotfile version $first")
     }
@@ -447,7 +471,7 @@ try {
         Find-Element 'Approve the edited dotfiles settings to update the saved approval'
     }
     $savedProfile = [IO.File]::ReadAllText($profiles)
-    Click 'Approve dotfiles sync'
+    Click 'Approve dotfiles sync' 'unpinning the Bash bundle'
     $null = Wait-Until 'approval follows the bundle without a pin' {
         (Find-Element "Approved for ${target}${dot}/") -and !(Find-Element "Pinned dotfile version $first")
     }
@@ -509,14 +533,16 @@ try {
     $null = Wait-Until 'the Fish prompt is shown as a proposed line' {
         Get-NativeTextLabels | Where-Object { $_.Contains('Proposed line 1') -and $_.Contains($fishStartup) }
     }
+    Set-NativeExpansion 'Prompt fragment preview' $false
     Expand-ReviewDetail 'Proposed prompt fragment'
     $null = Wait-Until 'the Fish preview shows the complete proposed prompt' {
         Get-NativeTextLabels | Where-Object { $_.TrimEnd([char[]]"`r`n") -ceq $fishStartup }
     }
+    Set-NativeExpansion 'Proposed prompt fragment' $false
     $fishContents = [IO.File]::ReadAllText($fishBundle)
     [IO.File]::WriteAllText($fishBundle, $fishContents.Replace('fleet> ', 'edited> '))
     $savedProfile = [IO.File]::ReadAllText($profiles)
-    Click 'Approve dotfiles sync'
+    Click 'Approve dotfiles sync' 'stale Fish preview'
     $null = Wait-Until 'approval rejects a change made after preview' {
         Get-NativeTextLabels | Where-Object { $_.Contains('The bundle changed since the preview') }
     }
@@ -527,7 +553,7 @@ try {
         (Find-Element 'No bundle is approved for this shell. Showing proposed fragments.') -and
             !(Get-NativeTextLabels | Where-Object { $_.Contains('The bundle changed since the preview') })
     }
-    Click 'Approve dotfiles sync'
+    Click 'Approve dotfiles sync' 'fresh Fish preview'
     $null = Wait-Until 'the profile can approve its Fish settings' { Find-Element "Approved for ${target}${dot}/" }
     Save-ProfileEdit
     $null = Wait-Until 'the Fish target and approved bundle survive saving the profile' {
