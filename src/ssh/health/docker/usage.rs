@@ -1,4 +1,6 @@
-use super::{Container, ContainerId, DEADLINE, Target, valid_compose_project};
+use super::{
+    Container, ContainerId, DEADLINE, Target, disk_usage::size_order, valid_compose_project,
+};
 use crate::ssh::health::{
     HISTORY_INTERVAL,
     record::sample_recording_slot,
@@ -7,8 +9,9 @@ use crate::ssh::health::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, FixedOffset, Local, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use std::{
+    borrow::Cow,
     cmp::Ordering,
     collections::{HashMap, HashSet},
 };
@@ -26,18 +29,22 @@ pub const CONTAINER_USAGE_LIMIT: usize = 32;
 pub struct ContainerUsage {
     #[serde(rename = "ID")]
     id: String,
-    #[serde(rename = "CPUPerc")]
+    #[serde(rename = "CPUPerc", default, deserialize_with = "deserialize_counter")]
     pub cpu: String,
-    #[serde(rename = "MemUsage")]
+    #[serde(rename = "MemUsage", default, deserialize_with = "deserialize_counter")]
     pub memory: String,
-    #[serde(rename = "MemPerc")]
+    #[serde(rename = "MemPerc", default, deserialize_with = "deserialize_counter")]
     pub memory_percent: String,
-    #[serde(rename = "NetIO")]
+    #[serde(rename = "NetIO", default, deserialize_with = "deserialize_counter")]
     pub network: String,
-    #[serde(rename = "BlockIO")]
+    #[serde(rename = "BlockIO", default, deserialize_with = "deserialize_counter")]
     pub block_io: String,
-    #[serde(rename = "PIDs")]
+    #[serde(rename = "PIDs", default, deserialize_with = "deserialize_counter")]
     pub pids: String,
+}
+
+fn deserialize_counter<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 impl ContainerUsage {
@@ -46,25 +53,88 @@ impl ContainerUsage {
     }
 
     pub fn memory_basis_points(&self) -> Option<u64> {
+        self.memory_counters()[1]?;
         basis_points(&self.memory_percent)
     }
 
     pub fn memory_used_bytes(&self) -> Option<u64> {
-        let (used, _) = self.memory.split_once('/')?;
-        let used = used.trim();
-        let split = used.find(|ch: char| ch.is_ascii_alphabetic())?;
-        let (amount, unit) = used.split_at(split);
-        let power = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
-            .iter()
-            .position(|&suffix| suffix == unit)?;
-        let bytes = amount.parse::<f64>().ok()? * (1_u64 << (10 * power)) as f64;
-        (bytes >= 0.0 && bytes < u64::MAX as f64).then(|| bytes.round() as u64)
+        self.memory_counters()[0].map(|(_, value)| value)
+    }
+
+    pub fn tasks(&self) -> Option<u64> {
+        self.pids.trim().parse().ok()
+    }
+
+    pub fn cpu_display(&self) -> &str {
+        self.cpu_basis_points()
+            .map_or("Unavailable", |_| self.cpu.trim())
+    }
+
+    pub fn memory_display(&self) -> Cow<'_, str> {
+        match self.memory_counters() {
+            [Some(_), Some(_)] => Cow::Borrowed(self.memory.trim()),
+            [Some((used, _)), None] => Cow::Borrowed(used),
+            [None, Some((limit, _))] => Cow::Owned(format!("Unavailable / {limit}")),
+            [None, None] => Cow::Borrowed("Unavailable"),
+        }
+    }
+
+    pub fn network_display(&self) -> Cow<'_, str> {
+        io_display(&self.network)
+    }
+
+    pub fn block_io_display(&self) -> Cow<'_, str> {
+        io_display(&self.block_io)
+    }
+
+    fn memory_counters(&self) -> [Option<(&str, u64)>; 2] {
+        let (used, limit) = self.memory.split_once('/').unwrap_or((&self.memory, ""));
+        let limit = binary_size(limit).filter(|(_, value)| *value != 0);
+        // Docker can format unavailable memory as two zeroes. A real zero
+        // reading against a known limit must still count in charts and budgets.
+        let used = binary_size(used).filter(|(_, value)| *value != 0 || limit.is_some());
+        [used, limit]
     }
 
     fn available(&self) -> bool {
-        // Stopped containers can return zeroes for all counters. The missing
-        // memory limit distinguishes those rows from a running Linux container.
-        !matches!(self.memory.as_str(), "0B / 0B" | "-- / --" | "--" | "")
+        // Docker can emit an all-zero row for an inactive container. A missing
+        // memory counter doesn't disqualify a reading from another metric.
+        self.memory_counters().iter().any(Option::is_some)
+            || self.cpu_basis_points().is_some_and(|cpu| cpu != 0)
+            || self.tasks().is_some_and(|tasks| tasks != 0)
+            || [&self.network, &self.block_io]
+                .into_iter()
+                .flat_map(|text| io_counters(text).into_iter().flatten())
+                .any(|(_, bytes)| bytes > 0.0)
+    }
+}
+
+fn binary_size(text: &str) -> Option<(&str, u64)> {
+    let text = text.trim();
+    let unit_start = text
+        .trim_end_matches(|ch: char| ch.is_ascii_alphabetic())
+        .len();
+    let (amount, unit) = text.split_at(unit_start);
+    let power = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
+        .iter()
+        .position(|&suffix| suffix == unit)?;
+    let bytes = amount.trim_end().parse::<f64>().ok()? * (1_u64 << (10 * power)) as f64;
+    (bytes >= 0.0 && bytes < u64::MAX as f64).then(|| (text, bytes.round() as u64))
+}
+
+fn io_counters(text: &str) -> [Option<(&str, f64)>; 2] {
+    let Some((left, right)) = text.split_once('/') else {
+        return [None, None];
+    };
+    [left.trim(), right.trim()].map(|value| size_order(value).flatten().map(|bytes| (value, bytes)))
+}
+
+fn io_display(text: &str) -> Cow<'_, str> {
+    match io_counters(text) {
+        [Some(_), Some(_)] => Cow::Borrowed(text.trim()),
+        [Some((left, _)), None] => Cow::Owned(format!("{left} / Unavailable")),
+        [None, Some((right, _))] => Cow::Owned(format!("Unavailable / {right}")),
+        [None, None] => Cow::Borrowed("Unavailable"),
     }
 }
 
@@ -435,12 +505,46 @@ mod tests {
         assert_eq!(reading.memory, "32MiB / 256MiB");
         for unavailable in ["0B / 0B", "-- / --"] {
             output["MemUsage"] = json!(unavailable);
-            assert!(parse(&id, &serde_json::to_vec(&output)?)?.is_none());
+            let partial = parse(&id, &serde_json::to_vec(&output)?)?.unwrap();
+            assert_eq!(partial.cpu_basis_points(), Some(0));
+            assert_eq!(partial.tasks(), Some(3));
+            assert_eq!(partial.memory_used_bytes(), None);
+            assert_eq!(partial.memory_basis_points(), None);
+            assert_eq!(partial.memory_display(), "Unavailable");
         }
         let single = output.to_string();
         assert!(parse(&id, format!("{single}\n{single}").as_bytes()).is_err());
         output["ID"] = json!("b".repeat(64));
         assert!(parse(&id, &serde_json::to_vec(&output)?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_io_and_used_memory_without_assuming_other_counters() -> Result<()> {
+        let id = ContainerId::parse("a".repeat(64))?;
+        let mut output = json!({"ID": id.full(), "NetIO": "-- / 3.2kB", "PIDs": null});
+        let partial = parse(&id, output.to_string().as_bytes())?.unwrap();
+        assert_eq!(partial.cpu_basis_points(), None);
+        assert_eq!(partial.cpu_display(), "Unavailable");
+        assert_eq!(partial.memory_display(), "Unavailable");
+        assert_eq!(partial.network_display(), "Unavailable / 3.2kB");
+        assert_eq!(partial.block_io_display(), "Unavailable");
+        assert_eq!(partial.tasks(), None);
+
+        output["NetIO"] = json!("-- / 0B");
+        assert!(parse(&id, output.to_string().as_bytes())?.is_none());
+        output["MemUsage"] = json!("32 MiB / 0B");
+        output["MemPerc"] = json!("0.00%");
+        let partial = parse(&id, output.to_string().as_bytes())?.unwrap();
+        assert_eq!(partial.memory_used_bytes(), Some(32 * 1024 * 1024));
+        assert_eq!(partial.memory_basis_points(), None);
+        assert_eq!(partial.memory_display(), "32 MiB");
+
+        output["MemUsage"] = json!("0 B / 128MiB");
+        let idle = parse(&id, output.to_string().as_bytes())?.unwrap();
+        assert_eq!(idle.memory_used_bytes(), Some(0));
+        assert_eq!(idle.memory_basis_points(), Some(0));
+        assert_eq!(idle.memory_display(), "0 B / 128MiB");
         Ok(())
     }
 
@@ -467,7 +571,7 @@ mod tests {
         assert_eq!(reading.memory_basis_points(), Some(3_125));
         assert_eq!(reading.memory_used_bytes(), Some(1_342_177_280));
         assert!(parse_snapshot(&ids, format!("{stopped_row}\n{stopped_row}").as_bytes()).is_err());
-        let mut extra = running;
+        let mut extra = running.clone();
         extra["ID"] = json!("d".repeat(64));
         assert!(parse_snapshot(&ids, extra.to_string().as_bytes()).is_err());
         for value in ["--", "-1.00%", "NaN%", "1.0.0%", "18446744073709551615%"] {
@@ -475,6 +579,23 @@ mod tests {
         }
         assert_eq!(basis_points("0.0%"), Some(0));
         assert_eq!(basis_points("8%"), Some(800));
+
+        let cpu_only = json!({"ID": stopped.full(), "CPUPerc": "500.00%", "MemUsage": "0B / 0B"});
+        let snapshot = ContainerUsageSnapshot {
+            sampled_at: DateTime::from_timestamp(0, 0).unwrap(),
+            readings: parse_snapshot(&ids, format!("{running}\n{cpu_only}").as_bytes())?,
+        };
+        assert_eq!(snapshot.readings[&stopped].cpu_basis_points(), Some(50_000));
+        assert_eq!(snapshot.readings[&stopped].memory_basis_points(), None);
+        let subjects = ((&first, "first"), (&stopped, "second"));
+        assert_eq!(
+            snapshot.compare_subjects(Sort::Cpu, subjects.0, subjects.1),
+            Ordering::Greater
+        );
+        assert_eq!(
+            snapshot.compare_subjects(Sort::Memory, subjects.0, subjects.1),
+            Ordering::Less
+        );
         Ok(())
     }
 }

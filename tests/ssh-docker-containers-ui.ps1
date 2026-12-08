@@ -2077,6 +2077,38 @@ try {
         $usage -and $usage.Contains("Paused${dot}") -and (Find-Element $peak)
     }
     [IO.File]::Delete((Join-Path $fixture 'log-history-mode'))
+    $usageRows = [ordered]@{
+        'CPU' = '23.75%'
+        'Memory' = '32MiB / 256MiB (12.50%)'
+        'Network received / sent' = '20kB / 5kB'
+        'Block I/O read / written' = '9kB / 3kB'
+        'Processes and threads' = '7'
+    }
+    $partialUsageModes = [ordered]@{
+        'missing-cpu' = 'CPU'
+        'missing-memory' = 'Memory'
+        'missing-network-io' = 'Network received / sent'
+        'missing-block-io' = 'Block I/O read / written'
+        'missing-tasks' = 'Processes and threads'
+    }
+    foreach ($partialMode in $partialUsageModes.Keys) {
+        $missing = $partialUsageModes[$partialMode]
+        [IO.File]::WriteAllText($usageMode, $partialMode)
+        Click-Docker 'Resume live usage'
+        $null = Wait-Until "Docker usage stays available with missing $missing" {
+            $usage = Get-DockerDetails 'usage'
+            if (!$usage -or !$usage.Contains("Last sampled${dot}") -or $usage.Contains('Sampling failed')) {
+                return $false
+            }
+            foreach ($field in $usageRows.Keys) {
+                $expected = if ($field -eq $missing) { 'Unavailable' } else { $usageRows[$field] }
+                if (!$usage.Contains("${field}${dot}$expected")) { return $false }
+            }
+            return $true
+        }
+        Click-Docker 'Pause live usage'
+    }
+    [IO.File]::WriteAllText($usageMode, 'ok')
     Click-Docker 'Back to project containers'
     $null = Wait-Until 'return from inspection keeps the project filter' {
         $filter = Find-Element 'Filter project containers'

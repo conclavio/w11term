@@ -1,6 +1,6 @@
 use super::{docker_usage_poll::Poll, *};
 use chrono::Local;
-use w11term::ssh::health::saved::docker_usage::{Scope, Sort};
+use w11term::ssh::health::saved::docker_usage::{Scope, Sort, format_memory_usage};
 
 mod export;
 
@@ -191,11 +191,14 @@ impl Panel {
             let summary = snapshot.readings.get(id).map_or_else(
                 || "No usage reported".into(),
                 |reading| {
+                    let memory = format_memory_usage(
+                        &reading.memory_display(),
+                        reading.memory_basis_points(),
+                    );
                     format!(
-                        "CPU {} · Memory {} ({})",
-                        diagnostics::safe_text(&reading.cpu),
-                        diagnostics::safe_text(&reading.memory),
-                        diagnostics::safe_text(&reading.memory_percent),
+                        "CPU {} · Memory {}",
+                        diagnostics::safe_text(reading.cpu_display()),
+                        diagnostics::safe_text(&memory),
                     )
                 },
             );
