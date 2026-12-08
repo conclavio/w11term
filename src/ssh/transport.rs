@@ -34,6 +34,7 @@ use tokio::time::Instant;
 use wezterm_term::TerminalSize;
 use zeroize::Zeroizing;
 
+mod credential_io;
 mod handshake_deadline;
 
 const WORKSPACE_COMMAND_INTERRUPTED: &str =
@@ -346,13 +347,10 @@ async fn identity_key(
     prompts: Option<&Prompts>,
     cached: &mut Option<UnlockedIdentity>,
 ) -> Result<(Arc<PrivateKey>, Option<[u8; 32]>)> {
-    let (key, encrypted_digest) = crate::keys::read_identity(identity).map_err(|error| {
-        *cached = None;
-        stop(format!(
-            "loading identity {}: {error:#}",
-            identity.display()
-        ))
-    })?;
+    let (key, encrypted_digest) =
+        credential_io::load(identity, "loading identity", crate::keys::read_identity)
+            .await
+            .inspect_err(|_| *cached = None)?;
     let Some(encrypted_digest) = encrypted_digest else {
         *cached = None;
         return Ok((Arc::new(key), None));
@@ -364,8 +362,8 @@ async fn identity_key(
         return Ok((saved.key.clone(), None));
     }
     *cached = None;
-    // Each pane owns its runtime and joins its worker on close. Keep local
-    // decryption work bounded, including when a key file's KDF is malformed.
+    // Bound the cost of local unlock even if the key file specifies its own
+    // bcrypt work factor.
     ensure!(
         matches!(
             key.kdf(),
@@ -711,20 +709,20 @@ async fn finish_public_key_authentication(
     }
 }
 
-fn load_user_certificate(path: &Path) -> Result<Certificate> {
-    let mut cert = russh::keys::load_openssh_certificate(path).map_err(|error| {
-        stop(format!(
-            "reading SSH user certificate {}: {error}",
-            path.display()
-        ))
-    })?;
-    ensure!(
-        cert.cert_type() == CertType::User,
-        Permanent("the SSH certificate must be a user certificate".into())
-    );
-    // The text comment is absent from a certificate advertised by an agent.
-    cert.set_comment("");
-    Ok(cert)
+async fn load_user_certificate(path: &Path) -> Result<Certificate> {
+    credential_io::load(path, "reading SSH user certificate", |path| {
+        let bytes = crate::keys::credential_files::read(path)?;
+        let text = std::str::from_utf8(&bytes).context("the SSH certificate is not valid text")?;
+        let mut cert = Certificate::from_openssh(text)?;
+        ensure!(
+            cert.cert_type() == CertType::User,
+            "the SSH certificate must be a user certificate"
+        );
+        // The text comment is absent from a certificate advertised by an agent.
+        cert.set_comment("");
+        Ok(cert)
+    })
+    .await
 }
 
 async fn open_authentication_agent(agent_pipe: Option<&AgentPipe>) -> Result<agent::WindowsAgent> {
@@ -760,7 +758,7 @@ pub(super) async fn authenticate(
                 identity_key(identity, prompts, &mut credentials.unlocked_identity).await?;
             let (result, certificate_authority_fingerprint, rejection) =
                 if let Some(path) = certificate {
-                    let cert = load_user_certificate(path)?;
+                    let cert = load_user_certificate(path).await?;
                     ensure!(
                         cert.public_key() == key.public_key().key_data(),
                         Permanent("the SSH user certificate does not match the private key".into())
@@ -808,7 +806,7 @@ pub(super) async fn authenticate(
             certificate,
             agent_fingerprint,
         } => {
-            let certificate = load_user_certificate(certificate)?;
+            let certificate = load_user_certificate(certificate).await?;
             let public = PublicKey::new(certificate.public_key().clone(), "");
             let actual_fingerprint = AgentFingerprint::for_key(&public);
             let authority = Verified::certificate_authority(&certificate);

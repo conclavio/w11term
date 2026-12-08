@@ -1008,6 +1008,8 @@ Choose **Windows vault password** when editing an SSH profile or jump host to sa
 
 Choose **Private key file** in Quick Connect or an SSH profile, then use **Browse…** to select the file through the Windows dialog. The picker starts beside the entered path when that folder is available locally, or in your OpenSSH `.ssh` folder when it exists.
 
+SSH sign-in accepts key and certificate files up to 1 MiB each and waits up to 15 seconds for each file. Other SSH sessions keep running, and you can close the pane while it waits.
+
 Choose **Specific SSH agent key** when an SSH destination or jump host should receive a single plain key from the Windows SSH agent. Select **Load agent keys** and pick a key by its comment and SHA256 fingerprint, or enter the fingerprint yourself. A missing or rejected selection stops authentication. From the command line, use `w11term ssh user@host --agent-key SHA256:…`. The profile stores only `"auth": "agent-key"` and `"agent_fingerprint": "SHA256:…"` for this choice. [OpenSSH identity selection](https://man.openbsd.org/ssh_config#IdentitiesOnly)
 
 Use **SSH agent pipe (optional)** in Quick Connect or a profile to choose a local agent, for example `\\.\pipe\work-agent`. Jump hosts have their own field. The key picker and authentication use the same pipe. Leave the field blank to try the process's `SSH_AUTH_SOCK` and use the Windows OpenSSH agent when it is unset. Enter `SSH_AUTH_SOCK` to require that environment variable. The CLI accepts `--agent-pipe PIPE`, and profiles store this as `agent_pipe`.
