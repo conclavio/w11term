@@ -472,12 +472,19 @@ fn native_saved_process_storage_histories_compare_on_one_scale() {
     after[HISTORY_SLOTS - 3] = observation(earlier, Some(1024), Some(2048));
     after[HISTORY_SLOTS - 2] = observation(later - chrono::Duration::seconds(5), None, Some(0));
     after[HISTORY_SLOTS - 1] = observation(later, Some(8192), Some(1024));
-    for (name, host, pid, started, buckets) in [
-        ("before.json", "before.example", 42, 7, before),
-        ("after.json", "after.example", 84, 71, after),
+    for (name, host, user, pid, started, buckets) in [
+        (
+            "before.json",
+            "before\u{202e}.example",
+            "fixture\u{1b}",
+            42,
+            7,
+            before,
+        ),
+        ("after.json", "after.example", "fixture", 84, 71, after),
     ] {
         Report::new(
-            (host, "fixture", 22),
+            (host, user, 22),
             (NonZeroU32::new(pid).unwrap(), started),
             later,
             Status::Paused,
@@ -8717,6 +8724,17 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         json!({"ID":"c".repeat(64),"Names":"plain","Image":"alpine:latest","State":"running","Status":"Up 2 minutes","Ports":""}),
         json!({"ID":"d".repeat(64),"Names":"staging-job","Image":"nginx:latest","State":"running","Status":"Up 1 minute","Ports":"","ComposeProject":"edge-staging","ComposeService":"gateway","ComposeOneOff":"True"}),
     ];
+    let mut escaped_service_rows = rows.clone();
+    let worker = escaped_service_rows
+        .iter_mut()
+        .find(|row| row["Names"] == "web-shadow")
+        .unwrap();
+    worker["ComposeService"] = "worker\u{202e}-fixture".into();
+    fs::write(
+        root.join("docker-list-escaped-service"),
+        escaped_service_rows.map(|row| row.to_string()).join("\n"),
+    )
+    .unwrap();
     fs::write(
         root.join("docker-list"),
         rows.map(|row| row.to_string()).join("\n"),

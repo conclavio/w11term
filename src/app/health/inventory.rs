@@ -2361,7 +2361,7 @@ impl Browser {
             if let Some(service) = service {
                 body.push(KeyedView::new(
                     "service-name",
-                    detail(service, "Compose service"),
+                    detail(&diagnostics::safe_text(service), "Compose service"),
                 ));
             } else {
                 let visit = self.visit.clone();

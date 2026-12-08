@@ -1629,6 +1629,34 @@ try {
         $filter = Find-Element 'Filter Compose services'
         $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'worker'
     }
+    $dockerList = Join-Path $fixture 'docker-list'
+    $originalRows = [IO.File]::ReadAllBytes($dockerList)
+    try {
+        [IO.File]::Copy((Join-Path $fixture 'docker-list-escaped-service'), $dockerList, $true)
+        Click-Docker 'Refresh Compose services'
+        $rawService = "worker$([char]0x202e)-fixture"
+        $serviceLabel = 'worker\u{202e}-fixture'
+        $serviceButton = "Open Compose service $serviceLabel"
+        $serviceFilter = Find-Element 'Filter Compose services'
+        $serviceFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($serviceLabel)
+        $null = Wait-Until 'the display escape is not part of the service name used for lookup' {
+            (Find-Element '0 of 2 services') -and !(Find-Element $serviceButton $button)
+        }
+        $serviceFilter = Find-Element 'Filter Compose services'
+        $serviceFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($rawService)
+        $null = Wait-Until 'the raw query finds an escaped service label and automation name' {
+            (Find-Element '1 of 2 services') -and (Find-Element $serviceButton $button) -and
+                ((Get-NativeTextLabels) -ccontains $serviceLabel)
+        }
+        Click-Docker $serviceButton
+        $null = Wait-Until 'the raw service lookup opens the right replica under an escaped heading' {
+            (Find-Element '1 of 1 containers') -and ((Get-NativeTextLabels) -ccontains $serviceLabel) -and
+                (Find-Element 'Logs for web-shadow' $button) -and !(Find-Element 'Logs for web' $button)
+        }
+        Click-Docker 'Back to Compose services'
+    } finally {
+        [IO.File]::WriteAllBytes($dockerList, $originalRows)
+    }
     Click-Docker 'Back to project containers'
     $null = Wait-Until 'returning to project containers restores the independent project filter' {
         $filter = Find-Element 'Filter project containers'
