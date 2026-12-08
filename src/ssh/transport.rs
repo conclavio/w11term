@@ -13,7 +13,7 @@ use crate::{
         ToolBundleSyncReport, ToolBundleSyncStatus,
     },
     options::{AgentFingerprint, AgentPipe, Authentication, SshOptions},
-    prompts::{Answer, Challenge, Prompts, Question},
+    prompts::{Answer, AuthenticationEndpoint, Challenge, Prompts, Question},
     terminal::{ScopedInput, TransportInput},
 };
 use anyhow::{Context, Result, ensure};
@@ -407,16 +407,8 @@ async fn identity_key(
     ))
 }
 
-fn authentication_title(options: &SshOptions, additional: bool) -> String {
-    let action = if additional {
-        "Verify sign-in as"
-    } else {
-        "Sign in as"
-    };
-    format!(
-        "{action} {}@{}:{}",
-        options.user, options.host, options.port
-    )
+fn authentication_endpoint(options: &SshOptions, additional: bool) -> AuthenticationEndpoint {
+    AuthenticationEndpoint::new(&options.host, options.port, &options.user, additional)
 }
 
 enum PasswordSource<'a> {
@@ -481,14 +473,14 @@ async fn password_authentication(
                 "Password rejected. Try again."
             };
             let answer = prompts
-                .ask(Question::Authentication {
-                    name: authentication_title(options, additional),
-                    instructions: instructions.into(),
-                    challenges: vec![Challenge {
+                .ask(Question::authentication(
+                    authentication_endpoint(options, additional),
+                    instructions.into(),
+                    vec![Challenge {
                         label: "Password".into(),
                         echo: false,
                     }],
-                })
+                ))
                 .await
                 .map_err(|e| stop(e.to_string()))?;
             let Answer::Authentication(mut values) = answer else {
@@ -604,19 +596,17 @@ async fn keyboard_interactive_authentication(
                             (true, true) => "Remote server requested authentication.".into(),
                         };
                     prompts
-                        .ask(Question::Authentication {
-                            // Keep the dialog title strictly local so remote server
-                            // text cannot spoof or reorder the verified endpoint.
-                            name: authentication_title(options, additional),
-                            instructions: attributed_instructions,
-                            challenges: questions
+                        .ask(Question::authentication(
+                            authentication_endpoint(options, additional),
+                            attributed_instructions,
+                            questions
                                 .into_iter()
                                 .map(|p| Challenge {
                                     label: crate::prompts::sanitize_single_line(&p.prompt, 256),
                                     echo: p.echo,
                                 })
                                 .collect(),
-                        })
+                        ))
                         .await
                         .map_err(|e| stop(e.to_string()))?
                 };

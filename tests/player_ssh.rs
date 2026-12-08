@@ -19,7 +19,7 @@ use tokio::{
 };
 use w11term::{
     events::Events,
-    options::{Authentication, Source, SshOptions},
+    options::{Authentication, JumpHost, Source, SshOptions},
     prompts::{Answer, Prompts, Question},
     session::{Command, Session},
     ssh::{self, Event},
@@ -33,6 +33,13 @@ enum Seen {
     Data(Vec<u8>),
 }
 type OpenedShell = (Channel<server::Msg>, server::Handle);
+
+const ATTRIBUTION_PASSWORD: &str = "  exact fixture password  ";
+
+fn attribution_account() -> String {
+    format!("fixture\u{200b}-{}", "a".repeat(260))
+}
+
 struct Peer {
     seen: mpsc::UnboundedSender<Seen>,
     drop_password: Arc<std::sync::atomic::AtomicBool>,
@@ -56,7 +63,12 @@ impl server::Handler for Peer {
         {
             anyhow::bail!("injected password transport failure");
         }
-        Ok(if user == "pilot+character" && password == "secret" {
+        let accepted = match password {
+            "secret" => user == "pilot+character",
+            ATTRIBUTION_PASSWORD => user == attribution_account(),
+            _ => false,
+        };
+        Ok(if accepted {
             server::Auth::Accept
         } else {
             server::Auth::reject()
@@ -1081,6 +1093,115 @@ async fn password_reconnect_uses_memory_credential_latest_grid_and_never_replays
     );
     server.abort();
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn password_prompt_preserves_the_real_endpoint_and_exact_wire_credentials() -> Result<()> {
+    let key = key();
+    let pin = key.public_key().fingerprint(HashAlg::Sha256).to_string();
+    let (port, mut seen, server) = fixture(vec![key]).await;
+    let directory = tempfile::tempdir()?;
+    let prompts = Prompts::with_known_hosts(directory.path().join("known_hosts"));
+    let mut options = options(port, Authentication::Password, Some(pin));
+    options.user = attribution_account();
+    let mut client = start(options, prompts.clone());
+    let prompt = prompt(&prompts).await;
+    let Question::Authentication {
+        endpoint,
+        name,
+        challenges,
+        ..
+    } = &prompt.question
+    else {
+        panic!("expected the SSH password prompt");
+    };
+    let address = format!("127.0.0.1:{port}");
+    assert_eq!(endpoint.address(), address);
+    assert!(!endpoint.additional_factor());
+    assert!(endpoint.account().starts_with("fixture"));
+    assert!(endpoint.account().ends_with('…'));
+    assert!(endpoint.account().chars().count() <= 128);
+    assert!(!endpoint.account().contains('\u{200b}'));
+    assert_eq!(
+        name,
+        &format!("Sign in as {}@{address}", endpoint.account())
+    );
+    assert_eq!(challenges.len(), 1);
+    assert_eq!(challenges[0].label, "Password");
+    assert!(!challenges[0].echo);
+    let json = serde_json::to_value(&prompt.question)?;
+    assert_eq!(json["kind"], "authentication");
+    assert_eq!(
+        json["endpoint"],
+        serde_json::json!({
+            "host": "127.0.0.1",
+            "port": port,
+            "account": endpoint.account(),
+            "additional_factor": false
+        })
+    );
+    prompts.answer(
+        prompt.id,
+        Answer::Authentication(vec![zeroize::Zeroizing::new(ATTRIBUTION_PASSWORD.into())]),
+    )?;
+    connected(&mut client, 1).await;
+    assert_eq!(seen.try_recv()?, Seen::Password);
+    assert!(prompts.current().is_none());
+    client.task.abort();
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn password_prompt_identifies_the_jump_host_before_the_destination() -> Result<()> {
+    let key = key();
+    let pin = key.public_key().fingerprint(HashAlg::Sha256).to_string();
+    let (port, mut seen, server) = fixture(vec![key]).await;
+    let directory = tempfile::tempdir()?;
+    let prompts = Prompts::with_known_hosts(directory.path().join("known_hosts"));
+    let mut target = options(
+        if port == 22 { 2222 } else { 22 },
+        Authentication::Password,
+        None,
+    );
+    target.host = "destination.private.invalid".into();
+    target.user = "destination-account".into();
+    target.proxy_jump.push(JumpHost {
+        host: "127.0.0.1".into(),
+        port,
+        user: "pilot+character".into(),
+        connect_timeout_seconds: None,
+        keepalive: Default::default(),
+        authentication: Authentication::Password,
+        agent_pipe: None,
+        host_key: Some(pin),
+        host_key_alias: None,
+    });
+    let client = start(target, prompts.clone());
+    let question = prompt(&prompts).await;
+    let Question::Authentication {
+        endpoint,
+        challenges,
+        ..
+    } = &question.question
+    else {
+        panic!("expected a password prompt for the jump host");
+    };
+    assert_eq!(endpoint.address(), format!("127.0.0.1:{port}"));
+    assert_eq!(endpoint.account(), "pilot+character");
+    assert!(!endpoint.additional_factor());
+    assert_eq!(challenges.len(), 1);
+    assert_eq!(challenges[0].label, "Password");
+    assert!(!challenges[0].echo);
+    prompts.answer(question.id, Answer::Cancel)?;
+    let error = tokio::time::timeout(Duration::from_secs(5), client.task)
+        .await??
+        .expect_err("cancelling the jump password prompt must stop the route");
+    assert!(format!("{error:#}").contains("authentication cancelled"));
+    assert!(prompts.current().is_none());
+    assert!(seen.try_recv().is_err());
+    server.abort();
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn keyboard_interactive_preserves_echo_flags_and_roundtrips_answers() {
     let key = key();
