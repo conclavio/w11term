@@ -61,6 +61,8 @@ mod group_upload;
 pub use group_upload::{GroupUploadFile, GroupUploadSet, validate_group_upload_path};
 mod drop_source;
 mod editor;
+#[doc(hidden)]
+pub mod editor_deletion;
 pub use editor::{export_editor_copy, export_editor_file, export_editor_text};
 mod file_tail;
 mod log_snapshot;

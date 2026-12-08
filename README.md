@@ -572,6 +572,8 @@ Choose **Version actions → Import local version…** from an active copy to br
 
 Choose **Version actions → Archive version** from a local review to take that version out of the active lists. Select **Archived versions** under **Saved copy view** to find it by name, path, or SSH destination. You can review and export archived copies offline. Choose **Version actions → Return to active copies** to use a version for editing, comparison, or SSH review again. Archiving preserves the local file, its name, and the captured original.
 
+To permanently remove an archived version, open its review and choose **Version actions → Delete archived version…**, then confirm **Delete archived version**. This removes the Windows copy and its captured original and deployment record. If the working folder contains other files, move them to a separate folder before retrying.
+
 Choose **Open in VS Code** or **Save as…** from the selected version. Export copies the exact saved bytes to a new Windows file, keeps existing destinations intact, and applies the same Windows security marking as an SFTP download. The local review, open, and export actions work when the original remote file is unavailable.
 
 Choose **Review on SSH…** from the connected picker to compare the selected snapshot with that file's current SSH contents. If the file changed since handoff, independent edits merge against the captured original and overlaps open the conflict resolver. **Upload reviewed changes** checks the live file again before replacing it.
