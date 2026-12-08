@@ -389,7 +389,9 @@ fn metadata(label: Option<&str>, report: &Report) -> Vec<KeyedView> {
     rows.extend([
         KeyedView::new(
             "endpoint",
-            caption(&diagnostics::ssh_endpoint(user, host, port)),
+            caption(&diagnostics::safe_text(&diagnostics::ssh_endpoint(
+                user, host, port,
+            ))),
         ),
         KeyedView::new(
             "identity",
