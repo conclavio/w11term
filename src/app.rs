@@ -79,6 +79,7 @@ mod saved_commands;
 mod settings_search;
 mod shell_setup;
 mod tool_profile_audit;
+mod vault_forget;
 mod word_delimiters;
 mod wsl_path;
 use file_drawer::{FileAction, FileDrawer};
@@ -543,6 +544,7 @@ impl<T> DraftOrigin<T> {
 struct ProfileDraft {
     origin: DraftOrigin,
     folder_revoke: folder_revoke::Editor,
+    vault_forget: Box<vault_forget::Editor>,
     confirm_delete: bool,
     proxy_jump: Vec<w11term::options::JumpHost>,
     jump_editor: profile_jumps::Editor,
@@ -588,6 +590,7 @@ impl Default for ProfileDraft {
         Self {
             origin: DraftOrigin::New,
             folder_revoke: Default::default(),
+            vault_forget: Default::default(),
             confirm_delete: false,
             proxy_jump: Vec::new(),
             jump_editor: Default::default(),
@@ -1492,6 +1495,7 @@ pub enum Message {
     FolderAuthority,
     FolderShare(folder_shares::Action),
     FolderRevoke(TabId, u64, folder_revoke::Action),
+    ForgetVaultPassword(TabId, Arc<()>, vault_forget::Action),
     RestartExited(ExitedPane),
     StopSshAttempt(PendingPaneAttempt),
     RetrySshNow(PendingPaneRetry),
@@ -3315,7 +3319,10 @@ impl TerminalApp {
             && let Some(tab) = self.tabs.get_mut(previous)
         {
             match &mut tab.page {
-                Page::NewProfile(draft) => draft.folder_revoke.cancel_confirmation(),
+                Page::NewProfile(draft) => {
+                    draft.folder_revoke.cancel_confirmation();
+                    draft.vault_forget.cancel_confirmation();
+                }
                 Page::HostGroup(group) => group.deactivated(),
                 _ => {}
             }
@@ -4211,6 +4218,7 @@ impl TerminalApp {
                     } else if let Page::NewProfile(editor) = &mut tab.page {
                         editor.origin = DraftOrigin::Edit(saved);
                         editor.folder_revoke = Default::default();
+                        *editor.vault_forget = Default::default();
                         editor.confirm_delete = false;
                         editor.name = name.clone();
                         editor.error = None;
@@ -5365,6 +5373,7 @@ impl TerminalApp {
                 );
             }
             fields.push(self.folder_revoke_view(id, base, &draft.folder_revoke, context));
+            fields.push(vault_forget::view(id, base, &draft.vault_forget, context));
         }
         // Keep the feedback slot mounted so save/error messages do not remount inputs.
         fields.push(
@@ -6341,6 +6350,9 @@ impl Component for TerminalApp {
             Message::FolderShare(action) => self.folder_action(action, context),
             Message::FolderRevoke(id, ticket, action) => {
                 self.folder_revoke(id, ticket, action, context)
+            }
+            Message::ForgetVaultPassword(id, ticket, action) => {
+                self.forget_vault_password(id, ticket, action, context)
             }
             Message::RestartExited(exit) => {
                 // A native menu may still be delivering a callback for a previous exit or pane.

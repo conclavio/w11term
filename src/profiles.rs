@@ -30,6 +30,9 @@ pub use tools::{
     ToolRolloutProfile, ToolRolloutReport, rollback_tool_rollout,
 };
 
+mod vault_passwords;
+pub use vault_passwords::SavedVaultPassword;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProfileSnapshot {
     pub name: String,

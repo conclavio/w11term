@@ -122,6 +122,8 @@ jobs:
       - name: Verify SSH password references with Windows Credential Manager
         run: |
           cargo test --locked --features ui-smoke --test player_ssh windows_vault:: -- --ignored --test-threads=1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --features ui-smoke --lib credential_vault::tests::forget_saved_passwords_clears_only_the_selected_reference -- --ignored --exact
       - name: Copy Unicode text through the real OSC 52 clipboard path
         run: |
           Set-Clipboard -Value 'w11term clipboard fixture'

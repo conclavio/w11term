@@ -66,6 +66,14 @@ function Read-Profile {
     (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'palette-ssh'
 }
 
+function Request-PasswordRemoval([string]$EndpointLabel) {
+    $trigger = 'Forget saved password' + [char]0x2026
+    Invoke-Button (Get-ScrollableMenuAction $trigger $EndpointLabel -VisibleItem)
+    $null = Wait-Until 'review the selected saved password before removing it' {
+        Find-Element 'Confirm forget saved password' $button
+    }
+}
+
 function Wait-Pane {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     Wait-Until 'the SSH pane is listed' {
@@ -160,6 +168,44 @@ try {
     Wait-Password $pane '*After successful sign-in*' 'Sign-in after host key change'
     Click 'Cancel'
     if ([FixtureVault]::Entries($reference, $false) -ne 1) { throw 'Cancelling changed the vault' }
+    Close-FixtureApp $app
+    $app = $null
+
+    $savedBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($profiles))
+    $saved = Read-Profile
+    $endpoint = "SSH destination $([char]0xb7) $($saved.user)@$($saved.host):$($saved.port)"
+    $app = Open-Fixture 'Palette PowerShell'
+    $window = Wait-InputWindow
+    Run-Palette 'Settings'
+    Click 'Edit profile palette-ssh'
+
+    Request-PasswordRemoval $endpoint
+    if ([FixtureVault]::Entries($reference, $false) -ne 1) {
+        throw 'Selecting a password for review changed the vault before confirmation'
+    }
+    Click 'Keep saved password'
+    $null = Wait-Until 'the removal review closes when keeping the saved password' {
+        !(Find-Element 'Confirm forget saved password' $button)
+    }
+    if ([FixtureVault]::Entries($reference, $false) -ne 1) { throw 'Keeping the password changed the vault' }
+
+    Request-PasswordRemoval $endpoint
+    Click 'Confirm forget saved password'
+    $null = Wait-Until 'the offline profile editor clears the saved credential and reports success' {
+        (Find-Element 'Forgot the saved Windows password.') -and
+            !(Find-Element 'Confirm forget saved password' $button) -and
+            [FixtureVault]::Entries($reference, $false) -eq 0
+    }
+
+    Request-PasswordRemoval $endpoint
+    Click 'Confirm forget saved password'
+    $null = Wait-Until 'forgetting an empty fixture reference reports that no password was saved' {
+        Find-Element 'No Windows password was saved for this credential.'
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($profiles)) -cne $savedBytes -or
+        (Read-Profile).credential_ref -cne $reference) {
+        throw 'Forgetting a Windows credential changed the saved profile or its reference'
+    }
 } catch {
     $reason = $_
     if ($app -and !$app.HasExited) {
