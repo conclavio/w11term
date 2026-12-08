@@ -9115,13 +9115,19 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         }).to_string(),
     )
     .unwrap();
+    // Exercise the row limit while staying well below the preview's byte limit.
+    let mut older_health_output = String::from("earlier probe passed\n");
+    for row in 2..=130 {
+        older_health_output.push_str(&format!("older probe row {row}\n"));
+    }
+    older_health_output.push_str("older probe tail beyond preview\n");
     let mut health = json!({
         "id": selected, "configured": true,
         "state": { "status": "unhealthy", "failing_streak": 3, "runs": [
             {"started": "2026-01-01T00:04:59.900Z", "finished": "2026-01-01T00:05:00Z",
-             "exit_code": 0, "output": "earlier probe passed\n"},
+             "exit_code": 0, "output": older_health_output},
             {"started": "2026-07-01T00:04:59.880Z", "finished": "2026-07-01T00:05:00Z",
-             "exit_code": 1, "output": "Probe failed 雪\n  detail: escaped\u{1b} control\n"},
+             "exit_code": 1, "output": "Probe failed 雪\r\n  detail: escaped\u{1b} control\r\n"},
         ]},
     });
     fs::write(root.join("docker-health"), health.to_string()).unwrap();
