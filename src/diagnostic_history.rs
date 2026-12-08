@@ -253,6 +253,8 @@ impl SavedComparison {
 pub enum Edit {
     Load,
     Remember(Artifact, Option<PathBuf>),
+    /// Records newly saved capture bytes and discards receipts for the previous file.
+    RememberCapture(Kind, PathBuf),
     Pin(Artifact, bool),
     Forget(Artifact),
     RememberComparison(Kind, [Vec<PathBuf>; 2]),
@@ -402,6 +404,32 @@ impl Store {
                     Edit::Load => unreachable!(),
                     Edit::Remember(artifact, report) => {
                         Self::remember_entry(entries, artifact, report.as_deref(), aliases)
+                    }
+                    Edit::RememberCapture(kind, path) => {
+                        let artifact = Artifact {
+                            kind: *kind,
+                            paths: vec![path.clone()],
+                        };
+                        if let Some(entry) = entries
+                            .iter_mut()
+                            .find(|entry| entry.artifact.same_files(&artifact, aliases))
+                        {
+                            entry.capture_report = None;
+                        }
+                        for comparison in catalog
+                            .comparisons
+                            .iter_mut()
+                            .filter(|comparison| comparison.kind == *kind)
+                        {
+                            for (paths, report) in
+                                comparison.sides.iter().zip(&mut comparison.capture_reports)
+                            {
+                                if report.is_some() && aliases.same(paths, &artifact.paths) {
+                                    *report = None;
+                                }
+                            }
+                        }
+                        Self::remember_entry(entries, &artifact, None, aliases)
                     }
                     Edit::Pin(artifact, pin) => Self::pin_entry(entries, artifact, *pin, aliases),
                     Edit::Forget(artifact) => {
@@ -628,6 +656,71 @@ mod tests {
     }
 
     #[test]
+    fn recapture_clears_aliased_report_links_and_keeps_pins_and_comparison_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store {
+            path: dir.path().join("history.json"),
+        };
+        let (path, alias) = diagnostic_file(dir.path(), "before.strace");
+        let (other_path, _) = diagnostic_file(dir.path(), "after.strace");
+        let kind = Kind::SyscallTrace;
+        let [before, after] = [path.clone(), other_path].map(|path| Artifact {
+            kind,
+            paths: vec![path],
+        });
+        let old_report = dir.path().join("before-report.json");
+        let other_report = dir.path().join("after-report.json");
+        std::fs::write(&old_report, b"previous receipt").unwrap();
+        store
+            .remember_with_report(&before, Some(&old_report))
+            .unwrap();
+        store
+            .remember_with_report(&after, Some(&other_report))
+            .unwrap();
+        store.set_pinned(&before, true).unwrap();
+
+        let sides = [vec![alias.clone()], after.paths.clone()];
+        let reversed = [sides[1].clone(), sides[0].clone()];
+        let catalog = store
+            .apply(Edit::RememberComparison(kind, sides.clone()))
+            .unwrap();
+        assert_eq!(
+            catalog.comparisons[0].capture_reports,
+            [Some(old_report.clone()), Some(other_report.clone())]
+        );
+        store
+            .apply(Edit::RememberComparison(kind, reversed.clone()))
+            .unwrap();
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, b"new capture bytes").unwrap();
+        store.apply(Edit::RememberCapture(kind, alias)).unwrap();
+        store.remember(&before).unwrap();
+
+        let catalog = store.apply(Edit::Load).unwrap();
+        assert_eq!(catalog.entries.len(), 2);
+        assert_eq!(catalog.entries[0].artifact, before);
+        assert!(catalog.entries[0].pinned);
+        assert_eq!(catalog.entries[0].capture_report, None);
+        assert_eq!(
+            catalog.entries[1].capture_report,
+            Some(other_report.clone())
+        );
+        assert_eq!(catalog.comparisons.len(), 2);
+        assert_eq!(catalog.comparisons[0].sides, reversed);
+        assert_eq!(
+            catalog.comparisons[0].capture_reports,
+            [Some(other_report.clone()), None]
+        );
+        assert_eq!(catalog.comparisons[1].sides, sides);
+        assert_eq!(
+            catalog.comparisons[1].capture_reports,
+            [None, Some(other_report)]
+        );
+        assert_eq!(std::fs::read(&old_report).unwrap(), b"previous receipt");
+    }
+
+    #[test]
     fn legacy_aliases_merge_with_reports_and_keep_before_after_order() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store {
@@ -778,7 +871,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_comparison_retains_verified_report_paths_without_file_history() {
+    fn saved_comparison_retains_report_after_forget_until_recapture() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store {
             path: dir.path().join("history.json"),
@@ -807,12 +900,19 @@ mod tests {
         let catalog = store.apply(Edit::RememberComparison(kind, sides)).unwrap();
         assert_eq!(catalog.comparisons.len(), 1);
         assert_eq!(catalog.comparisons[0].capture_reports, [Some(report), None]);
+        store
+            .apply(Edit::RememberCapture(kind, before.paths[0].clone()))
+            .unwrap();
+        let catalog = store.apply(Edit::Load).unwrap();
+        assert_eq!(catalog.comparisons[0].capture_reports, [None, None]);
+
         let catalog = store
             .apply(Edit::ForgetComparison(catalog.comparisons[0].clone()))
             .unwrap();
         assert!(catalog.comparisons.is_empty());
-        assert_eq!(catalog.entries.len(), 1);
-        assert_eq!(catalog.entries[0].artifact, after);
+        assert_eq!(catalog.entries.len(), 2);
+        assert_eq!(catalog.entries[0].artifact, before);
+        assert_eq!(catalog.entries[1].artifact, after);
     }
 
     #[test]

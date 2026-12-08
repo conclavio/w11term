@@ -456,6 +456,55 @@ try {
     $null = Wait-Until 'matching presets clear the mismatch' {
         (Find-TraceText "Working trace matches report$dot") -and !(Find-TraceText 'Different capture presets')
     }
+
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Run-Palette 'Diagnostics overview'
+    Click 'Reopen stopped capture.strace'
+    Set-NativeExpansion 'Syscall capture report' $true
+    $null = Wait-Until 'Recent diagnostics reopens the original trace with its report' {
+        Test-VerifiedTraceReport $report.sha256
+    }
+    $originalReport = [IO.File]::ReadAllText($captureReport)
+    Click $repeatLabel
+    Wait-RepeatDraft
+    Click 'Review syscall capture'
+
+    # Captures require a new file. Move the old trace aside but leave its Recent entry and report.
+    [IO.File]::Move($destination, (Join-Path $State 'Original capture before recapture.strace'))
+    [IO.File]::Delete($started)
+    Click $saveLabel
+    $dialog = Wait-OwnedDialog 'Save syscall trace'
+    $null = Wait-Until 'enter the original trace path again' {
+        [FixtureDialog]::SetFilename($dialog, $destination, 'syscall-trace.strace')
+    }
+    $null = Wait-Until 'confirm reusing the original trace path' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the same-path recapture starts' { [IO.File]::Exists($started) }
+    Click 'Stop syscall capture'
+    $null = Wait-Until 'the new capture is saved at the original path' {
+        [IO.File]::Exists($destination) -and (Find-TraceText 'Saved syscall trace') -and
+            (Find-TraceText 'stopped capture.strace')
+    }
+    $null = Wait-Until 'Recent diagnostics records the new trace without the previous report link' {
+        # Allow the app to replace the history while this probe observes the previous version.
+        $sharing = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+        try {
+            $stream = [IO.File]::Open($captureHistory, [IO.FileMode]::Open, [IO.FileAccess]::Read, $sharing)
+        } catch [IO.FileNotFoundException] {
+            return
+        } catch [IO.IOException] {
+            if (($_.Exception.HResult -band 0xffff) -in 32,33) { return }
+            throw
+        }
+        $reader = [IO.StreamReader]::new($stream)
+        try { $entries = ($reader.ReadToEnd() | ConvertFrom-Json).entries } finally { $reader.Dispose() }
+        $entry = $entries | Where-Object { $_.paths.Count -eq 1 -and
+            [FixtureDialog]::SameFile($_.paths[0], $destination) } | Select-Object -First 1
+        $entry -and !$entry.capture_report
+    }
+    if ([IO.File]::ReadAllText($captureReport) -cne $originalReport) {
+        throw 'The recapture changed the previous capture report file'
+    }
 } finally {
     Close-FixtureApp $app
 }

@@ -849,6 +849,15 @@ impl TerminalApp {
         );
     }
 
+    pub(super) fn remember_diagnostic_capture(
+        &mut self,
+        kind: Kind,
+        path: std::path::PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.edit_diagnostics_recent(Edit::RememberCapture(kind, path), ctx);
+    }
+
     pub(super) fn remember_diagnostic_comparison(
         &mut self,
         kind: Kind,
