@@ -35,7 +35,7 @@ fn download(local: &Path) -> Operation {
     }
 }
 
-fn verified_resume(local: &Path, digest: String) -> Operation {
+fn verified_resume(local: &Path, digest: String, preserve_mtime: bool) -> Operation {
     Operation::Get {
         local: local.into(),
         remote: "/source".into(),
@@ -43,7 +43,7 @@ fn verified_resume(local: &Path, digest: String) -> Operation {
         max_bytes: None,
         expected_sha256: Some(digest),
         resume: true,
-        preserve_mtime: true,
+        preserve_mtime,
     }
 }
 
@@ -80,7 +80,7 @@ async fn resumable_download_uses_the_checkpoint_after_a_new_ssh_connection() {
     })
     .await
     .unwrap();
-    let error = guarded_job(&pane, None, verified_resume(&local, digest.clone()))
+    let error = guarded_job(&pane, None, verified_resume(&local, digest.clone(), true))
         .await
         .unwrap_err();
     assert!(error.contains("Resumable download interrupted"), "{error}");
@@ -98,7 +98,7 @@ async fn resumable_download_uses_the_checkpoint_after_a_new_ssh_connection() {
     })
     .await
     .unwrap();
-    let result = guarded_job(&pane, None, verified_resume(&local, digest.clone()))
+    let result = guarded_job(&pane, None, verified_resume(&local, digest.clone(), true))
         .await
         .unwrap();
     assert_eq!(result["sha256"], digest);
@@ -116,7 +116,7 @@ async fn resumable_download_uses_the_checkpoint_after_a_new_ssh_connection() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn resumable_download_verifies_a_retained_prefix_and_discards_a_mismatch() {
+async fn resumable_download_retains_a_stale_size_and_discards_a_digest_mismatch() {
     let (pane, _, remote, _, server) = fixture(false).await;
     let log = remote.path().join("transfer-trace");
     let hold = remote.path().join("hold-transfer-read");
@@ -129,7 +129,11 @@ async fn resumable_download_verifies_a_retained_prefix_and_discards_a_mismatch()
     fs::write(&local, b"existing").unwrap();
     let digest = sha256(&data);
     let cancel = TransferCancel::default();
-    let first = start(&pane, verified_resume(&local, digest.clone()), &cancel);
+    let first = start(
+        &pane,
+        verified_resume(&local, digest.clone(), false),
+        &cancel,
+    );
     wait_for_packet(&log, &format!("READ {CHUNK}")).await;
     cancel.cancel();
     fs::remove_file(hold).unwrap();
@@ -138,15 +142,36 @@ async fn resumable_download_verifies_a_retained_prefix_and_discards_a_mismatch()
     assert_eq!(result["bytes_transferred"], CHUNK);
     let partial = PathBuf::from(result["partial_file"].as_str().unwrap());
     assert_eq!(fs::read(&partial).unwrap(), &data[..CHUNK]);
+
+    fs::write(remote.path().join("source"), &data[..CHUNK - 1]).unwrap();
+    fs::write(&log, []).unwrap();
+    let error = guarded_job(&pane, None, verified_resume(&local, digest.clone(), false))
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains("longer than the opened remote file"),
+        "{error}"
+    );
+    assert!(
+        error.contains("Move or remove the retained checkpoint"),
+        "{error}"
+    );
+    assert_eq!(fs::read(&partial).unwrap(), &data[..CHUNK]);
+    assert_eq!(fs::read(&local).unwrap(), b"existing");
+    let wire = fs::read_to_string(&log).unwrap();
+    assert_eq!(wire.lines().collect::<Vec<_>>(), ["OPEN /source", "CLOSE"]);
+
+    fs::write(remote.path().join("source"), &data).unwrap();
+    fs::write(remote.path().join("no-fstat"), []).unwrap();
     fs::write(&partial, vec![0; CHUNK]).unwrap();
 
-    let error = guarded_job(&pane, None, verified_resume(&local, digest.clone()))
+    let error = guarded_job(&pane, None, verified_resume(&local, digest.clone(), false))
         .await
         .unwrap_err();
     assert!(error.contains("SHA-256 mismatch"), "{error}");
     assert_eq!(fs::read(&local).unwrap(), b"existing");
     assert!(!partial.exists());
-    let result = guarded_job(&pane, None, verified_resume(&local, digest))
+    let result = guarded_job(&pane, None, verified_resume(&local, digest, false))
         .await
         .unwrap();
     assert_eq!(result["resumed_from"], 0);
