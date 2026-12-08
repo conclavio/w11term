@@ -2200,11 +2200,7 @@ impl TerminalApp {
                 panel.repeat_original = panel.repeat_draft.take();
                 panel.comparison = None;
                 panel.status = Some("Saved packet capture".into());
-                self.remember_diagnostic(
-                    w11term::diagnostic_history::Kind::PacketCapture,
-                    [path],
-                    ctx,
-                );
+                self.remember_diagnostic_capture(ArtifactKind::PacketCapture, path, ctx);
             }
             Ok(Some(Outcome::ReportSaved(path, verification))) => {
                 let saved = format!("Saved packet capture report · {}", path.display());
@@ -2278,11 +2274,7 @@ impl TerminalApp {
                     excerpt.packets,
                     excerpt.path.display()
                 ));
-                self.remember_diagnostic(
-                    w11term::diagnostic_history::Kind::PacketCapture,
-                    [excerpt.path],
-                    ctx,
-                );
+                self.remember_diagnostic_capture(ArtifactKind::PacketCapture, excerpt.path, ctx);
             }
             Ok(Some(Outcome::Compared {
                 comparison,

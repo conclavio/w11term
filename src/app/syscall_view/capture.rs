@@ -297,9 +297,9 @@ impl TerminalApp {
                             page.report.repeat_source = repeat_source;
                         }
                         page.status = Some(summary);
-                        self.remember_diagnostic(
+                        self.remember_diagnostic_capture(
                             w11term::diagnostic_history::Kind::SyscallTrace,
-                            [path],
+                            path,
                             ctx,
                         );
                     }
