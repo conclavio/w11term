@@ -28,7 +28,7 @@ fn terminal(limits: (usize, usize)) -> Terminal {
         Arc::new(SixelLimits(limits)),
         "w11term",
         env!("CARGO_PKG_VERSION"),
-        Box::new(io::sink()),
+        Box::new(std::io::sink()),
     )
 }
 

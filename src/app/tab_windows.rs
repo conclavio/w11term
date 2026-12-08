@@ -2079,17 +2079,20 @@ mod tests {
         terminal
             .mouse_event(tab.remote_mouse.event(release).unwrap())
             .unwrap();
-        // Dropping the terminal closes its asynchronous writer after the last flush.
+        // Dropping the terminal closes the input queue after the last mouse report.
         drop(terminal);
         let bytes = tokio::time::timeout(Duration::from_secs(2), async {
             let mut bytes = Vec::new();
-            while let Some(TransportInput::Data(part)) = replies.recv().await {
+            while let Some(message) = replies.recv().await {
+                let TransportInput::Data(part) = message else {
+                    panic!("expected mouse input, got {message:?}");
+                };
                 bytes.extend(part);
             }
             bytes
         })
         .await
-        .expect("VT reply writer did not drain");
+        .expect("mouse input queue did not drain");
         assert_eq!(
             bytes,
             b"\x1b[<0;2;4M\x1b[<32;5;4M\x1b[<0;5;4m\x1b[<0;2;4M\x1b[<0;5;4m"

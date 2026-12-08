@@ -1,7 +1,6 @@
 //! The terminal engine is independent of Reactor, rendering, and SSH.
 use crate::options::{ColorScheme, ResolvedColorScheme, ScrollbackLines};
 use std::collections::HashMap;
-use std::io::{self, Write};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -16,6 +15,9 @@ use wezterm_term::{
 mod color_scheme;
 mod export;
 mod kitty;
+mod reply_writer;
+pub use reply_writer::AutomaticReply;
+use reply_writer::{InputWriter, ReplyWriter};
 mod retained_rows;
 pub use retained_rows::RetainedRows;
 mod scrollback_view;
@@ -129,8 +131,8 @@ pub enum TransportInput {
         reply: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
     Data(Vec<u8>),
-    /// Parser-generated reply on a viewer transport that distinguishes it from user input.
-    Automatic(Vec<u8>),
+    /// A terminal-generated report, distinct from interactive input.
+    Automatic(AutomaticReply),
     Raw(Vec<u8>, tokio::sync::oneshot::Sender<Result<(), String>>),
     /// The receiving transport must still be the one that approved this write.
     Scoped {
@@ -194,23 +196,6 @@ pub(crate) const GROUP_COMMAND_ENDED: &str = "The selected group command is no l
 pub(crate) const COMMAND_INTERRUPT_EXPIRED: &str =
     "The selected command is no longer interruptible; Ctrl+C was not sent.";
 
-struct ReplyWriter {
-    sender: mpsc::UnboundedSender<TransportInput>,
-    message: fn(Vec<u8>) -> TransportInput,
-}
-
-impl Write for ReplyWriter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.sender
-            .send((self.message)(bytes.to_vec()))
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "session closed"))?;
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 pub fn create(size: TerminalSize, writer: mpsc::UnboundedSender<TransportInput>) -> Terminal {
     create_with_profile(
         size,
@@ -236,16 +221,15 @@ pub(crate) fn create_with_palette(
     scrollback_lines: ScrollbackLines,
     scheme: ResolvedColorScheme,
 ) -> Terminal {
-    Terminal::with_nonblocking_writer(
+    let mut terminal = Terminal::with_nonblocking_writer(
         size,
         Arc::new(Config::new(scrollback_lines, scheme)),
         "w11term",
         env!("CARGO_PKG_VERSION"),
-        Box::new(ReplyWriter {
-            sender: writer,
-            message: TransportInput::Data,
-        }),
-    )
+        Box::new(InputWriter(writer.clone())),
+    );
+    terminal.set_nonblocking_reply_writer(Box::new(ReplyWriter::new(writer)));
+    terminal
 }
 
 pub(crate) fn set_color_scheme(
@@ -260,10 +244,8 @@ pub(crate) fn replace_transport(
     terminal: &mut Terminal,
     writer: mpsc::UnboundedSender<TransportInput>,
 ) {
-    terminal.replace_nonblocking_writer(Box::new(ReplyWriter {
-        sender: writer,
-        message: TransportInput::Data,
-    }));
+    terminal.replace_nonblocking_writer(Box::new(InputWriter(writer.clone())));
+    terminal.set_nonblocking_reply_writer(Box::new(ReplyWriter::new(writer)));
 }
 
 /// View archived or reconstructed output without applying historical desktop effects.
@@ -280,26 +262,6 @@ pub(crate) fn configure_output_viewer(terminal: &mut Terminal, events: &crate::e
     events.notification_stream(None);
     terminal.clear_clipboard();
     terminal.set_notification_handler(Box::new(ViewerAlerts(events.clone())));
-}
-
-/// Herdr can send a screen reconstruction on attach or while a viewer falls behind.
-/// Screen paint and subsequent live bytes share the same stream.
-pub(crate) fn enter_herdr_viewer(
-    terminal: &mut Terminal,
-    writer: &mpsc::UnboundedSender<TransportInput>,
-    events: &crate::events::Events,
-) {
-    configure_output_viewer(terminal, events);
-    terminal.set_nonblocking_viewer_writers(
-        Box::new(ReplyWriter {
-            sender: writer.clone(),
-            message: TransportInput::Data,
-        }),
-        Box::new(ReplyWriter {
-            sender: writer.clone(),
-            message: TransportInput::Automatic,
-        }),
-    );
 }
 
 /// WezTerm's kitty encoder lives in its input-types crate, outside Terminal::key_down.
@@ -1748,7 +1710,7 @@ mod tests {
         assert!(events.set_command_watch(false));
         term.advance_bytes(b"\x1b]133;D;4\x07");
         assert!(events.set_command_watch(true));
-        enter_herdr_viewer(&mut term, &mpsc::unbounded_channel().0, &events);
+        configure_output_viewer(&mut term, &events);
         assert_eq!(events.shell_generation(), None);
         assert!(!events.set_command_watch(true));
         term.advance_bytes(b"\x1b]133;C\x07old bytes\x1b]133;D;99\x07");
@@ -3908,7 +3870,7 @@ mod tests {
             }
         }
         let (writer, mut received) = mpsc::unbounded_channel();
-        let mut term = create(Default::default(), writer.clone());
+        let mut term = create(Default::default(), writer);
         let sink = Arc::new(Clipboard::default());
         let clipboard: Arc<dyn wezterm_term::Clipboard> = sink.clone();
         term.set_clipboard(&clipboard);
@@ -3948,7 +3910,7 @@ mod tests {
         ));
         let cursor = events.since(0).next;
 
-        enter_herdr_viewer(&mut term, &writer, &events);
+        configure_output_viewer(&mut term, &events);
         term.reset_connection();
         for _ in 0..2 {
             // Reproduce both a whole repaint and OSCs split across DATA frames.
@@ -3967,9 +3929,13 @@ mod tests {
         assert!(updates.iter().all(|event| event.kind == "title"));
         assert_eq!(sink.0.lock().unwrap().len(), 1);
         assert!(pending.try_recv().is_err());
-        assert!(matches!(received.try_recv(), Ok(TransportInput::Automatic(v)) if v == b"\x1b[0n"));
+        assert!(
+            matches!(received.try_recv(), Ok(TransportInput::Automatic(v)) if v.as_slice() == b"\x1b[0n")
+        );
         assert!(matches!(received.try_recv(), Ok(TransportInput::Data(v)) if v == b"typed"));
-        assert!(matches!(received.try_recv(), Ok(TransportInput::Automatic(v)) if v == b"\x1b[0n"));
+        assert!(
+            matches!(received.try_recv(), Ok(TransportInput::Automatic(v)) if v.as_slice() == b"\x1b[0n")
+        );
         assert!(received.try_recv().is_err());
     }
 
@@ -4106,7 +4072,8 @@ mod tests {
                 .unwrap()
         }) {
             TransportInput::Data(bytes) => bytes,
-            _ => panic!("unexpected resize"),
+            TransportInput::Automatic(reply) => reply.as_slice().to_vec(),
+            other => panic!("unexpected terminal write: {other:?}"),
         }
     }
 
@@ -4391,19 +4358,25 @@ mod tests {
     }
 
     #[test]
-    fn in_band_resize_uses_the_automatic_reply_channel_on_a_framed_viewer() {
-        let (mut term, _ordinary) = engine();
-        let (tx, mut viewer) = mpsc::unbounded_channel();
-        enter_herdr_viewer(&mut term, &tx, &crate::events::Events::default());
+    fn in_band_resize_stays_ordered_after_the_transport_resize() {
+        let (mut term, mut previous) = engine();
         term.advance_bytes(b"\x1b[?2048h");
-        term.resize(TerminalSize::default());
-        for expected in [b"\x1b[48;24;80;480;800t".as_slice(), b"\x1b[48;24;80;0;0t"] {
-            match viewer.try_recv().unwrap() {
-                TransportInput::Automatic(bytes) => assert_eq!(bytes, expected),
-                _ => panic!("a size report was routed as user input"),
-            }
-        }
-        assert!(viewer.try_recv().is_err());
+        let (tx, mut output) = mpsc::unbounded_channel();
+        replace_transport(&mut term, tx.clone());
+        let size = TerminalSize::default();
+        tx.send(TransportInput::Resize(size)).unwrap();
+        term.resize(size);
+        assert!(matches!(
+            previous.try_recv(),
+            Ok(TransportInput::Automatic(reply)) if reply.as_slice() == b"\x1b[48;24;80;480;800t"
+        ));
+        assert!(previous.is_empty());
+        assert!(matches!(output.try_recv(), Ok(TransportInput::Resize(grid)) if grid == size));
+        assert!(matches!(
+            output.try_recv(),
+            Ok(TransportInput::Automatic(reply)) if reply.as_slice() == b"\x1b[48;24;80;0;0t"
+        ));
+        assert!(output.is_empty());
     }
 
     #[test]
@@ -5341,9 +5314,8 @@ mod tests {
     #[test]
     fn fragmented_rendition_query_only_emits_a_reply_and_keeps_local_metadata() {
         let (writer, mut output) = mpsc::unbounded_channel();
-        let mut terminal = create(TerminalSize::default(), writer.clone());
-        // The framed viewer distinguishes automatic replies from user input.
-        enter_herdr_viewer(&mut terminal, &writer, &crate::events::Events::default());
+        let mut terminal = create(TerminalSize::default(), writer);
+        configure_output_viewer(&mut terminal, &crate::events::Events::default());
         terminal
             .advance_bytes(b"sample\x1b]133;B\x07\x1b[3m\x1b]8;;https://example.com/private\x1b\\");
         let original_pen = terminal.pen();
@@ -5362,7 +5334,7 @@ mod tests {
         let TransportInput::Automatic(reply) = output.try_recv().unwrap() else {
             panic!("an SGR report must use the terminal reply transport");
         };
-        let params = sgr_parameters(&reply);
+        let params = sgr_parameters(reply.as_slice());
         let (mut other, _) = engine();
         other.advance_bytes(format!("\x1b[{params}m"));
         let mut expected = CellAttributes::default();
@@ -5379,7 +5351,7 @@ mod tests {
         )));
         terminal.advance_bytes(b"\x1bP$q!m\x1b\\");
         assert!(
-            matches!(output.try_recv(), Ok(TransportInput::Automatic(bytes)) if bytes == b"\x1bP0$r\x1b\\")
+            matches!(output.try_recv(), Ok(TransportInput::Automatic(reply)) if reply.as_slice() == b"\x1bP0$r\x1b\\")
         );
         assert!(output.try_recv().is_err(), "no extra replies or user input");
     }

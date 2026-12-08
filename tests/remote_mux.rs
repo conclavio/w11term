@@ -40,17 +40,17 @@ async fn real_remote_mux_frames_survive_input_and_resize() {
             for chunk in bytes.chunks(4093) {
                 term.advance_bytes(chunk);
             }
-            // The reply writer is asynchronous. XTVERSION is a barrier on that
-            // same writer and leaves screen contents and negotiated modes intact.
+            // XTVERSION marks the end of the automatic replies without changing
+            // the screen contents or negotiated modes.
             term.advance_bytes(b"\x1b[>0q");
             let barrier = format!("\x1bP>|w11term {}\x1b\\", env!("CARGO_PKG_VERSION"));
             let mut replies = Vec::new();
             tokio::time::timeout(Duration::from_secs(5), async {
                 while !replies.ends_with(barrier.as_bytes()) {
-                    let Some(TransportInput::Data(bytes)) = rx.recv().await else {
-                        panic!("terminal reply writer closed");
+                    let Some(TransportInput::Automatic(reply)) = rx.recv().await else {
+                        panic!("expected an automatic terminal reply");
                     };
-                    replies.extend(bytes);
+                    replies.extend_from_slice(reply.as_slice());
                 }
             })
             .await

@@ -2115,7 +2115,8 @@ async fn run_channel(
                     Some(message @ (TransportInput::Raw(..) | TransportInput::Scoped { .. })) if discard_input => {
                         message.reject_input("RustMUSH resume is pending; input was not queued or sent");
                     }
-                    Some(TransportInput::Data(bytes) | TransportInput::Automatic(bytes)) => channel.data(bytes.as_slice()).await?,
+                    Some(TransportInput::Data(bytes)) => channel.data(bytes.as_slice()).await?,
+                    Some(TransportInput::Automatic(reply)) => channel.data(reply.as_slice()).await?,
                     Some(TransportInput::Scoped { connection, reply, kind, .. }) if connection != generation || pending != 0 => {
                         kind.reject(reply, kind.stale_error());
                     }
@@ -2237,7 +2238,7 @@ async fn run_herdr_channel(
         tokio::select! {
             message=driver.input.recv()=>match message {
                 Some(TransportInput::Data(data))=>viewer.input(&data).await?,
-                Some(TransportInput::Automatic(data))=>viewer.automatic_input(&data).await?,
+                Some(TransportInput::Automatic(reply))=>viewer.automatic_input(reply.as_slice()).await?,
                 Some(TransportInput::Scoped {connection,reply,kind,..}) if connection != generation => {
                     kind.reject(reply, kind.stale_error());
                 }

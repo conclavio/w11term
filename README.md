@@ -1936,6 +1936,11 @@ frames. Capture queries and no-op input do not publish another frame. Oversized 
 invalid image resources are skipped without disabling a tab, and visible textures
 are retained when the GPU budget is full.
 
+Each terminal transport allows up to 1,024 pending automatic replies and 256 KiB
+of reply data. If the reader falls behind, the terminal skips new replies that
+would exceed either limit. Keyboard, mouse and paste input still use the
+ordered transport queue.
+
 The local control pipe uses a protected user/SYSTEM DACL and an explicit mandatory
 integrity label matching its process. Lower-integrity clients are rejected; the CLI
 also verifies the connected server's PID and user. Run the CLI at the same integrity
