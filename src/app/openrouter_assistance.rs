@@ -4,7 +4,8 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 use w11term::{
-    openrouter::{self, Model, Preferences, Reply, Review, Task},
+    diagnostic_text::approval_text_preview,
+    openrouter::{self, Model, ModelCatalog, Preferences, Reply, Review, Task},
     ssh::TriageReport,
     terminal::{Snapshot, viewport_text},
 };
@@ -22,6 +23,7 @@ pub enum Action {
     SaveKey(TabId),
     RemoveKey(TabId),
     Model(TabId, String),
+    PickModel(TabId, Arc<[String]>, usize),
     Zdr(TabId, bool),
     SaveSettings(TabId),
     Catalog(TabId),
@@ -42,13 +44,52 @@ pub enum Outcome {
     },
     Key(bool),
     SettingsSaved,
-    Models(Vec<Model>),
+    Models(ModelCatalog),
     Reply(Reply),
 }
 
 struct Pending {
     ticket: Arc<()>,
     cancel: Option<Arc<AtomicBool>>,
+}
+
+struct ModelPicker {
+    control: ComboBox,
+    ids: Arc<[String]>,
+}
+
+impl ModelPicker {
+    fn new(models: Vec<Model>) -> Self {
+        let mut labels = Vec::with_capacity(models.len());
+        let mut ids = Vec::with_capacity(models.len());
+        for Model { id, name } in models {
+            let name = approval_text_preview(&name, 120);
+            labels.push(if name.is_empty() {
+                id.clone()
+            } else {
+                format!("{name} · {id}")
+            });
+            ids.push(id);
+        }
+        Self {
+            control: ComboBox::new()
+                .automation_name("OpenRouter model catalog")
+                .items_source(labels),
+            ids: ids.into(),
+        }
+    }
+
+    fn index_of(&self, model: &str) -> Option<usize> {
+        self.ids.binary_search_by(|id| id.as_str().cmp(model)).ok()
+    }
+
+    fn choice(&self, ids: &Arc<[String]>, index: usize) -> Option<String> {
+        if Arc::ptr_eq(&self.ids, ids) {
+            self.ids.get(index).cloned()
+        } else {
+            None
+        }
+    }
 }
 
 enum Evidence {
@@ -83,7 +124,7 @@ pub(super) struct PageState {
     task: Option<Task>,
     syscall_source: Option<TabId>,
     prefs: Preferences,
-    models: Vec<Model>,
+    model_picker: Option<ModelPicker>,
     key: Zeroizing<String>,
     saved_key: bool,
     evidence: String,
@@ -306,6 +347,7 @@ impl TerminalApp {
             | Action::SaveKey(id)
             | Action::RemoveKey(id)
             | Action::Model(id, _)
+            | Action::PickModel(id, ..)
             | Action::Zdr(id, _)
             | Action::SaveSettings(id)
             | Action::Catalog(id)
@@ -413,9 +455,14 @@ impl PageState {
                 );
             }
             Ok(Outcome::SettingsSaved) => self.status = Some("OpenRouter settings saved".into()),
-            Ok(Outcome::Models(models)) => {
-                self.status = Some(format!("Loaded {} OpenRouter models", models.len()));
-                self.models = models;
+            Ok(Outcome::Models(catalog)) => {
+                let count = catalog.models.len();
+                self.status = Some(if catalog.shortened {
+                    format!("Showing {count} OpenRouter models. Enter any other model ID manually.")
+                } else {
+                    format!("Loaded {count} OpenRouter models")
+                });
+                self.model_picker = Some(ModelPicker::new(catalog.models));
             }
             Ok(Outcome::Reply(reply)) => self.reply = Some(reply),
             Err(error) => self.status = Some(error),
@@ -442,9 +489,15 @@ impl PageState {
                     Ok(Outcome::Key(false))
                 });
             }
-            Action::Model(_, model) if self.prefs.model != model => {
-                self.review = None;
-                self.prefs.model = model;
+            Action::Model(_, model) => self.set_model(model),
+            Action::PickModel(_, ids, index) => {
+                if let Some(model) = self
+                    .model_picker
+                    .as_ref()
+                    .and_then(|picker| picker.choice(&ids, index))
+                {
+                    self.set_model(model);
+                }
             }
             Action::Zdr(_, require) if self.prefs.require_zdr != require => {
                 self.review = None;
@@ -459,10 +512,11 @@ impl PageState {
                 });
             }
             Action::Catalog(_) => {
+                let preferred = self.prefs.model.clone();
                 let (ticket, cancel) = self.begin("Fetching the OpenRouter model catalog…", true);
                 let cancel = cancel.unwrap();
                 run(ctx, id, ticket, move |stopped| {
-                    openrouter::models(|| stopped() || cancel.load(Ordering::Acquire))
+                    openrouter::models(&preferred, || stopped() || cancel.load(Ordering::Acquire))
                         .map(Outcome::Models)
                 });
             }
@@ -507,6 +561,13 @@ impl PageState {
                 }
             }
             _ => (),
+        }
+    }
+
+    fn set_model(&mut self, model: String) {
+        if self.prefs.model != model {
+            self.review = None;
+            self.prefs.model = model;
         }
     }
 
@@ -572,31 +633,20 @@ impl PageState {
                 button("Refresh model catalog", idle, Action::Catalog),
             ),
         ];
-        if !self.models.is_empty() {
-            let labels = self
-                .models
-                .iter()
-                .map(|model| display_safe(&format!("{} · {}", model.name, model.id)))
-                .collect::<Vec<_>>();
-            let models = self
-                .models
-                .iter()
-                .map(|model| model.id.clone())
-                .collect::<Vec<_>>();
-            let selected = models.iter().position(|model| model == &self.prefs.model);
+        if let Some(picker) = &self.model_picker {
+            let ids = picker.ids.clone();
             fields.push(KeyedView::new(
                 "model-catalog",
-                ComboBox::new()
-                    .automation_name("OpenRouter model catalog")
-                    .items_source(labels)
-                    .selected_index(selected)
+                // Cloning the configured control shares the reactor's source strings.
+                picker
+                    .control
+                    .clone()
+                    .selected_index(picker.index_of(&self.prefs.model))
                     .is_enabled(idle)
                     .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                        index
-                            .and_then(|index| models.get(index).cloned())
-                            .map_or(Message::ControlIdle, |model| {
-                                message(Action::Model(id, model))
-                            })
+                        index.map_or(Message::ControlIdle, |index| {
+                            message(Action::PickModel(id, ids.clone(), index))
+                        })
                     })),
             ));
         }
@@ -848,4 +898,31 @@ fn triage_preview(report: &TriageReport, selected: Option<usize>) -> String {
         }
     }
     text
+}
+
+#[cfg(test)]
+mod model_picker_tests {
+    use super::*;
+
+    fn model(id: &str) -> Model {
+        Model {
+            id: id.into(),
+            name: "Fixture".into(),
+        }
+    }
+
+    #[test]
+    fn model_picker_preserves_manual_ids_and_ignores_choices_from_an_old_catalog() {
+        let picker = ModelPicker::new(vec![model("alpha/first"), model("beta/second")]);
+        let previous = ModelPicker::new(vec![model("older/removed")]);
+
+        assert_eq!(picker.index_of("beta/second"), Some(1));
+        assert_eq!(picker.index_of("manual/model"), None);
+        assert_eq!(
+            picker.choice(&picker.ids, 0).as_deref(),
+            Some("alpha/first")
+        );
+        assert_eq!(picker.choice(&picker.ids, 2), None);
+        assert_eq!(picker.choice(&previous.ids, 0), None);
+    }
 }

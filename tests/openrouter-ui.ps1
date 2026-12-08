@@ -473,10 +473,40 @@ try {
 
     Click 'Refresh model catalog'
     $null = Wait-Until 'fixture model catalog loaded' { Find-Element 'Loaded 1 OpenRouter models' }
+    $catalogName = 'OpenRouter model catalog'
+    $catalogType = [System.Windows.Automation.ControlType]::ComboBox
+    $selection = [System.Windows.Automation.SelectionPattern]::Pattern
+    $modelLabel = 'Fixture ' + [char]0xb7 + ' fixture/model'
+    Select-NativeComboItem $catalogName $modelLabel -Close
+    $null = Wait-Until 'selecting the catalog model fills its exact ID in the manual field' {
+        try {
+            $picker = Find-Element $catalogName $catalogType
+            $field = Find-Element 'OpenRouter model ID' $edit
+            if ($picker -and $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'fixture/model') {
+                $selected = $picker.GetCurrentPattern($selection).Current.GetSelection()
+                $selected.Count -eq 1 -and $selected[0].Current.Name -ceq $modelLabel
+            }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            # Selection can remount native elements before the next view is ready.
+        }
+    }
+    Set-Field 'OpenRouter model ID' 'fixture/custom'
+    $null = Wait-Until 'a custom model clears the catalog selection' {
+        $picker = Find-Element $catalogName $catalogType
+        $picker -and $picker.GetCurrentPattern($selection).Current.GetSelection().Count -eq 0
+    }
+    Set-Field $preview 'unapproved draft'
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'the request review accepts the custom model' {
+        (Find-Element 'Model fixture/custom') -and (Find-Element 'Send reviewed request' $button)
+    }
+    Confirm-NoRequest 1
     Set-Field 'OpenRouter model ID' 'fixture/model'
+    $null = Wait-Until 'switching models invalidates the custom model review' {
+        !(Get-ReviewedInput) -and !(Find-Element 'Send reviewed request' $button)
+    }
     Click 'Save OpenRouter settings'
     $null = Wait-Until 'the selected model is saved' { Find-Element 'OpenRouter settings saved' }
-    Set-Field $preview 'unapproved draft'
     Click 'Review OpenRouter request'
     $null = Wait-Until 'review shows the exact destination and model' {
         (Find-Element "Destination http://127.0.0.1:$($env:W11TERM_OPENROUTER_FIXTURE_PORT)/api/v1/chat/completions") -and
