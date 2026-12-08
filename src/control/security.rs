@@ -86,9 +86,9 @@ pub(crate) fn elevated_data_dir() -> Result<std::path::PathBuf> {
     let program_data = program_data_dir()?;
     let (root_handle, mut parent_final) = verify_non_reparse_root(&program_data)?;
 
-    let admin_sddl = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)S:(ML;OICI;NWNR;;;HI)".to_string();
+    let admin_sddl = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)S:(ML;OICI;NWNRNX;;;HI)";
     let user_sddl = format!(
-        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{})S:(ML;OICI;NWNR;;;S-1-16-{})",
+        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{})S:(ML;OICI;NWNRNX;;;S-1-16-{})",
         identity.sid, identity.integrity
     );
 
@@ -96,8 +96,8 @@ pub(crate) fn elevated_data_dir() -> Result<std::path::PathBuf> {
     let mut handles = Vec::with_capacity(4);
     handles.push(root_handle);
     for (component, sddl, allow_user_owner) in [
-        ("w11term", admin_sddl.as_str(), false),
-        ("elevated", admin_sddl.as_str(), false),
+        ("w11term", admin_sddl, false),
+        ("elevated", admin_sddl, false),
         (identity.sid.as_str(), user_sddl.as_str(), true),
     ] {
         current = current.join(component);
@@ -183,52 +183,16 @@ fn ensure_pinned_elevated_component(
     user_sid: &str,
     allow_user_owner: bool,
 ) -> Result<(std::fs::File, Vec<u16>)> {
-    use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt};
     use windows::Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, ERROR_SUCCESS},
         Globalization::{CSTR_EQUAL, CompareStringOrdinal},
-        Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
         Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, FILE_ATTRIBUTE_DIRECTORY,
-            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
-            GetFileInformationByHandle, READ_CONTROL,
+            BY_HANDLE_FILE_INFORMATION, FILE_ACCESS_RIGHTS, FILE_ATTRIBUTE_DIRECTORY,
+            FILE_ATTRIBUTE_REPARSE_POINT, GetFileInformationByHandle,
         },
     };
+    create_labeled_directory(path, sddl)?;
 
-    let sddl_wide: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
-    let mut descriptor = PSECURITY_DESCRIPTOR::default();
-    unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            PCWSTR(sddl_wide.as_ptr()),
-            1,
-            &mut descriptor,
-            None,
-        )?;
-    }
-    let _descriptor = LocalMemory(descriptor.0);
-    let attributes = SECURITY_ATTRIBUTES {
-        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor.0,
-        bInheritHandle: false.into(),
-    };
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    if let Err(error) = unsafe { CreateDirectoryW(PCWSTR(wide.as_ptr()), Some(&attributes)) } {
-        ensure!(
-            error.code() == ERROR_ALREADY_EXISTS.to_hresult(),
-            "creating elevated directory {}: {error}",
-            path.display()
-        );
-    }
-
-    // Open with FILE_TRAVERSE (engaging NT share-access checks) and without
-    // FILE_SHARE_DELETE or reparse traversal so this handle locks the directory in place.
-    let dir = std::fs::OpenOptions::new()
-        .access_mode((FILE_TRAVERSE | FILE_READ_ATTRIBUTES | READ_CONTROL).0)
-        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
-        .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
-        .open(path)
-        .with_context(|| format!("opening elevated directory {}", path.display()))?;
+    let dir = open_pinned_directory_for_label(path, FILE_ACCESS_RIGHTS(0))?;
     let handle = HANDLE(dir.as_raw_handle());
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     unsafe {
@@ -253,11 +217,99 @@ fn ensure_pinned_elevated_component(
         path.display()
     );
 
+    ensure_directory_label(&dir, path, user_sid, allow_user_owner, HIGH_INTEGRITY_RID)?;
+    Ok((dir, actual_final))
+}
+
+fn open_pinned_directory_for_label(
+    path: &std::path::Path,
+    extra_access: windows::Win32::Storage::FileSystem::FILE_ACCESS_RIGHTS,
+) -> Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, READ_CONTROL,
+    };
+    // FILE_TRAVERSE engages NT sharing checks. Omit FILE_SHARE_DELETE and reparse
+    // traversal so the opened directory can be verified and pinned in place.
+    std::fs::OpenOptions::new()
+        .access_mode((FILE_TRAVERSE | FILE_READ_ATTRIBUTES | READ_CONTROL | extra_access).0)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
+        .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+        .open(path)
+        .with_context(|| format!("opening elevated directory {}", path.display()))
+}
+
+fn create_labeled_directory(path: &std::path::Path, sddl: &str) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::{Foundation::ERROR_ALREADY_EXISTS, Storage::FileSystem::CreateDirectoryW};
+    let descriptor = parse_security_descriptor(sddl)?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: false.into(),
+    };
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    if let Err(error) = unsafe { CreateDirectoryW(PCWSTR(wide.as_ptr()), Some(&attributes)) } {
+        ensure!(
+            error.code() == ERROR_ALREADY_EXISTS.to_hresult(),
+            "creating elevated directory {}: {error}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+fn parse_security_descriptor(sddl: &str) -> Result<LocalMemory> {
+    let wide: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(wide.as_ptr()),
+            1,
+            &mut descriptor,
+            None,
+        )?;
+    }
+    Ok(LocalMemory(descriptor.0))
+}
+
+fn ensure_directory_label(
+    dir: &std::fs::File,
+    path: &std::path::Path,
+    user_sid: &str,
+    allow_user_owner: bool,
+    minimum_integrity: u32,
+) -> Result<()> {
+    let mut label = trusted_directory_label(dir, path, user_sid, allow_user_owner)?;
+    if let Some(rid) = legacy_directory_integrity(&label, minimum_integrity) {
+        upgrade_directory_label(dir, path, rid)
+            .with_context(|| format!("updating mandatory label on {}", path.display()))?;
+        label = trusted_directory_label(dir, path, user_sid, allow_user_owner)?;
+    }
+    ensure!(
+        hardened_directory_label(&label, minimum_integrity),
+        "elevated directory {} requires an inheritable No-Write-Up, No-Read-Up and No-Execute-Up label at integrity {minimum_integrity} or higher ({label})",
+        path.display()
+    );
+    Ok(())
+}
+
+fn trusted_directory_label(
+    dir: &std::fs::File,
+    path: &std::path::Path,
+    user_sid: &str,
+    allow_user_owner: bool,
+) -> Result<String> {
+    use windows::Win32::{
+        Foundation::ERROR_SUCCESS,
+        Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
+    };
     let mut owner_sid = PSID::default();
     let mut sd = PSECURITY_DESCRIPTOR::default();
     let status = unsafe {
         GetSecurityInfo(
-            handle,
+            HANDLE(dir.as_raw_handle()),
             SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
             Some(&mut owner_sid),
@@ -294,14 +346,80 @@ fn ensure_pinned_elevated_component(
         path.display()
     );
 
-    let label_sddl = label_sddl_string(sd)?;
-    let label_rid = parse_high_mandatory_label(&label_sddl)?;
+    label_sddl_string(sd)
+}
+
+fn upgrade_directory_label(
+    directory: &std::fs::File,
+    path: &std::path::Path,
+    rid: u32,
+) -> Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::{
+        Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo},
+        Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ID_INFO, FileIdInfo,
+            GetFileInformationByHandleEx, WRITE_OWNER,
+        },
+    };
+    let descriptor = parse_security_descriptor(&format!("S:(ML;OICI;NWNRNX;;;S-1-16-{rid})"))?;
+    let mut present = false.into();
+    let mut defaulted = false.into();
+    let mut sacl = std::ptr::null_mut();
+    unsafe {
+        GetSecurityDescriptorSacl(
+            PSECURITY_DESCRIPTOR(descriptor.0),
+            &mut present,
+            &mut sacl,
+            &mut defaulted,
+        )
+    }?;
     ensure!(
-        label_rid >= HIGH_INTEGRITY_RID,
-        "elevated directory {} lacks a High-integrity No-Write-Up mandatory label ({label_sddl})",
-        path.display()
+        present.as_bool() && !sacl.is_null(),
+        "missing replacement label"
     );
-    Ok((dir, actual_final))
+
+    // Obtain WRITE_OWNER while retaining the original pin and matching the exact directory.
+    let repair = open_pinned_directory_for_label(path, WRITE_OWNER)
+        .context("reopening the pinned directory for a label update")?;
+    let identity = |file: &std::fs::File| -> Result<_> {
+        let mut id = FILE_ID_INFO::default();
+        unsafe {
+            GetFileInformationByHandleEx(
+                HANDLE(file.as_raw_handle()),
+                FileIdInfo,
+                (&raw mut id).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        }?;
+        ensure!(
+            id.FileId.Identifier != [0; 16],
+            "missing directory identity"
+        );
+        Ok((id.VolumeSerialNumber, id.FileId.Identifier))
+    };
+    ensure!(
+        identity(directory)? == identity(&repair)?
+            && repair.metadata()?.file_attributes()
+                & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT).0
+                == FILE_ATTRIBUTE_DIRECTORY.0,
+        "the pinned directory identity changed during the label update"
+    );
+    // Windows applies the inheritable label to existing descendants that inherit it.
+    // The app-owned directory components carry explicit labels and are checked individually.
+    unsafe {
+        SetSecurityInfo(
+            HANDLE(repair.as_raw_handle()),
+            SE_FILE_OBJECT,
+            LABEL_SECURITY_INFORMATION,
+            None,
+            None,
+            None,
+            Some(sacl),
+        )
+        .ok()
+    }
+    .context("setting the inheritable mandatory label")
 }
 
 fn label_sddl_string(sd: PSECURITY_DESCRIPTOR) -> Result<String> {
@@ -321,50 +439,97 @@ fn label_sddl_string(sd: PSECURITY_DESCRIPTOR) -> Result<String> {
     Ok(unsafe { text.to_string()? })
 }
 
-fn has_no_write_up(rights: &str) -> bool {
+const NO_WRITE_UP: u32 = 1;
+const NO_READ_UP: u32 = 2;
+const NO_EXECUTE_UP: u32 = 4;
+const LEGACY_LABEL_MASK: u32 = NO_WRITE_UP | NO_READ_UP;
+const HARDENED_LABEL_MASK: u32 = LEGACY_LABEL_MASK | NO_EXECUTE_UP;
+
+fn label_mask(rights: &str) -> Option<u32> {
     if let Some(hex) = rights
         .strip_prefix("0x")
         .or_else(|| rights.strip_prefix("0X"))
     {
-        return u32::from_str_radix(hex, 16).is_ok_and(|mask| (mask & 1) != 0);
+        return u32::from_str_radix(hex, 16).ok();
     }
     let (pairs, rem) = rights.as_bytes().as_chunks::<2>();
-    rem.is_empty() && pairs.contains(b"NW")
+    if !rem.is_empty() {
+        return None;
+    }
+    pairs.iter().try_fold(0, |mask, right| {
+        Some(
+            mask | match right {
+                b"NW" => NO_WRITE_UP,
+                b"NR" => NO_READ_UP,
+                b"NX" => NO_EXECUTE_UP,
+                _ => return None,
+            },
+        )
+    })
 }
 
-/// Parse the mandatory integrity RID from an SDDL `LABEL_SECURITY_INFORMATION`
-/// string (e.g. `S:(ML;OICI;NWNR;;;HI)` or `S:(ML;;NW;;;S-1-16-12288)`),
-/// requiring No-Write-Up (`NW`) enforcement.
-fn parse_high_mandatory_label(sddl: &str) -> Result<u32> {
-    let Some(rest) = sddl.split_once("S:").map(|(_, tail)| tail) else {
-        return Ok(0);
-    };
-    let mut highest = 0u32;
-    let mut slice = rest;
+struct MandatoryLabel<'a> {
+    rid: u32,
+    mask: u32,
+    flags: &'a [[u8; 2]],
+}
+
+fn mandatory_label(sddl: &str) -> Option<MandatoryLabel<'_>> {
+    let (_, mut slice) = sddl.split_once("S:")?;
+    let mut label = None;
     while let Some(start) = slice.find('(') {
         let after = &slice[start + 1..];
-        let Some(end) = after.find(')') else {
-            break;
-        };
+        let end = after.find(')')?;
         let ace = &after[..end];
         slice = &after[end + 1..];
-        let parts: Vec<&str> = ace.split(';').collect();
-        if parts.len() == 6 && parts[0] == "ML" && has_no_write_up(parts[2]) {
-            let rid = match parts[5] {
-                "LW" => 0x1000,
-                "ME" => 0x2000,
-                "MP" => 0x2100,
-                "HI" => HIGH_INTEGRITY_RID,
-                "SI" => 0x4000,
-                sid => sid
-                    .strip_prefix("S-1-16-")
-                    .and_then(|num| num.parse::<u32>().ok())
-                    .unwrap_or(0),
-            };
-            highest = highest.max(rid);
+        let mut parts = ace.split(';');
+        if parts.next() != Some("ML") {
+            continue;
         }
+        if label.is_some() {
+            return None;
+        }
+        let (flags, remainder) = parts.next()?.as_bytes().as_chunks::<2>();
+        if !remainder.is_empty() {
+            return None;
+        }
+        let mask = label_mask(parts.next()?)?;
+        if parts.next() != Some("") || parts.next() != Some("") {
+            return None;
+        }
+        let rid = match parts.next()? {
+            "LW" => 0x1000,
+            "ME" => 0x2000,
+            "MP" => 0x2100,
+            "HI" => HIGH_INTEGRITY_RID,
+            "SI" => 0x4000,
+            sid => sid.strip_prefix("S-1-16-")?.parse().ok()?,
+        };
+        if parts.next().is_some() {
+            return None;
+        }
+        label = Some(MandatoryLabel { rid, mask, flags });
     }
-    Ok(highest)
+    label
+}
+
+fn directory_label(sddl: &str) -> Option<(u32, u32)> {
+    let MandatoryLabel { rid, mask, flags } = mandatory_label(sddl)?;
+    (flags.contains(b"OI")
+        && flags.contains(b"CI")
+        && flags
+            .iter()
+            .all(|flag| matches!(flag, b"OI" | b"CI" | b"ID")))
+    .then_some((rid, mask))
+}
+
+fn legacy_directory_integrity(sddl: &str, minimum: u32) -> Option<u32> {
+    let (rid, mask) = directory_label(sddl)?;
+    (rid >= minimum && mask == LEGACY_LABEL_MASK).then_some(rid)
+}
+
+fn hardened_directory_label(sddl: &str, minimum: u32) -> bool {
+    directory_label(sddl).is_some_and(|(rid, mask)| rid >= minimum && mask == HARDENED_LABEL_MASK)
 }
 
 pub(super) fn current_scope() -> Result<(String, u32, u32)> {
@@ -642,13 +807,9 @@ mod tests {
     }
 
     fn lower_integrity_open_is_denied(server_level: u32, client_level: u32) {
-        use windows::Win32::{
-            Security::Authorization::ConvertStringSidToSidW,
-            Storage::FileSystem::{
-                CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-                FILE_SHARE_NONE, OPEN_EXISTING,
-            },
-            System::Threading::SetThreadToken,
+        use windows::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+            FILE_SHARE_NONE, OPEN_EXISTING,
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -665,6 +826,33 @@ mod tests {
             std::process::id()
         );
         let _server = security.create(&name, true).unwrap();
+        with_lower_integrity(client_level, move || unsafe {
+            let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+            let result = CreateFileW(
+                PCWSTR(name.as_ptr()),
+                FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(SECURITY_IDENTIFICATION.0 | 0x0010_0000),
+                None,
+            );
+            if let Ok(handle) = result {
+                let _handle = Handle(handle);
+                panic!("lower-integrity client opened protected pipe");
+            }
+            assert_eq!(
+                result.unwrap_err().code().0 as u32,
+                0x80070005,
+                "must fail with access denied"
+            );
+        });
+    }
+
+    fn with_lower_integrity(client_level: u32, action: impl FnOnce() + Send + 'static) {
+        use windows::Win32::{
+            Security::Authorization::ConvertStringSidToSidW, System::Threading::SetThreadToken,
+        };
         std::thread::spawn(move || unsafe {
             let mut original = HANDLE::default();
             OpenProcessToken(
@@ -707,54 +895,141 @@ mod tests {
             .unwrap();
             SetThreadToken(None, Some(duplicate.0)).unwrap();
             let _revert = Impersonation;
-            let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-            let result = CreateFileW(
-                PCWSTR(name.as_ptr()),
-                FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0,
-                FILE_SHARE_NONE,
-                None,
-                OPEN_EXISTING,
-                FILE_FLAGS_AND_ATTRIBUTES(SECURITY_IDENTIFICATION.0 | 0x0010_0000),
-                None,
-            );
-            if let Ok(handle) = result {
-                let _handle = Handle(handle);
-                panic!("lower-integrity client opened protected pipe");
-            }
-            assert_eq!(
-                result.unwrap_err().code().0 as u32,
-                0x80070005,
-                "must fail with access denied"
-            );
+            action();
         })
         .join()
         .unwrap();
     }
     #[test]
-    fn mandatory_label_sddl_parser_requires_high_no_write_up() {
-        assert_eq!(
-            parse_high_mandatory_label("S:(ML;OICI;NWNR;;;HI)").unwrap(),
-            HIGH_INTEGRITY_RID
+    fn mandatory_directory_label_covers_read_write_and_execute_on_descendants() {
+        for label in [
+            "S:(ML;OICI;NWNRNX;;;HI)",
+            "S:AI(ML;OICIID;0x7;;;S-1-16-12288)",
+            "S:(ML;CIOI;NXNRNW;;;SI)",
+        ] {
+            assert!(hardened_directory_label(label, HIGH_INTEGRITY_RID));
+            assert_eq!(legacy_directory_integrity(label, HIGH_INTEGRITY_RID), None);
+        }
+        for label in ["S:(ML;OICI;NWNR;;;HI)", "S:(ML;OICI;0x3;;;S-1-16-12288)"] {
+            assert_eq!(
+                legacy_directory_integrity(label, HIGH_INTEGRITY_RID),
+                Some(HIGH_INTEGRITY_RID)
+            );
+            assert!(!hardened_directory_label(label, HIGH_INTEGRITY_RID));
+        }
+        for label in [
+            "",
+            "S:(ML;OICI;NW;;;HI)",
+            "S:(ML;OICI;NWNX;;;HI)",
+            "S:(ML;CI;NWNRNX;;;HI)",
+            "S:(ML;OICIIO;NWNRNX;;;HI)",
+            "S:(ML;OICINP;NWNRNX;;;HI)",
+            "S:(ML;OICI;NWNRNX;;;ME)",
+            "S:(ML;OICI;NWNRNX;;;HI)(ML;OICI;NWNR;;;ME)",
+        ] {
+            assert!(!hardened_directory_label(label, HIGH_INTEGRITY_RID));
+            assert_eq!(legacy_directory_integrity(label, HIGH_INTEGRITY_RID), None);
+        }
+    }
+
+    #[test]
+    fn native_directory_label_upgrades_existing_files_and_denies_lower_execution() -> Result<()> {
+        use std::{fs, os::windows::fs::OpenOptionsExt};
+        use windows::Win32::{
+            Foundation::ERROR_ACCESS_DENIED,
+            Storage::FileSystem::{
+                FILE_ACCESS_RIGHTS, FILE_EXECUTE, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE,
+                FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
+            },
+        };
+        let identity = Identity::current()?;
+        assert!(
+            identity.integrity >= 0x2000,
+            "requires a normal Windows token"
         );
-        assert_eq!(
-            parse_high_mandatory_label("S:AI(ML;;NW;;;SI)").unwrap(),
-            0x4000
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("legacy");
+        let explicit = root.join("explicit-label");
+        let inherited = root.join("inherited");
+        let file_path = inherited.join("profiles.json");
+        let newer = explicit.join("settings.json");
+        let sddl = format!(
+            "O:{sid}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{sid})S:(ML;OICI;NWNR;;;S-1-16-{rid})",
+            sid = identity.sid,
+            rid = identity.integrity,
         );
-        assert_eq!(
-            parse_high_mandatory_label("S:(ML;OICI;NWNR;;;S-1-16-12288)").unwrap(),
-            HIGH_INTEGRITY_RID
-        );
-        assert_eq!(
-            parse_high_mandatory_label("S:(ML;;0x1;;;HI)").unwrap(),
-            HIGH_INTEGRITY_RID
-        );
-        assert_eq!(parse_high_mandatory_label("S:(ML;;NR;;;HI)").unwrap(), 0);
-        assert_eq!(parse_high_mandatory_label("S:(ML;;0x2;;;HI)").unwrap(), 0);
-        assert_eq!(
-            parse_high_mandatory_label("S:(ML;;NW;;;ME)").unwrap(),
+        create_labeled_directory(&root, &sddl)?;
+        create_labeled_directory(&explicit, &sddl)?;
+        fs::create_dir(&inherited)?;
+        fs::write(&file_path, b"saved profiles")?;
+        let open = |path: &std::path::Path| {
+            fs::OpenOptions::new()
+                .access_mode(READ_CONTROL.0)
+                .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+                .open(path)
+        };
+        let label = |path: &std::path::Path| {
+            trusted_directory_label(&open(path)?, path, &identity.sid, true)
+        };
+        let root_dir = open_pinned_directory_for_label(&root, FILE_ACCESS_RIGHTS(0))?;
+        let explicit_dir = open_pinned_directory_for_label(&explicit, FILE_ACCESS_RIGHTS(0))?;
+        assert!(legacy_directory_integrity(&label(&root)?, identity.integrity).is_some());
+        assert!(legacy_directory_integrity(&label(&explicit)?, identity.integrity).is_some());
+        ensure_directory_label(&root_dir, &root, &identity.sid, true, identity.integrity)?;
+        assert!(hardened_directory_label(
+            &label(&inherited)?,
+            identity.integrity
+        ));
+        assert!(legacy_directory_integrity(&label(&explicit)?, identity.integrity).is_some());
+
+        for _ in 0..2 {
+            ensure_directory_label(
+                &explicit_dir,
+                &explicit,
+                &identity.sid,
+                true,
+                identity.integrity,
+            )?;
+        }
+        fs::write(&newer, b"settings")?;
+        assert_eq!(fs::read(&file_path)?, b"saved profiles");
+        assert_eq!(fs::read(&newer)?, b"settings");
+        for path in [&file_path, &newer] {
+            let sddl = label(path)?;
+            let label = mandatory_label(&sddl).context("checking the inherited file label")?;
+            assert_eq!(label.rid, identity.integrity);
+            assert_eq!(label.mask, HARDENED_LABEL_MASK);
+            assert_eq!(label.flags, [*b"ID"]);
+        }
+        assert!(hardened_directory_label(
+            &label(&explicit)?,
+            identity.integrity
+        ));
+        drop(explicit_dir);
+        drop(root_dir);
+
+        let lower = if identity.integrity >= HIGH_INTEGRITY_RID {
             0x2000
-        );
-        assert_eq!(parse_high_mandatory_label("").unwrap(), 0);
+        } else {
+            0x1000
+        };
+        with_lower_integrity(lower, move || {
+            for path in [root, explicit, file_path, newer] {
+                let result = fs::OpenOptions::new()
+                    .access_mode(FILE_EXECUTE.0)
+                    .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+                    .open(&path);
+                assert_eq!(
+                    result.unwrap_err().raw_os_error(),
+                    Some(ERROR_ACCESS_DENIED.0 as i32),
+                    "lower-integrity execute open for {}",
+                    path.display()
+                );
+            }
+        });
+        Ok(())
     }
     #[test]
     fn program_data_known_folder_and_root_pinning_work() {
