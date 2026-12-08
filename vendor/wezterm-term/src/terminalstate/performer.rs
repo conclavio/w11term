@@ -1169,6 +1169,7 @@ impl Performer<'_> {
                 MarkEndOfInputAndStartOfOutput { aid: None, command }
             }
             VscodeShellIntegration::CommandFinished(status) => {
+                let end = CommandStatus { aid: None, status };
                 match std::mem::take(&mut self.vscode_command) {
                     VscodeCommand::Running => {}
                     // Some PowerShell setups report an exit code without a C marker.
@@ -1178,13 +1179,21 @@ impl Performer<'_> {
                     {
                         self.command_label = command.map(Into::into)
                     }
-                    VscodeCommand::Pending(_) if self.capturing_shell_input => {
-                        self.next_shell_prompt();
+                    previous => {
+                        if matches!(previous, VscodeCommand::Pending(_))
+                            && self.capturing_shell_input
+                        {
+                            self.next_shell_prompt();
+                        }
+                        // A display reset or prompt redraw can discard the output capture
+                        // before the shell's explicit command end reaches observers.
+                        if let Some(handler) = self.alert_handler.as_mut() {
+                            handler.semantic_prompt(&end, None, None);
+                        }
                         return;
                     }
-                    _ => return,
                 }
-                CommandStatus { aid: None, status }
+                end
             }
             VscodeShellIntegration::CommandLine(command) => {
                 if matches!(self.vscode_command, VscodeCommand::Running) {
