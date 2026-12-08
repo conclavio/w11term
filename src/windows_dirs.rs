@@ -16,14 +16,30 @@ use windows::{
     },
     Win32::{
         Foundation::{
-            HANDLE, NTSTATUS, OBJ_DONT_REPARSE, RtlNtStatusToDosError, STATUS_NO_MORE_FILES,
-            STATUS_NO_SUCH_FILE, STATUS_SUCCESS, UNICODE_STRING,
+            HANDLE, NTSTATUS, OBJ_DONT_REPARSE, RtlNtStatusToDosError, STATUS_NAME_TOO_LONG,
+            STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_OBJECT_NAME_INVALID, STATUS_SUCCESS,
+            UNICODE_STRING,
         },
         Storage::FileSystem::*,
         System::IO::IO_STATUS_BLOCK,
     },
     core::PWSTR,
 };
+
+const MAX_COMPONENT_UNITS: usize = 255;
+
+fn encode_relative_name(name: &str) -> Result<(Vec<u16>, u16), NTSTATUS> {
+    let wide: Vec<u16> = name.encode_utf16().take(MAX_COMPONENT_UNITS + 1).collect();
+    if wide.len() > MAX_COMPONENT_UNITS {
+        return Err(STATUS_NAME_TOO_LONG);
+    }
+    if matches!(name, "" | "." | "..") || name.contains(['/', '\\', ':', '\0']) {
+        return Err(STATUS_OBJECT_NAME_INVALID);
+    }
+    let byte_length =
+        u16::try_from(size_of_val(wide.as_slice())).map_err(|_| STATUS_NAME_TOO_LONG)?;
+    Ok((wide, byte_length))
+}
 
 pub(crate) fn open_relative(
     parent: &File,
@@ -33,9 +49,7 @@ pub(crate) fn open_relative(
     disposition: windows::Wdk::Storage::FileSystem::NTCREATEFILE_CREATE_DISPOSITION,
     options: windows::Wdk::Storage::FileSystem::NTCREATEFILE_CREATE_OPTIONS,
 ) -> Result<File, NTSTATUS> {
-    // All callers validate the component, including entries returned by NTFS.
-    let mut wide: Vec<u16> = name.encode_utf16().collect();
-    let length = (wide.len() * 2) as u16;
+    let (mut wide, length) = encode_relative_name(name)?;
     let unicode = UNICODE_STRING {
         Length: length,
         MaximumLength: length,
@@ -232,5 +246,67 @@ pub(crate) fn entries(
                 last_write_time: record.header.written,
             })?;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use windows::Wdk::Storage::FileSystem::{
+        FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT,
+    };
+
+    #[test]
+    fn encodes_one_native_component_without_normalizing_its_name() {
+        for name in [".config", "trailing.", "報告 #2", "folder "] {
+            let (wide, length) = encode_relative_name(name).unwrap();
+            assert_eq!(String::from_utf16(&wide).unwrap(), name);
+            assert_eq!(usize::from(length), size_of_val(wide.as_slice()));
+        }
+        for name in ["", ".", "..", "/root", r"a\b", "x/y", "x:stream", "x\0y"] {
+            assert_eq!(encode_relative_name(name), Err(STATUS_OBJECT_NAME_INVALID));
+        }
+    }
+
+    #[test]
+    fn limits_component_length_in_utf16_units_before_the_native_call() {
+        for name in [
+            "a".repeat(255),
+            "界".repeat(255),
+            format!("{}x", "🗃".repeat(127)),
+        ] {
+            let (wide, length) = encode_relative_name(&name).unwrap();
+            assert_eq!(wide.len(), 255);
+            assert_eq!(length, 510);
+        }
+        for name in ["a".repeat(256), "🗃".repeat(128), "a".repeat(32_768)] {
+            assert_eq!(encode_relative_name(&name), Err(STATUS_NAME_TOO_LONG));
+        }
+    }
+
+    #[test]
+    fn opens_the_literal_child_under_a_windows_directory_handle() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let name = "報告 🗃.txt";
+        std::fs::write(fixture.path().join(name), b"child fixture")?;
+        let parent = crate::local_files::open_directory(
+            fixture.path(),
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        )?
+        .expect("fixture directory exists");
+        let mut child = open_relative(
+            &parent,
+            name,
+            FILE_READ_DATA,
+            FILE_SHARE_READ,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+        .expect("open the fixture child");
+        let mut bytes = Vec::new();
+        child.read_to_end(&mut bytes)?;
+        assert_eq!(bytes, b"child fixture");
+        Ok(())
     }
 }
