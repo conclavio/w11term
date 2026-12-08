@@ -9,6 +9,7 @@ use tokio::{
 
 mod block_io;
 mod change;
+mod diagnostic_scratch;
 mod disk;
 mod docker;
 mod follow;

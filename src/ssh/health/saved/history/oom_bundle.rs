@@ -6,7 +6,7 @@ use crate::{
     local_files::publish_new_directory,
     sftp::TransferCancel,
     ssh::health::{
-        JournalBootId, JournalSeverity,
+        JournalBootId, JournalSeverity, diagnostic_scratch,
         log_snapshot::{
             Header, KERNEL_JOURNAL_SOURCE, MAX_BYTES as MAX_JOURNAL_BYTES, Scope,
             file::{open_read_only, open_snapshot_file},
@@ -107,7 +107,7 @@ fn inspect_summary(
 }
 
 fn open_private(bundle: &Path, cancel: &TransferCancel) -> Result<(Contents, Journal)> {
-    let directory = tempfile::Builder::new().prefix(".w11term-oom-").tempdir()?;
+    let directory = diagnostic_scratch::tempdir()?;
     let contents = read_bundle(bundle, directory.path(), Some(cancel))?;
     let journal = Journal {
         directory,

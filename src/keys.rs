@@ -41,6 +41,10 @@ pub fn data_dir() -> Result<PathBuf> {
     {
         return Ok(std::path::absolute(path)?);
     }
+    default_data_dir()
+}
+
+pub(crate) fn default_data_dir() -> Result<PathBuf> {
     if crate::control::security::is_elevated()? {
         return crate::control::security::elevated_data_dir();
     }

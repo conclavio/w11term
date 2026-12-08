@@ -3,6 +3,7 @@ use crate::{
     sftp::TransferCancel,
     ssh::health::{
         ContainerId, InvocationId, JournalSeverity, LogRange, ServiceUnit, Target,
+        diagnostic_scratch,
         group::watch::evidence::{
             WatchDocument,
             comparison::{ArchiveSide, Comparison as WatchComparison},
@@ -136,7 +137,7 @@ impl Comparison {
         watches: Option<CaptureWatches>,
         cancel: &TransferCancel,
     ) -> Result<Self> {
-        let directory = tempfile::tempdir()?;
+        let directory = diagnostic_scratch::tempdir()?;
         let watches = watches.map(|source| {
             SourceWatches::Captured(
                 source
@@ -173,7 +174,7 @@ pub(crate) fn save_live_archive(
     source_watches: Option<&Path>,
     cancel: &TransferCancel,
 ) -> Result<()> {
-    let directory = tempfile::tempdir()?;
+    let directory = diagnostic_scratch::tempdir()?;
     let paths = capture_live_files(requests, directory.path(), cancel)?;
     crate::transcript::save_with_before_publish(
         output,
