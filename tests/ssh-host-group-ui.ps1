@@ -2265,6 +2265,52 @@ try {
     Click 'Previous submission'
     $null = Wait-Until 'return to the partially delivered recording' { Find-Element "Submitted${dot}record-one" }
     Wait-RecordingStatus 'Saved live output to ' $withheldPath
+
+    Pane-Status $east "Connected${dot}Ready"
+    $capBytes = 32768
+    $capMarker = '[Recording size limit reached; further output omitted]'
+    $capFirst = 'capped recording first line'
+    $capTail = 'capped recording omitted tail'
+    $capPath = Join-Path $env:W11TERM_EXPORT_SMOKE_DIR 'Capped CLI output.txt'
+    $capGate = Join-Path $State 'release-recording-at-cap'
+    $capped = Control ($submitArgs + @('--pane',"$east",'--record-output',$capPath,
+        '--record-max-bytes',"$capBytes",'record-at-limit'))
+    $capRunArgs = @('--window',"$groupWindow",'--tab',"$groupTab",'--run',"$($capped.run_id)")
+    try {
+        $pending = Wait-Until 'capped recording to stop writing and await the running host' {
+            $run = (Control (@('get-ssh-group-run') + $capRunArgs)).run
+            if ($run.recording.state -in 'saved','failed') {
+                throw "The recording finished before the host sent its outcome: $($run.recording | ConvertTo-Json -Compress)"
+            }
+            if ($run.recording.state -ceq 'awaiting_outcomes') { $run }
+        }
+        if (!$pending.recording.limit_reached -or @($pending.recipients).Count -ne 1 -or
+            $pending.recipients[0].pane_id -ne $east -or $pending.recipients[0].execution.state -cne 'running') {
+            throw 'The recording cap did not preserve the state of the running host'
+        }
+        $observedTail = Control (@('wait-ssh-group-output') + $capRunArgs + @('--pane',"$east",'--timeout','15',$capTail))
+        if ($observedTail.line.text -cne $capTail) { throw 'The recording cap interrupted the live output feed' }
+        $capReader = Open-PeerTraceReader $capPath
+        try { $partial = [Text.Encoding]::UTF8.GetString((Read-PeerTrace $capReader)) } finally { $capReader.Dispose() }
+        if (!$partial.Contains("$eastName$dot$capFirst`r`n") -or !$partial.Contains("$capMarker`r`n") -or
+            $partial.Contains($capTail) -or $partial.Contains('[Host outcomes]')) {
+            throw 'The partial file did not contain the bounded output prefix and cap marker'
+        }
+    } finally {
+        [IO.File]::WriteAllText($capGate, '')
+    }
+    $settledCap = (Control (@('wait-ssh-group-run') + $capRunArgs + @('--timeout','15'))).run
+    if ($settledCap.recording.state -cne 'saved' -or !$settledCap.recording.limit_reached -or
+        $null -ne $settledCap.recording.error -or $settledCap.recipients[0].execution.exit_code -ne 7) {
+        throw "The capped recording did not retain its final outcome: $($settledCap | ConvertTo-Json -Depth 8 -Compress)"
+    }
+    $capLines = [IO.File]::ReadAllLines($capPath)
+    if ((Get-Item -LiteralPath $capPath).Length -gt $capBytes -or $capLines[0] -cne "Submitted${dot}record-at-limit" -or
+        @($capLines | Where-Object { $_ -ceq $capMarker }).Count -ne 1 -or
+        "$eastName${dot}Sent to SSH channel${dot}Exit 7" -cnotin $capLines -or $capLines[-1] -cne '[Group run settled]') {
+        throw 'The saved capped recording exceeded its budget or lost the final host outcome'
+    }
+
     try {
         $explorer = New-Object -ComObject Shell.Application
         $priorExplorerWindows = @($explorer.Windows() | ForEach-Object { $_.HWND })

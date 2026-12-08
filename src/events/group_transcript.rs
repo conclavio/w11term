@@ -455,6 +455,25 @@ pub struct GroupTranscriptRecording {
     id: u64,
 }
 
+impl GroupTranscriptRecording {
+    /// End a capped recording at settlement, even if it started in manual mode.
+    pub fn finish_at_settlement_on_limit(&self) -> impl FnOnce() + Send + 'static + use<> {
+        let transcript = self.transcript.clone();
+        let id = self.id;
+        move || {
+            let mut transcript = transcript.0.lock().unwrap();
+            let Some(recording) = transcript.recording.as_mut().filter(|entry| entry.id == id)
+            else {
+                return;
+            };
+            recording.mode = GroupRecordingMode::UntilSettled;
+            if transcript.settled() {
+                transcript.finish_recording(GroupRecordingEnd::Settled);
+            }
+        }
+    }
+}
+
 impl Drop for GroupTranscriptRecording {
     fn drop(&mut self) {
         let mut transcript = self.transcript.0.lock().unwrap();
@@ -1601,6 +1620,58 @@ mod tests {
             transcript
                 .start_recording(GroupRecordingMode::Manual)
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn a_size_limited_manual_recording_ends_when_the_active_host_finishes() {
+        let transcript = GroupTranscript::default();
+        let (recording, mut stream) = transcript
+            .start_recording(GroupRecordingMode::Manual)
+            .unwrap();
+        let host = transcript.host(1);
+        host.delivery_receipt().acknowledge();
+        transcript.finish_dispatch();
+        recording.finish_at_settlement_on_limit()();
+        assert!(matches!(
+            stream.ended.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+
+        host.set_execution(&GroupExecution::PromptReturned);
+        drop(host);
+        let summary = stream.ended.try_recv().unwrap();
+        assert_eq!(summary.end, GroupRecordingEnd::Settled);
+        assert!(matches!(
+            summary.hosts.as_slice(),
+            [(
+                1,
+                GroupRecordingOutcome::Sent(Some(GroupExecution::PromptReturned))
+            )]
+        ));
+    }
+
+    #[test]
+    fn a_stale_size_limit_does_not_finish_a_replacement_manual_recording() {
+        let transcript = GroupTranscript::default();
+        transcript.finish_dispatch();
+        let (old, _) = transcript
+            .start_recording(GroupRecordingMode::Manual)
+            .unwrap();
+        let old_limit = old.finish_at_settlement_on_limit();
+        drop(old);
+        let (replacement, mut stream) = transcript
+            .start_recording(GroupRecordingMode::Manual)
+            .unwrap();
+        old_limit();
+        assert!(matches!(
+            stream.ended.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        replacement.finish_at_settlement_on_limit()();
+        assert_eq!(
+            stream.ended.try_recv().unwrap().end,
+            GroupRecordingEnd::Settled
         );
     }
 
