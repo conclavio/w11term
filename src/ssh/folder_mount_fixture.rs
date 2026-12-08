@@ -14,12 +14,24 @@ use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
 use russh::keys::{HashAlg, PublicKey};
 use sha2::{Digest, Sha256};
-use std::{env, fs, path::Path, process::Command as ProcessCommand, sync::Arc, time::Duration};
+use std::{
+    env, fs,
+    os::windows::fs::OpenOptionsExt,
+    path::Path,
+    process::Command as ProcessCommand,
+    sync::Arc,
+    time::{Duration, UNIX_EPOCH},
+};
 use tokio::time::{Instant, sleep, timeout};
+use windows::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES};
 
 const NAME: &str = "windows-binary.bin";
 const CONTENT: &[u8] = b"w11term\x00\xff\x80\r\npassive SSHFS\x1b\xfe\x02";
 const HOME: &str = "/home/w11fixture";
+const INITIAL_FILE_MTIME: u64 = 1_700_000_123;
+const INITIAL_DIR_MTIME: u64 = 1_700_100_456;
+const UPDATED_FILE_MTIME: u64 = 1_701_000_789;
+const UPDATED_DIR_MTIME: u64 = 1_701_100_234;
 
 async fn checked(link: &ConnectionShare, command: &str) -> Result<Vec<u8>> {
     let result = bounded_command(link, command, 8192).await?;
@@ -120,6 +132,31 @@ async fn check_drawer_path(pane: &Session, auth: &Authority, folder: &MountedFol
     ensure!(
         names == ["sprites 雪", NAME],
         "wrong entries at the verified mount: {names:?}"
+    );
+    Ok(())
+}
+
+fn set_windows_mtime(path: &Path, seconds: u64) -> Result<()> {
+    fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)?
+        .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+        .with_context(|| format!("setting fixture mtime on {}", path.display()))
+}
+
+async fn check_mtimes(
+    link: &ConnectionShare,
+    mount: &str,
+    file_mtime: u64,
+    dir_mtime: u64,
+) -> Result<()> {
+    let command = format!("stat -c %Y -- '{mount}/{NAME}' '{mount}/sprites 雪'");
+    let output = checked(link, &command).await?;
+    let observed = std::str::from_utf8(&output)?;
+    ensure!(
+        observed == format!("{file_mtime}\n{dir_mtime}\n"),
+        "expected file and directory mtimes {file_mtime}, {dir_mtime}, got {observed:?}"
     );
     Ok(())
 }
@@ -602,11 +639,12 @@ async fn individual_grants(options: &SshOptions) -> Result<()> {
     let outside = fixture.path().join("sibling");
     fs::create_dir(&selected)?;
     fs::create_dir(&outside)?;
-    fs::create_dir(selected.join("sprites 雪"))?;
+    let sprites = selected.join("sprites 雪");
+    fs::create_dir(&sprites)?;
     let mut tiles = vec![0u8; 96 * 1024 + 17];
     rand::fill(&mut tiles);
     let tile_digest = format!("{:x}", Bytes::copy_from_slice(&Sha256::digest(&tiles)));
-    fs::write(selected.join("sprites 雪").join("tile.bin"), tiles)?;
+    fs::write(sprites.join("tile.bin"), tiles)?;
     let secret = outside.join("secret");
     fs::write(&secret, b"sibling data")?;
     fs::hard_link(&secret, selected.join("other-file"))?;
@@ -630,6 +668,8 @@ async fn individual_grants(options: &SshOptions) -> Result<()> {
     ensure!(fs::read(selected.join("other-folder").join("secret"))? == b"sibling data");
     let path = selected.join(NAME);
     fs::write(&path, CONTENT)?;
+    set_windows_mtime(&path, INITIAL_FILE_MTIME)?;
+    set_windows_mtime(&sprites, INITIAL_DIR_MTIME)?;
     let name = format!("ci-{:016x}", rand::random::<u64>());
     let remote = format!("{HOME}/windows/{name}");
     let catalog = fixture.path().join("profiles.json");
@@ -651,6 +691,7 @@ async fn individual_grants(options: &SshOptions) -> Result<()> {
         .await
         .context("initial saved grant mount")?;
     let initial = check_mount(&link, &remote, &tile_digest).await?;
+    check_mtimes(&link, &remote, INITIAL_FILE_MTIME, INITIAL_DIR_MTIME).await?;
     let folder = manager.resolve_mounted(&auth, &name, &initial)()?;
     ensure!(
         folder.path == remote && folder.generation == initial,
@@ -689,6 +730,9 @@ async fn individual_grants(options: &SshOptions) -> Result<()> {
     )
     .await?;
 
+    // A new SSHFS process on remount drops any cached attributes from this mount.
+    set_windows_mtime(&path, UPDATED_FILE_MTIME)?;
+    set_windows_mtime(&sprites, UPDATED_DIR_MTIME)?;
     unmount_profile(&manager, &auth, &link, &name, &remote)
         .await
         .context("first explicit unmount after collision and destination checks")?;
@@ -722,6 +766,7 @@ async fn individual_grants(options: &SshOptions) -> Result<()> {
     manager.mount(&auth, &name)?;
     wait_profile(&manager, &auth, &name, Some(FolderMountStatus::Mounted)).await?;
     let restored = check_mount(&link, &remote, &tile_digest).await?;
+    check_mtimes(&link, &remote, UPDATED_FILE_MTIME, UPDATED_DIR_MTIME).await?;
     ensure!(
         restored != initial,
         "restoring the original reused its old mount"

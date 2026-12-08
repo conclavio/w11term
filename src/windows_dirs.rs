@@ -27,6 +27,12 @@ use windows::{
 };
 
 const MAX_COMPONENT_UNITS: usize = 255;
+const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
+const FILETIME_TICKS_PER_SECOND: u64 = 10_000_000;
+
+pub(crate) fn filetime_unix_seconds(ticks: u64) -> Option<u32> {
+    u32::try_from(ticks.checked_sub(FILETIME_UNIX_EPOCH)? / FILETIME_TICKS_PER_SECOND).ok()
+}
 
 fn encode_relative_name(name: &str) -> Result<(Vec<u16>, u16), NTSTATUS> {
     let wide: Vec<u16> = name.encode_utf16().take(MAX_COMPONENT_UNITS + 1).collect();
@@ -150,7 +156,7 @@ pub(crate) struct DirectoryEntry<'a> {
     pub name: &'a [u16],
     pub attributes: FILE_FLAGS_AND_ATTRIBUTES,
     pub size: Option<u64>,
-    pub last_write_time: i64,
+    pub last_write_time: u64,
 }
 
 pub(crate) fn entries(
@@ -243,7 +249,7 @@ pub(crate) fn entries(
                 name,
                 attributes: FILE_FLAGS_AND_ATTRIBUTES(record.header.attributes),
                 size: u64::try_from(record.header.end_of_file).ok(),
-                last_write_time: record.header.written,
+                last_write_time: record.header.written.cast_unsigned(),
             })?;
         }
     }
@@ -256,6 +262,22 @@ mod tests {
     use windows::Wdk::Storage::FileSystem::{
         FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT,
     };
+
+    #[test]
+    fn windows_timestamps_fit_the_sftp_v3_range() {
+        assert_eq!(filetime_unix_seconds(0), None);
+        assert_eq!(filetime_unix_seconds(FILETIME_UNIX_EPOCH - 1), None);
+        assert_eq!(filetime_unix_seconds(FILETIME_UNIX_EPOCH + 1), Some(0));
+        let limit = FILETIME_UNIX_EPOCH + u64::from(u32::MAX) * FILETIME_TICKS_PER_SECOND;
+        assert_eq!(
+            filetime_unix_seconds(limit + FILETIME_TICKS_PER_SECOND - 1),
+            Some(u32::MAX)
+        );
+        assert_eq!(
+            filetime_unix_seconds(limit + FILETIME_TICKS_PER_SECOND),
+            None
+        );
+    }
 
     #[test]
     fn encodes_one_native_component_without_normalizing_its_name() {
