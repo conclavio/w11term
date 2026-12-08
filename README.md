@@ -1033,6 +1033,8 @@ SSH sign-in dialogs show the server address and account separately, including wh
 
 The first connection to an unknown host shows its algorithm and SHA256 fingerprint. **Accept and save** writes the public key to OpenSSH `known_hosts`. Cancel stops the connection. A changed known key fails without offering to replace it. An explicitly verified `--host-key SHA256:...` pin remains an alternative. Headless probes fail on unknown hosts instead of opening a dialog.
 
+w11term logs the line number of a damaged `known_hosts` entry it cannot associate with the connection. A damaged record that selects the current host still stops sign-in with its line number.
+
 To trust a fleet’s SSH host CA, add its public key to `%USERPROFILE%\.ssh\known_hosts`.
 For example, a line beginning with `@cert-authority *.example.net ssh-ed25519`
 followed by the CA’s base64 key covers that domain on port 22. For port 2222 use
