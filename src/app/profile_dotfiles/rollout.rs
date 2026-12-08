@@ -1,5 +1,7 @@
 use super::*;
-use crate::app::command_reference::dotfiles::comparison::{code_details, diff_text};
+use crate::app::command_reference::dotfiles::comparison::{
+    code_details, diff_text, proposed_fragment_details,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use w11term::profiles::{
     DotfileRestoreStatus, DotfileRollbackReport, DotfileRolloutBaseline, DotfileRolloutReport,
@@ -338,6 +340,17 @@ impl Panel {
                                     .text_wrapping(TextWrapping::Wrap),
                             )),
                         ));
+                        if let Some(fragments) = &entry.restored_fragments {
+                            for (role, fragment) in
+                                ["environment", "prompt"].into_iter().zip(fragments.iter())
+                            {
+                                fields.push(proposed_fragment_details(
+                                    format!("rollback-source-{role}-{}", entry.profile),
+                                    &format!("{} restored {role} fragment", entry.profile),
+                                    fragment,
+                                ));
+                            }
+                        }
                     }
                     fields.push(KeyedView::new(
                         "apply-rollback",
@@ -404,7 +417,11 @@ impl Panel {
                             TextBlock::new().text("No dotfile fragment lines changed."),
                         ));
                     }
-                    for (role, lines) in ["environment", "prompt"].into_iter().zip(changes) {
+                    for ((role, lines), fragment) in ["environment", "prompt"]
+                        .into_iter()
+                        .zip(changes)
+                        .zip(entry.candidate_fragments.iter())
+                    {
                         if let Some(lines) = lines {
                             fields.push(code_details(
                                 format!("changes-{role}-{}", entry.profile),
@@ -412,6 +429,11 @@ impl Panel {
                                 lines,
                             ));
                         }
+                        fields.push(proposed_fragment_details(
+                            format!("proposed-{role}-{}", entry.profile),
+                            &format!("{} proposed {role} fragment", entry.profile),
+                            fragment,
+                        ));
                     }
                 }
                 if report.changed_profiles == 0 {

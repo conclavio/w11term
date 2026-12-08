@@ -12,8 +12,10 @@ $remoteStore = Join-Path $remote '.config/w11term/dotfiles'
 $account = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
 $target = "$($account.user)@$($account.host):$($account.port)"
 
-function Write-Bundle([string]$Prompt) {
-    $data = @{ version = 1; environment = 'export EDITOR=vi'; bash = "PS1='$Prompt> '" }
+function Write-Bundle([string]$Prompt, [string]$Comment = '') {
+    $bash = "PS1='$Prompt> '"
+    if ($Comment) { $bash += "`n$Comment" }
+    $data = @{ version = 1; environment = 'export EDITOR=vi'; bash = $bash }
     [IO.File]::WriteAllText($bundle, ($data | ConvertTo-Json))
 }
 function Click([string]$Name) {
@@ -110,7 +112,14 @@ function Select-RetainedDotfile([int]$Pane, [string]$Id) {
     }
 }
 
-Write-Bundle 'reviewed'
+$invisible = [string][char]0x200b
+$padding = 'x' * 2200
+$tail = ' dotfile-review-tail'
+$comment = '# invisible=' + $invisible + ' literal=\u{200b} ' + $padding + $tail
+$shownCommentPrefix = '# invisible=\u{200b} literal=\\u{200b} '
+$shownComment = $shownCommentPrefix + $padding + $tail
+$omitted = [Text.Encoding]::UTF8.GetByteCount($comment) - 2048
+Write-Bundle 'reviewed' $comment
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -147,6 +156,21 @@ try {
     if (Get-NativeTextLabels | Where-Object { $_.Contains('# keep my local shell settings') }) {
         throw 'The dotfiles review exposed unrelated startup-file contents'
     }
+    $null = Wait-Until 'the prompt diff escapes invisible text and marks the clipped line' {
+        Get-NativeTextLabels | Where-Object {
+            $_.Contains("Added line 2${dot}$shownCommentPrefix") -and $_.Contains(" [$omitted bytes omitted]") -and
+                !$_.Contains($invisible) -and !$_.Contains($tail)
+        }
+    }
+    Set-NativeExpansion 'Prompt fragment changes' $false
+    Expand-ReviewDetail 'Proposed prompt fragment'
+    $null = Wait-Until 'the proposed prompt shows the entire escaped source' {
+        Get-NativeTextLabels | Where-Object {
+            $source = $_.Replace("`r`n", "`n").TrimEnd([char[]]"`n")
+            $source -ceq "PS1='reviewed> '`n$shownComment"
+        }
+    }
+    Set-NativeExpansion 'Proposed prompt fragment' $false
     $null = Control @('focus-pane','--pane',"$localPane")
     Wait-Focus $localPane
     $null = Wait-Until 'the other pane cannot apply this review' {
@@ -484,6 +508,10 @@ try {
     Expand-ReviewDetail 'Prompt fragment preview'
     $null = Wait-Until 'the Fish prompt is shown as a proposed line' {
         Get-NativeTextLabels | Where-Object { $_.Contains('Proposed line 1') -and $_.Contains($fishStartup) }
+    }
+    Expand-ReviewDetail 'Proposed prompt fragment'
+    $null = Wait-Until 'the Fish preview shows the complete proposed prompt' {
+        Get-NativeTextLabels | Where-Object { $_.TrimEnd([char[]]"`r`n") -ceq $fishStartup }
     }
     $fishContents = [IO.File]::ReadAllText($fishBundle)
     [IO.File]::WriteAllText($fishBundle, $fishContents.Replace('fleet> ', 'edited> '))
