@@ -128,8 +128,11 @@ jobs:
         run: |
           Set-Clipboard -Value 'w11term clipboard fixture'
           cargo test --locked --features ui-smoke --lib clipboard::tests::native_osc52_roundtrip_preserving_existing_plain_text -- --ignored --exact
-      - name: Verify the elevated control pipe rejects a medium-integrity client
-        run: cargo test --locked --features ui-smoke --lib control::security::tests::native_high_server_refuses_medium_integrity_client -- --ignored --exact
+      - name: Verify elevated control and data directory integrity
+        run: |
+          cargo test --locked --features ui-smoke --lib control::security::tests::native_high_server_refuses_medium_integrity_client -- --ignored --exact
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --features ui-smoke --lib control::security::tests::native_directory_label_upgrades_existing_files_and_denies_lower_execution -- --exact
       - name: Drive the GUI over its control pipe
         run: ./tests/control-smoke.ps1 -Configuration debug
       - name: Exercise tabs, font settings, search and authentication prompts
