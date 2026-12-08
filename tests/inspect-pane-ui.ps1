@@ -7,6 +7,7 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
 $peer = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
+$dot = ' ' + [char]0xb7 + ' '
 $button = [System.Windows.Automation.ControlType]::Button
 $esc = [char]27
 $bell = [char]7
@@ -338,9 +339,10 @@ try {
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('INTERRUPTED FIXTURE')
     $buttons = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+    $runningCaption = "Pane ${remote}${dot}$($peer.user)@$($peer.host):$($peer.port)${dot}palette-ssh${dot}interrupted fixture"
     $null = Wait-Until 'the running SSH command appears by its reported name' {
         $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
-            Where-Object { $_.Current.Name.StartsWith('interrupted fixture') -and $_.Current.Name.Contains('palette-ssh') } |
+            Where-Object { $_.Current.Name.StartsWith("${runningCaption}    ", [StringComparison]::Ordinal) } |
             Select-Object -First 1
     }
     Press-Key 0x79 # F10 reviews the current capture

@@ -26,6 +26,7 @@ if ($pwsh = Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyC
     $labels += 'Fixture PowerShell 7'
 }
 [IO.File]::WriteAllText($profiles, ($catalog | ConvertTo-Json -Depth 12))
+$dot = ' ' + [char]0xb7 + ' '
 $explorer = $null
 $priorExplorerWindows = @()
 
@@ -81,6 +82,8 @@ $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profil
 try {
     $window = Wait-InputWindow
     $remote = ((Control @('list')).sessions | Where-Object label -eq 'palette-ssh').id
+    $ssh = $catalog.profiles.'palette-ssh'
+    $remoteOrigin = "Pane ${remote}${dot}$($ssh.user)@$($ssh.host):$($ssh.port)${dot}palette-ssh"
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','ready')
     foreach ($label in $labels) {
         Set-Integration $label
@@ -130,7 +133,6 @@ try {
         if (!$cwd -or ![IO.File]::Exists((Join-Path $cwd 'history-folder-proof'))) {
             throw "History lost the original command folder for $label"
         }
-        $dot = ' ' + [char]0xb7 + ' '
         $null = Wait-Until "$label recorded working directory is shown" { Find-Element "Working directory${dot}$cwd" }
         Click 'Return to pane'
         Wait-Focus $pane
@@ -168,7 +170,10 @@ try {
         [System.Windows.Automation.ControlType]::Button)
     $null = Wait-Until 'case-insensitive literal matches show a remote output excerpt' {
         $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
-            Where-Object { $_.Current.Name.Contains('remote result [42]') -and $_.Current.Name.Contains('palette-ssh') } |
+            Where-Object {
+                $_.Current.Name.StartsWith("${remoteOrigin}${dot}exit 8${dot}", [StringComparison]::Ordinal) -and
+                    $_.Current.Name.Contains('remote result [42]')
+            } |
             Select-Object -First 1
     }
     $field.SetFocus()
@@ -203,11 +208,8 @@ try {
 
     Run-Palette $find
     Wait-PickerEditor $picker 'the window history input'
-    $catalog = Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json
-    $ssh = $catalog.profiles.'palette-ssh'
-    $dot = ' ' + [char]0xb7 + ' '
     $remoteCommand = 'inspect-history ' + ('s' * 132) + ' window-remote-needle'
-    $caption = "palette-ssh${dot}$($ssh.user)@$($ssh.host):$($ssh.port)${dot}Pane $remote${dot}exit 8${dot}$($remoteCommand.Substring(0, 120))"
+    $caption = "${remoteOrigin}${dot}exit 8${dot}$($remoteCommand.Substring(0, 119))$([char]0x2026)"
     $field = Find-Element $picker ([System.Windows.Automation.ControlType]::Edit)
     $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
     $value.SetValue('PALETTE-SSH')
@@ -242,9 +244,13 @@ try {
     Wait-PickerEditor 'Search running commands' 'the running command picker'
     $field = Find-Element 'Search running commands' ([System.Windows.Automation.ControlType]::Edit)
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('$env:W11TERM_HISTORY_INSPECT_GATE)) {')
+    $runningCaption = "Pane ${pane}${dot}${label}${dot}${diagnostic}"
     $null = Wait-Until 'the background PowerShell command appears with elapsed time' {
         $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
-            Where-Object { $_.Current.Name.StartsWith($diagnostic) -and $_.Current.Name -match '    [0-9]+ s$' } |
+            Where-Object {
+                $_.Current.Name.StartsWith("${runningCaption}    ", [StringComparison]::Ordinal) -and
+                    $_.Current.Name -match '    [0-9]+ s$'
+            } |
             Select-Object -First 1
     }
     Click 'Notify when selected command finishes'

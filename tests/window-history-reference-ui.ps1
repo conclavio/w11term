@@ -1,5 +1,6 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 
 foreach ($platform in 'linux','windows') {
@@ -17,6 +18,8 @@ $dot = ' ' + [char]0xb7 + ' '
 $find = 'Find command history' + [char]0x2026
 $manual = 'Look up command manual'
 $query = 'audit-token'
+$olderOutput = 'earlier output audit-token v' + [char]0x34f + 'isible literal=\u{34f}'
+$olderExcerpt = 'earlier output audit-token v\u{34f}isible literal=\\u{34f}'
 
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
@@ -51,11 +54,11 @@ try {
     Select-NativeComboItem 'Window command status' 'Failed'
     (Picker-Search).GetCurrentPattern($value).SetValue($query)
     $ssh = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
-    $source = "palette-ssh${dot}$($ssh.user)@$($ssh.host):$($ssh.port)${dot}Pane $remote"
-    $newer = "latest output audit-token${dot}${source}${dot}exit 2${dot}git status --short"
-    $older = "earlier output audit-token${dot}${source}${dot}exit 5${dot}git log -5"
-    $success = "successful output audit-token${dot}${source}${dot}exit 0${dot}git diff"
-    $null = Wait-Until 'both output matches are shown in newest-first order' {
+    $source = "Pane $remote${dot}$($ssh.user)@$($ssh.host):$($ssh.port)${dot}palette-ssh"
+    $newer = "${source}${dot}exit 2${dot}latest output audit-token${dot}git status --short"
+    $older = "${source}${dot}exit 5${dot}${olderExcerpt}${dot}git log -5"
+    $success = "${source}${dot}exit 0${dot}successful output audit-token${dot}git diff"
+    $null = Wait-Until 'both output matches show the pane and endpoint before the escaped excerpt' {
         $first = Find-Element $newer $button -Visible
         $second = Find-Element $older $button -Visible
         $first -and $second -and $first.Current.BoundingRectangle.Top -lt $second.Current.BoundingRectangle.Top -and
@@ -70,7 +73,14 @@ try {
     $null = Wait-Until 'the highlighted SSH result opens with its Linux manual and captured output' {
         !(Picker-Search) -and (Find-Element "Command history${dot}Pane $remote") -and
             (Find-Element $selected $button) -and (Find-Element 'Linux log history manual') -and
-            (Get-NativeTextLabels | Where-Object { $_.StartsWith('earlier output audit-token') })
+            (Get-NativeTextLabels | Where-Object { $_.TrimEnd([char[]]"`r`n") -ceq $olderOutput })
+    }
+    $history = Control @('list-commands','--pane',"$remote")
+    $olderCapture = $history.commands | Where-Object command -ceq 'git log -5'
+    $original = Control @('get-command','--pane',"$remote",'--id',"$($olderCapture.id)",
+        '--connection-generation',"$($history.connection_generation)")
+    if ($original.exit_code -ne 5 -or $original.output -cne ($olderOutput + "`r`n")) {
+        throw 'The original history capture lost the invisible character or changed its literal backslash'
     }
     if (Find-Element 'Windows log history manual') { throw 'The lookup used the PowerShell origin platform' }
     Click 'Close command reference'

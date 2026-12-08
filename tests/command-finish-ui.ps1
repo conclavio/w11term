@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
@@ -10,6 +11,8 @@ $packets = Get-Content -Raw -LiteralPath (Join-Path $State 'commands.json') | Co
 $arm = 'Notify when command finishes'
 $cancel = 'Cancel command notification'
 $dot = [char]0xb7
+$buildCommand = 'build v' + [char]0x200b + 'isible literal=\u{200b}'
+$buildPreview = 'build v\u{200b}isible literal=\\u{200b}'
 
 function Send-PeerOutput([string]$Witness) {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($packets.$Witness))
@@ -55,6 +58,8 @@ try {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath $manifest }
     $remote = ((Control @('list')).sessions | Where-Object label -eq 'palette-ssh').id
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','command-started')
+    $running = (Control @('inspect','--pane',"$remote")).running_command
+    if ($running.command -cne $buildCommand) { throw 'The original running command was changed' }
     $since = (Control @('events','--pane',"$remote",'--since','0','--timeout','0')).journal.next
     Run-Palette "New tab with Palette PowerShell $dot Local"
     $local = Wait-Until 'new PowerShell pane' { ((Control @('list')).sessions | Where-Object label -eq 'Palette PowerShell').id }
@@ -77,12 +82,21 @@ try {
     Press-Key 0x75 # F6 enables fuzzy search.
     $null = Wait-CheckBox $fuzzy On
     $null = Wait-Until 'the abbreviation matches by exact profile and SSH user' { Find-Element 'Show recent command output' }
+    $ssh = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
+    $runningRow = "Pane $remote $dot $($ssh.user)@$($ssh.host):$($ssh.port) $dot palette-ssh $dot $buildPreview"
+    $pattern = '^' + [regex]::Escape($runningRow) + '    [0-9]+ s$'
+    $rowType = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $null = Wait-Until 'the running command row shows the pane and configured endpoint before the escaped command' {
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $rowType) |
+            Where-Object { !$_.Current.IsOffscreen -and $_.Current.Name -cmatch $pattern } | Select-Object -First 1
+    }
     $query.SetValue('bld ^palette-ssh$ !^test@')
     $null = Wait-Until 'the excluded SSH user has no match' { Find-Element 'No matching running commands' }
     $query.SetValue('bld ^palette-ssh$ ^test@ !archive')
     $preview = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'recent-command-output')
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $null = Wait-Until 'output preview action' { Find-Element 'Show recent command output' }
     Press-Key 0x78 # F9 opens the running output preview
     $null = Wait-Until 'preview is open' { Find-Element 'Hide recent command output' }
@@ -130,11 +144,12 @@ try {
     Send-PeerOutput 'not-rearmed'
     Assert-CompletionCodes @(17)
     if ((Read-ActiveShellPid 'shell-during') -ne $shellPid) { throw 'The notification interrupted PowerShell' }
-    $first = ((Control @('list-commands','--pane',"$remote")).commands | Where-Object exit_code -eq 17).id
+    $first = (Control @('list-commands','--pane',"$remote")).commands | Where-Object exit_code -eq 17
+    if ($first.command -cne $buildCommand) { throw 'Completion did not preserve the original SSH command' }
     Invoke-Button (Wait-Until 'one unread command notification' { Find-Element 'Attention inbox, 1 unread' })
-    $view = "View command $first for palette-ssh, pane $remote"
+    $view = "View command $($first.id) for palette-ssh, pane $remote"
     Invoke-Button (Wait-Until $view { Find-Element $view })
-    $selected = "Selected, build $dot exit 17"
+    $selected = "Selected, $buildCommand $dot exit 17"
     $null = Wait-Until 'older failed command selected' { Find-Element $selected }
     $null = Wait-Until 'newer success shown beside the selected command' { Find-Element "build $dot exit 0" }
     $null = Wait-Until 'command notification acknowledged' { Find-Element 'Attention inbox, 0 unread' }
