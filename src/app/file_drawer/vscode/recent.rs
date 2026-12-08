@@ -4,6 +4,9 @@ use std::{borrow::Cow, collections::BTreeMap, ffi::OsStr};
 const VERSION: u8 = 1;
 const MAX_RECORDS: usize = 1024;
 const PEER_FILE: &str = "peer.json";
+mod deletion;
+#[cfg(test)]
+mod deletion_tests;
 mod deployments;
 mod offline;
 pub(in crate::app::file_drawer) use deployments::DeploymentMatch;
@@ -38,6 +41,23 @@ impl Files {
             file.copies.retain(|copy| copy.path != entry.path);
             file.copies.push(entry.clone());
             file.refresh_modified();
+            self.sort_paths();
+        }
+    }
+
+    pub(in crate::app::file_drawer) fn remove_version(&mut self, digest: &str, path: &Path) {
+        if let Some(index) = self
+            .paths
+            .iter()
+            .position(|file| file.target.digest == digest)
+        {
+            let file = &mut self.paths[index];
+            file.copies.retain(|copy| copy.path != path);
+            if file.copies.is_empty() {
+                self.paths.remove(index);
+            } else {
+                file.refresh_modified();
+            }
             self.sort_paths();
         }
     }

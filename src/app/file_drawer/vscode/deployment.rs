@@ -2,8 +2,8 @@ use super::*;
 use std::io::ErrorKind;
 use tokio::sync::oneshot;
 
-const RECEIPT: &str = "deployed.json";
-const SNAPSHOT: &str = "uploaded.txt";
+pub(super) const RECEIPT: &str = "deployed.json";
+pub(super) const SNAPSHOT: &str = "uploaded.txt";
 
 pub(crate) struct Prepared {
     draft: PathBuf,

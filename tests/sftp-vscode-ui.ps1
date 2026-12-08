@@ -597,6 +597,27 @@ try {
         (Find-Element $versionLabel) -and
             (Text-In 'Local working-copy differences' "Added line 2 $dot offline correction")
     }
+    $archivedDraft = (Get-Item -LiteralPath $editedCopy).Directory.Parent
+    $index = Join-Path $env:W11TERM_DATA_DIR 'editor-work/recent'
+    $markers = @(Get-ChildItem -LiteralPath $index -Filter '*.json' -Recurse -File | Where-Object {
+        if ($_.Name -ne 'peer.json') {
+            $record = [IO.File]::ReadAllText($_.FullName) | ConvertFrom-Json
+            $record.draft -ceq $archivedDraft.Name -and $record.path -ceq "/shell directory/$name"
+        }
+    })
+    if ($markers.Count -ne 1) { throw 'Expected one index entry for the selected archived draft' }
+    $archivedMarker = $markers[0].FullName
+    Click-VersionAction ('Delete archived version' + [char]0x2026)
+    Click-Work 'Keep archived version'
+    $null = Wait-Until 'cancel returns to the archived review' {
+        !(Find-Element 'Keep archived version' $button) -and
+            (Find-Element $versionLabel) -and
+            (Text-In 'Local working-copy differences' "Added line 2 $dot offline correction")
+    }
+    if (![IO.File]::Exists($archivedMarker) -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($editedCopy)) -cne [Convert]::ToBase64String($expectedBytes)) {
+        throw 'Cancelling deletion changed the archived draft or its index entry'
+    }
     Click-VersionAction 'Return to active copies'
     $null = Wait-Until 'the returned version leaves the archive' {
         (Find-Element 'Version returned to active copies.') -and
@@ -1137,6 +1158,30 @@ try {
     Click-Work 'Upload reviewed changes'
     Wait-ReviewedUpload ([Convert]::ToBase64String($utf8.GetBytes($expectedRollback))) `
         'the approved rollback reverses the deployment and keeps the newer remote edit'
+
+    Run-Palette ('Find saved SFTP copies' + [char]0x2026)
+    Review-Version
+    Click-VersionAction 'Archive version'
+    $null = Wait-Until 'the version is archived for deletion' {
+        Find-Element 'Version archived. Find it under Archived versions.'
+    }
+    Review-Version Archived
+    $siblingBeforeDeletion = [Convert]::ToBase64String([IO.File]::ReadAllBytes($savedReview))
+    $wireBeforeDeletion = [IO.File]::ReadAllText($wire)
+    Click-VersionAction ('Delete archived version' + [char]0x2026)
+    Click-Work 'Delete archived version'
+    $null = Wait-Until 'deletion removes the selected version from archived results' {
+        (Find-Element 'Archived version deleted.') -and (Find-Element 'No matching archived versions.')
+    }
+    if ((Test-Path -LiteralPath $archivedDraft.FullName) -or (Test-Path -LiteralPath $archivedMarker)) {
+        throw 'Deleting the archived version left its draft folder or index entry on disk'
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($savedReview)) -cne $siblingBeforeDeletion) {
+        throw 'Deleting one archived version changed a sibling version of the same SSH file'
+    }
+    if ([IO.File]::ReadAllText($wire) -cne $wireBeforeDeletion) {
+        throw 'Deleting the archived version used SFTP'
+    }
 } catch {
     $details = foreach ($log in 'gui.log','gui-offline.log','gui-restarted.log','gui-review-saved.log','data/startup.log') {
         $path = Join-Path $State $log
