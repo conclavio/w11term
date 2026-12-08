@@ -4,7 +4,7 @@ use super::{
     grouping,
     text::{LINE_LIMIT, Query, read_line, split_timestamp},
 };
-use crate::sftp::TransferCancel;
+use crate::{sftp::TransferCancel, ssh::health::diagnostic_scratch};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -615,7 +615,7 @@ impl Sorter {
         if self.keys.is_empty() {
             return Ok(());
         }
-        let mut output = BufWriter::new(NamedTempFile::new()?);
+        let mut output = BufWriter::new(diagnostic_scratch::named_tempfile()?);
         for (message, occurrences) in std::mem::take(&mut self.keys) {
             write_row(
                 &mut output,
@@ -690,7 +690,7 @@ impl RankedRows {
             return Ok(());
         }
         self.sort();
-        let mut output = BufWriter::new(NamedTempFile::new()?);
+        let mut output = BufWriter::new(diagnostic_scratch::named_tempfile()?);
         for row in self.rows.drain(..) {
             write_row(&mut output, &row)?;
         }
@@ -732,7 +732,7 @@ fn merge_runs(
             if group.is_empty() {
                 break;
             }
-            let mut output = BufWriter::new(NamedTempFile::new()?);
+            let mut output = BufWriter::new(diagnostic_scratch::named_tempfile()?);
             merge(&group, sort, cancel, |row| {
                 write_row(&mut output, &row).map(|_| ())
             })?;
@@ -866,7 +866,7 @@ struct TableWriter {
 impl TableWriter {
     fn new() -> Result<Self> {
         Ok(Self {
-            output: BufWriter::new(NamedTempFile::new()?),
+            output: BufWriter::new(diagnostic_scratch::named_tempfile()?),
             checkpoints: Vec::new(),
             len: 0,
             bytes: 0,
@@ -1076,6 +1076,10 @@ mod tests {
         assert_eq!(comparison.captures[1].compared, 153);
         assert_eq!(comparison.unchanged, 1);
         let new = comparison.table(Category::New);
+        let scratch = diagnostic_scratch::tempdir()?;
+        let new_path: &Path = new.path.as_ref();
+        let new_path = new_path.to_owned();
+        assert_eq!(new_path.parent(), scratch.path().parent());
         assert_eq!(new.len, 150);
         let page = new.page(127, 3, &cancel)?;
         assert_eq!(page[0].message, "new message 127");
@@ -1115,6 +1119,8 @@ mod tests {
         assert_eq!(rows[2].change_label(true), Some("Frequency changed"));
         cancel.cancel();
         assert!(new.page(0, 1, &cancel).is_err());
+        drop(comparison);
+        assert!(!new_path.try_exists()?);
         Ok(())
     }
 

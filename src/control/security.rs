@@ -274,6 +274,44 @@ fn parse_security_descriptor(sddl: &str) -> Result<LocalMemory> {
     Ok(LocalMemory(descriptor.0))
 }
 
+/// Restrict an opened, freshly created directory and its future descendants.
+/// The handle must have WRITE_DAC and refer to the checked directory object.
+pub(crate) fn protect_current_user_directory(directory: &std::fs::File) -> Result<()> {
+    use windows::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
+
+    let sid = current_user_sid()?;
+    let descriptor = parse_security_descriptor(&format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{sid})"))?;
+    let mut present = false.into();
+    let mut defaulted = false.into();
+    let mut dacl = std::ptr::null_mut();
+    unsafe {
+        GetSecurityDescriptorDacl(
+            PSECURITY_DESCRIPTOR(descriptor.0),
+            &mut present,
+            &mut dacl,
+            &mut defaulted,
+        )?;
+    }
+    ensure!(
+        present.as_bool() && !dacl.is_null(),
+        "Missing private directory DACL"
+    );
+    // Updating only the DACL leaves the owner and mandatory integrity label intact.
+    unsafe {
+        SetSecurityInfo(
+            HANDLE(directory.as_raw_handle()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(dacl),
+            None,
+        )
+    }
+    .ok()
+    .context("Setting the private Windows directory permissions")
+}
+
 fn ensure_directory_label(
     dir: &std::fs::File,
     path: &std::path::Path,

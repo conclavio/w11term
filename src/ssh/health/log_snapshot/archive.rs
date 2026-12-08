@@ -4,7 +4,7 @@ use super::{
     file::{open_read_only, open_snapshot_file},
     grouping,
 };
-use crate::sftp::TransferCancel;
+use crate::{sftp::TransferCancel, ssh::health::diagnostic_scratch};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -324,7 +324,7 @@ pub(super) fn write_with_watches(
 
 /// Extracts the bounded, validated members into private temporary files.
 pub fn extract(file: File, cancel: &TransferCancel) -> Result<Contents> {
-    let directory = tempfile::Builder::new().prefix(STAGING_PREFIX).tempdir()?;
+    let directory = diagnostic_scratch::tempdir()?;
     extract_into(file, cancel, directory)
 }
 
@@ -476,10 +476,15 @@ mod tests {
         )?;
         assert!(has_magic(&path)?);
         let opened = extract(File::open(&path)?, &TransferCancel::default())?;
+        let scratch = diagnostic_scratch::tempdir()?;
+        let extracted = opened.directory.path().to_owned();
+        assert_eq!(extracted.parent(), scratch.path().parent());
         assert_eq!(opened.names, ["new.txt", "old.txt"]);
         assert_eq!(opened.grouping.as_deref(), Some("[0-9]+"));
         assert_eq!(fs::read(&opened.files[0])?, bytes[1]);
         assert_eq!(fs::read(&opened.files[1])?, bytes[0]);
+        drop(opened);
+        assert!(!extracted.try_exists()?);
 
         let cancel = TransferCancel::default();
         cancel.cancel();
