@@ -1,5 +1,5 @@
-//! Startup failures must be visible even when Explorer launches the GUI subsystem.
-use std::{io::Write, path::Path, time::SystemTime};
+//! Diagnostics for the Windows GUI, which may be running without a console.
+use std::{io::Write, panic::PanicHookInfo, path::Path};
 use windows::{
     Win32::{
         System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE},
@@ -7,6 +7,68 @@ use windows::{
     },
     core::{PCWSTR, w},
 };
+
+mod diagnostic_log;
+#[cfg(test)]
+mod panic_log_tests;
+
+pub fn install_panic_log() {
+    if let Ok(directory) = w11term::keys::data_dir() {
+        install_panic_hook(&directory);
+    }
+}
+
+fn install_panic_hook(directory: &Path) {
+    let directory = directory.to_path_buf();
+    let path = directory.join("panic.log");
+    let version = w11term::windows_release::VERSION;
+    let build = w11term::windows_release::build_commit().map_or_else(
+        || version.to_owned(),
+        |commit| format!("{version} ({commit})"),
+    );
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        // The hook can run while a worker holds an application lock. Write
+        // directly to the preselected sink, then let the previous hook run.
+        if std::fs::create_dir_all(&directory).is_ok() {
+            let _ = diagnostic_log::write(&path, &panic_message(panic, &build));
+        }
+        previous(panic);
+    }));
+}
+
+fn panic_field(text: &str, max_bytes: usize) -> String {
+    let end = text.floor_char_boundary(text.len().min(max_bytes));
+    let mut field = format!("{:?}", &text[..end]);
+    if end < text.len() {
+        field.push('…');
+    }
+    field
+}
+
+fn panic_message(panic: &PanicHookInfo<'_>, build: &str) -> String {
+    let thread = std::thread::current();
+    let name = panic_field(thread.name().unwrap_or("unnamed"), 128);
+    let location = panic.location().map_or_else(
+        || "unknown location".into(),
+        |location| {
+            format!(
+                "{}:{}:{}",
+                panic_field(location.file(), 512),
+                location.line(),
+                location.column(),
+            )
+        },
+    );
+    let payload = panic.payload_as_str().map_or_else(
+        || "non-string panic payload".into(),
+        |message| panic_field(message, 4096),
+    );
+    format!(
+        "w11term {build} · PID {} · thread {name} · {location} · {payload}",
+        std::process::id()
+    )
+}
 
 fn message(error: &anyhow::Error, executable: Option<&Path>) -> String {
     let mut text = format!("Unable to start w11term:\n\n{error:#}");
@@ -24,48 +86,9 @@ fn message(error: &anyhow::Error, executable: Option<&Path>) -> String {
 }
 
 fn write_log(directory: &Path, text: &str) -> std::io::Result<std::path::PathBuf> {
-    use std::io::{Error, ErrorKind, Seek, SeekFrom};
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-    use windows::Win32::{
-        Foundation::HANDLE,
-        Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_TYPE_DISK, GetFileInformationByHandle, GetFileType,
-        },
-    };
-
     std::fs::create_dir_all(directory)?;
     let path = directory.join("startup.log");
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-        .open(&path)?;
-    let handle = HANDLE(file.as_raw_handle());
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe {
-        GetFileInformationByHandle(handle, &mut info).map_err(Error::from)?;
-        if GetFileType(handle) != FILE_TYPE_DISK
-            || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
-        {
-            return Err(Error::new(
-                ErrorKind::PermissionDenied,
-                "refusing to write startup.log through a reparse point or non-disk handle",
-            ));
-        }
-    }
-    // Keep repeated bad launches from growing the diagnostic file indefinitely.
-    if file.metadata()?.len() > 256 * 1024 {
-        file.set_len(0)?;
-    }
-    file.seek(SeekFrom::End(0))?;
-    let timestamp = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    writeln!(file, "[{timestamp}] {text}\n")?;
+    diagnostic_log::write(&path, text)?;
     Ok(path)
 }
 

@@ -27,6 +27,11 @@ Startup failures write `%LOCALAPPDATA%\w11term\startup.log` (or the directory in
 console shows a native error dialog. A missing Windows App Runtime is a packaging
 error; renaming `profiles.json` does not repair it.
 
+Rust panics append a bounded record to `panic.log` in the same data directory,
+even when the GUI has no console. Each record includes the build, thread,
+source location, and panic message. Both files use the protected ProgramData
+directory when w11term runs elevated.
+
 ```powershell
 cargo run
 cargo run -- --profile root
