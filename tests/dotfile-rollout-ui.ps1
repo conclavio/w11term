@@ -60,6 +60,19 @@ function Open-RolloutReceipt([string]$Path) {
     $null = Wait-Until 'enter the rollout receipt filename' { [FixtureDialog]::SetFilename($dialog, $Path, '') }
     $null = Wait-Until 'open the rollout receipt' { [FixtureDialog]::ClickButton($dialog, 1) }
 }
+function Confirm-PromptFragment([string]$Label, [string]$Expected) {
+    Set-NativeExpansion $Label $true
+    $null = Wait-Until "'$Label' shows the complete prompt" {
+        Get-NativeTextLabels | Where-Object { $_.TrimEnd([char[]]@(13, 10)) -ceq $Expected }
+    }
+    Set-NativeExpansion $Label $false
+}
+function Confirm-RestoredPrompt {
+    Confirm-PromptFragment 'East restored prompt fragment' 'PS1=before'
+    if (Find-Element 'West restored prompt fragment') {
+        throw 'The missing Fish bundle was shown as a restorable fragment'
+    }
+}
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Fixture local"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -98,6 +111,7 @@ try {
         (Find-Element 'Compared with the approved pinned version.') -and
             (Find-Element 'The approved bundle could not be verified. Showing proposed fragments.')
     }
+    Confirm-PromptFragment 'East proposed prompt fragment' 'PS1=reviewed'
     Set-NativeExpansion 'East prompt changes' $true
     $null = Wait-Until 'the reviewed Bash lines show the old and new prompts' {
         Get-NativeTextLabels | Where-Object { $_.Contains('Removed line 1') -and $_.Contains('PS1=before') -and
@@ -165,6 +179,7 @@ try {
             (Find-Element 'The previous bundle matches its pin.') -and
             (Find-Element 'The previous bundle is unavailable for this shell.')
     }
+    Confirm-RestoredPrompt
     if ([IO.File]::ReadAllText($profiles) -cne $rolledOut) { throw 'Rollback preview changed the catalog' }
     [IO.File]::WriteAllText($previous, $oldBundle.Replace('PS1=before', 'PS1=changed'))
     Click 'Apply reviewed rollback'
@@ -203,6 +218,7 @@ try {
             (Find-Element 'The previous bundle matches its pin.') -and
             (Find-Element 'The previous bundle is unavailable for this shell.')
     }
+    Confirm-RestoredPrompt
     if ([IO.File]::ReadAllText($profiles) -cne $rolledOut) { throw 'Reviewing the reopened receipt changed the catalog' }
 
     $alternateBundle = Join-Path $State 'Alternate baseline.json'

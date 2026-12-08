@@ -1,5 +1,7 @@
 use super::*;
-use crate::app::command_reference::dotfiles::comparison::{code_details, diff_text};
+use crate::app::command_reference::dotfiles::comparison::{
+    code_details, diff_text, proposed_fragment_details,
+};
 use anyhow::Context;
 
 #[derive(Clone, Default)]
@@ -44,6 +46,7 @@ pub struct Report {
     shell: DotfileShell,
     baseline: &'static str,
     changes: [Option<String>; 2],
+    fragments: [String; 2],
 }
 
 impl Report {
@@ -89,6 +92,7 @@ impl Report {
             shell,
             baseline,
             changes,
+            fragments,
         })
     }
 
@@ -115,16 +119,23 @@ impl Report {
                 TextBlock::new().text("No dotfile fragment lines changed."),
             ));
         }
-        for ((key, label), change) in [
-            ("preview-environment", "Environment fragment preview"),
-            ("preview-prompt", "Prompt fragment preview"),
-        ]
-        .into_iter()
-        .zip(&self.changes)
+        for ((role, change), fragment) in ["environment", "prompt"]
+            .into_iter()
+            .zip(&self.changes)
+            .zip(&self.fragments)
         {
             if let Some(lines) = change {
-                content.push(code_details(key.into(), label, lines));
+                let label = match role {
+                    "environment" => "Environment fragment preview",
+                    _ => "Prompt fragment preview",
+                };
+                content.push(code_details(format!("preview-{role}"), label, lines));
             }
+            content.push(proposed_fragment_details(
+                format!("proposed-{role}"),
+                &format!("Proposed {role} fragment"),
+                fragment,
+            ));
         }
     }
 }

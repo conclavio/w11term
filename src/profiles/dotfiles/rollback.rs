@@ -130,6 +130,8 @@ pub struct DotfileRollbackProfile {
     pub current_bundle_sha256: Option<String>,
     pub restored_bundle_sha256: Option<String>,
     pub restore_status: DotfileRestoreStatus,
+    #[serde(skip)]
+    pub restored_fragments: Option<Arc<[String; 2]>>,
 }
 
 #[derive(Serialize)]
@@ -150,21 +152,19 @@ pub struct DotfileRollbackReport {
     pub review: String,
 }
 
-type Versions = Vec<(DotfileShell, String)>;
-
-fn observed_digest(
+fn observed_contents<'a>(
     settings: &DotfileSync,
-    files: &mut BTreeMap<PathBuf, Versions>,
-) -> Option<String> {
+    files: &'a mut BTreeMap<PathBuf, Vec<ShellContents>>,
+) -> Option<&'a ShellContents> {
     files
         .entry(settings.bundle.clone())
         .or_insert_with(|| {
             DotfileBundle::load(&settings.bundle)
-                .and_then(|bundle| bundle.content_versions())
+                .and_then(|bundle| ShellContents::capture(&bundle))
                 .unwrap_or_default()
         })
         .iter()
-        .find_map(|(shell, digest)| (*shell == settings.shell).then(|| digest.clone()))
+        .find(|contents| contents.shell == settings.shell)
 }
 
 fn plan(
@@ -189,7 +189,10 @@ fn plan(
                 "The dotfiles approval for {} no longer matches the applied rollout",
                 entry.profile
             );
-            let restored_bundle_sha256 = observed_digest(&entry.previous, &mut files);
+            let current_bundle_sha256 =
+                observed_contents(current, &mut files).map(|contents| contents.digest.clone());
+            let restored = observed_contents(&entry.previous, &mut files);
+            let restored_bundle_sha256 = restored.map(|contents| contents.digest.clone());
             let restore_status = match (
                 restored_bundle_sha256.as_deref(),
                 entry.previous.bundle_sha256.as_deref(),
@@ -199,13 +202,20 @@ fn plan(
                 (Some(digest), Some(pin)) if digest == pin => DotfileRestoreStatus::MatchesPin,
                 (Some(_), Some(_)) => DotfileRestoreStatus::PinMismatch,
             };
+            let restored_fragments = match restore_status {
+                DotfileRestoreStatus::FollowsFile | DotfileRestoreStatus::MatchesPin => {
+                    restored.map(|contents| Arc::clone(&contents.fragments))
+                }
+                DotfileRestoreStatus::BundleUnavailable | DotfileRestoreStatus::PinMismatch => None,
+            };
             Ok(DotfileRollbackProfile {
                 profile: entry.profile.clone(),
                 current: current.clone(),
                 restore: entry.previous.clone(),
-                current_bundle_sha256: observed_digest(current, &mut files),
+                current_bundle_sha256,
                 restored_bundle_sha256,
                 restore_status,
+                restored_fragments,
             })
         })
         .collect()
@@ -342,6 +352,20 @@ mod tests {
         fs::write(&receipt_file, serde_json::to_vec_pretty(&reply)?)?;
         let restored = store.rollback_dotfile_receipt(&receipt_file, None)?;
         assert_eq!(restored.profiles[0].restore.bundle, previous);
+        let original = &restored.profiles[0];
+        assert!(matches!(
+            original.restore_status,
+            DotfileRestoreStatus::FollowsFile
+        ));
+        assert_eq!(
+            original.restored_fragments.as_deref(),
+            Some(&[String::new(), "# original\n".into()]),
+        );
+        assert!(
+            serde_json::to_value(original)?
+                .get("restored_fragments")
+                .is_none()
+        );
         let rolled_out = fs::read(&catalog)?;
         for (field, value) in [
             (
@@ -361,6 +385,14 @@ mod tests {
 
         let same_run = applied.rollback(None)?;
         assert_eq!(same_run.review, restored.review);
+        fs::remove_file(&previous)?;
+        let unavailable = applied.rollback(None)?;
+        assert!(matches!(
+            unavailable.profiles[0].restore_status,
+            DotfileRestoreStatus::BundleUnavailable
+        ));
+        assert!(unavailable.profiles[0].restored_fragments.is_none());
+        assert_ne!(unavailable.review, restored.review);
         Ok(())
     }
 }

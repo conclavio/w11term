@@ -85,6 +85,7 @@ pub(super) struct Change {
     pub(super) edit: Edit,
     pub(super) line: usize,
     pub(super) text: String,
+    pub(super) omitted_bytes: usize,
 }
 
 #[derive(Default)]
@@ -268,6 +269,7 @@ impl Difference {
             edit,
             line,
             text: format!("{bom}{}{clipped}{trailing}{ending}", &text[..end]),
+            omitted_bytes: text.len() - end,
         });
         Ok(())
     }
