@@ -2,12 +2,13 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::ptr::NonNull;
 use windows::{
     Win32::{
         Foundation::ERROR_NOT_FOUND,
         Security::Credentials::{
             CRED_MAX_CREDENTIAL_BLOB_SIZE, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
-            CREDENTIALW, CredFree, CredReadW, CredWriteW,
+            CREDENTIALW, CredDeleteW, CredEnumerateW, CredFree, CredReadW, CredWriteW,
         },
     },
     core::{PCWSTR, PWSTR},
@@ -24,6 +25,63 @@ impl CredentialRef {
     pub fn generate() -> Self {
         Self(format!("{:032x}", rand::random::<u128>()).into_boxed_str())
     }
+
+    /// Removes saved SSH passwords for this reference across all host-key scopes.
+    pub fn forget_saved_passwords(&self) -> Result<usize> {
+        let prefix = self.target_prefix();
+        let filter = wide(&format!("{prefix}*"));
+        let mut count = 0;
+        let mut records = std::ptr::null_mut();
+        // The terminating wildcard limits enumeration to this reference.
+        let result =
+            unsafe { CredEnumerateW(PCWSTR(filter.as_ptr()), None, &mut count, &mut records) };
+        if let Err(error) = result {
+            if error.code() == ERROR_NOT_FOUND.to_hresult() {
+                return Ok(0);
+            }
+            return Err(error).context("Finding saved SSH passwords in Windows Credential Manager");
+        }
+        let Some(records) = NonNull::new(records) else {
+            ensure!(count == 0, "Windows Credential Manager returned no entries");
+            return Ok(0);
+        };
+        let allocation = CredentialEnumeration {
+            records,
+            count: count as usize,
+        };
+        let prefix: Vec<u16> = prefix.encode_utf16().collect();
+        let mut removed = 0;
+        for &record in allocation.records() {
+            // CredEnumerateW keeps each returned record alive until CredFree.
+            let Some(record) = (unsafe { record.as_ref() }) else {
+                continue;
+            };
+            if record.Type != CRED_TYPE_GENERIC || record.TargetName.is_null() {
+                continue;
+            }
+            let target = PCWSTR(record.TargetName.0);
+            // The returned target name is a null-terminated Windows string.
+            if !matches_saved_target(&prefix, unsafe { target.as_wide() }) {
+                continue;
+            }
+            match unsafe { CredDeleteW(target, CRED_TYPE_GENERIC, None) } {
+                Ok(()) => removed += 1,
+                Err(error) if error.code() == ERROR_NOT_FOUND.to_hresult() => {}
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!(
+                            "Windows Credential Manager removed {removed} saved SSH password(s) before an error. Retry forgetting the remaining entries"
+                        )
+                    });
+                }
+            }
+        }
+        Ok(removed)
+    }
+
+    fn target_prefix(&self) -> String {
+        format!("w11term:ssh-password:v1:{}:", self.0)
+    }
 }
 
 impl TryFrom<String> for CredentialRef {
@@ -31,14 +89,24 @@ impl TryFrom<String> for CredentialRef {
 
     fn try_from(reference: String) -> Result<Self> {
         ensure!(
-            reference.len() == 32
-                && reference
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')),
+            reference.len() == 32 && reference.bytes().all(is_lower_hex),
             "A Windows vault reference must contain 32 lowercase hexadecimal digits"
         );
         Ok(Self(reference.into_boxed_str()))
     }
+}
+
+fn is_lower_hex(byte: u8) -> bool {
+    byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')
+}
+
+fn matches_saved_target(prefix: &[u16], target: &[u16]) -> bool {
+    target.strip_prefix(prefix).is_some_and(|scope| {
+        scope.len() == 64
+            && scope
+                .iter()
+                .all(|&unit| u8::try_from(unit).is_ok_and(is_lower_hex))
+    })
 }
 
 pub(crate) struct Credential {
@@ -66,7 +134,7 @@ impl Credential {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        let target = format!("w11term:ssh-password:v1:{}:{scope}", reference.0);
+        let target = format!("{}{scope}", reference.target_prefix());
         let description = crate::prompts::sanitize_single_line(
             &format!("w11term SSH password for {user}@{host}:{port}"),
             120,
@@ -94,7 +162,7 @@ impl Credential {
             }
             return Err(error).context("Reading the SSH password from Windows Credential Manager");
         }
-        let native = std::ptr::NonNull::new(native).context("Missing Windows credential")?;
+        let native = NonNull::new(native).context("Missing Windows credential")?;
         let mut allocation = CredentialAllocation(native);
         let secret = allocation.blob()?;
         Ok(Some(Zeroizing::new(
@@ -129,22 +197,13 @@ impl Credential {
     }
 }
 
-struct CredentialAllocation(std::ptr::NonNull<CREDENTIALW>);
+struct CredentialAllocation(NonNull<CREDENTIALW>);
 
 impl CredentialAllocation {
     fn blob(&mut self) -> Result<&mut [u8]> {
         // CredReadW guarantees that the blob, if present, belongs to this
         // exclusively owned allocation and is accessible for CredentialBlobSize bytes.
-        let native = unsafe { self.0.as_ref() };
-        let size = native.CredentialBlobSize;
-        if size == 0 {
-            return Ok(&mut []);
-        }
-        ensure!(
-            size <= CRED_MAX_CREDENTIAL_BLOB_SIZE && !native.CredentialBlob.is_null(),
-            "Invalid Windows credential size"
-        );
-        Ok(unsafe { std::slice::from_raw_parts_mut(native.CredentialBlob, size as usize) })
+        unsafe { credential_blob(self.0.as_mut()) }
     }
 }
 
@@ -156,6 +215,45 @@ impl Drop for CredentialAllocation {
         // This is the single allocation returned by CredReadW.
         unsafe { CredFree(self.0.as_ptr().cast()) };
     }
+}
+
+struct CredentialEnumeration {
+    records: NonNull<*mut CREDENTIALW>,
+    count: usize,
+}
+
+impl CredentialEnumeration {
+    fn records(&self) -> &[*mut CREDENTIALW] {
+        // CredEnumerateW returns an array of count pointers in one allocation.
+        unsafe { std::slice::from_raw_parts(self.records.as_ptr(), self.count) }
+    }
+}
+
+impl Drop for CredentialEnumeration {
+    fn drop(&mut self) {
+        for &record in self.records() {
+            // Each record and its blob belong to the enumeration allocation.
+            if let Some(record) = unsafe { record.as_mut() }
+                && let Ok(blob) = unsafe { credential_blob(record) }
+            {
+                blob.zeroize();
+            }
+        }
+        unsafe { CredFree(self.records.as_ptr().cast()) };
+    }
+}
+
+// The caller must exclusively own the Windows allocation supplying this record and its blob.
+unsafe fn credential_blob(native: &mut CREDENTIALW) -> Result<&mut [u8]> {
+    let size = native.CredentialBlobSize;
+    if size == 0 {
+        return Ok(&mut []);
+    }
+    ensure!(
+        size <= CRED_MAX_CREDENTIAL_BLOB_SIZE && !native.CredentialBlob.is_null(),
+        "Invalid Windows credential size"
+    );
+    Ok(unsafe { std::slice::from_raw_parts_mut(native.CredentialBlob, size as usize) })
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -199,5 +297,84 @@ mod tests {
         ] {
             assert_ne!(original, other);
         }
+    }
+
+    #[test]
+    fn saved_password_target_requires_an_exact_reference_and_lowercase_scope() {
+        let reference = CredentialRef::try_from("a".repeat(32)).unwrap();
+        let unrelated = CredentialRef::try_from("b".repeat(32)).unwrap();
+        let prefix = reference.target_prefix();
+        let prefix_units: Vec<u16> = prefix.encode_utf16().collect();
+        let matches = |target: &str| {
+            let target_units: Vec<u16> = target.encode_utf16().collect();
+            matches_saved_target(&prefix_units, &target_units)
+        };
+        let scoped = Credential::for_endpoint(&reference, "fixture.example", "player", 22, "pin");
+        assert!(matches_saved_target(
+            &prefix_units,
+            &scoped.target[..scoped.target.len() - 1]
+        ));
+        for suffix in [
+            "a".repeat(63),
+            "a".repeat(65),
+            "A".repeat(64),
+            "g".repeat(64),
+            "é".repeat(64),
+        ] {
+            assert!(!matches(&format!("{prefix}{suffix}")));
+        }
+        assert!(!matches(&format!("{prefix}nested:{}", "a".repeat(64))));
+        assert!(!matches(&format!("other:{prefix}{}", "a".repeat(64))));
+        assert!(!matches(&format!(
+            "{}{}",
+            unrelated.target_prefix(),
+            "a".repeat(64)
+        )));
+    }
+
+    #[test]
+    #[ignore = "writes synthetic entries to the current Windows Credential Manager"]
+    fn forget_saved_passwords_clears_only_the_selected_reference() -> Result<()> {
+        struct FixtureCredentials([Credential; 3]);
+
+        impl Drop for FixtureCredentials {
+            fn drop(&mut self) {
+                for credential in &self.0 {
+                    let _ = unsafe {
+                        CredDeleteW(PCWSTR(credential.target.as_ptr()), CRED_TYPE_GENERIC, None)
+                    };
+                }
+            }
+        }
+
+        let selected = CredentialRef::generate();
+        let unrelated = CredentialRef::generate();
+        let scope = |reference, pin| {
+            Credential::for_endpoint(reference, "fixture.example", "player", 22, pin)
+        };
+        let credentials = [
+            scope(&selected, "first-fixture-pin"),
+            scope(&selected, "second-fixture-pin"),
+            scope(&unrelated, "first-fixture-pin"),
+        ];
+        for credential in &credentials {
+            assert!(credential.read()?.is_none());
+        }
+        let fixture = FixtureCredentials(credentials);
+        let [first, second, other] = &fixture.0;
+        let password = "synthetic fixture password";
+        for credential in [first, second, other] {
+            credential.write(password)?;
+            assert_eq!(
+                credential.read()?.as_deref().map(String::as_str),
+                Some(password)
+            );
+        }
+        assert_eq!(selected.forget_saved_passwords()?, 2);
+        assert!(first.read()?.is_none());
+        assert!(second.read()?.is_none());
+        assert_eq!(other.read()?.as_deref().map(String::as_str), Some(password));
+        assert_eq!(selected.forget_saved_passwords()?, 0);
+        Ok(())
     }
 }
