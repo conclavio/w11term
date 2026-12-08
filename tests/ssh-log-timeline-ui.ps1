@@ -34,12 +34,13 @@ function Click-Timeline([string]$Name) {
     })
 }
 
-function Write-TimelineField([string]$Name, [string]$Text) {
+function Write-TimelineField([string]$Name, [string[]]$Text) {
     $field = Wait-Until "editable '$Name'" {
         $item = Find-Element $Name ([System.Windows.Automation.ControlType]::Edit)
         if ($item -and $item.Current.IsEnabled) { $item }
     }
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
+    $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    foreach ($edit in $Text) { $value.SetValue($edit) }
 }
 
 $utf8 = [Text.UTF8Encoding]::new($false)
@@ -120,20 +121,26 @@ try {
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening a timeline created a terminal session' }
 
     $filter = 'Filter timeline entries'
-    Write-TimelineField $filter '^application.txt failure'
-    $null = Wait-Until 'filtering finds a hit on another page and keeps its entry number' {
+    $previousFilter = '^journal.txt'
+    $tailWitness = 'timeline-tail-witness'
+    $latestFilter = "^application.txt $tailWitness"
+    Write-TimelineField $filter @($previousFilter, $latestFilter)
+    $null = Wait-Until 'the latest filter finds a hit beyond the rendered excerpt and keeps its entry number' {
+        $excerpt = Get-NativeTextLabels | Where-Object { $_.Contains('application failure') }
         (Find-Element "Matches 1${dash}1 of 1 ${dot} 13 saved") -and
             (Find-Element 'Inspect timeline entry 13' $button) -and
+            $excerpt -and !($excerpt | Where-Object { $_.Contains($tailWitness) }) -and
             !(Find-Element 'Inspect timeline entry 1' $button)
     }
     $saveMatchingMarkdown = 'Save matching entries as Markdown' + [char]0x2026
     $filtered = Save-TimelineMarkdown (Join-Path $State 'filtered search handoff') $saveMatchingMarkdown
-    if (!$filtered.Contains('^application.txt failure') -or
+    $fullLine = 'application failure ' + ('x' * 192) + " $tailWitness"
+    if (!$filtered.Contains($latestFilter) -or $filtered.Contains($previousFilter) -or
         !$filtered.Contains('1 of 13 saved entries') -or !$filtered.Contains('**Entry 13**') -or
-        !$filtered.Contains('**Source 2**') -or !$filtered.Contains('application failure') -or
+        !$filtered.Contains('**Source 2**') -or !$filtered.Contains($fullLine) -or
         $filtered.Contains('**Source 1**') -or $filtered.Contains('journal.txt') -or
         $filtered.Contains('## Saved context') -or $filtered.Contains('retry detail')) {
-        throw 'The filtered export did not limit its entries and source references to the matches'
+        throw 'The filtered export did not preserve the latest query and its full matching line'
     }
     Click-Timeline 'Inspect timeline entry 13'
     Invoke-Button (Get-ScrollableMenuAction $related $compareSources)

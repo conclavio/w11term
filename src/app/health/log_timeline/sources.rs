@@ -286,7 +286,7 @@ impl TerminalApp {
                         browser.sources.bookmarks[index] = has_bookmarks;
                         let status = format!("SSH log snapshot linked · {}", path.display());
                         browser.report = report;
-                        browser.refresh_filter();
+                        browser.refresh_filter(ctx);
                         Some(status)
                     }
                     Ok(Some(Finished::Imported(imported))) => Some(format!(
