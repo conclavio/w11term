@@ -593,7 +593,7 @@ impl TerminalApp {
             move |action| Message::HostGroup(super::Action::Compare(id, submission_id, action));
         if let Some(diff) = &open.diff {
             return Some(diff.view(
-                submission.content.label(),
+                &submission.content.display_label(),
                 page.comparison.revision,
                 self.export.pending.is_none(),
                 action,
@@ -705,7 +705,10 @@ impl TerminalApp {
                             .font_size(24.0)
                             .text("SSH group result comparison"),
                         TextBlock::new()
-                            .text(format!("Submitted · {}", submission.content.label()))
+                            .text(format!(
+                                "Submitted · {}",
+                                submission.content.display_label()
+                            ))
                             .text_trimming(TextTrimming::CharacterEllipsis),
                         TextBlock::new()
                             .text(status)

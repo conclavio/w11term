@@ -255,11 +255,16 @@ impl TerminalApp {
                     })
                 })
                 .collect();
-            let _ = reply.send(Ok(json!({
+            let mut plan = json!({
                 "command": &*offer.text,
                 "dispatch_policy": offer.dispatch_policy(),
                 "recipients": recipients,
-            })));
+            });
+            let preview = approval_multiline_text(&offer.text);
+            if preview != offer.text.as_ref() {
+                plan["command_preview"] = preview.into();
+            }
+            let _ = reply.send(Ok(plan));
             return;
         }
         let alert = options

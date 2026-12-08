@@ -575,7 +575,7 @@ impl Open {
                             .font_size(24.0)
                             .text("SSH group run comparison"),
                         TextBlock::new()
-                            .text(format!("Run {run} · {}", current.content.label()))
+                            .text(format!("Run {run} · {}", current.content.display_label()))
                             .text_trimming(TextTrimming::CharacterEllipsis),
                         picker,
                         StackPanel::new()

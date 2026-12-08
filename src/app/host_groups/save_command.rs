@@ -99,12 +99,7 @@ impl State {
         };
         StackPanel::new().spacing(6.0).children((
             TextBlock::new().text("Command to save"),
-            ScrollViewer::new().max_height(72.0).content(
-                TextBlock::new()
-                    .is_text_selection_enabled(true)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .text(&form.text),
-            ),
+            command_toolbar::command_preview(&form.text, true),
             saved_commands::name_form(
                 &form.name,
                 ctx.callback(move |name| message(FormAction::Name(name))),

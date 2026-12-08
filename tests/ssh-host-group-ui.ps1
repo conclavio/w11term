@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 Add-Type -AssemblyName System.Windows.Forms
@@ -18,6 +19,9 @@ $profileData = (Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json).prof
 $dot = ' ' + [char]0xb7 + ' '
 $button = [System.Windows.Automation.ControlType]::Button
 $edit = [System.Windows.Automation.ControlType]::Edit
+$formatting = [string][char]0x200b + [char]0x2060
+$wireSuffix = ' invisible=' + $formatting + ' literal=\u{200b}'
+$reviewSuffix = ' invisible=\u{200b}\u{2060} literal=\\u{200b}'
 
 function Save-FixtureCommand([string]$Text) {
     $entries = @(@{ name = 'Fleet health'; text = $Text }, @{ name = 'Fleet uptime'; text = 'uptime' })
@@ -59,6 +63,13 @@ function Wait-CommandDraft([string]$Text) {
         $field -and $field.Current.HasKeyboardFocus -and $field.TryGetCurrentPattern(
             [System.Windows.Automation.ValuePattern]::Pattern, [ref]$provider
         ) -and $provider.Current.Value -ceq $Text
+    }
+}
+function Wait-EscapedCommand([string]$Stage, [string]$Text) {
+    $type = [System.Windows.Automation.ControlType]::Text
+    $null = Wait-Until "the $Stage shows the escaped command" {
+        (Find-Element 'Invisible characters and backslashes are shown as escapes.' $type -Visible) -and
+            (Find-Element $Text $type -Visible)
     }
 }
 function Set-GroupReadiness([bool]$Required) {
@@ -1477,7 +1488,19 @@ try {
     Wait-CommandDraft 'unsent notes'
     Invoke-RunAction 'Load command'
     Wait-CommandDraft 'after-reconnect'
-    Submit 'after-reconnect-review' 'Send to 1 host'
+    $direct = 'after-reconnect-review'
+    $null = Set-DispatchDraft ($direct + $wireSuffix) 'Send to 1 host'
+    Wait-EscapedCommand 'group composer' ($direct + $reviewSuffix)
+    $plan = (Control @('submit-ssh-group-command','--window',"$groupWindow",'--tab',"$groupTab",
+        '--pane',"$west",'--dry-run','--',($direct + $wireSuffix))).plan
+    if ($plan.command -cne ($direct + $wireSuffix) -or $plan.command_preview -cne ($direct + $reviewSuffix) -or
+        @($plan.recipients).Count -ne 1 -or $plan.recipients[0].pane_id -ne $west) {
+        throw 'The dry-run plan did not preserve the exact command, escaped preview, and selected pane'
+    }
+    Click 'Send to 1 host'
+    $null = Wait-Until 'the direct submission caption shows the same escaped text' {
+        Find-Element "Submitted${dot}${direct}${reviewSuffix}"
+    }
     Outcome $westName 'Exit 17'
     $null = Wait-Until 'submission clears the restore action' { !(Find-Element 'Restore draft' $button) }
     (Command-Editor).SetValue('draft before library')
@@ -1997,21 +2020,25 @@ try {
     $null = Wait-Until 'the missing-output check has only East in scope' {
         Find-Element 'Send to 1 host' $button
     }
-    (Command-Editor).SetValue('check-expected')
+    $alertCommand = 'check-expected'
+    $alertSubmission = "Submitted${dot}${alertCommand}${reviewSuffix}"
+    $null = Set-DispatchDraft ($alertCommand + $wireSuffix) 'Send to 1 host'
     Invoke-NativeMenuAction 'Send options' $alertedSend
+    $null = Wait-Until 'the output alert review is open' { Find-Element $alertSearch $edit -Visible }
+    Wait-EscapedCommand 'output alert review' ($alertCommand + $reviewSuffix)
     (Command-Editor $alertSearch).SetValue('ready marker')
     (Wait-CheckBox 'Alert if expected output is missing' Off).Toggle()
     $null = Wait-CheckBox 'Alert if expected output is missing' On
     Click 'Send with alert'
     $null = Wait-Until 'the verified run reports a missing match only after settling' {
-        (Find-Element "Submitted${dot}check-expected") -and
+        (Find-Element $alertSubmission) -and
             (Find-Element "$eastName${dot}Exit 0") -and (Find-Element 'Attention inbox, 1 unread' $button)
     }
     Click 'Attention inbox, 1 unread'
     $missingRun = $burstRunId + 2
     Click "Unread${dot}SSH host group${dot}Run $missingRun${dot}Expected output missing${dot}ready marker"
     $null = Wait-Until 'the missing-output notice opens the settled run and marks it read' {
-        (Find-Element "Submitted${dot}check-expected") -and (Find-Element 'Attention inbox, 0 unread' $button)
+        (Find-Element $alertSubmission) -and (Find-Element 'Attention inbox, 0 unread' $button)
     }
     Send-Raw $west 'prompt'
     Set-HostFilter ''
@@ -2234,7 +2261,7 @@ try {
     Click 'Previous submission'
     $null = Wait-Until 'return to the previous UI output check' { Find-Element "Submitted${dot}check-each-host" }
     Click 'Previous submission'
-    $null = Wait-Until 'move back to the earlier missing-output check' { Find-Element "Submitted${dot}check-expected" }
+    $null = Wait-Until 'move back to the earlier missing-output check' { Find-Element $alertSubmission }
     Click 'Previous submission'
     $null = Wait-Until 'return to the partially delivered recording' { Find-Element "Submitted${dot}record-one" }
     Wait-RecordingStatus 'Saved live output to ' $withheldPath
