@@ -6,6 +6,7 @@
 //! See Microsoft's [transactional locking rules](https://learn.microsoft.com/windows/win32/fileio/txf-basic-concepts#transactional-locking).
 use super::*;
 use std::os::windows::{fs::FileExt, io::FromRawHandle};
+use std::sync::{Mutex, MutexGuard};
 use windows::Wdk::Storage::FileSystem::{
     FILE_CREATE, FILE_DIRECTORY_FILE, FILE_RENAME_INFORMATION, FileRenameInformation,
     NtSetInformationFile,
@@ -33,6 +34,7 @@ fn volume_path(file: &File) -> io::Result<String> {
 pub(super) struct PinnedDirectory {
     chain: Vec<File>,
     path: String,
+    allocation: Arc<Mutex<()>>,
 }
 impl PinnedDirectory {
     fn select(root: &Root) -> io::Result<Arc<Self>> {
@@ -64,13 +66,25 @@ impl PinnedDirectory {
         if file_id(chain.last().unwrap())? != file_id(&root.directory)? {
             return Err(excluded());
         }
+        let allocation = volume_space::volume_gate(&absolute)?;
         Ok(Arc::new(Self {
             chain,
             path: selected,
+            allocation,
         }))
     }
     fn selected(&self) -> &File {
         self.chain.last().unwrap()
+    }
+
+    fn lock_allocation(&self) -> io::Result<MutexGuard<'_, ()>> {
+        self.allocation
+            .lock()
+            .map_err(|_| io::Error::other("Folder-share volume allocation lock failed"))
+    }
+
+    fn check_space(&self, root: &Root, planned_data: u64) -> io::Result<()> {
+        volume_space::check(root, self.selected(), planned_data)
     }
 }
 
@@ -206,11 +220,14 @@ impl PendingWrite {
     fn modify(
         &mut self,
         root: &Root,
-        change: impl FnOnce(&File, u64, u64) -> io::Result<u64>,
+        change: impl FnOnce(&File, &PinnedDirectory, u64, u64) -> io::Result<u64>,
     ) -> io::Result<()> {
         if !Arc::ptr_eq(&self.grant, &root.revoked) {
             return Err(excluded());
         }
+        // Keep the check and the transactional commit within the same
+        // volume lock across all writable shares in this process.
+        let _allocation = self.path.root.lock_allocation()?;
         root.check_write()?;
         let tx = Transaction::new()?;
         let file = tx.open(&self.path, OPEN_EXISTING)?;
@@ -219,7 +236,7 @@ impl PendingWrite {
             return Err(excluded());
         }
         let vdl = proven_valid_data_length(&file, info.len, self.known_vdl);
-        let new_vdl = change(&file, info.len, vdl)?;
+        let new_vdl = change(&file, &self.path.root, info.len, vdl)?;
         drop(file);
         tx.commit(root)?;
         self.known_vdl = new_vdl;
@@ -231,14 +248,19 @@ impl PendingWrite {
         bytes: &[u8],
         offset: u64,
     ) -> io::Result<()> {
-        self.modify(root, |file, current_len, known_vdl| {
-            let end = offset.checked_add(bytes.len() as u64).ok_or_else(invalid)?;
+        self.modify(root, |file, pinned, current_len, known_vdl| {
+            let payload = bytes.len() as u64;
+            let end = offset.checked_add(payload).ok_or_else(invalid)?;
             check_length(end)?;
             if bytes.is_empty() {
                 return Ok(known_vdl);
             }
             let vdl = probe_vdl_near(file, current_len, offset, known_vdl);
             check_extension(vdl, end)?;
+            // Even an overwrite can allocate clusters for a sparse file and
+            // TxF may save the old bytes until commit.
+            let overlap = current_len.saturating_sub(offset).min(payload);
+            pinned.check_space(root, end.saturating_sub(vdl).max(payload) + overlap)?;
             if offset > vdl && offset > current_len {
                 zero_fill_gap(file, root, current_len.max(vdl), offset)?;
             } else if offset > vdl {
@@ -254,7 +276,7 @@ impl PendingWrite {
         root: &Root,
         bytes: &[u8],
     ) -> io::Result<()> {
-        self.modify(root, |file, current_len, known_vdl| {
+        self.modify(root, |file, pinned, current_len, known_vdl| {
             let end = current_len
                 .checked_add(bytes.len() as u64)
                 .ok_or_else(invalid)?;
@@ -264,6 +286,7 @@ impl PendingWrite {
             }
             let vdl = probe_vdl_near(file, current_len, current_len, known_vdl);
             check_extension(vdl, end)?;
+            pinned.check_space(root, end.saturating_sub(vdl))?;
             put(file, bytes, current_len)?;
             Ok(vdl.max(end))
         })
@@ -274,10 +297,11 @@ impl PendingWrite {
         len: u64,
     ) -> io::Result<()> {
         check_length(len)?;
-        self.modify(root, |file, current_len, known_vdl| {
+        self.modify(root, |file, pinned, current_len, known_vdl| {
             if len > current_len {
                 let vdl = probe_vdl_near(file, current_len, len, known_vdl);
                 check_extension(vdl, len)?;
+                pinned.check_space(root, len.saturating_sub(vdl))?;
                 // Zero-fill in revocation-checked chunks so NTFS Valid Data Length
                 // advances incrementally without stalling Forget/Revoke locks or
                 // accumulating a deferred zero-fill bomb across SETSTAT calls.
@@ -446,18 +470,24 @@ impl Root {
         truncate: bool,
     ) -> io::Result<PendingWrite> {
         let path = Location::new(self, path)?;
+        if exclusive && !create {
+            return Err(invalid());
+        }
+        let allocation = create.then(|| path.root.lock_allocation()).transpose()?;
+        self.check_write()?;
         let tx = Transaction::new()?;
-        let mode = if exclusive {
-            if !create {
-                return Err(invalid());
-            }
-            CREATE_NEW
-        } else if create {
-            OPEN_ALWAYS
+        let file = if exclusive {
+            path.root.check_space(self, 0)?;
+            tx.open(&path, CREATE_NEW)?
         } else {
-            OPEN_EXISTING
+            match tx.open(&path, OPEN_EXISTING) {
+                Err(error) if create && error.kind() == ErrorKind::NotFound => {
+                    path.root.check_space(self, 0)?;
+                    tx.open(&path, OPEN_ALWAYS)?
+                }
+                result => result?,
+            }
         };
-        let file = tx.open(&path, mode)?;
         let info = describe(&file, &path.name)?;
         if info.is_dir {
             return Err(ErrorKind::IsADirectory.into());
@@ -472,6 +502,7 @@ impl Root {
         if file_id(&original)?.1 != id {
             return Err(excluded());
         }
+        drop(allocation);
         Ok(PendingWrite {
             path,
             original,
@@ -483,7 +514,9 @@ impl Root {
 
     pub(in crate::ssh::folder_share) fn mkdir(&self, path: &str) -> io::Result<()> {
         let path = Location::new(self, path)?;
+        let _allocation = path.root.lock_allocation()?;
         self.check_write()?;
+        path.root.check_space(self, 0)?;
         open_relative(
             path.parent(),
             &path.name,
@@ -526,6 +559,7 @@ impl Root {
     pub(in crate::ssh::folder_share) fn rename(&self, from: &str, to: &str) -> io::Result<()> {
         let source = Location::new(self, from)?;
         let destination = Location::new(self, to)?;
+        let _allocation = destination.root.lock_allocation()?;
         let (file, _) = source.entry(DELETE, SHARE_IN_PLACE)?;
         let wide: Vec<_> = destination.name.encode_utf16().collect();
         let bytes = offset_of!(FILE_RENAME_INFORMATION, FileName) + wide.len() * 2;
@@ -542,6 +576,7 @@ impl Root {
             );
         }
         self.check_write()?;
+        destination.root.check_space(self, 0)?;
         let mut ios = IO_STATUS_BLOCK::default();
         // Zero flags means fail if an entry already exists.
         nt_result(unsafe {
@@ -798,6 +833,49 @@ mod tests {
         assert!(read_only.list("/")?.is_empty());
         drop(read_only);
         fs::rename(&parent, temp.path().join("elsewhere"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn checked_space_uses_the_pinned_directory_and_accounts_for_gap_growth() -> io::Result<()> {
+        use std::sync::atomic::AtomicU64;
+
+        const MIB: u64 = 1024 * 1024;
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("existing");
+        fs::write(&path, b"original")?;
+        let mut root = Root::open(temp.path())?.with_write_access(true);
+        let expected_id = file_id(&root.directory)?;
+        let available = Arc::new(AtomicU64::new(257 * MIB));
+        let reported = available.clone();
+        root = root.with_test_volume_space(move |selected| {
+            assert_eq!(file_id(selected)?, expected_id);
+            let available_bytes = reported.load(Ordering::Relaxed);
+            if available_bytes == 0 {
+                return Err(io::Error::other("simulated volume query failure"));
+            }
+            Ok(VolumeSpace {
+                total_bytes: 10 * 1024 * MIB,
+                available_bytes,
+                cluster_bytes: 4096,
+            })
+        });
+        root.pin_write_location()?;
+
+        let mut edit = root.open_write("existing", false, false, false)?;
+        assert_eq!(
+            edit.write_at(&root, b"x", 2 * MIB).unwrap_err().kind(),
+            ErrorKind::StorageFull
+        );
+        assert_eq!(fs::read(&path)?, b"original");
+        edit.write_at(&root, b"O", 0)?;
+        assert_eq!(fs::read(&path)?, b"Original");
+
+        available.store(0, Ordering::Relaxed);
+        assert!(edit.append(&root, b"!").is_err());
+        assert_eq!(fs::read(&path)?, b"Original");
+        edit.set_len(&root, 3)?;
+        assert_eq!(fs::read(&path)?, b"Ori");
         Ok(())
     }
 
