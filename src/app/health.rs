@@ -927,7 +927,7 @@ impl TerminalApp {
             Action::HistoryComparison(action) => self.health_history_comparison_action(action, ctx),
             Action::LogComparison(action) => self.health_log_comparison_action(action, ctx),
             Action::LogTimeline(action) => self.health_log_timeline_action(action, ctx),
-            Action::ReturnFromSavedLog(ticket) => self.return_from_saved_log(&ticket),
+            Action::ReturnFromSavedLog(ticket) => self.return_from_saved_log(&ticket, ctx),
             Action::LocateSavedLogBookmark(visit) => self.locate_saved_log_bookmark(&visit, ctx),
             Action::SavedLogBookmarkLocated(visit, result) => {
                 self.saved_log_bookmark_located(&visit, result, ctx)

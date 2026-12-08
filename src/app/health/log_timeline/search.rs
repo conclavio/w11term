@@ -385,7 +385,7 @@ impl TerminalApp {
             }
             Action::Cancel(visit) if Arc::ptr_eq(&visit, &form.visit) => {
                 if let Some(saved) = &form.saved {
-                    *state = State::Ready(saved.revisit());
+                    *state = State::Ready(saved.revisit(ctx));
                 } else {
                     form.pending = None;
                     form.visit = Arc::new(());

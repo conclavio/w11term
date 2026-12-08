@@ -296,6 +296,7 @@ impl TerminalApp {
                 {
                     let mut previous = comparison.previous;
                     previous.visit = Arc::new(());
+                    previous.refresh_filter(ctx);
                     self.health.saved = Some(saved::ViewState::LogTimeline(State::Ready(previous)));
                 }
             }

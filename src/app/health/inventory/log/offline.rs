@@ -728,7 +728,11 @@ impl TerminalApp {
         );
     }
 
-    pub(in crate::app::health) fn return_from_saved_log(&mut self, ticket: &Arc<()>) {
+    pub(in crate::app::health) fn return_from_saved_log(
+        &mut self,
+        ticket: &Arc<()>,
+        ctx: &ComponentContext<Self>,
+    ) {
         if let Some(saved::ViewState::Log(state)) = &mut self.health.saved
             && let Some((_, origin)) = state
                 .origin
@@ -738,7 +742,8 @@ impl TerminalApp {
                 Origin::Comparison(browser) => {
                     saved::ViewState::LogComparison(log_comparison::State::Ready(browser))
                 }
-                Origin::Timeline { browser, .. } => {
+                Origin::Timeline { mut browser, .. } => {
+                    browser.refresh_filter(ctx);
                     saved::ViewState::LogTimeline(log_timeline::State::Ready(browser))
                 }
                 Origin::TimelineComparison { comparison, .. } => {

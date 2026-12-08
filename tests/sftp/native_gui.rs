@@ -9761,7 +9761,8 @@ fn native_saved_ssh_log_timeline_reopens_its_source_and_page() {
     Header::write_sftp_preamble(&mut sftp, "user@app:22", "/var/log/app.log").unwrap();
     writeln!(
         sftp,
-        "untimestamped source context\n2026-11-01T10:30:12Z ERROR application failure\nretry detail"
+        "untimestamped source context\n2026-11-01T10:30:12Z ERROR application failure {} timeline-tail-witness\nretry detail",
+        "x".repeat(192)
     )
     .unwrap();
     drop(sftp);

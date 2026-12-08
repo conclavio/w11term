@@ -25,6 +25,10 @@ const PAGE_SIZE: usize = 12;
 pub enum Action {
     Loaded(Arc<()>, Result<Option<Box<Browser>>, String>),
     Filter(Arc<()>, String),
+    FilterFinished {
+        job: Arc<filter::Job>,
+        rejected: bool,
+    },
     Page(Arc<()>, bool),
     Select(Arc<()>, usize),
     OpenSource(Arc<()>, usize),
@@ -143,11 +147,13 @@ impl State {
 }
 
 impl Browser {
-    fn revisit(&self) -> Box<Self> {
-        Box::new(Self {
+    fn revisit(&self, ctx: &ComponentContext<TerminalApp>) -> Box<Self> {
+        let mut browser = Box::new(Self {
             visit: Arc::new(()),
             ..self.clone()
-        })
+        });
+        browser.refresh_filter(ctx);
+        browser
     }
 
     fn back(&self, ctx: &ViewContext<TerminalApp>) -> Option<(&'static str, Callback<()>)> {
@@ -172,7 +178,7 @@ impl Browser {
             idle && !self.sources.busy(),
             self.save_label(),
             bundle::can_pack(&self.report),
-            self.filter.export_selection().is_some(),
+            self.filter.export_selection(&self.report).is_some(),
             ctx,
         )
     }
@@ -212,10 +218,28 @@ impl Browser {
         (self.first..self.next_index()).map(move |index| matches.map_or(index, |rows| rows[index]))
     }
 
-    fn refresh_filter(&mut self) {
-        if self.filter.refresh(&self.report) {
+    pub(super) fn refresh_filter(&mut self, ctx: &ComponentContext<TerminalApp>) {
+        let (matches_changed, next) = self.filter.advance(&self.report);
+        if matches_changed {
             self.first = 0;
             self.selected = None;
+        }
+        if let Some(job) = next {
+            let report = self.report.clone();
+            let rejected = message(Action::FilterFinished {
+                job: job.clone(),
+                rejected: true,
+            });
+            ctx.spawn_background_with_rejection(
+                move |_| {
+                    job.compute(&report);
+                    message(Action::FilterFinished {
+                        job,
+                        rejected: false,
+                    })
+                },
+                rejected,
+            );
         }
     }
 
@@ -249,7 +273,11 @@ impl Browser {
         let count = self.entry_count();
         let total = self.report.timeline.len();
         let offset = self.report.entry_offset;
-        let range = if self.filter.matches().is_some() {
+        let range = if self.filter.pending(&self.report) {
+            "Filtering timeline entries…".to_owned()
+        } else if self.filter.failed(&self.report) {
+            "Unable to filter timeline entries".to_owned()
+        } else if self.filter.matches().is_some() {
             if count == 0 {
                 "No matching timeline entries".to_owned()
             } else {
@@ -540,6 +568,18 @@ impl TerminalApp {
         action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        if let Action::FilterFinished { job, rejected } = action {
+            if rejected {
+                job.finish(Err(()));
+            }
+            if let Some(saved::ViewState::LogTimeline(State::Ready(browser))) =
+                &mut self.health.saved
+                && browser.filter.is_running(&job)
+            {
+                browser.refresh_filter(ctx);
+            }
+            return;
+        }
         if let Action::Loaded(ticket, result) = action {
             self.diagnostic_control.finish(&ticket, &result);
             let Some(saved::ViewState::LogTimeline(state)) = &mut self.health.saved else {
@@ -594,7 +634,7 @@ impl TerminalApp {
                 if let Origin::Search(batch) = &browser.origin
                     && let Some(saved) = &batch.saved
                 {
-                    *state = State::Ready(saved.revisit());
+                    *state = State::Ready(saved.revisit(ctx));
                 }
             }
             Action::Filter(visit, query)
@@ -602,7 +642,7 @@ impl TerminalApp {
                     && matches!(browser.origin, Origin::Saved(_)) =>
             {
                 if browser.filter.set_query(query) {
-                    browser.refresh_filter();
+                    browser.refresh_filter(ctx);
                 }
             }
             Action::Page(visit, forward) if Arc::ptr_eq(&visit, &browser.visit) => {
@@ -615,7 +655,7 @@ impl TerminalApp {
                         if let Some(adjacent) = batch.adjacent(forward) {
                             self.start_log_timeline_search(adjacent, !forward, ctx);
                         } else if !forward && let Some(saved) = &batch.saved {
-                            *state = State::Ready(saved.revisit());
+                            *state = State::Ready(saved.revisit(ctx));
                         }
                     }
                     return;
@@ -649,7 +689,8 @@ impl TerminalApp {
             Action::SaveMatchingMarkdown(visit)
                 if Arc::ptr_eq(&visit, &browser.visit)
                     && !browser.sources.busy()
-                    && let Some((query, entries)) = browser.filter.export_selection() =>
+                    && let Some((query, entries)) =
+                        browser.filter.export_selection(&browser.report) =>
             {
                 let (query, entries) = (query.to_owned(), entries.clone());
                 let report = browser.report.clone();
