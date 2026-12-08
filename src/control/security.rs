@@ -379,6 +379,10 @@ pub(super) fn current_scope() -> Result<(String, u32, u32)> {
     Ok((user.sid, user.integrity, session))
 }
 
+pub(crate) fn current_user_sid() -> Result<String> {
+    Ok(Identity::current()?.sid)
+}
+
 impl Identity {
     fn current() -> Result<Self> {
         let mut token = HANDLE::default();

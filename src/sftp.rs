@@ -2610,20 +2610,11 @@ impl Engine {
             0
         };
         let mut digest = checks.sha256.as_ref().map(|_| Sha256::new());
-        if let Some(hash) = digest.as_mut().filter(|_| resumed_from != 0) {
-            if let Some(max) = checks.max_bytes {
-                ensure!(
-                    resumed_from <= max,
-                    "download exceeds --max-bytes limit ({max} bytes)"
-                );
-            }
-            let mut prefix = (&mut file).take(resumed_from);
-            let mut buffer = vec![0; CHUNK];
-            while !cancelled() && prefix.limit() != 0 {
-                let len = prefix.read(&mut buffer).await?;
-                ensure!(len > 0, "Partial download ended before its reported size");
-                hash.update(&buffer[..len]);
-            }
+        if let Some(max) = checks.max_bytes {
+            ensure!(
+                resumed_from <= max,
+                "download exceeds --max-bytes limit ({max} bytes)"
+            );
         }
         if cancelled() {
             drop(file.into_std().await);
@@ -2636,7 +2627,9 @@ impl Engine {
             .handle;
         let copied = async {
             // Some servers omit size or disallow FSTAT on readable files.
-            let attrs = if (progress.is_some() || checks.preserve_mtime) && !cancelled() {
+            let attrs = if (resumed_from != 0 || progress.is_some() || checks.preserve_mtime)
+                && !cancelled()
+            {
                 match self.raw.fstat(&h).await {
                     Ok(reply) => reply.attrs,
                     Err(error) if transport_error(&error) => return Err(error.into()),
@@ -2646,6 +2639,28 @@ impl Engine {
                 FileAttributes::empty()
             };
             let total = attrs.size;
+            // Check the opened source before reading any local checkpoint bytes.
+            if !cancelled()
+                && let (DownloadStaging::Resumable(partial), Some(total)) = (&staging, total)
+                && resumed_from > total
+            {
+                bail!(
+                    "Partial download is longer than the opened remote file ({resumed_from} versus {total} bytes). Move or remove the retained checkpoint at {} before retrying.",
+                    partial.path.display()
+                );
+            }
+            if let Some(hash) = digest.as_mut().filter(|_| resumed_from != 0) {
+                let mut prefix = (&mut file).take(resumed_from);
+                let mut buffer = vec![0; CHUNK];
+                while !cancelled() && prefix.limit() != 0 {
+                    let len = prefix.read(&mut buffer).await?;
+                    ensure!(len > 0, "Partial download ended before its reported size");
+                    hash.update(&buffer[..len]);
+                }
+            }
+            if cancelled() {
+                return Ok((resumed_from, None));
+            }
             report(progress, resumed_from, total);
             let transferred = self
                 .read_contents(
