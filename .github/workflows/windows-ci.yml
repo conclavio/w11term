@@ -105,11 +105,19 @@ jobs:
         env:
           W11TERM_VERIFY_HOSTED_PASTE: '1'
         run: ./tests/shard-sftp-native.ps1 -Shard 1
+      - name: Set up Python for the independent SSH peer
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+          architecture: x64
       - name: Verify server-required SSH factors with an independent loopback peer
         run: |
-          $env:PYTHONPATH = "$env:RUNNER_TEMP/ssh-factor-fixture"
-          python -m pip install --only-binary=:all: --target $env:PYTHONPATH paramiko==4.0.0
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $PSNativeCommandUseErrorActionPreference = $true
+          $fixtureVenv = Join-Path $env:RUNNER_TEMP 'ssh-factor-fixture'
+          python -I -m venv $fixtureVenv
+          $env:PATH = "$(Join-Path $fixtureVenv 'Scripts');$env:PATH"
+          python -I -m pip --isolated --require-virtualenv --disable-pip-version-check install --index-url https://pypi.org/simple --only-binary=:all: --require-hashes -r tests/player_ssh/requirements-windows.txt
+          python -I -m pip --isolated check
           cargo test --locked --features ui-smoke --test player_ssh key_second_factor:: -- --ignored --test-threads=1
       - name: Verify SSH password references with Windows Credential Manager
         run: |
