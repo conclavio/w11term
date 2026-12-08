@@ -830,6 +830,8 @@ SFTP v3 addresses entries by path. Another process can replace an entry between 
 
 Connect to a saved SSH profile, open **More → Shared folders… → Add folder…**, and choose a local NTFS directory. Check the displayed SSH account, host and fingerprint. Enter a mount name and select **Save folder**. For example, sharing `C:\Projects\sprites` as `sprites` makes its files available at `~/windows/sprites` on Linux. New and existing folders default to **Read-only**.
 
+Linux reports the Windows modification and access times for shared files and directories with whole-second precision. SSHFS may briefly cache these values after a Windows edit. [SFTP file attributes](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-02#section-5)
+
 Select **Allow write access** when adding a folder to let programs running as that Linux account create, edit, rename and delete files in it. The saved row shows **Read/write**. To change access, choose **Forget**, then select the directory again. Writable selections exclude w11term’s private data directory and the active profile catalog.
 
 Linux waits for Windows to commit each write. An interrupted upload can leave a partial file. If the connection drops after Windows commits a write but before the reply arrives, check the file after reconnecting. The new mount never replays pending writes. Editing file contents requires local NTFS with Windows transaction support. EFS-encrypted files and conflicting Windows opens can cause a write to fail. Renaming to an existing destination is refused. [Windows transactional file I/O](https://learn.microsoft.com/en-us/windows/win32/fileio/programming-considerations-for-transacted-fileio-)

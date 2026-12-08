@@ -1,7 +1,7 @@
 //! SFTP v3 request bodies on an already negotiated passive SSHFS channel. The transport
 //! feeds the decoder SSH stdout after consuming the frame length; encoding a reply with
 //! `Bytes::try_from(packet)` includes that length. SSH stderr is diagnostic text.
-use super::filesystem::{Entry, PendingWrite, Root};
+use super::filesystem::{DirectorySnapshot, Entry, PendingWrite, Root, Timestamps};
 use russh_sftp::protocol::*;
 use std::{collections::HashMap, fs, io, os::windows::fs::FileExt, vec::IntoIter};
 
@@ -83,6 +83,7 @@ enum OpenHandle {
     Directory {
         entries: IntoIter<Entry>,
         allocated: usize,
+        times: Option<Timestamps>,
     },
 }
 
@@ -93,6 +94,25 @@ impl OpenHandle {
             Self::Edit { file, .. } => file.len().map_err(io_status),
             Self::Directory { .. } => Ok(0),
         }
+    }
+
+    fn attributes(&self, writable: bool) -> Result<FileAttributes, StatusCode> {
+        Ok(match self {
+            Self::File(file) => {
+                let metadata = file.metadata().map_err(io_status)?;
+                attributes(
+                    false,
+                    metadata.len(),
+                    Timestamps::from_metadata(&metadata),
+                    writable,
+                )
+            }
+            Self::Edit { file, .. } => {
+                let entry = file.metadata().map_err(io_status)?;
+                attributes(entry.is_dir, entry.len, entry.times, writable)
+            }
+            Self::Directory { times, .. } => attributes(true, 0, *times, writable),
+        })
     }
 
     fn read(&self, id: u32, offset: u64, len: u32) -> Reply {
@@ -199,7 +219,7 @@ impl Export {
                     id,
                     files: vec![File::new(
                         absolute,
-                        attributes(entry.is_dir, entry.len, writable),
+                        attributes(entry.is_dir, entry.len, entry.times, writable),
                     )],
                 }
                 .into())
@@ -208,7 +228,7 @@ impl Export {
                 let entry = self.root.metadata(&path).map_err(io_status)?;
                 Ok(Attrs {
                     id,
-                    attrs: attributes(entry.is_dir, entry.len, writable),
+                    attrs: attributes(entry.is_dir, entry.len, entry.times, writable),
                 }
                 .into())
             }
@@ -216,11 +236,7 @@ impl Export {
                 let handle = self.handles.get(&p.handle).ok_or(StatusCode::Failure)?;
                 Ok(Attrs {
                     id,
-                    attrs: attributes(
-                        matches!(handle, OpenHandle::Directory { .. }),
-                        handle.len()?,
-                        writable,
-                    ),
+                    attrs: handle.attributes(writable)?,
                 }
                 .into())
             }
@@ -229,15 +245,16 @@ impl Export {
                 this.directory_snapshot(this.root.list(&p.path).map_err(io_status)?)
             }),
             Packet::ReadDir(p) => {
-                let Some(OpenHandle::Directory { entries, allocated }) =
-                    self.handles.get_mut(&p.handle)
+                let Some(OpenHandle::Directory {
+                    entries, allocated, ..
+                }) = self.handles.get_mut(&p.handle)
                 else {
                     return Err(StatusCode::Failure);
                 };
                 let files: Vec<_> = entries
                     .by_ref()
                     .take(PAGE_ENTRIES)
-                    .map(|e| File::new(e.name, attributes(e.is_dir, e.len, writable)))
+                    .map(|e| File::new(e.name, attributes(e.is_dir, e.len, e.times, writable)))
                     .collect();
                 if entries.len() == 0 {
                     *entries = Vec::new().into_iter();
@@ -366,7 +383,8 @@ impl Export {
         Ok(OpenHandle::Edit { file, flags: f })
     }
 
-    fn directory_snapshot(&self, entries: Vec<Entry>) -> Result<OpenHandle, StatusCode> {
+    fn directory_snapshot(&self, snapshot: DirectorySnapshot) -> Result<OpenHandle, StatusCode> {
+        let DirectorySnapshot { times, entries } = snapshot;
         let allocated = entries.capacity() * size_of::<Entry>()
             + entries.iter().map(|e| e.name.capacity()).sum::<usize>();
         let retained: usize = self
@@ -383,6 +401,7 @@ impl Export {
         Ok(OpenHandle::Directory {
             entries: entries.into_iter(),
             allocated,
+            times,
         })
     }
 }
@@ -426,11 +445,18 @@ fn size_change(attrs: &FileAttributes) -> Result<u64, StatusCode> {
     attrs.size.ok_or(StatusCode::OpUnsupported)
 }
 
-fn attributes(directory: bool, len: u64, writable: bool) -> FileAttributes {
+fn attributes(
+    directory: bool,
+    len: u64,
+    times: Option<Timestamps>,
+    writable: bool,
+) -> FileAttributes {
     let mode = if directory { 0o040555 } else { 0o100444 };
     FileAttributes {
         size: Some(if directory { 0 } else { len }),
         permissions: Some(mode | if writable { 0o200 } else { 0 }),
+        atime: times.map(|time| time.accessed),
+        mtime: times.map(|time| time.modified),
         ..FileAttributes::empty()
     }
 }
@@ -855,6 +881,7 @@ mod tests {
         assert!(valid_request_encoding(&frame[4..]));
     }
 
+    mod metadata;
     mod writes;
 
     #[test]
@@ -868,8 +895,12 @@ mod tests {
                 name: "file".into(),
                 is_dir: false,
                 len: 1,
+                times: None,
             });
-            items
+            DirectorySnapshot {
+                times: None,
+                entries: items,
+            }
         };
         let snapshot = export.directory_snapshot(entries()).unwrap();
         export.handles.insert("pending".into(), snapshot);

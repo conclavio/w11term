@@ -205,9 +205,13 @@ pub(in crate::ssh::folder_share) struct PendingWrite {
 }
 impl PendingWrite {
     pub(in crate::ssh::folder_share) fn len(&self) -> io::Result<u64> {
+        Ok(self.metadata()?.len)
+    }
+
+    pub(in crate::ssh::folder_share) fn metadata(&self) -> io::Result<Entry> {
         check_active(&self.grant)?;
         self.path.verify_leaf(&self.original)?;
-        Ok(describe(&self.original, &self.path.name)?.len)
+        describe(&self.original, &self.path.name)
     }
     pub(in crate::ssh::folder_share) fn read_at(
         &self,
@@ -830,7 +834,7 @@ mod tests {
         let mut read_only = root.with_write_access(false);
         read_only.pin_write_location()?;
         fs::rename(&selected, parent.join("other"))?;
-        assert!(read_only.list("/")?.is_empty());
+        assert!(read_only.list("/")?.entries.is_empty());
         drop(read_only);
         fs::rename(&parent, temp.path().join("elsewhere"))?;
         Ok(())

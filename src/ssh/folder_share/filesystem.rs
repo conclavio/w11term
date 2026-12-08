@@ -7,10 +7,13 @@
 //! same object even if a local owner later changes its contents or link count.
 use crate::sftp::valid_component;
 use std::{
-    fs::{File, OpenOptions},
+    fs::{File, Metadata, OpenOptions},
     io::{self, ErrorKind},
     mem::{offset_of, size_of},
-    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    },
     path::Path,
     sync::{
         Arc,
@@ -25,7 +28,7 @@ use windows::{
     },
     Win32::{
         Foundation::{
-            HANDLE, NTSTATUS, RtlNtStatusToDosError, STATUS_IO_REPARSE_TAG_NOT_HANDLED,
+            FILETIME, HANDLE, NTSTATUS, RtlNtStatusToDosError, STATUS_IO_REPARSE_TAG_NOT_HANDLED,
             STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_REPARSE_POINT_ENCOUNTERED,
             STATUS_STOPPED_ON_SYMLINK, STATUS_SUCCESS,
         },
@@ -65,6 +68,37 @@ pub(super) struct Entry {
     pub(super) name: String,
     pub(super) is_dir: bool,
     pub(super) len: u64,
+    pub(super) times: Option<Timestamps>,
+}
+
+pub(super) struct DirectorySnapshot {
+    pub(super) times: Option<Timestamps>,
+    pub(super) entries: Vec<Entry>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Timestamps {
+    pub(super) accessed: u32,
+    pub(super) modified: u32,
+}
+
+impl Timestamps {
+    fn from_filetimes(accessed: u64, modified: u64) -> Option<Self> {
+        use crate::windows_dirs::filetime_unix_seconds;
+        // SFTP v3 sends both fields under a single flag.
+        Some(Self {
+            accessed: filetime_unix_seconds(accessed)?,
+            modified: filetime_unix_seconds(modified)?,
+        })
+    }
+
+    pub(super) fn from_metadata(metadata: &Metadata) -> Option<Self> {
+        Self::from_filetimes(metadata.last_access_time(), metadata.last_write_time())
+    }
+}
+
+fn filetime_ticks(time: FILETIME) -> u64 {
+    (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
 }
 
 fn invalid() -> io::Error {
@@ -230,6 +264,10 @@ fn describe(file: &File, name: &str) -> io::Result<Entry> {
         name: name.to_owned(),
         is_dir,
         len,
+        times: Timestamps::from_filetimes(
+            filetime_ticks(data.ftLastAccessTime),
+            filetime_ticks(data.ftLastWriteTime),
+        ),
     })
 }
 
@@ -486,17 +524,21 @@ impl Root {
 
     /// Return only admissible names. A directory exceeding the scan cap or
     /// failing a filesystem query returns an error rather than a partial list.
-    pub(super) fn list(&self, path: &str) -> io::Result<Vec<Entry>> {
+    pub(super) fn list(&self, path: &str) -> io::Result<DirectorySnapshot> {
         check_active(&self.revoked)?;
         let names = virtual_path(path)?;
-        describe(&self.directory, "/")?.directory()?;
+        let root = describe(&self.directory, "/")?;
+        root.directory()?;
         if names.is_empty() {
             // Restarting the pinned handle cursor is independent of pathname changes.
             let _cursor = self
                 .cursor
                 .lock()
                 .map_err(|_| io::Error::other("folder listing interrupted"))?;
-            return entries(&self.directory, MAX_ENTRIES, &self.revoked);
+            return Ok(DirectorySnapshot {
+                times: root.times,
+                entries: entries(&self.directory, MAX_ENTRIES, &self.revoked)?,
+            });
         }
         let dir = walk(
             &self.directory,
@@ -506,7 +548,10 @@ impl Root {
             &self.revoked,
         )?;
         dir.entry.directory()?;
-        entries(&dir.file, MAX_ENTRIES, &self.revoked)
+        Ok(DirectorySnapshot {
+            times: dir.entry.times,
+            entries: entries(&dir.file, MAX_ENTRIES, &self.revoked)?,
+        })
     }
 }
 
@@ -676,13 +721,10 @@ mod tests {
         fs::write(nested.join("café 🔑.bin"), [0, 255, 129])?;
         fs::write(temp.path().join("other.txt"), "x")?;
         let root = Root::open(temp.path())?;
+        let selected = root.metadata("文書/café 🔑.bin")?;
         assert_eq!(
-            root.metadata("文書/café 🔑.bin")?,
-            Entry {
-                name: "café 🔑.bin".into(),
-                is_dir: false,
-                len: 3
-            }
+            (selected.name.as_str(), selected.is_dir, selected.len),
+            ("café 🔑.bin", false, 3)
         );
         assert_eq!(read(&root, "/文書/café 🔑.bin")?, [0, 255, 129]);
         let mut read_only = root.file("/文書/café 🔑.bin")?;
@@ -690,13 +732,17 @@ mod tests {
             read_only.write(b"x").unwrap_err().kind(),
             ErrorKind::PermissionDenied
         );
-        assert_eq!(root.list("/文書")?, [root.metadata("文書/café 🔑.bin")?]);
-        let listing = root.list("/")?;
-        assert_eq!(
-            listing,
-            [root.metadata("other.txt")?, root.metadata("文書")?]
-        );
-        assert_eq!(root.list(".")?, listing);
+        assert_eq!(root.list("/文書")?.entries[0].name, "café 🔑.bin");
+        let names = |snapshot: DirectorySnapshot| {
+            snapshot
+                .entries
+                .into_iter()
+                .map(|entry| entry.name)
+                .collect::<Vec<_>>()
+        };
+        let listing = names(root.list("/")?);
+        assert_eq!(listing, ["other.txt", "文書"]);
+        assert_eq!(names(root.list(".")?), listing);
         assert_eq!(
             entries(&root.directory, 1, &root.revoked)
                 .unwrap_err()
@@ -725,7 +771,9 @@ mod tests {
         assert_eq!(Root::open(&original)?.identity()?, identity);
         assert_ne!(Root::open(&selected)?.identity()?, identity);
         fs::write(selected.join("redirection"), b"other directory")?;
-        assert_eq!(root.list("/")?, [root.metadata("/file")?]);
+        let listing = root.list("/")?.entries;
+        assert_eq!(listing.len(), 1);
+        assert_eq!(listing[0].name, "file");
         let mut admitted = root.file("file")?;
         fs::rename(original.join("file"), original.join("moved"))?;
         fs::write(original.join("file"), b"new file")?;
@@ -747,12 +795,19 @@ mod tests {
             fs::write(temp.path().join(format!("fixture{i}")), [])?;
         }
         let root = Root::open(temp.path())?;
-        let expected = root.list("/")?;
+        let names = |snapshot: DirectorySnapshot| {
+            snapshot
+                .entries
+                .into_iter()
+                .map(|entry| entry.name)
+                .collect::<Vec<_>>()
+        };
+        let expected = names(root.list("/")?);
         assert_eq!(expected.len(), 12);
         std::thread::scope(|scope| {
             let other = scope.spawn(|| root.list("."));
-            assert_eq!(root.list("/")?, expected);
-            assert_eq!(other.join().unwrap()?, expected);
+            assert_eq!(names(root.list("/")?), expected);
+            assert_eq!(names(other.join().unwrap()?), expected);
             Ok(())
         })
     }
@@ -812,7 +867,7 @@ mod tests {
         let parent_alias = short_name(&hidden_dir)?;
         assert!(root.file(&format!("{parent_alias}/entry")).is_err());
         assert!(root.list(&parent_alias).is_err());
-        assert_eq!(root.list("/")?.len(), 2);
+        assert_eq!(root.list("/")?.entries.len(), 2);
         fs::remove_file(hidden)?;
         fs::remove_file(hidden_dir.join("entry"))?;
         fs::remove_dir(hidden_dir)?;
@@ -863,7 +918,7 @@ mod tests {
             Err(e) if e.raw_os_error() == Some(1314) => {} // Mandatory junction assertions cover this protection on all hosts.
             Err(e) => return Err(e),
         }
-        assert!(root.list(".")?.is_empty());
+        assert!(root.list(".")?.entries.is_empty());
         // Removing the out-of-tree hard link leaves a genuinely single-linked local file.
         fs::remove_file(sibling.join("outside"))?;
         assert_eq!(read(&root, "alias")?, b"unshared");

@@ -6,6 +6,8 @@ Linux reads binary data, compares a 98,321-byte file under a Unicode name agains
 
 After unmounting, the test replaces the Windows directory at its saved path. The manager must report the replacement and leave Linux unmounted. Restoring the original directory must allow the saved grant to mount again.
 
+Linux `stat` checks the exact modification times Windows set on a file and a directory. Windows changes both times while the first mount is active. The same paths must report the updated Unix seconds after remounting with a fresh SSHFS attribute cache.
+
 The original interactive shell must keep its PID through explicit unmount and dropping a mount handle. The test saves a second folder, turns off **Mount on connect** for it, and checks that its live Linux mount keeps the same mount record and readable contents. Disconnecting the SSH transport must release both mounts.
 
 On a fresh SSH connection, only the enabled folder mounts automatically. The test mounts the disabled folder manually, reads its Windows file, and verifies that its saved preference is still off. It then unmounts the folder and turns the preference on. The folder must stay unmounted until the next connection, where it receives a new mount generation. Forgetting both folders must leave an empty grant list. Each interactive shell must keep its PID while its mounts change.

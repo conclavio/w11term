@@ -112,7 +112,7 @@ rm -rf "$root/var/lib/apt/lists" "$root/var/cache/apt/archives" "$root/var/log"
 mkdir -p "$root/var/log" "$root/dev"
 [[ -c $root/dev/console ]] || mknod -m 600 "$root/dev/console" c 5 1
 [[ -u $root/usr/bin/fusermount3 ]] || { echo 'fusermount3 must be setuid root' >&2; exit 1; }
-for tool in findmnt sha256sum sshfs fusermount3 ssh-keygen; do
+for tool in findmnt sha256sum stat sshfs fusermount3 ssh-keygen; do
     [[ -x $root/usr/bin/$tool ]] || { echo "Missing guest tool: $tool" >&2; exit 1; }
 done
 chroot "$root" sshfs -h >"$work/sshfs-help" 2>&1
