@@ -715,8 +715,11 @@ to receive it. For example, choosing `Downloads` for `/tmp/diagnostics`
 creates `Downloads\diagnostics`. The transfer preserves regular files, dotfiles
 and empty directories, and reports skipped symbolic links and special entries.
 It stages the tree beside the destination and publishes it after the download
-finishes. An existing destination or a name Windows cannot represent stops
-the download. Use **Cancel transfer** in the drawer to stop it.
+finishes. The final rename retries briefly if Windows has the staged tree
+open. If a completed tree still cannot be published, the error gives the
+location of the saved download beside the destination. An existing destination
+or an invalid Windows name stops the download. Use **Cancel transfer** in the
+drawer to stop it.
 
 Choose **Upload folder…** to copy a Windows folder into the displayed remote
 directory. Choosing `C:\Projects\cockpit` while viewing `/tmp` creates

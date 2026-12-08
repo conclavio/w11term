@@ -1,16 +1,11 @@
 use super::*;
-use std::{
-    fs::File,
-    mem::offset_of,
-    os::windows::{ffi::OsStrExt, io::AsRawHandle},
-};
+use std::{fs::File, os::windows::io::AsRawHandle};
 use windows::Win32::{
     Foundation::{ERROR_SHARING_VIOLATION, HANDLE},
     Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_DISPOSITION_INFO, FILE_RENAME_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        FileDispositionInfo, FileRenameInfo, GetFileInformationByHandle,
-        SetFileInformationByHandle,
+        FILE_DISPOSITION_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo,
+        GetFileInformationByHandle, SetFileInformationByHandle,
     },
 };
 
@@ -79,36 +74,14 @@ impl ResumeDownload {
     }
 
     pub(super) fn publish(self, file: File, overwrite: bool) -> Result<()> {
-        let wide: Vec<_> = self.destination.as_os_str().encode_wide().collect();
-        let name_bytes = size_of_val(wide.as_slice());
-        let bytes = offset_of!(FILE_RENAME_INFO, FileName) + name_bytes + size_of::<u16>();
-        // The zero-filled allocation gives the native structure its alignment and
-        // supplies a terminating zero after the variable-length filename.
-        let mut buffer = vec![0u64; bytes.max(size_of::<FILE_RENAME_INFO>()).div_ceil(8)];
-        let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-        // Rename the same exclusive handle that was read and verified.
-        unsafe {
-            (*info).Anonymous.ReplaceIfExists = overwrite;
-            (*info).FileNameLength = name_bytes.try_into()?;
-            std::ptr::copy_nonoverlapping(
-                wide.as_ptr(),
-                (&raw mut (*info).FileName).cast::<u16>(),
-                wide.len(),
-            );
-            SetFileInformationByHandle(
-                HANDLE(file.as_raw_handle()),
-                FileRenameInfo,
-                info.cast(),
-                (buffer.len() * 8).try_into()?,
-            )
-        }
-        .with_context(|| {
-            format!(
-                "publishing {} (partial download kept at {})",
-                self.destination.display(),
-                self.path.display()
-            )
-        })
+        crate::local_files::rename_by_handle(&file, self.destination.as_os_str(), overwrite)
+            .with_context(|| {
+                format!(
+                    "publishing {} (partial download kept at {})",
+                    self.destination.display(),
+                    self.path.display()
+                )
+            })
     }
 
     pub(super) fn discard(self, file: File) -> Result<()> {

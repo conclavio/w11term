@@ -879,7 +879,7 @@ enum JobStage {
     Ordinary,
     ResumableDownload,
     DirectoryDownload {
-        staging: Option<tempfile::TempDir>,
+        staging: Option<directory::StagedDirectory>,
         deadline: Instant,
     },
     DirectoryUpload(upload_directory::UploadState),
@@ -906,7 +906,7 @@ enum JobStage {
 }
 
 impl JobStage {
-    fn take_directory(&mut self) -> Option<tempfile::TempDir> {
+    fn take_directory(&mut self) -> Option<directory::StagedDirectory> {
         match self {
             Self::DirectoryDownload { staging, .. } => staging.take(),
             _ => None,
