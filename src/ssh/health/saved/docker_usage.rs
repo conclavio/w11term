@@ -153,16 +153,32 @@ impl From<&ContainerUsage> for Reading {
             cpu_basis_points: reading.cpu_basis_points(),
             memory_used_bytes: reading.memory_used_bytes(),
             memory_limit_basis_points: reading.memory_basis_points(),
-            memory_display: reading.memory.clone(),
-            network_display: reading.network.clone(),
-            block_io_display: reading.block_io.clone(),
-            tasks: reading.pids.parse().ok(),
+            memory_display: reading.memory_display().into_owned(),
+            network_display: reading.network_display().into_owned(),
+            block_io_display: reading.block_io_display().into_owned(),
+            tasks: reading.tasks(),
         }
     }
 }
 
 pub fn format_percent(basis_points: u64) -> String {
     format!("{}.{:02}%", basis_points / 100, basis_points % 100)
+}
+
+pub fn usage_display(text: &str) -> &str {
+    if matches!(text.trim(), "" | "--" | "-- / --") {
+        "Unavailable"
+    } else {
+        text
+    }
+}
+
+pub fn format_memory_usage(display: &str, limit_usage: Option<u64>) -> String {
+    let display = usage_display(display);
+    match limit_usage {
+        Some(limit_usage) => format!("{display} ({})", format_percent(limit_usage)),
+        None => display.into(),
+    }
 }
 
 impl Report {
@@ -310,17 +326,47 @@ mod tests {
     }
 
     #[test]
-    fn serializes_unknown_metrics_without_inventing_zero_usage() {
+    fn serializes_partial_readings_without_inventing_zero_memory() -> Result<()> {
+        let id = "a".repeat(64);
         let reading = serde_json::from_value(json!({
-            "ID": "a".repeat(64), "CPUPerc": "0.00%", "MemUsage": "-- / 128MiB",
-            "MemPerc": "--", "NetIO": "--", "BlockIO": "--", "PIDs": "--"
-        }))
-        .unwrap();
-        let encoded = serde_json::to_value(Reading::from(&reading)).unwrap();
-        assert_eq!(encoded["cpu_basis_points"], 0);
-        assert!(encoded["memory_used_bytes"].is_null());
-        assert!(encoded["memory_limit_basis_points"].is_null());
-        assert!(encoded["tasks"].is_null());
+            "ID": id, "CPUPerc": "0.00%", "MemUsage": "0B / 0B", "MemPerc": "0.00%",
+            "NetIO": "--", "BlockIO": null, "PIDs": "3"
+        }))?;
+        let report = Report::new(
+            Endpoint {
+                host: "docker.example".into(),
+                user: "test".into(),
+                port: 22,
+            },
+            DateTime::from_timestamp(0, 0).unwrap().fixed_offset(),
+            false,
+            Scope::default(),
+            Sort::Cpu,
+            vec![Row {
+                id,
+                name: "worker".into(),
+                usage: Some(Reading::from(&reading)),
+            }],
+        );
+        let mut written = Vec::new();
+        report.write(&mut written)?;
+        let encoded: serde_json::Value = serde_json::from_slice(&written)?;
+        assert_eq!(encoded["schema_version"], 1);
+        assert_eq!(encoded["reported_containers"], 1);
+        let usage = &encoded["containers"][0]["usage"];
+        assert_eq!(usage["cpu_basis_points"], 0);
+        assert!(usage["memory_used_bytes"].is_null());
+        assert!(usage["memory_limit_basis_points"].is_null());
+        assert_eq!(usage["memory_display"], "Unavailable");
+        assert_eq!(usage["network_display"], "Unavailable");
+        assert_eq!(usage["block_io_display"], "Unavailable");
+        assert_eq!(usage["tasks"], 3);
+        let read = Report::parse(&written)?;
+        let reading = read.containers[0].usage.as_ref().unwrap();
+        assert_eq!(Sort::Cpu.saved_value(reading), Some(0));
+        assert_eq!(Sort::Memory.saved_value(reading), None);
+        assert_eq!(Sort::MemoryLimit.saved_value(reading), None);
+        Ok(())
     }
 
     #[test]

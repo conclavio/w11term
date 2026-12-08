@@ -1,7 +1,7 @@
 use super::{docker_usage_poll::Poll, inspection, *};
 use chrono::{DateTime, Local};
 use std::collections::VecDeque;
-use w11term::ssh::health::saved::docker_usage::format_percent;
+use w11term::ssh::health::saved::docker_usage::{format_memory_usage, format_percent};
 use w11term::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS};
 
 #[derive(Clone, Copy)]
@@ -100,16 +100,17 @@ impl Usage {
             let time = sampled_at.format("%Y-%m-%d %H:%M:%S %:z");
             lines.push(format!("{label} · {time}"));
             if let Some(usage) = sample {
-                let memory = match usage.memory_percent.as_str() {
-                    "--" => usage.memory.clone(),
-                    percent => format!("{} ({percent})", usage.memory),
-                };
+                let memory =
+                    format_memory_usage(&usage.memory_display(), usage.memory_basis_points());
+                let tasks = usage
+                    .tasks()
+                    .map_or_else(|| "Unavailable".into(), |tasks| tasks.to_string());
                 lines.extend([
-                    format!("CPU · {}", usage.cpu),
+                    format!("CPU · {}", usage.cpu_display()),
                     format!("Memory · {memory}"),
-                    format!("Network received / sent · {}", usage.network),
-                    format!("Block I/O read / written · {}", usage.block_io),
-                    format!("Processes and threads · {}", usage.pids),
+                    format!("Network received / sent · {}", usage.network_display()),
+                    format!("Block I/O read / written · {}", usage.block_io_display()),
+                    format!("Processes and threads · {tasks}"),
                 ]);
             } else {
                 lines.push("No usage reported for this container".into());
@@ -471,6 +472,28 @@ mod usage_history_tests {
     fn shows_multicore_percentages_without_clamping() {
         assert_eq!(format_percent(0), "0.00%");
         assert_eq!(format_percent(21_875), "218.75%");
+    }
+
+    #[test]
+    fn partially_reported_usage_adds_cpu_without_a_false_memory_point() {
+        let mut counters = serde_json::json!({
+            "ID": "a".repeat(64), "CPUPerc": "30.00%", "PIDs": "3",
+            "MemUsage": "32MiB / 256MiB", "MemPerc": "12.50%"
+        });
+        let complete = serde_json::from_value(counters.clone()).unwrap();
+        counters["CPUPerc"] = serde_json::json!("75.00%");
+        counters["MemUsage"] = serde_json::json!("0B / 0B");
+        counters["MemPerc"] = serde_json::json!("0.00%");
+        let partial = serde_json::from_value(counters).unwrap();
+        let start = Instant::now();
+        let time = Local::now();
+        let next = time + chrono::TimeDelta::seconds(HISTORY_INTERVAL.as_secs() as i64);
+        let mut history = UsageHistory::default();
+        history.push(start, time, Some(&complete));
+        history.push(start + HISTORY_INTERVAL, next, Some(&partial));
+        assert_eq!(history.peak(UsageMetric::Cpu), Some((7500, next)));
+        assert_eq!(history.peak(UsageMetric::Memory), Some((1250, time)));
+        assert_eq!(history.samples[1].unwrap().values, [Some(7500), None]);
     }
 
     #[test]

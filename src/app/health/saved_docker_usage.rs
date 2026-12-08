@@ -5,7 +5,8 @@ use w11term::{
     diagnostic_history::Kind,
     ssh::health::saved::{
         docker_usage::{
-            Archive, ArchiveView, Recording, Report, Row, Selection, Sort, format_percent,
+            Archive, ArchiveView, Recording, Report, Row, Selection, Sort, format_memory_usage,
+            format_percent, usage_display,
         },
         history::format_sample_time,
     },
@@ -398,8 +399,8 @@ fn append_usage_rows(
             let tasks = reading.tasks.map_or_else(|| "Unavailable".into(), |tasks| tasks.to_string());
             caption(&format!(
                 "Network received / sent · {}\nBlock I/O read / written · {}\nProcesses and threads · {tasks}",
-                diagnostics::safe_text(&reading.network_display),
-                diagnostics::safe_text(&reading.block_io_display),
+                diagnostics::safe_text(usage_display(&reading.network_display)),
+                diagnostics::safe_text(usage_display(&reading.block_io_display)),
             )).into()
         });
         let body = StackPanel::new().spacing(2.0).children((
@@ -435,13 +436,9 @@ fn usage_summary(row: &Row) -> String {
             let cpu = reading
                 .cpu_basis_points
                 .map_or_else(|| "Unavailable".into(), format_percent);
-            let memory = reading
-                .memory_limit_basis_points
-                .map_or_else(|| "Unavailable".into(), format_percent);
-            format!(
-                "CPU {cpu} · Memory {} ({memory})",
-                diagnostics::safe_text(&reading.memory_display)
-            )
+            let memory =
+                format_memory_usage(&reading.memory_display, reading.memory_limit_basis_points);
+            format!("CPU {cpu} · Memory {}", diagnostics::safe_text(&memory))
         },
     )
 }

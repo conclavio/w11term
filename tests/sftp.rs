@@ -1356,10 +1356,32 @@ impl server::Handler for Peer {
             } else {
                 "23.75%"
             };
-            let usage = json!({
+            let mut usage = json!({
                 "ID": id, "CPUPerc": cpu, "MemUsage": "32MiB / 256MiB", "MemPerc": "12.50%",
                 "NetIO": "20kB / 5kB", "BlockIO": "9kB / 3kB", "PIDs": "7"
             });
+            let fields = usage
+                .as_object_mut()
+                .expect("Docker stats fixture is an object");
+            match mode.as_str() {
+                "missing-cpu" => {
+                    fields.remove("CPUPerc");
+                }
+                "missing-memory" => {
+                    fields.insert("MemUsage".into(), json!("0B / 0B"));
+                    fields.insert("MemPerc".into(), json!("0.00%"));
+                }
+                "missing-network-io" => {
+                    fields.insert("NetIO".into(), json!("--"));
+                }
+                "missing-block-io" => {
+                    fields.remove("BlockIO");
+                }
+                "missing-tasks" => {
+                    fields.insert("PIDs".into(), json!("--"));
+                }
+                _ => {}
+            }
             s.data(c, serde_json::to_vec(&usage)?)?;
             s.exit_status_request(c, 0)?;
             s.eof(c)?;
