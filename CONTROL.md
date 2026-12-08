@@ -330,6 +330,8 @@ Each entry’s `label` is its launch label and `title` is the application-report
 
 Each entry also has a `label` and `status`. Available sessions report `title`, `cols`, `rows`, `connection_generation`, and `prompt`. An unavailable session retains its IDs and flags and reports an `error`. Prompts expose public challenge metadata only. The connection generation increases after each new SSH login. `get-text.result` adds `generation`, `lines`, `text`, and `alternate_screen`. Screenshot replies contain `pane`, `generation`, absolute `path`, `width`, and `height` in pixels.
 
+For an SSH authentication prompt, `prompt.question.endpoint` identifies the server requesting the credentials, including a jump host when applicable. It includes the numeric `port`, display-safe `host`, bounded display `account`, and the boolean `additional_factor`. Use these fields to identify the prompt. The `name` string remains available for display.
+
 Available SSH entries also report the current `ssh_connection` and
 `restart_token` using the same fields as `events`. One `list` request can
 show the lifecycle state of all SSH panes in a process.

@@ -2033,8 +2033,12 @@ impl TerminalApp {
                 TextBlock::new().text(format!("{algorithm}\n{fingerprint}")).text_wrapping(TextWrapping::Wrap).into(),
                 TextBlock::new().text("Verify this fingerprint with the server owner. Accepting saves it in your OpenSSH known_hosts file.").text_wrapping(TextWrapping::Wrap).into(),
             ]),
-            Question::Authentication{name,instructions,challenges}=> {
-                let mut children:Vec<View>=vec![TextBlock::new().text(instructions).text_wrapping(TextWrapping::Wrap).into()];
+            Question::Authentication{endpoint,instructions,challenges,..}=> {
+                let mut children:Vec<View>=vec![
+                    TextBlock::new().text(format!("Server · {}", endpoint.address())).text_wrapping(TextWrapping::Wrap).into(),
+                    TextBlock::new().text(format!("Account · {}", endpoint.account())).text_wrapping(TextWrapping::Wrap).into(),
+                    TextBlock::new().text(instructions).text_wrapping(TextWrapping::Wrap).into(),
+                ];
                 for (index,challenge) in challenges.iter().enumerate(){
                     children.push(TextBlock::new().text(&challenge.label).text_wrapping(TextWrapping::Wrap).into());
                     let value=tab.answers.get(index).map_or("",|v|v.as_str());
@@ -2044,7 +2048,8 @@ impl TerminalApp {
                         PasswordBox::new().password(value).automation_name(&challenge.label).password_reveal_mode(PasswordRevealMode::Hidden).on_password_changed(context.callback(move |value|Message::PromptEdit(id,prompt_id,index,value))).into()
                     });
                 }
-                (if name.is_empty(){"SSH authentication".into()}else{name.clone()},"Sign in",children)
+                let heading = if endpoint.additional_factor() { "Verify SSH sign-in" } else { "SSH sign-in" };
+                (heading.into(),"Sign in",children)
             }
             Question::IdentityPassphrase { identity, retry } => {
                 let instructions = if *retry {
@@ -9661,7 +9666,7 @@ impl TerminalApp {
         });
     }
     fn player_smoke_step(&mut self, step: u8, context: &ComponentContext<Self>) {
-        use w11term::prompts::{Answer, Challenge, Question};
+        use w11term::prompts::{Answer, AuthenticationEndpoint, Challenge, Question};
         eprintln!("Player UI smoke step {step}");
         match step {
             0 | 2 => {
@@ -9669,9 +9674,46 @@ impl TerminalApp {
                     panic!()
                 };
                 let prompts = tab.session.prompts.clone();
-                context.spawn_background(move |_|{let question=if step==0{Question::HostKey{host:"loopback.test".into(),port:22,host_key_alias:None,algorithm:"ssh-ed25519".into(),fingerprint:"SHA256:test-fingerprint".into()}}else{Question::Authentication{name:"MFA test".into(),instructions:"Isolated native prompt test".into(),challenges:vec![Challenge{label:"Account".into(),echo:true},Challenge{label:"Password".into(),echo:false}]}};
-                    let answer=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(prompts.ask(question)).unwrap();
-                    if step==0{assert!(matches!(answer,Answer::Trust(true)));}else{assert!(matches!(answer,Answer::Authentication(ref v)if v.len()==2&&v[0].as_str()=="pilot"&&v[1].as_str()=="secret"));}Message::Smoke(step+2)
+                context.spawn_background(move |_| {
+                    let question = if step == 0 {
+                        Question::HostKey {
+                            host: "loopback.test".into(),
+                            port: 22,
+                            host_key_alias: None,
+                            algorithm: "ssh-ed25519".into(),
+                            fingerprint: "SHA256:test-fingerprint".into(),
+                        }
+                    } else {
+                        Question::authentication(
+                            AuthenticationEndpoint::new("loopback.test", 22, "pilot", true),
+                            "Isolated native prompt test".into(),
+                            vec![
+                                Challenge {
+                                    label: "Account".into(),
+                                    echo: true,
+                                },
+                                Challenge {
+                                    label: "Password".into(),
+                                    echo: false,
+                                },
+                            ],
+                        )
+                    };
+                    let answer = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap()
+                        .block_on(prompts.ask(question))
+                        .unwrap();
+                    if step == 0 {
+                        assert!(matches!(answer, Answer::Trust(true)));
+                    } else {
+                        assert!(
+                            matches!(answer, Answer::Authentication(ref v) if v.len() == 2
+                            && v[0].as_str() == "pilot" && v[1].as_str() == "secret")
+                        );
+                    }
+                    Message::Smoke(step + 2)
                 });
                 context.spawn_background(move |_| {
                     std::thread::sleep(Duration::from_millis(500));
