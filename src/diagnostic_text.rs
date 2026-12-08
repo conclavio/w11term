@@ -23,7 +23,7 @@ pub fn approval_text_preview(text: &str, max_chars: usize) -> String {
     let mut remaining = max_chars;
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        let needs_escape = c == '\\' || approval_requires_escape(c) || layout_control(c);
+        let needs_escape = c == '\\' || approval_requires_escape(c);
         let escape = needs_escape.then(|| c.escape_default());
         let width = escape.as_ref().map_or(1, ExactSizeIterator::len);
         let ellipsis = usize::from(chars.peek().is_some());
@@ -43,12 +43,14 @@ pub fn approval_text_preview(text: &str, max_chars: usize) -> String {
     preview
 }
 
-fn approval_requires_escape(c: char) -> bool {
+pub(crate) fn approval_requires_escape(c: char) -> bool {
     static FORMAT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"[\p{Cf}\p{Default_Ignorable_Code_Point}]")
             .expect("fixed Unicode approval character class")
     });
-    c.is_control() || (!c.is_ascii() && FORMAT.is_match(c.encode_utf8(&mut [0; 4])))
+    c.is_control()
+        || layout_control(c)
+        || (!c.is_ascii() && FORMAT.is_match(c.encode_utf8(&mut [0; 4])))
 }
 
 pub(crate) fn escape_display(text: &str, escape_other: impl Fn(char) -> bool) -> String {
