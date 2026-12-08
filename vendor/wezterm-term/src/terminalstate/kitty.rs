@@ -100,6 +100,13 @@ impl PlacementSelection {
 }
 
 #[derive(Debug, Default)]
+struct PhysicalKeys {
+    screen_revision: Option<u64>,
+    retained: HashSet<Key>,
+    visible: HashSet<Key>,
+}
+
+#[derive(Debug, Default)]
 pub struct KittyImageState {
     accumulator: Vec<KittyImage>,
     max_image_id: u32,
@@ -113,6 +120,7 @@ pub struct KittyImageState {
     // Cell attachments carry an occurrence token, independent of a client's p=.
     named_placements: HashMap<(u32, u32), Key>,
     placements: HashMap<Key, PhysicalPlacement>,
+    physical_keys: PhysicalKeys,
     playback: HashMap<u32, Playback>,
     projected: HashMap<Key, ProjectedPlacement>,
     history_anchors: std::sync::Mutex<placement::HistoryAnchors>,
@@ -220,7 +228,9 @@ impl KittyImageState {
     fn discard_placements(&mut self, keys: &HashSet<Key>) {
         self.named_placements.retain(|_, key| !keys.contains(key));
         for key in keys {
-            self.placements.remove(key);
+            if self.placements.remove(key).is_some() {
+                self.physical_keys.screen_revision = None;
+            }
             self.projected.remove(key);
             if let Some(img) = self.anonymous_data.remove(key) {
                 let freed = img.len() + self.indexed.remove(&img);
@@ -229,7 +239,14 @@ impl KittyImageState {
         }
     }
 
-    fn physical_keys(&self, screen: &crate::Screen) -> (HashSet<Key>, HashSet<Key>) {
+    fn refresh_physical_keys(&mut self, screen: &crate::Screen) {
+        // A single parser batch can edit cells without advancing the terminal
+        // sequence number. Reuse the exact scan only until a grid edit or a
+        // change to the physical placement table.
+        let screen_revision = Some(screen.kitty_grid_revision);
+        if self.physical_keys.screen_revision == screen_revision {
+            return;
+        }
         let mut retained = HashSet::new();
         let mut visible = HashSet::new();
         if let Some(oldest) = self.placements.values().map(|p| p.created).min() {
@@ -250,11 +267,16 @@ impl KittyImageState {
                 }
             }
         }
-        (retained, visible)
+        self.physical_keys = PhysicalKeys {
+            screen_revision,
+            retained,
+            visible,
+        };
     }
 
     fn reclaim_missing(&mut self, screen: &crate::Screen, placing: Option<u32>) {
-        let (retained, _) = self.physical_keys(screen);
+        self.refresh_physical_keys(screen);
+        let retained = &self.physical_keys.retained;
         let mut missing: HashSet<_> = self
             .placements
             .keys()
@@ -506,6 +528,7 @@ impl TerminalState {
                     data,
                 },
             );
+            self.kitty_img.physical_keys.screen_revision = None;
         }
         if let Some(p) = wire_placement {
             self.kitty_img.named_placements.insert((image_id, p), key);
@@ -842,7 +865,8 @@ impl TerminalState {
     fn kitty_delete(&mut self, what: KittyImageDelete) {
         let (mut keys, mut free_ids): (HashSet<Key>, HashSet<u32>) = match what {
             KittyImageDelete::All { delete } => {
-                let (retained, mut visible) = self.visible_kitty_keys();
+                let mut visible = self.visible_kitty_keys();
+                let retained = &self.kitty_img.physical_keys.retained;
                 let release = visible
                     .iter()
                     .map(|key| key.0)
@@ -1039,7 +1063,7 @@ impl TerminalState {
     }
 
     fn kitty_delete_selection(
-        &self,
+        &mut self,
         selection: Option<PlacementSelection>,
         delete: bool,
     ) -> (HashSet<Key>, HashSet<u32>) {
@@ -1097,7 +1121,7 @@ impl TerminalState {
     }
 
     fn kitty_selected_for_deletion(
-        &self,
+        &mut self,
         mut keys: HashSet<Key>,
         delete: bool,
     ) -> (HashSet<Key>, HashSet<u32>) {
@@ -1117,7 +1141,8 @@ impl TerminalState {
                 .copied()
                 .collect();
             if !siblings.is_empty() {
-                let (retained, _) = self.kitty_img.physical_keys(self.screen());
+                self.kitty_img.refresh_physical_keys(&self.screen);
+                let retained = &self.kitty_img.physical_keys.retained;
                 keys.extend(siblings.into_iter().filter(|key| !retained.contains(key)));
             }
         }
@@ -1177,21 +1202,22 @@ impl TerminalState {
         });
     }
 
-    fn visible_kitty_keys(&self) -> (HashSet<Key>, HashSet<Key>) {
+    fn visible_kitty_keys(&mut self) -> HashSet<Key> {
+        self.kitty_img.refresh_physical_keys(&self.screen);
+        let mut visible = self.kitty_img.physical_keys.visible.clone();
         let screen = self.screen();
-        let (retained, mut visible) = self.kitty_img.physical_keys(screen);
         self.find_kitty_relatives(
             &mut visible,
             screen.phys_row(0)..screen.scrollback_rows(),
             0..screen.physical_cols,
             None,
         );
-        (retained, visible)
+        visible
     }
 
     pub(super) fn clear_visible_kitty_images(&mut self) {
         if self.kitty_img.placement_count() != 0 {
-            let (_, mut visible) = self.visible_kitty_keys();
+            let mut visible = self.visible_kitty_keys();
             self.kitty_img
                 .collect_kitty_dependents(&mut visible, &mut HashSet::new());
             self.detach_kitty_cells(&visible);

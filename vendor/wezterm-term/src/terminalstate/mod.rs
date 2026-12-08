@@ -257,11 +257,13 @@ impl Deref for ScreenOrAlt {
 
 impl DerefMut for ScreenOrAlt {
     fn deref_mut(&mut self) -> &mut Screen {
-        if self.alt_screen_is_active {
+        let active = if self.alt_screen_is_active {
             &mut self.alt_screen
         } else {
             &mut self.screen
-        }
+        };
+        active.kitty_grid_changed();
+        active
     }
 }
 
@@ -316,6 +318,8 @@ impl ScreenOrAlt {
     // use case needs to know to invalidate its cache, so we mark those rows
     // as dirty.
     fn dirty_top_phys_rows(&mut self, seqno: SequenceNo) {
+        // Kitty lookup also filters retained lines by their change sequence.
+        self.screen.kitty_grid_changed();
         let num_rows = self.screen.physical_rows;
         for line_idx in 0..num_rows {
             self.screen
