@@ -693,6 +693,9 @@ Use `--dry-run` to validate the same request and return `window_id`,
 `tab_id`, and a `plan` containing the command, effective dispatch policy,
 and recipients in planned dispatch order. When a canary is configured
 for the run, it is first, followed by the other panes in argument order.
+`plan.command` preserves the original text. When it contains invisible
+characters or backslashes, `plan.command_preview` shows their escapes for
+human review.
 A preview creates no run, recording, or output alert and sends no bytes.
 The real submission revalidates the live roster and prompt state and
 opens any requested recording file.
