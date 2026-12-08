@@ -13,14 +13,13 @@ use windows::{
     Win32::{
         Foundation::{HANDLE, HLOCAL, LocalFree},
         Security::{
-            Authorization::{
-                ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo,
-                SE_FILE_OBJECT,
-            },
-            DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+            ACCESS_ALLOWED_ACE, ACE_HEADER,
+            Authorization::{ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT},
+            DACL_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorControl, INHERITED_ACE,
+            PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
         },
-        Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL},
-        System::Threading::CREATE_NO_WINDOW,
+        Storage::FileSystem::{FILE_ALL_ACCESS, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL},
+        System::{SystemServices::ACCESS_ALLOWED_ACE_TYPE, Threading::CREATE_NO_WINDOW},
     },
     core::PWSTR,
 };
@@ -283,52 +282,61 @@ fn scratch_files_inherit_private_windows_permissions() -> Result<()> {
         .access_mode(READ_CONTROL.0)
         .open(payload)?;
     let user = crate::control::security::current_user_sid()?;
-    let user_rule = format!(";;;{user})");
-
-    let run_acl = dacl_text(&workspace.run)?;
-    assert!(run_acl.starts_with("D:P"), "{run_acl}");
-    let file_acl = dacl_text(&payload)?;
-    assert!(file_acl.contains(";ID;"), "{file_acl}");
-    for acl in [run_acl, file_acl] {
-        let rules = acl.split('(').skip(1).collect::<Vec<_>>();
-        assert!(!rules.is_empty(), "{acl}");
-        assert!(
-            rules
-                .iter()
-                .all(|rule| rule.ends_with(";;;SY)") || rule.ends_with(&user_rule)),
-            "{acl}"
-        );
-    }
+    let mut allowed = ["S-1-5-18".to_owned(), user];
+    allowed.sort();
+    assert_eq!(dacl_trustees(&workspace.run, true, false)?, allowed);
+    assert_eq!(dacl_trustees(&payload, false, true)?, allowed);
     Ok(())
 }
 
-fn dacl_text(file: &fs::File) -> Result<String> {
+struct LocalAllocation(HLOCAL);
+
+impl Drop for LocalAllocation {
+    fn drop(&mut self) {
+        unsafe { LocalFree(Some(self.0)) };
+    }
+}
+
+fn dacl_trustees(file: &fs::File, protected: bool, inherited: bool) -> Result<Vec<String>> {
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
-    let mut text = PWSTR::null();
-    let converted = unsafe {
+    let mut acl = std::ptr::null_mut();
+    unsafe {
         GetSecurityInfo(
             HANDLE(file.as_raw_handle()),
             SE_FILE_OBJECT,
             DACL_SECURITY_INFORMATION,
             None,
             None,
-            None,
+            Some(&mut acl),
             None,
             Some(&mut descriptor),
         )
         .ok()?;
-        let result = ConvertSecurityDescriptorToStringSecurityDescriptorW(
-            descriptor,
-            1,
-            DACL_SECURITY_INFORMATION,
-            &mut text,
-            None,
-        );
-        LocalFree(Some(HLOCAL(descriptor.0)));
-        result
-    };
-    converted?;
-    let result = unsafe { text.to_string() };
-    unsafe { LocalFree(Some(HLOCAL(text.0.cast()))) };
-    Ok(result?)
+    }
+    // The ACL and its ACEs are borrowed from this descriptor.
+    let _descriptor = LocalAllocation(HLOCAL(descriptor.0));
+    ensure!(!acl.is_null(), "Expected a discretionary ACL");
+    let mut control = 0;
+    let mut revision = 0;
+    unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision)? };
+    assert_eq!(control & SE_DACL_PROTECTED.0 != 0, protected);
+
+    let mut trustees = Vec::new();
+    for index in 0..u32::from(unsafe { (*acl).AceCount }) {
+        let mut raw = std::ptr::null_mut();
+        unsafe { GetAce(acl, index, &mut raw)? };
+        let header = unsafe { &*raw.cast::<ACE_HEADER>() };
+        assert_eq!(u32::from(header.AceType), ACCESS_ALLOWED_ACE_TYPE);
+        assert!(usize::from(header.AceSize) >= size_of::<ACCESS_ALLOWED_ACE>());
+        let ace = unsafe { &*raw.cast::<ACCESS_ALLOWED_ACE>() };
+        assert_eq!(u32::from(header.AceFlags) & INHERITED_ACE.0 != 0, inherited);
+        assert_eq!(ace.Mask, FILE_ALL_ACCESS.0);
+        let sid = PSID(unsafe { raw.byte_add(std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart)) });
+        let mut text = PWSTR::null();
+        unsafe { ConvertSidToStringSidW(sid, &mut text)? };
+        let _text = LocalAllocation(HLOCAL(text.0.cast()));
+        trustees.push(unsafe { text.to_string()? });
+    }
+    trustees.sort();
+    Ok(trustees)
 }
