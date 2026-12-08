@@ -1648,6 +1648,33 @@ fn visible_delete_removes_intersecting_placements_and_preserves_historical_refer
     }
 }
 
+#[test]
+fn visible_kitty_deletion_rechecks_a_row_restored_in_the_same_input_batch() {
+    let (mut t, _) = engine();
+    transmit_red(&mut t, 41);
+    place(&mut t, 41, 7, 1, 1, 1);
+    t.advance_bytes(b"\x1b[8;1H\r\n");
+    let archived = frame(&t, None, 1);
+    assert_eq!(archived.scroll_offset, 1);
+    assert_eq!(pixel(&archived, 0, 0, 41), RED);
+    assert_eq!(pixel(&frame(&t, None, 0), 0, 0, 41), None);
+
+    // The first deletion only observes the history-only placement. Restoring
+    // its row changes visibility without advancing the parser's sequence number.
+    let seqno = t.current_seqno();
+    t.advance_bytes(concat!(
+        "\x1b_Ga=d,d=a\x1b\\",
+        "\x1b[1+T",
+        "\x1b_Ga=d,d=A\x1b\\",
+    ));
+    assert_eq!(t.current_seqno(), seqno + 1);
+    assert_eq!(frame(&t, None, usize::MAX).scroll_offset, 0);
+    assert_eq!(pixel(&frame(&t, None, 0), 0, 0, 41), None);
+
+    place(&mut t, 41, 8, 2, 2, 1);
+    assert_eq!(pixel(&frame(&t, None, 0), 1, 1, 41), None);
+}
+
 #[tokio::test]
 async fn id_range_deletes_both_endpoints_and_releases_only_matching_images() {
     for (selector, redisplay) in [('r', RED), ('R', None)] {
@@ -1741,6 +1768,38 @@ fn deleting_on_the_alternate_screen_preserves_the_primary_image_with_the_same_id
         );
         assert_eq!(pixel(&restored, 1, 1, 41), RED, "{delete}: primary data");
     }
+}
+
+#[test]
+fn kitty_visible_deletion_does_not_reuse_the_other_screens_history_scan() {
+    let (mut t, _) = engine();
+    transmit_red(&mut t, 41);
+    place(&mut t, 41, 7, 1, 1, 1);
+    t.advance_bytes(b"\x1b[8;1H\r\n\x1b[?47h");
+    t.advance_bytes(b"\x1b_Ga=t,i=41,f=32,s=1,v=1,q=2;AAD//w==\x1b\\");
+    place(&mut t, 41, 7, 2, 3, 1);
+    assert_eq!(pixel(&frame(&t, None, 0), 2, 1, 41), Some([0, 0, 255, 255]));
+    t.advance_bytes(b"\x1b[?47l");
+    assert_eq!(pixel(&frame(&t, None, 1), 0, 0, 41), RED);
+
+    // DEC mode 47 preserves the inactive screen. The primary scan contains a
+    // retained placement but no visible one and is reused before the switch.
+    t.advance_bytes(concat!(
+        "\x1b_Ga=d,d=a\x1b\\",
+        "\x1b_Ga=d,d=a\x1b\\",
+        "\x1b[?47h",
+        "\x1b_Ga=d,d=A\x1b\\",
+    ));
+    assert!(t.is_alt_screen_active());
+    place(&mut t, 41, 8, 3, 4, 1);
+    let alternate = frame(&t, None, 0);
+    assert_eq!(pixel(&alternate, 2, 1, 41), None);
+    assert_eq!(pixel(&alternate, 3, 2, 41), None);
+
+    t.advance_bytes(b"\x1b[?47l");
+    assert_eq!(pixel(&frame(&t, None, 1), 0, 0, 41), RED);
+    place(&mut t, 41, 8, 3, 4, 1);
+    assert_eq!(pixel(&frame(&t, None, 0), 3, 2, 41), RED);
 }
 
 #[test]

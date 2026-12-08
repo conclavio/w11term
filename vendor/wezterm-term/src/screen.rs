@@ -72,6 +72,8 @@ pub struct Screen {
     command_output_revision: u64,
     /// Insertion rectangles are valid until a row is moved, reflowed or discarded.
     pub(crate) placement_row_revision: u64,
+    /// Invalidates cached Kitty tile lookups when cells or row coordinates can change.
+    pub(crate) kitty_grid_revision: u64,
     /// Identifies an explicit history erasure, which preserves surviving row coordinates.
     history_clear_count: u64,
     /// Start of the primary shell's current OSC 133 C/D output range.
@@ -148,6 +150,7 @@ impl Screen {
             row_epoch: Self::next_row_epoch(),
             command_output_revision: 0,
             placement_row_revision: 0,
+            kitty_grid_revision: 0,
             history_clear_count: 0,
             command_start: None,
             command_outputs: Vec::new(),
@@ -180,10 +183,15 @@ impl Screen {
     pub(crate) fn invalidate_visible_rows(&mut self) {
         self.row_epoch = Self::next_row_epoch();
         self.placement_rows_changed();
+        self.kitty_grid_changed();
     }
 
     pub(crate) fn placement_rows_changed(&mut self) {
         self.placement_row_revision = self.placement_row_revision.wrapping_add(1);
+    }
+
+    pub(crate) fn kitty_grid_changed(&mut self) {
+        self.kitty_grid_revision = self.kitty_grid_revision.wrapping_add(1);
     }
 
     pub fn row_epoch(&self) -> u64 {
@@ -683,6 +691,9 @@ impl Screen {
             {
                 self.clip_multicell_text(physical_cols, physical_rows, seqno);
             }
+        } else {
+            // A DPI-only resize still prunes and can replace retained rows.
+            self.kitty_grid_changed();
         }
 
         // pre-prune blank lines that range from the cursor position to the end of the display;
@@ -834,6 +845,7 @@ impl Screen {
     }
 
     pub(crate) fn reset_visible_line_renditions(&mut self, seqno: SequenceNo) {
+        self.kitty_grid_changed();
         let start = self.phys_row(0);
         for line in self.lines.iter_mut().skip(start) {
             if line_width_scale(line) > 1 {
