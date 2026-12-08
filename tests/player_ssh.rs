@@ -1233,9 +1233,15 @@ async fn keyboard_interactive_preserves_echo_flags_and_roundtrips_answers() {
 async fn first_trust_is_saved_known_host_skips_prompt_and_changed_key_fails() {
     let first = key();
     let fingerprint = first.public_key().fingerprint(HashAlg::Sha256).to_string();
+    let public = first.public_key().to_openssh().unwrap();
     let (port, _seen, server) = fixture(vec![first.clone(), first, key()]).await;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("known_hosts");
+    let existing = b"|2|AA==|AA== ssh-ed25519 unused\r\n\
+                     |1|%%%|AAA= ssh-ed25519 unused\n\
+                     @future-marker\n\
+                     # workstation comment \xff";
+    std::fs::write(&path, existing).unwrap();
     let prompts = Prompts::with_known_hosts(path.clone());
     let mut first = start(options(port, Authentication::None, None), prompts.clone());
     let question = prompt(&prompts).await;
@@ -1245,7 +1251,18 @@ async fn first_trust_is_saved_known_host_skips_prompt_and_changed_key_fails() {
     prompts.answer(question.id, Answer::Trust(true)).unwrap();
     connected(&mut first, 1).await;
     first.task.abort();
-    let saved = std::fs::read(&path).unwrap();
+    let mut saved = std::fs::read(&path).unwrap();
+    let learned = saved
+        .strip_prefix(existing.as_slice())
+        .expect("existing known_hosts bytes changed");
+    assert_eq!(
+        learned,
+        format!("\n[127.0.0.1]:{port} {public}\n").as_bytes()
+    );
+    // A non-UTF-8 comment on the matching record must also leave its key usable.
+    assert_eq!(saved.pop(), Some(b'\n'));
+    saved.extend_from_slice(b" old workstation \x80\n");
+    std::fs::write(&path, &saved).unwrap();
     let mut second = start(options(port, Authentication::None, None), prompts.clone());
     connected(&mut second, 1).await;
     assert!(prompts.current().is_none());
@@ -1466,6 +1483,81 @@ async fn revoked_key_fails_before_prompt_or_auth_even_with_an_explicit_pin() {
     }
     assert!(seen.try_recv().is_err());
     assert_eq!(std::fs::read_to_string(path).unwrap(), record);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revocation_added_while_first_trust_is_pending_stops_the_login() {
+    let server_key = key();
+    let public = server_key.public_key().to_openssh().unwrap();
+    let (port, mut seen, server) = fixture(vec![server_key]).await;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("known_hosts");
+    let existing = b"# older comment \xff\n";
+    std::fs::write(&path, existing).unwrap();
+    let prompts = Prompts::with_known_hosts(path.clone());
+    let mut target = options(port, Authentication::Password, None);
+    target.player.reconnect = false;
+    let client = start(target, prompts.clone());
+    let trust = prompt(&prompts).await;
+    assert!(matches!(trust.question, Question::HostKey { .. }));
+
+    let mut saved = existing.to_vec();
+    saved.extend_from_slice(format!("@revoked [127.0.0.1]:{port} {public}\n").as_bytes());
+    std::fs::write(&path, &saved).unwrap();
+    prompts.answer(trust.id, Answer::Trust(true)).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(5), client.task)
+        .await
+        .unwrap()
+        .unwrap()
+        .expect_err("accepted a newly revoked host");
+    assert!(
+        format!("{error:#}").contains("revoked in known_hosts line 2"),
+        "{error:#}"
+    );
+    assert!(prompts.current().is_none());
+    assert!(seen.try_recv().is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn malformed_matching_trust_rules_stop_before_password_auth_even_with_a_trusted_key() {
+    let server_key = key();
+    let public = server_key.public_key().to_openssh().unwrap();
+    let pin = server_key
+        .public_key()
+        .fingerprint(HashAlg::Sha256)
+        .to_string();
+    let (port, mut seen, server) = fixture(vec![server_key]).await;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("known_hosts");
+    let endpoint = format!("[127.0.0.1]:{port}");
+    for (marker, fields) in [
+        ("@cert-authority", "ssh-ed25519 !!!"),
+        ("@revoked", "ssh-ed25519"),
+    ] {
+        let saved = format!("{endpoint} {public}\n{marker} {endpoint} {fields}\n");
+        std::fs::write(&path, &saved).unwrap();
+        let prompts = Prompts::with_known_hosts(path.clone());
+        let mut target = options(port, Authentication::Password, Some(pin.clone()));
+        target.player.reconnect = false;
+        let mut client = start(target, prompts.clone());
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                result = &mut client.task => result.unwrap(),
+                _ = prompts.changed() => panic!("unexpected prompt with malformed {marker}: {:?}", prompts.current()),
+            }
+        }).await.unwrap();
+        let error = result.expect_err("accepted a malformed rule for this host");
+        assert!(
+            format!("{error:#}").contains("known_hosts line 2"),
+            "{marker}: {error:#}"
+        );
+        assert!(prompts.current().is_none());
+        assert!(seen.try_recv().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), saved.as_bytes());
+    }
     server.abort();
 }
 
