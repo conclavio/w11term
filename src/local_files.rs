@@ -1,11 +1,11 @@
 use anyhow::{Context, Result, ensure};
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::{File, OpenOptions},
     io,
-    mem::size_of,
+    mem::{align_of, offset_of, size_of},
     os::windows::{
-        ffi::OsStringExt,
+        ffi::{OsStrExt, OsStringExt},
         fs::{MetadataExt, OpenOptionsExt},
         io::{AsRawHandle, FromRawHandle},
     },
@@ -41,6 +41,44 @@ pub(crate) fn publish_new_directory(
             MOVE_FILE_FLAGS(0),
         )
     }
+}
+
+/// Rename exactly the supplied file handle to an absolute Windows destination.
+/// The handle must have DELETE access.
+pub(crate) fn rename_by_handle(file: &File, target: &OsStr, overwrite: bool) -> Result<()> {
+    ensure!(
+        Path::new(target).is_absolute(),
+        "Rename destination must be absolute"
+    );
+    let wide: Vec<_> = target.encode_wide().collect();
+    let name_bytes = size_of_val(wide.as_slice());
+    let length = u32::try_from(name_bytes).context("Rename destination is too long")?;
+    let bytes = offset_of!(FILE_RENAME_INFO, FileName) + name_bytes + size_of::<u16>();
+    const { assert!(align_of::<u64>() >= align_of::<FILE_RENAME_INFO>()) };
+    // Keep the variable-length Windows structure aligned and zero-terminated.
+    let words = bytes
+        .max(size_of::<FILE_RENAME_INFO>())
+        .div_ceil(size_of::<u64>());
+    let buffer_size =
+        u32::try_from(words * size_of::<u64>()).context("Rename destination is too long")?;
+    let mut buffer = vec![0u64; words];
+    let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    unsafe {
+        (*info).Anonymous.ReplaceIfExists = overwrite;
+        (*info).FileNameLength = length;
+        std::ptr::copy_nonoverlapping(
+            wide.as_ptr(),
+            (&raw mut (*info).FileName).cast::<u16>(),
+            wide.len(),
+        );
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileRenameInfo,
+            info.cast(),
+            buffer_size,
+        )?;
+    }
+    Ok(())
 }
 
 /// Open a regular file named by local data without following any reparse points.

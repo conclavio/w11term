@@ -3,15 +3,20 @@ use std::cmp::Ordering as CmpOrdering;
 use std::collections::BTreeSet;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use windows::{
-    Win32::Foundation::GENERIC_READ,
+    Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, GENERIC_READ,
+    },
     Win32::Globalization::{CSTR_EQUAL, CSTR_LESS_THAN, CompareStringOrdinal},
     Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ, FILE_WRITE_ATTRIBUTES,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
     },
 };
 
+mod publication;
 mod selection;
+use publication::Publication;
 pub use selection::SearchDownload;
 
 pub(super) const MAX_DEPTH: usize = 32;
@@ -79,6 +84,14 @@ fn pin_directory_for_download(
         } else {
             0
         };
+    open_pinned_directory(path, sharing, access)
+}
+
+fn open_pinned_directory(
+    path: &Path,
+    sharing: FILE_SHARE_MODE,
+    access: u32,
+) -> Result<std::fs::File> {
     let dir = std::fs::OpenOptions::new()
         .access_mode(access)
         .share_mode(sharing.0)
@@ -93,7 +106,7 @@ fn pin_directory_for_download(
 }
 
 pub(super) fn clean_up(
-    stage: tempfile::TempDir,
+    stage: StagedDirectory,
     sender: oneshot::Sender<JobResult>,
     result: JobResult,
 ) -> tokio::task::JoinHandle<()> {
@@ -101,7 +114,7 @@ pub(super) fn clean_up(
         let outcome = match stage.close() {
             Ok(()) => result,
             Err(error) => Err(format!(
-                "{}; could not remove the staged folder: {error}",
+                "{}; could not remove the staged folder: {error:#}",
                 result
                     .err()
                     .unwrap_or_else(|| "Folder download cancelled".into())
@@ -121,16 +134,133 @@ fn new_staged_file(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
-fn publish(stage: &tempfile::TempDir, destination: &Path) -> Result<()> {
-    let result = crate::local_files::publish_new_directory(stage.path(), destination);
-    if let Err(error) = result {
-        ensure!(
-            std::fs::symlink_metadata(destination).is_err(),
-            "local destination already exists"
-        );
-        return Err(error).context("publishing downloaded directory");
+pub(super) struct StagedDirectory {
+    temporary: tempfile::TempDir,
+    publication: Publication,
+}
+
+impl StagedDirectory {
+    fn new(parent: &Path) -> Result<Self> {
+        let pinned_parent = open_pinned_directory(
+            parent,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_READ_ATTRIBUTES.0,
+        )?;
+        let temporary = tempfile::Builder::new()
+            .prefix(".w11term-download-")
+            .tempdir_in(parent)?;
+        match Publication::bind(pinned_parent, temporary.path()) {
+            Ok(publication) => Ok(Self {
+                temporary,
+                publication,
+            }),
+            Err(error) => Err(error).with_context(|| {
+                format!(
+                    "Could not verify the staging directory at {}",
+                    temporary.keep().display()
+                )
+            }),
+        }
     }
-    Ok(())
+
+    fn path(&self) -> &Path {
+        self.temporary.path()
+    }
+
+    fn close(self) -> Result<()> {
+        if let Err(error) = self.publication.verify() {
+            return Err(error).with_context(|| {
+                format!(
+                    "Left the unverified staging path untouched at {}",
+                    self.temporary.keep().display()
+                )
+            });
+        }
+        let path = self.path().to_owned();
+        self.temporary
+            .close()
+            .with_context(|| format!("staging directory {}", path.display()))
+    }
+
+    fn recover(self, error: anyhow::Error) -> anyhow::Error {
+        let verified = self.publication.verify();
+        let path = self.temporary.keep();
+        let context = match verified {
+            Ok(()) => format!("Completed download kept at {}", path.display()),
+            Err(check) => format!(
+                "Left the unverified staging path untouched at {} ({check:#})",
+                path.display()
+            ),
+        };
+        error.context(context)
+    }
+}
+
+enum PublicationOutcome {
+    Published,
+    Cancelled,
+    Unpublished(anyhow::Error),
+}
+
+fn retryable_publication(error: &anyhow::Error) -> bool {
+    let hresult = error
+        .downcast_ref::<windows::core::Error>()
+        .map(|error| error.code());
+    let raw_error = error
+        .downcast_ref::<std::io::Error>()
+        .and_then(std::io::Error::raw_os_error);
+    // NTFS can report access denied for an open descendant of a directory.
+    [
+        ERROR_SHARING_VIOLATION,
+        ERROR_LOCK_VIOLATION,
+        ERROR_ACCESS_DENIED,
+    ]
+    .into_iter()
+    .any(|code| hresult == Some(code.to_hresult()) || raw_error == Some(code.0 as i32))
+}
+
+async fn publish(
+    stage: &StagedDirectory,
+    destination: &Path,
+    deadline: Instant,
+    cancel: Option<&TransferCancel>,
+) -> Result<PublicationOutcome> {
+    let retry_until = Instant::now() + Duration::from_secs(1);
+    loop {
+        if cancel.is_some_and(TransferCancel::is_cancelled) {
+            return Ok(PublicationOutcome::Cancelled);
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "folder download expired before publication"
+        );
+
+        let error = match stage.publication.publish(destination) {
+            Ok(()) => return Ok(PublicationOutcome::Published),
+            Err(error) => error,
+        };
+        let occupied = std::fs::symlink_metadata(destination).is_ok();
+        if cancel.is_some_and(TransferCancel::is_cancelled) {
+            return Ok(PublicationOutcome::Cancelled);
+        }
+        let now = Instant::now();
+        ensure!(now < deadline, "folder download expired before publication");
+        if occupied {
+            return Ok(PublicationOutcome::Unpublished(
+                error.context("local destination already exists"),
+            ));
+        }
+        if !retryable_publication(&error) || now >= retry_until {
+            return Ok(PublicationOutcome::Unpublished(
+                error.context("publishing downloaded directory"),
+            ));
+        }
+        // Keep the commit in this future so an interrupted job cannot publish later.
+        let wake = (now + Duration::from_millis(50))
+            .min(retry_until)
+            .min(deadline);
+        tokio::time::sleep_until(wake).await;
+    }
 }
 
 #[derive(Default)]
@@ -435,11 +565,7 @@ impl Engine {
             DownloadSource::Selection(selection) => selection.root().to_owned(),
         };
         report(progress, 0, None);
-        let stage = staging.insert(
-            tempfile::Builder::new()
-                .prefix(".w11term-download-")
-                .tempdir_in(&parent)?,
-        );
+        let stage = staging.insert(StagedDirectory::new(&parent)?);
         download.count.directories = 1;
         match &source {
             DownloadSource::Entire(_) => download.directory(&root, stage.path(), 0).await?,
@@ -448,17 +574,17 @@ impl Engine {
             }
         }
         let count = download.count;
-        if cancel.is_some_and(TransferCancel::is_cancelled) {
-            return Ok(cancelled_transfer(&local, remote, count.bytes, false));
+        match publish(stage, &destination, *deadline, cancel).await? {
+            PublicationOutcome::Published => {
+                let _ = staging.take().unwrap().temporary.keep();
+            }
+            PublicationOutcome::Cancelled => {
+                return Ok(cancelled_transfer(&local, remote, count.bytes, false));
+            }
+            PublicationOutcome::Unpublished(error) => {
+                return Err(staging.take().unwrap().recover(error));
+            }
         }
-        // Keep the no-replace commit in this future; an expired/disconnected job
-        // must never leave a detached blocking task that publishes it later.
-        ensure!(
-            Instant::now() < *deadline,
-            "folder download expired before publication"
-        );
-        publish(stage, &destination)?;
-        let _ = staging.take().unwrap().keep();
         Ok(
             json!({"local":local,"remote":remote,"files":count.files,"directories":count.directories,
             "skipped":count.skipped,"bytes_transferred":count.bytes}),
@@ -532,6 +658,9 @@ pub(crate) fn valid_component(name: &str) -> bool {
 }
 
 #[cfg(test)]
+mod publication_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
@@ -539,7 +668,7 @@ mod tests {
     #[tokio::test]
     async fn interrupted_download_cleans_up_even_while_a_staged_write_handle_survives() {
         let parent = tempfile::tempdir().unwrap();
-        let stage = tempfile::tempdir_in(parent.path()).unwrap();
+        let stage = StagedDirectory::new(parent.path()).unwrap();
         let path = stage.path().join("sub");
         std::fs::create_dir(&path).unwrap();
         let mut disk_handle = new_staged_file(&path.join("data")).unwrap();
