@@ -2,6 +2,7 @@ use super::*;
 use diagnostics::DeploymentInput;
 use file_drawer::folder_picker::{FolderSource, Scope as SftpFolderScope};
 use host_groups::WindowRunScope;
+use w11term::diagnostic_text::approval_multiline_text;
 use w11term::shortcuts::BINDINGS;
 use w11term::terminal::BookmarkScreen;
 
@@ -1315,7 +1316,7 @@ impl TerminalApp {
         self.recent_group_commands(group, query, fuzzy)
             .map(|(submission, command)| Row {
                 id: CommandId::GroupRecentCommand(group, submission),
-                label: command.into(),
+                label: approval_multiline_text(command),
                 chord: String::new(),
                 enabled: true,
             })

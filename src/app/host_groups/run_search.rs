@@ -75,7 +75,7 @@ impl TerminalApp {
                     rank,
                     Row {
                         id: CommandId::GroupRun(group, run),
-                        label: format!("Run {run} · {label}"),
+                        label: format!("Run {run} · {}", approval_multiline_text(label)),
                         chord: String::new(),
                         enabled: true,
                     },
@@ -139,6 +139,7 @@ impl TerminalApp {
                 }) else {
                     continue;
                 };
+                let command = run.content.display_label();
                 let label = if alert.is_some() {
                     format!("{title} · Run {} · {host} · {rule} · {command}", run.id)
                 } else {

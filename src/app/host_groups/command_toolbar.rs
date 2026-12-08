@@ -5,6 +5,30 @@ const SAVED: &str = "Saved commands…";
 const SAVE: &str = "Save as command…";
 const SEND_ALERT: &str = "Send with alert…";
 
+pub(super) fn command_preview(text: &str, always_show: bool) -> View {
+    let shown = approval_multiline_text(text);
+    let escapes = shown != text;
+    if !always_show && !escapes {
+        return View::empty();
+    }
+    StackPanel::new().spacing(3.0).children((
+        if escapes {
+            TextBlock::new()
+                .text("Invisible characters and backslashes are shown as escapes.")
+                .text_wrapping(TextWrapping::Wrap)
+                .into()
+        } else {
+            View::empty()
+        },
+        ScrollViewer::new().max_height(96.0).content(
+            TextBlock::new()
+                .text(shown)
+                .text_wrapping(TextWrapping::Wrap)
+                .is_text_selection_enabled(true),
+        ),
+    ))
+}
+
 pub(super) fn composer(
     id: TabId,
     page: &HostGroup,
@@ -104,8 +128,14 @@ impl Toolbar {
             ));
         let restore = if controls.restore_draft {
             Button::new()
+                .horizontal_alignment(HorizontalAlignment::Left)
                 .on_click(sender.callback(move |_| Message::HostGroup(Action::RestoreDraft(id))))
                 .content("Restore draft")
+        } else {
+            View::empty()
+        };
+        let preview = if w11term::saved_commands::valid_command_text(&controls.offer.text) {
+            command_preview(&controls.offer.text, false)
         } else {
             View::empty()
         };
@@ -114,7 +144,15 @@ impl Toolbar {
             .rows([GridLength::Auto, GridLength::Auto])
             .column_spacing(6.0)
             .row_spacing(4.0)
-            .children((entry, buttons, Border::new().grid_row(1).content(restore)))
+            .children((
+                entry,
+                buttons,
+                StackPanel::new()
+                    .grid_row(1)
+                    .grid_column_span(2)
+                    .spacing(4.0)
+                    .children((preview, restore)),
+            ))
     }
 }
 

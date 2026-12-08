@@ -2954,6 +2954,8 @@ async fn run_palette_fixture(script: &str, expected_input: &[u8], history: Optio
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "drives a native group across two SSH endpoints and a local PowerShell tab"]
 async fn native_ssh_host_group_delivers_to_selected_fresh_prompts() {
+    use termwiz::escape::osc::{FinalTermSemanticPrompt, OperatingSystemCommand};
+
     let state = tempfile::tempdir().unwrap();
     let mut runtimes = Vec::new();
     let mut profiles = serde_json::Map::new();
@@ -3137,8 +3139,20 @@ async fn native_ssh_host_group_delivers_to_selected_fresh_prompts() {
                                         "record-fast" => recording_burst("east"),
                                         _ => format!("east-accepted {line}"),
                                     };
+                                    let start = if line.starts_with("check-expected ") {
+                                        // Report the exact line independently of the terminal's visible echo.
+                                        OperatingSystemCommand::FinalTermSemanticPrompt(
+                                            FinalTermSemanticPrompt::MarkEndOfInputAndStartOfOutput {
+                                                aid: None,
+                                                command: Some(line.into()),
+                                            },
+                                        )
+                                        .to_string()
+                                    } else {
+                                        "\x1b]133;C\x07".into()
+                                    };
                                     format!(
-                                        "{line}\r\n\x1b]133;C\x07{output}\r\n{details}\x1b]133;D;0\x07"
+                                        "{line}\r\n{start}{output}\r\n{details}\x1b]133;D;0\x07"
                                     )
                                 };
                                 [complete.as_bytes(), prompt].concat()
@@ -3166,8 +3180,8 @@ async fn native_ssh_host_group_delivers_to_selected_fresh_prompts() {
     .unwrap();
     drive_gui("ssh-host-group-ui.ps1", state.path());
     let expected: [&[u8]; 2] = [
-        b"one\rboth\rwhile-slow\rwhile-edit\rwhile-alt\rwhile-reconnecting\rafter-reconnect\rinterrupt-pair\r\x03interrupt-both\r\x03\x04shared-status\rrecord-fast\rrecord-one\rcheck-expected\rcheck-each-host\rcli-expect\r",
-        b"\x1b[200~both\x1b[201~\rpartaltpromptdropprompt\x1b[200~after-reconnect\x1b[201~\r\x1b[200~interrupt-pair\x1b[201~\r\x03\x1b[200~interrupt-both\x1b[201~\r\x03\x1b[200~after-reconnect-review\x1b[201~\r\x1b[200~show  fleet-health\x1b[201~\r\x1b[200~snapshot  status\x1b[201~\r\x04\x1b[200~snapshot  status\x1b[201~\r\x1b[200~shared-status\x1b[201~\r\x1b[200~record-fast\x1b[201~\raltprompt\x1b[200~check-each-host\x1b[201~\raltprompt\x1b[200~cli-only  west\x1b[201~\r\x1b[200~cli-expect\x1b[201~\r",
+        b"one\rboth\rwhile-slow\rwhile-edit\rwhile-alt\rwhile-reconnecting\rafter-reconnect\rinterrupt-pair\r\x03interrupt-both\r\x03\x04shared-status\rrecord-fast\rrecord-one\rcheck-expected invisible=\xe2\x80\x8b\xe2\x81\xa0 literal=\\u{200b}\rcheck-each-host\rcli-expect\r",
+        b"\x1b[200~both\x1b[201~\rpartaltpromptdropprompt\x1b[200~after-reconnect\x1b[201~\r\x1b[200~interrupt-pair\x1b[201~\r\x03\x1b[200~interrupt-both\x1b[201~\r\x03\x1b[200~after-reconnect-review invisible=\xe2\x80\x8b\xe2\x81\xa0 literal=\\u{200b}\x1b[201~\r\x1b[200~show  fleet-health\x1b[201~\r\x1b[200~snapshot  status\x1b[201~\r\x04\x1b[200~snapshot  status\x1b[201~\r\x1b[200~shared-status\x1b[201~\r\x1b[200~record-fast\x1b[201~\raltprompt\x1b[200~check-each-host\x1b[201~\raltprompt\x1b[200~cli-only  west\x1b[201~\r\x1b[200~cli-expect\x1b[201~\r",
     ];
     for (index, (_, opens, server, responder, trace)) in runtimes.into_iter().enumerate() {
         assert_eq!(

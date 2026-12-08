@@ -1,6 +1,7 @@
 use super::*;
 use std::{borrow::Cow, collections::BTreeSet};
 use tokio::sync::{Semaphore, oneshot, oneshot::error::TryRecvError, watch};
+use w11term::diagnostic_text::approval_multiline_text;
 use w11term::events::{
     CommandLink, GroupExecution, GroupInterruptTarget, GroupOutput, GroupTranscript, PromptToken,
     ShellPrompt, SshConnectionPhase,
@@ -209,6 +210,10 @@ impl SubmissionContent {
             Self::Command(text) => text,
             Self::Environment(_) => environment::LABEL,
         }
+    }
+
+    fn display_label(&self) -> String {
+        approval_multiline_text(self.label())
     }
 
     fn command(&self) -> Option<&str> {
@@ -2584,7 +2589,10 @@ impl TerminalApp {
             StackPanel::new().spacing(4.0).children((
                 TextBlock::new()
                     .font_size(18.0)
-                    .text(format!("Submitted · {}", submission.content.label()))
+                    .text(format!(
+                        "Submitted · {}",
+                        submission.content.display_label()
+                    ))
                     .text_trimming(TextTrimming::CharacterEllipsis),
                 submission
                     .dispatch_policy
@@ -2678,7 +2686,7 @@ impl TerminalApp {
             rows.push(KeyedView::new(
                 "command",
                 TextBlock::new()
-                    .text(command)
+                    .text(approval_multiline_text(command))
                     .text_wrapping(TextWrapping::Wrap),
             ));
         }

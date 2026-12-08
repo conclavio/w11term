@@ -1,6 +1,6 @@
 use super::{
-    CommandLink, Delivery, GroupExecution, GroupOutput, Submission, dispatch_policy,
-    execution_caption, execution_time_caption, queue_activity,
+    CommandLink, Delivery, GroupExecution, GroupOutput, Submission, approval_multiline_text,
+    dispatch_policy, execution_caption, execution_time_caption, queue_activity,
 };
 use anyhow::{Context, Result};
 use std::{fmt::Write as _, io, sync::Arc, time::Instant};
@@ -128,7 +128,7 @@ impl Report {
             .map(|(delivery, execution)| {
                 let mut heading = format!("\r\n{}\r\n", delivery.description());
                 if let Some(command) = submission.content.host_command(delivery.target.pane) {
-                    let _ = writeln!(heading, "  {command}\r");
+                    let _ = writeln!(heading, "  {}\r", approval_multiline_text(command));
                 }
                 if let Some(execution) = &execution {
                     let _ = writeln!(heading, "  {}\r", execution_caption(execution));
@@ -325,6 +325,42 @@ mod tests {
         let mut bytes = Vec::new();
         report.write_json(&mut bytes).unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[test]
+    fn text_reports_escape_command_formatting_and_json_preserves_the_source() {
+        let command = "label\u{200b} \\u{200b}";
+        let escaped = r"label\u{200b} \\u{200b}";
+        let mut submission = Submission {
+            id: 1,
+            content: SubmissionContent::Command(command.into()),
+            recording: Default::default(),
+            control_recording: None,
+            saved_recordings: Default::default(),
+            command_queue: None,
+            dispatch_policy: None,
+            show_queue_activity: false,
+            control_waiters: Vec::new(),
+            unsent_retries: BTreeMap::new(),
+            output_lifetime: None,
+            transcript: Default::default(),
+            results: vec![captured(7, String::new(), false)],
+        };
+        let snapshot = Report::capture(&submission, |_, _| None);
+        let report = snapshot.clipboard(1024).unwrap();
+        assert!(report.starts_with(&format!("Submitted · {escaped}\r\n")));
+        assert!(!report.contains('\u{200b}'));
+        let mut file = Vec::new();
+        snapshot.write_to(&mut file).unwrap();
+        assert_eq!(file, report.as_bytes());
+        assert_eq!(json(&snapshot)["command"], command);
+
+        submission.content = SubmissionContent::Environment(BTreeMap::from([(7, command.into())]));
+        let snapshot = Report::capture(&submission, |_, _| None);
+        let report = snapshot.clipboard(1024).unwrap();
+        assert!(report.contains(&format!("\r\n  {escaped}\r\n")));
+        assert!(!report.contains('\u{200b}'));
+        assert_eq!(json(&snapshot)["recipients"][0]["command"], command);
     }
 
     #[test]

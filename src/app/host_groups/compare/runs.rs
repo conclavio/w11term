@@ -197,10 +197,11 @@ impl TerminalApp {
                 .cloned()
         })
         .map_err(|error| format!("Run {} · {error}", run.id))?;
-        let command = run
-            .content
-            .host_command(row.target.pane)
-            .unwrap_or_else(|| run.content.label());
+        let command = approval_multiline_text(
+            run.content
+                .host_command(row.target.pane)
+                .unwrap_or_else(|| run.content.label()),
+        );
         Ok(Side {
             heading: format!("Run {} · {command} · Exit {exit_code}", run.id),
             exit_code,
@@ -394,7 +395,7 @@ pub(super) fn baseline_picker(
             std::iter::once("Choose an earlier run".to_owned()).chain(
                 choices
                     .iter()
-                    .map(|run| format!("Run {} · {}", run.id, run.content.label())),
+                    .map(|run| format!("Run {} · {}", run.id, run.content.display_label())),
             ),
         )
         .selected_index(Some(chosen.map_or(0, |index| index + 1)))
