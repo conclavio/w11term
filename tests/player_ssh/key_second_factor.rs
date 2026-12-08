@@ -54,6 +54,7 @@ async fn fixture(
     let ready = directory.join("peer.ready");
     let mut peer = FixtureProcess(
         Command::new("python")
+            .arg("-I")
             .arg(
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/player_ssh/key_second_factor.py"),
             )
@@ -118,7 +119,7 @@ async fn stop_client(client: Client) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires Python and Paramiko 4.0.0 for the loopback SSH peer"]
+#[ignore = "requires the Python environment in tests/player_ssh/requirements-windows.txt"]
 async fn key_then_password_retries_and_prompts_again_after_a_dropped_link() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let (_peer, options) = fixture(directory.path(), "password", false).await?;
@@ -142,7 +143,7 @@ async fn key_then_password_retries_and_prompts_again_after_a_dropped_link() -> R
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires Python and Paramiko 4.0.0 for the loopback SSH peer"]
+#[ignore = "requires the Python environment in tests/player_ssh/requirements-windows.txt"]
 async fn certificate_then_keyboard_interactive_supports_multiple_rounds() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let (_peer, options) = fixture(directory.path(), "interactive", true).await?;
@@ -158,7 +159,7 @@ async fn certificate_then_keyboard_interactive_supports_multiple_rounds() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires Python and Paramiko 4.0.0 for the loopback SSH peer"]
+#[ignore = "requires the Python environment in tests/player_ssh/requirements-windows.txt"]
 async fn server_must_accept_the_key_and_offer_a_supported_factor() -> Result<()> {
     for (mode, reason) in [
         ("rejected", "public-key authentication rejected"),
@@ -176,7 +177,7 @@ async fn server_must_accept_the_key_and_offer_a_supported_factor() -> Result<()>
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires Python and Paramiko 4.0.0 for the loopback SSH peer"]
+#[ignore = "requires the Python environment in tests/player_ssh/requirements-windows.txt"]
 async fn falls_back_to_a_server_offered_password_and_honors_cancel() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let (_peer, options) = fixture(directory.path(), "alternatives", false).await?;
@@ -195,7 +196,7 @@ async fn falls_back_to_a_server_offered_password_and_honors_cancel() -> Result<(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires a Windows desktop and Python with Paramiko 4.0.0"]
+#[ignore = "requires a Windows desktop and the Python environment in tests/player_ssh/requirements-windows.txt"]
 async fn native_key_second_factor_uses_a_masked_dialog() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let (_peer, options) = fixture(directory.path(), "password", false).await?;
