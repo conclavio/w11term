@@ -1733,13 +1733,19 @@ try {
             (Find-Element "Consecutive failures${dot}3") -and
             (Get-SelectedHealthRun) -ceq $failedRun -and
             (Find-Element "Duration${dot}120 ms") -and
+            !(Find-Element 'Check output preview truncated') -and
             $output -and $output.Contains("Probe failed $([char]0x96ea)") -and
             $output.Contains('  detail: escaped\u{1b} control') -and
             $output -match '[\r\n\v\u2028]' -and !$output.Contains([string][char]27)
     }
     Select-NativeComboItem 'Health check run' $olderRun -Close
-    $null = Wait-Until 'a previous health check can be read without a new SSH request' {
-        (Get-SelectedHealthRun) -ceq $olderRun -and (Get-DockerHealthOutput) -like '*earlier probe passed*'
+    $null = Wait-Until 'a previous health check shows the first 128 output rows and a truncation notice' {
+        $output = Get-DockerHealthOutput
+        (Get-SelectedHealthRun) -ceq $olderRun -and
+            (Find-Element 'Check output preview truncated') -and
+            $output -and $output.Contains('earlier probe passed') -and
+            $output.Contains('older probe row 128') -and !$output.Contains('older probe row 129') -and
+            !$output.Contains('older probe tail beyond preview')
     }
     if (@(Read-LiveLogTrace $healthTrace).Count -ne 1) { throw 'Selecting a cached run contacted Docker' }
 
