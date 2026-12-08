@@ -263,7 +263,7 @@ From the command palette, choose **Find armed SSH output alerts…** to review a
 
 Choose **Send options → Send with alert…** to catch a match from the start of a command. Review the command and recipients, set the search rule, then choose **Send with alert**. w11term rechecks the command and prompts and arms the alert before dispatch, including for queued and canary runs.
 
-Turn on **Record full output** in the same review to choose a new text file before sending. The alert uses your search rule, and the recording captures all marked output and final outcomes until the run settles. Cancelling the file picker leaves the command unsent. Scripts can use `submit-ssh-group-command --record-output PATH` and wait for the writer with `wait-ssh-group-run`.
+Turn on **Record full output** in the same review to choose a new text file before sending. The alert uses your search rule, and the recording retains marked output up to its size limit and saves host outcomes when the run settles. Cancelling the file picker leaves the command unsent. Scripts can use `submit-ssh-group-command --record-output PATH` and wait for the writer with `wait-ssh-group-run`.
 
 Open **Saved alert rules…** in Live output or the send-with-alert review to save a named copy of the current query and matching options. Select its name to fill in the search for a new run. The preset uses the current view's host scope, and you choose when to arm or send. Saved rules are available across windows and restarts.
 
@@ -276,6 +276,8 @@ The run selector switches among retained submissions and keeps the text search, 
 Choose **Copy shown output** or **Save shown output…** to share a plain-text excerpt of the active view, with source labels and newest lines first. The save dialog takes a snapshot when it opens. Paused views export the frozen lines that match the current filters.
 
 In **Live output…**, choose **Record output…** to write that submission's host-labeled output to a new UTF-8 text file in arrival order. The recording starts with the retained lines and continues while the view is paused or another tab is focused. Missing or shortened lines are marked in the file. Choose **Stop recording** to finish writing and see the saved path.
+
+Each SSH group recording is capped at 256 MiB, including its header and host outcomes. The file marks where capture reached the limit and reserves space for outcomes when the run settles. You can also choose **Stop recording** to save the outcomes known so far. Commands and live output continue after the cap. For CLI recordings, `--record-max-bytes` can set a smaller limit.
 
 At the end of a recording, **Host outcomes** lists each checked host's delivery status and the shell result known at the time. A host still running when you stop is shown as running. For confirmed completions the file includes the exit code when the shell reported one.
 

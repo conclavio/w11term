@@ -643,7 +643,7 @@ Each run summary has `run_id`, `label`, `kind` (`command` or `environment`),
 `running`, `succeeded`, `attention`, and `skipped`. Both commands can read a
 background tab or window without changing selection or keyboard focus.
 
-`submit-ssh-group-command --window ID --tab ID --pane ID [--pane ID ...] [--dry-run] [--canary PANE] [--parallel N] [--interval-ms MS] [--queue-expiry-ms MS] [--on-failure stop|continue] [--expect-output TEXT [--regex] [--match-case]] [--record-output PATH] [--] COMMAND`
+`submit-ssh-group-command --window ID --tab ID --pane ID [--pane ID ...] [--dry-run] [--canary PANE] [--parallel N] [--interval-ms MS] [--queue-expiry-ms MS] [--on-failure stop|continue] [--expect-output TEXT [--regex] [--match-case]] [--record-output PATH [--record-max-bytes BYTES]] [--] COMMAND`
 sends one shell line of up to 4,096 UTF-8 bytes to explicitly named panes.
 Pass the command as one quoted argument to preserve spaces. Use `--` before
 a command beginning with two hyphens. The panes must be distinct, belong
@@ -715,11 +715,21 @@ new file in an existing directory. If preparation fails, no command is sent.
 If the request expires or a recipient changes after the file is prepared,
 the file may contain only `[No command was sent]`.
 
+Use `--record-max-bytes BYTES` with `--record-output` to set the maximum file
+size, including the footer. The raw request field is `record_max_bytes` and
+requires `record_output`. The inclusive range is 4,096 to 268,435,456 bytes.
+All SSH group recording modes default to 268,435,456 bytes (256 MiB).
+
 Run replies include an optional `recording` object for CLI-started recordings.
 It has `path`, `state` (`opening`, `recording`, `saved`, or `failed`), and
 `error`, which is null unless the writer failed. The recorder starts before
-dispatch and writes through settlement. Stopping it from the GUI or closing
-or retiring the run ends capture early and marks that in the file footer.
+dispatch. At the size limit it stops writing output and flushes a notice, then
+waits for the run to settle or for the user to stop recording in the GUI. The
+file reserves room for the outcome footer. A saved recording that reached its
+limit includes `limit_reached: true`. An explicit stop, closing the group, or
+retiring the run ends the recording early and marks the footer. Manual GUI
+recordings also finish at settlement after reaching the limit. SSH commands
+and the live output view continue after the recording reaches the limit.
 
 `get-ssh-group-run --window ID --tab ID --run ID` takes the three IDs from
 the listing. An evicted run or closed tab or window returns a lookup error.
@@ -920,6 +930,7 @@ w11term-cli --pid 12345 submit-ssh-group-command --window 1 --tab 9 --pane 17 --
 w11term-cli --pid 12345 submit-ssh-group-command --window 1 --tab 9 --pane 17 --pane 19 --on-failure stop -- "check-service"
 w11term-cli --pid 12345 submit-ssh-group-command --window 1 --tab 9 --pane 17 --pane 19 --expect-output '^READY$' --regex --match-case -- "check-service"
 w11term-cli --pid 12345 submit-ssh-group-command --window 1 --tab 9 --pane 17 --pane 19 --record-output "service check.txt" -- "check-service"
+w11term-cli --pid 12345 submit-ssh-group-command --window 1 --tab 9 --pane 17 --record-output "bounded service check.txt" --record-max-bytes 1048576 -- "check-service"
 w11term-cli --pid 12345 get-ssh-group-run --window 1 --tab 9 --run 3
 w11term-cli --pid 12345 ssh-group-queue --window 1 --tab 9 --run 3 pause
 w11term-cli --pid 12345 ssh-group-queue --window 1 --tab 9 --run 3 approve-canary --pane 17
@@ -955,6 +966,7 @@ Direct pipe clients use these JSON requests.
 {"verb":"submit-ssh-group-command","window_id":1,"tab_id":9,"pane_ids":[17,19],"stop_on_failure":true,"command":"check-service"}
 {"verb":"submit-ssh-group-command","window_id":1,"tab_id":9,"pane_ids":[17,19],"command":"check-service","expect_output":{"query":"^READY$","regex":true,"match_case":true}}
 {"verb":"submit-ssh-group-command","window_id":1,"tab_id":9,"pane_ids":[17,19],"command":"check-service","record_output":"C:\\Reports\\service check.txt"}
+{"verb":"submit-ssh-group-command","window_id":1,"tab_id":9,"pane_ids":[17,19],"command":"check-service","record_output":"C:\\Reports\\bounded service check.txt","record_max_bytes":1048576}
 {"verb":"get-ssh-group-run","window_id":1,"tab_id":9,"run_id":3}
 {"verb":"ssh-group-queue","window_id":1,"tab_id":9,"run_id":3,"action":"pause"}
 {"verb":"ssh-group-queue","window_id":1,"tab_id":9,"run_id":3,"action":{"approve_canary":{"pane_id":17}}}

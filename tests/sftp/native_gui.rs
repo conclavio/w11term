@@ -2987,6 +2987,7 @@ async fn native_ssh_host_group_delivers_to_selected_fresh_prompts() {
         let release_away = state.path().join("release-west-away");
         let release_slow = state.path().join("release-west-result");
         let release_recording = state.path().join("release-record-fast");
+        let release_capped_recording = state.path().join("release-recording-at-cap");
         let responder = tokio::spawn(async move {
             use in_band_resize::Wire;
             let prompt = if use_633 {
@@ -3117,6 +3118,38 @@ async fn native_ssh_host_group_delivers_to_selected_fresh_prompts() {
                                     });
                                     continue;
                                 }
+                                if !use_633 && line == "record-at-limit" {
+                                    handle
+                                        .data(
+                                            id,
+                                            b"record-at-limit\r\n\x1b]133;C\x07capped recording first line\r\n"
+                                                .as_slice(),
+                                        )
+                                        .await
+                                        .unwrap();
+                                    let padding = "x".repeat(768);
+                                    for batch in 0..4 {
+                                        let output = (batch * 16..(batch + 1) * 16)
+                                            .map(|row| format!("capped row {row:02} {padding}\r\n"))
+                                            .collect::<String>();
+                                        handle.data(id, output.into_bytes()).await.unwrap();
+                                    }
+                                    handle
+                                        .data(id, b"capped recording omitted tail\r\n".as_slice())
+                                        .await
+                                        .unwrap();
+                                    let gate = release_capped_recording.clone();
+                                    let handle = handle.clone();
+                                    tokio::spawn(async move {
+                                        while !gate.is_file() {
+                                            tokio::time::sleep(Duration::from_millis(20)).await;
+                                        }
+                                        let response =
+                                            [b"\x1b]133;D;7\x07".as_slice(), prompt].concat();
+                                        let _ = handle.data(id, response).await;
+                                    });
+                                    continue;
+                                }
                                 let complete = if use_633 {
                                     let (output, code) = match line {
                                         "shared-status" => ("fleet-status-ok".to_owned(), 0),
@@ -3180,7 +3213,7 @@ async fn native_ssh_host_group_delivers_to_selected_fresh_prompts() {
     .unwrap();
     drive_gui("ssh-host-group-ui.ps1", state.path());
     let expected: [&[u8]; 2] = [
-        b"one\rboth\rwhile-slow\rwhile-edit\rwhile-alt\rwhile-reconnecting\rafter-reconnect\rinterrupt-pair\r\x03interrupt-both\r\x03\x04shared-status\rrecord-fast\rrecord-one\rcheck-expected invisible=\xe2\x80\x8b\xe2\x81\xa0 literal=\\u{200b}\rcheck-each-host\rcli-expect\r",
+        b"one\rboth\rwhile-slow\rwhile-edit\rwhile-alt\rwhile-reconnecting\rafter-reconnect\rinterrupt-pair\r\x03interrupt-both\r\x03\x04shared-status\rrecord-fast\rrecord-one\rcheck-expected invisible=\xe2\x80\x8b\xe2\x81\xa0 literal=\\u{200b}\rcheck-each-host\rcli-expect\rrecord-at-limit\r",
         b"\x1b[200~both\x1b[201~\rpartaltpromptdropprompt\x1b[200~after-reconnect\x1b[201~\r\x1b[200~interrupt-pair\x1b[201~\r\x03\x1b[200~interrupt-both\x1b[201~\r\x03\x1b[200~after-reconnect-review invisible=\xe2\x80\x8b\xe2\x81\xa0 literal=\\u{200b}\x1b[201~\r\x1b[200~show  fleet-health\x1b[201~\r\x1b[200~snapshot  status\x1b[201~\r\x04\x1b[200~snapshot  status\x1b[201~\r\x1b[200~shared-status\x1b[201~\r\x1b[200~record-fast\x1b[201~\raltprompt\x1b[200~check-each-host\x1b[201~\raltprompt\x1b[200~cli-only  west\x1b[201~\r\x1b[200~cli-expect\x1b[201~\r",
     ];
     for (index, (_, opens, server, responder, trace)) in runtimes.into_iter().enumerate() {

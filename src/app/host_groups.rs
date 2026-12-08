@@ -1474,8 +1474,8 @@ impl TerminalApp {
                         page.prompt_setup.poll();
                         page.disconnect.poll();
                         for submission in &mut page.submissions {
-                            if let Some(path) = submission.recording.poll() {
-                                submission.saved_recordings.add(path);
+                            if let Some(recording) = submission.recording.poll() {
+                                submission.saved_recordings.add(recording);
                             }
                             submission.refresh_deliveries();
                         }

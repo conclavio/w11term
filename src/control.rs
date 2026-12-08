@@ -805,6 +805,8 @@ pub enum Request {
         expect_output: Option<SshGroupExpectedOutput>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         record_output: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        record_max_bytes: Option<u64>,
     },
     GetSshGroupRun {
         window_id: WindowId,
@@ -1384,11 +1386,13 @@ pub fn workspace_profile_replacements(
 }
 
 pub use ssh_groups::{
-    SshGroupCommandOptions, SshGroupDispatchOverrides, SshGroupExpectedOutput, SshGroupOutput,
-    SshGroupQueueAction, SshGroupReadiness, SshGroupReportFormat, SshGroupReportWriter,
-    SshGroupRunWait,
+    MAX_SSH_GROUP_RECORDING_BYTES, MIN_SSH_GROUP_RECORDING_BYTES, SshGroupCommandOptions,
+    SshGroupDispatchOverrides, SshGroupExpectedOutput, SshGroupOutput, SshGroupQueueAction,
+    SshGroupReadiness, SshGroupReportFormat, SshGroupReportWriter, SshGroupRunWait,
 };
-pub use ssh_groups::{validate_group_panes, validate_group_submission};
+pub use ssh_groups::{
+    validate_group_panes, validate_group_submission, validate_ssh_group_recording,
+};
 type UiHandler = Arc<dyn Fn(UiRequest) + Send + Sync>;
 fn sftp_default_timeout() -> u64 {
     crate::sftp::DEFAULT_TIMEOUT
@@ -2721,6 +2725,7 @@ impl Registry {
                 stop_on_failure,
                 expect_output,
                 record_output,
+                record_max_bytes,
             } => {
                 validate_group_submission(&pane_ids, &command, canary_pane_id)?;
                 let options = SshGroupCommandOptions::prepare(
@@ -2734,6 +2739,7 @@ impl Registry {
                     },
                     expect_output,
                     record_output,
+                    record_max_bytes,
                 )?;
                 self.submit_ssh_group_command(window_id, tab_id, pane_ids, command, options)
                     .await

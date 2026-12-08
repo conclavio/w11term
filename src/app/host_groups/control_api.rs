@@ -276,12 +276,16 @@ impl TerminalApp {
             self.update_host_group_timer(ctx);
             return;
         };
+        let record_max_bytes = options.record_max_bytes;
         ctx.spawn_background(move |cancel| {
             if cancel.is_cancelled() || reply.is_closed() {
                 return Message::ControlIdle;
             }
-            let file = output_recording::PreparedFile::open(path)
-                .map_err(|error| format!("Could not prepare the recording · {error:#}"));
+            let file = match record_max_bytes {
+                Some(bytes) => output_recording::PreparedFile::open_with_limit(path, bytes),
+                None => output_recording::PreparedFile::open(path),
+            }
+            .map_err(|error| format!("Could not prepare the recording · {error:#}"));
             Message::HostGroup(Action::ControlRecordingPrepared(Box::new(
                 PreparedControlRecording {
                     tab,

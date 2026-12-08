@@ -2,7 +2,7 @@ use super::*;
 
 #[derive(Default)]
 pub(in crate::app::host_groups) struct State {
-    paths: Vec<PathBuf>,
+    entries: Vec<SavedRecording>,
     selected: usize,
     revealing: Option<PathBuf>,
     feedback: Option<String>,
@@ -24,19 +24,20 @@ fn message(id: TabId, run: u64, action: Action) -> Message {
 }
 
 impl State {
-    pub(in crate::app::host_groups) fn add(&mut self, path: PathBuf) {
-        self.paths.retain(|previous| previous != &path);
-        self.paths.insert(0, path);
+    pub(in crate::app::host_groups) fn add(&mut self, recording: SavedRecording) {
+        self.entries
+            .retain(|previous| previous.path != recording.path);
+        self.entries.insert(0, recording);
         self.selected = 0;
         self.feedback = None;
     }
 
     fn selected(&self) -> Option<&PathBuf> {
-        self.paths.get(self.selected)
+        self.entries.get(self.selected).map(|entry| &entry.path)
     }
 
     fn select(&mut self, path: &Path) {
-        if let Some(index) = self.paths.iter().position(|entry| entry == path)
+        if let Some(index) = self.entries.iter().position(|entry| entry.path == path)
             && index != self.selected
         {
             self.selected = index;
@@ -45,14 +46,19 @@ impl State {
     }
 
     pub(super) fn view(&self, id: TabId, run: u64, ctx: &ViewContext<TerminalApp>) -> View {
-        let Some(path) = self.selected() else {
+        let Some(recording) = self.entries.get(self.selected) else {
             return View::empty();
         };
+        let path = &recording.path;
         let caption = format!("Saved live output to {}", path.display());
         let copy = path.clone();
         let reveal = path.clone();
-        let selection = if self.paths.len() > 1 {
-            let paths = self.paths.clone();
+        let selection = if self.entries.len() > 1 {
+            let paths: Vec<_> = self
+                .entries
+                .iter()
+                .map(|entry| entry.path.clone())
+                .collect();
             let labels: Vec<_> = paths
                 .iter()
                 .map(|path| path.display().to_string())
@@ -83,6 +89,14 @@ impl State {
             TextBlock::new()
                 .text(caption)
                 .text_wrapping(TextWrapping::Wrap),
+            if recording.limit_reached {
+                TextBlock::new()
+                    .text("Size limit reached. The recording is partial.")
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into()
+            } else {
+                View::empty()
+            },
             StackPanel::new()
                 .spacing(6.0)
                 .orientation(Orientation::Horizontal)
