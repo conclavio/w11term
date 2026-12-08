@@ -153,21 +153,26 @@ try {
     if ($GuiExecutable) {
         $gui = (Get-Item -LiteralPath $GuiExecutable).FullName
         $cli = (Get-Item -LiteralPath $CliExecutable).FullName
-        $ui = [IO.Directory]::CreateDirectory((Join-Path $scratch.FullName 'native-ui'))
-        try {
-            $blob = [Convert]::FromBase64String($hostKey.Split(' ')[1])
-            $fingerprint = 'SHA256:' + [Convert]::ToBase64String([Security.Cryptography.SHA256]::HashData($blob)).TrimEnd('=')
-            $uiArgs = @('-NoProfile','-NonInteractive','-STA','-File',(Join-Path $PSScriptRoot 'mounted-folder-ui.ps1'),
-                '-Gui',$gui,'-Cli',$cli,'-State',$ui.FullName,'-Port',"$port",'-Identity',$identity,'-Fingerprint',$fingerprint)
-            if ($CheckClipboard) { $uiArgs += '-CheckClipboard' }
-            $null = Invoke-FixtureProcess 'powershell.exe' $uiArgs 180000
-        } finally {
-            $target = (Resolve-Path -LiteralPath $ui.FullName).ProviderPath
-            if ([IO.Path]::GetDirectoryName($target) -ne $scratch.FullName -or [IO.Path]::GetFileName($target) -ne 'native-ui' -or
-                ((Get-Item -LiteralPath $target).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                throw 'Unexpected fixture cleanup directory'
+        $blob = [Convert]::FromBase64String($hostKey.Split(' ')[1])
+        $fingerprint = 'SHA256:' + [Convert]::ToBase64String([Security.Cryptography.SHA256]::HashData($blob)).TrimEnd('=')
+        $uiCases = @('native-ui')
+        if ($CheckClipboard) { $uiCases += 'native-ui-punctuated-home' }
+        foreach ($uiCase in $uiCases) {
+            $ui = [IO.Directory]::CreateDirectory((Join-Path $scratch.FullName $uiCase))
+            try {
+                $uiArgs = @('-NoProfile','-NonInteractive','-STA','-File',(Join-Path $PSScriptRoot 'mounted-folder-ui.ps1'),
+                    '-Gui',$gui,'-Cli',$cli,'-State',$ui.FullName,'-Port',"$port",'-Identity',$identity,'-Fingerprint',$fingerprint)
+                if ($CheckClipboard) { $uiArgs += '-CheckClipboard' }
+                if ($uiCase -eq 'native-ui-punctuated-home') { $uiArgs += '-PunctuatedHome' }
+                $null = Invoke-FixtureProcess 'powershell.exe' $uiArgs 180000
+            } finally {
+                $target = (Resolve-Path -LiteralPath $ui.FullName).ProviderPath
+                if ([IO.Path]::GetDirectoryName($target) -ne $scratch.FullName -or [IO.Path]::GetFileName($target) -ne $uiCase -or
+                    ((Get-Item -LiteralPath $target).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw 'Unexpected fixture cleanup directory'
+                }
+                Remove-Item -LiteralPath $target -Recurse -Force
             }
-            Remove-Item -LiteralPath $target -Recurse -Force
         }
     }
 } catch {

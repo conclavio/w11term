@@ -82,7 +82,7 @@ function Wait-FailedMount([string]$Name = 'smoke-share') {
     if ($reason -notlike '*SSH server refused the session command*') {
         throw "Expected the loopback SSH peer to reject SSHFS setup for '$Name'; received '$reason'"
     }
-    foreach ($action in "Open $Name in SFTP drawer", "Copy Linux path for $Name") {
+    foreach ($action in "Open $Name in SFTP drawer", "Copy POSIX shell path for $Name") {
         $control = Wait-Until "mounted folder shortcut '$action'" { Find-Element $action $button }
         if ($control.Current.IsEnabled) { throw "A failed mount enabled '$action'" }
     }

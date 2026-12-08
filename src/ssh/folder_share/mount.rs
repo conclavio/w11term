@@ -3,13 +3,19 @@ use super::{
     filesystem::Root,
     protocol::{Export, valid_request_encoding},
 };
-use crate::ssh::{ConnectionShare, NETWORK, durability::bounded_command, sharing::ShellChannel};
+use crate::{
+    diagnostic_text::approval_requires_escape,
+    ssh::{
+        ConnectionShare, NETWORK, durability::bounded_command, sharing::ShellChannel, triage::quote,
+    },
+};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::{Buf, Bytes, BytesMut};
 use russh::{Channel, ChannelMsg, Sig, client};
 use russh_sftp::protocol::{Packet, StatusCode, Version};
 use std::{
+    borrow::Cow,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -47,6 +53,28 @@ pub enum FolderMountStatus {
 pub struct MountedFolder {
     pub generation: String,
     pub path: String,
+}
+
+impl MountedFolder {
+    /// Format the verified path as one argument for a POSIX shell.
+    pub fn posix_shell_path(&self) -> Result<Cow<'_, str>> {
+        ensure!(
+            self.path.starts_with('/'),
+            "The Linux mount path must be absolute"
+        );
+        ensure!(
+            !self.path.chars().any(approval_requires_escape),
+            "The Linux path contains invisible or control characters. Open it in the SFTP drawer."
+        );
+        if self
+            .path
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-'))
+        {
+            return Ok(Cow::Borrowed(&self.path));
+        }
+        Ok(Cow::Owned(quote(&self.path)))
+    }
 }
 
 struct MountState {
@@ -788,6 +816,47 @@ mod tests {
         let longest = format!("/{}{suffix}", "a".repeat(MAX_MOUNT_PATH - suffix.len() - 1));
         assert_eq!(inspect(longest.as_bytes()).unwrap().path, longest);
         assert_eq!(inspect(format!("/x{}", &longest[1..]).as_bytes()), None);
+    }
+
+    #[test]
+    fn shell_path_copies_one_literal_argument() -> Result<()> {
+        for (path, expected) in [
+            ("/home/pilot/windows/HUD_2.0", "/home/pilot/windows/HUD_2.0"),
+            (
+                "/home/O'Brien workspace/windows/hud",
+                r"'/home/O'\''Brien workspace/windows/hud'",
+            ),
+            (
+                r"/home/資料\archive/windows/hud",
+                r"'/home/資料\archive/windows/hud'",
+            ),
+        ] {
+            let mounted = MountedFolder {
+                generation: "fixture".into(),
+                path: path.into(),
+            };
+            let shell_path = mounted.posix_shell_path()?;
+            assert_eq!(shell_path, expected);
+            assert_eq!(shlex::split(&shell_path), Some(vec![path.to_owned()]));
+        }
+        let relative = MountedFolder {
+            generation: "fixture".into(),
+            path: "home/pilot/windows/hud".into(),
+        };
+        assert!(relative.posix_shell_path().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn invisible_path_characters_are_refused_for_shell_copy_and_kept_for_sftp() -> Result<()> {
+        for hidden in ['\u{202e}', '\u{2028}', '\u{2029}', '\u{200b}'] {
+            let path = format!("/home/user{hidden}/windows/hud");
+            let record = format!("1001 fuse.sshfs.fixture fixture ro rw,user_id=1001\n\0{path}");
+            let mounted = verify_record(record.as_bytes(), "fixture", "hud", false)?.unwrap();
+            assert!(mounted.posix_shell_path().is_err());
+            assert_eq!(mounted.path, path);
+        }
+        Ok(())
     }
 
     #[test]
