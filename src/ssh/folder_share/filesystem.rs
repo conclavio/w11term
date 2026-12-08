@@ -34,7 +34,10 @@ use windows::{
     },
     core::PCWSTR,
 };
+mod volume_space;
 mod write;
+#[cfg(test)]
+pub(super) use volume_space::VolumeSpace;
 pub(super) use write::PendingWrite;
 
 const MAX_ENTRIES: usize = 4096;
@@ -53,6 +56,8 @@ pub struct Root {
     cursor: std::sync::Mutex<()>,
     pub(super) revoked: Arc<AtomicBool>,
     profile_permission: Option<crate::profiles::FolderGrantGate>,
+    #[cfg(test)]
+    test_volume_space: Option<volume_space::SpaceProbe>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -385,7 +390,18 @@ impl Root {
             cursor: std::sync::Mutex::new(()),
             revoked,
             profile_permission: None,
+            #[cfg(test)]
+            test_volume_space: None,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_test_volume_space(
+        mut self,
+        probe: impl Fn(&File) -> io::Result<VolumeSpace> + Send + Sync + 'static,
+    ) -> Self {
+        self.test_volume_space = Some(Box::new(probe));
+        self
     }
 
     pub(crate) fn with_profile_permission(
