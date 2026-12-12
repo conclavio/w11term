@@ -162,7 +162,10 @@ fn search_subscribers(
                 && endpoint
                     .search
                     .as_ref()
-                    .is_some_and(|(kind, launch)| *kind == scope && launch.strong_count() > 0)
+                    // Tab searches also use the profiles and addresses of split panes.
+                    .is_some_and(|(kind, launch)| {
+                        (*kind == scope || scope == SearchScope::Panes) && launch.strong_count() > 0
+                    })
         })
         .map(|(_, endpoint)| endpoint.sender.clone())
         .collect()
