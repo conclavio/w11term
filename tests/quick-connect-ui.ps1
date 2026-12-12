@@ -287,7 +287,14 @@ try {
     $null = Wait-Until 'back to the same Quick Connect draft' {
         !(Find-Element 'Search tabs' $edit) -and (Find-Element 'SSH destination' $edit)
     }
-    (Find-Element 'SSH destination' $edit).GetCurrentPattern($value).SetValue("other@$($peer.host):$($peer.port)")
+    $addressField = Wait-PickerEditor 'SSH destination' 'Escape returns keyboard input to Quick Connect'
+    if ($addressField.GetCurrentPattern($value).Current.Value -cne "ssh://$endpoint") {
+        throw 'Escape changed the SSH destination'
+    }
+    Run-Palette ('Find tab' + [char]0x2026)
+    Click 'Close tab search'
+    $addressField = Wait-PickerEditor 'SSH destination' 'closing Find tab with the mouse'
+    $addressField.GetCurrentPattern($value).SetValue("other@$($peer.host):$($peer.port)")
     $null = Wait-Until 'another username clears the open pane offer' { !(Find-Element $open $button) }
     if ([IO.File]::ReadAllText($recentHistory) -cne $historyBefore -or
         [IO.File]::ReadAllText($profiles) -cne $before -or @((Sessions)).Count -ne 3) {
@@ -323,14 +330,17 @@ try {
     }
     Invoke-Button (Get-NativeMenuAction 'Recent addresses' "Forget $forgetAddress" -Submenu 'Forget address' -VisibleItem)
     $null = Wait-Until 'forgetting one address keeps the other address and current draft' {
-        $saved = [IO.File]::ReadAllText($recentHistory) | ConvertFrom-Json
-        $saved.addresses.Count -eq 1 -and $saved.addresses[0] -ceq "ssh://$endpoint" -and
-            (Address).Current.Value -ceq "ssh://$endpoint" -and @((Sessions)).Count -eq 1
+        $saved = Read-AtomicFixtureJson $recentHistory
+        $saved -and $saved.addresses.Count -eq 1 -and $saved.addresses[0] -ceq "ssh://$endpoint"
+    }
+    if ((Address).Current.Value -cne "ssh://$endpoint" -or @((Sessions)).Count -ne 1) {
+        throw 'Forgetting another recent address changed the draft or opened a new SSH connection'
     }
     Invoke-Button (Get-NativeMenuAction 'Recent addresses' 'Clear recent addresses' -VisibleItem)
     $null = Wait-Until 'recent addresses are removed without editing the draft' {
-        !(Find-Element 'Recent addresses' $button) -and
-            !$(([IO.File]::ReadAllText($recentHistory) | ConvertFrom-Json).addresses.Count)
+        $saved = Read-AtomicFixtureJson $recentHistory
+        $saved -and $saved.version -eq 1 -and $saved.addresses -is [array] -and
+            $saved.addresses.Count -eq 0 -and !(Find-Element 'Recent addresses' $button)
     }
     if ((Address).Current.Value -cne "ssh://$endpoint") { throw 'Clearing history changed the current destination' }
     $manualDraft = 'other@manual-draft.test'

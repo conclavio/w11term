@@ -115,10 +115,14 @@ function Read-ClipboardFixture {
 }
 
 function Read-ExplorerTrace {
+    Read-AtomicFixtureJson $env:W11TERM_TEST_EXPLORER_TRACE
+}
+
+function Read-AtomicFixtureJson([string]$Path) {
     try {
         # The app publishes this JSON with an atomic rename on NTFS.
         $sharing = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
-        $trace = [IO.File]::Open($env:W11TERM_TEST_EXPLORER_TRACE, [IO.FileMode]::Open,
+        $trace = [IO.File]::Open($Path, [IO.FileMode]::Open,
             [IO.FileAccess]::Read, $sharing)
     } catch [IO.FileNotFoundException] {
         return

@@ -7820,15 +7820,7 @@ impl Component for TerminalApp {
                         self.forget_closed_item(item, context);
                     }
                 }
-                Shortcut::PickerCancel => {
-                    if self.cancel_running_interrupt_review() {
-                        self.focus_picker_input(0, context);
-                    } else if !self.return_from_pane_search(context)
-                        && !self.return_from_tab_search(context)
-                    {
-                        self.close_picker(context);
-                    }
-                }
+                Shortcut::PickerCancel => self.cancel_picker(context),
                 Shortcut::PickerHistoryOption(option) => self.cycle_window_history(option, context),
                 Shortcut::PickerTextScope => self.cycle_text_scope(context),
                 Shortcut::PickerTextRefresh => self.refresh_text_search(context),

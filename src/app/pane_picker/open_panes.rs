@@ -4,7 +4,6 @@ use command_palette::{CommandId, ProfileDestination};
 
 enum Parent {
     QuickConnect {
-        tab: TabId,
         address: String,
     },
     Draft {
@@ -27,9 +26,9 @@ pub(super) struct Scope {
 }
 
 impl Scope {
-    pub(super) fn quick_connect(tab: TabId, address: String) -> Self {
+    pub(super) fn quick_connect(address: String) -> Self {
         Self {
-            parent: Parent::QuickConnect { tab, address },
+            parent: Parent::QuickConnect { address },
             query: String::new(),
             help: false,
         }
@@ -189,16 +188,8 @@ impl TerminalApp {
             return false;
         };
         let (search, id, stage) = match scope.parent {
-            Parent::QuickConnect { tab, .. } => {
-                self.close_picker(ctx);
-                if self.tabs.active_id() == Some(tab)
-                    && let Some(Page::QuickConnect(draft)) =
-                        self.tabs.get_mut(tab).map(|t| &mut t.page)
-                {
-                    draft.activate(tab, ctx);
-                }
-                return true;
-            }
+            // This search opened directly over the form, with no parent picker.
+            Parent::QuickConnect { .. } => return false,
             Parent::Profile(destination, name, endpoint) => {
                 self.refresh_profiles();
                 (
@@ -242,7 +233,7 @@ mod tests {
     #[test]
     fn quick_connect_matches_an_exact_ssh_address_across_profiles_and_windows() {
         let endpoint = "ops+pilot@[2001:db8::1]:2222";
-        let scope = Scope::quick_connect(2, endpoint.into());
+        let scope = Scope::quick_connect(endpoint.into());
         let mut pane = super::super::tests::row(4, endpoint, "Named shell", endpoint);
         pane.copyable_ssh = true;
         assert!(scope.includes(&pane, 1));

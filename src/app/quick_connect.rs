@@ -302,7 +302,7 @@ impl TerminalApp {
                     && draft.pane_address().as_ref() == Some(&offered) =>
             {
                 draft.deactivate();
-                self.browse_quick_connect_panes(id, offered, context);
+                self.browse_quick_connect_panes(offered, context);
             }
             Action::Directory(_, value) if draft.directory != value => {
                 draft.directory = value;
