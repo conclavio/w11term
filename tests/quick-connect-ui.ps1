@@ -263,6 +263,11 @@ try {
     $tabs.GetCurrentPattern($value).SetValue('draft quick')
     $offer = "Find 2 open panes for draft $endpoint"
     $null = Wait-Until 'the matching draft offers both open shells' { Find-Element $offer $button }
+    Click 'Copy selected tab address'
+    $null = Wait-Until 'copying a draft produces only its address and keeps the filter focused' {
+        $field = Find-Element 'Search tabs' $edit
+        $field -and $field.Current.HasKeyboardFocus -and (Read-ClipboardFixture) -ceq $endpoint
+    }
     Press-Key 0x73
     $field = Wait-PickerEditor 'Find pane' 'F4 on the draft result'
     $field.GetCurrentPattern($value).SetValue('project-shell')
@@ -293,6 +298,7 @@ try {
 }
 
 $forgetAddress = 'former@retired.test:2222'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'next-selection-clipboard.txt'
 $history = [IO.File]::ReadAllText($recentHistory) | ConvertFrom-Json
 $history.addresses = @($forgetAddress) + @($history.addresses)
 [IO.File]::WriteAllText($recentHistory, ($history | ConvertTo-Json))

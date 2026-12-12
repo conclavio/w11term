@@ -210,6 +210,8 @@ To pick a particular split, click the pane count beside a **Find tab** result or
 
 For a direct jump from **Find tab**, press **Ctrl+Enter** or choose **Focus matching pane** beside the search field. The arrow appears when the match is in a different split from the one you last used. Plain Enter still returns to the last active split.
 
+Press **Ctrl+Shift+C** or choose the copy icon in **Find tab** to copy the SSH address of the matching pane or draft. Hover over the icon to check the exact `user@host:port`. A title-only match uses the tab’s last focused pane. Copying leaves the search open and the target window in place. Local panes and drafts without a complete, unambiguous address have no copy action.
+
 Start a **Find tab** query with `ssh:here` to see tabs with a pane on your current SSH connection. Separate logins to the same address stay out of the results. Try `ssh:here Window 2 /srv` to find a shared shell by window and folder. Tab numbers keep their original positions. The list updates as shells join or leave the connection.
 
 Search accepts abbreviations such as `ckpttls` for **Cockpit tools** and the command palette's operators. Press **F1** or choose **?** for syntax help. Use Up and Down to choose a match, Enter to bring its window forward and restore the tab's last focused pane, and Escape to keep your current tab. To focus a particular split, use **Find pane**. Assign a shortcut for **Find tab** under **Settings → Keyboard**.

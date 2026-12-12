@@ -287,6 +287,7 @@ pub enum Shortcut {
     PickerEditProfile,
     PickerBrowse,
     PickerCopyProfileAddress,
+    PickerCopyTabAddress,
     PickerCopyPaneAddress,
     PickerSearchHelp,
     PickerPinAction,
@@ -1766,6 +1767,11 @@ impl State {
                     {
                         Shortcut::PickerCopyMatch
                     }
+                    (PickerStage::WindowsOrTabs, 0x43)
+                        if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
+                    {
+                        Shortcut::PickerCopyTabAddress
+                    }
                     (PickerStage::Profiles | PickerStage::PaneSearch, 0x43)
                         if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
                     {
@@ -2903,6 +2909,10 @@ mod tests {
         assert!(state.handle(&c(WM_KEYDOWN, false)));
         assert!(state.handle(&c(WM_KEYDOWN, true)));
         assert!(state.handle(&c(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::WindowsOrTabs);
+        assert!(state.handle(&c(WM_KEYDOWN, false)));
+        assert!(state.handle(&c(WM_KEYDOWN, true)));
+        assert!(state.handle(&c(WM_KEYUP, false)));
         state.picker = Some(PickerStage::PaneSearch);
         assert!(state.handle(&c(WM_KEYDOWN, false)));
         assert!(state.handle(&c(WM_KEYDOWN, true)));
@@ -2923,6 +2933,7 @@ mod tests {
             *actions.borrow(),
             [
                 Shortcut::PickerCopyProfileAddress,
+                Shortcut::PickerCopyTabAddress,
                 Shortcut::PickerCopyPaneAddress,
                 Shortcut::PickerCopyMatch
             ]

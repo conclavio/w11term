@@ -1704,6 +1704,7 @@ pub enum Message {
     WorkspaceSearch(pane_picker::WorkspaceSearchAction),
     PickerChoose(u64),
     PickerCopyAddress(u64, String),
+    PickerCopyTabAddress(command_palette::TabAddress),
     PlacePane(TabId, pane_picker::PlacementTarget, Direction),
     PickerFocus(u8),
     PickerFromMenu(Shortcut),
@@ -6511,6 +6512,7 @@ impl Component for TerminalApp {
             Message::PickerCopyAddress(pane, address) => {
                 self.copy_picker_address(Some((pane, address)), context)
             }
+            Message::PickerCopyTabAddress(target) => self.copy_tab_address(Some(target), context),
             Message::PlacePane(source, target, side) => {
                 self.place_pane(source, target, side, context)
             }
@@ -7803,6 +7805,7 @@ impl Component for TerminalApp {
                     self.accept_picker(pane_picker::CommandAction::CopyProfileAddress, context)
                 }
                 Shortcut::PickerCopyPaneAddress => self.copy_picker_address(None, context),
+                Shortcut::PickerCopyTabAddress => self.copy_tab_address(None, context),
                 Shortcut::PickerSearchHelp => self.toggle_palette_search_help(context),
                 Shortcut::PickerPinAction => self.toggle_palette_pin(None, context),
                 Shortcut::PickerReopenSeparately => {

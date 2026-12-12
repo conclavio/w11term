@@ -313,7 +313,7 @@ impl PartialEq for SearchPane {
 }
 
 impl SearchPane {
-    pub(super) fn tab_connection(&self) -> (TabId, [&str; 3]) {
+    pub(super) fn tab_connection(&self) -> (TabId, [&str; 3], bool) {
         (
             self.choice.group,
             [
@@ -321,6 +321,7 @@ impl SearchPane {
                 self.choice.profile.as_deref().unwrap_or_default(),
                 &self.choice.destination,
             ],
+            self.choice.copyable_ssh,
         )
     }
 
@@ -2467,6 +2468,32 @@ impl TerminalApp {
         }
         self.header.borrow_mut().take();
         self.refresh_open_commands();
+        self.focus_picker_input(0, ctx);
+    }
+
+    pub(super) fn copy_tab_address(
+        &mut self,
+        offered: Option<command_palette::TabAddress>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let selection = |picker: &Picker| {
+            if picker.mode != Mode::Commands(Search::Tabs) {
+                return None;
+            }
+            picker.commands.tab_address(picker.selected)
+        };
+        let Some(target) = self.picker.as_ref().and_then(selection) else {
+            return;
+        };
+        if self.clipboard.is_open() || offered.as_ref().is_some_and(|old| old != &target) {
+            return;
+        }
+        // A fresh folder report can move the match to another split in
+        // the same tab. A draft can also change in another window.
+        self.refresh_open_commands();
+        if self.picker.as_ref().and_then(selection).as_ref() == Some(&target) {
+            self.write_ssh_address(&target.address);
+        }
         self.focus_picker_input(0, ctx);
     }
 

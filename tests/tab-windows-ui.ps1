@@ -67,7 +67,7 @@ public static class TabFixtureWindows {
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
-if ($FirstClose -eq 'PaneSearch') { $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'pane-address.txt' }
+if ($FirstClose -in 'PaneSearch','Search') { $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'pane-address.txt' }
 
 function Find-Here([IntPtr]$Hwnd, [string]$Name, [System.Windows.Automation.ControlType]$Type) {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($Hwnd)
@@ -3169,6 +3169,15 @@ try {
         $null = Wait-Until 'connection-only lookup closes without a folder in the label' { !(Find-Here $origin 'Search tabs') }
         $byFolder = "Cockpit tools $join window-ssh $join $address $join /srv/Window Search    Window $newOwner $join Tab 1"
         Open-TabSearch $origin "Window $newOwner $address ^/srv/ Search$" $byFolder
+        Invoke-Button (Wait-Until 'copy the SSH folder match from a minimized tab' {
+            $copy = Find-Here $origin 'Copy selected tab address'
+            if ($copy -and $copy.Current.IsEnabled) { $copy }
+        })
+        $null = Wait-Until 'the tab address is copied without leaving the filtered search' {
+            $field = Find-Here $origin 'Search tabs'
+            $field -and $field.Current.HasKeyboardFocus -and
+                (Find-Here $origin $byFolder) -and (Read-ClipboardFixture) -ceq $address
+        }
         if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Directory search restored the other window before Enter' }
         Press-Key 13
         Expect-Focus $destination $ssh.id 'Enter restores the renamed background split by SSH address and directory'
@@ -3185,6 +3194,10 @@ try {
         $byShell = "Cockpit tools $join Moved PowerShell $join powershell.exe    Window $newOwner $join Tab 1"
         Open-TabSearch $origin "Window $newOwner MvdPSh" $byShell
         $window = $origin
+        $null = Wait-Until 'a local split match cannot copy the other SSH pane address' {
+            $copy = Find-Here $origin 'Copy selected tab address'
+            $copy -and !$copy.Current.IsEnabled
+        }
         Invoke-Button (Wait-Until 'the split count opens the pane picker' {
             Find-Here $origin "Find 2 panes in $byShell"
         })
@@ -3211,6 +3224,14 @@ try {
         $field = Wait-PickerEditor 'Search tabs' 'return to search by folder'
         $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue("Window $newOwner $address ^/srv/ Search$")
         $null = Wait-Until 'the SSH folder wins over the remembered pane' { Find-Here $origin $byFolder }
+        [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'unchanged')
+        Invoke-Button (Wait-Until 'both copy and direct focus are available for the other split' {
+            $copy = Find-Here $origin 'Copy selected tab address'
+            if ($copy -and $copy.Current.IsEnabled -and (Find-Here $origin 'Focus matching pane')) { $copy }
+        })
+        $null = Wait-Until 'the copy follows the query instead of the last focused local pane' {
+            (Read-ClipboardFixture) -ceq $address -and (Find-Here $origin 'Search tabs').Current.HasKeyboardFocus
+        }
         Press-Key 0x73
         $null = Wait-PickerEditor 'Find pane' 'the matching SSH folder'
         $null = Wait-Until 'the SSH split is selected while both panes remain available' {
