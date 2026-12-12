@@ -39,7 +39,7 @@ pub enum PickerStage {
     PaneSearch,
     Palette,
     Profiles,
-    Tabs,
+    WindowsOrTabs,
     SearchSyntax,
     Commands,
     ClosedHistory,
@@ -284,7 +284,7 @@ pub enum Shortcut {
     PickerPage(isize),
     PickerAccept,
     PickerEditProfile,
-    PickerOpenPanes,
+    PickerBrowse,
     PickerCopyProfileAddress,
     PickerCopyPaneAddress,
     PickerSearchHelp,
@@ -1737,7 +1737,7 @@ impl State {
                     (
                         PickerStage::Palette
                         | PickerStage::Profiles
-                        | PickerStage::Tabs
+                        | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
                         | PickerStage::PaneSearch
                         | PickerStage::ClosedHistory
@@ -1752,8 +1752,10 @@ impl State {
                     (PickerStage::Profiles, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerEditProfile
                     }
-                    (PickerStage::Profiles | PickerStage::Tabs, 0x73) if modifiers().is_empty() => {
-                        Shortcut::PickerOpenPanes
+                    (PickerStage::Profiles | PickerStage::WindowsOrTabs, 0x73)
+                        if modifiers().is_empty() =>
+                    {
+                        Shortcut::PickerBrowse
                     }
                     (PickerStage::TextSearch, 0x43)
                         if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
@@ -1783,7 +1785,7 @@ impl State {
                     (
                         PickerStage::Palette
                         | PickerStage::Profiles
-                        | PickerStage::Tabs
+                        | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
                         | PickerStage::Commands
                         | PickerStage::ClosedHistory
@@ -1801,7 +1803,7 @@ impl State {
                         | PickerStage::PaneSearch
                         | PickerStage::Palette
                         | PickerStage::Profiles
-                        | PickerStage::Tabs
+                        | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
                         | PickerStage::Commands
                         | PickerStage::ClosedHistory
@@ -1815,7 +1817,7 @@ impl State {
                         | PickerStage::PaneSearch
                         | PickerStage::Palette
                         | PickerStage::Profiles
-                        | PickerStage::Tabs
+                        | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
                         | PickerStage::Commands
                         | PickerStage::ClosedHistory
@@ -1829,7 +1831,7 @@ impl State {
                         | PickerStage::PaneSearch
                         | PickerStage::Palette
                         | PickerStage::Profiles
-                        | PickerStage::Tabs
+                        | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
                         | PickerStage::Commands
                         | PickerStage::ClosedHistory
@@ -2091,10 +2093,8 @@ impl State {
                             Shortcut::PanePicker | Shortcut::MovePaneToExistingTab => {
                                 PickerStage::PaneSearch
                             }
-                            Shortcut::FindTab => PickerStage::Tabs,
-                            Shortcut::FindWindow | Shortcut::FindWorkspace => {
-                                PickerStage::SearchSyntax
-                            }
+                            Shortcut::FindTab | Shortcut::FindWindow => PickerStage::WindowsOrTabs,
+                            Shortcut::FindWorkspace => PickerStage::SearchSyntax,
                             _ => PickerStage::TextSearch,
                         });
                         self.local_held.insert(slot, false);
@@ -2858,20 +2858,24 @@ mod tests {
     }
 
     #[test]
-    fn profile_and_tab_f4_keep_repeats_and_release_local_after_opening_pane_search() {
+    fn browsing_windows_tabs_and_profiles_keeps_f4_repeats_and_release_local() {
         let _keys = preserve_keyboard_state();
         unsafe { SetKeyboardState(&[0; 256]).unwrap() };
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
         let mut state = State::new(move |s| seen.borrow_mut().push(s));
         let f4 = |msg, repeat| find_key(msg, 0x73, 0x3e, repeat);
-        for stage in [PickerStage::Profiles, PickerStage::Tabs] {
+        for (stage, next_stage) in [
+            (PickerStage::WindowsOrTabs, PickerStage::WindowsOrTabs),
+            (PickerStage::WindowsOrTabs, PickerStage::PaneSearch),
+            (PickerStage::Profiles, PickerStage::PaneSearch),
+        ] {
             state.picker = Some(stage);
             assert!(state.handle(&f4(WM_KEYDOWN, false)));
-            state.picker = Some(PickerStage::PaneSearch);
+            state.picker = Some(next_stage);
             assert!(state.handle(&f4(WM_KEYDOWN, true)));
             assert!(state.handle(&f4(WM_KEYUP, false)));
-            assert_eq!(actions.take(), [Shortcut::PickerOpenPanes]);
+            assert_eq!(actions.take(), [Shortcut::PickerBrowse]);
         }
     }
 

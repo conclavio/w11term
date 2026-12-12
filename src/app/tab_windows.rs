@@ -712,6 +712,15 @@ impl TerminalApp {
         });
     }
 
+    pub(super) fn window_tabs(&self, window: u64) -> Option<(usize, Option<TabId>)> {
+        WINDOWS.with_borrow(|windows| {
+            let endpoint = windows.get(&window)?;
+            unsafe { IsWindow(Some(endpoint.hwnd)) }
+                .as_bool()
+                .then_some((endpoint.tabs.len(), endpoint.active_group))
+        })
+    }
+
     pub(super) fn window_search_rows(&self, query: &str) -> Vec<command_palette::Row> {
         WINDOWS.with_borrow(|windows| {
             let choices = windows

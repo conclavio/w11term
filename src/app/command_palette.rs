@@ -829,6 +829,10 @@ impl TerminalApp {
             .interaction
             .application_tab_titles;
         let source = self.registry.window_id();
+        let scope = self
+            .picker
+            .as_ref()
+            .and_then(pane_picker::Picker::tab_window);
         let local = tab_windows::WindowEntries {
             window: source,
             name: self.window_name.clone(),
@@ -844,6 +848,9 @@ impl TerminalApp {
             for (window, panes) in std::iter::once((source, local_panes.as_slice()))
                 .chain(siblings.iter().map(|w| (w.window, w.entries.as_ref())))
             {
+                if scope.is_some_and(|id| id != window) {
+                    continue;
+                }
                 for pane in panes {
                     if members.is_some_and(|ids| !ids.contains(&pane.pane())) {
                         continue;
@@ -860,7 +867,9 @@ impl TerminalApp {
             query,
             source,
             self.tabs.active_group_id(),
-            std::iter::once(local).chain(self.sibling_tab_search_entries()),
+            std::iter::once(local)
+                .chain(self.sibling_tab_search_entries())
+                .filter(|entry| scope.is_none_or(|window| entry.window == window)),
             &connections,
             members.is_some(),
         )
@@ -1834,7 +1843,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "'fleet matches a literal substring. 'build' matches a whole word.",
                 r"^production matches the start of a name. ^window\ 2$ matches the window number.",
                 "!logs excludes a term. fleet | admin matches either term.",
-                "Combine the window name with its active tab title. Add Window 2 for an exact window scope.",
+                "F4 browses the selected window’s tabs. Esc returns. Add Window 2 for an exact window scope.",
             ],
         ),
         Search::ClosedPanes => (
@@ -2284,6 +2293,11 @@ pub(super) fn view(
     } else {
         View::empty()
     };
+    let scoped_window = app
+        .picker
+        .as_ref()
+        .and_then(pane_picker::Picker::tab_window);
+    let tab_hint = scoped_window.map(|id| format!("Search tabs in Window {id}"));
     let search = Grid::new()
         .columns([
             GridLength::STAR,
@@ -2300,7 +2314,9 @@ pub(super) fn view(
                         ProfileDestination::Tab | ProfileDestination::Split { .. },
                     ) => "Search by profile name or SSH address",
                     Search::Workspaces => "Name, tab, pane, profile or SSH host",
-                    Search::Tabs => "Search tabs by title, pane, folder, profile or SSH host",
+                    Search::Tabs => tab_hint
+                        .as_deref()
+                        .unwrap_or("Search tabs by title, pane, folder, profile or SSH host"),
                     _ => search_label,
                 })
                 .automation_name(search_label)
@@ -2311,6 +2327,7 @@ pub(super) fn view(
                 .grid_column(3)
                 .style(ButtonStyle::Subtle)
                 .automation_name(match mode {
+                    Search::Tabs if scoped_window.is_some() => "Back to window search",
                     Search::Tabs => "Close tab search",
                     Search::Windows => "Close window search",
                     Search::Workspaces => "Close workspace search",
@@ -2346,7 +2363,7 @@ pub(super) fn view(
                     _ => "Close command palette",
                 })
                 .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerCancel)))
-                .content(TextBlock::new().text("×")),
+                .content(TextBlock::new().text(if scoped_window.is_some() { "←" } else { "×" })),
         ));
     let pattern = match mode {
         Search::Window | Search::SavedCommands(_) => Some(query::Query::new(query)),
@@ -2504,7 +2521,7 @@ pub(super) fn view(
                     .style(ButtonStyle::Subtle)
                     .automation_name(format!("Find {count} open {unit} for {name}"))
                     .on_click(ctx.callback(move |_| {
-                        Message::PaletteChoose(id.clone(), pane_picker::CommandAction::OpenPanes)
+                        Message::PaletteChoose(id.clone(), pane_picker::CommandAction::Browse)
                     }))
                     .content(format!("{count} open"))
                     .tooltip_with(title_tools::below("Find open panes for this profile · F4"))
@@ -2531,27 +2548,36 @@ pub(super) fn view(
                 .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .column_spacing(4.0)
                 .children((button, open, pencil))
-        } else if let CommandId::FocusTab(window, group) = &row.id
-            && let Some(&count) = tab_counts
+        } else if let Some((count, noun, hint)) = match &row.id {
+            CommandId::FocusTab(window, group) => tab_counts
                 .as_ref()
                 .and_then(|counts| counts.get(&(*window, *group)))
-            && count > 1
-        {
+                .filter(|&&count| count > 1)
+                .map(|&count| (count, "panes", "Find panes in this tab · F4")),
+            CommandId::FocusWindow(window) => app.window_tabs(*window).map(|(count, _)| {
+                (
+                    count,
+                    if count == 1 { "tab" } else { "tabs" },
+                    "Find tabs in this window · F4",
+                )
+            }),
+            _ => None,
+        } {
             let id = row.id.clone();
-            let panes = Button::new()
+            let browse = Button::new()
                 .grid_column(1)
                 .height(32.0)
                 .style(ButtonStyle::Subtle)
-                .automation_name(format!("Find {count} panes in {caption}"))
+                .automation_name(format!("Find {count} {noun} in {caption}"))
                 .on_click(ctx.callback(move |_| {
-                    Message::PaletteChoose(id.clone(), pane_picker::CommandAction::OpenPanes)
+                    Message::PaletteChoose(id.clone(), pane_picker::CommandAction::Browse)
                 }))
-                .content(format!("{count} panes"))
-                .tooltip_with(title_tools::below("Find panes in this tab · F4"));
+                .content(format!("{count} {noun}"))
+                .tooltip_with(title_tools::below(hint));
             Grid::new()
                 .columns([GridLength::STAR, GridLength::Auto])
                 .column_spacing(4.0)
-                .children((button, panes))
+                .children((button, browse))
         } else {
             button
         };
