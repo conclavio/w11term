@@ -631,6 +631,22 @@ impl Editor {
 }
 
 impl FileDrawer {
+    // Called only when closing tabs, never on menu construction or repaint.
+    // Compare the actual bytes so a round trip through the native edit control
+    // does not mark a file with a BOM or mixed line endings as modified.
+    pub(in crate::app) fn at_risk_draft(&self) -> Option<u64> {
+        let editor = self.editor.as_ref()?;
+        let at_risk = editor.sftp_pending
+            || editor.work_pending.is_some()
+            || editor.working_copy.is_some()
+            || matches!(editor.mode, Mode::Review(_) | Mode::Resolve(_))
+            || match &editor.original {
+                Some(original) => editor.draft.contents() != *original,
+                None => !editor.name.is_empty() || !editor.draft.contents().is_empty(),
+            };
+        at_risk.then_some(editor.serial)
+    }
+
     pub(super) fn resume_draft_button(
         &self,
         pane: u64,
@@ -1523,6 +1539,28 @@ mod tests {
         assert_eq!(editor.draft.contents(), ORIGINAL);
         assert!(editor.work_pending.is_none());
         Ok(())
+    }
+
+    #[test]
+    fn bulk_close_only_flags_file_drafts_with_work_to_lose() {
+        let (mut files, serial) = opened();
+        assert_eq!(files.at_risk_draft(), None);
+        files.editor_action(serial, Action::Text("changed".into()));
+        assert_eq!(files.at_risk_draft(), Some(serial));
+        files.close();
+        assert_eq!(files.at_risk_draft(), Some(serial));
+        files.open = true;
+        files.resume_editor(serial);
+        assert_ne!(files.at_risk_draft(), Some(serial));
+        let editor = files.editor.as_mut().unwrap();
+        editor.draft = TextDraft::new(ORIGINAL);
+        assert_eq!(files.at_risk_draft(), None);
+        files.open_editor("/tmp".into(), String::new(), None, None);
+        assert_eq!(files.at_risk_draft(), None);
+        files.editor.as_mut().unwrap().name = "empty.txt".into();
+        assert!(files.at_risk_draft().is_some());
+        files.open_recovered_editor("/tmp".into(), "recovered");
+        assert!(files.at_risk_draft().is_some());
     }
 
     #[test]
