@@ -125,6 +125,7 @@ mod sidebar_resize;
 #[cfg(feature = "ui-smoke")]
 mod split_smoke;
 mod ssh_report;
+mod ssh_status;
 mod syscall_view;
 mod tab_caption;
 mod tab_colors;

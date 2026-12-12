@@ -564,6 +564,11 @@ impl Events {
         let data = phase.as_json();
         state.ssh_connection_phase = Some(phase);
         Self::append_locked(state, "ssh-connection", data, EventLinks::default());
+        // Refresh open live searches even if the terminal produces no new
+        // frame. The UI wake is independent of the program activity journal.
+        if let Some((_, _, inbox)) = &state.inbox {
+            inbox.activity_changed(false);
+        }
         true
     }
 
@@ -1880,6 +1885,24 @@ mod tests {
                 ..Default::default()
             }
         );
+    }
+
+    #[test]
+    fn ssh_phase_changes_wake_open_searches_only_on_transitions() {
+        let inbox = Inbox::new(|| {});
+        let pane = Events::default();
+        pane.connect_inbox(11, "Loopback", &inbox);
+        pane.set_ssh_connection_phase(SshConnectionPhase::Connecting);
+        let wake = inbox.acknowledge_wake();
+        assert!(wake.activity_changed);
+        assert!(!wake.watches_changed && !wake.flash_taskbar && wake.bells.is_empty());
+        pane.set_ssh_connection_phase(SshConnectionPhase::Connecting);
+        assert!(!inbox.acknowledge_wake().activity_changed);
+        pane.terminal_connected(1, true);
+        assert!(inbox.acknowledge_wake().activity_changed);
+        pane.pane_exited(1, Some(SshConnectionPhase::Disconnected), true);
+        assert!(inbox.acknowledge_wake().activity_changed);
+        assert_eq!(inbox.unread_count(), 0);
     }
 
     #[test]

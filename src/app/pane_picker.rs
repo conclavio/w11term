@@ -196,6 +196,7 @@ struct Choice {
     read_only: bool,
     watches: PaneWatches,
     activity: Option<taskbar::Activity>,
+    connection: Option<ssh_status::Phase>,
     pane: u64,
     group: TabId,
     pane_name: Option<String>,
@@ -278,6 +279,9 @@ impl Choice {
             fields.push("Read-only");
         }
         fields.extend(self.watch_labels());
+        if let Some(phase) = self.connection {
+            fields.push(phase.label());
+        }
         if let Some(activity) = &self.activity {
             fields.push(&activity.label);
         }
@@ -382,9 +386,17 @@ impl SearchPane {
         query: &PaneQuery,
     ) -> Choice {
         let mut row = self.choice.clone();
-        if query.status.is_some() {
-            let (progress, program) = self.events.terminal_activity();
-            row.activity = taskbar::pane_activity(progress, program.as_deref());
+        match query.status {
+            Some(StatusFilter::Ssh(_)) => {
+                if row.ssh {
+                    row.connection = self.events.ssh_connection_phase().map(Into::into);
+                }
+            }
+            Some(StatusFilter::Any | StatusFilter::Kind(_)) => {
+                let (progress, program) = self.events.terminal_activity();
+                row.activity = taskbar::pane_activity(progress, program.as_deref());
+            }
+            None => {}
         }
         row.window = window;
         row.window_name = window_name.cloned();
@@ -468,6 +480,7 @@ impl Mode {
 enum StatusFilter {
     Any,
     Kind(taskbar::ActivityKind),
+    Ssh(ssh_status::Filter),
 }
 
 impl StatusFilter {
@@ -488,13 +501,18 @@ impl StatusFilter {
         ]
         .into_iter()
         .find(|(term, _)| word.eq_ignore_ascii_case(term))
-        .map(|(_, filter)| (filter, rest.trim_start()))
+        .map(|(_, filter)| filter)
+        .or_else(|| ssh_status::Filter::parse(word).map(Self::Ssh))
+        .map(|filter| (filter, rest.trim_start()))
     }
 
-    fn matches(self, activity: &taskbar::Activity) -> bool {
+    fn matches(self, choice: &Choice) -> bool {
         match self {
-            Self::Any => true,
-            Self::Kind(kind) => activity.kind == kind,
+            Self::Any => choice.activity.is_some(),
+            Self::Kind(kind) => choice.activity.as_ref().is_some_and(|a| a.kind == kind),
+            Self::Ssh(filter) => {
+                choice.ssh && choice.connection.is_some_and(|phase| filter.matches(phase))
+            }
         }
     }
 }
@@ -786,7 +804,7 @@ impl Picker {
                     return None;
                 }
                 if let Some(filter) = query.status
-                    && !filter.matches(choice.activity.as_ref()?)
+                    && !filter.matches(&choice)
                 {
                     return None;
                 }
@@ -822,6 +840,7 @@ impl Picker {
                                     .iter()
                                     .map(|activity| (activity.label.as_str(), false)),
                             )
+                            .chain(choice.connection.map(|phase| (phase.label(), false)))
                             .chain([
                                 (choice.destination.as_str(), false),
                                 (tab_number.as_str(), false),
@@ -1020,13 +1039,13 @@ impl Picker {
             (
                 "destination pane",
                 "Destination pane search syntax",
-                "Try ssh:here for this login, is:watched for alerts, has:status for progress or is:waiting for input. Add Window 2 Tab 3 Pane 1.",
+                "Try ssh:here for this login, ssh:all for connections, ssh:offline for ended sessions, is:watched for alerts or is:waiting for input.",
             )
         } else {
             (
                 "pane",
                 "Pane search syntax",
-                "Try ssh:here for this login, is:watched for alerts, has:status for progress or is:waiting for input. Add Window 2 Tab 3 Pane 1.",
+                "Try ssh:here for this login, ssh:all for connections, ssh:offline for ended sessions, is:watched for alerts or is:waiting for input.",
             )
         };
         let help_button = command_palette::search_help_button(
@@ -1272,6 +1291,7 @@ impl TerminalApp {
                             events: live.session.events.clone(),
                             choice: Choice {
                                 activity: None,
+                                connection: None,
                                 read_only: live.read_only.get(),
                                 watches: if roster.is_none() {
                                     live.session.events.pane_watches()
@@ -2987,6 +3007,7 @@ mod tests {
             read_only: false,
             watches: PaneWatches::default(),
             activity: None,
+            connection: None,
             pane,
             group: pane,
             pane_name: None,
@@ -3045,6 +3066,59 @@ mod tests {
         }
         assert_eq!(scope(Mode::HostRoster(1), "ssh:here"), None);
         assert_eq!(scope(Mode::Text, "ssh:here"), None);
+    }
+
+    #[test]
+    fn ssh_filters_match_only_actual_ssh_phases_and_keep_failure_text_out_of_results() {
+        use w11term::events::SshConnectionPhase::*;
+        let mut rows = vec![row(1, "ssh:offline", "SSH disconnected", "PowerShell")];
+        for phase in [
+            Queued,
+            Connecting,
+            Reconnecting { attempt: Some(2) },
+            Connected,
+            Disconnected,
+            Stopped,
+            Failed("private failure detail".into()),
+        ] {
+            let mut choice = row(rows.len() as u64 + 1, "Build", "west", "ops@dev");
+            choice.connection = Some(phase.into());
+            choice.tab_number = 2;
+            rows.push(choice);
+        }
+        rows[7].watches.command = true;
+        let ids = |text| {
+            Picker::filter(rows.clone(), &PaneQuery::new(Mode::Focus, text).unwrap())
+                .iter()
+                .map(|row| row.pane)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("ssh:all"), [2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(ids("ssh:pending"), [2, 3, 4]);
+        assert_eq!(ids("ssh:queued"), [2]);
+        assert_eq!(ids("ssh:connecting"), [3]);
+        assert_eq!(ids(" SSH:RECONNECTING Tab 2 west"), [4]);
+        assert_eq!(ids("ssh:connected"), [5]);
+        assert_eq!(ids("ssh:offline"), [6, 7, 8]);
+        assert_eq!(ids("ssh:disconnected"), [6]);
+        assert_eq!(ids("ssh:stopped"), [7]);
+        assert_eq!(ids("is:watched ssh:failed"), [8]);
+        assert_eq!(ids("ssh:offline failed"), [8]);
+        assert_eq!(ids("'ssh:offline"), [1]);
+        assert!(ids("ssh:offline private").is_empty());
+        assert!(ids("has:status").is_empty());
+        assert!(rows[7].caption().contains("SSH failed"));
+        assert!(!rows[7].caption().contains("private"));
+        assert!(PaneQuery::uses_activity(
+            Mode::Destination { source: 1 },
+            "ssh:all"
+        ));
+        assert!(!PaneQuery::uses_activity(Mode::Focus, "ssh:offline-host"));
+        assert!(!PaneQuery::uses_activity(
+            Mode::HostRoster(1),
+            "ssh:offline"
+        ));
+        assert!(!PaneQuery::uses_activity(Mode::Text, "ssh:all"));
     }
 
     #[test]

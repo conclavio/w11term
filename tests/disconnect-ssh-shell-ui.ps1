@@ -114,8 +114,25 @@ try {
     Reject-Disconnect $remote $original 'changed before disconnect'
     Reject-Disconnect $local 1 'requires a direct SSH shell'
     if ((Get-RemotePane).ssh_connection.phase -cne 'connected') { throw 'A stale request disconnected the replacement shell' }
+    $editor = Open-PanePicker 'ssh:all'
+    $query = $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $query.SetValue('ssh:all')
+    $null = Wait-Until 'only the active SSH connection appears, excluding PowerShell' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0].Contains('SSH connected') -and $rows[0].Contains('palette-ssh')
+    }
+    $query.SetValue('ssh:offline')
+    $null = Wait-Until 'a connected pane is absent from the offline search' {
+        $query.Current.Value -ceq 'ssh:offline' -and @(Get-PickerRows).Count -eq 0
+    }
     Request-Disconnect $third
     Wait-Disconnected $third
+    $null = Wait-Until 'the dropped pane appears in the open search without retyping' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0].Contains('SSH disconnected') -and $rows[0].Contains('palette-ssh')
+    }
+    Press-Key 27
+    $null = Wait-Until 'escape closes SSH search' { !(Find-Element 'Find pane' ([System.Windows.Automation.ControlType]::Edit)) }
     Wait-Focus $local
     $null = Control @('send-text','--pane',"$local",'--no-paste','Write-Output (''local-'' + ''still-live'')')
     $null = Control @('send-text','--pane',"$local",'--no-paste','--base64','DQ==')
