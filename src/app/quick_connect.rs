@@ -5,6 +5,7 @@ use w11term::{options::SshCommand, quick_connect_history::Store, workspace::SshS
 pub(super) const LABEL: &str = "Quick connect…";
 pub(super) const FROM_SELECTION: &str = "Quick connect from selected address";
 const CLEAR_RECENT: &str = "Clear recent addresses";
+const FORGET_PREFIX: &str = "Forget ";
 const MAX_ADDRESS_BYTES: usize = 2048;
 
 #[derive(Default)]
@@ -243,6 +244,8 @@ impl TerminalApp {
                     if label == CLEAR_RECENT {
                         store.clear()?;
                         draft.recent.clear();
+                    } else if let Some(address) = label.strip_prefix(FORGET_PREFIX) {
+                        draft.recent = store.forget(address)?;
                     } else {
                         draft.recent = store.list()?;
                         anyhow::ensure!(
@@ -384,6 +387,16 @@ pub(super) fn view(
             .map(|(index, address)| MenuItem::item(format!("address-{index}"), address))
             .collect();
         items.push(MenuItem::separator("recent-actions"));
+        items.push(MenuItem::submenu(
+            "forget-recent",
+            "Forget address",
+            draft.recent.iter().enumerate().map(|(index, address)| {
+                MenuItem::item(
+                    format!("forget-{index}"),
+                    format!("{FORGET_PREFIX}{address}"),
+                )
+            }),
+        ));
         items.push(MenuItem::item("clear-recent", CLEAR_RECENT));
         Button::new()
             .grid_column(1)

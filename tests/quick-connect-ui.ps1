@@ -222,6 +222,10 @@ try {
     Stop-Fixture
 }
 
+$forgetAddress = 'former@retired.test:2222'
+$history = [IO.File]::ReadAllText($recentHistory) | ConvertFrom-Json
+$history.addresses = @($forgetAddress) + @($history.addresses)
+[IO.File]::WriteAllText($recentHistory, ($history | ConvertTo-Json))
 $app = Start-Process -FilePath $Gui -ArgumentList @('ssh',"ssh://$endpoint",'--auth','none','--profiles',('"' + $profiles + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'cli-gui.log')
 try {
     $window = Wait-InputWindow
@@ -240,6 +244,12 @@ try {
     $auth = (Find-Element 'Authentication' $combo).GetCurrentPattern($selection).Current.GetSelection()
     if ($auth.Count -ne 1 -or $auth[0].Current.Name -cne 'Windows SSH agent' -or @((Sessions)).Count -ne 1) {
         throw 'Choosing a recent address restored authentication or opened a new SSH connection'
+    }
+    Invoke-Button (Get-NativeMenuAction 'Recent addresses' "Forget $forgetAddress" -Submenu 'Forget address' -VisibleItem)
+    $null = Wait-Until 'forgetting one address keeps the other address and current draft' {
+        $saved = [IO.File]::ReadAllText($recentHistory) | ConvertFrom-Json
+        $saved.addresses.Count -eq 1 -and $saved.addresses[0] -ceq "ssh://$endpoint" -and
+            (Address).Current.Value -ceq "ssh://$endpoint" -and @((Sessions)).Count -eq 1
     }
     Invoke-Button (Get-NativeMenuAction 'Recent addresses' 'Clear recent addresses' -VisibleItem)
     $null = Wait-Until 'recent addresses are removed without editing the draft' {

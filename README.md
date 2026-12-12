@@ -991,7 +991,7 @@ To open a Unix shell in a specific folder, enter an absolute path such as `/srv/
 
 The profile directory applies on connect and reconnect. An explicit workspace startup or split directory takes precedence. This requires a server that accepts SSH exec requests and is unavailable for durable and RustMUSH profiles. **Test connection** validates the path format and checks sign-in without starting a shell or checking that the folder exists.
 
-**Recent addresses** lists the last 12 distinct destinations submitted through Quick Connect. Choose one to fill the editable destination field, then select **Connect** when ready. The history survives restarts and stores addresses only. Use **Clear recent addresses** to empty it.
+**Recent addresses** lists the last 12 distinct destinations submitted through Quick Connect. Choose one to fill the editable destination field, then select **Connect** when ready. The history survives restarts and stores addresses only. Use **Recent addresses → Forget address** to remove one entry or **Clear recent addresses** to empty the list. Both actions leave the current draft and saved profiles intact.
 
 Select a full `user@host[:port]` address or `ssh://` URL in a terminal and choose **Quick connect from selected address** from More or the command palette. It opens a separate Quick Connect draft with the selected destination. Review the address and authentication before choosing **Connect**.
 
