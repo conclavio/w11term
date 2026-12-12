@@ -96,10 +96,6 @@ fn write_rows(
                     )
                 };
                 let [before_count, after_count] = sides.map(|side| row.occurrences.count[side]);
-                let [before_line, after_line] = sides.map(|side| {
-                    let line = row.occurrences.first[side];
-                    (line != 0).then_some(line)
-                });
                 if !first {
                     output.write_all(b",")?;
                 }
@@ -113,8 +109,7 @@ fn write_rows(
                         before_count,
                         after_count,
                         delta: after_count as i128 - before_count as i128,
-                        before_line,
-                        after_line,
+                        lines: row.occurrences.line_numbers(sides),
                         first_entry_timing: row.occurrences.first_timing(sides).map(|timing| {
                             ExportTiming {
                                 before_ms: timing.before_ms,
@@ -138,8 +133,8 @@ struct ExportRow<'a> {
     before_count: usize,
     after_count: usize,
     delta: i128,
-    before_line: Option<usize>,
-    after_line: Option<usize>,
+    #[serde(flatten)]
+    lines: super::LineNumbers,
     #[serde(skip_serializing_if = "Option::is_none")]
     first_entry_timing: Option<ExportTiming>,
 }

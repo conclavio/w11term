@@ -2381,6 +2381,8 @@ fn compares_first_entry_timing_in_ranged_snapshots_and_archives() {
     assert_eq!(rows[0]["message"], "long move");
     assert_eq!(rows[0]["first_entry_timing"]["delta_ms"], 20000);
     assert_eq!(rows[1]["message"], "frequency");
+    assert_eq!(rows[1]["before_last_line"], 4);
+    assert_eq!(rows[1]["after_last_line"], 2);
     assert_eq!(rows[2]["message"], "request * settled");
     assert_eq!(rows[2]["category"], "timing");
     assert_eq!(rows[2]["delta"], 0);
@@ -2618,8 +2620,12 @@ fn compares_snapshots_and_saved_groups_offline_with_the_same_json() {
     assert_eq!(rows[0]["delta"], -3);
     assert_eq!(rows[0]["before_line"], 1);
     assert_eq!(rows[0]["after_line"], 3);
+    assert_eq!(rows[0]["before_last_line"], 5);
+    assert_eq!(rows[0]["after_last_line"], 4);
     assert_eq!(rows[1]["category"], "missing");
     assert!(rows[1]["after_line"].is_null());
+    assert_eq!(rows[1]["before_last_line"], 6);
+    assert_eq!(rows[1]["after_last_line"], serde_json::Value::Null);
 
     let args = [
         "pair.w11log",
@@ -2970,6 +2976,8 @@ fn checks_inclusive_budgets_for_new_messages_and_count_increases() {
     assert_eq!(pass["largest_increase"]["message"], "request * failed");
     assert_eq!(pass["largest_increase"]["before_line"], 1);
     assert_eq!(pass["largest_increase"]["after_line"], 2);
+    assert_eq!(pass["largest_increase"]["before_last_line"], 2);
+    assert_eq!(pass["largest_increase"]["after_last_line"], 6);
     assert!(pass.get("largest_decrease").is_none());
 
     let fail = check(path, &args("0", "2"), 2);
@@ -3049,6 +3057,7 @@ fn checks_missing_messages_and_decreases_in_grouped_saved_logs() {
         serde_json::json!({
             "message": "audit * started", "before_count": 3, "after_count": 0,
             "before_line": 2, "after_line": null, "decrease": 3,
+            "before_last_line": 4, "after_last_line": null,
         })
     );
     let fail = check(path, &limits("1", "2"), 2);

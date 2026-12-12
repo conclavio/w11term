@@ -274,7 +274,7 @@ impl Report {
             .visit(&TransferCancel::default(), |row| {
                 let [a, b] = self.sides;
                 let [before, after] = [row.occurrences.count[a], row.occurrences.count[b]];
-                let line = |side: usize| match row.occurrences.first[side] {
+                let line = |number: usize| match number {
                     0 => "—".into(),
                     n => n.to_string(),
                 };
@@ -291,11 +291,19 @@ impl Report {
                     output,
                     "Before {before} · After {after} · Change {} · First entry · Before line {} · After line {}",
                     signed_delta(before as u64, after as u64, |n| n.to_string()),
-                    line(a),
-                    line(b),
+                    line(row.occurrences.first[a]),
+                    line(row.occurrences.first[b]),
                 )?;
                 if let Some(timing) = row.occurrences.first_timing(self.sides) {
                     writeln!(output, "  {}", timing_caption(timing))?;
+                }
+                if before > 1 || after > 1 {
+                    writeln!(
+                        output,
+                        "  Last entry · Before line {} · After line {}",
+                        line(row.occurrences.last[a]),
+                        line(row.occurrences.last[b]),
+                    )?;
                 }
                 Ok(())
             })

@@ -74,8 +74,8 @@ struct CountChange {
     message: String,
     before_count: usize,
     after_count: usize,
-    before_line: Option<usize>,
-    after_line: Option<usize>,
+    #[serde(flatten)]
+    lines: super::LineNumbers,
 }
 
 #[derive(Serialize)]
@@ -326,18 +326,13 @@ fn record_largest(
     if largest.as_ref().is_none_or(|(current, change)| {
         amount > *current || (amount == *current && row.message < change.message)
     }) {
-        let [before_line, after_line] = sides.map(|side| {
-            let line = row.occurrences.first[side];
-            (line != 0).then_some(line)
-        });
         *largest = Some((
             amount,
             CountChange {
                 message: row.message,
                 before_count,
                 after_count,
-                before_line,
-                after_line,
+                lines: row.occurrences.line_numbers(sides),
             },
         ));
     }

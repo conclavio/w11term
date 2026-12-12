@@ -322,7 +322,8 @@ try {
     $swapped = Export-Comparison 'Export current results' 'comparison-swapped.md'
     if (!$swapped.Contains("## Before`n`n- File $tick after-log.txt $tick") -or
         !$swapped.Contains("## After`n`n- File $tick before-log.txt $tick") -or
-        !$swapped.Contains("Before 2${dot}After 1${dot}Change ${minus}1${dot}First entry${dot}Before line 2${dot}After line 5")) {
+        !$swapped.Contains("Before 2${dot}After 1${dot}Change ${minus}1${dot}First entry${dot}Before line 2${dot}After line 5") -or
+        !$swapped.Contains("Last entry${dot}Before line 3${dot}After line 5")) {
         throw 'The exported report lost the swapped source order, counts, or line numbers'
     }
     Save-Comparison 'Save reopenable log comparison' 'Save SSH log comparison' $bundle
@@ -403,6 +404,7 @@ try {
     }
     $groupJson = Export-ComparisonJson 'Export current results' 'json-grouped-results.json'
     if ($groupJson.metadata.grouping_regex -cne $groupPattern -or $groupJson.rows.Count -ne 1 -or
+        $groupJson.rows[0].before_last_line -ne 2 -or $groupJson.rows[0].after_last_line -ne 3 -or
         $groupJson.rows[0].message -cne 'request * failed' -or $groupJson.rows[0].delta -ne 1) {
         throw 'The JSON report lost the applied grouping or the grouped count change'
     }

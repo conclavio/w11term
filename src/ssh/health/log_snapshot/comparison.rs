@@ -153,6 +153,7 @@ impl Group {
 pub struct Counts {
     pub count: [usize; 2],
     pub first: [usize; 2],
+    pub last: [usize; 2],
     #[serde(default, skip_serializing_if = "no_elapsed")]
     elapsed_ms: [Option<i64>; 2],
 }
@@ -172,9 +173,31 @@ impl FirstTiming {
     }
 }
 
+#[derive(Serialize)]
+struct LineNumbers {
+    before_line: Option<usize>,
+    after_line: Option<usize>,
+    before_last_line: Option<usize>,
+    after_last_line: Option<usize>,
+}
+
 impl Counts {
+    fn line_numbers(&self, sides: [usize; 2]) -> LineNumbers {
+        let ordered =
+            |lines: [usize; 2]| sides.map(|side| (lines[side] != 0).then_some(lines[side]));
+        let [before_line, after_line] = ordered(self.first);
+        let [before_last_line, after_last_line] = ordered(self.last);
+        LineNumbers {
+            before_line,
+            after_line,
+            before_last_line,
+            after_last_line,
+        }
+    }
+
     fn record(&mut self, side: usize, line: usize, elapsed_ms: Option<i64>) {
         self.count[side] += 1;
+        self.last[side] = line;
         if self.first[side] == 0 {
             self.first[side] = line;
             self.elapsed_ms[side] = elapsed_ms;
@@ -184,6 +207,7 @@ impl Counts {
     fn merge(&mut self, other: Self) {
         for side in 0..2 {
             self.count[side] += other.count[side];
+            self.last[side] = self.last[side].max(other.last[side]);
             if self.first[side] == 0
                 || other.first[side] != 0 && other.first[side] < self.first[side]
             {
@@ -1085,13 +1109,16 @@ mod tests {
         assert_eq!(page[0].message, "new message 127");
         assert_eq!(page[2].message, "new message 129");
         assert_eq!(page[2].occurrences.first, [0, 131]);
+        assert_eq!(page[2].occurrences.last, [0, 131]);
         let gone = comparison.table(Category::Missing).page(0, 1, &cancel)?;
         assert_eq!(gone[0].message, "gone");
         assert_eq!(gone[0].occurrences.first, [4, 0]);
+        assert_eq!(gone[0].occurrences.last, [4, 0]);
         let repeat = comparison.table(Category::Frequency).page(0, 1, &cancel)?;
         assert_eq!(repeat[0].message, "repeated");
         assert_eq!(repeat[0].occurrences.count, [1, 2]);
         assert_eq!(repeat[0].occurrences.first, [3, 1]);
+        assert_eq!(repeat[0].occurrences.last, [3, 152]);
         let pattern = regex::Regex::new(r"^new message 14[89]$")?;
         let group = Group::Category(Category::New);
         let filtered = comparison.matching_table(group, Sort::Message, Some(&pattern), &cancel)?;
@@ -1122,6 +1149,20 @@ mod tests {
         drop(comparison);
         assert!(!new_path.try_exists()?);
         Ok(())
+    }
+
+    #[test]
+    fn merging_earlier_runs_keeps_both_ends_and_the_first_timestamp() {
+        let mut later = Counts::default();
+        later.record(0, 42, Some(5));
+        later.record(1, 50, Some(8));
+        let mut earlier = Counts::default();
+        earlier.record(0, 3, None);
+        earlier.record(0, 18, Some(7));
+        later.merge(earlier);
+        assert_eq!(later.first, [3, 50]);
+        assert_eq!(later.last, [42, 50]);
+        assert_eq!(later.elapsed_ms, [None, Some(8)]);
     }
 
     #[test]
@@ -1156,6 +1197,7 @@ mod tests {
         let row = table.page(0, 1, &cancel)?.pop().unwrap();
         assert_eq!(row.message, "repeated");
         assert_eq!(row.occurrences.first, [2, 1]);
+        assert_eq!(row.occurrences.last, [4, 1]);
         let timing = row.occurrences.first_timing([0, 1]).unwrap();
         assert_eq!(timing.before_ms, 1200);
         assert_eq!(timing.after_ms, 3500);
