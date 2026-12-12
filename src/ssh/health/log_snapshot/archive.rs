@@ -400,6 +400,7 @@ pub struct Member {
 
 pub(super) struct MemberInput {
     pub file: File,
+    pub start: u64,
     pub header: Header,
     pub body: std::ops::Range<u64>,
     pub member: Member,
@@ -423,6 +424,7 @@ pub(super) fn open_member(path: &Path, side: Side) -> Result<MemberInput> {
         .context("Reading the selected SSH log header")?;
     Ok(MemberInput {
         file: input.into_inner(),
+        start,
         body: start + header.body_offset..start + source.bytes,
         header,
         member: Member {

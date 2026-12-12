@@ -2435,6 +2435,14 @@ w11term-cli export-ssh-log-bookmarks 'web journal.txt' --output-file incident.w1
 w11term-cli import-ssh-log-bookmarks 'copied journal.txt' incident.w11bookmarks
 ```
 
+Use `--side before` or `--side after` with a saved comparison. The CLI reads only the selected snapshot for the digest and line count. A bookmark file for a standalone snapshot works with its identical copy in the archive, even if both logs have the same filename. The reply adds `archive.side`, `archive.file_name` and `archive.grouping_regex`.
+
+```powershell
+w11term-cli import-ssh-log-bookmarks pair.w11log --side after incident.w11bookmarks
+w11term-cli list-ssh-log-bookmarks pair.w11log --side after
+w11term-cli export-ssh-log-bookmarks pair.w11log --side after --output-file review.w11bookmarks
+```
+
 Successful JSON replies include the snapshot's SHA-256 as `snapshot_sha256`. The list returns `bookmarks` with each original `line` and `label`. An empty list succeeds. Export requires at least one bookmark and returns the new file's `path` and `bookmark_count`. An existing destination is preserved.
 
 Import accepts byte-identical copies under different filenames. Its receipt reports `added`, `unchanged`, `conflicts`, and the resulting `bookmark_count`. A conflicting local label stays in place. A mismatched snapshot or bookmark outside the retained line range fails before updating the local store.

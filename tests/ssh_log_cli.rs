@@ -185,6 +185,95 @@ fn exchanges_saved_log_bookmarks_offline() {
 }
 
 #[test]
+fn bookmark_commands_use_the_standalone_digest_of_one_embedded_snapshot() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let bundle = "incident.w11log";
+    let digests = {
+        let sources = tempfile::tempdir().unwrap();
+        let paths = ["left", "right"].map(|name| sources.path().join(name));
+        write_snapshot(
+            &paths[0],
+            "80 earlier live lines dropped\n",
+            "failed\r\n\r\nretried",
+        );
+        write_snapshot(&paths[1], "", "success\n");
+        let digests: [[u8; 32]; 2] = paths
+            .each_ref()
+            .map(|path| Sha256::digest(fs::read(path).unwrap()).into());
+        archive::write(
+            &mut File::create(root.join(bundle)).unwrap(),
+            paths.map(|file| ("same.txt".into(), File::open(file).unwrap())),
+            Some("[0-9]+"),
+        )
+        .unwrap();
+        digests
+    };
+    let run = |verb, args: &[&str]| run_with_data_dir(root, "pc", verb, args);
+    let import = "import-ssh-log-bookmarks";
+    let export = "export-ssh-log-bookmarks";
+    let list = "list-ssh-log-bookmarks";
+    for (index, role, line) in [(0, "before", 83), (1, "after", 1)] {
+        let input = format!("{role}.w11bookmarks");
+        let output = format!("{role}-copy.w11bookmarks");
+        let digest = &digests[index];
+        portable::write(
+            File::create(root.join(&input)).unwrap(),
+            digest,
+            &[(line, "incident".into())].into_iter().collect(),
+        )
+        .unwrap();
+        let receipt = report(run(import, &[bundle, "--side", role, &input]));
+        assert_eq!(receipt["result"]["added"], 1);
+        let listed = report(run(list, &[bundle, "--side", role]));
+        assert_eq!(
+            listed["result"]["bookmarks"],
+            json!([{"line": line, "label": "incident"}])
+        );
+        let copied = report(run(
+            export,
+            &[bundle, "--output-file", &output, "--side", role],
+        ));
+        for reply in [receipt, listed, copied] {
+            assert_eq!(reply["result"]["archive"]["side"], role);
+            assert_eq!(reply["result"]["archive"]["file_name"], "same.txt");
+            assert_eq!(reply["result"]["snapshot_sha256"], digest_hex(digest));
+        }
+        assert_eq!(
+            fs::read(root.join(&input)).unwrap(),
+            fs::read(root.join(&output)).unwrap()
+        );
+    }
+    assert!(
+        !run(import, &[bundle, "before.w11bookmarks", "--side", "after"])
+            .status
+            .success()
+    );
+    portable::write(
+        File::create(root.join("past-end.w11bookmarks")).unwrap(),
+        &digests[0],
+        &[(84, "past end".into())].into_iter().collect(),
+    )
+    .unwrap();
+    assert!(
+        !run(
+            import,
+            &[bundle, "--side", "before", "past-end.w11bookmarks"]
+        )
+        .status
+        .success()
+    );
+    for args in [
+        &[bundle][..],
+        &[bundle, "--side"],
+        &[bundle, "--side", "invalid"],
+        &[bundle, "--side", "before", "--side", "after"],
+    ] {
+        assert!(!run(list, args).status.success(), "{args:?}");
+    }
+}
+
+#[test]
 fn builds_an_incident_timeline_from_verified_saved_log_bookmarks() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

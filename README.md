@@ -1742,6 +1742,8 @@ Use **Find saved log bookmark…** in the command palette to search labels, snap
 
 When you bookmark a line inside a saved comparison, the picker shows the `.w11log` filename and the saved **Before** or **After** side. If the archive moves, use **Locate matching comparison…**. w11term checks the selected log’s contents before opening the line. Opening a standalone copy of the same log also updates its bookmark location.
 
+Use `w11term-cli list-ssh-log-bookmarks pair.w11log --side after` to see the same bookmarks in a script. The import and export commands accept the same `--side` option, so you can share bookmarks for one log in a comparison.
+
 Choose **Save bookmarked excerpts…** under **Log bookmarks** to share the bookmarked lines as Markdown. The report includes the original line numbers, bookmark names, and up to three lines before and after each bookmark. Overlapping excerpts share a single copy of each line. Timestamps use the viewer’s current format.
 
 Under **Log bookmarks → Bookmark files**, use **Export bookmarks…** to save a `.w11bookmarks` file containing labels, original line numbers, and the snapshot fingerprint. Share it alongside the log snapshot. On another PC, open the matching snapshot and choose **Import bookmarks…**. Import adds missing bookmarks and keeps local labels on lines already bookmarked.
