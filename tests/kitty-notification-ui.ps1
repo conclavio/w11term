@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/tab-context.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"split_right":"F8"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"split_right":"F8","command_palette":"F7","focus_next_unread":"F6","focus_previous_unread":"F4"}}')
 $profiles = Join-Path $State 'profiles.json'
 $peer = [IO.File]::ReadAllText((Join-Path $State 'peer-root'))
 $traceDir = Join-Path $peer 'split-inputs'
@@ -95,6 +95,20 @@ try {
         (Notice 'i=job:p=buttons' "Open$($sep)Archive job"))
     Wait-TabAlerts 'palette-ssh' '2 unread alerts'
     Wait-TabAlerts 'Palette PowerShell' ''
+    Wait-Focus $local
+    # Both alerts belong to splits in the background tab. Neither action
+    # should acknowledge or activate an OSC 99 notification.
+    Run-Palette 'Focus next unread source    F6' -Enter
+    Wait-Focus $left
+    Press-Key 0x75
+    Wait-Focus $right
+    Press-Key 0x73
+    Wait-Focus $left
+    Wait-TabAlerts 'palette-ssh' '2 unread alerts'
+    if ((Has-Reply $leftTrace (Notice 'i=job' '')) -or (Has-Reply $rightTrace (Notice 'i=job' ''))) {
+        throw 'Focusing an unread source activated its Kitty notification'
+    }
+    $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
     $null = Control @('move-pane','--pane',"$left",'--target-pane',"$local",'--direction','left')
     Wait-Focus $local

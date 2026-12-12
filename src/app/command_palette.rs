@@ -276,6 +276,7 @@ pub enum CommandId {
     CopySshRoute(ssh_report::Target),
     QuickConnectSelection(Option<clipboard_paste::Origin>),
     FocusPreviousPane(Option<previous_pane::Target>),
+    FocusUnread(bool, Option<attention::FocusTarget>),
     SaveScrollback(Option<u64>),
     CopyPaneText(Option<u64>),
     ExplainViewport(Option<clipboard_paste::Origin>),
@@ -1055,6 +1056,7 @@ impl TerminalApp {
         let arrangement = self.pane_arrangement();
         let directory_split = self.directory_split_origin();
         let previous = previous_pane::target(&self.tabs);
+        let unread = self.unread_destinations();
         let recordings = self.recording_choices();
         menu_rows(
             self.caret_items(
@@ -1453,6 +1455,11 @@ impl TerminalApp {
                     row.enabled = previous.is_some();
                     row.id = CommandId::FocusPreviousPane(previous);
                 }
+                Shortcut::FocusUnread { previous } => {
+                    let target = unread.get(previous);
+                    row.enabled = target.is_some();
+                    row.id = CommandId::FocusUnread(previous, target);
+                }
                 shortcut if let Some(destination) = directory_split::destination(shortcut) => {
                     row.id = CommandId::OpenInDirectory(destination, directory_split.clone());
                 }
@@ -1768,6 +1775,14 @@ impl TerminalApp {
             CommandId::ReopenPaneFromHistory(id) => return self.reopen_closed_pane(id, false, ctx),
             CommandId::ReopenClosedPane(id) => Message::ReopenClosedPane(id),
             CommandId::FocusPreviousPane(target) => previous_pane::message(target),
+            CommandId::FocusUnread(previous, offered) => {
+                if let Some(target) = offered
+                    && self.unread_destinations().get(previous) == Some(target)
+                {
+                    self.focus_unread(target, ctx);
+                }
+                return;
+            }
             CommandId::PaneColorScheme(pane, scheme) => Message::PaneColorScheme(pane, scheme),
             CommandId::LocalForward(origin) => local_forwards::open(origin),
             CommandId::OpenInDirectory(destination, target) => {

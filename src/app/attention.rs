@@ -4,6 +4,8 @@ use w11term::events::{NoticeTarget, NotificationChoice, SshAttemptOutcome, SshLo
 
 mod filter;
 mod group_output;
+mod navigation;
+pub(super) use navigation::FocusTarget;
 
 pub(super) const LONG_COMMANDS: &str = "Notify for long commands";
 
@@ -11,16 +13,9 @@ fn notice_tab(
     target: NoticeTarget,
     group_for_pane: impl FnOnce(u64) -> Option<TabId>,
 ) -> Option<TabId> {
-    match target {
-        NoticeTarget::Pane { pane, .. } | NoticeTarget::SftpTransfer { pane, .. } => {
-            group_for_pane(pane)
-        }
-        NoticeTarget::GroupRun { tab, .. }
-        | NoticeTarget::GroupCanary { tab, .. }
-        | NoticeTarget::GroupOutput { tab, .. }
-        | NoticeTarget::GroupOutputMissing { tab, .. }
-        | NoticeTarget::GroupLogins { tab, .. }
-        | NoticeTarget::GroupHealthWatch { tab, .. } => Some(tab),
+    match navigation::source(target) {
+        navigation::SourceId::Pane(pane) => group_for_pane(pane),
+        navigation::SourceId::Group(tab) => Some(tab),
     }
 }
 

@@ -7971,6 +7971,11 @@ impl Component for TerminalApp {
                         self.focus_previous_pane(target, context);
                     }
                 }
+                Shortcut::FocusUnread { previous } => {
+                    if let Some(target) = self.unread_destinations().get(previous) {
+                        self.focus_unread(target, context);
+                    }
+                }
                 Shortcut::ZoomPane => self.update(Message::ZoomPane, context),
                 Shortcut::ClosePane => self.update(Message::ClosePane, context),
                 Shortcut::MovePane => self.update(Message::MovePaneToTab, context),

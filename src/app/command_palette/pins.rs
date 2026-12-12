@@ -76,6 +76,8 @@ impl Row {
             CommandId::CopySshRoute(_) => "copy_verified_ssh_route",
             CommandId::QuickConnectSelection(_) => "quick_connect_selection",
             CommandId::FocusPreviousPane(_) => "focus_previous_pane",
+            CommandId::FocusUnread(false, _) => "focus_next_unread",
+            CommandId::FocusUnread(true, _) => "focus_previous_unread",
             CommandId::SaveScrollback(_) => "save_scrollback",
             CommandId::CopyPaneText(_) => "copy_pane_text",
             CommandId::PaneImage(_, text_export::ImageDestination::Clipboard) => "copy_pane_image",

@@ -961,6 +961,8 @@ The **Inbox** button beside the tab menu shows how many bells and terminal notif
 
 Tabs also show an unread count. A split tab combines alerts from its panes, and the count follows a pane when you move it. Hover over the tab for the exact count when its marker shows **9+**. Select an alert in the Inbox to acknowledge it.
 
+Choose **Focus next unread source** or **Focus previous unread source** in the command palette to cycle through panes and SSH groups with unread alerts in this window. They follow tab and split order, wrap around and skip closed sources. Each pane appears once, even with several alerts. Focusing leaves alerts unread and sends no notification action to the server. Both shortcuts start unassigned in **Settings → Keyboard**.
+
 Right-click a terminal or SSH group tab and choose **Show tab alerts** to see its recent alerts. **Mark tab read** acknowledges alerts from that tab. **Show all alerts** returns to the window-wide Inbox.
 
 Use **Filter alerts** in either view to search sources, messages, pane numbers and SSH group runs with the command palette’s search operators. For example, `bldfn !staging` finds “Build finished” and excludes Staging. Use `^pane\ 17$` for pane 17. **Unread only** hides acknowledged messages. New matches appear first. **Mark matches read** acknowledges the displayed results and leaves hidden alerts unread. Clear the filters to restore the full view and its actions.

@@ -80,6 +80,11 @@ try {
     $null = Wait-Until 'one new unread notification while the group is in the background' {
         Find-Element 'Attention inbox, 1 unread' $button
     }
+    Run-Palette 'Focus previous unread source' -Enter
+    $null = Wait-Until 'jump from the inbox to the roster without acknowledging its report' {
+        (Find-Element 'Host filter') -and (Find-Element 'Attention inbox, 1 unread' $button)
+    }
+    Click-Button 'Attention inbox, 1 unread'
     $eastExit = Wait-Until 'East is restartable' {
         (Control @('events','--pane',"$east")).restart_token
     }

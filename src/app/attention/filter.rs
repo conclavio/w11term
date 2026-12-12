@@ -52,12 +52,7 @@ impl TerminalApp {
     }
 
     pub(super) fn alert_source<'a>(&'a self, target: NoticeTarget, fallback: &'a str) -> &'a str {
-        let id = match target {
-            NoticeTarget::Pane { pane, .. } | NoticeTarget::SftpTransfer { pane, .. } => {
-                self.tab_for_pane(pane)
-            }
-            _ => notice_tab(target, |_| None),
-        };
+        let id = notice_tab(target, |pane| self.tab_for_pane(pane));
         id.and_then(|id| self.tabs.get(id))
             .map_or(fallback, |tab| tab.label.as_str())
     }

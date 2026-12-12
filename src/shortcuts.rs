@@ -15,6 +15,8 @@ pub enum Action {
     FocusUp,
     FocusDown,
     FocusPreviousPane,
+    FocusNextUnread,
+    FocusPreviousUnread,
     ResizeLeft,
     ResizeRight,
     ResizeUp,
@@ -123,6 +125,20 @@ pub const BINDINGS: &[Binding] = &[
         FocusPreviousPane,
         "focus_previous_pane",
         "Focus previous pane",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FocusNextUnread,
+        "focus_next_unread",
+        "Focus next unread source",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FocusPreviousUnread,
+        "focus_previous_unread",
+        "Focus previous unread source",
         0,
         Mods::NONE,
     ),
@@ -889,6 +905,8 @@ mod tests {
         let chord: Chord = "F8".parse().unwrap();
         for (action, expected) in [
             (FocusPreviousPane, r#"{"focus_previous_pane":"F8"}"#),
+            (FocusNextUnread, r#"{"focus_next_unread":"F8"}"#),
+            (FocusPreviousUnread, r#"{"focus_previous_unread":"F8"}"#),
             (ReopenClosedTab, r#"{"reopen_closed_tab":"F8"}"#),
             (FindClosedTab, r#"{"find_closed_tab":"F8"}"#),
             (FindUnsavedDrafts, r#"{"find_unsaved_drafts":"F8"}"#),
