@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 
 $trace = Join-Path $State 'reviewed calls.strace'
 $first = Join-Path $State 'split trace.501'
