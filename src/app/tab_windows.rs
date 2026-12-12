@@ -62,7 +62,7 @@ pub(super) enum SearchScope {
 pub enum SearchTarget {
     Window,
     Tab(TabId),
-    Pane(u64),
+    Pane { group: TabId, pane: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -987,7 +987,9 @@ impl TerminalApp {
                 None
             }
             SearchTarget::Tab(group) => tab_title::switcher_leaf(&self.tabs.headers(), group),
-            SearchTarget::Pane(pane) => self.tab_for_pane(pane),
+            SearchTarget::Pane { group, pane } => self
+                .tab_for_pane(pane)
+                .filter(|&id| self.tabs.group_id(id) == Some(group)),
         };
         let error = match entry.zip(self.keyboard.hwnd()) {
             Some((entry, hwnd)) if self.tabs.active_id() == Some(entry) => {
@@ -1007,7 +1009,9 @@ impl TerminalApp {
             None => match target {
                 SearchTarget::Window => "That window is no longer available.",
                 SearchTarget::Tab(_) => "That tab has closed or moved to another window.",
-                SearchTarget::Pane(_) => "That pane has closed or moved to another window.",
+                SearchTarget::Pane { .. } => {
+                    "That pane has closed or moved to another tab or window."
+                }
             },
         };
         let sender = WINDOWS.with_borrow(|windows| windows.get(&source).map(|e| e.sender.clone()));

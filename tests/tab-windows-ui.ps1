@@ -3197,6 +3197,27 @@ try {
         Press-Key 13
         Expect-Focus $destination $ssh.id 'Enter selects the split that supplied the folder match'
 
+        # Plain Enter still restores the last focused pane even when the
+        # selected result was found through its other split.
+        Open-TabSearch $origin "Window $newOwner MvdPSh" $byShell
+        $window = $origin
+        $null = Wait-Until 'a nonfocused match offers a direct shortcut' { Find-Here $origin 'Focus matching pane' }
+        Press-Key 13
+        Expect-Focus $destination $ssh.id 'plain Enter preserves the last active SSH pane'
+        Open-TabSearch $origin "Window $newOwner MvdPSh" $byShell
+        Invoke-Button (Wait-Until 'focus the matching PowerShell pane directly' {
+            Find-Here $origin 'Focus matching pane'
+        })
+        Expect-Focus $destination $moved.id 'a direct match selects the original local split across windows'
+        if ((Shell-State $moved.id 'directSplit' $destination) -ne $localIdentity) {
+            throw 'Focusing a matched split replaced its shell'
+        }
+        Open-TabSearch $destination "$address ^/srv/ Search$" "Cockpit tools $join window-ssh $join $address $join /srv/Window Search    Tab 1 $join Current"
+        Invoke-Button (Wait-Until 'focus the matching SSH pane in the same window' {
+            Find-Here $destination 'Focus matching pane'
+        })
+        Expect-Focus $destination $ssh.id 'a direct folder match selects the local SSH split'
+
         $helperResult = "Destination PowerShell    Window $newOwner $join Tab 2"
         Open-TabSearch $origin "Window $newOwner destination" $helperResult
         $null = Control @('close-pane','--pane',"$($helper.id)")
