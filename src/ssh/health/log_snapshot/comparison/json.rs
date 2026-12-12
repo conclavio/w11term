@@ -178,6 +178,7 @@ fn view_metadata(rows: &JsonRows<'_>) -> Value {
                 Sort::Largest if *group == Group::Timing => "largest_timing_shift",
                 Sort::Largest => "largest_change",
                 Sort::Timing => "largest_timing_shift",
+                Sort::Last => "last_occurrence",
             };
             let filter = filter_metadata(filter);
             json!({"scope": "current", "category": category, "order": order, "filter": filter})

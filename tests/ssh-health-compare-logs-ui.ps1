@@ -270,6 +270,27 @@ try {
     Click-Comparison 'Apply message filter'
     $null = Wait-Until 'clearing the filter restores the combined view' { Find-Element "Messages 1${dash}20 of 27" }
 
+    Select-NativeComboItem 'Log message sort order' 'Last occurrence first' -Close
+    $null = Wait-Until 'the last lines move to the first page' {
+        (Find-Element 'special final alert') -and (Find-Element 'new message 23') -and
+            !(Find-Element 'new message 00')
+    }
+    Set-NativeExpansion 'new message 23' $true
+    $null = Wait-Until 'latest-first sorting selects the matching final line' {
+        Find-Element "Last entry${dot}Before line $([char]0x2014)${dot}After line 34"
+    }
+    Click-Comparison 'Swap Before and After logs'
+    $null = Wait-Until 'swap rebuilds the combined order against the new After file' {
+        (Find-Element "After${dot}before-log.txt") -and (Find-Element 'retry operation') -and
+            (Find-Element 'missing response')
+    }
+    Click-Comparison 'Swap Before and After logs'
+    $null = Wait-Until 'swapping back returns the original final rows' {
+        (Find-Element "After${dot}after-log.txt") -and !(Find-Element 'retry operation')
+    }
+    Select-NativeComboItem 'Log message sort order' 'Message text' -Close
+    $null = Wait-Until 'restore alphabetical sorting' { Find-Element 'new message 00' }
+
     Select-NativeComboItem 'Log change category' 'Missing messages' -Close
     $null = Wait-Until 'the missing message is reported' {
         (Find-Element 'missing response') -and (Find-Element "Before 1${dot}After 0${dot}Change ${minus}1")

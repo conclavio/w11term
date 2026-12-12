@@ -2627,6 +2627,18 @@ fn compares_snapshots_and_saved_groups_offline_with_the_same_json() {
     assert_eq!(rows[1]["before_last_line"], 6);
     assert_eq!(rows[1]["after_last_line"], serde_json::Value::Null);
 
+    let by_last = report(run(path, &["pair.w11log", "--sort", "last"]));
+    assert_eq!(by_last["metadata"]["view"]["order"], "last_occurrence");
+    assert_eq!(by_last["rows"][0]["message"], "new alert");
+    assert_eq!(by_last["rows"][1]["message"], "request * failed");
+    let reversed = report(run(
+        path,
+        &["pair.w11log", "--sort", "last", "--swap", "--filter", "e"],
+    ));
+    assert_eq!(reversed["rows"][0]["message"], "request * failed");
+    assert_eq!(reversed["rows"][1]["message"], "new alert");
+    assert_eq!(reversed["rows"][1]["category"], "missing");
+
     let args = [
         "pair.w11log",
         "--clear-grouping",

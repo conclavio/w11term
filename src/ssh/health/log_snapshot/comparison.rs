@@ -37,16 +37,18 @@ pub enum Sort {
     Message,
     Largest,
     Timing,
+    Last,
 }
 
 impl Sort {
-    pub const ALL: [Self; 2] = [Self::Message, Self::Largest];
+    pub const ALL: [Self; 3] = [Self::Message, Self::Largest, Self::Last];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Message => "Message text",
             Self::Largest => "Largest change first",
             Self::Timing => "Largest timing shift first",
+            Self::Last => "Last occurrence first",
         }
     }
 
@@ -57,15 +59,49 @@ impl Sort {
         self.label()
     }
 
-    fn priority(self, counts: &Counts) -> Reverse<u64> {
+    fn order(self, group: Group, swapped: bool) -> Order {
+        match self {
+            Self::Message => Order::Message,
+            Self::Largest if group == Group::Timing => Order::Timing,
+            Self::Largest => Order::Largest,
+            Self::Timing => Order::Timing,
+            Self::Last => Order::Last {
+                after: usize::from(!swapped),
+            },
+        }
+    }
+}
+
+// Freeze the source order for the full sort, including every external merge.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Order {
+    Message,
+    Largest,
+    Timing,
+    Last { after: usize },
+}
+
+impl Order {
+    fn priority(self, counts: &Counts) -> Reverse<(bool, u64)> {
         let [before, after] = counts.count;
-        Reverse(match self {
+        let value = match self {
             Self::Message => 0,
             Self::Largest => before.abs_diff(after) as u64,
             Self::Timing => counts
                 .first_timing([0, 1])
                 .map_or(0, |timing| timing.delta_ms().unsigned_abs()),
-        })
+            Self::Last { after } => {
+                // Line numbers from separate files cannot be compared directly.
+                // Missing messages follow every After entry in reverse Before order.
+                let line = counts.last[after];
+                return if line == 0 {
+                    Reverse((false, counts.last[1 - after] as u64))
+                } else {
+                    Reverse((true, line as u64))
+                };
+            }
+        };
+        Reverse((true, value))
     }
 }
 
@@ -524,36 +560,30 @@ impl Comparison {
         let pattern = (!filter.text.is_empty())
             .then(|| filter.compile().context("Invalid message filter"))
             .transpose()?;
-        self.matching_table(group, sort, pattern.as_ref(), cancel)
+        self.matching_table(group, sort.order(group, swapped), pattern.as_ref(), cancel)
     }
 
     fn matching_table(
         &self,
         group: Group,
-        sort: Sort,
+        sort: Order,
         pattern: Option<&regex::Regex>,
         cancel: &TransferCancel,
     ) -> Result<Arc<Table>> {
-        let (table, sort) = match group {
+        let table = match group {
             Group::All => {
                 let paths: [&Path; 3] = self.tables.each_ref().map(|table| table.path.as_ref());
                 return materialize_rows(sort, pattern, cancel, |emit| {
-                    merge(&paths, Sort::Message, cancel, emit)
+                    merge(&paths, Order::Message, cancel, emit)
                 })
                 .map(Arc::new);
             }
-            Group::Category(category) => (self.table(category), sort),
-            Group::Timing => (
-                self.timing_table()
-                    .context("First-entry timing needs capture windows on both logs")?,
-                if sort == Sort::Largest {
-                    Sort::Timing
-                } else {
-                    sort
-                },
-            ),
+            Group::Category(category) => self.table(category),
+            Group::Timing => self
+                .timing_table()
+                .context("First-entry timing needs capture windows on both logs")?,
         };
-        if sort == Sort::Message && pattern.is_none() {
+        if sort == Order::Message && pattern.is_none() {
             return Ok(table.clone());
         }
         materialize_rows(sort, pattern, cancel, |emit| table.visit(cancel, emit)).map(Arc::new)
@@ -670,19 +700,19 @@ impl Sorter {
             return Ok(());
         }
         self.spill()?;
-        merge_runs(self.runs, Sort::Message, cancel, emit)
+        merge_runs(self.runs, Order::Message, cancel, emit)
     }
 }
 
 struct RankedRows {
-    sort: Sort,
+    sort: Order,
     rows: Vec<Row>,
     bytes: usize,
     runs: Vec<TempPath>,
 }
 
 impl RankedRows {
-    fn new(sort: Sort) -> Self {
+    fn new(sort: Order) -> Self {
         Self {
             sort,
             rows: Vec::new(),
@@ -743,7 +773,7 @@ impl RankedRows {
 
 fn merge_runs(
     mut runs: Vec<TempPath>,
-    sort: Sort,
+    sort: Order,
     cancel: &TransferCancel,
     emit: impl FnMut(Row) -> Result<()>,
 ) -> Result<()> {
@@ -768,7 +798,7 @@ fn merge_runs(
 
 fn merge(
     runs: &[impl AsRef<Path>],
-    sort: Sort,
+    sort: Order,
     cancel: &TransferCancel,
     mut emit: impl FnMut(Row) -> Result<()>,
 ) -> Result<()> {
@@ -795,7 +825,7 @@ fn merge(
     while let Some(Reverse((_, message, index, counts))) = head.pop() {
         check_cancel(cancel)?;
         match &mut group {
-            Some(row) if sort == Sort::Message && row.message == message => {
+            Some(row) if sort == Order::Message && row.message == message => {
                 row.occurrences.merge(counts)
             }
             _ => {
@@ -858,7 +888,7 @@ impl Table {
 }
 
 fn materialize_rows(
-    sort: Sort,
+    sort: Order,
     pattern: Option<&regex::Regex>,
     cancel: &TransferCancel,
     scan: impl FnOnce(&mut dyn FnMut(Row) -> Result<()>) -> Result<()>,
@@ -868,13 +898,13 @@ fn materialize_rows(
     scan(&mut |row| {
         if pattern.is_none_or(|pattern| pattern.is_match(&row.message)) {
             match sort {
-                Sort::Message => output.push(&row)?,
-                Sort::Largest | Sort::Timing => ranked.push(row, SORT_GROUPS)?,
+                Order::Message => output.push(&row)?,
+                _ => ranked.push(row, SORT_GROUPS)?,
             }
         }
         Ok(())
     })?;
-    if sort != Sort::Message {
+    if sort != Order::Message {
         ranked.finish(cancel, |row| output.push(&row))?;
     }
     output.finish()
@@ -1121,29 +1151,42 @@ mod tests {
         assert_eq!(repeat[0].occurrences.last, [3, 152]);
         let pattern = regex::Regex::new(r"^new message 14[89]$")?;
         let group = Group::Category(Category::New);
-        let filtered = comparison.matching_table(group, Sort::Message, Some(&pattern), &cancel)?;
+        let filtered = comparison.matching_table(group, Order::Message, Some(&pattern), &cancel)?;
         assert_eq!(filtered.len, 2);
         assert_eq!(filtered.page(1, 1, &cancel)?[0].message, "new message 149");
-        let ranked = comparison.matching_table(group, Sort::Largest, Some(&pattern), &cancel)?;
+        let ranked = comparison.matching_table(group, Order::Largest, Some(&pattern), &cancel)?;
         assert_eq!(ranked.len, 2);
         assert_eq!(ranked.page(0, 1, &cancel)?[0].message, "new message 148");
         let literal = regex::Regex::new("(?i)MESSAGE 149")?;
-        let filtered = comparison.matching_table(group, Sort::Message, Some(&literal), &cancel)?;
+        let filtered = comparison.matching_table(group, Order::Message, Some(&literal), &cancel)?;
         assert_eq!(filtered.len, 1);
         assert_eq!(filtered.page(0, 1, &cancel)?[0].message, "new message 149");
-        let all = comparison.matching_table(Group::All, Sort::Message, None, &cancel)?;
+        let all = comparison.matching_table(Group::All, Order::Message, None, &cancel)?;
         assert_eq!(all.len, 152);
         assert_eq!(all.page(0, 1, &cancel)?[0].message, "gone");
         assert_eq!(all.page(151, 1, &cancel)?[0].message, "repeated");
         let pattern = regex::Regex::new(r"^(gone|repeated|new message 149)$")?;
         let filtered =
-            comparison.matching_table(Group::All, Sort::Largest, Some(&pattern), &cancel)?;
+            comparison.matching_table(Group::All, Order::Largest, Some(&pattern), &cancel)?;
         let rows = filtered.page(0, 10, &cancel)?;
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].change_label(false), Some("Missing message"));
         assert_eq!(rows[0].change_label(true), Some("New message"));
         assert_eq!(rows[1].message, "new message 149");
         assert_eq!(rows[2].change_label(true), Some("Frequency changed"));
+        let by_last = |swapped| {
+            comparison.view_table(Group::All, Sort::Last, &Query::default(), swapped, &cancel)
+        };
+        let latest = by_last(false)?;
+        assert_eq!(latest.page(0, 1, &cancel)?[0].message, "repeated");
+        assert_eq!(latest.page(129, 1, &cancel)?[0].message, "new message 021");
+        assert_eq!(latest.page(151, 1, &cancel)?[0].message, "gone");
+        let swapped = by_last(true)?;
+        let head = swapped.page(0, 3, &cancel)?;
+        assert_eq!(head[0].message, "gone");
+        assert_eq!(head[1].message, "repeated");
+        assert_eq!(head[2].message, "new message 149");
+        assert_eq!(swapped.page(151, 1, &cancel)?[0].message, "new message 000");
         cancel.cancel();
         assert!(new.page(0, 1, &cancel).is_err());
         drop(comparison);
@@ -1206,9 +1249,41 @@ mod tests {
     }
 
     #[test]
+    fn latest_entries_survive_multi_pass_merges_without_mixing_source_offsets() -> Result<()> {
+        let mut ranking = RankedRows::new(Sort::Last.order(Group::All, false));
+        for n in 1..=100 {
+            let mut occurrences = Counts::default();
+            occurrences.record(0, 1000 + n, None);
+            if n % 2 == 0 {
+                occurrences.record(1, n, None);
+            }
+            ranking.push(
+                Row {
+                    message: n.to_string(),
+                    occurrences,
+                },
+                3,
+            )?;
+        }
+        assert!(ranking.runs.len() > MERGE_FILES);
+        let mut result = Vec::new();
+        ranking.finish(&TransferCancel::default(), |row| {
+            result.push(row.message);
+            Ok(())
+        })?;
+        let expected = (1..=50)
+            .rev()
+            .map(|n| (n * 2).to_string())
+            .chain((1..=50).rev().map(|n| (n * 2 - 1).to_string()))
+            .collect::<Vec<_>>();
+        assert_eq!(result, expected);
+        Ok(())
+    }
+
+    #[test]
     fn ranks_absolute_changes_across_spills_with_message_ties() -> Result<()> {
         let cancel = TransferCancel::default();
-        let mut ranking = RankedRows::new(Sort::Largest);
+        let mut ranking = RankedRows::new(Order::Largest);
         for index in (0..173).rev() {
             let occurrences = [1, 2 + index % 11];
             ranking.push(

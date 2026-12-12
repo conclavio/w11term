@@ -27,7 +27,7 @@ pub(super) mod watch_verification;
 pub(super) const VERB: &str = "compare-ssh-logs";
 pub(super) const HELP: &str = concat!(
     "w11term-cli compare-ssh-logs (BEFORE AFTER | ARCHIVE) ",
-    "[--category all|new|missing|frequency|timing] [--sort message|change] ",
+    "[--category all|new|missing|frequency|timing] [--sort message|change|last] ",
     "[--filter TEXT [--regex] [--match-case]] ",
     "[--group-regex PATTERN | --clear-grouping] [--swap] [--output-file PATH]\n",
     "Writes JSON. With --output-file, writes a JSON receipt to stdout.\n",
@@ -174,7 +174,8 @@ pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<(
                 sort = Some(match value()? {
                     "message" => Sort::Message,
                     "change" => Sort::Largest,
-                    _ => bail!("--sort requires message or change"),
+                    "last" => Sort::Last,
+                    _ => bail!("--sort requires message, change or last"),
                 });
             }
             "--archive" => write_archive = true,

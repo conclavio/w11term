@@ -872,7 +872,12 @@ impl Browser {
             }
             Change::Expand(index, true) => {
                 if self.expanded.is_none_or(|entry| entry.index != index) {
-                    self.expanded = Some(Expanded { index, last: false });
+                    let last = self.page.selection.sort == Sort::Last
+                        && index
+                            .checked_sub(self.page.first)
+                            .and_then(|offset| self.page.rows.get(offset))
+                            .is_some_and(|row| row.occurrences.count.iter().any(|&n| n > 1));
+                    self.expanded = Some(Expanded { index, last });
                 }
                 return;
             }
@@ -941,7 +946,7 @@ impl Browser {
             }
             Change::Swap => {
                 selection.swapped = !selection.swapped;
-                selection.group == selection.group.swapped()
+                selection.sort != Sort::Last && selection.group == selection.group.swapped()
             }
             _ => return,
         };

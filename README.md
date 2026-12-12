@@ -1770,6 +1770,8 @@ Use **Compare saved diagnostics…** to open two SSH log snapshots as Before and
 
 Choose **Largest change first** under **Sort** to rank the matching messages by the absolute difference between their Before and After counts. Equal changes are ordered by message text. The sort covers every page, including in **All changes**.
 
+Choose **Last occurrence first** to work backward from the end of After. Messages found only in Before follow, starting with the last one in that file. This works with missing or out-of-order timestamps. Expanding a repeated message selects its final occurrence by default. Clear **Last occurrence** to inspect where it began.
+
 Under **Message grouping**, enter a regex that matches variable parts such as request IDs, then choose **Apply**. w11term replaces each nonempty match with `*` after removing the leading timestamp, then compares the resulting messages. **Open Before** and **Open After** still show the original lines. Clear the regex and apply again to compare messages by their original text. Markdown reports record the applied regex, and reopenable comparisons save it alongside the original snapshots.
 
 Use **Export log comparison** to save Markdown or JSON. **Export all changes** includes every category in message order. **Export current results** includes all pages of the selected category in the chosen sort order and records the applied filter and its options. Both formats include the source order, capture coverage, and time range in the viewing machine’s Windows time zone. Each bound includes its own date and offset, including across a daylight-saving transition. [JSON report fields](CONTROL.md#ssh-log-comparison-json)
