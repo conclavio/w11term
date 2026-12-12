@@ -7814,6 +7814,15 @@ impl Component for TerminalApp {
                 Shortcut::SubmitHealthLog(id, navigation) => {
                     self.submit_health_log(id, navigation, context)
                 }
+                Shortcut::SubmitFileLog(pane, generation, serial, navigation) => self.file_action(
+                    FileAction::Log(
+                        pane,
+                        generation,
+                        serial,
+                        file_drawer::log_document::Action::Submit(navigation),
+                    ),
+                    context,
+                ),
                 Shortcut::SubmitLogComparison(id, grouping) => {
                     self.submit_log_comparison(id, grouping, context)
                 }

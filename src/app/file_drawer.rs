@@ -1289,6 +1289,9 @@ fn dialog_filename(remote: &str) -> &str {
 
 impl FileDrawer {
     pub(super) fn keyboard_search(&self, pane: u64) -> Option<SearchField> {
+        if let Some(serial) = self.log_preview_serial() {
+            return Some(SearchField::FileLog(pane, self.generation, serial));
+        }
         self.search_serial()
             .map(|serial| SearchField::Files(pane, self.generation, serial))
     }
@@ -3827,7 +3830,7 @@ impl TerminalApp {
                 && frame.prompt.is_none()
                 && session.prompts.current().is_none());
         let was_editing = files.filter_editing();
-        let search_before = files.search_serial();
+        let search_before = files.keyboard_search(pane);
         let finish_filter =
             may_open_dialog && was_editing && matches!(action, EditFilter(_, _, _, false));
         files.observe_transfer_connection(session, frame.connection_generation, visible);
@@ -3881,7 +3884,7 @@ impl TerminalApp {
             if visible
                 && (dialog_was_open != files.entry_dialog_open()
                     || was_editing != files.filter_editing()
-                    || search_before != files.search_serial())
+                    || search_before != files.keyboard_search(pane))
             {
                 self.connection_ui(id);
             }
@@ -5331,7 +5334,7 @@ impl TerminalApp {
             if drawer_was_open != tab.files.open
                 || dialog_was_open != tab.files.entry_dialog_open()
                 || was_editing != tab.files.filter_editing()
-                || search_before != tab.files.search_serial()
+                || search_before != tab.files.keyboard_search(pane)
             {
                 self.connection_ui(id);
             }

@@ -88,6 +88,7 @@ pub struct Page {
 #[derive(Clone, Copy)]
 pub(super) enum Direction {
     First,
+    Last,
     Next,
     Previous,
 }
@@ -328,6 +329,7 @@ impl Index {
         let position = position.min(self.stats().lines.saturating_sub(1));
         match direction {
             Direction::First => self.scan(0..self.stats().lines, false, matches, cancel),
+            Direction::Last => self.scan(0..self.stats().lines, true, matches, cancel),
             Direction::Next => {
                 match self.scan(position + 1..self.stats().lines, false, matches, cancel)? {
                     Some(hit) => Ok(Some(hit)),
@@ -446,6 +448,10 @@ mod tests {
         assert_eq!(
             index.find(&literal, Direction::First, 0, timestamps, &cancel)?,
             Some(199)
+        );
+        assert_eq!(
+            index.find(&literal, Direction::Last, 0, timestamps, &cancel)?,
+            Some(999_998)
         );
         assert_eq!(
             index.find(&regex, Direction::Next, 199, timestamps, &cancel)?,

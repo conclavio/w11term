@@ -24,7 +24,8 @@ pub enum Action {
     Regex(bool),
     MatchCase(bool),
     LocalTimestamps(bool),
-    Find,
+    Submit(crate::input::LogNavigation),
+    Find { previous: bool },
     ShowMatchResults,
     CloseMatchResults,
     MatchResultsPage(bool),
@@ -356,6 +357,27 @@ impl Document {
         }
     }
     pub(super) fn act(&mut self, action: Action, request: Request<'_>) {
+        use crate::input::LogNavigation;
+        let action = match action {
+            Action::Submit(navigation) if !self.working && self.snapshot.is_some() => {
+                match navigation {
+                    LogNavigation::Find { previous } if self.has_current_match() => {
+                        self.show_match_list = false;
+                        if previous {
+                            Action::PreviousMatch
+                        } else {
+                            Action::NextMatch
+                        }
+                    }
+                    LogNavigation::Find { previous } => Action::Find { previous },
+                    LogNavigation::Line if !self.line_input.trim().is_empty() => Action::GoToLine,
+                    LogNavigation::Time if !self.time_input.trim().is_empty() => Action::GoToTime,
+                    _ => return,
+                }
+            }
+            Action::Submit(_) => return,
+            action => action,
+        };
         match action {
             Action::ExportWriting(kind, ticket) => {
                 if !self
@@ -551,14 +573,22 @@ impl Document {
                         };
                         Read::AtTime(time, snapshot.version.bytes)
                     }
-                    Action::Find if !self.query.text.is_empty() => {
+                    Action::Find { previous } if !self.query.text.is_empty() => {
                         let query = self.query.clone();
                         self.active_query = Some(query.clone());
                         self.clear_match_list();
                         if let Some(page) = &mut self.page {
                             Arc::make_mut(page).matched = None;
                         }
-                        Read::Find(query, Direction::First, 0)
+                        Read::Find(
+                            query,
+                            if previous {
+                                Direction::Last
+                            } else {
+                                Direction::First
+                            },
+                            0,
+                        )
                     }
                     Action::OpenMatchResult(index) if self.show_match_list => {
                         let Some(cursor) = self
@@ -779,6 +809,7 @@ impl Document {
                             "query",
                             TextBox::new()
                                 .automation_name("Find in log snapshot")
+                                .automation_id(crate::input::FILE_LOG_QUERY_TAG)
                                 .placeholder_text("Find in log snapshot")
                                 .text(&self.query.text)
                                 .on_text_changed(
@@ -808,7 +839,7 @@ impl Document {
                                     button(
                                         "Find",
                                         ready && !self.query.text.is_empty(),
-                                        Action::Find,
+                                        Action::Find { previous: false },
                                     ),
                                     save(LogSaveKind::Matches),
                                 )),
@@ -889,7 +920,7 @@ impl Document {
                                 log_text::line_navigation(
                                     &summary,
                                     "sftp-log-range",
-                                    "sftp-log-line",
+                                    crate::input::FILE_LOG_LINE_TAG,
                                     &self.line_input,
                                     ready && snapshot.stats.lines != 0,
                                     context.callback(move |text| dispatch(Action::LineInput(text))),
@@ -899,7 +930,7 @@ impl Document {
                             KeyedView::new(
                                 "time-navigation",
                                 log_text::time_navigation(
-                                    "sftp-log-time",
+                                    crate::input::FILE_LOG_TIME_TAG,
                                     &self.time_input,
                                     ready && snapshot.stats.lines != 0,
                                     context.callback(move |text| dispatch(Action::TimeInput(text))),
@@ -1288,7 +1319,7 @@ impl Read {
             ),
             Self::Find(query, direction, line) => {
                 let Some(hit) = index.find(&query, direction, line, timestamps, cancel)? else {
-                    if matches!(direction, Direction::First) {
+                    if matches!(direction, Direction::First | Direction::Last) {
                         anyhow::bail!("No matching line in this snapshot");
                     }
                     return Ok(None);

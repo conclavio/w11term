@@ -772,7 +772,7 @@ Choose **Tail text file…** in the listing or search results to read up to 200 
 
 Choose **Follow tail** to refresh about once a second and keep new output in view. The tail shows leading timestamps with an explicit offset in the client’s Windows time zone. Clear **Windows local timestamps** to see and copy the original text. The last snapshot stays visible while the file is temporarily unavailable during rotation. **Pause follow** stops the automatic reads and keeps the snapshot available to select and copy. Closing the tail also stops the reads.
 
-Choose **Open full log…** from the file actions, search results, or a paused tail. It opens on the newest page with selectable monospace text, aligned line numbers, and color for common timestamps and severity labels. A leading ISO timestamp with an explicit offset is shown in the client’s Windows time zone, using the offset in effect on that date. Clear **Windows local timestamps** to view the original timestamp. **Find** searches the timestamps as displayed and supports regex and case matching. **Previous match** and **Next match** jump between matching lines.
+Choose **Open full log…** from the file actions, search results, or a paused tail. It opens on the newest page with selectable monospace text, aligned line numbers, and color for common timestamps and severity labels. A leading ISO timestamp with an explicit offset is shown in the client’s Windows time zone, using the offset in effect on that date. Clear **Windows local timestamps** to view the original timestamp. **Find** searches the timestamps as displayed and supports regex and case matching. In the Find field, press **Enter** to find the first matching line or advance to the next one. **Shift+Enter** starts at the last matching line or moves back. Both directions wrap. You can also choose **Previous match** or **Next match**.
 
 Choose **Save log snapshot…** to save the entire current capture with its SSH endpoint and remote path. The snapshot keeps the original file bytes, timestamps, and line numbers. Open it from **Open saved diagnostic…** or with `w11term --open-health-log` to browse it offline. The saved file also works with `w11term-cli search-ssh-log`.
 
@@ -782,9 +782,9 @@ After finding a match, choose **Save matches…** beside **Find** to write a loc
 
 Choose **Show matches** to browse the captured file's matching lines. Select a line to see its surrounding entries, then choose **Back to matches** to return to the same results page. **Save with context…** includes nearby entries for the whole search. Resuming follow clears the list so a later search uses the new capture.
 
-Enter a line number next to the displayed range and choose **Go to line** to highlight that line. An out-of-range number leaves the current page visible and reports the available range. Like paging or searching, jumping to a line pauses follow.
+Type a line number next to the displayed range and press **Enter** or choose **Go to line** to highlight that line. An out-of-range number leaves the current page visible and reports the available range. Like paging or searching, jumping to a line pauses follow.
 
-Enter an incident time and choose **Go to time** to highlight the earliest captured timestamp at or after that instant. Use a Windows-local time such as `2026-06-30 17:05` or include a UTC offset to distinguish repeated local times. The jump searches the captured text and pauses follow.
+Type an incident time and press **Enter** or choose **Go to time** to highlight the earliest captured timestamp at or after that instant. Use a Windows-local time such as `2026-06-30 17:05` or include a UTC offset to distinguish repeated local times. The jump searches the captured text and pauses follow.
 
 Choose **Copy log entry** when a line is highlighted to copy the SSH endpoint, remote path, original line number, and displayed entry as plain text.
 

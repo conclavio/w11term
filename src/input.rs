@@ -224,7 +224,8 @@ pub enum Shortcut {
     DrawerFocusChanged,
     SubmitSessionSearch(u64, u64, u64),
     SubmitHealthLog(u64, LogNavigation),
-    SubmitLogComparison(u64, bool), // comparison, grouping
+    SubmitFileLog(u64, u64, u64, LogNavigation), // pane, generation, preview, action
+    SubmitLogComparison(u64, bool),              // comparison, grouping
     SubmitFileSearch(u64, u64, u64),
     CloseFileSearch(u64, u64, u64),
     NextTab,
@@ -347,6 +348,7 @@ enum FocusedField {
 pub enum SearchField {
     Sessions(u64, u64, u64), // tab, listing revision, query revision
     Files(u64, u64, u64),    // pane, connection generation, search serial
+    FileLog(u64, u64, u64),  // pane, connection generation, preview serial
     HealthLog(u64),
     LogComparison(u64),
     HealthInventory,
@@ -357,6 +359,7 @@ pub enum SearchField {
 enum SearchFieldOwner {
     Sessions(u64),
     Files(u64),
+    FileLog(u64, u64, u64),
     HealthLog(u64),
     LogComparison(u64),
     HealthInventory,
@@ -368,6 +371,9 @@ impl SearchField {
         match self {
             Self::Sessions(tab, ..) => SearchFieldOwner::Sessions(tab),
             Self::Files(pane, ..) => SearchFieldOwner::Files(pane),
+            Self::FileLog(pane, generation, preview) => {
+                SearchFieldOwner::FileLog(pane, generation, preview)
+            }
             Self::HealthLog(id) => SearchFieldOwner::HealthLog(id),
             Self::LogComparison(id) => SearchFieldOwner::LogComparison(id),
             Self::HealthInventory => SearchFieldOwner::HealthInventory,
@@ -377,26 +383,32 @@ impl SearchField {
 
     fn shortcut(self, focused: FocusedField, vk: u32, mods: KeyModifiers) -> Option<Shortcut> {
         use FocusedField::*;
-        if let (Self::HealthLog(id), Primary, 0x0d) = (self, focused, vk) {
-            return (mods - KeyModifiers::SHIFT)
-                .is_empty()
-                .then_some(Shortcut::SubmitHealthLog(
-                    id,
-                    LogNavigation::Find {
-                        previous: mods.contains(KeyModifiers::SHIFT),
-                    },
-                ));
+        if vk == 0x0d {
+            let navigation = match focused {
+                Primary if (mods - KeyModifiers::SHIFT).is_empty() => Some(LogNavigation::Find {
+                    previous: mods.contains(KeyModifiers::SHIFT),
+                }),
+                Line if mods.is_empty() => Some(LogNavigation::Line),
+                Time if mods.is_empty() => Some(LogNavigation::Time),
+                _ => None,
+            };
+            match self {
+                Self::HealthLog(id) => return Some(Shortcut::SubmitHealthLog(id, navigation?)),
+                Self::FileLog(pane, generation, preview) => {
+                    return Some(Shortcut::SubmitFileLog(
+                        pane,
+                        generation,
+                        preview,
+                        navigation?,
+                    ));
+                }
+                _ => {}
+            }
         }
         if !mods.is_empty() {
             return None;
         }
         match (self, focused, vk) {
-            (Self::HealthLog(id), Line, 0x0d) => {
-                Some(Shortcut::SubmitHealthLog(id, LogNavigation::Line))
-            }
-            (Self::HealthLog(id), Time, 0x0d) => {
-                Some(Shortcut::SubmitHealthLog(id, LogNavigation::Time))
-            }
             (Self::LogComparison(id), Primary | Grouping, 0x0d) => {
                 Some(Shortcut::SubmitLogComparison(id, focused == Grouping))
             }
@@ -418,6 +430,9 @@ pub const HEALTH_INVENTORY_FILTER_TAG: &str = "w11term-health-inventory-filter";
 pub const HEALTH_LOG_QUERY_TAG: &str = "w11term-health-log-query";
 pub const HEALTH_LOG_LINE_TAG: &str = "w11term-health-log-line";
 pub const HEALTH_LOG_TIME_TAG: &str = "w11term-health-log-time";
+pub const FILE_LOG_QUERY_TAG: &str = "sftp-log-query";
+pub const FILE_LOG_LINE_TAG: &str = "sftp-log-line";
+pub const FILE_LOG_TIME_TAG: &str = "sftp-log-time";
 pub const LOG_COMPARISON_FILTER_TAG: &str = "w11term-log-comparison-filter";
 pub const LOG_COMPARISON_GROUPING_TAG: &str = "w11term-log-comparison-grouping";
 pub const TRIAGE_COMPARISON_FILTER_TAG: &str = "w11term-triage-comparison-filter";
@@ -817,6 +832,7 @@ impl KeyboardBridge {
             let primary = match owner {
                 SearchFieldOwner::Sessions(tab) => self.session_search_tag(tab),
                 SearchFieldOwner::Files(pane) => file_search_tag(pane),
+                SearchFieldOwner::FileLog(..) => FILE_LOG_QUERY_TAG.into(),
                 SearchFieldOwner::HealthLog(_) => HEALTH_LOG_QUERY_TAG.into(),
                 SearchFieldOwner::LogComparison(_) => LOG_COMPARISON_FILTER_TAG.into(),
                 SearchFieldOwner::HealthInventory => HEALTH_INVENTORY_FILTER_TAG.into(),
@@ -824,6 +840,10 @@ impl KeyboardBridge {
             };
             let mut tags = vec![(primary, FocusedField::Primary)];
             match owner {
+                SearchFieldOwner::FileLog(..) => tags.extend([
+                    (FILE_LOG_LINE_TAG.into(), FocusedField::Line),
+                    (FILE_LOG_TIME_TAG.into(), FocusedField::Time),
+                ]),
                 SearchFieldOwner::HealthLog(_) => tags.extend([
                     (HEALTH_LOG_LINE_TAG.into(), FocusedField::Line),
                     (HEALTH_LOG_TIME_TAG.into(), FocusedField::Time),
@@ -1609,6 +1629,29 @@ impl State {
         }
     }
 
+    fn submit_focused_field(
+        &mut self,
+        message: &MSG,
+        slot: KeySlot,
+        vk: u32,
+        mods: KeyModifiers,
+    ) -> bool {
+        if let Some(focused) = self.focused_field
+            && message.message == WM_KEYDOWN
+            && let Some(shortcut) = self
+                .search_field
+                .and_then(|field| field.shortcut(focused, vk, mods))
+            && !ime::native_composing(message.hwnd)
+        {
+            self.local_held.insert(slot, false);
+            if message.lParam.0 & (1 << 30) == 0 {
+                (self.shortcut)(shortcut);
+            }
+            return true;
+        }
+        false
+    }
+
     fn handle(&mut self, message: &MSG) -> bool {
         let raw_vk = message.wParam.0 as u32;
         let vk = if matches!(
@@ -1730,7 +1773,10 @@ impl State {
                 _ => {}
             }
         }
-        if self.modal {
+        // The SFTP preview is a native dialog. Route only its tagged log
+        // fields through the existing local key and composition guards.
+        let file_log = matches!(self.search_field, Some(SearchField::FileLog(..)));
+        if self.modal && !file_log {
             return false;
         }
         if let Some(&repeat_owned) = self.local_held.get(&slot) {
@@ -1755,6 +1801,11 @@ impl State {
                 }
                 _ => {}
             }
+        }
+        if self.modal {
+            return vk == 0x0d
+                && !ime::active()
+                && self.submit_focused_field(message, slot, vk, modifiers());
         }
         if let Some(mode) = self.local_mode {
             match message.message {
@@ -2096,18 +2147,7 @@ impl State {
         if matches!(message.message, WM_KEYUP | WM_SYSKEYUP) && self.swallowed.remove(&slot) {
             return true;
         }
-        if let Some(focused) = self.focused_field
-            && !self.search
-            && message.message == WM_KEYDOWN
-            && let Some(shortcut) = self
-                .search_field
-                .and_then(|field| field.shortcut(focused, vk, mods))
-            && !ime::native_composing(message.hwnd)
-        {
-            self.local_held.insert(slot, false);
-            if message.lParam.0 & (1 << 30) == 0 {
-                (self.shortcut)(shortcut);
-            }
+        if !file_log && !self.search && self.submit_focused_field(message, slot, vk, mods) {
             return true;
         }
         if matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
@@ -3957,6 +3997,59 @@ mod tests {
                 42,
                 LogNavigation::Find { previous: false }
             )]
+        );
+        assert!(terminal.try_recv().is_err());
+    }
+
+    #[test]
+    fn only_focused_sftp_log_fields_submit_enter_in_native_dialogs() {
+        let _window = WindowScope::default().enter();
+        window::activated(true);
+        let pane = Session::start(Source::Demo);
+        let (sender, mut terminal) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let observed = actions.clone();
+        let mut state = State {
+            target: Some(Target {
+                sender,
+                frames: pane.frames.clone(),
+            }),
+            modal: true,
+            focused_field: Some(FocusedField::Primary),
+            search_field: Some(SearchField::Files(17, 3, 5)),
+            ..State::new(move |s| observed.borrow_mut().push(s))
+        };
+        let enter = |message, repeat: bool| MSG {
+            message,
+            wParam: WPARAM(0x0d),
+            lParam: LPARAM((0x1c << 16) | ((repeat as isize) << 30)),
+            ..Default::default()
+        };
+        assert!(!state.handle(&enter(WM_KEYDOWN, false)));
+        let preview = SearchField::FileLog(17, 3, 9);
+        assert_eq!(
+            preview.shortcut(FocusedField::Primary, 0x0d, KeyModifiers::SHIFT),
+            Some(Shortcut::SubmitFileLog(
+                17,
+                3,
+                9,
+                LogNavigation::Find { previous: true }
+            ))
+        );
+        state.search_field = Some(preview);
+        state.focused_field = None;
+        assert!(!state.handle(&enter(WM_KEYDOWN, false)));
+        state.focused_field = Some(FocusedField::Line);
+        assert!(state.handle(&enter(WM_KEYDOWN, false)));
+        assert!(state.handle(&enter(WM_CHAR, false)));
+        state.modal = false;
+        state.search_field = None;
+        state.focused_field = None;
+        assert!(state.handle(&enter(WM_KEYDOWN, true)));
+        assert!(state.handle(&enter(WM_KEYUP, false)));
+        assert_eq!(
+            &*actions.borrow(),
+            &[Shortcut::SubmitFileLog(17, 3, 9, LogNavigation::Line)]
         );
         assert!(terminal.try_recv().is_err());
     }

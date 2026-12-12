@@ -70,7 +70,7 @@ function Search([string]$Text) {
 function Go-ToLine([string]$Number) {
     $field = Wait-Until 'log line number field' { Find-Element 'Log line number' }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Number)
-    Click 'Go to line'
+    Submit-LogField 'Log line number'
 }
 
 function Find-LogExportStatus {
@@ -179,7 +179,7 @@ try {
     $timestampField = Wait-Until 'log timestamp field' { Find-Element 'Log timestamp' }
     $value = [System.Windows.Automation.ValuePattern]::Pattern
     $timestampField.GetCurrentPattern($value).SetValue('2026-07-01T00:05:00Z')
-    Click 'Go to time'
+    Submit-LogField 'Log timestamp'
     $null = Wait-Until 'timestamp jump finds the closest qualifying entry in the out-of-order file' {
         Find-Element 'Showing line 9999'
     }
@@ -259,10 +259,12 @@ try {
     $clock = Find-Element 'Windows local timestamps' ([System.Windows.Automation.ControlType]::CheckBox)
     $clock.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     Wait-Log ((Shown-Time $winter) + ' ERROR [redacted] early marker')
-    Search '[redacted]'
+    $field = Wait-Until 'log query field' { Find-Element 'Find in log snapshot' }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('[redacted]')
+    Submit-LogField 'Find in log snapshot'
     $null = Wait-Until 'whole-file match on first line' { Find-Element 'Match on line 1' }
     Wait-Log 'early marker'
-    Click 'Next match'
+    Submit-LogField 'Find in log snapshot'
     $null = Wait-Until 'next match on later page' { Find-Element 'Match on line 9999' }
     Wait-Log 'late marker'
     Click 'Previous match'

@@ -1346,6 +1346,13 @@ impl FileDrawer {
         }
     }
 
+    pub(super) fn log_preview_serial(&self) -> Option<u64> {
+        self.preview
+            .as_ref()
+            .filter(|preview| preview.log.is_some())
+            .map(|preview| preview.serial)
+    }
+
     pub(super) fn log_action(
         &mut self,
         pane: u64,
