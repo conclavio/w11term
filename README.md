@@ -192,6 +192,8 @@ Type an abbreviation such as `fltnrth` for **Fleet North**, or combine it with a
 
 Run **Find profiles for this SSH address…** from the command palette in an SSH pane, Quick Connect or the SSH profile editor to check for existing profiles before creating another. Only profiles with the same username, host and port appear. Clearing the filter keeps that restriction. **Ctrl+Enter** edits a match, **Enter** opens it with its saved settings, and **Esc** returns to your original pane or draft. Assign a shortcut in **Settings → Keyboard** (`find_matching_ssh_profiles`, unbound by default).
 
+In Quick Connect and the SSH profile editor, a count such as **1 saved** appears beside the title when the address matches a saved login. Hover to see the profile name, or select the count to browse the matches. When editing a profile, the count stays hidden if the only match is the profile being edited. You can still save another profile with different authentication or a different route.
+
 Click the **2 open** count beside a profile or press **F4** to find its existing panes across windows. Search within those panes and press **Enter** to focus one, or press **Escape** to return to your original profile search. SSH panes must match both the profile name and the saved address. The same controls work when choosing a profile for a new window or split.
 
 Click the pencil beside a result or press **Ctrl+Enter** on the highlighted profile to edit it without opening a session. The finder returns to any unsaved SSH or local profile draft already open in this window. If the SSH address changed on disk while the finder was open, review the refreshed result and choose again.

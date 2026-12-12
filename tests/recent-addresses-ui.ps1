@@ -19,6 +19,7 @@ $finder = 'Find recent SSH address' + [char]0x2026
 $matching = 'Find profiles for this SSH address' + [char]0x2026
 $matchingSearch = 'Search matching SSH profiles'
 $profileRow = 'palette-ssh ' + [char]0xb7 + " $endpoint"
+$savedOffer = "Find 1 saved profile for $endpoint"
 $search = 'Search recent SSH addresses'
 $quick = 'Quick connect' + [char]0x2026
 $edit = [System.Windows.Automation.ControlType]::Edit
@@ -135,6 +136,14 @@ try {
     if ($field.GetCurrentPattern($value).Current.Value -cne $filter) { throw 'Lost the address filter' }
     Press-Key 13
     Wait-Destination $recent
+    Invoke-Button (Wait-Until 'existing profile link in Quick Connect' {
+        Find-Element $savedOffer $button -Visible
+    })
+    $null = Wait-PickerEditor $matchingSearch 'saved login from the Quick Connect title'
+    $null = Wait-Until 'matching profile from Quick Connect' { Find-Element $profileRow $button -Visible }
+    Press-Key 27
+    $null = Wait-PickerEditor 'SSH destination' 'unchanged address after checking saved logins'
+    Wait-Destination $recent
     $null = Wait-Until 'the profile match does not load saved authentication' {
         $combo = Find-Element 'Authentication' ([System.Windows.Automation.ControlType]::ComboBox)
         if (!$combo) { return }
@@ -169,6 +178,24 @@ try {
         $field = Find-Element 'Host' $edit
         $field -and !(Find-Element $matchingSearch $edit) -and $field.GetCurrentPattern($value).Current.Value -ceq 'retired.test'
     }
+    if (Find-Element $savedOffer $button) { throw 'Another host offered the saved login' }
+    foreach ($part in @(@('Host',$peer.host), @('Port',"$($peer.port)"), @('User',$peer.user))) {
+        $name = $part[0]
+        $text = $part[1]
+        (Find-Element $name $edit).GetCurrentPattern($value).SetValue($text)
+        $null = Wait-Until "$name changed in New Profile" {
+            (Find-Element $name $edit).GetCurrentPattern($value).Current.Value -ceq $text
+        }
+    }
+    Invoke-Button (Wait-Until 'saved login link appears when the complete draft matches' {
+        Find-Element $savedOffer $button -Visible
+    })
+    $null = Wait-PickerEditor $matchingSearch 'saved login from the New Profile title'
+    $null = Wait-Until 'matching profile from New Profile' { Find-Element $profileRow $button -Visible }
+    Press-Key 27
+    $null = Wait-Until 'back to the unsaved matching draft' { !(Find-Element $matchingSearch $edit) -and (Find-Element $savedOffer $button) }
+    (Find-Element 'User' $edit).GetCurrentPattern($value).SetValue('other-user')
+    $null = Wait-Until 'another username removes the saved link' { !(Find-Element $savedOffer $button) }
     Invoke-Button (Find-Element 'Cancel' $button)
     $null = Wait-Until 'profile draft closed' { !(Find-Element 'Profile name' $edit) }
     Run-Palette $quick

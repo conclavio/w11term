@@ -1655,6 +1655,7 @@ pub enum Message {
     FindJumpProfile(TabId),
     ProfileSection(TabId, profile_form::Section, bool),
     FillProfileDestination(TabId, String),
+    BrowseSavedProfiles(TabId, String),
     ProfileTestChanged(TabId),
     TestConnection(TabId),
     TestRouteExpanded(TabId, bool),
@@ -8650,6 +8651,11 @@ impl Component for TerminalApp {
                 {
                     draft.saved = false;
                     draft.clear_feedback();
+                }
+            }
+            Message::BrowseSavedProfiles(id, address) => {
+                if self.active_profile_editor() == Some(id) {
+                    self.find_matching_profiles(Some(&address), context);
                 }
             }
             Message::TestConnection(id) => self.start_profile_test(id, context),

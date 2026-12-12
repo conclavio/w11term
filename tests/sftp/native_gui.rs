@@ -6441,6 +6441,28 @@ async fn native_osc52_scope_admits_only_the_selected_foreground_pane() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "revalidates a Quick Connect match and opens the saved profile over loopback SSH"]
+async fn native_saved_profile_match_uses_the_verified_profile_and_keeps_the_draft() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), root, opens, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let trace = root.path().join("workspace-exec.bin");
+    fs::write(&trace, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("saved-profile-match-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    assert!(
+        fs::read(trace).unwrap().is_empty(),
+        "a draft directory leaked into the saved profile"
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "searches Quick Connect history alongside a live SSH session and an unfinished draft"]
 async fn native_recent_ssh_addresses_review_without_reconnecting() {
     let accepted = Arc::new(AtomicUsize::new(0));

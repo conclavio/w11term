@@ -26,32 +26,20 @@ fn snapshot(addresses: impl IntoIterator<Item = String>, catalog: Option<&Profil
     addresses
         .into_iter()
         .filter_map(|original| {
-            let ssh = SshOptions::from_destination(&original).ok()?;
-            if ssh.user.contains(':') {
-                return None;
-            }
-            let endpoint = profile_query::address(&ssh);
-            let exact = live_profile::matches_ssh_address(&ssh, &endpoint)
+            let login = profile_query::Login::parse(&original)?;
+            let endpoint = login.address();
+            let exact = profile_query::Login::parse(&endpoint).as_ref() == Some(&login)
                 && approval_text(&endpoint) == endpoint;
-            let mut profiles = Vec::new();
-            if let Some(catalog) = catalog {
-                for name in &catalog.profile_order {
-                    if let Some(profile) = catalog.profiles.get(name)
-                        && profile.user == ssh.user
-                        && profile.host == ssh.host
-                        && profile.port == ssh.port
-                    {
-                        profiles.push(approval_text(name));
-                    }
-                }
-            }
+            let profiles = catalog
+                .map(|catalog| login.profile_names(catalog).map(approval_text).collect())
+                .unwrap_or_default();
             Some(Entry {
                 original,
                 endpoint,
                 exact,
-                user: ssh.user,
-                host: ssh.host,
-                port: ssh.port.to_string(),
+                user: login.user,
+                host: login.host,
+                port: login.port.to_string(),
                 profiles,
             })
         })

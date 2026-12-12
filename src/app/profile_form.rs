@@ -359,6 +359,37 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn saved_profile_button(
+        &self,
+        id: TabId,
+        editing: Option<&str>,
+        context: &ViewContext<Self>,
+    ) -> View {
+        if self.profile_error.is_some() || self.active_profile_editor() != Some(id) {
+            return View::empty();
+        }
+        let Some(address) = self.active_profile_address() else {
+            return View::empty();
+        };
+        let Some((count, hint)) = profile_query::Login::parse(&address)
+            .and_then(|login| login.saved_summary(&self.catalog, editing))
+        else {
+            return View::empty();
+        };
+        let unit = if count == 1 { "profile" } else { "profiles" };
+        Button::new()
+            .grid_column(1)
+            .height(32.0)
+            .style(ButtonStyle::Subtle)
+            .automation_name(format!("Find {count} saved {unit} for {address}"))
+            .is_enabled(self.can_open_window_dialog())
+            .on_click(context.callback(move |_| Message::BrowseSavedProfiles(id, address.clone())))
+            .content(format!("{count} saved"))
+            .tooltip_with(title_tools::below(format!(
+                "{hint}\nFind profiles for this SSH address"
+            )))
+    }
+
     pub(super) fn profile_form(
         &self,
         id: TabId,
@@ -375,7 +406,19 @@ impl TerminalApp {
             DraftOrigin::Edit(_) => "Edit Profile",
         };
         let body = StackPanel::new().spacing(12.0).children((
-            TextBlock::new().text(title).font_size(26.0),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    TextBlock::new()
+                        .text(title)
+                        .font_size(26.0)
+                        .text_trimming(TextTrimming::CharacterEllipsis),
+                    self.saved_profile_button(
+                        id,
+                        draft.origin.editing().map(|base| base.name.as_str()),
+                        context,
+                    ),
+                )),
             form.destination(),
             form.authentication(can_browse && !draft.generating),
             StackPanel::new().spacing(6.0).children((

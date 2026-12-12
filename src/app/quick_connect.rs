@@ -522,7 +522,7 @@ fn open_panes(
     let unit = if count == 1 { "pane" } else { "panes" };
     let display = w11term::diagnostic_text::approval_text_preview(&address, 320);
     Button::new()
-        .grid_column(1)
+        .grid_column(2)
         .style(ButtonStyle::Subtle)
         .automation_name(format!("Find {count} open {unit} for {display}"))
         .on_click(
@@ -606,9 +606,14 @@ pub(super) fn view(
         KeyedView::new(
             "title",
             Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
+                .min_height(32.0)
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .children((
-                    TextBlock::new().text("Quick connect").font_size(22.0),
+                    TextBlock::new()
+                        .text("Quick connect")
+                        .font_size(22.0)
+                        .text_trimming(TextTrimming::CharacterEllipsis),
+                    app.saved_profile_button(id, None, context),
                     open_panes(app, id, draft, context),
                 )),
         ),
