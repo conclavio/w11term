@@ -6,6 +6,10 @@ $ErrorActionPreference = 'Stop'
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
+$settings = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
+$settings.shortcuts | Add-Member -NotePropertyName find_ssh_connections -NotePropertyValue 'F13'
+$settings.shortcuts | Add-Member -NotePropertyName find_offline_ssh -NotePropertyValue 'F14'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($settings | ConvertTo-Json -Depth 8))
 $action = 'Disconnect SSH shell' + [char]0x2026
 $buttonType = [System.Windows.Automation.ControlType]::Button
 
@@ -114,22 +118,32 @@ try {
     Reject-Disconnect $remote $original 'changed before disconnect'
     Reject-Disconnect $local 1 'requires a direct SSH shell'
     if ((Get-RemotePane).ssh_connection.phase -cne 'connected') { throw 'A stale request disconnected the replacement shell' }
-    $editor = Open-PanePicker 'ssh:all'
+    Run-Palette 'Show SSH connections    F13' -Enter
+    $editor = Wait-PickerEditor 'Find pane' 'show SSH connections'
     $query = $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-    $query.SetValue('ssh:all')
     $null = Wait-Until 'only the active SSH connection appears, excluding PowerShell' {
         $rows = @(Get-PickerRows)
-        $rows.Count -eq 1 -and $rows[0].Contains('SSH connected') -and $rows[0].Contains('palette-ssh')
+        $query.Current.Value.Trim() -ceq 'ssh:all' -and $rows.Count -eq 1 -and
+            $rows[0].Contains('SSH connected') -and $rows[0].Contains('palette-ssh')
     }
-    $query.SetValue('ssh:offline')
+    Press-Key 27
+    $null = Wait-Until 'dismiss the full connection list' { !(Find-Element 'Find pane' ([System.Windows.Automation.ControlType]::Edit)) }
+    Wait-Focus $local
+    Press-Key 0x7d # F14
+    $editor = Wait-PickerEditor 'Find pane' 'show offline SSH panes'
+    $query = $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
     $null = Wait-Until 'a connected pane is absent from the offline search' {
-        $query.Current.Value -ceq 'ssh:offline' -and @(Get-PickerRows).Count -eq 0
+        $query.Current.Value.Trim() -ceq 'ssh:offline' -and @(Get-PickerRows).Count -eq 0
     }
     Request-Disconnect $third
     Wait-Disconnected $third
     $null = Wait-Until 'the dropped pane appears in the open search without retyping' {
         $rows = @(Get-PickerRows)
         $rows.Count -eq 1 -and $rows[0].Contains('SSH disconnected') -and $rows[0].Contains('palette-ssh')
+    }
+    $query.SetValue('ssh:offline palette-ssh')
+    $null = Wait-Until 'narrow the offline search by profile' {
+        $query.Current.Value -ceq 'ssh:offline palette-ssh' -and @(Get-PickerRows).Count -eq 1
     }
     Press-Key 27
     $null = Wait-Until 'escape closes SSH search' { !(Find-Element 'Find pane' ([System.Windows.Automation.ControlType]::Edit)) }

@@ -288,6 +288,8 @@ pub enum Shortcut {
     PanePicker,
     FindPaneActivity,
     FindWaitingPanes,
+    FindSshConnections,
+    FindOfflineSsh,
     FindTab,
     RenameTab,
     RenamePane,
@@ -2244,6 +2246,8 @@ impl State {
                             | Shortcut::PanePicker
                             | Shortcut::FindPaneActivity
                             | Shortcut::FindWaitingPanes
+                            | Shortcut::FindSshConnections
+                            | Shortcut::FindOfflineSsh
                             | Shortcut::FindTab
                             | Shortcut::FindWindow
                             | Shortcut::FindWorkspace
@@ -2273,6 +2277,8 @@ impl State {
                             Shortcut::PanePicker
                             | Shortcut::FindPaneActivity
                             | Shortcut::FindWaitingPanes
+                            | Shortcut::FindSshConnections
+                            | Shortcut::FindOfflineSsh
                             | Shortcut::MovePaneToExistingTab => PickerStage::PaneSearch,
                             Shortcut::FindTab | Shortcut::FindWindow => PickerStage::WindowsOrTabs,
                             Shortcut::FindWorkspace | Shortcut::FindUnsavedDrafts => {
@@ -2652,6 +2658,8 @@ impl From<Action> for Shortcut {
             Action::PanePicker => Self::PanePicker,
             Action::FindPaneActivity => Self::FindPaneActivity,
             Action::FindWaitingPanes => Self::FindWaitingPanes,
+            Action::FindSshConnections => Self::FindSshConnections,
+            Action::FindOfflineSsh => Self::FindOfflineSsh,
             Action::FindTab => Self::FindTab,
             Action::RenameTab => Self::RenameTab,
             Action::RenamePane => Self::RenamePane,
@@ -3020,6 +3028,8 @@ mod tests {
             Action::FindUnsavedDrafts,
             Action::FindPaneActivity,
             Action::FindWaitingPanes,
+            Action::FindSshConnections,
+            Action::FindOfflineSsh,
             Action::FindRecentAddress,
             Action::FindMatchingProfiles,
             Action::FindProfile,
@@ -3051,7 +3061,10 @@ mod tests {
             }
             let stage = match action {
                 Action::FindUnsavedDrafts => PickerStage::SearchSyntax,
-                Action::FindPaneActivity | Action::FindWaitingPanes => PickerStage::PaneSearch,
+                Action::FindPaneActivity
+                | Action::FindWaitingPanes
+                | Action::FindSshConnections
+                | Action::FindOfflineSsh => PickerStage::PaneSearch,
                 _ => PickerStage::Profiles,
             };
             assert!(state.picker == Some(stage));
