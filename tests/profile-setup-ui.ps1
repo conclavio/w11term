@@ -339,12 +339,16 @@ try {
         (Find-Element 'Apply the pending edit in SSH jump hosts or discard it here.' -Visible) -and
             (Find-Element 'Discard jump edit' $button -Visible)
     }
+    Click 'Show jump edit'
+    Wait-ProblemField 'SSH jump hosts' 'Jump host address'
+    Wait-Actions $false
+    Set-NativeExpansion 'SSH jump hosts' $false
     Run-Palette 'Close tab    Ctrl+Shift+W'
     Click 'Resume draft'
     $null = Wait-Until 'resume the pending hop without saving it' {
         !(Find-Element 'Discard and close' $button) -and (Find-Element 'Discard jump edit' $button)
     }
-    Set-NativeExpansion 'SSH jump hosts' $true
+    Wait-ProblemField 'SSH jump hosts' 'Jump host address'
     $null = Wait-Until 'unsaved jump address survived tab close' {
         $field = Find-Element 'Jump host address' $edit
         $field -and $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'unfinished.example'
@@ -353,6 +357,7 @@ try {
     if ([IO.File]::ReadAllText($profiles) -cne $original) { throw 'Resuming the jump host changed the profile file' }
     Click 'Discard jump edit'
     Wait-Actions $true
+    if (Find-Element 'Show jump edit' $button) { throw 'Jump shortcut survived cancellation' }
     Click 'Save and connect'
     $pane = Wait-Until 'saved SSH pane' {
         ((Control @('list')).sessions | Where-Object label -eq 'New test profile').id

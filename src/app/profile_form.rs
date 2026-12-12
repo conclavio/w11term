@@ -886,15 +886,26 @@ impl Form<'_> {
                         .on_click(context.callback(move |_| Message::CancelTest(id)))
                         .content("Cancel test"),
                 )
-            } else if draft.jump_editor.editing() {
-                Some(
-                    Button::new()
-                        .grid_column(1)
-                        .on_click(context.callback(move |_| {
-                            Message::ProfileJump(id, profile_jumps::Edit::Cancel)
-                        }))
-                        .content("Discard jump edit"),
-                )
+            } else if let Some(edit) = draft.jump_editor.pending_edit() {
+                return Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                    .column_spacing(6.0)
+                    .children((
+                        reason,
+                        Button::new()
+                            .grid_column(1)
+                            .style(ButtonStyle::Subtle)
+                            .on_click(context.callback(move |_| {
+                                Message::RevealJumpEdit(id, edit, Reveal::Focus(0))
+                            }))
+                            .content("Show jump edit"),
+                        Button::new()
+                            .grid_column(2)
+                            .on_click(context.callback(move |_| {
+                                Message::ProfileJump(id, profile_jumps::Edit::Cancel)
+                            }))
+                            .content("Discard jump edit"),
+                    ));
             } else {
                 None
             };

@@ -195,6 +195,15 @@ impl TerminalApp {
                     {
                         form.activate(id, context);
                     }
+                    if let Some(Page::NewProfile(form)) = self.tabs.get(id).map(|t| &t.page)
+                        && let Some(edit) = form.jump_editor.pending_edit()
+                    {
+                        context.sender().send(Message::RevealJumpEdit(
+                            id,
+                            edit,
+                            profile_form::Reveal::Focus(0),
+                        ));
+                    }
                 }
             }
         }

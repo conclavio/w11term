@@ -15,6 +15,7 @@ pub(super) struct Editor {
 struct Route {
     profile: String,
     hops: Vec<JumpHost>,
+    append: ElementRef<Button>,
 }
 
 #[derive(Clone, Copy)]
@@ -66,6 +67,7 @@ impl RowAction {
 #[derive(Clone)]
 struct Draft {
     index: Option<usize>,
+    address: ElementRef<TextBox>,
     host: String,
     user: String,
     port: String,
@@ -92,6 +94,7 @@ impl Draft {
         );
         Self {
             index,
+            address: ElementRef::new(),
             host: existing.map(|hop| hop.host.clone()).unwrap_or_default(),
             user: existing.map(|hop| hop.user.clone()).unwrap_or_default(),
             port: existing.map_or(22, |hop| hop.port).to_string(),
@@ -178,9 +181,14 @@ impl Draft {
     ) -> View {
         let text_box =
             |field, label: &str, value: &str, placeholder: &str| {
+                let input = if matches!(field, Field::Host) {
+                    TextBox::new().element_ref(&self.address)
+                } else {
+                    TextBox::new()
+                };
                 StackPanel::new().spacing(4.0).children((
                     TextBlock::new().text(label),
-                    TextBox::new()
+                    input
                         .automation_name(label)
                         .text(value)
                         .placeholder_text(placeholder)
@@ -376,6 +384,56 @@ impl Editor {
         self.pending.is_some() || self.route.is_some()
     }
 
+    pub(super) fn pending_edit(&self) -> Option<u64> {
+        self.editing().then_some(self.edit)
+    }
+
+    pub(super) fn reveal(
+        &mut self,
+        id: TabId,
+        edit: u64,
+        stage: profile_form::Reveal,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        use profile_form::Reveal;
+        if self.pending_edit() != Some(edit) {
+            return;
+        }
+        if matches!(stage, Reveal::Focus(0)) {
+            let opening = !self.expanded;
+            self.expanded = true;
+            context
+                .sender()
+                .send(Message::RevealJumpEdit(id, edit, Reveal::Focus(1)));
+            if opening {
+                // WinUI clips children until the expansion animation finishes.
+                context.spawn_background(move |_| {
+                    std::thread::sleep(Duration::from_millis(350));
+                    Message::RevealJumpEdit(id, edit, Reveal::Scroll)
+                });
+            }
+            return;
+        }
+        if !self.expanded {
+            return;
+        }
+        if let Some(draft) = &self.pending {
+            let _ = draft.address.request_bring_into_view();
+            if let Reveal::Focus(attempt) = stage
+                && !draft.address.request_focus()
+                && attempt < 4
+            {
+                context.spawn_background(move |_| {
+                    std::thread::sleep(Duration::from_millis(25));
+                    Message::RevealJumpEdit(id, edit, Reveal::Focus(attempt + 1))
+                });
+            }
+        } else if let Some(route) = &self.route {
+            // Only reveal the review. Do not move keyboard focus onto Apply.
+            let _ = route.append.request_bring_into_view();
+        }
+    }
+
     fn review(&mut self, count: usize, name: String, profile: &SshOptions) -> Result<(), String> {
         let additional = profile.proxy_jump.len() + 1;
         if count + additional > MAX_JUMPS {
@@ -397,6 +455,7 @@ impl Editor {
         self.route = Some(Box::new(Route {
             profile: name,
             hops,
+            append: ElementRef::new(),
         }));
         Ok(())
     }
@@ -571,6 +630,7 @@ impl Editor {
                     .spacing(8.0)
                     .children((
                         Button::new()
+                            .element_ref(&route.append)
                             .on_click(context.callback(move |_| {
                                 Message::ProfileJump(id, Edit::ApplyRoute(edit))
                             }))
@@ -711,6 +771,22 @@ mod tests {
                 max_unanswered: std::num::NonZeroU32::new(6).unwrap(),
             },
         }
+    }
+
+    #[test]
+    fn revealing_a_jump_edit_is_bound_to_the_current_pending_hop() {
+        let mut editor = Editor::default();
+        let mut hops = Vec::new();
+        assert_eq!(editor.pending_edit(), None);
+        editor.update(&mut hops, Edit::Add);
+        let first = editor.pending_edit().unwrap();
+        editor.update(&mut hops, Edit::Expand(false));
+        assert_eq!(editor.pending_edit(), Some(first));
+        editor.update(&mut hops, Edit::Cancel);
+        assert_eq!(editor.pending_edit(), None);
+        editor.update(&mut hops, Edit::Add);
+        assert_ne!(editor.pending_edit(), Some(first));
+        assert!(hops.is_empty());
     }
 
     #[test]

@@ -141,6 +141,13 @@ try {
             $save -and !$save.Current.IsEnabled -and !(Find-Element 'Jump host 2 actions' $button) -and
                 (Get-NativeTextLabels | Where-Object { $_ -like "ProxyJump route*$($outer.user)@*$($outer.host_key)*" })
         }
+        Set-NativeExpansion 'SSH jump hosts' $false
+        Click 'Show jump edit'
+        $null = Wait-Until 'copied route is visible and still pending' {
+            (Get-NativeExpander 'SSH jump hosts').Current.ExpandCollapseState -eq 'Expanded' -and
+                (Find-Element 'Append jump hosts' $button -Visible) -and
+                !(Find-Element 'Jump host 2 actions' $button) -and !(Find-Element 'Save and connect' $button).Current.IsEnabled
+        }
         if ($discard) {
             Click 'Discard jump edit'
             Wait-Jump 1 $inner
