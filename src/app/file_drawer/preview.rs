@@ -278,7 +278,7 @@ struct Comparison {
     cancel: TransferCancel,
     saving: bool,
     refreshing: bool,
-    position: ChangePosition,
+    review: comparison_view::State,
 }
 
 pub struct ComparedText {
@@ -390,9 +390,9 @@ impl Comparison {
                     wrap: false,
                 }
                 .changes(
-                    self.position,
+                    &self.review,
                     move |to| {
-                        Message::Files(FileAction::NavigateComparison(
+                        Message::Files(FileAction::ReviewComparison(
                             pane, generation, serial, id, to,
                         ))
                     },
@@ -2139,7 +2139,7 @@ impl FileDrawer {
             cancel,
             saving: false,
             refreshing: false,
-            position: ChangePosition::FIRST,
+            review: comparison_view::State::default(),
         });
         preview.status = None;
         preview.view.take();
@@ -2182,7 +2182,12 @@ impl FileDrawer {
         );
     }
 
-    pub(super) fn navigate_comparison(&mut self, serial: u64, id: u64, position: ChangePosition) {
+    pub(super) fn review_comparison(
+        &mut self,
+        serial: u64,
+        id: u64,
+        action: comparison_view::Action,
+    ) {
         if self.picking.is_none()
             && self.comparable_preview(serial).is_some()
             && let Some(preview) = &mut self.preview
@@ -2190,10 +2195,11 @@ impl FileDrawer {
             && comparison.id == id
             && !comparison.saving
             && !comparison.refreshing
-            && let Some(text) = comparison.compared_text()
-            && position.valid(text.difference.len())
+            && let Some(Ok(ComparisonOutput::Text(text))) = &comparison.result
+            && comparison
+                .review
+                .update(action, &text.difference, &text.before, &text.after)
         {
-            comparison.position = position;
             preview.view.take();
         }
     }
@@ -2270,8 +2276,10 @@ impl FileDrawer {
                 match result {
                     Ok(ComparisonOutput::Text(text)) => {
                         let content = Contents::Ready(text.after.clone());
+                        comparison
+                            .review
+                            .refreshed(&text.difference, &text.before, &text.after);
                         comparison.result = Some(Ok(ComparisonOutput::Text(text)));
-                        comparison.position = ChangePosition::FIRST;
                         preview.status = None;
                         preview.find = None;
                         preview.text_match = None;
@@ -2779,7 +2787,7 @@ mod tests {
             cancel: cancel.clone(),
             saving: false,
             refreshing: false,
-            position: ChangePosition::FIRST,
+            review: comparison_view::State::default(),
         });
 
         files.finish_comparison(
@@ -2818,7 +2826,7 @@ mod tests {
             cancel: TransferCancel::default(),
             saving: false,
             refreshing: false,
-            position: ChangePosition::FIRST,
+            review: comparison_view::State::default(),
         };
         let old = task(20);
         let cancel = old.cancel.clone();
@@ -2865,7 +2873,7 @@ mod tests {
             cancel: TransferCancel::default(),
             saving: true,
             refreshing: false,
-            position: ChangePosition::FIRST,
+            review: comparison_view::State::default(),
         });
         assert!(files.begin_comparison_refresh(serial, 12).is_none());
         files
@@ -2877,6 +2885,7 @@ mod tests {
             .unwrap()
             .saving = false;
         assert!(files.begin_comparison_refresh(serial, 11).is_none());
+        use crate::app::text_diff::ChangePosition;
         let position = |files: &FileDrawer| {
             files
                 .preview
@@ -2885,12 +2894,14 @@ mod tests {
                 .comparison
                 .as_ref()
                 .unwrap()
+                .review
                 .position
         };
-        files.navigate_comparison(serial, 11, ChangePosition::Context(1));
-        files.navigate_comparison(serial, 12, ChangePosition::Context(2));
+        let go = |i| comparison_view::Action::Go(0, ChangePosition::Context(i));
+        files.review_comparison(serial, 11, go(1));
+        files.review_comparison(serial, 12, go(2));
         assert_eq!(position(&files), ChangePosition::FIRST);
-        files.navigate_comparison(serial, 12, ChangePosition::Context(1));
+        files.review_comparison(serial, 12, go(1));
         assert_eq!(position(&files), ChangePosition::Context(1));
         let (failed, operation) = files.begin_comparison_refresh(serial, 12).unwrap();
         assert!(

@@ -271,8 +271,12 @@ impl Difference {
 
 impl LineFormat {
     fn preview_line(self, line: usize, text: &str) -> (String, usize) {
+        self.display_line(line, text, MAX_LINE_BYTES)
+    }
+
+    fn display_line(self, line: usize, text: &str, max_bytes: usize) -> (String, usize) {
         let (text, bom, ending) = self.describe(line, text);
-        let end = text.floor_char_boundary(text.len().min(MAX_LINE_BYTES));
+        let end = text.floor_char_boundary(text.len().min(max_bytes));
         let clipped = if end < text.len() { "…" } else { "" };
         let trailing_spaces = text.len() - text.trim_end_matches(' ').len();
         let trailing = if trailing_spaces > 0 {
@@ -308,7 +312,14 @@ impl Change {
         {
             let line = offset + 1;
             let mark = if line == self.line { "▶" } else { " " };
-            let (text, _) = LineFormat::File.preview_line(line, raw);
+            // A match can start past the list's clipping point. Only the
+            // selected line is expanded, within the captured file size cap.
+            let limit = if line == self.line {
+                raw.len()
+            } else {
+                MAX_LINE_BYTES
+            };
+            let (text, _) = LineFormat::File.display_line(line, raw, limit);
             let _ = writeln!(output, "{mark} {line} · {text}");
         }
         output
@@ -416,8 +427,8 @@ mod tests {
         let diff = Difference::compare_files("", &end);
         let one = diff.changes[0].file_context("", &end);
         assert!(one.starts_with("▶ 1 · 雪"));
-        assert!(one.ends_with("… [no newline]\n"));
-        assert!(one.len() < MAX_LINE_BYTES + 64);
+        assert!(one.ends_with("雪 [no newline]\n"));
+        assert_eq!(one.matches('雪').count(), MAX_LINE_BYTES);
     }
 
     #[test]

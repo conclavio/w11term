@@ -50,6 +50,11 @@ function Wait-WindowDifference {
     }
 }
 
+function Set-ChangeFilter([string]$Query) {
+    $field = Wait-Until 'a filter for the captured changes' { Find-Element 'Filter changed lines' }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
+}
+
 function Wait-PinnedReference {
     $null = Wait-Until 'the Files drawer identifies the pinned window reference' {
         foreach ($label in (Get-NativeTextLabels) -like "Window reference  $beforeLabel* /shell directory/config.txt") {
@@ -187,6 +192,24 @@ try {
     }
     $afterBytes = [IO.File]::ReadAllBytes($afterFile)
     $wireAtExport = [IO.File]::ReadAllText($afterWire)
+    Set-ChangeFilter 'header'
+    $null = Wait-Until 'unchanged context is not a match' {
+        (Find-Element 'No matching changed lines') -and !(Find-Element 'Show context' $button).Current.IsEnabled
+    }
+    Set-ChangeFilter 'CAPTURED past the preview limit'
+    $null = Wait-Until 'search scans the complete text behind clipped lines' {
+        (Find-Element '1 of 523 changed lines match') -and (Text-In 'Text differences' '+ Current line 3')
+    }
+    Click 'Show context'
+    $null = Wait-Until 'show the entire selected line' {
+        Text-In 'Text differences' 'captured past the preview limit [LF]'
+    }
+    Set-ChangeFilter ''
+    $null = Wait-Until 'clearing restores the last unfiltered page' { Find-Element "Changes 513$($dash)523 of 523" }
+    Set-ChangeFilter 'pinned on first host'
+    $null = Wait-Until 'filter to a removal before exporting both snapshots' {
+        (Text-In 'Text differences' 'pinned on first host') -and !(Text-In 'Text differences' 'live on second host')
+    }
     [IO.File]::WriteAllText($afterFile, 'changed on the second host')
     try {
         Click ('Save full differences' + [char]0x2026)
@@ -286,6 +309,10 @@ try {
     $null = Wait-Until 'recover a middle page offline' { Find-Element "Changes 257$($dash)512 of 523" }
     Click 'First change page'
     Wait-WindowDifference
+    Set-ChangeFilter 'setting 520'
+    $null = Wait-Until 'filter a reopened comparison across all pages without SSH' {
+        (Find-Element '1 of 523 changed lines match') -and (Text-In 'Text differences' 'Added line 523')
+    }
     Click 'Close comparison'
     $null = Wait-Until 'the offline comparison closed' { !(Find-Element 'Close comparison' $button) }
     $offlineBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($offlineReport))

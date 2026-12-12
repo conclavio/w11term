@@ -6,7 +6,7 @@ use w11term::sftp::{ComparedFolderText, ComparisonArchive};
 #[derive(Clone)]
 pub enum Action {
     Prepared(Arc<()>, Result<Arc<Review>, String>),
-    Navigate(Arc<()>, ChangePosition),
+    Inspect(Arc<()>, comparison_view::Action),
     Export(Arc<()>, Format),
     Exported(Arc<()>, Result<Option<PathBuf>, String>),
 }
@@ -16,7 +16,7 @@ pub(super) struct Preview {
     pub(super) cancel: TransferCancel,
     relative: String,
     result: Option<Result<Arc<Review>, String>>,
-    position: ChangePosition,
+    state: comparison_view::State,
     saving: bool,
     status: Option<String>,
 }
@@ -28,7 +28,7 @@ impl Preview {
             cancel: TransferCancel::default(),
             relative: relative.into(),
             result: None,
-            position: ChangePosition::FIRST,
+            state: comparison_view::State::default(),
             saving: false,
             status: None,
         }
@@ -86,11 +86,11 @@ impl Preview {
                 StackPanel::new().spacing(6.0).children((
                     review.contents(
                         "The live file snapshots are identical.",
-                        self.position,
-                        move |position| {
-                            message(super::Action::Text(Action::Navigate(
+                        &self.state,
+                        move |action| {
+                            message(super::Action::Text(Action::Inspect(
                                 view_ticket.clone(),
-                                position,
+                                action,
                             )))
                         },
                         context,
@@ -247,13 +247,11 @@ impl FileDrawer {
             Action::Prepared(ticket, result) if Arc::ptr_eq(&preview.ticket, &ticket) => {
                 preview.finish(result);
             }
-            Action::Navigate(ticket, position)
+            Action::Inspect(ticket, action)
                 if Arc::ptr_eq(&preview.ticket, &ticket) && !preview.saving =>
             {
-                if let Some(Ok(review)) = &preview.result
-                    && review.accepts(position)
-                {
-                    preview.position = position;
+                if let Some(Ok(review)) = &preview.result {
+                    review.inspect(&mut preview.state, action);
                 }
             }
             Action::Export(ticket, format)

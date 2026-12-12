@@ -6,7 +6,7 @@ use w11term::sftp::ComparisonArchive;
 pub enum Action {
     Open,
     Loaded(Arc<()>, Result<Option<Arc<Review>>, String>),
-    Navigate(Arc<()>, ChangePosition),
+    Inspect(Arc<()>, comparison_view::Action),
     Export(Arc<()>),
     Exported(Arc<()>, Result<Option<PathBuf>, String>),
     Close(Arc<()>),
@@ -30,15 +30,24 @@ impl Review {
         })
     }
 
-    pub(super) fn accepts(&self, position: ChangePosition) -> bool {
-        position.valid(self.difference.len())
+    pub(super) fn inspect(
+        &self,
+        state: &mut comparison_view::State,
+        action: comparison_view::Action,
+    ) {
+        state.update(
+            action,
+            &self.difference,
+            self.archive.before().1,
+            self.archive.after().1,
+        );
     }
 
     pub(super) fn contents(
         &self,
         identical: &str,
-        position: ChangePosition,
-        navigate: impl Fn(ChangePosition) -> Message + Clone + 'static,
+        state: &comparison_view::State,
+        inspect: impl Fn(comparison_view::Action) -> Message + Clone + 'static,
         context: &ViewContext<TerminalApp>,
     ) -> View {
         let label = |text: &str| {
@@ -59,15 +68,6 @@ impl Review {
                 .spacing(6.0)
                 .children((sources, label(identical)));
         }
-        let show = navigate.clone();
-        let (caption, target) = position.toggle();
-        let toggle = Button::new()
-            .style(ButtonStyle::Subtle)
-            .on_click(context.callback(move |_| show(target)))
-            .content(caption);
-        let header = Grid::new()
-            .columns([GridLength::Star(1.0), GridLength::Auto])
-            .children((sources, Border::new().grid_column(1).content(toggle)));
         let changes = comparison_view::Snapshots {
             before: self.archive.before().1,
             after: self.archive.after().1,
@@ -75,8 +75,8 @@ impl Review {
             difference: &self.difference,
             wrap: true,
         }
-        .changes(position, navigate, context);
-        StackPanel::new().spacing(6.0).children((header, changes))
+        .changes(state, inspect, context);
+        StackPanel::new().spacing(6.0).children((sources, changes))
     }
 
     fn view(&self, panel: &Panel, context: &ViewContext<TerminalApp>) -> View {
@@ -85,9 +85,9 @@ impl Review {
         StackPanel::new().spacing(6.0).children((
             self.contents(
                 "The saved file snapshots are identical.",
-                panel.position,
-                move |position| {
-                    Message::SavedFileComparison(Action::Navigate(view_ticket.clone(), position))
+                &panel.state,
+                move |action| {
+                    Message::SavedFileComparison(Action::Inspect(view_ticket.clone(), action))
                 },
                 context,
             ),
@@ -111,7 +111,7 @@ impl Review {
 pub(in crate::app) struct Panel {
     ticket: Arc<()>,
     review: Option<Result<Arc<Review>, String>>,
-    position: ChangePosition,
+    state: comparison_view::State,
     saving: bool,
     status: Option<String>,
 }
@@ -153,7 +153,7 @@ impl TerminalApp {
                 self.saved_file_comparison = Some(Panel {
                     ticket: ticket.clone(),
                     review: None,
-                    position: ChangePosition::FIRST,
+                    state: comparison_view::State::default(),
                     saving: false,
                     status: None,
                 });
@@ -189,14 +189,13 @@ impl TerminalApp {
                     }
                 }
             }
-            Action::Navigate(ticket, position) => {
+            Action::Inspect(ticket, action) => {
                 if let Some(panel) = self.saved_file_comparison.as_mut()
                     && Arc::ptr_eq(&panel.ticket, &ticket)
                     && !panel.saving
                     && let Some(Ok(review)) = &panel.review
-                    && review.accepts(position)
                 {
-                    panel.position = position;
+                    review.inspect(&mut panel.state, action);
                 }
             }
             Action::Export(ticket) => {

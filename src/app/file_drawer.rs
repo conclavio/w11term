@@ -49,7 +49,6 @@ mod transfer_queue;
 mod uploads;
 mod vscode;
 
-use crate::app::text_diff::ChangePosition;
 use folder_batch::{Kind as FolderBatchKind, Origin as FolderBatchOrigin};
 use folder_picker::FolderSource;
 pub(super) use folder_report::window::WindowFolderReference;
@@ -250,7 +249,7 @@ pub enum FileAction {
     ),
     DismissComparison(u64, u64, u64),
     RefreshComparison(u64, u64, u64, u64),
-    NavigateComparison(u64, u64, u64, u64, ChangePosition),
+    ReviewComparison(u64, u64, u64, u64, comparison_view::Action),
     PreviewComparisonExport(u64, u64, u64, preview::ExportAction),
     TextReference(u64, u64, preview::ReferenceAction),
     UseDotfilePreview(u64, u64, u64),
@@ -4150,7 +4149,7 @@ impl TerminalApp {
             | ComparisonReady(id, ..)
             | DismissComparison(id, ..)
             | RefreshComparison(id, ..)
-            | NavigateComparison(id, ..)
+            | ReviewComparison(id, ..)
             | PreviewComparisonExport(id, ..)
             | TextReference(id, ..)
             | UseDotfilePreview(id, ..)
@@ -5145,9 +5144,9 @@ impl TerminalApp {
                         }
                     }
                 }
-                NavigateComparison(_, generation, serial, id, position) => {
+                ReviewComparison(_, generation, serial, id, action) => {
                     if may_open_dialog && generation == files.generation {
-                        files.navigate_comparison(serial, id, position);
+                        files.review_comparison(serial, id, action);
                     }
                 }
                 RefreshComparison(_, generation, serial, id) => {

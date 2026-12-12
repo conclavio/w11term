@@ -24,18 +24,49 @@ impl FileChanges {
         };
         // Use the same traversal and order as the complete text export.
         let _: Result<(), ()> = sections.visit(|edit, line, _| {
-            if let Some(run) = changes.runs.last_mut()
-                && run.edit == edit
-                && run.line + run.len == line
-            {
-                run.len += 1;
-            } else {
-                changes.runs.push(Run { edit, line, len: 1 });
-            }
-            changes.total += 1;
+            changes.push(edit, line);
             Ok(())
         });
         changes
+    }
+
+    fn push(&mut self, edit: Edit, line: usize) {
+        if let Some(run) = self.runs.last_mut()
+            && run.edit == edit
+            && run.line + run.len == line
+        {
+            run.len += 1;
+        } else {
+            self.runs.push(Run { edit, line, len: 1 });
+        }
+        self.total += 1;
+    }
+
+    pub(in crate::app) fn matching(
+        &self,
+        before: &str,
+        after: &str,
+        query: &str,
+    ) -> Result<Self, &'static str> {
+        if query.len() > 256 || query.chars().any(char::is_control) {
+            return Err("Enter up to 256 bytes of text without control characters.");
+        }
+        let pattern = regex::RegexBuilder::new(&regex::escape(query))
+            .case_insensitive(true)
+            .build()
+            .map_err(|_| "Try a shorter search.")?;
+        let mut matches = Self {
+            runs: Vec::new(),
+            total: 0,
+            unaligned: self.unaligned,
+        };
+        for (edit, line, raw) in self.raw_lines(before, after, 0) {
+            let (body, _, _) = LineFormat::File.describe(line, raw);
+            if pattern.is_match(body) {
+                matches.push(edit, line);
+            }
+        }
+        Ok(matches)
     }
 
     pub(in crate::app) fn len(&self) -> usize {
@@ -59,34 +90,46 @@ impl FileChanges {
         } else {
             MAX_CHANGED_LINES
         };
+        self.raw_lines(before, after, start)
+            .take(count)
+            .map(|(edit, line, raw)| {
+                let (text, omitted_bytes) = LineFormat::File.preview_line(line, raw);
+                Change {
+                    edit,
+                    line,
+                    text,
+                    omitted_bytes,
+                }
+            })
+            .collect()
+    }
+
+    fn raw_lines<'a>(
+        &'a self,
+        before: &'a str,
+        after: &'a str,
+        start: usize,
+    ) -> impl Iterator<Item = (Edit, usize, &'a str)> {
         let mut removed = file_lines(before);
         let mut added = file_lines(after);
         let (mut old_line, mut new_line) = (0, 0);
         let mut skip = start;
         self.runs
             .iter()
-            .flat_map(|run| {
+            .flat_map(move |run| {
                 let offset = skip.min(run.len);
                 skip -= offset;
                 (run.line + offset..run.line + run.len).map(move |line| (run.edit, line))
             })
-            .take(count)
-            .map_while(|(edit, line)| {
+            .map_while(move |(edit, line)| {
                 let (lines, previous) = match edit {
                     Edit::Removed => (&mut removed, &mut old_line),
                     Edit::Added => (&mut added, &mut new_line),
                 };
                 let raw = lines.nth(line - *previous - 1)?;
                 *previous = line;
-                let (text, omitted_bytes) = LineFormat::File.preview_line(line, raw);
-                Some(Change {
-                    edit,
-                    line,
-                    text,
-                    omitted_bytes,
-                })
+                Some((edit, line, raw))
             })
-            .collect()
     }
 }
 
@@ -145,6 +188,34 @@ impl ChangePosition {
 mod tests {
     use super::*;
     use crate::app::text_diff::Difference;
+
+    #[test]
+    fn filter_reads_original_changed_text_across_pages_and_skips_rendering_and_context() {
+        let before = "unchanged\r\n[tést] OLD\r\n";
+        let after = format!(
+            "unchanged\r\n{}{}[TÉST] new\n",
+            "filler\n".repeat(311),
+            "雪".repeat(2000)
+        );
+        let all = FileChanges::compare(before, &after);
+        let found = all.matching(before, &after, "[Tést]").unwrap();
+        assert_eq!(found.len(), 2);
+        let page = found.lines(before, &after, ChangePosition::FIRST);
+        assert_eq!(page[0].line, 2);
+        assert_eq!(page[0].edit, Edit::Removed);
+        assert_eq!(page[1].line, 313);
+        assert_eq!(page[1].edit, Edit::Added);
+        assert!(page[1].omitted_bytes > 0);
+        assert!(
+            page[1]
+                .file_context(before, &after)
+                .contains("[TÉST] new [LF]")
+        );
+        for missing in ["[CRLF]", "unchanged", ".*", "Removed"] {
+            assert!(all.matching(before, &after, missing).unwrap().is_empty());
+        }
+        assert!(all.matching(before, &after, &"雪".repeat(86)).is_err());
+    }
 
     #[test]
     fn pages_keep_alignment_and_skip_unchanged_gaps() {

@@ -2,6 +2,90 @@ use super::*;
 use crate::app::text_diff::{ChangePosition, Edit, FileChanges};
 use std::fmt::Write as _;
 
+#[derive(Clone)]
+pub enum Action {
+    Go(u64, ChangePosition),
+    Filter(String),
+}
+
+struct Filter {
+    query: String,
+    restore: ChangePosition,
+    matches: Result<FileChanges, &'static str>,
+}
+
+pub(super) struct State {
+    pub(super) position: ChangePosition,
+    revision: u64,
+    filter: Option<Filter>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            position: ChangePosition::FIRST,
+            revision: 0,
+            filter: None,
+        }
+    }
+}
+
+impl State {
+    fn query(&self) -> &str {
+        self.filter.as_ref().map_or("", |f| &f.query)
+    }
+
+    fn visible<'a>(&'a self, all: &'a FileChanges) -> Result<&'a FileChanges, &'static str> {
+        match &self.filter {
+            Some(filter) => filter.matches.as_ref().map_err(|e| *e),
+            None => Ok(all),
+        }
+    }
+
+    pub(super) fn update(
+        &mut self,
+        action: Action,
+        all: &FileChanges,
+        before: &str,
+        after: &str,
+    ) -> bool {
+        match action {
+            Action::Go(revision, position)
+                if revision == self.revision
+                    && self.visible(all).is_ok_and(|d| position.valid(d.len())) =>
+            {
+                self.position = position;
+            }
+            Action::Filter(query) if self.query() != query => {
+                self.revision = self.revision.wrapping_add(1);
+                let restore = self.filter.take().map_or(self.position, |f| f.restore);
+                if query.is_empty() {
+                    self.position = restore;
+                } else {
+                    self.position = ChangePosition::FIRST;
+                    self.filter = Some(Filter {
+                        matches: all.matching(before, after, &query),
+                        query,
+                        restore,
+                    });
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn refreshed(&mut self, all: &FileChanges, before: &str, after: &str) {
+        let old = self.filter.take();
+        self.position = ChangePosition::FIRST;
+        if let Some(old) = old
+            && !all.is_empty()
+        {
+            self.update(Action::Filter(old.query), all, before, after);
+        }
+    }
+}
+
 pub(super) struct Snapshots<'a> {
     pub before: &'a str,
     pub after: &'a str,
@@ -13,18 +97,69 @@ pub(super) struct Snapshots<'a> {
 impl Snapshots<'_> {
     pub(super) fn changes(
         &self,
-        position: ChangePosition,
-        go: impl Fn(ChangePosition) -> Message + Clone + 'static,
+        state: &State,
+        send: impl Fn(Action) -> Message + Clone + 'static,
         context: &ViewContext<TerminalApp>,
     ) -> View {
-        let diff = self.difference;
+        let revision = state.revision;
+        let position = state.position;
+        let visible = state.visible(self.difference);
+        let count = visible.map_or(0, FileChanges::len);
+        let filter = send.clone();
+        let go = move |target| send(Action::Go(revision, target));
+        let show = go.clone();
+        let (caption, target) = position.toggle();
+        let tools = Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Auto])
+            .children((
+                TextBox::new()
+                    .automation_name("Filter changed lines")
+                    .placeholder_text("Filter changed lines")
+                    .text(state.query())
+                    .on_text_changed(context.callback(move |query| filter(Action::Filter(query)))),
+                Border::new().grid_column(1).content(
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .is_enabled(count > 0)
+                        .on_click(context.callback(move |_| show(target)))
+                        .content(caption),
+                ),
+            ));
+        let mut sections = vec![KeyedView::new("filter", tools)];
+        let diff = match visible {
+            Ok(diff) if !diff.is_empty() => diff,
+            other => {
+                let status = other.err().unwrap_or("No matching changed lines");
+                sections.push(KeyedView::new(
+                    "notice",
+                    TextBlock::new()
+                        .text(status)
+                        .text_wrapping(TextWrapping::Wrap),
+                ));
+                return StackPanel::new().spacing(6.0).keyed_children(sections);
+            }
+        };
+        if state.filter.is_some() {
+            sections.push(KeyedView::new(
+                "filtered",
+                TextBlock::new().text(format!(
+                    "{} of {} changed lines match",
+                    count,
+                    self.difference.len()
+                )),
+            ));
+        }
         let side = |edit| match edit {
             Edit::Removed => self.labels.0,
             Edit::Added => self.labels.1,
         };
-        let mut sections = Vec::new();
         let mut text = String::new();
         let changes = diff.lines(self.before, self.after, position);
+        let wrap = self.wrap
+            || (position.is_context()
+                && changes
+                    .first()
+                    .is_some_and(|change| change.omitted_bytes > 0));
         if position.is_context()
             && let Some(change) = changes.first()
         {
@@ -58,7 +193,7 @@ impl Snapshots<'_> {
         }
         let scroll = ScrollViewer::new()
             .max_height(350.0)
-            .horizontal_scroll_bar_visibility(if self.wrap {
+            .horizontal_scroll_bar_visibility(if wrap {
                 ScrollBarVisibility::Disabled
             } else {
                 ScrollBarVisibility::Auto
@@ -69,14 +204,17 @@ impl Snapshots<'_> {
                     .automation_name("Text differences")
                     .automation_id("sftp-text-differences")
                     .is_text_selection_enabled(true)
-                    .text_wrapping(if self.wrap {
+                    .text_wrapping(if wrap {
                         TextWrapping::Wrap
                     } else {
                         TextWrapping::NoWrap
                     })
                     .text(text),
             );
-        sections.push(KeyedView::new(format!("changes-{position:?}"), scroll));
+        sections.push(KeyedView::new(
+            format!("changes-{revision}-{position:?}"),
+            scroll,
+        ));
         if diff.unaligned {
             sections.push(KeyedView::new(
                 "unaligned",
@@ -159,4 +297,46 @@ fn pages(
                 next.map(|_| ChangePosition::containing(total - 1)),
             ),
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_restore_the_previous_location_and_reject_stale_navigation() {
+        let before = "old\n";
+        let after = "new\n".repeat(520);
+        let diff = FileChanges::compare(before, &after);
+        let mut state = State::default();
+        let original = ChangePosition::Context(512);
+        assert!(state.update(Action::Go(0, original), &diff, before, &after));
+        assert!(state.update(Action::Filter("old".into()), &diff, before, &after));
+        assert_eq!(state.position, ChangePosition::FIRST);
+        assert_eq!(state.visible(&diff).unwrap().len(), 1);
+        assert!(!state.update(
+            Action::Go(0, ChangePosition::Context(0)),
+            &diff,
+            before,
+            &after
+        ));
+        assert!(!state.update(
+            Action::Go(1, ChangePosition::Context(1)),
+            &diff,
+            before,
+            &after
+        ));
+        state.update(Action::Filter("missing".into()), &diff, before, &after);
+        assert!(state.visible(&diff).unwrap().is_empty());
+        state.update(Action::Filter(String::new()), &diff, before, &after);
+        assert_eq!(state.position, original);
+        assert_eq!(state.visible(&diff).unwrap().len(), 521);
+        state.update(Action::Filter("new".into()), &diff, before, &after);
+        let new_diff = FileChanges::compare(before, "newer");
+        state.refreshed(&new_diff, before, "newer");
+        assert_eq!(state.query(), "new");
+        assert_eq!(state.visible(&new_diff).unwrap().len(), 1);
+        state.update(Action::Filter(String::new()), &new_diff, before, "newer");
+        assert_eq!(state.position, ChangePosition::FIRST);
+    }
 }

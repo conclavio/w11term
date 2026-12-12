@@ -27,25 +27,11 @@ impl Comparison {
         } else {
             View::empty()
         };
-        let toggle = if self
-            .compared_text()
-            .is_some_and(|text| !text.difference.is_empty())
-        {
-            let (label, target) = self.position.toggle();
-            button(
-                label,
-                enabled,
-                FileAction::NavigateComparison(pane, generation, serial, id, target),
-            )
-        } else {
-            View::empty()
-        };
         let row = StackPanel::new()
             .orientation(Orientation::Horizontal)
             .spacing(4.0)
             .children((
                 refresh,
-                toggle,
                 button(
                     "Return to preview",
                     !picking,
