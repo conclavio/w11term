@@ -202,6 +202,8 @@ To reorder the selected tab, drag it or use **Move tab left** or **Move tab righ
 
 Choose **More → Find tab…** or search for **Find tab** in the command palette. Search by title, tab position, window name, pane name, profile, SSH address or reported folder across this w11term instance, including tabs beyond the visible strip. A query like `Window 2 ops@conclav.dev /srv/logs` finds a connection even if you renamed the tab. The profile, address and folder must match the same pane. Each tab appears once, with the folder shown when it explains the match.
 
+In **Find tab**, type `Tab 10` to jump to the tenth position, even beyond the visible strip. In **Find pane** and the move destination picker, combine positions such as `Window 2 Tab 3 Pane 1` with names or addresses. These are one-based positions in each window and tab. Filtering keeps the original positions. To search for the phrase “Tab 1” in a title, escape the space as `Tab\ 1`.
+
 **Find tab** also matches the address in an open SSH profile editor or Quick Connect form. Look for **Draft** beside the address. Hover over the tab or use **Ctrl+Tab** to see the destination. Selecting a draft takes you back to the form without connecting.
 
 While testing an SSH profile, the tab tooltip, **Ctrl+Tab** and **Find tab** show **Testing**, **Input needed**, **Test passed** or **Test failed**. Try `draft failed` to find a login to fix or `input needed` to return to a prompt. Editing the connection clears its test status. Prompt text and error details stay in the editor.

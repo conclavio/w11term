@@ -55,7 +55,12 @@ try {
 
     Press-Key 0x79 # F10 opens Find tab.
     $field = Wait-PickerEditor 'Search tabs' 'F10 for the last tab'
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Last shell')
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Tab 1')
+    $null = Wait-Until 'Tab 1 excludes the similarly numbered tenth tab' {
+        (Find-Element "palette-ssh    Tab 1 $([char]0xb7) Current" $button) -and
+            !(Find-Element 'Last shell    Tab 10' $button)
+    }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Tab 10')
     $null = Wait-Until 'the last tab matches the search' { Find-Element 'Last shell    Tab 10' $button }
     Press-Key 13
     $last = ((Control @('list')).sessions | Where-Object label -eq 'Last shell').id
