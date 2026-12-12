@@ -112,6 +112,20 @@ function Wait-CompactTitle([string]$Description) {
     }
 }
 
+function Set-TabWidth([string]$Name, [int]$Min, [int]$Max) {
+    Select-NativeComboItem 'Tab width' $Name -Close
+    $null = Wait-Until "$Name tab width applies and persists" {
+        $sshTab = Find-Element 'palette-ssh' $tab -Visible
+        if (!$sshTab) { return }
+        $width = $sshTab.Current.BoundingRectangle.Width / $scale
+        if ($width -lt $Min -or $width -gt $Max) { return }
+        $settings = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
+        $settings.interaction.tabWidth -ceq $Name.ToLowerInvariant() -and
+            $settings.shortcuts.command_palette -ceq 'F7'
+    }
+    Wait-CaptionGap
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', 'palette-ssh', '--cols', '110', '--rows', '28') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -265,6 +279,12 @@ try {
         $sshTab -and $sshTab.Current.BoundingRectangle.Width -ge 138 * $scale
     }
     Wait-CaptionGap
+    $resize.Resize([Math]::Max($bounds.Width, 1100 * $scale), $bounds.Height)
+    $search = Wait-Until 'Settings search' { Find-Element 'Search settings' $edit -Visible }
+    $search.GetCurrentPattern($value).SetValue('tab width')
+    Set-TabWidth 'Compact' 104 119
+    Set-TabWidth 'Wide' 182 201
+    Set-TabWidth 'Standard' 138 152
 } catch {
     $observed = if ($window) { [System.Windows.Automation.AutomationElement]::FromHandle($window) }
     $geometry = if ($observed) { $observed.Current.BoundingRectangle }

@@ -534,6 +534,26 @@ fn interaction<'a>(
             note("Clipboard copies contain plain text only. Alt+drag selects a block. Hold Shift to select or paste over a mouse-reporting TUI."),
         ));
     }
+    interaction.setting(
+        "Tab width",
+        "title bar strip compact standard wide labels size",
+        || {
+            field(
+                "Tab width",
+                ComboBox::new()
+                    .width(360.0)
+                    .automation_name("Tab width")
+                    .items_source(title_tools::TAB_WIDTHS.map(|(_, label)| label))
+                    .selected_index(
+                        title_tools::TAB_WIDTHS
+                            .iter()
+                            .position(|(width, _)| *width == options.tab_width),
+                    )
+                    .on_selection_changed(ctx.callback(Message::TabWidth))
+                    .into(),
+            )
+        },
+    );
     interaction.setting("Tab switcher", "MRU order recent Ctrl+Tab", || {
         field(
             "Tab switcher",

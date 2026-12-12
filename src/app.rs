@@ -17,8 +17,8 @@ use w11term::{
     control::{Pane, Registry, Server},
     credential_vault::CredentialRef,
     interaction::{
-        Link, MultiLinePasteWarning, Point, Selection, TabSwitcherMode, link_at, safe_terminal_url,
-        safe_url, word_range,
+        Link, MultiLinePasteWarning, Point, Selection, TabSwitcherMode, TabWidth, link_at,
+        safe_terminal_url, safe_url, word_range,
     },
     options::{
         AgentPipe, Authentication, ColorScheme, LocalOptions, ProfileTextSize, Profiles,
@@ -1717,6 +1717,7 @@ pub enum Message {
     Interaction(InteractionField, bool),
     MultilinePasteWarning(Option<usize>),
     TabMode(Option<usize>),
+    TabWidth(Option<usize>),
     PickTab(TabId),
     CaptureLost(TabId),
     FinalizeCapture(TabId, u64),
@@ -4596,7 +4597,8 @@ impl TerminalApp {
         }
         let headers = self.tabs.headers();
         let window_items = self.tab_window_items();
-        let layout = title_tools::Layout::new(self.width, headers.len());
+        let tab_width = self.appearance.read().unwrap().interaction.tab_width;
+        let layout = title_tools::Layout::new(self.width, headers.len(), tab_width);
         self.tab_header_bindings
             .borrow_mut()
             .refresh(bulk_tab_close::strip_order(&self.tabs, &headers), context);
@@ -8009,6 +8011,15 @@ impl Component for TerminalApp {
                 }
             }
             Message::TabMode(_) => {}
+            Message::TabWidth(index) => {
+                if let Some(&(width, _)) = index.and_then(|i| title_tools::TAB_WIDTHS.get(i)) {
+                    let mut appearance = self.appearance.read().unwrap().clone();
+                    if appearance.interaction.tab_width != width {
+                        appearance.interaction.tab_width = width;
+                        self.save_preferences(appearance);
+                    }
+                }
+            }
             Message::PickTab(group) => {
                 self.finish_switcher(false, context);
                 self.select_switched_group(group, context);

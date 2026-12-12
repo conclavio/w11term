@@ -21,6 +21,15 @@ pub enum TabSwitcherMode {
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
+pub enum TabWidth {
+    Compact,
+    #[default]
+    Standard,
+    Wide,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
 pub enum MultiLinePasteWarning {
     #[default]
     Automatic,
@@ -64,6 +73,7 @@ pub struct Interaction {
     pub large_paste_warning: bool,
     pub snap_to_grid_on_resize: bool,
     pub tab_switcher_mode: TabSwitcherMode,
+    pub tab_width: TabWidth,
     pub application_tab_titles: bool,
     pub scroll_to_zoom: bool,
     pub failed_command_marks: bool,
@@ -84,6 +94,7 @@ impl Default for Interaction {
             large_paste_warning: true,
             snap_to_grid_on_resize: true,
             tab_switcher_mode: TabSwitcherMode::InOrder,
+            tab_width: TabWidth::default(),
             application_tab_titles: false,
             scroll_to_zoom: true,
             failed_command_marks: true,

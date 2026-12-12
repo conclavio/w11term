@@ -361,6 +361,7 @@ pub fn installed_fonts() -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::interaction::TabWidth;
     use crate::shortcuts::Action;
     use serde_json::json;
 
@@ -430,6 +431,7 @@ mod tests {
         let mut appearance = before.clone();
         assert!(appearance.ligatures);
         assert!(!appearance.interaction.application_tab_titles);
+        assert_eq!(appearance.interaction.tab_width, TabWidth::Standard);
         assert!(appearance.interaction.failed_command_marks);
         assert!(appearance.interaction.sticky_command_context);
         assert!(!appearance.interaction.visual_bell);
@@ -437,6 +439,7 @@ mod tests {
         appearance.font_family = "Fira Code".into();
         appearance.ligatures = false;
         appearance.interaction.application_tab_titles = true;
+        appearance.interaction.tab_width = TabWidth::Wide;
         appearance.interaction.failed_command_marks = false;
         appearance.interaction.sticky_command_context = false;
         appearance.interaction.visual_bell = true;
@@ -445,6 +448,7 @@ mod tests {
         assert_eq!(saved.font_family, "Fira Code");
         assert!(!saved.ligatures);
         assert!(saved.interaction.application_tab_titles);
+        assert_eq!(saved.interaction.tab_width, TabWidth::Wide);
         assert!(!saved.interaction.failed_command_marks);
         assert!(!saved.interaction.sticky_command_context);
         assert!(saved.interaction.visual_bell);
@@ -452,6 +456,7 @@ mod tests {
         assert_eq!(saved.extra["other_setting"], 42);
         let raw: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(raw["interaction"]["future"], 42);
+        assert_eq!(raw["interaction"]["tabWidth"], "wide");
         assert_eq!(raw["interaction"]["multiLinePasteWarning"], false);
     }
 
