@@ -361,6 +361,14 @@ pub(super) struct Row {
     pub enabled: bool,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct TabAddress {
+    window: u64,
+    group: TabId,
+    pane: Option<u64>,
+    pub(super) address: String,
+}
+
 #[derive(Default)]
 pub(super) struct CommandResults {
     pub(super) rows: Vec<Row>,
@@ -381,6 +389,24 @@ impl From<Vec<Row>> for CommandResults {
 }
 
 impl CommandResults {
+    pub(super) fn tab_address(&self, index: usize) -> Option<TabAddress> {
+        let row = self.rows.get(index).filter(|row| row.enabled)?;
+        let CommandId::FocusTab(window, group) = row.id else {
+            return None;
+        };
+        let (pane, address) = if let Some(panes) = self.tab_panes.get(&(window, group)) {
+            (Some(panes.preview), panes.address.as_ref()?)
+        } else {
+            (None, self.draft_addresses.get(&(window, group))?)
+        };
+        Some(TabAddress {
+            window,
+            group,
+            pane,
+            address: address.clone(),
+        })
+    }
+
     pub(super) fn draft_address(&self, id: &CommandId) -> Option<&str> {
         let CommandId::FocusTab(window, group) = id else {
             return None;
@@ -644,11 +670,12 @@ pub(super) struct SearchTab {
 
 struct TabPanes {
     preview: u64,
+    address: Option<String>,
     count: usize,
     changes_focus: bool,
 }
 
-type TabConnection<'a> = (u64, [&'a str; 3], Option<String>);
+type TabConnection<'a> = (u64, [&'a str; 3], Option<String>, bool);
 type TabConnections<'a> = BTreeMap<(u64, TabId), Vec<TabConnection<'a>>>;
 
 fn search_tabs(
@@ -707,7 +734,7 @@ fn search_tabs(
                 // supply the profile and host of a nonexistent connection.
                 let Some((rank, matched, details)) = panes
                     .iter()
-                    .filter_map(|(id, connection, folder)| {
+                    .filter_map(|(id, connection, folder, _)| {
                         let [pane, profile, address] = *connection;
                         let folder = folder.as_deref().unwrap_or_default();
                         let (rank, show_folder) = pattern.rank_with_detail(
@@ -759,13 +786,14 @@ fn search_tabs(
                 && let Some(first) = panes.first()
             {
                 // ssh:here may exclude the most recently focused pane.
-                let preview = preview
-                    .filter(|id| panes.iter().any(|pane| pane.0 == *id))
-                    .unwrap_or(first.0);
+                let &(preview, [_, _, address], _, copyable) = preview
+                    .and_then(|id| panes.iter().find(|pane| pane.0 == id))
+                    .unwrap_or(first);
                 tab_panes.insert(
                     (window, tab.group),
                     TabPanes {
                         preview,
+                        address: copyable.then(|| address.to_owned()),
                         count: panes.len(),
                         changes_focus: tab.focused != Some(preview),
                     },
@@ -920,7 +948,7 @@ impl TerminalApp {
                 if members.is_some_and(|ids| !ids.contains(&pane.pane())) {
                     continue;
                 }
-                let (group, details) = pane.tab_connection();
+                let (group, details, copyable) = pane.tab_connection();
                 connections.entry((window, group)).or_default().push((
                     pane.pane(),
                     details,
@@ -929,6 +957,7 @@ impl TerminalApp {
                     } else {
                         None
                     },
+                    copyable,
                 ));
             }
         }
@@ -2359,10 +2388,25 @@ pub(super) fn view(
                 })
             }),
         )
-    } else if let Some((tab, pane)) = commands.split_offer(selected) {
+    } else if mode == Search::Tabs {
+        let offer = commands.tab_address(selected);
+        let target = offer.clone();
+        copy_address_button(
+            "tab",
+            offer.as_ref().map(|target| target.address.as_str()),
+            ctx.callback(move |_| {
+                target
+                    .clone()
+                    .map_or(Message::ControlIdle, Message::PickerCopyTabAddress)
+            }),
+        )
+    } else {
+        View::empty()
+    };
+    let focus_match = if let Some((tab, pane)) = commands.split_offer(selected) {
         let tab = tab.clone();
         title_tools::button("Focus matching pane")
-            .grid_column(2)
+            .grid_column(3)
             .height(32.0)
             .width(32.0)
             .on_click(ctx.callback(move |_| {
@@ -2381,6 +2425,7 @@ pub(super) fn view(
     let search = Grid::new()
         .columns([
             GridLength::STAR,
+            GridLength::Auto,
             GridLength::Auto,
             GridLength::Auto,
             GridLength::Auto,
@@ -2403,8 +2448,9 @@ pub(super) fn view(
                 .on_text_changed(ctx.callback(Message::PickerQuery)),
             help_button,
             selection_action,
+            focus_match,
             Button::new()
-                .grid_column(3)
+                .grid_column(4)
                 .style(ButtonStyle::Subtle)
                 .automation_name(match mode {
                     Search::Tabs if scoped_window.is_some() => "Back to window search",
@@ -2986,6 +3032,9 @@ mod tests {
         let id = CommandId::FocusTab(2, 7);
         assert_eq!(results.draft_address(&id), Some("ops@build.example:2200"));
         assert_eq!(results.draft_address(&CommandId::FocusTab(1, 7)), None);
+        let copy = results.tab_address(0).unwrap();
+        assert_eq!((copy.window, copy.group, copy.pane), (2, 7, None));
+        assert_eq!(copy.address, "ops@build.example:2200");
         assert_eq!(results.preview_pane(&id), None);
         assert!(results.split_offer(0).is_none());
         let rows = find("Window 2 farm ops@build :2200$", false);
@@ -3040,21 +3089,23 @@ mod tests {
                         80,
                         ["Logs", "Fleet", "ops@conclav.io:22"],
                         Some("/var/log/app".into()),
+                        true,
                     ),
                     (
                         81,
                         ["Shell", "Sandbox", "ops@conclav.dev:2222"],
                         Some("/srv/Team Projects".into()),
+                        true,
                     ),
                 ],
             ),
             (
                 (1, 9),
-                vec![(19, ["Other", "Fleet", "ops@wrong.host:22"], None)],
+                vec![(19, ["Other", "Fleet", "ops@wrong.host:22"], None, true)],
             ),
             (
                 (2, 9),
-                vec![(91, ["", "Servers", "ops@[2001:db8::1]:22"], None)],
+                vec![(91, ["", "Servers", "ops@[2001:db8::1]:22"], None, false)],
             ),
         ]);
         let search = |q: &str| search_tabs(q, 1, None, windows.clone(), &connections, false);
@@ -3062,6 +3113,14 @@ mod tests {
         assert_eq!(search("Cockpit").split_offer(0), None);
         assert_eq!(search("/srv/").split_offer(0), None);
         assert_eq!(search("/var/log").split_offer(0), Some((&id, 80)));
+        let remembered = search("Cockpit").tab_address(0).unwrap();
+        assert_eq!(remembered.pane, Some(81));
+        assert_eq!(remembered.address, "ops@conclav.dev:2222");
+        let matched = search("/var/log").tab_address(0).unwrap();
+        assert_eq!(matched.pane, Some(80));
+        assert_eq!(matched.address, "ops@conclav.io:22");
+        assert!(remembered != matched);
+        assert!(search("Servers").tab_address(0).is_none());
         assert_eq!(search("logs").split_offer(1), None);
         for (query, preview) in [
             ("", 81),
@@ -3134,15 +3193,16 @@ mod tests {
                 .into(),
         }];
         let connections = TabConnections::from([
-            ((1, 1), vec![(1, ["", "Fleet", "ops@build:22"], None)]),
+            ((1, 1), vec![(1, ["", "Fleet", "ops@build:22"], None, true)]),
             (
                 (2, 2),
                 vec![
-                    (2, ["", "Fleet", "ops@build:22"], None),
+                    (2, ["", "Fleet", "ops@build:22"], None, true),
                     (
                         3,
                         ["Logs", "Fleet", "ops@build:22"],
                         Some("/srv/logs".into()),
+                        true,
                     ),
                 ],
             ),
