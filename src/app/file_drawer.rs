@@ -133,6 +133,7 @@ pub enum FileAction {
     Follow(u64, u64, bool),
     Reveal(u64, u64, String, Option<String>),
     RevealText(u64, u64, String, String),
+    RevealLog(u64, u64, String, String),
     Close(u64),
     CancelTransfer(TransferId),
     Browse(u64, u64, String),
@@ -3728,6 +3729,7 @@ impl TerminalApp {
             | Follow(id, ..)
             | Reveal(id, ..)
             | RevealText(id, ..)
+            | RevealLog(id, ..)
             | Browse(id, ..)
             | History(id, ..)
             | GoToFolder(id, ..)
@@ -3835,6 +3837,7 @@ impl TerminalApp {
                     | ShowTransfer(_)
                     | OpenSftpFolder(..)
                     | OpenLogPath(..)
+                    | RevealLog(..)
                     | OpenSavedSftpCopies(..)
                     | RunSavedSftpSearch(..)
             )
@@ -3921,7 +3924,7 @@ impl TerminalApp {
         {
             return;
         }
-        if matches!(&action, Preview(_, g, ..) | ClosePreview(_, g, ..) | OpenLinkTarget(_, g, ..) | LinkTargetListed(_, g, ..) | ShowFullPreview(_, g, ..) | MovePreviewMatch(_, g, ..) | CopyChecksum(_, g, ..) | VerifyChecksum(_, g, ..) | ComparisonReady(_, g, ..) | Permissions(_, g, ..) | NewFolder(_, g, ..) | NewTextFile(_, g, ..) | Choose(_, g, ..) | SelectDownloads(_, g, ..) | MarkDownload(_, g, ..) | BulkListingMarks(_, g, ..) | Rename(_, g, ..) | RenameMarkedText(_, g, ..) | ConfirmRenameMarked(_, g, ..) | MoveEntry(_, g, ..) | CopyEntry(_, g, ..) | StartFolderBatch(_, g, ..) | StopFolderBatch(_, g, ..) | MoveDestination(_, g, ..) | VerifyDownload(_, g, ..) | Delete(_, g, ..) | EditName(_, g, ..) | ResumeDownload(_, g, ..) | FinishEdit(_, g, ..) | Follow(_, g, ..) | Reveal(_, g, ..) | RevealText(_, g, ..) | Browse(_, g, ..) | GoToFolder(_, g, ..) | ShowFolderReport(_, g, ..) | FolderReport(_, g, ..) | OpenEntry(_, g, ..) | Replace(_, g, ..) | PreserveMtime(_, g, ..) | AtomicUploads(_, g, ..) | PreserveUploadTimes(_, g, ..) | Pick(_, g, ..) | Picked(_, g, ..) | Listed(_, g, ..) | Filter(_, g, ..) | ClearFilter(_, g, ..) | FocusFilter(_, g, ..) | EditFilter(_, g, ..) | Page(_, g, ..) | Sort(_, g, ..) if *g != files.generation)
+        if matches!(&action, Preview(_, g, ..) | ClosePreview(_, g, ..) | OpenLinkTarget(_, g, ..) | LinkTargetListed(_, g, ..) | ShowFullPreview(_, g, ..) | MovePreviewMatch(_, g, ..) | CopyChecksum(_, g, ..) | VerifyChecksum(_, g, ..) | ComparisonReady(_, g, ..) | Permissions(_, g, ..) | NewFolder(_, g, ..) | NewTextFile(_, g, ..) | Choose(_, g, ..) | SelectDownloads(_, g, ..) | MarkDownload(_, g, ..) | BulkListingMarks(_, g, ..) | Rename(_, g, ..) | RenameMarkedText(_, g, ..) | ConfirmRenameMarked(_, g, ..) | MoveEntry(_, g, ..) | CopyEntry(_, g, ..) | StartFolderBatch(_, g, ..) | StopFolderBatch(_, g, ..) | MoveDestination(_, g, ..) | VerifyDownload(_, g, ..) | Delete(_, g, ..) | EditName(_, g, ..) | ResumeDownload(_, g, ..) | FinishEdit(_, g, ..) | Follow(_, g, ..) | Reveal(_, g, ..) | RevealText(_, g, ..) | RevealLog(_, g, ..) | Browse(_, g, ..) | GoToFolder(_, g, ..) | ShowFolderReport(_, g, ..) | FolderReport(_, g, ..) | OpenEntry(_, g, ..) | Replace(_, g, ..) | PreserveMtime(_, g, ..) | AtomicUploads(_, g, ..) | PreserveUploadTimes(_, g, ..) | Pick(_, g, ..) | Picked(_, g, ..) | Listed(_, g, ..) | Filter(_, g, ..) | ClearFilter(_, g, ..) | FocusFilter(_, g, ..) | EditFilter(_, g, ..) | Page(_, g, ..) | Sort(_, g, ..) if *g != files.generation)
         {
             if visible
                 && (dialog_was_open != files.entry_dialog_open()
@@ -4627,7 +4630,7 @@ impl TerminalApp {
                         files.last_report = None;
                     }
                 }
-                action @ (Reveal(..) | RevealText(..)) => {
+                action @ (Reveal(..) | RevealText(..) | RevealLog(..)) => {
                     let (directory, reveal) = match action {
                         Reveal(_, _, directory, name) => {
                             (directory, name.map(RevealTarget::Existing))
@@ -4635,6 +4638,10 @@ impl TerminalApp {
                         RevealText(_, _, directory, name) if may_open_dialog => (
                             directory,
                             Some(RevealTarget::Preview(name, PreviewKind::Text)),
+                        ),
+                        RevealLog(_, _, directory, name) if may_open_dialog => (
+                            directory,
+                            Some(RevealTarget::Preview(name, PreviewKind::Log)),
                         ),
                         _ => return Ok(()),
                     };

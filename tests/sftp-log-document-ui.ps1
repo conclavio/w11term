@@ -157,6 +157,7 @@ function Preserve-LogFixtureFailure([string]$Report, [string]$GuiLog) {
 
 $app = $null
 $guiLog = Join-Path $State 'gui.log'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","keyboard_hints":"F8"}}', $utf8)
 try {
     $appStartedAt = Get-Date
     $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError $guiLog
@@ -166,6 +167,26 @@ try {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $pane = (Control @('list')).sessions[0]
     $null = Control @('wait-for-text','--pane',"$($pane.id)",'--timeout','15','src/trace.rs')
+    # The SSH fixture printed src/trace.rs:11:1 and reported a working directory via OSC 7.
+    $src = Join-Path (Split-Path -Parent $disk) 'src'
+    [void][IO.Directory]::CreateDirectory($src)
+    [IO.File]::WriteAllText((Join-Path $src 'trace.rs'), "hinted log marker`n", $utf8)
+    $null = Wait-Until 'the measured viewport with the fixture diagnostic' {
+        $grid = Control @('get-text','--pane',"$($pane.id)")
+        ($grid.cols -ne 80 -or $grid.rows -ne 24) -and $grid.text.Contains('src/trace.rs')
+    }
+    Press-Key 0x77 # F8 in the fixture opens keyboard hints
+    $null = Wait-Until 'show hint labels for the SSH pane' { (Get-NativeTextLabels) -like 'Type a hint label*' }
+    Press-Key 0x41 # label a
+    $null = Wait-Until 'offer the log action for the diagnostic path' {
+        (Get-NativeTextLabels) -like 'Enter copy*R reveal in SFTP*L open log*src/trace.rs'
+    }
+    Press-Key 0x4c # L
+    Wait-Log 'hinted log marker'
+    Click 'Close log'
+    $null = Wait-Until 'leave the hinted file visible in its SFTP folder' { Find-Element 'trace.rs' $button }
+    Click 'Close files'
+    $null = Wait-Until 'return to the SSH pane after the hint' { !(Find-Element 'Close files' $button) }
     Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Open files here' -Submenu 'Panes')
     Click 'server.log'
     Invoke-SftpEntryAction ('Open full log' + [char]0x2026)

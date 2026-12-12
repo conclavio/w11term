@@ -80,6 +80,15 @@ struct PendingExplore {
 }
 
 impl HintBackend {
+    fn reveal_instruction(&self, target: &Target) -> &'static str {
+        match self.resolve(target) {
+            Some(Reveal::Sftp(_, Some(_))) => " · R reveal in SFTP · L open log",
+            Some(Reveal::Sftp(_, None)) => " · R reveal in SFTP",
+            Some(Reveal::Explorer(_)) => " · R reveal in File Explorer",
+            None => "",
+        }
+    }
+
     fn resolve(&self, target: &Target) -> Option<Reveal> {
         let path = target.file_path()?;
         match self {
@@ -172,14 +181,6 @@ impl Hints {
         self.selected.map(|i| &self.entries[i].target)
     }
 
-    fn reveal_instruction(&self, target: &Target) -> &'static str {
-        match self.backend.resolve(target) {
-            Some(Reveal::Sftp(..)) => " · R reveal in SFTP",
-            Some(Reveal::Explorer(_)) => " · R reveal in File Explorer",
-            None => "",
-        }
-    }
-
     pub fn instructions(&self) -> String {
         if let Some(message) = &self.message {
             return message.clone();
@@ -194,14 +195,14 @@ impl Hints {
             Some(target @ Target::Path(path)) => {
                 format!(
                     "Enter copy{} · Esc cancel   {path}",
-                    self.reveal_instruction(target)
+                    self.backend.reveal_instruction(target)
                 )
             }
             Some(target @ Target::Pattern { name, text }) => {
                 let action = if target.pattern_url().is_some() {
                     " · O open URL"
                 } else {
-                    self.reveal_instruction(target)
+                    self.backend.reveal_instruction(target)
                 };
                 format!("{name} · Enter copy{action} · Esc cancel   {text}")
             }
@@ -351,8 +352,8 @@ impl TerminalApp {
                     return;
                 }
             }
-            (0x52, _) => match h.backend.resolve(target) {
-                Some(Reveal::Explorer(explorer)) => {
+            (0x52 | 0x4c, _) => match h.backend.resolve(target) {
+                Some(Reveal::Explorer(explorer)) if vk == 0x52 => {
                     let request = Arc::new(());
                     h.message = Some("Opening File Explorer… · Esc close".into());
                     let rejected = Message::HintRevealed(
@@ -375,18 +376,22 @@ impl TerminalApp {
                     return;
                 }
                 Some(Reveal::Sftp(dir, name)) => {
-                    if tab.files.busy() {
-                        h.message = Some("File drawer busy · R retry · Esc cancel".into());
+                    let pane = tab.session.pane_id;
+                    let generation = h.frame.connection_generation;
+                    let (key, action) = match (vk, name) {
+                        (0x4c, Some(file)) => {
+                            ('L', FileAction::RevealLog(pane, generation, dir, file))
+                        }
+                        (0x52, name) => ('R', FileAction::Reveal(pane, generation, dir, name)),
+                        _ => return,
+                    };
+                    if !tab.files.can_reveal_path() {
+                        h.message = Some(format!("File drawer busy · {key} retry · Esc cancel"));
                         return;
                     }
-                    reveal = Some(FileAction::Reveal(
-                        tab.session.pane_id,
-                        h.frame.connection_generation,
-                        dir,
-                        name,
-                    ));
+                    reveal = Some(action);
                 }
-                None => return,
+                _ => return,
             },
             _ => return,
         }
@@ -467,6 +472,36 @@ mod tests {
         assert!(unreported.resolve(&path("src/main.rs")).is_none());
         assert!(unreported.resolve(&path("/etc/profile")).is_some());
     }
+    #[test]
+    fn only_resolvable_ssh_file_hints_offer_the_log_viewer() {
+        let ssh = HintBackend::Ssh(Some("/var/log".into()));
+        let file = Target::Path("service/error.log".into());
+        let pattern = Target::Pattern {
+            name: "Diagnostics".into(),
+            text: "/tmp/build.log".into(),
+        };
+        assert!(ssh.reveal_instruction(&file).contains("L open log"));
+        assert!(
+            HintBackend::Ssh(None)
+                .reveal_instruction(&pattern)
+                .contains("L open log")
+        );
+        assert_eq!(
+            ssh.reveal_instruction(&Target::Path("service/".into())),
+            " · R reveal in SFTP"
+        );
+        assert_eq!(
+            ssh.reveal_instruction(&Target::Url("https://example.org/app.log".into())),
+            ""
+        );
+        assert_eq!(HintBackend::Ssh(None).reveal_instruction(&file), "");
+        let local = HintBackend::Local(Some(PathBuf::from(r"C:\logs")));
+        assert_eq!(
+            local.reveal_instruction(&file),
+            " · R reveal in File Explorer"
+        );
+    }
+
     #[test]
     fn path_actions_follow_the_pane_that_produced_the_text() {
         let local = HintBackend::Local(Some(PathBuf::from(r"C:\build")));
