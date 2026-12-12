@@ -32,6 +32,7 @@ pub enum Action {
     OpenMatchResult(usize),
     Save(LogSaveKind),
     CopyEntry,
+    ExportWriting(LogSaveKind, Arc<()>),
     ExportFinished(Option<String>),
     LineInput(String),
     GoToLine,
@@ -88,7 +89,7 @@ pub(super) struct Document {
     show_match_list: bool,
     timestamps: TimestampFormat,
     working: bool,
-    saving: bool,
+    saving: Option<Arc<()>>,
     export_status: Option<String>,
     status: Option<String>,
     view: OnceCell<View>,
@@ -133,7 +134,7 @@ impl Document {
                 show_match_list: false,
                 timestamps: TimestampFormat::default(),
                 working: true,
-                saving: false,
+                saving: None,
                 export_status: None,
                 status: Some("Capturing log…".into()),
                 view: OnceCell::new(),
@@ -356,8 +357,26 @@ impl Document {
     }
     pub(super) fn act(&mut self, action: Action, request: Request<'_>) {
         match action {
+            Action::ExportWriting(kind, ticket) => {
+                if !self
+                    .saving
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &ticket))
+                {
+                    return;
+                }
+                self.export_status = Some(match kind {
+                    LogSaveKind::Snapshot => "Saving log snapshot…".into(),
+                    LogSaveKind::BookmarkedSnapshot(_) => {
+                        "Saving log snapshot and bookmark…".into()
+                    }
+                    LogSaveKind::Matches | LogSaveKind::MatchContext => {
+                        "Saving log matches…".into()
+                    }
+                });
+            }
             Action::ExportFinished(status) => {
-                self.saving = false;
+                self.saving = None;
                 self.export_status = status;
             }
             Action::Query(text) if text != self.query.text => {
@@ -613,7 +632,7 @@ impl Document {
 
     fn can_save(&self, kind: LogSaveKind) -> bool {
         !self.working
-            && !self.saving
+            && self.saving.is_none()
             && match kind {
                 LogSaveKind::Snapshot => self.snapshot.is_some(),
                 LogSaveKind::BookmarkedSnapshot(line) => self
@@ -658,14 +677,13 @@ impl Document {
             return None;
         }
         let snapshot = self.snapshot.clone()?;
-        self.saving = true;
-        self.export_status = Some(match kind {
-            LogSaveKind::Snapshot => "Saving log snapshot…".into(),
-            LogSaveKind::BookmarkedSnapshot(_) => "Saving log snapshot and bookmark…".into(),
-            LogSaveKind::Matches | LogSaveKind::MatchContext => "Saving log matches…".into(),
-        });
-        self.view.take();
+        // Reserve this export immediately, but keep the WinUI ContentDialog
+        // and the invoking button stable while the native picker takes focus.
+        // The writer sends ExportWriting once the picker has returned.
+        let ticket = Arc::new(());
+        self.saving = Some(ticket.clone());
         Some(LogExport {
+            ticket,
             endpoint,
             path: self.path.clone(),
             snapshot,
@@ -1078,6 +1096,7 @@ impl ListedMatches {
 }
 
 pub(super) struct LogExport {
+    pub(super) ticket: Arc<()>,
     endpoint: String,
     path: String,
     snapshot: Snapshot,
@@ -1353,6 +1372,51 @@ mod tests {
     use serde_json::json;
     use sha2::{Digest, Sha256};
 
+    fn log_snapshot(preview_cancel: &TransferCancel) -> Result<Snapshot> {
+        let bytes = b"ready\n";
+        let mut file = tempfile::tempfile()?;
+        file.write_all(bytes)?;
+        let index = Index::build(Arc::new(file), preview_cancel)?;
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        Ok(Snapshot {
+            stats: index.stats(),
+            index: Arc::new(Mutex::new(index)),
+            version: serde_json::from_value(json!({
+                "bytes": bytes.len(),
+                "head": digest,
+                "tail": digest,
+            }))?,
+        })
+    }
+
+    #[test]
+    fn picker_reserves_the_export_without_replacing_the_open_log_dialog() -> Result<()> {
+        let (mut document, _) = Document::open("/srv/server.log".into());
+        document.snapshot = Some(log_snapshot(&TransferCancel::default())?);
+        document.working = false;
+        document.export_status = Some("Saved previous report".into());
+        document.view.get_or_init(View::empty);
+        let kind = LogSaveKind::Snapshot;
+        let captured = document
+            .capture_export("test@host:22".into(), kind)
+            .unwrap();
+        assert!(document.view.get().is_some());
+        assert_eq!(
+            document.export_status.as_deref(),
+            Some("Saved previous report")
+        );
+        assert!(
+            document
+                .capture_export("other@host:22".into(), kind)
+                .is_none()
+        );
+        drop(document);
+        let mut output = Vec::new();
+        captured.write(&mut output)?;
+        assert!(output.ends_with(b"ready\n"));
+        Ok(())
+    }
+
     #[test]
     fn pausing_and_closing_follow_cancel_the_pending_capture() -> Result<()> {
         let path = "/srv/server.log";
@@ -1368,20 +1432,7 @@ mod tests {
         assert!(document.follow_capture_cancel().is_none());
 
         let preview_cancel = TransferCancel::default();
-        let bytes = b"ready\n";
-        let mut file = tempfile::tempfile()?;
-        file.write_all(bytes)?;
-        let index = Index::build(Arc::new(file), &preview_cancel)?;
-        let digest: [u8; 32] = Sha256::digest(bytes).into();
-        document.snapshot = Some(Snapshot {
-            stats: index.stats(),
-            index: Arc::new(Mutex::new(index)),
-            version: serde_json::from_value(json!({
-                "bytes": bytes.len(),
-                "head": digest,
-                "tail": digest,
-            }))?,
-        });
+        document.snapshot = Some(log_snapshot(&preview_cancel)?);
         document.working = false;
         document.following = true;
 
@@ -1391,7 +1442,7 @@ mod tests {
                 path: target,
                 previous: Some(version),
                 output: Some(_),
-            }) if target == path && version.bytes == bytes.len() as u64
+            }) if target == path && version.bytes == b"ready\n".len() as u64
         ));
         let capture = document.follow_capture_cancel().unwrap().clone();
         assert!(!capture.is_cancelled());
