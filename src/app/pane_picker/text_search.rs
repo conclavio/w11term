@@ -3,9 +3,10 @@ use std::sync::{
     Mutex,
     atomic::{AtomicU64, Ordering},
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use w11term::copy_mode::ScreenId;
 use w11term::search::{MAX_QUERY_BYTES, PaneSearchAnchor, PaneSearchPreview, PaneSearchQuery};
+use w11term::ssh::SshTransport;
 
 // Limit the number of terminal workers scanning history at the same time.
 const PARALLEL_PANES: usize = 4;
@@ -18,25 +19,63 @@ pub enum Scope {
     All,
     Window,
     Tab,
+    Login,
 }
 
-const SCOPES: [(Scope, &str); 3] = [
+const SCOPES: [(Scope, &str); 4] = [
     (Scope::All, "All windows"),
     (Scope::Window, "This window"),
     (Scope::Tab, "This tab"),
+    (Scope::Login, "This SSH login"),
 ];
 
 impl Scope {
-    fn includes(self, local: bool, group: TabId, active: Option<TabId>) -> bool {
-        match self {
-            Self::All => true,
-            Self::Window => local,
-            Self::Tab => local && Some(group) == active,
+    fn options(self, app: &TerminalApp) -> &'static [(Scope, &'static str)] {
+        if self == Self::Login
+            || matches!(app.tabs.active().map(|t| &t.page), Some(Page::Terminal(t)) if matches!(t.source, Source::Ssh(_)))
+        {
+            &SCOPES
+        } else {
+            &SCOPES[..SCOPES.len() - 1]
         }
     }
 
     fn index(self) -> usize {
         SCOPES.iter().position(|&(scope, _)| scope == self).unwrap()
+    }
+}
+
+// Keep only a receiver for the original transport. A login that replaces it
+// on reconnect cannot inherit a pending search, even if pane IDs are reused.
+#[derive(Clone)]
+enum SearchRange {
+    All,
+    Window,
+    Tab(TabId),
+    Login {
+        origin: u64,
+        members: watch::Receiver<Arc<SshTransport>>,
+    },
+}
+
+impl SearchRange {
+    fn includes(&self, pane: u64, local: bool, group: TabId) -> bool {
+        match self {
+            Self::All => true,
+            Self::Window => local,
+            Self::Tab(active) => local && group == *active,
+            Self::Login { .. } => self.login_includes(pane),
+        }
+    }
+
+    fn login_includes(&self, pane: u64) -> bool {
+        let Self::Login { origin, members } = self else {
+            return true;
+        };
+        let login = members.borrow();
+        members.has_changed().is_ok()
+            && login.pane_ids.contains(origin)
+            && login.pane_ids.contains(&pane)
     }
 }
 
@@ -104,7 +143,7 @@ impl Report {
     }
 }
 
-async fn scan(targets: Vec<Target>, query: PaneSearchQuery) -> Report {
+async fn scan(targets: Vec<Target>, query: PaneSearchQuery, range: SearchRange) -> Report {
     let mut report = Report::default();
     let mut remaining = targets.into_iter();
     let mut pending = tokio::task::JoinSet::new();
@@ -113,6 +152,11 @@ async fn scan(targets: Vec<Target>, query: PaneSearchQuery) -> Report {
             let Some(target) = remaining.next() else {
                 break;
             };
+            // A queued pane can disconnect while earlier panes are scanning.
+            if !range.login_includes(target.pane) {
+                report.closed += 1;
+                continue;
+            }
             let (reply, result) = oneshot::channel();
             if target
                 .input
@@ -179,6 +223,7 @@ async fn reveal_confirmed(mut receiver: oneshot::Receiver<bool>, timeout: Durati
 pub struct RemoteReveal {
     epoch: u64,
     pane: u64,
+    range: SearchRange,
     query: String,
     anchor: PaneSearchAnchor,
     sensitive: bool,
@@ -209,6 +254,7 @@ pub(super) struct Results {
     instance: u64,
     epoch: u64,
     scope: Scope,
+    range: Option<SearchRange>,
     pub(super) rows: Vec<Row>,
     status: String,
     sensitive: bool,
@@ -226,6 +272,7 @@ impl Default for Results {
             instance,
             epoch: instance,
             scope: Scope::default(),
+            range: None,
             rows: vec![],
             status: String::new(),
             sensitive: false,
@@ -343,15 +390,16 @@ impl Picker {
                     .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerCancel)))
                     .content("×"),
             ));
+        let scopes = self.text.scope.options(app);
         let scope = ComboBox::new()
             .automation_name("Pane search scope")
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .is_enabled(!self.text.revealing)
-            .items_source(SCOPES.map(|(_, label)| label))
+            .items_source(scopes.iter().map(|&(_, label)| label))
             .selected_index(Some(self.text.scope.index()))
             .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                 index
-                    .and_then(|i| SCOPES.get(i))
+                    .and_then(|i| scopes.get(i))
                     .map_or(Message::ControlIdle, |&(scope, _)| {
                         Message::PaneText(Action::Scope(instance, scope))
                     })
@@ -448,7 +496,8 @@ impl TerminalApp {
         let Some(picker) = self.picker.as_ref().filter(|p| p.mode == Mode::Text) else {
             return;
         };
-        let next = SCOPES[(picker.text.scope.index() + 1) % SCOPES.len()].0;
+        let scopes = picker.text.scope.options(self);
+        let next = scopes[(picker.text.scope.index() + 1) % scopes.len()].0;
         self.pane_text_action(Action::Scope(picker.text.instance, next), ctx);
     }
 
@@ -502,6 +551,7 @@ impl TerminalApp {
             return;
         }
         picker.text.cancel();
+        picker.text.range = None;
         picker.text.rows.clear();
         picker.selected = 0;
         // Preserve the overflow indication, including when the boundary splits a UTF-8 scalar.
@@ -586,14 +636,43 @@ impl TerminalApp {
                 let query = picker.query.clone();
                 let sensitive = picker.text.sensitive;
                 let regex = picker.text.regex;
-                let scope = picker.text.scope;
-                let active = self.tabs.active_group_id();
+                let range = match picker.text.scope {
+                    Scope::All => SearchRange::All,
+                    Scope::Window => SearchRange::Window,
+                    Scope::Tab => {
+                        let Some(group) = self.tabs.active_group_id() else {
+                            picker.text.status = "No active tab to search.".into();
+                            self.announce_text_selection();
+                            return;
+                        };
+                        SearchRange::Tab(group)
+                    }
+                    Scope::Login => {
+                        let Some((origin, members)) = self.tabs.active().and_then(|tab| {
+                            let Page::Terminal(live) = &tab.page else {
+                                return None;
+                            };
+                            Some((
+                                live.session.pane_id,
+                                live.session.ssh_connection()?.transport_changes(),
+                            ))
+                        }) else {
+                            picker.text.status =
+                                "SSH is disconnected. Refresh after reconnecting.".into();
+                            self.announce_text_selection();
+                            return;
+                        };
+                        SearchRange::Login { origin, members }
+                    }
+                };
                 let current_window = self.registry.window_id();
                 let targets = self
                     .picker_choices(Mode::Text, "")
                     .into_iter()
                     // Exclude unrelated panes before sending any scrollback scans.
-                    .filter(|choice| scope.includes(choice.window.is_none(), choice.group, active))
+                    .filter(|choice| {
+                        range.includes(choice.pane, choice.window.is_none(), choice.group)
+                    })
                     .enumerate()
                     .filter_map(|(order, choice)| {
                         let window = choice.window.unwrap_or(current_window);
@@ -608,6 +687,7 @@ impl TerminalApp {
                     .collect();
                 let (stop, cancelled) = oneshot::channel();
                 let state = &mut self.picker.as_mut().unwrap().text;
+                state.range = Some(range.clone());
                 state.stop = Some(stop);
                 state.task = Some(ctx.spawn_background_with_rejection(
                     move |_| {
@@ -616,7 +696,7 @@ impl TerminalApp {
                             Err(error) => return Message::PaneText(Action::Invalid(epoch, error)),
                         };
                         Message::PaneText(
-                            match wait_for_query(scan(targets, query), Some(cancelled)) {
+                            match wait_for_query(scan(targets, query, range), Some(cancelled)) {
                                 Some(report) => Action::Ready(epoch, report),
                                 None => Action::Unavailable(epoch),
                             },
@@ -625,9 +705,14 @@ impl TerminalApp {
                     Message::PaneText(Action::Unavailable(epoch)),
                 ));
             }
-            Action::Ready(_, report) => {
+            Action::Ready(_, mut report) => {
                 picker.text.task.take();
                 picker.text.stop.take();
+                if let Some(range) = &picker.text.range {
+                    let count = report.rows.len();
+                    report.rows.retain(|row| range.login_includes(row.pane));
+                    report.closed += count - report.rows.len();
+                }
                 picker.text.set_report(report);
                 self.announce_text_selection();
             }
@@ -651,7 +736,9 @@ impl TerminalApp {
                     return;
                 };
                 picker.selected = row;
-                let scope = picker.text.scope;
+                let Some(range) = picker.text.range.clone() else {
+                    return;
+                };
                 let query = picker.query.clone();
                 let row = &picker.text.rows[row];
                 let anchor = row.anchor.clone();
@@ -663,6 +750,7 @@ impl TerminalApp {
                     let request = Arc::new(RemoteReveal {
                         epoch,
                         pane,
+                        range,
                         query,
                         anchor,
                         sensitive: picker.text.sensitive,
@@ -693,12 +781,13 @@ impl TerminalApp {
                     return;
                 }
                 let Some((input, screen)) =
-                    self.scoped_text_target(pane, scope).map(|(_, live)| {
-                        (
-                            live.session.input.clone(),
-                            ScreenId::from(live.session.frames.load().as_ref()),
-                        )
-                    })
+                    self.scoped_text_target(pane, &range, true)
+                        .map(|(_, live)| {
+                            (
+                                live.session.input.clone(),
+                                ScreenId::from(live.session.frames.load().as_ref()),
+                            )
+                        })
                 else {
                     self.stale_text_result(pane);
                     self.focus_picker_input(0, ctx);
@@ -737,9 +826,11 @@ impl TerminalApp {
                 let query = picker.query.clone();
                 let sensitive = picker.text.sensitive;
                 let regex = picker.text.regex;
-                let scope = picker.text.scope;
+                let Some(range) = picker.text.range.clone() else {
+                    return;
+                };
                 let Some(id) = self
-                    .scoped_text_target(pane, scope)
+                    .scoped_text_target(pane, &range, true)
                     .filter(|(_, live)| {
                         ScreenId::from(live.session.frames.load().as_ref()) == screen
                     })
@@ -799,7 +890,7 @@ impl TerminalApp {
         {
             return None;
         }
-        self.search_target(request.pane)
+        self.scoped_text_target(request.pane, &request.range, false)
     }
 
     pub(in crate::app) fn start_remote_text(
@@ -868,11 +959,16 @@ impl TerminalApp {
         request.complete(accepted);
     }
 
-    fn scoped_text_target(&self, pane: u64, scope: Scope) -> Option<(TabId, &LiveTab)> {
+    fn scoped_text_target(
+        &self,
+        pane: u64,
+        range: &SearchRange,
+        local: bool,
+    ) -> Option<(TabId, &LiveTab)> {
         let (id, live) = self.search_target(pane)?;
         // A split can move to another tab while a result is on screen.
-        scope
-            .includes(true, self.tabs.group_id(id)?, self.tabs.active_group_id())
+        range
+            .includes(pane, local, self.tabs.group_id(id)?)
             .then_some((id, live))
     }
 
@@ -909,22 +1005,38 @@ mod tests {
 
     #[test]
     fn text_scope_treats_tab_numbers_as_local_to_the_window() {
-        for (scope, expected) in [
-            (Scope::All, [true, true, true, true]),
-            (Scope::Window, [true, true, false, true]),
-            (Scope::Tab, [true, false, false, false]),
+        for (range, expected) in [
+            (SearchRange::All, [true, true, true]),
+            (SearchRange::Window, [true, true, false]),
+            (SearchRange::Tab(4), [true, false, false]),
         ] {
-            assert_eq!(SCOPES[scope.index()].0, scope);
             assert_eq!(
                 [
-                    scope.includes(true, 4, Some(4)),
-                    scope.includes(true, 5, Some(4)),
-                    scope.includes(false, 4, Some(4)),
-                    scope.includes(true, 4, None),
+                    range.includes(7, true, 4),
+                    range.includes(7, true, 5),
+                    range.includes(7, false, 4),
                 ],
                 expected
             );
         }
+    }
+
+    #[test]
+    fn login_search_rechecks_both_panes_and_stops_with_the_transport() {
+        let (tx, members) = watch::channel(Arc::new(SshTransport {
+            id: 90,
+            pane_ids: [1, 2].into(),
+        }));
+        let range = SearchRange::Login { origin: 1, members };
+        assert!(range.includes(2, false, 5));
+        assert!(!range.includes(3, true, 5));
+        tx.send_modify(|login| Arc::make_mut(login).pane_ids = [1, 3].into());
+        assert!(!range.includes(2, true, 5));
+        tx.send_modify(|login| Arc::make_mut(login).pane_ids = [2, 3].into());
+        assert!(!range.includes(2, false, 5));
+        tx.send_modify(|login| Arc::make_mut(login).pane_ids = [1, 2].into());
+        drop(tx);
+        assert!(!range.includes(2, true, 5));
     }
 
     #[tokio::test(start_paused = true)]
@@ -939,7 +1051,8 @@ mod tests {
                 input: input.clone(),
             })
             .collect();
-        let scanning = tokio::spawn(async move { scan(targets, "needle".into()).await });
+        let scanning =
+            tokio::spawn(async move { scan(targets, "needle".into(), SearchRange::All).await });
         let mut stalled = vec![];
         for _ in 0..PARALLEL_PANES {
             let Some(Command::SearchPreview { reply, .. }) = commands.recv().await else {
