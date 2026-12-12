@@ -1571,6 +1571,7 @@ pub enum Message {
     LocalForward(local_forwards::Action),
     ProfileForward(TabId, profile_forwards::Edit),
     ProfileJump(TabId, profile_jumps::Edit),
+    FindJumpProfile(TabId),
     ProfileSection(TabId, profile_form::Section, bool),
     FillProfileDestination(TabId, String),
     ProfileTestChanged(TabId),
@@ -8540,6 +8541,17 @@ impl Component for TerminalApp {
                     } else {
                         draft.expanded.remove(&section);
                     }
+                }
+            }
+            Message::FindJumpProfile(origin) => {
+                if self.tabs.active_id() == Some(origin)
+                    && matches!(self.tabs.active().map(|tab| &tab.page), Some(Page::NewProfile(draft))
+                        if !draft.jump_editor.editing())
+                {
+                    self.start_profile_search(
+                        command_palette::ProfileDestination::Jump { origin },
+                        context,
+                    );
                 }
             }
             Message::ProfileJump(id, action) => {

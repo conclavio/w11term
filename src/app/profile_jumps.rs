@@ -8,6 +8,13 @@ pub(super) struct Editor {
     expanded: bool,
     edit: u64,
     pending: Option<Box<Draft>>,
+    route: Option<Box<Route>>,
+}
+
+#[derive(Clone)]
+struct Route {
+    profile: String,
+    hops: Vec<JumpHost>,
 }
 
 #[derive(Clone, Copy)]
@@ -33,6 +40,7 @@ pub enum Edit {
     Text(Field, String),
     Auth(usize),
     Apply,
+    ApplyRoute(u64),
     Cancel,
 }
 
@@ -331,9 +339,70 @@ impl Draft {
     }
 }
 
+impl TerminalApp {
+    pub(super) fn review_jump_profile(&mut self, origin: TabId, name: String) {
+        if self.tabs.active_id() != Some(origin) {
+            return;
+        }
+        let Some(Page::NewProfile(draft)) = self.tabs.get_mut(origin).map(|tab| &mut tab.page)
+        else {
+            return;
+        };
+        if draft.jump_editor.editing() {
+            return;
+        }
+        if let Some(error) = &self.profile_error {
+            draft.error = Some(format!("Could not refresh SSH profiles. {error}"));
+            return;
+        }
+        if let Some(profile) = self.catalog.profiles.get(&name)
+            && let Err(error) = draft
+                .jump_editor
+                .review(draft.proxy_jump.len(), name, profile)
+        {
+            draft.error = Some(error);
+        }
+    }
+}
+
 impl Editor {
     pub(super) fn editing(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.route.is_some()
+    }
+
+    fn review(&mut self, count: usize, name: String, profile: &SshOptions) -> Result<(), String> {
+        let additional = profile.proxy_jump.len() + 1;
+        if count + additional > MAX_JUMPS {
+            return Err(format!(
+                "Adding {name} would give this route {} jump hosts. The limit is {MAX_JUMPS}.",
+                count + additional
+            ));
+        }
+        let mut hops = profile.proxy_jump.clone();
+        hops.push(JumpHost {
+            host: profile.host.clone(),
+            user: profile.user.clone(),
+            port: profile.port,
+            authentication: profile.authentication.clone(),
+            agent_pipe: profile.agent_pipe.clone(),
+            host_key: profile.host_key.clone(),
+            host_key_alias: profile.host_key_alias.clone(),
+            connect_timeout_seconds: profile.connect_timeout_seconds,
+            keepalive: profile.keepalive,
+        });
+        // A copied route must never read or overwrite the source profile's saved passwords.
+        for hop in &mut hops {
+            if let Authentication::WindowsVault { credential_ref } = &mut hop.authentication {
+                *credential_ref = CredentialRef::generate();
+            }
+        }
+        self.edit += 1;
+        self.expanded = true;
+        self.route = Some(Box::new(Route {
+            profile: name,
+            hops,
+        }));
+        Ok(())
     }
 
     pub(super) fn identity_fields(
@@ -398,7 +467,16 @@ impl Editor {
                 }
             }
             Edit::Apply => return self.apply(hops),
-            Edit::Cancel => self.pending = None,
+            Edit::ApplyRoute(edit) if self.edit == edit => {
+                if let Some(route) = self.route.take() {
+                    hops.extend(route.hops);
+                    return true;
+                }
+            }
+            Edit::Cancel => {
+                self.pending = None;
+                self.route = None;
+            }
             _ => {}
         }
         false
@@ -471,11 +549,55 @@ impl Editor {
             .collect::<Vec<_>>();
         let actions = if let Some(draft) = &self.pending {
             draft.view(id, self.edit, can_browse, context)
+        } else if let Some(route) = &self.route {
+            let edit = self.edit;
+            let mut note = format!(
+                "Append the route from {} as a separate copy.",
+                route.profile
+            );
+            if route
+                .hops
+                .iter()
+                .any(|hop| matches!(hop.authentication, Authentication::WindowsVault { .. }))
+            {
+                note.push_str(" Enter vault passwords again on the first login.");
+            }
+            StackPanel::new().spacing(8.0).children((
+                TextBlock::new()
+                    .text(note)
+                    .text_wrapping(TextWrapping::Wrap),
+                TextBlock::new()
+                    .text(config_import::jump_summary(&route.hops))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .is_text_selection_enabled(true),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        Button::new()
+                            .on_click(context.callback(move |_| {
+                                Message::ProfileJump(id, Edit::ApplyRoute(edit))
+                            }))
+                            .content("Append jump hosts"),
+                        Button::new()
+                            .on_click(
+                                context.callback(move |_| Message::ProfileJump(id, Edit::Cancel)),
+                            )
+                            .content("Cancel"),
+                    )),
+            ))
         } else if hops.len() < MAX_JUMPS {
-            Button::new()
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .on_click(context.callback(move |_| Message::ProfileJump(id, Edit::Add)))
-                .content("Add jump host")
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children((
+                    Button::new()
+                        .on_click(context.callback(move |_| Message::ProfileJump(id, Edit::Add)))
+                        .content("Add jump host"),
+                    Button::new()
+                        .on_click(context.callback(move |_| Message::FindJumpProfile(id)))
+                        .content("From profile…"),
+                ))
         } else {
             View::empty()
         };
@@ -593,6 +715,64 @@ mod tests {
                 max_unanswered: std::num::NonZeroU32::new(6).unwrap(),
             },
         }
+    }
+
+    #[test]
+    fn profile_route_is_staged_in_order_and_cannot_replace_another_edit() {
+        let outer = sample();
+        let inner = JumpHost {
+            host: "internal.test".into(),
+            ..sample()
+        };
+        let mut profile = SshOptions::from(inner.clone());
+        profile.proxy_jump.push(outer.clone());
+        let mut editor = Editor::default();
+        let mut hops = Vec::new();
+        assert!(
+            editor
+                .review(MAX_JUMPS - 1, "large".into(), &profile)
+                .is_err()
+        );
+        assert!(!editor.editing());
+        editor.review(0, "gateway".into(), &profile).unwrap();
+        assert!(editor.editing());
+        let old = editor.edit;
+        editor.update(&mut hops, Edit::Cancel);
+        assert!(!editor.editing());
+        editor.review(0, "gateway".into(), &profile).unwrap();
+        profile.host = "changed.test".into();
+        assert!(!editor.update(&mut hops, Edit::ApplyRoute(old)));
+        assert!(hops.is_empty());
+        let current = editor.edit;
+        assert!(editor.update(&mut hops, Edit::ApplyRoute(current)));
+        assert!(!editor.update(&mut hops, Edit::ApplyRoute(current)));
+        assert_eq!(hops, [outer, inner]);
+        assert!(!editor.editing());
+    }
+
+    #[test]
+    fn copied_route_never_reuses_a_saved_vault_reference() {
+        let hop = JumpHost {
+            authentication: Authentication::WindowsVault {
+                credential_ref: CredentialRef::generate(),
+            },
+            ..sample()
+        };
+        let mut profile = SshOptions::from(hop.clone());
+        profile.proxy_jump.push(hop.clone());
+        let mut editor = Editor::default();
+        let mut hops = vec![sample()];
+        editor
+            .review(hops.len(), "gateway".into(), &profile)
+            .unwrap();
+        assert!(editor.update(&mut hops, Edit::ApplyRoute(editor.edit)));
+        assert_eq!(hops[0], sample());
+        let original = vault_reference(&hop.authentication).unwrap();
+        let outer = vault_reference(&hops[1].authentication).unwrap();
+        let inner = vault_reference(&hops[2].authentication).unwrap();
+        assert_ne!(outer, original);
+        assert_ne!(inner, original);
+        assert_ne!(inner, outer);
     }
 
     #[test]

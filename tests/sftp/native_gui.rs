@@ -1695,7 +1695,17 @@ async fn native_profile_jump_editor_saves_and_connects_the_ordered_route() {
         serde_json::to_vec(&[&outer, &inner]).unwrap(),
     )
     .unwrap();
-    drive_mixed_gui("profile-jumps-ui.ps1", &destination, state.path());
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": {
+            "palette-ssh": destination,
+            "Outer gateway": outer,
+            "Palette PowerShell": {"backend":"local", "executable":"powershell.exe"}
+        }}))
+        .unwrap(),
+    )
+    .unwrap();
+    drive_gui("profile-jumps-ui.ps1", state.path());
     assert!(
         fs::read(&key_path).unwrap() == pem.as_bytes(),
         "the file picker modified the fixture key"
