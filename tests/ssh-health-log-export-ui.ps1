@@ -42,12 +42,15 @@ function Save-To([IntPtr]$Dialog, [string]$Path, [string]$Default = $suggestion)
     $null = Wait-Until 'accept the snapshot destination' { [FixtureDialog]::ClickButton($Dialog, 1) }
     $notice = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'text-export-status')
-    Wait-Until 'the complete UTF-8 snapshot file exists' {
+    $null = Wait-Until 'the app confirms the completed log export to the chosen file' {
         $ui = [System.Windows.Automation.AutomationElement]::FromHandle($window)
         $status = $ui.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $notice)
-        if ($status -and $status.Current.Name -like 'Could not save*') { throw $status.Current.Name }
-        if ([IO.File]::Exists($Path)) { [IO.File]::ReadAllText($Path, $utf8) }
+        if (!$status) { return }
+        $message = $status.Current.Name
+        if ($message -like 'Could not save*') { throw $message }
+        $message -match '^Saved .+? to (.+)$' -and [FixtureDialog]::SameFile($Path, $Matches[1])
     }
+    [IO.File]::ReadAllText($Path, $utf8)
 }
 
 function Set-RangeField([string]$Name, [string]$Text) {

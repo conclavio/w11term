@@ -86,9 +86,6 @@ function Save-LogTo([IntPtr]$Dialog, [string]$Path, [string]$Kind, [string]$Sugg
         [FixtureDialog]::SetFilename($Dialog, $Path, $Suggested)
     }
     $null = Wait-Until 'accept the log export destination' { [FixtureDialog]::ClickButton($Dialog, 1) }
-    $saved = Wait-Until 'the complete log export exists' {
-        if ([IO.File]::Exists($Path)) { [IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false, $true)) }
-    }
     $notice = @{ Text = '' }
     $prefix = "Saved $Kind to "
     try {
@@ -96,13 +93,15 @@ function Save-LogTo([IntPtr]$Dialog, [string]$Path, [string]$Kind, [string]$Sugg
             $status = Find-LogExportStatus
             if (!$status) { return }
             $notice.Text = $status.Current.Name
+            if ($notice.Text -like 'Could not save*') { throw $notice.Text }
             $notice.Text.StartsWith($prefix, [StringComparison]::Ordinal) -and
                 [FixtureDialog]::SameFile($Path, $notice.Text.Substring($prefix.Length))
         }
     } catch {
         throw "$($_.Exception.Message). Expected the saved file '$Path'. Last observed status '$($notice.Text)'."
     }
-    $saved
+    # The path can exist before the writer flushes and closes the destination.
+    [IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false, $true))
 }
 
 function Find-LogFixtureFault([int]$ProcessId, [DateTime]$StartedAt) {
