@@ -148,6 +148,7 @@ pub enum Action {
     CopyEntry,
     Bookmark(bookmarks::Action),
     PauseFollow,
+    PauseOnMatch(Arc<()>),
     LocalTimestamps(bool),
     Query(String),
     Regex(bool),
@@ -257,6 +258,7 @@ impl SearchHits {
 
 pub(super) struct Follow {
     stream: LogFollow,
+    pause_ticket: Arc<()>,
     _timer: Option<crate::ui_timer::RetryTimer>,
 }
 
@@ -270,6 +272,7 @@ impl Follow {
         .ok();
         Self {
             stream,
+            pause_ticket: Arc::new(()),
             _timer: timer,
         }
     }
@@ -351,6 +354,7 @@ pub(super) struct Document {
     page_view: OnceCell<View>,
     timestamps: TimestampFormat,
     follow: Option<Follow>,
+    paused_hit: Option<Hit>,
     follow_status: Option<String>,
     follow_sources: Option<Arc<[LogFollowState]>>,
     scroll_to_end: bool,
@@ -386,6 +390,7 @@ impl Document {
             page_view: OnceCell::new(),
             timestamps: TimestampFormat::default(),
             follow: None,
+            paused_hit: None,
             follow_status: None,
             follow_sources: None,
             scroll_to_end: false,
@@ -418,6 +423,7 @@ impl Document {
 
     pub(super) fn start_follow(&mut self, stream: LogFollow, ctx: &ComponentContext<TerminalApp>) {
         self.invalidate_search();
+        self.paused_hit = None;
         self.page_request = None;
         self.page_error = None;
         self.selected_line = None;
@@ -437,25 +443,50 @@ impl Document {
         true
     }
 
+    fn install_tail(&mut self, snapshot: w11term::ssh::health::LogFollowSnapshot) {
+        self.disk_page = None;
+        self.snapshot = Snapshot {
+            lines: Lines::InMemory(snapshot.lines),
+            first: snapshot.first,
+            shortened: snapshot.shortened,
+            from_follow: true,
+        };
+        self.page_view.take();
+    }
+
     pub(super) fn poll_follow(&mut self) {
         if self.scroll_to_end && self.end.request_bring_into_view() {
             self.scroll_to_end = false;
         }
-        let Some(update) = self.follow.as_mut().and_then(Follow::poll) else {
+        let Some(follow) = &mut self.follow else {
+            return;
+        };
+        let update = follow.poll();
+        // Observe a final match even if the remote process exited before
+        // the next tick. Dropping Follow retires only its tool channels.
+        if let Some((capture, byte)) = follow.stream.take_pause() {
+            let line = capture.lines.len() - 1;
+            self.follow = None;
+            self.follow_status = Some(format!(
+                "Paused on match · line {}",
+                capture.first + line + 1
+            ));
+            self.install_tail(capture);
+            self.first = line.saturating_sub(log_text::LINE_CONTEXT);
+            self.selected_line = Some(line);
+            self.paused_hit = Some(Hit { line, byte });
+            self.scroll_to_end = false;
+            return;
+        }
+        let Some(update) = update else {
             return;
         };
         self.follow_sources = update.sources;
         if let Some(snapshot) = update.snapshot
             && !matches!(&self.snapshot.lines, Lines::InMemory(lines) if Arc::ptr_eq(lines, &snapshot.lines))
         {
-            self.snapshot = Snapshot {
-                lines: Lines::InMemory(snapshot.lines),
-                first: snapshot.first,
-                shortened: snapshot.shortened,
-                from_follow: true,
-            };
+            self.install_tail(snapshot);
             self.first = self.snapshot.len().saturating_sub(PAGE_LINES);
-            self.page_view.take();
             self.scroll_to_end = true;
         }
         self.follow_status = Some(match update.state {
@@ -477,6 +508,13 @@ impl Document {
     }
 
     fn invalidate_search(&mut self) {
+        if let Some(follow) = &mut self.follow {
+            follow.stream.cancel_pause();
+            follow.pause_ticket = Arc::new(());
+        }
+        if self.paused_hit.take().is_some() {
+            self.page_view.take();
+        }
         self.search = None;
         self.matches = None;
         self.results = results::List::default();
@@ -618,7 +656,8 @@ impl Document {
         let focus = self
             .matches
             .as_ref()
-            .and_then(|matches| matches.focus(line, &text));
+            .and_then(|matches| matches.focus(line, &text))
+            .or_else(|| self.paused_hit.filter(|hit| hit.line == line));
         Some(display_line(text, focus))
     }
 
@@ -656,7 +695,32 @@ impl Document {
             self.pause_follow();
             return;
         }
-        if !self.can_search() {
+        if let Action::PauseOnMatch(ticket) = action {
+            if let Some(follow) = &mut self.follow
+                && Arc::ptr_eq(&ticket, &follow.pause_ticket)
+            {
+                follow.pause_ticket = Arc::new(());
+                self.error = None;
+                if follow.stream.pause_armed() {
+                    follow.stream.cancel_pause();
+                } else if let Err(error) =
+                    follow.stream.pause_on_match(&self.query, self.timestamps)
+                {
+                    self.error = Some(format!("Invalid log search. {error}"));
+                }
+            }
+            return;
+        }
+        if !self.can_search()
+            && (self.follow.is_none()
+                || !matches!(
+                    action,
+                    Action::Query(_)
+                        | Action::Regex(_)
+                        | Action::MatchCase(_)
+                        | Action::LocalTimestamps(_)
+                ))
+        {
             return;
         }
         let before = (self.first, self.selected(), self.selected_line);
@@ -955,7 +1019,16 @@ impl Document {
                 )
         };
         let mut body = Vec::new();
-        if let Some(status) = &self.follow_status {
+        if self
+            .follow
+            .as_ref()
+            .is_some_and(|follow| follow.stream.pause_armed())
+        {
+            body.push(KeyedView::new(
+                "log-follow-status",
+                caption("Following until the next match"),
+            ));
+        } else if let Some(status) = &self.follow_status {
             body.push(KeyedView::new("log-follow-status", caption(status)));
         }
         if self.snapshot.first != 0 {
@@ -979,7 +1052,7 @@ impl Document {
             };
             body.push(KeyedView::new("log-shortened", caption(shortened)));
         }
-        if !self.can_search() {
+        if !self.can_search() && self.follow.is_none() {
             body.push(KeyedView::new("log-empty", caption(empty)));
             return body;
         }
@@ -999,6 +1072,37 @@ impl Document {
         let edit_case = dispatch();
         let edit_timestamp_format = dispatch();
         let search_name = format!("Find in {}", name.to_lowercase());
+        let mut search = vec![KeyedView::new(
+            "query",
+            TextBox::new()
+                .automation_name(&search_name)
+                .automation_id(crate::input::HEALTH_LOG_QUERY_TAG)
+                .placeholder_text(search_name)
+                .text(&self.query.text)
+                .on_text_changed(ctx.callback(move |text| edit_query(Action::Query(text)))),
+        )];
+        if let Some(follow) = &self.follow {
+            let armed = follow.stream.pause_armed();
+            let (label, glyph) = if armed {
+                ("Cancel pause on match", "\u{e711}")
+            } else {
+                ("Pause on next match", "\u{e769}")
+            };
+            let ticket = follow.pause_ticket.clone();
+            let send = dispatch();
+            search.push(KeyedView::new(
+                "pause",
+                title_tools::button(label)
+                    .grid_column(1)
+                    .is_enabled(armed || !self.query.text.is_empty())
+                    .on_click(ctx.callback(move |_| send(Action::PauseOnMatch(ticket.clone()))))
+                    .content(
+                        FontIcon::new()
+                            .glyph(glyph)
+                            .tooltip_with(title_tools::below(label)),
+                    ),
+            ));
+        }
         let last = (self.first + PAGE_LINES).min(self.snapshot.len());
         body.extend([
             KeyedView::new(
@@ -1013,12 +1117,10 @@ impl Document {
             ),
             KeyedView::new(
                 "log-search",
-                TextBox::new()
-                    .automation_name(&search_name)
-                    .automation_id(crate::input::HEALTH_LOG_QUERY_TAG)
-                    .placeholder_text(search_name)
-                    .text(&self.query.text)
-                    .on_text_changed(ctx.callback(move |text| edit_query(Action::Query(text)))),
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(4.0)
+                    .keyed_children(search),
             ),
             KeyedView::new(
                 "log-search-options",
@@ -1042,7 +1144,9 @@ impl Document {
                             .content("Match case"),
                         button(
                             "Find",
-                            self.search.is_none() && !self.query.text.is_empty(),
+                            self.can_search()
+                                && self.search.is_none()
+                                && !self.query.text.is_empty(),
                             Action::Find { previous: false },
                         ),
                     )),
@@ -1114,6 +1218,10 @@ impl Document {
                 "log-search-status",
                 caption("No matching lines in this snapshot"),
             ));
+        }
+        if !self.can_search() {
+            body.push(KeyedView::new("log-empty", caption(empty)));
+            return body;
         }
         if let Some(position) = &self.occurrence {
             let idle = self.search.is_none() && self.page_request.is_none();

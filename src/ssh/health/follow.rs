@@ -11,6 +11,7 @@ use tokio::{
     time::{Instant, MissedTickBehavior},
 };
 
+mod pause;
 mod project;
 
 const START_TIMEOUT: Duration = Duration::from_secs(7);
@@ -50,6 +51,7 @@ pub struct LogFollowUpdate {
 pub struct LogFollow {
     _cancel: oneshot::Sender<()>,
     updates: watch::Receiver<LogFollowUpdate>,
+    pause: watch::Sender<Option<Arc<pause::Rule>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -278,18 +280,22 @@ struct Output {
 impl Output {
     fn channel() -> (LogFollow, oneshot::Receiver<()>, Self) {
         let (cancel, canceled) = oneshot::channel();
+        let (pause, observer) = watch::channel(None);
         let (sender, updates) = watch::channel(LogFollowUpdate {
             state: LogFollowState::Starting,
             snapshot: None,
             sources: None,
         });
+        let mut output = Self::new(sender);
+        output.tail.observer = Some(observer);
         (
             LogFollow {
                 _cancel: cancel,
                 updates,
+                pause,
             },
             canceled,
-            Self::new(sender),
+            output,
         )
     }
 
@@ -383,6 +389,7 @@ impl LineBuffer {
 
 #[derive(Default)]
 struct Tail {
+    observer: Option<watch::Receiver<Option<Arc<pause::Rule>>>>,
     lines: VecDeque<Arc<str>>,
     first: usize,
     bytes: usize,
@@ -395,6 +402,7 @@ impl Tail {
     }
 
     fn push(&mut self, line: Arc<str>, shortened: bool) {
+        let rule = self.observer.as_ref().and_then(|rx| rx.borrow().clone());
         self.bytes += line.len() + 1;
         self.lines.push_back(line);
         self.shortened |= shortened;
@@ -405,6 +413,9 @@ impl Tail {
                 .expect("tail contains the appended line");
             self.bytes -= removed.len() + 1;
             self.first += 1;
+        }
+        if !shortened && let Some(rule) = rule {
+            rule.observe(self);
         }
     }
 

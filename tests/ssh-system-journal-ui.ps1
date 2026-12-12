@@ -200,9 +200,33 @@ try {
     Wait-Journal 'live driver error'
     Confirm-Shell $remote '/kernel-follow-shell-active/'
 
+    # Match only future entries, even when the current tail already matches.
+    Set-Field 'Find in kernel journal' 'LIVE DRIVER ERROR'
+    Click-Journal 'Pause on next match'
+    $null = Wait-Until 'armed log pause' { Find-Element 'Following until the next match' }
+    Click-Journal 'Cancel pause on match'
+    [IO.File]::AppendAllText((Join-Path $fixture 'live-log-kernel-output'),
+        "kernel: live driver error after cancellation`n")
+    Wait-Journal 'live driver error after cancellation'
+    Click-Journal 'Pause on next match'
+    $null = Wait-Until 'rearmed log pause' { Find-Element 'Cancel pause on match' $button }
+    Set-Field 'Find in kernel journal' 'driver error'
+    $null = Wait-Until 'editing disarms the old rule' { Find-Element 'Pause on next match' $button }
+    Click-Journal 'Pause on next match'
+    $null = Wait-Until 'new search armed' { Find-Element 'Following until the next match' }
+    [IO.File]::AppendAllText((Join-Path $fixture 'live-log-kernel-output'),
+        "kernel: DRIVER ERROR from new event`nkernel: later noise`n")
+    Wait-LiveLogClose $followTrace $kernelChannel
+    Wait-Journal 'DRIVER ERROR from new event' 'later noise'
+    $null = Wait-Until 'first newly matched row is highlighted and copyable' {
+        $copy = Find-Element 'Copy log entry' $button
+        (Find-Element ("Paused on match" + $dot + 'line 4')) -and (Find-Element 'Showing line 4') -and
+            $copy -and $copy.Current.IsEnabled -and (Find-Element 'Follow log' $button)
+    }
+    Confirm-Shell $remote '/paused-journal-shell-active/'
+
     Set-NativeExpansion 'Journal boots' $true
     Select-NativeComboItem 'Journal boot' ('Boot -2' + $dot + $bootTime) -Close
-    Wait-LiveLogClose $followTrace $kernelChannel
     Wait-Journal 'previous boot out-of-memory error' 'live driver error'
     Click-Journal ('Time range' + [char]0x2026)
     Set-Field 'Log range from' '2026-07-01T00:05:00Z'

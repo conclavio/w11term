@@ -100,6 +100,7 @@ impl StartupBacklog {
 
     fn into_tail(self) -> Tail {
         Tail {
+            observer: None,
             lines: self.lines.into_values().collect(),
             first: self.dropped,
             bytes: self.bytes,
@@ -209,7 +210,11 @@ async fn follow_project(
                     continue;
                 }
             }
+            // The merged startup history predates the live stream. Watch
+            // subsequent entries, retaining the outer channel's observer.
+            let observer = output.tail.observer.take();
             output.tail = std::mem::take(backlog).into_tail();
+            output.tail.observer = observer;
             startup = None;
             changed = true;
         } else {
