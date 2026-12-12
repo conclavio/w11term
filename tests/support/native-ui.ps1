@@ -374,17 +374,23 @@ function Find-NativeVerticalScroll($Element) {
     }
 }
 function Move-NativeControlIntoView($Element, [hashtable]$Search) {
-    if (!$Element -or !$Element.Current.IsEnabled -or !$Element.Current.IsOffscreen) { return }
     try {
+        if (!$Element -or !$Element.Current.IsEnabled -or !$Element.Current.IsOffscreen) { return }
         if (!$Search.scroll -or !$Search.scroll.Current.VerticallyScrollable) {
             $Search.scroll = Find-NativeVerticalScroll $Element
             # WinUI can expose a new control before arranging its scroll viewport.
-            if ($Search.scroll) { $Search.scroll.SetScrollPercent(-1, 0) }
+            if ($Search.scroll -and $Search.scroll.Current.VerticalScrollPercent -gt 0) {
+                $Search.scroll.SetScrollPercent(-1, 0)
+            }
         } elseif ($Search.scroll.Current.VerticalScrollPercent -lt 100) {
             $Search.scroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount,
                 [System.Windows.Automation.ScrollAmount]::SmallIncrement)
         }
-    } catch [System.Windows.Automation.ElementNotAvailableException] {
+    } catch {
+        # A layout change can remove the scroll range between checking the
+        # pattern and moving it. Reacquire it on the caller's next bounded poll.
+        if ($_.Exception.GetBaseException() -isnot [System.InvalidOperationException] -and
+            !(Test-RetiredNativeProvider $_)) { throw }
         $Search.scroll = $null
     }
 }
