@@ -3,6 +3,10 @@ use super::*;
 use command_palette::{CommandId, ProfileDestination};
 
 enum Parent {
+    QuickConnect {
+        tab: TabId,
+        address: String,
+    },
     Profile(ProfileDestination, String, Option<String>),
     Tab {
         window: u64,
@@ -18,8 +22,20 @@ pub(super) struct Scope {
 }
 
 impl Scope {
+    pub(super) fn quick_connect(tab: TabId, address: String) -> Self {
+        Self {
+            parent: Parent::QuickConnect { tab, address },
+            query: String::new(),
+            help: false,
+        }
+    }
+
     pub(super) fn placeholder(&self) -> String {
         match &self.parent {
+            Parent::QuickConnect { address, .. } => format!(
+                "Search open panes for {}",
+                w11term::diagnostic_text::approval_text_preview(address, 320)
+            ),
             Parent::Profile(_, name, _) => format!("Search open panes for {name}"),
             Parent::Tab { title, .. } => format!("Search panes in {title}"),
         }
@@ -27,6 +43,7 @@ impl Scope {
 
     pub(super) fn back_label(&self) -> &'static str {
         match self.parent {
+            Parent::QuickConnect { .. } => "Back to Quick Connect",
             Parent::Profile(..) => "Back to profile search",
             Parent::Tab { .. } => "Back to tab search",
         }
@@ -34,6 +51,9 @@ impl Scope {
 
     pub(super) fn empty_label(&self) -> &'static str {
         match self.parent {
+            Parent::QuickConnect { .. } => {
+                "No matching open panes for this address. Press Escape to return."
+            }
             Parent::Profile(..) => {
                 "No matching open panes for this profile. Press Escape to return."
             }
@@ -43,6 +63,7 @@ impl Scope {
 
     fn includes(&self, choice: &Choice, local: u64) -> bool {
         match &self.parent {
+            Parent::QuickConnect { address, .. } => choice.matches_address(address),
             // A profile name can contain search operators. Match its identity
             // separately, including the SSH destination used at launch.
             Parent::Profile(_, name, endpoint) => {
@@ -56,11 +77,21 @@ impl Scope {
 }
 
 impl Choice {
+    fn matches_address(&self, address: &str) -> bool {
+        self.ssh && self.copyable_ssh && self.destination == address
+    }
+
     pub(super) fn profile_key(&self) -> Option<(&str, Option<&str>)> {
         Some((
             self.profile.as_deref()?,
             self.ssh.then_some(self.destination.as_str()),
         ))
+    }
+}
+
+impl SearchPane {
+    pub(in crate::app) fn matches_address(&self, address: &str) -> bool {
+        self.choice.matches_address(address)
     }
 }
 
@@ -82,9 +113,14 @@ impl TerminalApp {
         counts
     }
 
-    pub(super) fn filtered_pane_choices(&self, picker: &Picker, query: &str) -> Vec<Choice> {
-        let mut choices = self.picker_choices(picker.mode, query);
-        if let Some(scope) = &picker.open_panes {
+    pub(super) fn filtered_pane_choices(
+        &self,
+        mode: Mode,
+        query: &str,
+        scope: Option<&Scope>,
+    ) -> Vec<Choice> {
+        let mut choices = self.picker_choices(mode, query);
+        if let Some(scope) = scope {
             let local = self.registry.window_id();
             choices.retain(|choice| scope.includes(choice, local));
         }
@@ -140,6 +176,16 @@ impl TerminalApp {
             return false;
         };
         let (search, id, stage) = match scope.parent {
+            Parent::QuickConnect { tab, .. } => {
+                self.close_picker(ctx);
+                if self.tabs.active_id() == Some(tab)
+                    && let Some(Page::QuickConnect(draft)) =
+                        self.tabs.get_mut(tab).map(|t| &mut t.page)
+                {
+                    draft.activate(tab, ctx);
+                }
+                return true;
+            }
             Parent::Profile(destination, name, endpoint) => {
                 self.refresh_profiles();
                 (
@@ -179,6 +225,32 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_connect_matches_an_exact_ssh_address_across_profiles_and_windows() {
+        let endpoint = "ops+pilot@[2001:db8::1]:2222";
+        let scope = Scope::quick_connect(2, endpoint.into());
+        let mut pane = super::super::tests::row(4, endpoint, "Named shell", endpoint);
+        pane.copyable_ssh = true;
+        assert!(scope.includes(&pane, 1));
+        pane.profile = None;
+        pane.window = Some(2);
+        assert!(scope.includes(&pane, 1));
+        for different in [
+            "ops+pilot@[2001:db8::1]:22",
+            "ops@[2001:db8::1]:2222",
+            "ops+pilot@[2001:db8::2]:2222",
+        ] {
+            pane.destination = different.into();
+            assert!(!scope.includes(&pane, 1));
+        }
+        pane.destination = endpoint.into();
+        pane.ssh = false;
+        assert!(!scope.includes(&pane, 1));
+        pane.ssh = true;
+        pane.copyable_ssh = false;
+        assert!(!scope.includes(&pane, 1));
+    }
 
     #[test]
     fn tab_scope_matches_window_and_group_even_after_reordering_or_renaming() {

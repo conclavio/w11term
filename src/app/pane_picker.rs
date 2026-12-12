@@ -1335,7 +1335,8 @@ impl TerminalApp {
             return;
         };
         let timer = self.watch_picker_login(picker.mode, &picker.query, ctx);
-        let matches = self.filtered_pane_choices(picker, &picker.query);
+        let matches =
+            self.filtered_pane_choices(picker.mode, &picker.query, picker.open_panes.as_ref());
         let picker = self.picker.as_mut().unwrap();
         picker._login_timer = timer;
         picker.replace_matches(matches);
@@ -2118,13 +2119,24 @@ impl TerminalApp {
     }
 
     fn start_picker(&mut self, mode: Mode, ctx: &ComponentContext<Self>) {
-        self.start_picker_from(mode, None, ctx);
+        self.start_picker_from(mode, None, None, ctx);
+    }
+
+    pub(super) fn browse_quick_connect_panes(
+        &mut self,
+        tab: TabId,
+        address: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let scope = open_panes::Scope::quick_connect(tab, address);
+        self.start_picker_from(Mode::Focus, None, Some(scope), ctx);
     }
 
     fn start_picker_from(
         &mut self,
         mode: Mode,
         previous: Option<WindowHistoryReturn>,
+        open_panes: Option<open_panes::Scope>,
         ctx: &ComponentContext<Self>,
     ) {
         self.close_copy_mode();
@@ -2163,7 +2175,8 @@ impl TerminalApp {
         } else if mode == Mode::Text {
             (vec![], CommandResults::default())
         } else {
-            (self.picker_choices(mode, ""), CommandResults::default())
+            let matches = self.filtered_pane_choices(mode, "", open_panes.as_ref());
+            (matches, CommandResults::default())
         };
         let active = self.tabs.active().and_then(AppTab::pane_id);
         let selected_tab = (mode == Mode::Commands(command_palette::Search::Tabs))
@@ -2199,7 +2212,7 @@ impl TerminalApp {
             default_side: ElementRef::new(),
             query: String::new(),
             matches,
-            open_panes: None,
+            open_panes,
             open_tabs: None,
             commands,
             palette_pin: std::cell::OnceCell::new(),
@@ -2293,7 +2306,7 @@ impl TerminalApp {
             self.refresh_running_command_output(false);
             return;
         }
-        let matches = self.filtered_pane_choices(picker, &query);
+        let matches = self.filtered_pane_choices(picker.mode, &query, picker.open_panes.as_ref());
         if let Some(picker) = &mut self.picker {
             picker._login_timer = timer;
             picker.query = query;

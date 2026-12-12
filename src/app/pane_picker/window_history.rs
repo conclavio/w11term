@@ -252,6 +252,7 @@ impl TerminalApp {
         self.start_picker_from(
             Mode::Commands(command_palette::Search::CommandHistory),
             Some(saved),
+            None,
             ctx,
         );
     }

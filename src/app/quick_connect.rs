@@ -30,6 +30,7 @@ pub(super) struct Draft {
     input: ElementRef<TextBox>,
     focus: Option<PendingFocus>,
     actions: OnceCell<FormActions>,
+    pane_watch: OnceCell<Arc<()>>,
     recent: Vec<String>,
     recent_callback: OnceCell<Callback<String>>,
 }
@@ -42,6 +43,7 @@ impl Draft {
 
     pub(super) fn deactivate(&mut self) {
         self.focus = None;
+        self.pane_watch.take();
     }
 
     pub(super) fn activate(&mut self, id: TabId, context: &ComponentContext<TerminalApp>) {
@@ -97,6 +99,11 @@ impl Draft {
         Some((address.host, address.user, address.port))
     }
 
+    fn pane_address(&self) -> Option<String> {
+        let (host, user, port) = self.address()?;
+        Some(host_groups::ssh_address(&user, &host, port))
+    }
+
     // Copy the editable fields before resolving keys or preparing a connection.
     // The user can still complete authentication in the full editor.
     fn new_profile(&self) -> anyhow::Result<ProfileDraft> {
@@ -136,6 +143,7 @@ pub enum Action {
     Address(TabId, String),
     Directory(TabId, String),
     ReviewSshCommand(TabId),
+    BrowsePanes(TabId, String),
     Recent(TabId, String),
     Authentication(TabId, Option<usize>),
     Identity(TabId, String),
@@ -248,6 +256,7 @@ impl TerminalApp {
             | Action::Address(id, _)
             | Action::Directory(id, _)
             | Action::ReviewSshCommand(id)
+            | Action::BrowsePanes(id, _)
             | Action::Recent(id, _)
             | Action::Authentication(id, _)
             | Action::Identity(id, _)
@@ -282,8 +291,18 @@ impl TerminalApp {
                 }
             }
             Action::Address(_, value) if draft.destination != value => {
+                draft.pane_watch.take();
                 draft.destination = value;
                 draft.edited();
+            }
+            Action::BrowsePanes(_, offered)
+                if active
+                    && self.picker.is_none()
+                    && self.identity_picker.is_none()
+                    && draft.pane_address().as_ref() == Some(&offered) =>
+            {
+                draft.deactivate();
+                self.browse_quick_connect_panes(id, offered, context);
             }
             Action::Directory(_, value) if draft.directory != value => {
                 draft.directory = value;
@@ -422,12 +441,46 @@ impl TerminalApp {
     }
 }
 
-pub(super) fn view(
+fn open_panes(
+    app: &TerminalApp,
     id: TabId,
     draft: &Draft,
-    can_browse: bool,
     context: &ViewContext<TerminalApp>,
 ) -> View {
+    let Some(address) = draft.pane_address() else {
+        return View::empty();
+    };
+    if app.picker.is_none() {
+        app.watch_window_search(
+            tab_windows::SearchScope::Panes,
+            draft.pane_watch.get_or_init(|| Arc::new(())),
+        );
+    }
+    let count = app.open_ssh_pane_count(&address);
+    if count == 0 {
+        return View::empty();
+    }
+    let unit = if count == 1 { "pane" } else { "panes" };
+    let display = w11term::diagnostic_text::approval_text_preview(&address, 320);
+    Button::new()
+        .grid_column(1)
+        .style(ButtonStyle::Subtle)
+        .automation_name(format!("Find {count} open {unit} for {display}"))
+        .on_click(
+            context
+                .callback(move |_| Message::QuickConnect(Action::BrowsePanes(id, address.clone()))),
+        )
+        .content(format!("{count} open"))
+        .tooltip_with(title_tools::below("Find open panes for this SSH address"))
+}
+
+pub(super) fn view(
+    app: &TerminalApp,
+    id: TabId,
+    draft: &Draft,
+    context: &ViewContext<TerminalApp>,
+) -> View {
+    let can_browse = app.identity_picker.is_none();
     // Changing either native edit field can republish the form while the other
     // field's change or a click on Connect is still queued.
     let actions = draft.actions.get_or_init(|| FormActions {
@@ -487,7 +540,12 @@ pub(super) fn view(
     let mut fields = vec![
         KeyedView::new(
             "title",
-            TextBlock::new().text("Quick connect").font_size(22.0),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    TextBlock::new().text("Quick connect").font_size(22.0),
+                    open_panes(app, id, draft, context),
+                )),
         ),
         KeyedView::new(
             "destination",
@@ -660,6 +718,12 @@ mod tests {
             draft.address(),
             Some(("2001:db8::1".into(), "ops".into(), 2222))
         );
+        assert_eq!(
+            draft.pane_address().as_deref(),
+            Some("ops@[2001:db8::1]:2222")
+        );
+        draft.destination = "ssh://ops@host/".into();
+        assert_eq!(draft.pane_address().as_deref(), Some("ops@host:22"));
         for input in [
             "ops@",
             "ssh://ops:password@example",

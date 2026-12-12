@@ -8942,9 +8942,7 @@ impl Component for TerminalApp {
                 }
                 Page::NewProfile(draft) => self.profile_form(id, draft, context),
                 Page::OpenRouter(page) => page.view(id, context),
-                Page::QuickConnect(draft) => {
-                    quick_connect::view(id, draft, self.identity_picker.is_none(), context)
-                }
+                Page::QuickConnect(draft) => quick_connect::view(self, id, draft, context),
             }
         } else if self.incoming.is_some() || self.outgoing.is_some() {
             TextBlock::new().text("Moving tab…").margin(16.0).into()
