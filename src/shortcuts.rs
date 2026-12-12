@@ -50,6 +50,8 @@ pub enum Action {
     FindWindow,
     FindWorkspace,
     FindProfile,
+    QuickConnect,
+    NewProfile,
     OpenProfileInNewWindow,
     FindProfileSplitRight,
     FindProfileSplitBelow,
@@ -257,6 +259,14 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(FindProfile, "find_profile", "Find profile…", 0, Mods::NONE),
+    Binding::new(
+        QuickConnect,
+        "quick_connect",
+        "Quick connect…",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(NewProfile, "new_profile", "New Profile…", 0, Mods::NONE),
     Binding::new(
         OpenProfileInNewWindow,
         "open_profile_in_new_window",
@@ -784,8 +794,8 @@ mod tests {
     }
 
     #[test]
-    fn profile_finders_are_opt_in_and_only_splits_require_a_terminal() {
-        let json = r#"{"find_profile":"F13","find_profile_split_below":"F16","find_profile_split_right":"F15","open_profile_in_new_window":"F14"}"#;
+    fn profile_shortcuts_are_opt_in_and_only_splits_require_a_terminal() {
+        let json = r#"{"find_profile":"F13","find_profile_split_below":"F16","find_profile_split_right":"F15","new_profile":"F18","open_profile_in_new_window":"F14","quick_connect":"F17"}"#;
         let shortcuts: Shortcuts = serde_json::from_str(json).unwrap();
         let map = shortcuts.keymap().unwrap();
         for (action, key, global) in [
@@ -793,6 +803,8 @@ mod tests {
             (OpenProfileInNewWindow, 0x7d, true),
             (FindProfileSplitRight, 0x7e, false),
             (FindProfileSplitBelow, 0x7f, false),
+            (QuickConnect, 0x80, true),
+            (NewProfile, 0x81, true),
         ] {
             assert_eq!(Shortcuts::default().get(action.binding()), None);
             assert_eq!(map.resolve(key, Mods::NONE, true, false), Some(action));

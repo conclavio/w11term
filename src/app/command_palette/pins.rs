@@ -34,7 +34,13 @@ impl Row {
                 return Some((Kind::Menu, tab_title::RENAME_WINDOW));
             }
             CommandId::Profile(label) => return Some((Kind::Profile, label)),
-            // Keep pins saved before the profile finders became remappable.
+            // Keep pins saved before the profile actions became remappable.
+            CommandId::Shortcut(Shortcut::QuickConnect) => {
+                return Some((Kind::Profile, quick_connect::LABEL));
+            }
+            CommandId::Shortcut(Shortcut::NewProfile) => {
+                return Some((Kind::Profile, NEW_PROFILE));
+            }
             CommandId::Shortcut(Shortcut::FindProfile) => {
                 return Some((Kind::Profile, FIND_PROFILE_LABEL));
             }
@@ -281,6 +287,8 @@ mod tests {
     fn saved_profile_finder_pins_resolve_after_remapping() {
         for (shortcut, kind, label) in [
             (Shortcut::FindProfile, Kind::Profile, FIND_PROFILE_LABEL),
+            (Shortcut::QuickConnect, Kind::Profile, quick_connect::LABEL),
+            (Shortcut::NewProfile, Kind::Profile, NEW_PROFILE),
             (
                 Shortcut::OpenProfileInNewWindow,
                 Kind::Profile,
