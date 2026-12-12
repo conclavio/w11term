@@ -1222,6 +1222,9 @@ A one-shot **Panes → Output notifications** watch adds `pane-output` with
 bytes. The connection number identifies the source generation. Neither event
 contains terminal text. Cancellation and disconnect discard a pending watch.
 
+The bell in **Find** records one `pane-match` event with `{"connection":1}`
+when a completed line matches. The event omits the query and terminal text.
+
 When an SFTP drawer transfer or batch ends, the originating pane records one
 `sftp-transfer` event. The data includes `transfer_id`, `outcome`, the
 `message` describing the result, and a `background` flag. Results with `background: true` also appear

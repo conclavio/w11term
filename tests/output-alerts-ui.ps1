@@ -49,6 +49,32 @@ try {
     Write-RemoteLine 'another-output'
     Visit-Alert 'New terminal output'
 
+    # Find snapshots the query and keeps watching after the UI is closed.
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    Run-Palette 'Find in scrollback    Ctrl+Shift+F'
+    $field = Wait-Until 'local Find' { Find-Element 'Find in scrollback' $edit }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('PRIVATE-marker')
+    Invoke-Button (Wait-Until 'valid Find watch' {
+        $bell = Find-Element 'Notify on next matching line' $button
+        if ($bell -and $bell.Current.IsEnabled) { $bell }
+    })
+    $null = Wait-Until 'armed Find watch' { Find-Element 'Cancel matching line notification' $button }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('unrelated')
+    Invoke-Button (Find-Element 'Close find (Escape)' $button)
+    $null = Wait-Until 'closed Find' { !(Find-Element 'Find in scrollback' $edit) }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Write-RemoteLine 'unrelated'
+    $null = Wait-Until 'older results and edits ignored' { Find-Element 'Attention inbox, 0 unread' $button }
+    Write-RemoteLine 'private-marker-one'
+    Write-RemoteLine 'private-marker-two'
+    Visit-Alert 'Matching terminal line'
+    $matchesFound = @((Control @('events','--pane',"$remote",'--since','0','--timeout','0')).journal.events | Where-Object kind -ceq 'pane-match')
+    if ($matchesFound.Count -ne 1 -or $matchesFound[0].data.connection -lt 1 -or
+        ($matchesFound[0].data.PSObject.Properties.Name -join ',') -cne 'connection') {
+        throw 'Match watch should send only the connection number once'
+    }
+
     Run-Palette 'Notify after 10 seconds without output'
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local

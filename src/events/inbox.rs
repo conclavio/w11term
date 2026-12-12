@@ -166,6 +166,7 @@ impl Inbox {
         let message = match event.kind.as_str() {
             "bell" => "Bell".to_owned(),
             "pane-output" => "New terminal output".to_owned(),
+            "pane-match" => "Matching terminal line".to_owned(),
             "pane-quiet" => {
                 let Some(seconds) = event.data["seconds"].as_u64() else {
                     return;
@@ -223,7 +224,7 @@ impl Inbox {
             },
             (
                 match (live, event.kind.as_str()) {
-                    (true, "command-finished" | "pane-output" | "pane-quiet") => {
+                    (true, "command-finished" | "pane-output" | "pane-quiet" | "pane-match") => {
                         Effect::FlashTaskbar
                     }
                     (true, "notification") if event.data["protocol"] == "kitty" => {

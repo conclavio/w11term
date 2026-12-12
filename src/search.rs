@@ -4,6 +4,7 @@ use regex::{Regex, RegexBuilder};
 use std::sync::Arc;
 use wezterm_term::{SemanticType, Terminal};
 
+mod line_watch;
 mod literal;
 mod panes;
 pub mod query;

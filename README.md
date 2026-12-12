@@ -2060,6 +2060,8 @@ Choose **Panes → Output notifications** to watch a connected SSH or local shel
 
 The alert appears in the **Attention inbox** and leaves your active pane selected. Choosing another output watch replaces the current one. **Cancel output notification** or a disconnect clears it. Output watches are independent of command completion watches. Durable viewers and replays are excluded.
 
+To watch a busy log for a specific message, open **Find** (Ctrl+Shift+F), enter text or a regex and click the bell **Notify on next matching line**. Close Find or change your search without changing the watch. The first completed line with newly printed matching text alerts you once. Color changes and soft wraps are fine. Lines over 64 KiB and empty matches are skipped. Reopen Find and click the bell again to cancel. This watch is independent of the output timer and ends on disconnect.
+
 Choose **Panes → Notify when command finishes** before starting a build or while it is running, then switch panes or use another application. Its exit status appears once in the **Attention inbox**. Selecting the entry takes you back to the originating pane. Choose **View command** beside the alert to open that command’s captured output and exit status while it is still in the pane’s history. If another window has focus, the owning window’s taskbar button flashes. Choose **Cancel command notification** to disarm it.
 
 Turn on **Panes → Notify for long commands** to receive an alert whenever a command runs for at least 10 seconds in that pane. It starts off in each new pane and follows that pane through reconnects. An explicitly watched command can still alert sooner. A command that qualifies for both alerts creates one inbox entry.

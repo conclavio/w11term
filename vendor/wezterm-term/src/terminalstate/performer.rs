@@ -3,8 +3,8 @@ use crate::terminalstate::column_edit::Index;
 use crate::terminalstate::palette::Slot;
 use crate::terminalstate::rendition::Rendition;
 use crate::terminalstate::{
-    default_color_map, CharSet, ConEmuDirectoryReports, MouseEncoding, PrimaryPrint, TabStop,
-    UnicodeVersionStackEntry, VscodeCommand,
+    default_color_map, CharSet, ConEmuDirectoryReports, MouseEncoding, PrimaryPrint, PrintedRun,
+    TabStop, UnicodeVersionStackEntry, VscodeCommand,
 };
 use crate::{ClipboardSelection, Position, TerminalState, VisibleRowIndex, DCS, ST};
 use finl_unicode::grapheme_clusters::Graphemes;
@@ -167,6 +167,7 @@ impl Performer<'_> {
         };
         let (mut sized, mut right) = row_geometry(self.state);
         let track = self.track_primary_prints && !self.is_alt_screen_active();
+        let observing = self.line_observer.is_some();
         let sized_text = explicit_width.is_some() || fraction.is_some() || scale > 1;
         let mut last_print = None;
         let mut text_run = explicit_width.map(|_| text);
@@ -346,6 +347,31 @@ impl Performer<'_> {
             } else {
                 self.screen_mut()
                     .set_cell_grapheme(x, y, g, print_width, pen, seqno);
+            }
+            if observing {
+                let screen = self.screen();
+                let row_epoch = screen.row_epoch();
+                let row = screen.visible_row_to_stable_row(y);
+                let end = x + print_width;
+                match &mut self.printed_run {
+                    Some(run)
+                        if run.row_epoch == row_epoch
+                            && ((row == run.last && x == run.end)
+                                || (row == run.last + 1 && x == 0)) =>
+                    {
+                        run.last = row;
+                        run.end = end;
+                    }
+                    _ => {
+                        self.printed_run = Some(PrintedRun {
+                            row_epoch,
+                            first: row,
+                            start: x,
+                            last: row,
+                            end,
+                        });
+                    }
+                }
             }
             if track && g != " " {
                 let screen = self.screen();
@@ -631,6 +657,7 @@ impl Performer<'_> {
         self.flush_print();
         match control {
             ControlCode::LineFeed | ControlCode::VerticalTab | ControlCode::FormFeed => {
+                self.finish_observed_line();
                 if self.left_and_right_margins.contains(&self.cursor.x) {
                     self.new_line(false);
                 } else {

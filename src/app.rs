@@ -1866,6 +1866,10 @@ pub enum Message {
     CopyResult(TabId, u64, Result<(), String>),
     SelectAll(Option<clipboard_paste::Origin>),
     PaneFind(Option<clipboard_paste::Origin>, Shortcut),
+    WatchFind(
+        Option<clipboard_paste::Origin>,
+        Option<w11term::events::MatchWatch>,
+    ),
     CopySelection(Option<clipboard_paste::Origin>),
     SelectAllResult(
         TabId,
@@ -2446,6 +2450,18 @@ impl TerminalApp {
         let frame = tab.session.frames.load();
         let origin = self.paste_origin();
         let status = tab.find.status(frame.search.as_ref());
+        let watch = tab.session.events.match_watch();
+        let armed = watch.is_some_and(|watch| watch.armed());
+        let watch_name = if armed {
+            "Cancel matching line notification"
+        } else {
+            "Notify on next matching line"
+        };
+        let can_watch = armed
+            || (watch.is_some()
+                && frame.search.as_ref().is_some_and(|result| {
+                    tab.find.matches(result) && !result.query.is_empty() && result.error.is_none()
+                }));
         let expand_hint = self
             .appearance
             .read()
@@ -2524,7 +2540,12 @@ impl TerminalApp {
                         Grid::new()
                             .grid_row(1)
                             .grid_column_span(5)
-                            .columns([GridLength::Auto, GridLength::Auto, GridLength::STAR])
+                            .columns([
+                                GridLength::Auto,
+                                GridLength::Auto,
+                                GridLength::STAR,
+                                GridLength::Auto,
+                            ])
                             .column_spacing(12.0)
                             .children((
                                 CheckBox::new()
@@ -2550,6 +2571,20 @@ impl TerminalApp {
                                     .automation_id("find-status")
                                     .text(status)
                                     .text_wrapping(TextWrapping::Wrap),
+                                title_tools::button(watch_name)
+                                    .grid_column(3)
+                                    .height(32.0)
+                                    .is_enabled(can_watch)
+                                    .on_click(
+                                        context
+                                            .callback(move |_| Message::WatchFind(origin, watch)),
+                                    )
+                                    .content(FontIcon::new().glyph(if armed {
+                                        "\u{e7ed}"
+                                    } else {
+                                        "\u{e7e7}"
+                                    }))
+                                    .tooltip_with(title_tools::below(watch_name)),
                             )),
                     )),
             )
@@ -8312,6 +8347,19 @@ impl Component for TerminalApp {
             Message::PasteRaw => self.paste(true, context),
             Message::CopyResult(pane, request, result) => {
                 self.finish_keyboard_copy(pane, request, result, context)
+            }
+            Message::WatchFind(origin, watch) => {
+                if let Some(watch) = watch
+                    && Find::same_origin(origin, self.paste_origin())
+                    && let Some(AppTab {
+                        page: Page::Terminal(tab),
+                        ..
+                    }) = self.tabs.active()
+                    && tab.find.open
+                    && tab.find_available()
+                {
+                    let _ = tab.session.input.send(Command::WatchFind(watch));
+                }
             }
             Message::PaneFind(origin, shortcut) => {
                 if Find::same_origin(origin, self.paste_origin()) {

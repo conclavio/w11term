@@ -37,7 +37,61 @@ impl OutputWatch {
     }
 }
 
+/// Each successful arm, completion or cancellation advances the revision.
+/// A stale Find button cannot cancel a newer watch or follow a reconnect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MatchWatch {
+    pub(super) generation: u64,
+    pub(super) revision: u64,
+}
+
+impl MatchWatch {
+    pub fn armed(self) -> bool {
+        self.revision % 2 == 1
+    }
+}
+
 impl Events {
+    pub fn match_watch(&self) -> Option<MatchWatch> {
+        self.state
+            .lock()
+            .unwrap()
+            .command_watch
+            .as_ref()
+            .map(|shell| shell.find)
+    }
+
+    pub(crate) fn toggle_match_watch(&self, expected: MatchWatch) -> Option<MatchWatch> {
+        let mut state = self.state.lock().unwrap();
+        let watch = &mut state.command_watch.as_mut()?.find;
+        if *watch != expected {
+            return None;
+        }
+        watch.revision += 1;
+        let changed = *watch;
+        if let Some((_, _, inbox)) = &state.inbox {
+            inbox.refresh();
+        }
+        Some(changed)
+    }
+
+    pub(crate) fn matched_line(&self, expected: MatchWatch) {
+        let mut state = self.state.lock().unwrap();
+        let Some(shell) = state.command_watch.as_mut() else {
+            return;
+        };
+        if !expected.armed() || shell.find != expected {
+            return;
+        }
+        shell.find.revision += 1;
+        self.append(
+            state,
+            "pane-match",
+            serde_json::json!({"connection": expected.generation}),
+            None,
+        );
+    }
+
     pub fn output_watch(&self) -> Option<OutputWatch> {
         self.state
             .lock()

@@ -442,6 +442,20 @@ impl CompletedCommand {
     }
 }
 
+/// A contiguous run of newly printed cells, ending just before a hard
+/// line break. Columns are half-open. Read the cells before scrolling.
+#[derive(Clone, Copy)]
+pub struct PrintedRun {
+    pub row_epoch: u64,
+    pub first: StableRowIndex,
+    pub start: usize,
+    pub last: StableRowIndex,
+    pub end: usize,
+}
+
+/// Return true to stop observing. Soft wrapping never calls the observer.
+pub type LineObserver = Box<dyn FnMut(&Screen, PrintedRun) -> bool + Send + Sync>;
+
 /// Location of the last non-blank text printed into the primary screen.
 #[derive(Clone, Copy)]
 pub struct PrimaryPrint {
@@ -596,6 +610,8 @@ pub struct TerminalState {
     capturing_shell_input: bool,
     track_primary_prints: bool,
     last_primary_print: Option<PrimaryPrint>,
+    line_observer: Option<LineObserver>,
+    printed_run: Option<PrintedRun>,
     command_label: Option<Arc<str>>,
     command_started: Option<CommandStart>,
     command_directory: Option<Arc<str>>,
@@ -893,6 +909,8 @@ impl TerminalState {
             capturing_shell_input: false,
             track_primary_prints: false,
             last_primary_print: None,
+            line_observer: None,
+            printed_run: None,
             command_label: None,
             command_started: None,
             command_directory: None,
@@ -947,6 +965,28 @@ impl TerminalState {
 
     pub fn last_primary_print(&self) -> Option<PrimaryPrint> {
         self.last_primary_print
+    }
+
+    pub fn set_line_observer(&mut self, observer: Option<LineObserver>) {
+        self.printed_run = None;
+        self.line_observer = observer;
+    }
+
+    fn finish_observed_line(&mut self) {
+        let Some(run) = self.printed_run.take() else {
+            return;
+        };
+        let screen = self.screen();
+        if screen.row_epoch() != run.row_epoch
+            || screen.visible_row_to_stable_row(self.cursor.y) != run.last
+        {
+            return;
+        }
+        if let Some(mut observer) = self.line_observer.take() {
+            if !observer(self.screen(), run) {
+                self.line_observer = Some(observer);
+            }
+        }
     }
 
     pub fn synchronized_output(&self) -> bool {
@@ -2039,6 +2079,7 @@ impl TerminalState {
     /// Moves the cursor down one line in the same column.
     /// If the cursor is at the bottom margin, the page scrolls up.
     fn c1_index(&mut self) {
+        self.finish_observed_line();
         if self.left_and_right_margins.contains(&self.cursor.x) {
             if self.cursor.y == self.top_and_bottom_margins.end - 1 {
                 self.scroll_up(1);
@@ -2051,6 +2092,7 @@ impl TerminalState {
     /// Moves the cursor to the first position on the next line.
     /// If the cursor is at the bottom margin, the page scrolls up.
     fn c1_nel(&mut self) {
+        self.finish_observed_line();
         let y_clamp = if self.top_and_bottom_margins.contains(&self.cursor.y) {
             self.top_and_bottom_margins.end - 1
         } else {

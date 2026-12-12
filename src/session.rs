@@ -87,6 +87,7 @@ pub enum Command {
     },
     Inspect(bool),
     WatchRunningCommand(RunningCommandTarget, bool),
+    WatchFind(crate::events::MatchWatch),
     WatchOutput(
         crate::events::OutputWatch,
         Option<crate::events::OutputTrigger>,
@@ -1651,6 +1652,10 @@ async fn run(
                         events.set_output_watch(expected, trigger);
                         Ok(())
                     }
+                    Some(Command::WatchFind(expected)) => {
+                        search.toggle_watch(&mut terminal, &events, expected);
+                        Ok(())
+                    }
                     Some(Command::WatchRunningCommand(target, armed)) => {
                         if terminal.running_command().is_some_and(|command| {
                             target == RunningCommandTarget::new(connection_generation, &command)
@@ -1987,6 +1992,7 @@ async fn run(
                     terminal.clear_resize_subscription();
                     let joined = transports.join_next().await;
                     prompts.cancel();
+                    terminal.set_line_observer(None);
                     events.command_stream(None);
                     events.notification_stream(None);
                     let program = if show_progress {
@@ -2039,6 +2045,7 @@ async fn run(
                             terminal.clear_color_scheme_subscription();
                             terminal.clear_resize_subscription();
                             if let Phase::Restarting { reset } = &mut phase { *reset = false; }
+                            terminal.set_line_observer(None);
                             events.command_stream(None);
                             events.notification_stream(None);
                             let program = if show_progress {
@@ -2135,6 +2142,7 @@ async fn run(
                             presentation.dirty = true;
                             connection_generation = generation;
                             phase = Phase::Running;
+                            terminal.set_line_observer(None);
                             events.command_stream(live_commands.then_some(generation));
                             events.notification_stream(interactive.then_some(generation));
                             events.terminal_connected(generation, is_ssh);

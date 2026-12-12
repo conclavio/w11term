@@ -34,6 +34,7 @@ pub use group_transcript::{
 pub(crate) use inbox::display_field;
 pub use inbox::{Inbox, InboxWake, NoticeTarget, SshLoginResult};
 pub use kitty_notification::{NotificationChoice, NotificationResponse};
+pub use output_watch::MatchWatch;
 pub use output_watch::{OutputTrigger, OutputWatch};
 pub use running_output::RunningOutputResult;
 pub(crate) use ssh_attempt::{AttemptGuard, RetryWait, SshConnectionSnapshot};
@@ -248,6 +249,7 @@ struct State {
 struct CommandWatch {
     generation: u64,
     output: OutputWatch,
+    find: MatchWatch,
     quiet_deadline: Option<tokio::time::Instant>,
     armed: Option<ManualCommandWatch>,
     running: Option<RunningCommand>,
@@ -282,6 +284,10 @@ impl CommandWatch {
         Self {
             generation,
             output: OutputWatch::new(generation),
+            find: MatchWatch {
+                generation,
+                revision: 0,
+            },
             quiet_deadline: None,
             armed: None,
             running: None,
