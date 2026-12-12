@@ -194,6 +194,58 @@ impl ProfileDraft {
         }
     }
 
+    // Only used on close. Never validate, load a credential or touch the
+    // filesystem just to decide whether a half-entered value needs protection.
+    pub(super) fn has_changes(&self) -> bool {
+        if self.jump_editor.editing() || self.forward_editor.has_input() || self.generating {
+            return true;
+        }
+        let base = match &self.origin {
+            DraftOrigin::New => Self::default(),
+            DraftOrigin::Copy(_) => return true,
+            DraftOrigin::Edit(base) => Self::from_options(base.name.clone(), &base.options),
+        };
+        if self.dotfiles.differs_from(&base.dotfiles)
+            || self.tool_bundle.differs_from(&base.tool_bundle)
+        {
+            return true;
+        }
+        // A successful save can normalize text (for example a host alias).
+        !self.saved && !self.same_profile_fields(&base)
+    }
+
+    fn same_profile_fields(&self, base: &Self) -> bool {
+        self.name == base.name
+            && self.host == base.host
+            && self.user == base.user
+            && self.port == base.port
+            && self.connect_timeout == base.connect_timeout
+            && self.remote_starting_directory == base.remote_starting_directory
+            && self.keepalive_interval == base.keepalive_interval
+            && self.keepalive_max == base.keepalive_max
+            && self.reconnect_window == base.reconnect_window
+            && self.color_scheme == base.color_scheme
+            && self.font_size == base.font_size
+            && self.tab_color == base.tab_color
+            && self.scrollback_lines == base.scrollback_lines
+            && self.terminal_preset == base.terminal_preset
+            && self.custom_terminal == base.custom_terminal
+            && self.identity == base.identity
+            && self.certificate == base.certificate
+            && self.agent_fingerprint == base.agent_fingerprint
+            && self.agent_pipe == base.agent_pipe
+            && self.fingerprint == base.fingerprint
+            && self.host_key_alias == base.host_key_alias
+            && self.group_prompt == base.group_prompt
+            && self.authentication == base.authentication
+            && self.player == base.player
+            && self.proxy_jump == base.proxy_jump
+            && self.local_forwards == base.local_forwards
+            && self.durable == base.durable
+            && (self.authentication != WINDOWS_VAULT_AUTH
+                || self.credential_ref == base.credential_ref)
+    }
+
     pub(super) fn save_blocker(&self) -> Option<&str> {
         self.busy_reason().or_else(|| {
             self.has_pasted_destination()
@@ -934,7 +986,7 @@ impl Form<'_> {
                 secondary,
                 Button::new()
                     .grid_column(2)
-                    .on_click(context.callback(move |_| Message::CloseTab(id.to_string())))
+                    .on_click(context.callback(move |_| Message::CancelConnectionForm(id)))
                     .content(if draft.saved { "Close" } else { "Cancel" }),
             ))
     }
@@ -944,6 +996,38 @@ impl Form<'_> {
 mod tests {
     use super::*;
     use profile_jumps::Edit;
+
+    #[test]
+    fn close_review_ignores_validation_and_layout_but_preserves_unfinished_ssh_fields() {
+        let mut form = ProfileDraft::default();
+        form.target_field(Field::Host);
+        form.error = Some("old feedback".into());
+        assert!(!form.has_changes());
+        form.edit(Field::Port, "".into());
+        assert!(form.has_changes());
+        form.edit(Field::Port, "22".into());
+        assert!(!form.has_changes());
+        form.edit(Field::HostKeyAlias, "Gateway".into());
+        assert!(form.has_changes());
+        form.saved = true;
+        assert!(!form.has_changes());
+        form.jump_editor
+            .update(&mut form.proxy_jump, profile_jumps::Edit::Add);
+        assert!(form.has_changes());
+        form.jump_editor
+            .update(&mut form.proxy_jump, profile_jumps::Edit::Cancel);
+        assert!(!form.has_changes());
+        form.forward_editor.update(
+            &mut form.local_forwards,
+            profile_forwards::Edit::Local("80".into()),
+        );
+        assert!(form.has_changes());
+        form.forward_editor.update(
+            &mut form.local_forwards,
+            profile_forwards::Edit::Local(String::new()),
+        );
+        assert!(!form.has_changes());
+    }
 
     #[test]
     fn opening_focus_is_not_an_error_and_yields_to_edits_and_validation() {

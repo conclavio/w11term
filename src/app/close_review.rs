@@ -18,6 +18,8 @@ enum Target {
 pub enum Draft {
     Sftp(u64),
     QuickConnect,
+    SshProfile,
+    LocalProfile,
 }
 
 // Snapshot the exact loss boundary. Closing a pane never needs permission
@@ -36,6 +38,8 @@ impl AppTab {
         match &self.page {
             Page::Terminal(live) => live.files.at_risk_draft().map(Draft::Sftp),
             Page::QuickConnect(draft) if draft.has_input() => Some(Draft::QuickConnect),
+            Page::NewProfile(draft) if draft.has_changes() => Some(Draft::SshProfile),
+            Page::LocalProfile(draft) if draft.has_changes() => Some(Draft::LocalProfile),
             _ => None,
         }
     }
@@ -105,13 +109,19 @@ impl Review {
                     Target::Tab => "Close this tab?",
                     Target::Window => "Close this window?",
                 };
-                let quick = single
-                    .drafts
-                    .iter()
-                    .filter(|(_, draft)| *draft == Draft::QuickConnect)
-                    .count();
+                let mut quick = 0;
+                let mut profiles = 0;
+                let mut files = 0;
+                for (_, draft) in &single.drafts {
+                    match draft {
+                        Draft::QuickConnect => quick += 1,
+                        Draft::SshProfile | Draft::LocalProfile => profiles += 1,
+                        Draft::Sftp(_) => files += 1,
+                    }
+                }
                 let drafts = [
-                    (single.drafts.len() - quick, "unsaved SFTP draft"),
+                    (files, "unsaved SFTP draft"),
+                    (profiles, "unsaved profile"),
                     (quick, "Quick Connect form"),
                 ]
                 .into_iter()
@@ -172,7 +182,7 @@ impl TerminalApp {
     ) {
         match draft {
             Draft::Sftp(serial) => self.resume_sftp_draft(id, serial, context),
-            Draft::QuickConnect => {
+            Draft::QuickConnect | Draft::SshProfile | Draft::LocalProfile => {
                 if self.can_open_window_dialog()
                     && self.tabs.get(id).and_then(AppTab::at_risk_draft) == Some(draft)
                     && let Some(group) = self.tabs.group_id(id)

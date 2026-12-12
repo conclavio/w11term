@@ -7757,12 +7757,16 @@ impl Component for TerminalApp {
                 if self.tabs.active_id() == Some(id)
                     && self.close_review.is_none()
                     && !self.active_tab_is_pinned()
-                    && matches!(
-                        self.tabs.active().map(|t| &t.page),
-                        Some(Page::QuickConnect(_))
-                    )
                 {
-                    self.close_tab(id, context);
+                    match self.tabs.active().map(|t| &t.page) {
+                        Some(Page::NewProfile(form)) if form.saved => {
+                            self.close_user_tab(id, context)
+                        }
+                        Some(Page::NewProfile(_) | Page::QuickConnect(_)) => {
+                            self.close_tab(id, context)
+                        }
+                        _ => {}
+                    }
                 }
             }
             Message::Reorder(order, selected, epoch) => {
