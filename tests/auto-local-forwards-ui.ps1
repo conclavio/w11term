@@ -217,6 +217,37 @@ try {
             $remoteField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -eq "$remote"
     }
     Expect-Refused $automatic
+
+    # Retry must use the failed pair, even with a different draft in the panel.
+    $retry = "Retry Windows $occupied to remote $remote in pane $standby"
+    Click $retry
+    $null = Wait-Until 'retry reports a continuing conflict on the correct port' {
+        (Get-NativeTextLabels) -like "Retry failed for Windows $occupied*127.0.0.1:$occupied*"
+    }
+    if ((Find-Element 'Windows local port' $edit).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ne "$automatic") {
+        throw 'Retry replaced the manual port draft'
+    }
+    [IO.File]::WriteAllText((Join-Path $State 'release-port'), '')
+    $null = Wait-Until 'other application released the port' { Test-Path -LiteralPath (Join-Path $State 'port-released') }
+    Run-Palette $overview
+    $null = Wait-Until 'the overview reports this pane and its failed port' {
+        (Get-NativeTextLabels) -like "*Pane $standby *Retry failed for Windows $occupied*"
+    }
+    Click $retry
+    $null = Wait-Until 'the same standby pane owns the recovered listener' {
+        (Find-Element "Focus pane $standby for port $occupied" $button) -and !(Find-Element $retry $button)
+    }
+    $recovered = Control (@('list-local-forwards') + $standbyScope)
+    if (@($recovered.automatic_errors).Count -ne 0 -or @($recovered.forwards).Count -ne 1 -or
+        $recovered.forwards[0].local_port -ne $occupied -or $recovered.forwards[0].remote_port -ne $remote) {
+        throw "Retry changed another forward or left a stale error: $($recovered | ConvertTo-Json -Depth 4 -Compress)"
+    }
+    $recoveredClient = Open-Client $occupied
+    Confirm-HttpEcho $recoveredClient
+    Click "Stop forwarding port $occupied"
+    Expect-Closed $recoveredClient
+    Expect-Refused $automatic
+    Expect-Refused $manual
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {
