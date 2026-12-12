@@ -110,6 +110,27 @@ try {
             (Find-Element "3 lines compared${dot}2 earlier lines dropped") -and
             (Find-Element "Messages 1${dash}20 of 25")
     }
+    $order = 'First difference in log order'
+    Set-NativeExpansion $order $true
+    $null = Wait-Until 'the first difference uses retained file order and original numbering' {
+        (Find-Element "Matched pairs before the difference${dot}1") -and
+            (Find-Element "Before line 4${dot}missing response") -and (Find-Element "After line 2${dot}retry operation")
+    }
+    Click-Comparison 'Open Before difference'
+    $null = Wait-Until 'the differing Before entry opens in context' {
+        (Find-Element 'Opened at line 4') -and (Find-Element 'SSH before@example:22') -and
+            (Read-DisplayedHealthLog $window) -like '*missing response*'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    $null = Wait-Until 'Back keeps the first difference expanded' { Find-Element 'Open After difference' $button }
+    Click-Comparison 'Open After difference'
+    $null = Wait-Until 'the differing After entry opens in context' {
+        (Find-Element 'Opened at line 2') -and (Find-Element 'SSH after@example:2222') -and
+            (Read-DisplayedHealthLog $window) -like '*retry operation*'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    Wait-Comparison
+    Set-NativeExpansion $order $false
     Click-Comparison 'Next page'
     $null = Wait-Until 'all new messages are reachable' {
         (Find-Element "Messages 21${dash}25 of 25") -and (Find-Element 'special final alert')
@@ -136,6 +157,12 @@ try {
     $null = Wait-Until 'the current filter keeps the count-change ranking' {
         (Find-Element "Messages 1${dash}20 of 24") -and (Find-Element 'new message 23')
     }
+    Set-NativeExpansion $order $true
+    $null = Wait-Until 'the ordered comparison respects the applied filter regardless of sort' {
+        (Find-Element "Before${dot}No matching entries") -and (Find-Element "After line 4${dot}new message 00") -and
+            !(Find-Element 'Open Before difference' $button)
+    }
+    Set-NativeExpansion $order $false
     $ranked = Export-Comparison 'Export current results' 'comparison-ranked.md'
     $topRow = $ranked.IndexOf('new message 23', [StringComparison]::Ordinal)
     $alphabeticalRow = $ranked.IndexOf('new message 00', [StringComparison]::Ordinal)
@@ -565,6 +592,12 @@ try {
     $null = Wait-Until 'the CLI archive displays the saved message grouping' {
         (Find-Element $cliBundle) -and (Find-Element $groupedCounts)
     }
+    Set-NativeExpansion $order $true
+    $null = Wait-Until 'swapped archived logs diverge after the grouped requests' {
+        (Find-Element "Matched pairs before the difference${dot}2") -and
+            (Find-Element "Before line 3${dot}request * failed") -and (Find-Element "After line 3${dot}healthy")
+    }
+    Set-NativeExpansion $order $false
     Select-NativeComboItem 'Log change category' 'All changes' -Close
     $null = Wait-Until 'the CLI bundle restores the grouped changes in swapped order' {
         (Find-Element "Frequency changed${dot}Before 3${dot}After 2${dot}Change ${minus}1")
@@ -581,6 +614,11 @@ try {
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$groupBefore,'--compare-with',$groupAfter)
     $none = "0 new${dot}0 missing${dot}0 frequency changes${dot}1 unchanged"
     $null = Wait-Until 'two identical log bodies have no changed messages' { Find-Element $none }
+    Set-NativeExpansion $order $true
+    $null = Wait-Until 'identical sequences report their matched pair' {
+        (Find-Element "Same message order${dot}1 matched pair") -and !(Find-Element 'Open Before difference' $button)
+    }
+    Set-NativeExpansion $order $false
     Click-Comparison 'Open complete After log'
     $null = Wait-Until 'a log can be inspected without any changed rows' {
         (Find-Element 'SSH other@example:22') -and (Read-DisplayedHealthLog $window) -like '*same entry*'

@@ -134,6 +134,30 @@ impl Reader {
 }
 
 impl FirstDifference {
+    /// Reuse the exact files behind the comparison, including temporary live captures.
+    pub fn from_comparison(
+        model: &Comparison,
+        query: &Query,
+        swapped: bool,
+        cancel: &TransferCancel,
+    ) -> Result<Self> {
+        let reader = |capture: &Capture| {
+            Reader::new(
+                reopen_snapshot_source(&capture.file)?,
+                capture.name(),
+                capture.header.clone(),
+                None,
+            )
+        };
+        let [before, after] = &model.captures;
+        let mut readers = [reader(before)?, reader(after)?];
+        if model.archive_path().is_some() {
+            readers[0].side.archive_side = Some(Side::Before);
+            readers[1].side.archive_side = Some(Side::After);
+        }
+        Self::scan(readers, model.grouping.as_deref(), query, swapped, cancel)
+    }
+
     pub fn open(
         inputs: PackInput<'_>,
         grouping: Grouping<'_>,
@@ -207,5 +231,33 @@ impl FirstDifference {
             after.side.previous_line = Some(after.number);
             matched_pairs += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn difference_uses_the_compared_files_and_honors_cancellation() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let paths = ["a", "b"].map(|name| directory.path().join(name));
+        let header = "w11term SSH log snapshot\nSSH app@example:22\nSystem journal\nRecent entries\nOriginal log timestamps\n\n";
+        fs::write(&paths[0], format!("{header}step 1\nalpha\n"))?;
+        fs::write(&paths[1], format!("{header}step 2\nbeta\n"))?;
+        let cancel = TransferCancel::default();
+        let model = Comparison::open_grouped(paths.clone(), Some("[0-9]".into()), &cancel)?;
+        fs::rename(&paths[1], directory.path().join("old"))?;
+        fs::copy(&paths[0], &paths[1])?;
+        let report = FirstDifference::from_comparison(&model, &Query::default(), true, &cancel)?;
+        assert_eq!(report.matched_pairs, 1);
+        assert_eq!(report.before.entry.unwrap().text, "beta");
+        assert_eq!(report.after.entry.unwrap().text, "alpha");
+        cancel.cancel();
+        assert!(
+            FirstDifference::from_comparison(&model, &Query::default(), false, &cancel).is_err()
+        );
+        Ok(())
     }
 }

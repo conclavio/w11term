@@ -13,7 +13,8 @@ use w11term::{
             archive::Side,
             comparison::{
                 Capture, CaptureRequest, CaptureSource, CaptureWatches, Category, Comparison,
-                FirstTiming, Group, JsonRows, RecordedDockerVerdict, Row, Sort, Table,
+                FirstDifference, FirstTiming, Group, JsonRows, RecordedDockerVerdict, Row, Sort,
+                Table,
             },
         },
         saved::{
@@ -24,6 +25,7 @@ use w11term::{
 };
 
 mod assistance;
+mod order;
 mod report;
 mod source_watch;
 
@@ -37,13 +39,14 @@ pub enum Action {
     Loaded(Arc<()>, Result<Option<Box<Browser>>, String>),
     Navigate(Arc<()>, Change),
     PageReady(Arc<()>, Arc<()>, Result<PageUpdate, String>),
+    OrderReady(Arc<()>, Arc<()>, Result<Box<FirstDifference>, String>),
     Export(Arc<()>, report::Export),
     SaveArchive {
         visit: Arc<()>,
         include_sources: bool,
     },
     ReviewWithOpenRouter(Arc<()>),
-    InspectSource(Arc<()>, Option<Expanded>, usize),
+    InspectSource(Arc<()>, EntryTarget, usize),
     OpenSourceWatch(Arc<()>, usize),
     SourceWatchReady(
         Arc<()>,
@@ -61,6 +64,7 @@ pub enum Change {
     FilterRegex(bool),
     FilterCase(bool),
     GroupingExpanded(bool),
+    OrderExpanded(bool),
     EditGrouping(String),
     ApplyGrouping,
     ApplyFilter,
@@ -307,6 +311,12 @@ impl Expanded {
     }
 }
 
+pub enum EntryTarget {
+    Complete,
+    Occurrence(Expanded),
+    Difference(Arc<()>),
+}
+
 pub struct Browser {
     visit: Arc<()>,
     model: Arc<Comparison>,
@@ -315,6 +325,7 @@ pub struct Browser {
     grouping_open: bool,
     grouping_draft: String,
     expanded: Option<Expanded>,
+    order: Option<order::Check>,
     pending: Option<Pending>,
     error: Option<String>,
 }
@@ -332,7 +343,7 @@ impl Browser {
             Side::After => 1,
         };
         let entry = browser
-            .entry(&visit, None, index)
+            .entry(&visit, EntryTarget::Complete, index)
             .context("Missing the selected SSH log in the comparison")?;
         Ok((browser, entry))
     }
@@ -378,6 +389,7 @@ impl Browser {
             grouping_open: false,
             grouping_draft,
             expanded: None,
+            order: None,
             pending: None,
             error: None,
         }))
@@ -564,17 +576,20 @@ impl Browser {
             };
             let visit = self.visit.clone();
             let label = format!("Open complete {side} log");
-            let open =
-                title_tools::button(&label)
-                    .is_enabled(idle)
-                    .on_click(ctx.callback(move |_| {
-                        message(Action::InspectSource(visit.clone(), None, index))
-                    }))
-                    .content(
-                        FontIcon::new()
-                            .glyph("\u{e8a5}")
-                            .tooltip_with(title_tools::below(&label)),
-                    );
+            let open = title_tools::button(&label)
+                .is_enabled(idle)
+                .on_click(ctx.callback(move |_| {
+                    message(Action::InspectSource(
+                        visit.clone(),
+                        EntryTarget::Complete,
+                        index,
+                    ))
+                }))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e8a5}")
+                        .tooltip_with(title_tools::below(&label)),
+                );
             capture_card(side, capture, original_role, open, action)
         };
         let mut rows = vec![
@@ -665,6 +680,7 @@ impl Browser {
             ),
             KeyedView::new("filter", self.filter_controls(idle, ctx)),
             KeyedView::new("grouping", self.grouping_controls(idle, ctx)),
+            KeyedView::new("log-order", self.order_view(ctx)),
         ];
         if let Some(path) = self.model.archive_path() {
             rows.insert(
@@ -681,7 +697,7 @@ impl Browser {
                 )),
             ));
         }
-        if !idle {
+        if !idle && !matches!(self.order, Some(order::Check::Loading)) {
             rows.push(KeyedView::new("busy", caption("Reading log comparison…")));
         }
         if let Some(error) = &self.error {
@@ -819,7 +835,11 @@ impl Browser {
                     .automation_name(name)
                     .is_enabled(self.pending.is_none())
                     .on_click(ctx.callback(move |_| {
-                        message(Action::InspectSource(visit.clone(), Some(target), side))
+                        message(Action::InspectSource(
+                            visit.clone(),
+                            EntryTarget::Occurrence(target),
+                            side,
+                        ))
                     }))
                     .content(label)
             };
@@ -866,7 +886,7 @@ impl Browser {
     fn entry(
         &self,
         visit: &Arc<()>,
-        target: Option<Expanded>,
+        target: EntryTarget,
         side: usize,
     ) -> Option<inventory::saved_log::Entry> {
         if !Arc::ptr_eq(&self.visit, visit) || self.pending.is_some() {
@@ -884,7 +904,9 @@ impl Browser {
             number: None,
             occurrence: None,
         };
-        if let Some(target) = target {
+        if let EntryTarget::Difference(ticket) = target {
+            entry.number = Some(self.order_line(&ticket, side)?);
+        } else if let EntryTarget::Occurrence(target) = target {
             if self.expanded != Some(target) {
                 return None;
             }
@@ -914,6 +936,7 @@ impl Browser {
             Change::FilterRegex(value) => self.draft.regex = value,
             Change::FilterCase(value) => self.draft.match_case = value,
             Change::EditGrouping(text) => self.grouping_draft = text,
+            Change::OrderExpanded(open) => return self.toggle_order(open, ctx),
             Change::GroupingExpanded(open) => {
                 self.grouping_open = open;
                 return;
@@ -1354,6 +1377,14 @@ impl TerminalApp {
                     browser.navigate(change, ctx);
                 }
             }
+            Action::OrderReady(visit, ticket, result) => {
+                if let Some(saved::ViewState::LogComparison(State::Ready(browser))) =
+                    &mut self.health.saved
+                    && Arc::ptr_eq(&browser.visit, &visit)
+                {
+                    browser.finish_order(ticket, result);
+                }
+            }
             Action::PageReady(visit, ticket, result) => {
                 if let Some(saved::ViewState::LogComparison(State::Ready(browser))) =
                     &mut self.health.saved
@@ -1366,6 +1397,12 @@ impl TerminalApp {
                     browser.pending = None;
                     match result {
                         Ok(PageUpdate { model, page }) => {
+                            if model.grouping != browser.model.grouping
+                                || page.selection.filter != browser.page.selection.filter
+                                || page.selection.swapped != browser.page.selection.swapped
+                            {
+                                browser.order = None;
+                            }
                             browser.model = model;
                             browser.page = page;
                             browser.expanded = None;

@@ -1764,6 +1764,8 @@ Use `w11term-cli search-ssh-log pair.w11log --side after 'request failed'` to se
 
 If the counts match but events happened in a different order, run `w11term-cli compare-ssh-logs pair.w11log --first-difference`. It reports how many entries matched in sequence and where the two logs first diverged. [Find the first difference in log order](CONTROL.md#find-the-first-difference-in-ssh-log-order)
 
+In the Windows comparison viewer, expand **First difference in log order**. Choose the document icon beside either message to inspect the original line. **Return to SSH log comparison** keeps the result open. The scan uses the applied filter and grouping across all retained entries, independent of the count category and sort order.
+
 Open a match with `w11term --open-health-log-comparison pair.w11log --side after --line 42`. Use the side and original line number from the search result. **Return to SSH log comparison** takes you back to the pair.
 
 To see the individual requests behind a grouped row, use `w11term-cli search-ssh-log pair.w11log --side after --exact-message 'request * failed'`. The search applies the saved grouping rule to each entry and returns the original request IDs.
