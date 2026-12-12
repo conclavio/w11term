@@ -247,9 +247,26 @@ fn append_folder(tooltip: &mut String, pane: &LiveTab) {
     }
 }
 
+/// Only the address belongs in cross-window search. Never publish free-form
+/// command input, key paths or text from the authentication controls.
+pub(super) fn draft_destination(tab: &AppTab) -> Option<String> {
+    let (host, user, port) = match &tab.page {
+        Page::NewProfile(draft) => parse_ssh_address(&draft.host, &draft.user, &draft.port).ok()?,
+        Page::QuickConnect(draft) => draft.address()?,
+        _ => return None,
+    };
+    if user.contains(':') {
+        return None;
+    }
+    Some(approval_text_preview(
+        &ssh_endpoint(&user, &host, port),
+        320,
+    ))
+}
+
 pub(super) fn switcher_detail(tab: &AppTab, title: &str) -> Option<String> {
     let Page::Terminal(pane) = &tab.page else {
-        return None;
+        return draft_destination(tab).map(|endpoint| format!("Draft · {endpoint}"));
     };
     let folder = folder_preview(pane).filter(|path| path != title);
     match (pane_destination(pane, title, false), folder) {
@@ -268,6 +285,9 @@ pub(super) fn append_connections(
     use w11term::pane_layout::Layout;
     const LIMIT: usize = 4;
     let Page::Terminal(focused) = &header.value.page else {
+        if let Some(detail) = switcher_detail(&header.value, title) {
+            let _ = write!(tooltip, "\n{detail}");
+        }
         return;
     };
     let Some(layout @ Layout::Split { .. }) = tabs.group_layout(header.group_id()) else {
@@ -607,6 +627,46 @@ mod tests {
                 .count(),
             240
         );
+    }
+
+    #[test]
+    fn draft_hover_and_switcher_share_only_the_validated_address() {
+        let mut tabs = Tabs::default();
+        let id = tabs.insert(AppTab {
+            label: "New Profile".into(),
+            page: Page::NewProfile(Box::new(ProfileDraft {
+                name: "Build farm".into(),
+                host: "[2001:db8::1]".into(),
+                user: "ops".into(),
+                port: "2222".into(),
+                identity: "private-key-filename".into(),
+                remote_starting_directory: "/private".into(),
+                ..Default::default()
+            })),
+        });
+        let title = "New · Build farm";
+        let detail = "Draft · ops@[2001:db8::1]:2222";
+        let mut text = title.to_owned();
+        append_connections(&mut text, &tabs, tabs.headers()[0], title);
+        assert_eq!(text, format!("{title}\n{detail}"));
+        assert_eq!(
+            switcher_detail(tabs.get(id).unwrap(), title).as_deref(),
+            Some(detail)
+        );
+        for (field, value) in [
+            (Field::User, "ops:password"),
+            (Field::Host, "ssh -i key ops@server"),
+            (Field::Port, "65536"),
+        ] {
+            let mut draft = ProfileDraft {
+                host: "host.test".into(),
+                user: "ops".into(),
+                ..Default::default()
+            };
+            draft.edit(field, value.into());
+            tabs.get_mut(id).unwrap().page = Page::NewProfile(Box::new(draft));
+            assert!(draft_destination(tabs.get(id).unwrap()).is_none());
+        }
     }
 
     #[test]

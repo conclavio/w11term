@@ -238,7 +238,6 @@ try {
         throw 'Testing a connection changed the catalog or opened a terminal'
     }
     $tabItem = [System.Windows.Automation.ControlType]::TabItem
-    $selection = [System.Windows.Automation.SelectionItemPattern]::Pattern
     $firstTitle = "New $([char]0xb7) $($peer.host):$($peer.port)"
     $secondTitle = "New $([char]0xb7) Build farm"
     Invoke-Button (Get-NativeMenuAction 'New tab' ('New Profile' + [char]0x2026))
@@ -250,12 +249,26 @@ try {
     }
     $null = Wait-Until 'a fresh form starts scrolled to the host field' { Find-Element 'Host' $edit -Visible }
     Set-Field 'Host' 'build.example'
+    Set-Field 'User' 'ops'
     Set-Field 'Profile name' 'Build farm'
-    $null = Wait-Until 'the second tab shows the chosen name' { Find-Element $secondTitle $tabItem }
-    (Find-Element $firstTitle $tabItem).GetCurrentPattern($selection).Select()
+    $dot = " $([char]0xb7) "
+    $null = Wait-Until 'the named draft tab identifies its address in the tooltip' {
+        $item = Find-Element $secondTitle $tabItem
+        $item -and $item.Current.HelpText -ceq "Draft${dot}ops@build.example:22"
+    }
+    Run-Palette ('Find tab' + [char]0x2026)
+    Set-Field 'Search tabs' 'farm ops@build'
+    $null = Wait-Until 'a named draft matches its address and title together' {
+        Find-Element "$secondTitle${dot}Draft${dot}ops@build.example:22    Tab 3${dot}Current" $button
+    }
+    Set-Field 'Search tabs' "${login}:$($peer.port)"
+    Click "$firstTitle${dot}Draft${dot}${login}:$($peer.port)    Tab 2"
     $null = Wait-Until 'the first draft keeps its tested route independently' {
         (Find-Element $success -Visible) -and
             (Get-NativeExpander 'Verified SSH route').Current.ExpandCollapseState -eq 'Expanded'
+    }
+    if ([IO.File]::ReadAllText($profiles) -cne $original -or @((Control @('list')).sessions).Count -ne 1) {
+        throw 'Finding a draft saved a profile or started a terminal'
     }
     Click $saveOnly
     $null = Wait-Until 'a missing name takes priority over the login result' {
