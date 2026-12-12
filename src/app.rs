@@ -125,6 +125,7 @@ mod syscall_view;
 mod tab_caption;
 mod tab_colors;
 mod tab_header_menu;
+mod tab_switcher;
 mod tab_title;
 mod tab_windows;
 mod taskbar;
@@ -139,6 +140,7 @@ mod windows_release;
 pub use tab_windows::WindowLaunch;
 mod workspace_view;
 use pane_view::PaneSurface;
+use tab_switcher::TabSwitcher;
 
 #[derive(Clone, Default)]
 struct Login {
@@ -414,10 +416,7 @@ impl Find {
         count
     }
 }
-struct TabSwitcher {
-    groups: Vec<TabId>,
-    index: usize,
-}
+
 #[derive(Clone, Copy)]
 pub enum InteractionField {
     VisualBell,
@@ -2486,41 +2485,18 @@ impl TerminalApp {
             return;
         }
         if self.switcher.is_none() {
-            let mut groups: Vec<_> = self
-                .tabs
-                .headers()
-                .iter()
-                .map(|tab| tab.group_id())
-                .collect();
-            if mode == TabSwitcherMode::Mru {
-                // A tab's focused pane can move to another tab. The group keeps its history.
-                groups.sort_by_cached_key(|group| {
-                    self.mru_groups
-                        .iter()
-                        .position(|g| g == group)
-                        .unwrap_or(usize::MAX)
-                });
-            }
-            let index = groups
-                .iter()
-                .position(|id| Some(*id) == self.tabs.active_group_id())
-                .unwrap_or(0);
-            self.switcher = Some(TabSwitcher { groups, index });
+            self.switcher = TabSwitcher::open(&self.tabs, mode, &self.mru_groups);
         }
-        if let Some(switcher) = &mut self.switcher
-            && !switcher.groups.is_empty()
-        {
-            switcher.index = (switcher.index as isize + delta)
-                .rem_euclid(switcher.groups.len() as isize) as usize;
+        if let Some(switcher) = &mut self.switcher {
+            switcher.step(delta);
         }
-        self.keyboard.set_switcher(true);
+        self.keyboard.set_switcher(self.switcher.is_some());
     }
     fn finish_switcher(&mut self, commit: bool, context: &ComponentContext<Self>) {
         if let Some(switcher) = self.switcher.take()
             && commit
-            && let Some(group) = switcher.groups.get(switcher.index)
         {
-            self.select_switched_group(*group, context);
+            self.select_switched_group(switcher.selected(), context);
         }
         self.keyboard.set_switcher(false);
     }
@@ -3203,6 +3179,11 @@ impl TerminalApp {
         Ok(true)
     }
     fn sync_selection(&mut self, context: &ComponentContext<Self>) {
+        if let Some(switcher) = &mut self.switcher
+            && !switcher.reconcile(&self.tabs)
+        {
+            self.finish_switcher(false, context);
+        }
         self.publish_pane_search_entries();
         self.watch_automatic_forwards(context);
         // Native collection resets select the first item after Reactor's property pass.
@@ -8194,8 +8175,10 @@ impl Component for TerminalApp {
                 }
             }
             Message::PickTab(group) => {
-                self.finish_switcher(false, context);
-                self.select_switched_group(group, context);
+                if self.switcher.as_ref().is_some_and(|s| s.contains(group)) {
+                    self.finish_switcher(false, context);
+                    self.select_switched_group(group, context);
+                }
             }
             Message::CaptureLost(id) => {
                 // Reactor releases capture before queuing PointerReleased. Defer cancellation
@@ -8934,46 +8917,9 @@ impl Component for TerminalApp {
             views.push(KeyedView::new("find", self.find_view(id, tab, context)));
         }
         if let Some(switcher) = &self.switcher {
-            let headers = self.tabs.headers();
-            let choices: Vec<_> = switcher
-                .groups
-                .iter()
-                .enumerate()
-                .filter_map(|(index, group)| {
-                    tab_title::switcher_leaf(&headers, *group)
-                        .map(|pane| (index, *group, self.tab_label(pane, application_titles)))
-                })
-                .map(|(index, id, label)| {
-                    KeyedView::new(
-                        id.to_string(),
-                        Button::new()
-                            .style(if index == switcher.index {
-                                ButtonStyle::Accent
-                            } else {
-                                ButtonStyle::Subtle
-                            })
-                            .horizontal_alignment(HorizontalAlignment::Stretch)
-                            .on_click(context.callback(move |_| Message::PickTab(id)))
-                            .content(TextBlock::new().text(label)),
-                    )
-                })
-                .collect();
             views.push(KeyedView::new(
                 "switcher",
-                Border::new()
-                    .grid_row(1)
-                    .horizontal_alignment(HorizontalAlignment::Center)
-                    .vertical_alignment(VerticalAlignment::Top)
-                    .margin(24.0)
-                    .padding(12.0)
-                    .corner_radius(8.0)
-                    .background(Color::rgb(40, 42, 48))
-                    .content(
-                        StackPanel::new()
-                            .min_width(320.0)
-                            .spacing(6.0)
-                            .keyed_children(choices),
-                    ),
+                switcher.view(self, application_titles, context),
             ));
         }
         if let Some(picker) = &self.picker {

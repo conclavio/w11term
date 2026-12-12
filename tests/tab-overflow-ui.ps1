@@ -8,11 +8,23 @@ $profiles = Join-Path $State 'profiles.json'
 $config = Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json
 $config.profiles | Add-Member -NotePropertyName 'Last shell' -NotePropertyValue $config.profiles.'Palette PowerShell'
 [IO.File]::WriteAllText($profiles, ($config | ConvertTo-Json -Depth 8))
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"find_tab":"F10","select_tab_1":"F8"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"find_tab":"F10","select_tab_1":"F8","next_tab":"F13","previous_tab":"F14"}}')
 $tab = [System.Windows.Automation.ControlType]::TabItem
 $button = [System.Windows.Automation.ControlType]::Button
 $edit = [System.Windows.Automation.ControlType]::Edit
 $selection = [System.Windows.Automation.SelectionItemPattern]::Pattern
+
+function Wait-SwitchChoice([int]$Number, [string]$Title, [string]$Detail) {
+    $name = "Tab $Number $([char]0xb7) $Title"
+    $null = Wait-Until "visible switcher selection '$name' with detail '$Detail'" {
+        $row = Find-Element $name $button -Visible
+        if (!$row -or $row.Current.ItemStatus -cne 'Selected') { return }
+        if ($Detail -and $row.Current.HelpText -cne $Detail) { return }
+        $rect = $row.Current.BoundingRectangle
+        $rect.Height -gt 0 -and $root.Current.BoundingRectangle.Contains($rect) -and
+            (Find-Element "$Number of 10" ([System.Windows.Automation.ControlType]::Text) -Visible)
+    }
+}
 
 function Wait-Header([string]$Name, [string]$Stage) {
     $null = Wait-Until "visible and selected header '$Name' $Stage" {
@@ -67,6 +79,29 @@ try {
     Press-Key 0x77
     Wait-Focus $ssh
     Wait-Header 'palette-ssh' 'after switching back with F8'
+
+    # Hold the remapped trigger to inspect duplicate names without moving focus.
+    Post-Key 0x100 0x7c
+    Wait-SwitchChoice 2 'Palette PowerShell' 'powershell.exe'
+    Press-Key 0x28
+    Wait-SwitchChoice 3 'Palette PowerShell' 'powershell.exe'
+    Press-Key 27
+    Post-Key 0x101 0x7c
+    $null = Wait-Until 'switcher closes on Escape' { !(Find-Element 'Switch tab' ([System.Windows.Automation.ControlType]::Text)) }
+    Wait-Focus $ssh
+
+    Post-Key 0x100 0x7d
+    Wait-SwitchChoice 10 'Last shell' 'powershell.exe'
+    Wait-Focus $ssh
+    Post-Key 0x101 0x7d
+    Wait-Focus $last
+    Wait-Header 'Last shell' 'after releasing the reverse switcher'
+    $profile = $config.profiles.'palette-ssh'
+    Post-Key 0x100 0x7c
+    Wait-SwitchChoice 1 'palette-ssh' "$($profile.user)@$($profile.host):$($profile.port)"
+    Post-Key 0x101 0x7c
+    Wait-Focus $ssh
+    Wait-Header 'palette-ssh' 'after wrapping to the SSH tab'
     foreach ($ch in 'still-focused'.ToCharArray()) { Post-Key 0x102 ([uint32]$ch) }
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','12','still-focused')
 } finally {
