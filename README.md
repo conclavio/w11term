@@ -172,6 +172,8 @@ Choose **Settings → Interaction → Tab width** to show more of each title wit
 
 Long tab titles shorten in the middle so you can still see the host ending or port. When that would make different titles look identical, w11term tries to show the part that differs, such as `…prod-db-01…` and `…prod-db-02…`. Hover over a tab for the full title. **Find tab**, screen readers, and the CLI keep the full name.
 
+When titles match, the strip shows their positions, for example `2 · PowerShell` and `5 · PowerShell`. The numbers follow the tab order and match **Ctrl+Alt+1** through **Ctrl+Alt+9**. They disappear when the titles become distinct. Under **Settings → Interaction → Tab numbers**, choose **Matching titles only** (default), **Always**, or **Never**.
+
 Hold **Ctrl** and press **Tab** or **Shift+Tab** to look through tabs in this window. Use Up and Down to move one row, Page Up and Page Down to move one visible page, or Home and End to jump to the first or last choice. Release Ctrl to switch or press Escape to stay put.
 
 The highlighted row stays in view as you cycle. Row numbers follow the tab strip even in most-recently-used order. Each terminal shows its focused pane’s SSH destination or shell and reported folder when available. In short windows, hover over a row for those details.

@@ -11,6 +11,11 @@ pub(super) const TAB_WIDTHS: [(TabWidth, &str); 3] = [
     (TabWidth::Standard, "Standard"),
     (TabWidth::Wide, "Wide"),
 ];
+pub(super) const TAB_NUMBERS: [(TabNumbers, &str); 3] = [
+    (TabNumbers::Duplicates, "Matching titles only"),
+    (TabNumbers::Always, "Always"),
+    (TabNumbers::Never, "Never"),
+];
 pub(super) const TOOLBAR_MODES: [(ToolbarMode, &str); 3] = [
     (ToolbarMode::Automatic, "Automatic"),
     (ToolbarMode::Compact, "Compact (tools menu and inbox)"),
