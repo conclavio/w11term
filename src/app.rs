@@ -122,6 +122,7 @@ mod sftp_transfers;
 #[cfg(feature = "ui-smoke")]
 mod split_smoke;
 mod syscall_view;
+mod tab_caption;
 mod tab_colors;
 mod tab_header_menu;
 mod tab_title;
@@ -1455,6 +1456,7 @@ pub struct TerminalApp {
     metrics: Rc<Cell<Metrics>>,
     invalidator: Invalidator,
     header: RefCell<Option<View>>,
+    tab_captions: RefCell<tab_caption::Captions>,
     tab_header_bindings: RefCell<tab_header_menu::Bindings>,
     caret_menu_binding: Rc<RefCell<Option<CaretMenuBinding>>>,
     frame_tasks: BTreeMap<TabId, ComponentTask>,
@@ -2899,6 +2901,7 @@ impl TerminalApp {
     }
 
     fn update_windows_text_size(&mut self, factor: f64, context: &ComponentContext<Self>) {
+        self.header.borrow_mut().take();
         let mut appearance = self.appearance.read().unwrap().clone();
         let previous_size = appearance.terminal_font_size();
         appearance.set_windows_text_scale(factor);
@@ -4672,6 +4675,15 @@ impl TerminalApp {
         self.tab_header_bindings
             .borrow_mut()
             .refresh(bulk_tab_close::strip_order(&self.tabs, &headers), context);
+        let tab_count = headers.len();
+        let mut captions = self.tab_captions.borrow_mut();
+        captions.prepare(
+            tab_count,
+            self.text_size
+                .as_ref()
+                .and_then(text_size::Monitor::current)
+                .unwrap_or(1.0),
+        );
         let tab_strip = TabView::new()
             .height(44.0)
             .width(layout.tab_width)
@@ -4702,7 +4714,7 @@ impl TerminalApp {
             })
             .collection_slot(
                 TabViewSlot::TabItems,
-                headers.into_iter().map(|tab| {
+                headers.into_iter().enumerate().map(|(index, tab)| {
                     let group = tab.group_id();
                     let pinned = self.tabs.group_is_pinned(group);
                     let title = self.tab_label(tab.id, application_titles);
@@ -4721,6 +4733,12 @@ impl TerminalApp {
                     let color = self.effective_tab_color(group, &tab.value.page);
                     let unread = unread_tabs.get(&group).copied().unwrap_or_default();
                     let (header, name) = tab_header_content(label, pinned, color, unread);
+                    let header = captions.visible(
+                        index,
+                        header,
+                        &title,
+                        layout.caption_width(tab_count, pinned),
+                    );
                     let mut item = TabViewItem::new()
                         .header(header)
                         .automation_name(name)
@@ -5810,6 +5828,7 @@ impl Component for TerminalApp {
             metrics: Rc::new(Cell::new(Metrics::default())),
             invalidator: Invalidator::new(),
             header: RefCell::new(None),
+            tab_captions: RefCell::default(),
             tab_header_bindings: RefCell::default(),
             caret_menu_binding,
             folder_panel_timer: None,
