@@ -583,6 +583,7 @@ impl TerminalApp {
                         // Aim inside each cell to tolerate native pixel rounding.
                         geometry_sender.send(Message::Geometry {
                             client: (width, height),
+                            scale,
                             delta: (
                                 f64::from((cols as f32 + 0.5) * measured.cell_width + PADDING * 2.0 - ctx.width),
                                 f64::from((rows as f32 + 0.5) * measured.cell_height + PADDING * 2.0 + STATUS_HEIGHT - ctx.height),

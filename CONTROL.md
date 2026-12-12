@@ -1117,15 +1117,18 @@ For a single pane it resizes an active pane's window or a
 background pane's PTY without selecting the pane or activating the window. Changes
 to the active grid require leaving fullscreen first. A grid that cannot fit the
 current display/window constraints fails clearly; geometry may
-already have changed. The next user tab activation uses the shared window's grid.
+already have changed. A resize applies to that pane. Switching to a different
+profile can still restore its saved placement when tab restoration is enabled.
 For a visible pane, success means the measured viewport and terminal grid both
 match the request. For a background pane, success means its terminal model
 accepted the new grid. A remote TUI can redraw afterward.
 
 `open` creates an independent tab in the existing process from a saved profile.
 Without `--activate`, the current tab stays selected. `--activate` selects the new
-tab inside the app; it does not request OS keyboard focus. Omitted dimensions use
-the current window grid. Replies return `pane`, `cols`, `rows`, and `active`. New
+tab inside the app without requesting OS keyboard focus. Omitted dimensions use
+the current window grid for the initial PTY. Activation can then restore a saved
+profile size unless you specify `--cols` or `--rows`. Replies return `pane`,
+`cols`, `rows`, and `active`. New
 tabs may still be connecting or awaiting a native trust/authentication prompt;
 scripts can inspect `list`. No command starts a new GUI process.
 

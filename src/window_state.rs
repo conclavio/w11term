@@ -47,6 +47,7 @@ pub fn valid_client_extent((width, height): (f64, f64)) -> bool {
 pub fn corrected_client_extent(
     current: (f64, f64),
     client: (f64, f64),
+    scale: f32,
     delta: (f64, f64),
     first: bool,
 ) -> Option<(f64, f64)> {
@@ -54,7 +55,13 @@ pub fn corrected_client_extent(
         return None;
     }
     let estimate = (client.0 + delta.0, client.1 + delta.1);
-    let corrected = if first && estimate != current {
+    // WinUI rounds each ResizeClient dimension to a device pixel. Fractional
+    // DPI can produce a different DIP estimate that repeats the last native
+    // request. In that case no new viewport measurement would arrive.
+    let pixels = |v: f64| (v * f64::from(scale)).round();
+    let same_request =
+        pixels(estimate.0) == pixels(current.0) && pixels(estimate.1) == pixels(current.1);
+    let corrected = if first && !same_request {
         estimate
     } else {
         (current.0 + delta.0, current.1 + delta.1)
@@ -88,6 +95,18 @@ impl RequestedGrid {
     }
     pub fn pane(&self) -> Option<w11term::tabs::TabId> {
         self.pane.get()
+    }
+    pub fn prepare_activation(&self, active: Option<w11term::tabs::TabId>, switched_tabs: bool) {
+        // A completed control resize keeps its owner to guard against a late
+        // startup restore. Drop that guard when leaving the pane. An unowned
+        // launch or profile correction belongs to the previous tab as well.
+        let stale = match self.pane() {
+            Some(owner) => Some(owner) != active,
+            None => switched_tabs && self.get().is_some(),
+        };
+        if stale {
+            self.set(None);
+        }
     }
     pub fn expire(&self, epoch: u64) -> bool {
         self.epoch() == epoch && self.target.take().is_some()
@@ -416,26 +435,41 @@ mod tests {
         let current = (1100.0, 780.0);
         let delta = (20.0, -30.0);
         assert_eq!(
-            corrected_client_extent(current, (0.0, 0.0), delta, true),
+            corrected_client_extent(current, (0.0, 0.0), 1.0, delta, true),
             None
         );
         assert_eq!(
-            corrected_client_extent(current, (1090.0, 29.0), delta, true),
+            corrected_client_extent(current, (1090.0, 29.0), 1.0, delta, true),
             None
         );
         assert_eq!(
-            corrected_client_extent(current, (f64::NAN, 700.0), delta, false),
+            corrected_client_extent(current, (f64::NAN, 700.0), 1.0, delta, false),
             None
         );
         assert_eq!(
-            corrected_client_extent(current, (1090.0, 800.0), delta, true),
+            corrected_client_extent(current, (1090.0, 800.0), 1.0, delta, true),
             Some((1110.0, 770.0))
         );
         assert_eq!(
-            corrected_client_extent(current, (1090.0, 800.0), delta, false),
+            corrected_client_extent(current, (1090.0, 800.0), 1.0, delta, false),
             Some((1120.0, 750.0))
         );
     }
+    #[test]
+    fn repeated_native_size_corrects_the_caption_offset_at_fractional_dpi() {
+        let current = (918.75, 537.25);
+        let client = (918.8, 567.33);
+        let delta = (0.0, -30.0);
+        assert_eq!(
+            corrected_client_extent(current, client, 1.5, delta, true),
+            Some((918.75, 507.25))
+        );
+        assert_eq!(
+            corrected_client_extent(current, (919.6, 567.25), 1.5, delta, true),
+            Some((919.6, 537.25))
+        );
+    }
+
     #[test]
     fn saving_after_a_sibling_preserves_its_placements_and_profile_renames() {
         let dir = tempfile::tempdir().unwrap();
@@ -522,6 +556,37 @@ mod tests {
             request.correction((90, 25), (900, 500, 96)),
             GridCorrection::Publish
         );
+    }
+
+    #[test]
+    fn tab_switch_retires_old_grid_work_but_preserves_an_explicit_open() {
+        let grid = RequestedGrid::new(Some((79, 21)));
+        grid.prepare_activation(Some(1), false);
+        assert_eq!(grid.get(), Some((79, 21)));
+        let launch = grid.epoch();
+        grid.prepare_activation(Some(2), true);
+        assert_eq!(grid.get(), None);
+        assert_ne!(grid.epoch(), launch);
+
+        let resize = grid.set_for_pane(2, (86, 22));
+        assert_eq!(
+            grid.correction((86, 22), (860, 440, 96)),
+            GridCorrection::Publish
+        );
+        grid.prepare_activation(Some(2), false);
+        assert_eq!(grid.pane(), Some(2));
+        grid.prepare_activation(Some(1), true);
+        assert_eq!(grid.pane(), None);
+        assert_ne!(grid.epoch(), resize);
+
+        let explicit = grid.set_for_pane(3, (92, 24));
+        grid.prepare_activation(Some(3), true);
+        assert_eq!(grid.get(), Some((92, 24)));
+        assert_eq!(grid.epoch(), explicit);
+        assert!(!grid.expire(resize));
+        grid.prepare_activation(Some(4), false);
+        assert_eq!(grid.get(), None);
+        assert_eq!(grid.pane(), None);
     }
 
     #[test]

@@ -1909,6 +1909,7 @@ pub enum Message {
     WindowSize(WindowSize),
     Geometry {
         client: (f64, f64),
+        scale: f32,
         delta: (f64, f64),
         epoch: u64,
         first: bool,
@@ -3612,6 +3613,10 @@ impl TerminalApp {
         let group = self.tabs.active_id().and_then(|id| self.tabs.group_id(id));
         let previous_group = self.active_group.replace(group);
         let group_changed = previous_group != group;
+        self.initial_grid.prepare_activation(
+            self.tabs.active_id(),
+            group_changed && previous_group.is_some(),
+        );
         if group_changed
             && let Some(previous) = previous_group
             && let Some(tab) = self.tabs.get_mut(previous)
@@ -3643,13 +3648,6 @@ impl TerminalApp {
             )
         {
             crate::input::clear_grid();
-            self.initial_grid.set(None);
-        } else if self.initial_grid.get().is_some()
-            && self
-                .initial_grid
-                .pane()
-                .is_some_and(|pane| Some(pane) != self.tabs.active_id())
-        {
             self.initial_grid.set(None);
         }
         for entry in self.tabs.entries() {
@@ -4101,10 +4099,13 @@ impl TerminalApp {
         let active = activate || previous.is_none();
         if active {
             if let Some(grid) = grid {
-                self.initial_grid.set(Some(grid));
-                self.windows.borrow_mut().observe_grid(Some(grid));
+                self.initial_grid.set_for_pane(id, grid);
             }
             self.activate(context);
+            // Activation saves the outgoing profile with its own last grid.
+            if let Some(grid) = grid {
+                self.windows.borrow_mut().observe_grid(Some(grid));
+            }
         } else {
             self.publish_panes();
         }
@@ -8732,6 +8733,7 @@ impl Component for TerminalApp {
             }
             Message::Geometry {
                 client,
+                scale,
                 delta,
                 epoch,
                 first,
@@ -8744,6 +8746,7 @@ impl Component for TerminalApp {
                     if let Some(corrected) = crate::window_state::corrected_client_extent(
                         self.client_size,
                         client,
+                        scale,
                         delta,
                         first,
                     ) {
