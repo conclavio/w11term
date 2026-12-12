@@ -165,7 +165,9 @@ try {
         if (!$all.Contains($expected)) { throw "The full report omitted '$expected'" }
     }
     if ($all.Contains('Applied filter')) { throw 'The full report inherited the applied comparison filter' }
-    $jsonAll = Export-ComparisonJson 'Export all changes' 'comparison-all.json'
+    # The Shell gets an extensionless path for JSON. Give it a distinct
+    # stem so autocomplete cannot offer the Markdown report we just saved.
+    $jsonAll = Export-ComparisonJson 'Export all changes' 'json-all-changes.json'
     if ($jsonAll.kind -cne 'w11term-ssh-log-comparison' -or $jsonAll.version -ne 1 -or
         $jsonAll.metadata.view.scope -cne 'all' -or $null -ne $jsonAll.metadata.view.filter -or
         $jsonAll.rows.Count -ne 27 -or $jsonAll.metadata.before.dropped_lines -ne 2 -or
@@ -250,7 +252,7 @@ try {
         $top -lt 0 -or $next -le $top -or $combined.Contains('special final alert')) {
         throw 'Combined export lost the filter, ranking, or swapped classifications'
     }
-    $json = Export-ComparisonJson 'Export current results' 'comparison-combined.json'
+    $json = Export-ComparisonJson 'Export current results' 'json-combined-results.json'
     if ($json.metadata.view.category -cne 'all_changes' -or $json.metadata.view.order -cne 'largest_change' -or
         !$json.metadata.view.filter.regex -or !$json.metadata.view.filter.match_case -or $json.rows.Count -ne 3 -or
         $json.metadata.before.file_name -cne 'after-log.txt' -or $json.rows[0].message -cne 'new message 23' -or
@@ -399,7 +401,7 @@ try {
         !$groupReport.Contains('request * failed') -or $groupReport.Contains('request 100 failed')) {
         throw 'Markdown lost the applied grouping or exposed a raw message as a group key'
     }
-    $groupJson = Export-ComparisonJson 'Export current results' 'grouped-comparison.json'
+    $groupJson = Export-ComparisonJson 'Export current results' 'json-grouped-results.json'
     if ($groupJson.metadata.grouping_regex -cne $groupPattern -or $groupJson.rows.Count -ne 1 -or
         $groupJson.rows[0].message -cne 'request * failed' -or $groupJson.rows[0].delta -ne 1) {
         throw 'The JSON report lost the applied grouping or the grouped count change'

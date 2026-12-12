@@ -176,15 +176,22 @@ function Save-ComparisonDialog([string]$Title, [string]$Destination, [string]$Fo
     # Explorer can update the suggested extension after the format combo
     # changes. Let the dialog process that update before confirming Save.
     $ready = @{ previous = $false }
-    $null = Wait-Until "confirm '$Format' and '$name' in '$Title'" {
+    $null = Wait-Until "confirm '$Format' and save '$name' in '$Title'" {
+        if ((Find-OwnedDialog $Title) -ne $dialog) { return $false }
         $current = (!$Format -or [FixtureDialog]::SelectFileType($dialog, $Format)) -and
             [FixtureDialog]::SetCommonDialogFilename($dialog, $Destination)
         $confirmed = $current -and $ready.previous
         $ready.previous = $current
-        $confirmed
+        # Recheck the type and name if the Save button is not ready yet.
+        # Once the click is posted, do not send it again or accept an overwrite.
+        $confirmed -and [FixtureDialog]::ClickButton($dialog, 1)
     }
-    $null = Wait-Until "save '$name' in '$Title'" { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until "'$Title' closes after saving '$name'" { !(Find-OwnedDialog $Title) }
+    try {
+        $null = Wait-Until "'$Title' closes after saving '$name'" { !(Find-OwnedDialog $Title) }
+    } catch {
+        $visible = [FixtureDialog]::DescribeWindows($app.Id)
+        throw "$_ Format '$Format'. Visible fixture windows: $visible"
+    }
 }
 function Enter-OpenDialogPath([IntPtr]$Dialog, [ValidateNotNullOrEmpty()][string]$Path) {
     $null = Wait-Until "enter '$([IO.Path]::GetFileName($Path))' in the open dialog" {
