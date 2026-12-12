@@ -468,7 +468,9 @@ Choose **More → Recently closed tabs…** to reopen a specific layout from tha
 
 In **Recently closed tabs…**, choose **Reopen in new window** or press **Ctrl+Enter** to restore the selected layout in its own window. The layout stays in history until the new window opens successfully.
 
-Choose **More → Reopen last closed pane** to recover one ordinary SSH or local shell that you closed from a split. It starts a fresh shell with the pane name and input lock, then focuses it on the original side of the divider. The other panes keep running. If those panes moved or the original split position is gone, the shell opens in its own tab. Each window remembers one eligible split pane. The action is also available in the command palette and **Settings → Keyboard**.
+Choose **More → Reopen last closed pane** to recover an ordinary SSH or local shell you closed from a split. Each window remembers up to ten panes separately from closed tabs. Repeat the action to rebuild nested splits, newest first. If you also closed their tab, reopen the tab layout in the same window first.
+
+Each reopened pane starts a fresh shell with its name, text size and input lock. Surviving panes keep running. If the original split position or its neighbors have changed, the shell opens in its own tab. The action is also available in the command palette and **Settings → Keyboard**.
 
 Duplication works with ordinary SSH and interactive local shell launches. The menu explains when a workspace startup command, durable viewer, RustMUSH player session or local command makes a tab ineligible. If a profile has been edited or removed, the duplicate still uses the original pane’s connection settings.
 

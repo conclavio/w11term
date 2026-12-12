@@ -1445,7 +1445,7 @@ pub struct TerminalApp {
     control_task: Option<ComponentTask>,
     tabs: Tabs<AppTab>,
     closed_tabs: VecDeque<workspace_view::ClosedTab>,
-    closed_pane: Option<workspace_view::ClosedPane>,
+    closed_panes: VecDeque<workspace_view::ClosedPane>,
     metrics: Rc<Cell<Metrics>>,
     invalidator: Invalidator,
     header: RefCell<Option<View>>,
@@ -4340,7 +4340,7 @@ impl TerminalApp {
         let group = self.tabs.active_group_id();
         let mut cached = self.caret_menu_binding.borrow_mut();
         let closed_group = self.closed_tabs.back().map(|closed| closed.group);
-        let closed_pane = self.closed_pane.as_ref().map(|closed| closed.id);
+        let closed_pane = self.closed_panes.back().map(|closed| closed.id);
         let forward = self.forward_origin();
         let shared_ssh_split = self.shared_ssh_split_origin();
         let broadcast = self.broadcast_offer();
@@ -4889,7 +4889,7 @@ impl TerminalApp {
                 KeyAction::ReopenClosedPane.binding().id,
                 KeyAction::ReopenClosedPane.binding().label,
                 KeyAction::ReopenClosedPane,
-                self.closed_pane.is_some(),
+                !self.closed_panes.is_empty(),
             ),
             self.binding_menu_enabled(
                 "move-tab-left",
@@ -5745,7 +5745,7 @@ impl Component for TerminalApp {
             control_task: None,
             tabs,
             closed_tabs: VecDeque::new(),
-            closed_pane: None,
+            closed_panes: VecDeque::new(),
             metrics: Rc::new(Cell::new(Metrics::default())),
             invalidator: Invalidator::new(),
             header: RefCell::new(None),
@@ -7719,7 +7719,7 @@ impl Component for TerminalApp {
                     self.update(Message::ReopenClosedTab(group), context);
                 }
                 Shortcut::ReopenClosedPane => {
-                    let id = self.closed_pane.as_ref().map(|closed| closed.id);
+                    let id = self.closed_panes.back().map(|closed| closed.id);
                     self.update(Message::ReopenClosedPane(id), context);
                 }
                 Shortcut::Select(index) => {

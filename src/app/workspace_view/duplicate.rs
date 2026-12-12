@@ -2,7 +2,14 @@ use super::*;
 use anyhow::{Result, bail, ensure};
 use w11term::tabs::{TabLayoutRecipe, TabTitle};
 
-const CLOSED_TAB_LIMIT: usize = 10;
+const CLOSED_HISTORY_LIMIT: usize = 10;
+
+fn remember_recent<T>(history: &mut VecDeque<T>, item: T) {
+    if history.len() == CLOSED_HISTORY_LIMIT {
+        history.pop_front();
+    }
+    history.push_back(item);
+}
 
 /// Duplicating or reopening a tab starts ordinary shells. Keep this check cheap enough for
 /// disabled menu/palette state; filesystem preflight happens on invocation.
@@ -222,11 +229,14 @@ impl TerminalApp {
             && let Some(tab) = self.tabs.get(id)
             && let Ok(shell) = NewShell::capture(tab)
         {
-            self.closed_pane = Some(ClosedPane {
-                id,
-                location,
-                shell,
-            });
+            remember_recent(
+                &mut self.closed_panes,
+                ClosedPane {
+                    id,
+                    location,
+                    shell,
+                },
+            );
         }
     }
 
@@ -235,15 +245,19 @@ impl TerminalApp {
         id: TabId,
         context: &ComponentContext<Self>,
     ) -> Result<()> {
-        let Some(closed) = self.closed_pane.as_ref().filter(|closed| closed.id == id) else {
+        let Some(closed) = self.closed_panes.back().filter(|closed| closed.id == id) else {
             return Ok(());
         };
         let catalog = self.store.catalog().ok();
         let shell = closed.shell.clone().prepare(catalog.as_ref())?;
         let preferences = self.appearance.read().unwrap().pane_preferences();
-        self.tabs
+        let reopened = self
+            .tabs
             .reopen_pane(&closed.location, shell.launch(preferences));
-        self.closed_pane = None;
+        self.closed_panes.pop_back();
+        for earlier in &mut self.closed_panes {
+            earlier.location.replace_sibling(id, reopened);
+        }
         self.sync_selection(context);
         self.activate(context);
         Ok(())
@@ -288,16 +302,16 @@ impl TerminalApp {
             );
             search_fields.push((source_label(&shell.source), false));
         }
-        if self.closed_tabs.len() == CLOSED_TAB_LIMIT {
-            self.closed_tabs.pop_front();
-        }
-        self.closed_tabs.push_back(ClosedTab {
-            group,
-            title,
-            search_fields,
-            layout,
-            opening: None,
-        });
+        remember_recent(
+            &mut self.closed_tabs,
+            ClosedTab {
+                group,
+                title,
+                search_fields,
+                layout,
+                opening: None,
+            },
+        );
     }
 
     pub(in crate::app) fn reopen_closed_tab(
@@ -325,8 +339,9 @@ impl TerminalApp {
         };
         let catalog = self.store.catalog().ok();
         let preferences = self.appearance.read().unwrap().pane_preferences();
-        let reopened = self.tabs.reopen_group(
+        let reopened = self.tabs.reopen_group_with_locations(
             &self.closed_tabs[index].layout,
+            self.closed_panes.iter_mut().map(|pane| &mut pane.location),
             |recipe| recipe.clone().prepare(catalog.as_ref()),
             |shell| shell.launch(preferences),
         )?;
@@ -514,6 +529,18 @@ mod tests {
             font_size: None,
             tab_color: Default::default(),
         })
+    }
+
+    #[test]
+    fn closed_history_discards_the_oldest_and_reopens_newest_first() {
+        let mut history = VecDeque::new();
+        for id in 1..=12 {
+            remember_recent(&mut history, id);
+        }
+        assert_eq!(
+            history.into_iter().rev().collect::<Vec<_>>(),
+            (3..=12).rev().collect::<Vec<_>>()
+        );
     }
 
     #[test]
