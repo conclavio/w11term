@@ -18,6 +18,8 @@ use w11term::{
 
 const POLL_MS: u32 = 1500;
 
+mod pause;
+
 #[derive(Clone)]
 pub enum Action {
     Query(String),
@@ -47,6 +49,7 @@ pub enum Action {
     NextPage,
     LastPage,
     SetFollow(bool),
+    TogglePause(Arc<()>),
     Poll,
     Loaded(Result<Arc<Loaded>, String>),
     Read(Result<Option<ReadPage>, String>),
@@ -57,6 +60,7 @@ pub struct Loaded {
     snapshot: Snapshot,
     page: Result<Arc<Page>, String>,
     change: LogChange,
+    pause: Option<pause::Outcome>,
 }
 
 #[derive(Clone)]
@@ -99,6 +103,7 @@ pub(super) struct Document {
     view: OnceCell<View>,
     timer: Option<crate::ui_timer::RetryTimer>,
     following: bool,
+    pause: pause::Watch,
     jump_pending: bool,
     scroll_pending: bool,
     end: ElementRef<Grid>,
@@ -145,6 +150,7 @@ impl Document {
                 view: OnceCell::new(),
                 timer: None,
                 following: false,
+                pause: pause::Watch::default(),
                 jump_pending: false,
                 scroll_pending: false,
                 end: ElementRef::new(),
@@ -235,26 +241,29 @@ impl Document {
             self.view.take();
         }
         let previous = self.snapshot.clone();
+        let rule = self.pause.rule.clone();
         request.spawn(
             move |cancel| {
                 let loaded = (|| {
-                    let index = if result.change == LogChange::Appended {
+                    let (index, first_new) = if result.change == LogChange::Appended {
                         let previous = previous.context("Missing the previous log state")?;
                         let mut index = previous
                             .index
                             .lock()
                             .map_err(|_| anyhow!("Log index unavailable"))?;
+                        let first = index.complete_lines();
                         index.append(&file, version.bytes, cancel)?;
                         drop(index);
-                        previous.index
+                        (previous.index, first)
                     } else {
-                        Arc::new(Mutex::new(Index::build(file, cancel)?))
+                        (Arc::new(Mutex::new(Index::build(file, cancel)?)), 0)
                     };
-                    let (stats, page) = {
+                    let (stats, page, pause) = {
                         let index = index.lock().map_err(|_| anyhow!("Log index unavailable"))?;
                         let page =
                             report(index.page(index.last_page(), None, cancel).map(Arc::new));
-                        (index.stats(), page)
+                        let pause = rule.and_then(|rule| rule.check(&index, first_new));
+                        (index.stats(), page, pause)
                     };
                     Ok(Arc::new(Loaded {
                         snapshot: Snapshot {
@@ -263,6 +272,7 @@ impl Document {
                             version,
                         },
                         page,
+                        pause,
                         change: result.change,
                     }))
                 })();
@@ -340,6 +350,9 @@ impl Document {
                 }
                 Err(error) => self.status = Some(error.clone()),
             }
+            if let Some(outcome) = &loaded.pause {
+                self.apply_pause(outcome);
+            }
         }
         if initial {
             let sender = request.context.sender();
@@ -407,14 +420,17 @@ impl Document {
                 self.export_status = status;
             }
             Action::Query(text) if text != self.query.text => {
+                self.pause.clear();
                 self.clear_match_list();
                 self.query.text = text;
             }
             Action::Regex(value) if value != self.query.regex => {
+                self.pause.clear();
                 self.clear_match_list();
                 self.query.regex = value;
             }
             Action::MatchCase(value) if value != self.query.match_case => {
+                self.pause.clear();
                 self.clear_match_list();
                 self.query.match_case = value;
             }
@@ -428,6 +444,7 @@ impl Document {
             Action::LocalTimestamps(local)
                 if !self.working && local != (self.timestamps == TimestampFormat::Windows) =>
             {
+                self.pause.clear();
                 self.timestamps = if local {
                     TimestampFormat::Windows
                 } else {
@@ -443,12 +460,19 @@ impl Document {
             }
             Action::LocalTimestamps(_) => return,
             Action::Poll => return,
+            Action::TogglePause(ticket) if self.following => {
+                if self.pause.rule.is_some() || (!self.working && !self.jump_pending) {
+                    self.pause.toggle(&ticket, &self.query, self.timestamps);
+                }
+            }
+            Action::TogglePause(_) => return,
             Action::SetFollow(enabled)
                 if self.following != enabled
                     && self.timer.is_some()
                     && (!enabled || !self.working) =>
             {
                 if enabled {
+                    self.pause.clear();
                     self.following = true;
                     self.jump_pending = true;
                     self.clear_match_list();
@@ -631,6 +655,7 @@ impl Document {
     }
 
     fn pause_follow(&mut self) {
+        self.pause.clear();
         self.following = false;
         self.jump_pending = false;
         self.scroll_pending = false;
@@ -783,7 +808,9 @@ impl Document {
                     ),
                     KeyedView::new(
                         "scope",
-                        TextBlock::new().text("Read-only · Find searches the captured text"),
+                        TextBlock::new()
+                            .text(self.pause.label())
+                            .text_wrapping(TextWrapping::Wrap),
                     ),
                 ];
                 if let (Some(snapshot), Some(page)) = (&self.snapshot, &self.page) {
@@ -813,14 +840,13 @@ impl Document {
                         ),
                         KeyedView::new(
                             "query",
-                            TextBox::new()
-                                .automation_name("Find in log snapshot")
-                                .automation_id(crate::input::FILE_LOG_QUERY_TAG)
-                                .placeholder_text("Find in log snapshot")
-                                .text(&self.query.text)
-                                .on_text_changed(
-                                    context.callback(move |value| dispatch(Action::Query(value))),
-                                ),
+                            self.pause.query_view(
+                                &self.query.text,
+                                self.following,
+                                ready && !self.jump_pending,
+                                context,
+                                dispatch,
+                            ),
                         ),
                         KeyedView::new(
                             "search",

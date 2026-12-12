@@ -198,6 +198,27 @@ impl Index {
         self.scan.stats()
     }
 
+    pub(super) fn complete_lines(&self) -> usize {
+        self.scan.complete
+    }
+
+    pub(super) fn first_complete_match(
+        &self,
+        start: usize,
+        pattern: &regex::Regex,
+        timestamps: TimestampFormat,
+        cancel: &TransferCancel,
+    ) -> Result<Option<usize>> {
+        // A trailing fragment is displayable but can still change. Search
+        // it once, when a later append supplies its newline.
+        self.scan(
+            start..self.complete_lines(),
+            false,
+            |bytes| pattern.is_match(&timestamps.for_line(&String::from_utf8_lossy(bytes))),
+            cancel,
+        )
+    }
+
     pub(super) fn visit_lines(
         &self,
         range: Range<usize>,
@@ -516,6 +537,40 @@ mod tests {
             },
         )?;
         assert_eq!(rows, [(1, "hit one".into()), (3, "hit partial".into())]);
+        Ok(())
+    }
+
+    #[test]
+    fn follow_checks_only_new_complete_lines_and_skips_oversized_prefixes() -> Result<()> {
+        let cancel = TransferCancel::default();
+        let mut file = tempfile::tempfile()?;
+        file.write_all(b"old hit\npart")?;
+        let mut index = Index::build(Arc::new(file), &cancel)?;
+        let start = index.complete_lines();
+        let pattern = regex::Regex::new("hit")?;
+        let check = |index: &Index, from| {
+            index.first_complete_match(from, &pattern, TimestampFormat::Server, &cancel)
+        };
+        let append = |index: &mut Index, text: &str| {
+            let mut file = tempfile::tempfile()?;
+            file.write_all(text.as_bytes())?;
+            index.append(&file, index.scan.bytes + text.len() as u64, &cancel)
+        };
+        append(&mut index, "ial hit\r")?;
+        assert_eq!(check(&index, start)?, None);
+        append(&mut index, "\nnoise\n")?;
+        assert_eq!(check(&index, start)?, Some(1));
+        let start = index.complete_lines();
+        append(
+            &mut index,
+            &format!(
+                "hit{}\nhit\nhit\n{}",
+                "x".repeat(LINE_LIMIT),
+                "more\n".repeat(PAGE_LINES * 2)
+            ),
+        )?;
+        assert_eq!(check(&index, start)?, Some(4));
+        assert_eq!(check(&index, index.complete_lines())?, None);
         Ok(())
     }
 

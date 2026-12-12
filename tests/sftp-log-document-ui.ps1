@@ -406,6 +406,37 @@ try {
     $null = Wait-Until 'replacement marker' {
         Find-Element 'Log was replaced or rewritten. Line numbering restarted.'
     }
+    $field = Wait-Until 'live file search' { Find-Element 'Find in log snapshot' }
+    $field.GetCurrentPattern($value).SetValue('same size')
+    Click 'Pause on next match'
+    Click 'Cancel pause on match'
+    [IO.File]::AppendAllText($disk, "same size after cancel`n", $utf8)
+    Wait-Log 'same size after cancel'
+    Click 'Pause on next match'
+    $null = Wait-Until 'watch remains live despite old matches' { Find-Element 'Following until the next match' }
+    $field.GetCurrentPattern($value).SetValue('SAME SIZE')
+    Click 'Pause on next match'
+    $null = Wait-Until 'editing cancels the old watch and allows rearming' { Find-Element 'Cancel pause on match' $button }
+    [IO.File]::AppendAllText($disk, 'same size split', $utf8)
+    Wait-Log 'same size split'
+    if (!(Find-Element 'Cancel pause on match' $button)) { throw 'An incomplete SFTP log line fired the watch' }
+    [IO.File]::AppendAllText($disk, " over appends`nsame size next`n" + ("later output`n" * 100), $utf8)
+    $null = Wait-Until 'a burst pauses on its first complete match outside the last page' {
+        (Find-Element "Paused on match${dot}line 3") -and
+            (Find-Element 'Follow log' $button) -and (Find-Element 'Copy log entry' $button)
+    }
+    Wait-Log 'same size split over appends'
+    Submit-LogField 'Find in log snapshot'
+    $null = Wait-Until 'the next match is available in the same captured batch' { Find-Element 'Match on line 4' }
+    Click 'Follow log'
+    Wait-Log 'later output'
+    Click 'Pause on next match'
+    $null = Wait-Until 'the watch is ready before truncation' { Find-Element 'Following until the next match' }
+    [IO.File]::WriteAllText($disk, "same size after rotation`n", $utf8)
+    $null = Wait-Until 'a fresh file restarts the armed search at line one' {
+        (Find-Element "Paused on match${dot}line 1") -and (Find-Element 'Follow log' $button)
+    }
+    Wait-Log 'same size after rotation'
     Click 'Close log'
     $null = Wait-Until 'return to file list' { Find-Element 'server.log' $button }
     $current = (Control @('list')).sessions | Where-Object id -eq $pane.id
