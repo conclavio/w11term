@@ -349,6 +349,12 @@ impl Form<'_> {
         let mut fields = Vec::new();
         for (field, label, text, placeholder) in [
             (
+                Field::RemoteStartingDirectory,
+                "Remote starting directory",
+                &draft.remote_starting_directory,
+                "Absolute path on the server, or blank for the login shell",
+            ),
+            (
                 Field::ConnectTimeout,
                 "SSH connection timeout (seconds)",
                 &draft.connect_timeout,

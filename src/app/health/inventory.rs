@@ -2800,6 +2800,7 @@ impl TerminalApp {
             dotfiles: None,
             tool_bundle: None,
             group_prompt: None,
+            remote_starting_directory: String::new(),
             durable: false,
             player: live.session.player.read().unwrap().clone(),
             ..connection.options().clone()

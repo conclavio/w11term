@@ -971,7 +971,9 @@ For a shorter route, choose **+ → Quick connect…** or search for it in the c
 
 You can also paste `ssh -p 6792 -i "C:\Keys\game key" play@conclav.io` into **SSH destination** and select **Review SSH command**. Quick Connect reads the destination and the `-p`, `-l`, `-i` and `-o IdentityFile=path` options into the editable form. Quoted paths are literal. Review the result and choose **Connect** to start the native SSH session. Other options and remote commands are rejected. [OpenSSH command reference](https://man.openbsd.org/ssh)
 
-To open a Unix shell in a specific folder, enter an absolute path such as `/srv/my project` in **Remote starting directory**. The path is literal, including spaces. Leave the field blank for the server's default shell startup. A starting directory requires the server to accept SSH exec requests, and it can be retained by saving the pane in a workspace.
+To open a Unix shell in a specific folder, enter an absolute path such as `/srv/my project` in **Remote starting directory**. Find it in Quick Connect or under **Connection settings** when creating or editing an SSH profile (`remote_starting_directory` in JSON). Paths are literal, including spaces. Leave it blank for the server's default shell startup.
+
+The profile directory applies on connect and reconnect. An explicit workspace startup or split directory takes precedence. This requires a server that accepts SSH exec requests and is unavailable for durable and RustMUSH profiles. **Test connection** validates the path format and checks sign-in without starting a shell or checking that the folder exists.
 
 **Recent addresses** lists the last 12 distinct destinations submitted through Quick Connect. Choose one to fill the editable destination field, then select **Connect** when ready. The history survives restarts and stores addresses only. Use **Clear recent addresses** to empty it.
 

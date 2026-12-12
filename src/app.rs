@@ -462,7 +462,7 @@ enum Page {
     OpenRouter(Box<openrouter_assistance::PageState>),
     Workspaces(workspace_view::WorkspacePage),
     Settings(Option<SettingsEditor>),
-    NewProfile(ProfileDraft),
+    NewProfile(Box<ProfileDraft>),
     QuickConnect(quick_connect::Draft),
 }
 struct AppTab {
@@ -584,6 +584,7 @@ struct ProfileDraft {
     user: String,
     port: String,
     connect_timeout: String,
+    remote_starting_directory: String,
     keepalive_interval: String,
     keepalive_max: String,
     reconnect_window: String,
@@ -633,6 +634,7 @@ impl Default for ProfileDraft {
             user: String::new(),
             port: "22".into(),
             connect_timeout: String::new(),
+            remote_starting_directory: String::new(),
             keepalive_interval: keepalive.interval_seconds.to_string(),
             keepalive_max: keepalive.max_unanswered.to_string(),
             reconnect_window: player.reconnect_window_seconds.to_string(),
@@ -696,6 +698,7 @@ impl ProfileDraft {
             user,
             port,
             connect_timeout_seconds: parse_ssh_connect_timeout(&self.connect_timeout)?,
+            remote_starting_directory: self.remote_starting_directory.clone(),
             keepalive: parse_ssh_keepalive(&self.keepalive_interval, &self.keepalive_max)?,
             agent_pipe: ssh_agent_pipe(&authentication, &self.agent_pipe)?,
             authentication,
@@ -748,6 +751,7 @@ impl ProfileDraft {
             host: options.host.clone(),
             user: options.user.clone(),
             port: options.port.to_string(),
+            remote_starting_directory: options.remote_starting_directory.clone(),
             connect_timeout: options
                 .connect_timeout_seconds
                 .map(|seconds| seconds.to_string())
@@ -1298,6 +1302,7 @@ pub enum Field {
     Port,
     KeepaliveInterval,
     ConnectTimeout,
+    RemoteStartingDirectory,
     KeepaliveMax,
     ReconnectWindow,
     ScrollbackLines,
@@ -4066,7 +4071,7 @@ impl TerminalApp {
                 page: if settings {
                     Page::Settings(None)
                 } else {
-                    Page::NewProfile(ProfileDraft::default())
+                    Page::NewProfile(Box::default())
                 },
             });
             self.sync_selection(context);
@@ -4095,10 +4100,10 @@ impl TerminalApp {
                 self.profile_error = None;
                 self.tabs.insert(AppTab {
                     label: format!("Edit {name}"),
-                    page: Page::NewProfile(ProfileDraft {
+                    page: Page::NewProfile(Box::new(ProfileDraft {
                         origin: DraftOrigin::Edit(base.clone()),
                         ..ProfileDraft::from_options(name, &base.options)
-                    }),
+                    })),
                 });
                 self.sync_selection(context);
                 self.activate(context);
@@ -4127,7 +4132,7 @@ impl TerminalApp {
         };
         self.tabs.insert(AppTab {
             label: format!("Duplicate {}", base.name),
-            page: Page::NewProfile(copy),
+            page: Page::NewProfile(Box::new(copy)),
         });
         self.sync_selection(context);
         self.activate(context);
@@ -8270,6 +8275,7 @@ impl Component for TerminalApp {
                         Field::Port => &mut draft.port,
                         Field::KeepaliveInterval => &mut draft.keepalive_interval,
                         Field::ConnectTimeout => &mut draft.connect_timeout,
+                        Field::RemoteStartingDirectory => &mut draft.remote_starting_directory,
                         Field::KeepaliveMax => &mut draft.keepalive_max,
                         Field::ReconnectWindow => &mut draft.reconnect_window,
                         Field::ScrollbackLines => &mut draft.scrollback_lines,
@@ -9321,7 +9327,7 @@ impl TerminalApp {
                     panic!("Invalid one-off connection should leave the form open");
                 };
                 assert_eq!(draft.error.as_deref(), Some("Enter a host and user"));
-                *draft = ProfileDraft::from_options(String::new(), &options);
+                **draft = ProfileDraft::from_options(String::new(), &options);
                 self.update(Message::ConnectOnce(once), context);
                 assert!(matches!(
                     &self.tabs.get(once).unwrap().page,
@@ -9982,6 +9988,7 @@ mod profile_ui_tests {
                     max_unanswered: 4.try_into().unwrap(),
                 },
                 connect_timeout_seconds: Some(20.try_into().unwrap()),
+                remote_starting_directory: "/srv/Pilot's Work".into(),
                 font_size: Some(22.try_into().unwrap()),
                 tab_color: TabColor::Purple,
                 scrollback_lines: "0".parse().unwrap(),
@@ -10014,6 +10021,11 @@ mod profile_ui_tests {
             );
             assert_eq!(draft.port, "6792");
             assert_eq!(draft.connect_timeout, "20");
+            assert_eq!(draft.remote_starting_directory, "/srv/Pilot's Work");
+            assert_eq!(
+                draft.ssh_options().unwrap().remote_starting_directory,
+                options.remote_starting_directory
+            );
             assert_eq!(draft.keepalive_interval, "17");
             assert_eq!(draft.keepalive_max, "4");
             assert_eq!(draft.scrollback_lines, "0");

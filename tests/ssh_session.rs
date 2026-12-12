@@ -282,6 +282,7 @@ async fn roundtrip(
                 dotfiles: None,
                 tool_bundle: None,
                 group_prompt: None,
+                remote_starting_directory: String::new(),
                 player: Default::default(),
             }),
             initial_size,

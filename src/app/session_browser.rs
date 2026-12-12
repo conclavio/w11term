@@ -150,7 +150,7 @@ pub(super) fn discovery_tab(
     saved: Option<DurableReference>,
     herdr: bool,
 ) -> AppTab {
-    options.durable = true;
+    options.enable_discovery();
     let size = TerminalSize::default();
     let source = Source::Ssh(options.clone());
     let session = match saved {

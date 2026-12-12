@@ -499,6 +499,8 @@ pub struct SshOptions {
     pub tool_bundle: Option<Box<ToolSync>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_prompt: Option<GroupPromptPattern>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub remote_starting_directory: String,
     #[serde(default)]
     pub durable: bool,
     #[serde(default)]
@@ -691,6 +693,7 @@ impl From<JumpHost> for SshOptions {
             dotfiles: None,
             tool_bundle: None,
             group_prompt: None,
+            remote_starting_directory: String::new(),
             durable: false,
             player: PlayerOptions::default(),
         }
@@ -739,6 +742,29 @@ pub(crate) fn deserialize_host_key_alias<'de, D: serde::Deserializer<'de>>(
 }
 
 impl SshOptions {
+    /// Session browsers attach to a remote program with its own working directory.
+    pub fn enable_discovery(&mut self) {
+        self.durable = true;
+        self.remote_starting_directory.clear();
+    }
+
+    pub(crate) fn profile_startup(&self) -> Result<Option<crate::workspace::SshStartup>> {
+        if self.remote_starting_directory.is_empty() {
+            return Ok(None);
+        }
+        ensure!(
+            !self.durable && !self.player.rustmush,
+            "Clear the remote starting directory in Connection settings for durable or RustMUSH sessions"
+        );
+        crate::workspace::SshStartup::new(
+            self,
+            self.remote_starting_directory.clone(),
+            String::new(),
+        )
+        .context("Remote starting directory in Connection settings")
+        .map(Some)
+    }
+
     pub fn set_authentication(&mut self, authentication: Authentication) {
         if !authentication.uses_agent() {
             self.agent_pipe = None;
@@ -788,6 +814,7 @@ impl SshOptions {
 
     pub(crate) fn validate_route(&self) -> Result<()> {
         validate_ssh_host(&self.host)?;
+        self.profile_startup()?;
         for (auth, agent_pipe) in std::iter::once((&self.authentication, &self.agent_pipe)).chain(
             self.proxy_jump
                 .iter()
@@ -3547,6 +3574,7 @@ mod tests {
             dotfiles: None,
             tool_bundle: None,
             group_prompt: None,
+            remote_starting_directory: String::new(),
         };
         assert!(options.validate_route().is_err());
 

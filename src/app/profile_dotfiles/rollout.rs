@@ -937,7 +937,7 @@ mod tests {
             edit(&mut draft);
             tabs.insert(AppTab {
                 label: base.name.clone(),
-                page: Page::NewProfile(draft),
+                page: Page::NewProfile(Box::new(draft)),
             })
         };
         let adopting = insert(&original, |draft| draft.font_size = "19".into());

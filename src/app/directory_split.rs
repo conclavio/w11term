@@ -175,6 +175,7 @@ fn child_options(
         dotfiles: pane.dotfiles.clone(),
         tool_bundle: pane.tool_bundle.clone(),
         group_prompt: pane.group_prompt.clone(),
+        remote_starting_directory: pane.remote_starting_directory.clone(),
         player,
         ..connection.clone()
     }
