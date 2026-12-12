@@ -530,6 +530,14 @@ impl Events {
         self.state.lock().unwrap().ssh_connection_phase.clone()
     }
 
+    // Hidden tabs do not subscribe to frame changes. Notify live searches
+    // after a private prompt appears or clears, without journaling its data.
+    pub(crate) fn ssh_prompt_changed(&self) {
+        if let Some((_, _, inbox)) = &self.state.lock().unwrap().inbox {
+            inbox.activity_changed(false);
+        }
+    }
+
     pub(crate) fn set_ssh_connection_phase(&self, phase: SshConnectionPhase) {
         let mut state = self.state.lock().unwrap();
         let changed = Self::record_ssh_phase(&mut state, phase);

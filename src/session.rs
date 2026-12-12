@@ -1097,6 +1097,7 @@ async fn run(
     let mut recorder: Option<crate::recorder::Recorder> = None;
     let mut inspecting = false;
     let mut published_running = None;
+    let mut published_prompt = None;
     let mut waiting_for_output = false;
     let mut replay_label = None;
     let clipboard_origin = Arc::new(());
@@ -1172,6 +1173,8 @@ async fn run(
             status = reader.label();
         }
         if playback.as_ref().is_none_or(|reader| !reader.in_group) {
+            let prompt = prompts.current();
+            let prompt_id = prompt.as_ref().map(|p| p.id);
             presentation.publish(
                 &terminal,
                 scroll_offset,
@@ -1179,10 +1182,14 @@ async fn run(
                     status: &status,
                     bytes: total_bytes,
                     search: &search,
-                    prompt: prompts.current(),
+                    prompt,
                     connection: connection_generation,
                 },
             );
+            if prompt_id != published_prompt {
+                published_prompt = prompt_id;
+                events.ssh_prompt_changed();
+            }
             if let Some(reader) = &mut playback {
                 reader.published();
             }

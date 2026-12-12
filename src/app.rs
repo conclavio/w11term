@@ -7935,6 +7935,7 @@ impl Component for TerminalApp {
                 Shortcut::FindWaitingPanes => self.open_picker("is:waiting ", context),
                 Shortcut::FindSshConnections => self.open_picker("ssh:all ", context),
                 Shortcut::FindOfflineSsh => self.open_picker("ssh:offline ", context),
+                Shortcut::FindSshPrompts => self.open_picker("ssh:prompt ", context),
                 Shortcut::FindTab => self.open_tab_search(context),
                 Shortcut::RenameWindow => {
                     self.edit_tab_title(tab_title::Action::ShowWindow, context)

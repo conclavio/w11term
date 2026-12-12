@@ -290,6 +290,7 @@ pub enum Shortcut {
     FindWaitingPanes,
     FindSshConnections,
     FindOfflineSsh,
+    FindSshPrompts,
     FindTab,
     RenameTab,
     RenamePane,
@@ -2248,6 +2249,7 @@ impl State {
                             | Shortcut::FindWaitingPanes
                             | Shortcut::FindSshConnections
                             | Shortcut::FindOfflineSsh
+                            | Shortcut::FindSshPrompts
                             | Shortcut::FindTab
                             | Shortcut::FindWindow
                             | Shortcut::FindWorkspace
@@ -2279,6 +2281,7 @@ impl State {
                             | Shortcut::FindWaitingPanes
                             | Shortcut::FindSshConnections
                             | Shortcut::FindOfflineSsh
+                            | Shortcut::FindSshPrompts
                             | Shortcut::MovePaneToExistingTab => PickerStage::PaneSearch,
                             Shortcut::FindTab | Shortcut::FindWindow => PickerStage::WindowsOrTabs,
                             Shortcut::FindWorkspace | Shortcut::FindUnsavedDrafts => {
@@ -2660,6 +2663,7 @@ impl From<Action> for Shortcut {
             Action::FindWaitingPanes => Self::FindWaitingPanes,
             Action::FindSshConnections => Self::FindSshConnections,
             Action::FindOfflineSsh => Self::FindOfflineSsh,
+            Action::FindSshPrompts => Self::FindSshPrompts,
             Action::FindTab => Self::FindTab,
             Action::RenameTab => Self::RenameTab,
             Action::RenamePane => Self::RenamePane,
@@ -3030,6 +3034,7 @@ mod tests {
             Action::FindWaitingPanes,
             Action::FindSshConnections,
             Action::FindOfflineSsh,
+            Action::FindSshPrompts,
             Action::FindRecentAddress,
             Action::FindMatchingProfiles,
             Action::FindProfile,
@@ -3064,7 +3069,8 @@ mod tests {
                 Action::FindPaneActivity
                 | Action::FindWaitingPanes
                 | Action::FindSshConnections
-                | Action::FindOfflineSsh => PickerStage::PaneSearch,
+                | Action::FindOfflineSsh
+                | Action::FindSshPrompts => PickerStage::PaneSearch,
                 _ => PickerStage::Profiles,
             };
             assert!(state.picker == Some(stage));

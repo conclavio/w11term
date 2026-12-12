@@ -225,7 +225,7 @@ pub(super) struct Indicators<'a> {
 }
 
 fn connection_summary(phases: &[ssh_status::Phase], split: bool) -> Option<String> {
-    use ssh_status::{Filter, Phase};
+    use ssh_status::Phase;
     if !split {
         return phases
             .first()
@@ -235,9 +235,9 @@ fn connection_summary(phases: &[ssh_status::Phase], split: bool) -> Option<Strin
     let mut pending = 0;
     let mut offline = 0;
     for &phase in phases {
-        if Filter::Pending.matches(phase) {
+        if phase.pending() {
             pending += 1;
-        } else if Filter::Offline.matches(phase) {
+        } else if phase.offline() {
             offline += 1;
         }
     }

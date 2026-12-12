@@ -1436,6 +1436,7 @@ impl TerminalApp {
                         | Shortcut::FindWaitingPanes
                         | Shortcut::FindSshConnections
                         | Shortcut::FindOfflineSsh
+                        | Shortcut::FindSshPrompts
                         | Shortcut::FindRecentAddress
                         | Shortcut::FindMatchingProfiles => self.can_open_window_dialog(),
                         Shortcut::FindClosedPane => !self.closed_panes.is_empty(),

@@ -196,7 +196,7 @@ struct Choice {
     read_only: bool,
     watches: PaneWatches,
     activity: Option<taskbar::Activity>,
-    connection: Option<ssh_status::Phase>,
+    connection: Option<ssh_status::Status>,
     pane: u64,
     group: TabId,
     pane_name: Option<String>,
@@ -386,10 +386,14 @@ impl SearchPane {
         query: &PaneQuery,
     ) -> Choice {
         let mut row = self.choice.clone();
+        let frame = self.source.frames.load();
         match query.status {
             Some(StatusFilter::Ssh(_)) => {
                 if row.ssh {
-                    row.connection = self.events.ssh_connection_phase().map(Into::into);
+                    row.connection = self
+                        .events
+                        .ssh_connection_phase()
+                        .map(|phase| ssh_status::Status::new(phase, frame.prompt.as_ref()));
                 }
             }
             Some(StatusFilter::Any | StatusFilter::Kind(_)) => {
@@ -400,7 +404,6 @@ impl SearchPane {
         }
         row.window = window;
         row.window_name = window_name.cloned();
-        let frame = self.source.frames.load();
         row.title = frame.title.clone();
         if query.terms.as_ref().is_some_and(|terms| !terms.is_empty()) {
             row.directory = self.directory(&frame);
@@ -3082,7 +3085,7 @@ mod tests {
             Failed("private failure detail".into()),
         ] {
             let mut choice = row(rows.len() as u64 + 1, "Build", "west", "ops@dev");
-            choice.connection = Some(phase.into());
+            choice.connection = Some(ssh_status::Status::new(phase, None));
             choice.tab_number = 2;
             rows.push(choice);
         }
@@ -3119,6 +3122,72 @@ mod tests {
             "ssh:offline"
         ));
         assert!(!PaneQuery::uses_activity(Mode::Text, "ssh:all"));
+    }
+
+    #[test]
+    fn ssh_prompt_search_only_exposes_the_kind_and_keeps_the_transport_phase() {
+        use w11term::{
+            events::SshConnectionPhase,
+            prompts::{AuthenticationEndpoint, Challenge, Prompt, Question},
+        };
+        let mut rows = vec![row(1, "ssh:prompt", "SSH sign-in required", "PowerShell")];
+        for (question, label) in [
+            (
+                Question::HostKey {
+                    host: "private hostname".into(),
+                    port: 22,
+                    host_key_alias: None,
+                    algorithm: "private algorithm".into(),
+                    fingerprint: "private fingerprint".into(),
+                },
+                "SSH host key required",
+            ),
+            (
+                Question::authentication(
+                    AuthenticationEndpoint::new("private", 22, "private", false),
+                    "private instruction".into(),
+                    vec![Challenge {
+                        label: "private challenge".into(),
+                        echo: false,
+                    }],
+                ),
+                "SSH sign-in required",
+            ),
+            (
+                Question::IdentityPassphrase {
+                    identity: "private path".into(),
+                    retry: true,
+                },
+                "SSH key passphrase required",
+            ),
+        ] {
+            let mut entry = row(rows.len() as u64 + 1, "Fleet", "east", "admin@edge");
+            entry.connection = Some(ssh_status::Status::new(
+                SshConnectionPhase::Reconnecting { attempt: Some(2) },
+                Some(&Prompt { id: 9, question }),
+            ));
+            assert!(entry.caption().contains(label));
+            assert!(!entry.caption().contains("private"));
+            rows.push(entry);
+        }
+        let mut plain = row(5, "SSH host key required", "west", "ops@host");
+        plain.connection = Some(ssh_status::Status::new(
+            SshConnectionPhase::Connecting,
+            None,
+        ));
+        rows.push(plain);
+        let ids = |text| {
+            Picker::filter(rows.clone(), &PaneQuery::new(Mode::Focus, text).unwrap())
+                .iter()
+                .map(|row| row.pane)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("SSH:PROMPT"), [2, 3, 4]);
+        assert_eq!(ids("ssh:prompt passphrase"), [4]);
+        assert_eq!(ids("ssh:pending"), [2, 3, 4, 5]);
+        assert_eq!(ids("ssh:reconnecting"), [2, 3, 4]);
+        assert!(ids("ssh:prompt private").is_empty());
+        assert!(ids("is:waiting").is_empty());
     }
 
     #[test]

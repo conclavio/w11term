@@ -3425,6 +3425,16 @@ async fn native_encrypted_ssh_identity_can_retry_cancel_and_unlock() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "reviews two real SSH prompts from a named native host group"]
 async fn native_ssh_host_group_opens_filtered_authentication_prompts() {
+    check_ssh_prompt_review("ssh-host-group-prompts-ui.ps1").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "finds private SSH prompts behind PowerShell and opens only the selected dialog"]
+async fn native_ssh_prompt_picker_tracks_background_logins_without_answering() {
+    check_ssh_prompt_review("ssh-prompt-picker-ui.ps1").await;
+}
+
+async fn check_ssh_prompt_review(script: &str) {
     let state = tempfile::tempdir().unwrap();
     let (Source::Ssh(mut trust), _trust_root, trust_opens, trust_server) =
         fixture_server(false).await
@@ -3447,14 +3457,15 @@ async fn native_ssh_host_group_opens_filtered_authentication_prompts() {
     fs::write(
         state.path().join("profiles.json"),
         serde_json::to_vec(&json!({
-            "profiles": {"Trust host": trust, "Password host": login},
+            "profiles": {"Trust host": trust, "Password host": login,
+                "Local shell": {"backend":"local","executable":"powershell.exe","args":["-NoProfile","-NoLogo"]}},
             "ssh_host_groups": {"Prompt review": ["Trust host", "Password host"]},
         }))
         .unwrap(),
     )
     .unwrap();
 
-    drive_gui("ssh-host-group-prompts-ui.ps1", state.path());
+    drive_gui(script, state.path());
     assert_eq!(trust_opens.load(Ordering::Relaxed), 0);
     assert_eq!(login_opens.load(Ordering::Relaxed), 0);
     trust_server.abort();
