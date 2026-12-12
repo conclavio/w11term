@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/tab-context.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"split_right":"F8","command_palette":"F7","focus_next_unread":"F6","focus_previous_unread":"F4"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"split_right":"F8","command_palette":"F7","focus_next_unread":"F6","focus_previous_unread":"F4","mark_source_read":"F2"}}')
 $profiles = Join-Path $State 'profiles.json'
 $peer = [IO.File]::ReadAllText((Join-Path $State 'peer-root'))
 $traceDir = Join-Path $peer 'split-inputs'
@@ -200,6 +200,29 @@ try {
     Invoke-Button (Wait-Until 'mark all inbox alerts as read' { Find-Element 'Mark all read' $button -Visible })
     Wait-TabAlerts 'Palette PowerShell' ''
     Wait-TabAlerts 'palette-ssh' ''
+
+    Send-Output $left ((Notice 'i=read-left:a=report:c=1' 'Left queue') + (Notice 'i=read-left-2' 'Left again'))
+    Send-Output $right (Notice 'i=read-right:a=report:c=1' 'Right queue')
+    Wait-TabAlerts 'palette-ssh' '3 unread alerts'
+    $null = Control @('focus-pane','--pane',"$left")
+    Wait-Focus $left
+    Run-Palette 'Mark current source read    F2' -Enter
+    Wait-Focus $left
+    Wait-TabAlerts 'palette-ssh' '1 unread alert'
+    Press-Key 0x75
+    Wait-Focus $right
+    Press-Key 0x71
+    Wait-TabAlerts 'palette-ssh' ''
+    Wait-Focus $right
+    if ((Has-Reply $leftTrace (Notice 'i=read-left' '')) -or (Has-Reply $rightTrace (Notice 'i=read-right' ''))) {
+        throw 'Marking a source read activated a remote action'
+    }
+    Open-Inbox 0
+    foreach ($label in @("Pane $left${dot}Left queue", "Pane $right${dot}Right queue")) {
+        $null = Wait-Until "acknowledged alert remains in history for $label" {
+            Find-Element "Read${dot}palette-ssh${dot}$label" $button
+        }
+    }
 } finally {
     Close-FixtureApp $app
 }

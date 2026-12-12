@@ -277,6 +277,7 @@ pub enum CommandId {
     QuickConnectSelection(Option<clipboard_paste::Origin>),
     FocusPreviousPane(Option<previous_pane::Target>),
     FocusUnread(bool, Option<attention::FocusTarget>),
+    MarkSourceRead(Option<attention::ReadTarget>),
     SaveScrollback(Option<u64>),
     CopyPaneText(Option<u64>),
     ExplainViewport(Option<clipboard_paste::Origin>),
@@ -1468,6 +1469,11 @@ impl TerminalApp {
                     row.enabled = target.is_some();
                     row.id = CommandId::FocusUnread(previous, target);
                 }
+                Shortcut::MarkSourceRead => {
+                    let target = self.unread_source();
+                    row.enabled = target.is_some();
+                    row.id = CommandId::MarkSourceRead(target);
+                }
                 shortcut if let Some(destination) = directory_split::destination(shortcut) => {
                     row.id = CommandId::OpenInDirectory(destination, directory_split.clone());
                 }
@@ -1783,6 +1789,12 @@ impl TerminalApp {
             CommandId::ReopenPaneFromHistory(id) => return self.reopen_closed_pane(id, false, ctx),
             CommandId::ReopenClosedPane(id) => Message::ReopenClosedPane(id),
             CommandId::FocusPreviousPane(target) => previous_pane::message(target),
+            CommandId::MarkSourceRead(target) => {
+                if let Some(target) = target {
+                    self.mark_source_read(target);
+                }
+                return;
+            }
             CommandId::FocusUnread(previous, offered) => {
                 if let Some(target) = offered
                     && self.unread_destinations().get(previous) == Some(target)

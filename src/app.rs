@@ -7984,6 +7984,11 @@ impl Component for TerminalApp {
                         self.focus_unread(target, context);
                     }
                 }
+                Shortcut::MarkSourceRead => {
+                    if let Some(target) = self.unread_source() {
+                        self.mark_source_read(target);
+                    }
+                }
                 Shortcut::ZoomPane => self.update(Message::ZoomPane, context),
                 Shortcut::ClosePane => self.update(Message::ClosePane, context),
                 Shortcut::MovePane => self.update(Message::MovePaneToTab, context),

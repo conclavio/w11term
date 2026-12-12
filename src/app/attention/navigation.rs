@@ -1,6 +1,7 @@
 //! Traverse alert sources without visiting (or activating) a notification.
 use super::*;
 use std::collections::BTreeSet;
+use w11term::events::Inbox;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum SourceId {
@@ -19,6 +20,38 @@ pub(super) fn source(target: NoticeTarget) -> SourceId {
         | NoticeTarget::GroupOutputMissing { tab, .. }
         | NoticeTarget::GroupLogins { tab, .. }
         | NoticeTarget::GroupHealthWatch { tab, .. } => SourceId::Group(tab),
+    }
+}
+
+fn source_for(tabs: &Tabs<AppTab>, id: TabId) -> Option<SourceId> {
+    let tab = tabs.get(id)?;
+    Some(match tab.page {
+        Page::HostGroup(_) => SourceId::Group(id),
+        _ => SourceId::Pane(tab.pane_id()?),
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadTarget {
+    origin: SourceId,
+    arrivals: Arc<BTreeSet<u64>>,
+}
+
+impl ReadTarget {
+    fn capture(inbox: &Inbox, origin: SourceId) -> Option<Self> {
+        let arrivals = inbox.unread_arrivals_matching(|target| source(target) == origin);
+        (!arrivals.is_empty()).then(|| Self {
+            origin,
+            arrivals: Arc::new(arrivals),
+        })
+    }
+
+    fn acknowledge(&self, inbox: &Inbox, current: Option<SourceId>) {
+        if current == Some(self.origin) {
+            inbox.mark_notices_read(|row| {
+                self.arrivals.contains(&row.arrival_id()) && source(row.target) == self.origin
+            });
+        }
     }
 }
 
@@ -63,11 +96,7 @@ fn destinations(tabs: &Tabs<AppTab>, unread: Vec<NoticeTarget>) -> Destinations 
         .iter()
         .chain(&order[..index])
         .filter_map(|&to| {
-            let tab = tabs.get(to)?;
-            let source = match tab.page {
-                Page::HostGroup(_) => SourceId::Group(to),
-                _ => SourceId::Pane(tab.pane_id()?),
-            };
+            let source = source_for(tabs, to)?;
             sources.contains(&source).then_some(FocusTarget {
                 from,
                 from_session,
@@ -83,6 +112,19 @@ fn destinations(tabs: &Tabs<AppTab>, unread: Vec<NoticeTarget>) -> Destinations 
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn unread_source(&self) -> Option<ReadTarget> {
+        ReadTarget::capture(&self.inbox, source_for(&self.tabs, self.tabs.active_id()?)?)
+    }
+
+    pub(in crate::app) fn mark_source_read(&self, target: ReadTarget) {
+        target.acknowledge(
+            &self.inbox,
+            self.tabs
+                .active_id()
+                .and_then(|id| source_for(&self.tabs, id)),
+        );
+    }
+
     pub(in crate::app) fn unread_destinations(&self) -> Destinations {
         destinations(&self.tabs, self.inbox.unread_targets())
     }
@@ -160,6 +202,30 @@ mod tests {
         assert_ne!(updated, targets.next);
         *tabs.get_mut(second).unwrap() = terminal();
         assert_ne!(destinations(&tabs, vec![replacement]).next, updated);
+    }
+
+    #[test]
+    fn source_acknowledgement_checks_focus_and_only_reads_the_original_arrivals() {
+        let inbox = Inbox::new(|| {});
+        let group = SourceId::Group(17);
+        assert!(ReadTarget::capture(&inbox, group).is_none());
+        inbox.group_health_watch_needs_attention(17, 1, "West", "Alert");
+        inbox.group_connections_finished(17, 2, "West", vec![]);
+        inbox.group_health_watch_needs_attention(18, 1, "East", "Alert");
+        let offered = ReadTarget::capture(&inbox, group).unwrap();
+        inbox.group_health_watch_needs_attention(17, 3, "West", "New arrival");
+        offered.acknowledge(&inbox, Some(SourceId::Pane(17)));
+        assert_eq!(inbox.unread_count(), 4);
+        offered.acknowledge(&inbox, Some(group));
+        assert_eq!(inbox.unread_count(), 2);
+        assert_eq!(
+            inbox
+                .rows()
+                .iter()
+                .map(|row| row.unread)
+                .collect::<Vec<_>>(),
+            [true, true, false, false]
+        );
     }
 
     #[test]

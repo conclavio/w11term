@@ -569,6 +569,22 @@ impl Inbox {
             .collect()
     }
 
+    /// Capture only identifiers for a pending acknowledgement. The predicate
+    /// runs while locked and newer notices must stay unread.
+    pub fn unread_arrivals_matching(
+        &self,
+        mut includes: impl FnMut(NoticeTarget) -> bool,
+    ) -> std::collections::BTreeSet<u64> {
+        self.state
+            .lock()
+            .unwrap()
+            .rows
+            .iter()
+            .filter(|row| row.unread && includes(row.target))
+            .map(Notice::arrival_id)
+            .collect()
+    }
+
     pub fn command_link(&self, pane: u64, sequence: u64) -> Option<CommandLink> {
         self.state
             .lock()

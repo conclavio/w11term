@@ -6,7 +6,7 @@ mod filter;
 mod group_output;
 mod navigation;
 pub(super) mod output;
-pub(super) use navigation::FocusTarget;
+pub(super) use navigation::{FocusTarget, ReadTarget};
 
 pub(super) const LONG_COMMANDS: &str = "Notify for long commands";
 
