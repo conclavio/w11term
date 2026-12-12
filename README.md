@@ -176,6 +176,8 @@ When titles match, the strip shows their positions, for example `2 · PowerShell
 
 Hold **Ctrl** and press **Tab** or **Shift+Tab** to look through tabs in this window. Use Up and Down to move one row, Page Up and Page Down to move one visible page, or Home and End to jump to the first or last choice. Release Ctrl to switch or press Escape to stay put.
 
+To go straight to tab 10, press **Ctrl+Tab**, keep holding **Ctrl**, type **10**, then release **Ctrl**. Use the number row or keypad. Backspace corrects a digit. If the number doesn't match a tab, releasing Ctrl leaves you where you started.
+
 The highlighted row stays in view as you cycle. Row numbers follow the tab strip even in most-recently-used order. Each terminal shows its focused pane’s SSH destination or shell and reported folder when available. In short windows, hover over a row for those details.
 
 The tooltip and Windows UI Automation help text identify the original SSH destination or local shell even when you rename the tab. For a split tab, the last focused pane comes first, followed by up to three other panes.
@@ -1926,7 +1928,7 @@ Use **Batch budget actions → Check budgets…** in Diagnostics or `w11term-cli
 
 | Input | Behavior |
 | --- | --- |
-| Ctrl+Tab / Ctrl+Shift+Tab | Open/cycle the tab switcher; release Ctrl to commit; Escape cancels |
+| Ctrl+Tab / Ctrl+Shift+Tab | Cycle through tabs or type a tab number. Release Ctrl to switch or press Escape to cancel |
 | Ctrl+Shift+T | Open another tab using the startup connection or terminal lab |
 | Ctrl+Shift+W | Close the selected tab |
 | Ctrl+Alt+1 through Ctrl+Alt+9 | Select a tab by its position |

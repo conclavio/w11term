@@ -207,6 +207,8 @@ pub enum SwitchJump {
     Last,
     PageUp,
     PageDown,
+    Digit(u8),
+    Backspace,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1980,12 +1982,26 @@ impl State {
                     (_, 0x23) => Some(Shortcut::SwitchJump(SwitchJump::Last)),
                     (_, 0x21) => Some(Shortcut::SwitchJump(SwitchJump::PageUp)),
                     (_, 0x22) => Some(Shortcut::SwitchJump(SwitchJump::PageDown)),
+                    (_, 0x30..=0x39) => {
+                        Some(Shortcut::SwitchJump(SwitchJump::Digit((vk - 0x30) as u8)))
+                    }
+                    (_, 0x60..=0x69) => {
+                        Some(Shortcut::SwitchJump(SwitchJump::Digit((vk - 0x60) as u8)))
+                    }
+                    (_, 0x08) => Some(Shortcut::SwitchJump(SwitchJump::Backspace)),
                     (_, 0x1b) => Some(Shortcut::CancelTab),
                     (_, 0x0d) => Some(Shortcut::CommitTab),
                     _ => None,
                 };
                 if let Some(shortcut) = shortcut {
                     self.swallowed.insert(slot);
+                    if matches!(
+                        shortcut,
+                        Shortcut::SwitchJump(SwitchJump::Digit(_) | SwitchJump::Backspace)
+                    ) && message.lParam.0 & (1 << 30) != 0
+                    {
+                        return true;
+                    }
                     if matches!(shortcut, Shortcut::CancelTab | Shortcut::CommitTab) {
                         self.switcher = false;
                     }
@@ -3108,6 +3124,17 @@ mod tests {
                 expected.push(Shortcut::SwitchJump(jump));
             }
             assert!(state.handle(&find_key(WM_KEYUP, vk, scan, false)));
+        }
+        for (vk, scan, jump) in [
+            (0x31, 0x02, SwitchJump::Digit(1)),
+            (0x60, 0x52, SwitchJump::Digit(0)),
+            (0x08, 0x0e, SwitchJump::Backspace),
+        ] {
+            for repeated in [false, true] {
+                assert!(state.handle(&find_key(WM_KEYDOWN, vk, scan, repeated)));
+            }
+            assert!(state.handle(&find_key(WM_KEYUP, vk, scan, false)));
+            expected.push(Shortcut::SwitchJump(jump));
         }
         unsafe { SetKeyboardState(&[0; 256]).unwrap() };
         assert!(state.handle(&find_key(WM_KEYUP, 0x11, 0x1d, false)));

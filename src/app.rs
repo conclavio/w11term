@@ -2642,8 +2642,9 @@ impl TerminalApp {
     fn finish_switcher(&mut self, commit: bool, context: &ComponentContext<Self>) {
         if let Some(switcher) = self.switcher.take()
             && commit
+            && let Some(target) = switcher.target(&self.tabs)
         {
-            self.select_switched_group(switcher.selected(), context);
+            self.select_switched_group(target, context);
         }
         self.keyboard.set_switcher(false);
     }

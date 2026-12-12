@@ -372,6 +372,9 @@ impl<T> Tabs<T> {
         let id = self.active_group?;
         self.groups.iter().position(|g| g.id == id)
     }
+    pub fn group_at(&self, index: usize) -> Option<TabId> {
+        self.groups.get(index).map(|group| group.id)
+    }
     pub fn active_layout(&self) -> Option<&Layout> {
         Some(&self.groups.get(self.active_index()?)?.layout)
     }
@@ -923,10 +926,10 @@ impl<T> Tabs<T> {
         true
     }
     pub fn select_index(&mut self, index: usize) -> bool {
-        let Some(group) = self.groups.get(index) else {
+        let Some(group) = self.group_at(index) else {
             return false;
         };
-        self.active_group = Some(group.id);
+        self.active_group = Some(group);
         true
     }
     pub fn cycle(&mut self, offset: isize) {
