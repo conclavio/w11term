@@ -198,9 +198,35 @@ impl Form<'_> {
     }
 
     fn destination(&self) -> View {
-        let draft = self.draft;
+        let Self { id, context, draft } = *self;
+        let name = self.field(Field::Name, "Profile name", &draft.name, "My server");
+        let name = if matches!(draft.origin, DraftOrigin::New) {
+            let save = Button::new()
+                .grid_column(1)
+                .vertical_alignment(VerticalAlignment::Bottom)
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .automation_name("Save profile without connecting")
+                .is_enabled(draft.save_blocker().is_none())
+                .on_click(context.callback(move |_| Message::SaveProfileOnly(id)))
+                .content(
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(6.0)
+                        .children((
+                            FontIcon::new().glyph("\u{e74e}"),
+                            TextBlock::new().text("Save"),
+                        )),
+                )
+                .tooltip_with(title_tools::below("Save profile without connecting"));
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Pixel(96.0)])
+                .column_spacing(12.0)
+                .children((name, save))
+        } else {
+            name
+        };
         StackPanel::new().spacing(10.0).children((
-            self.field(Field::Name, "Profile name", &draft.name, "My server"),
+            name,
             Grid::new()
                 .columns([GridLength::STAR, GridLength::Pixel(96.0)])
                 .column_spacing(12.0)

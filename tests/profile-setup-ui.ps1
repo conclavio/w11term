@@ -10,6 +10,7 @@ $peer = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'p
 $button = [System.Windows.Automation.ControlType]::Button
 $combo = [System.Windows.Automation.ControlType]::ComboBox
 $edit = [System.Windows.Automation.ControlType]::Edit
+$saveOnly = 'Save profile without connecting'
 
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
@@ -27,6 +28,10 @@ function Set-Field([string]$Name, [string]$Text) {
     }
 }
 function Wait-Actions([bool]$Enabled) {
+    $null = Wait-Until "save only enabled=$Enabled even when scrolled away" {
+        $item = Find-Element $saveOnly $button
+        $item -and $item.Current.IsEnabled -eq $Enabled
+    }
     foreach ($name in 'Save and connect','Connect without saving') {
         $null = Wait-Until "visible '$name' enabled=$Enabled" {
             $item = Find-Element $name $button -Visible
@@ -43,6 +48,12 @@ try {
         $null = Wait-Until "visible '$name' before scrolling" { Find-Element $name $edit -Visible }
     }
     $null = Wait-Until 'authentication before scrolling' { Find-Element 'Authentication' $combo -Visible }
+    $null = Wait-Until 'save without connecting beside the name' {
+        $item = Find-Element $saveOnly $button -Visible
+        $name = Find-Element 'Profile name' $edit -Visible
+        $item -and $name -and $item.Current.BoundingRectangle.Left -ge $name.Current.BoundingRectangle.Right -and
+            [Math]::Abs($item.Current.BoundingRectangle.Bottom - $name.Current.BoundingRectangle.Bottom) -lt 4
+    }
     $null = Wait-Until 'test connection before scrolling' { Find-Element 'Test connection' $button -Visible }
     Wait-Actions $true
     foreach ($name in 'Connection settings','Terminal and appearance','Device key','Game and sound','SSH jump hosts') {
@@ -173,6 +184,43 @@ try {
             throw "Testing the $user draft modified the profile catalog"
         }
     }
+    Click 'Save profile changes'
+    $null = Wait-Until 'saving a tested copy replaces the login result' {
+        (Find-Element 'Changes saved.' -Visible) -and !(Find-Element $expected)
+    }
+
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    try {
+        $original = [IO.File]::ReadAllText($profiles)
+        $sessions = @((Control @('list')).sessions).Count
+        Invoke-Button (Get-NativeMenuAction 'New tab' ('New Profile' + [char]0x2026))
+        $null = Wait-Until 'new profile is ready for offline entry' { Find-Element $saveOnly $button -Visible }
+        Set-Field 'Profile name' 'New test profile'
+        Set-Field 'Host' '127.0.0.1'
+        Set-Field 'Port' $listener.LocalEndpoint.Port
+        Set-Field 'User' 'offline'
+        Select-NativeComboItem 'Authentication' 'None (keyless server)' -Close
+        Click $saveOnly
+        $null = Wait-Until 'saving offline refuses an existing name' {
+            Find-Element 'Profile New test profile already exists' -Visible
+        }
+        if ([IO.File]::ReadAllText($profiles) -cne $original) { throw 'An offline save replaced an existing profile' }
+        Set-Field 'Profile name' 'Offline profile'
+        Click $saveOnly
+        $null = Wait-Until 'saving keeps the editor open on the stored profile' {
+            (Find-Element 'Changes saved.' -Visible) -and (Find-Element 'Save profile changes' $button -Visible) -and
+                !(Find-Element $saveOnly $button)
+        }
+        Set-Field 'User' 'corrected'
+        Click 'Save profile changes'
+        $null = Wait-Until 'subsequent changes update the same profile' { Find-Element 'Changes saved.' -Visible }
+        $stored = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'Offline profile'
+        if ($stored.user -cne 'corrected' -or $stored.port -ne $listener.LocalEndpoint.Port -or
+            @((Control @('list')).sessions).Count -ne $sessions -or $listener.Pending()) {
+            throw 'Saving offline lost the form values, created a pane or contacted the server'
+        }
+    } finally { $listener.Stop() }
 } finally {
     Close-FixtureApp $app
 }
