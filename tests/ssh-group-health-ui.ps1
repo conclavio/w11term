@@ -88,39 +88,60 @@ function Set-WatchComparisonOption([string]$Name, [bool]$Enabled) {
 
 function Wait-WatchComparisonHosts([string]$Stage, [int]$Total, [string[]]$Titles) {
     $countLabel = "Showing $($Titles.Count) of $Total hosts"
+    $scope = [System.Windows.Automation.TreeScope]::Descendants
+    $visibleButtons = [System.Windows.Automation.AndCondition]::new(
+        [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button),
+        [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false))
+    $actions = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    foreach ($title in $Titles) { $actions.Add("Compare watch history for $title", $title) }
     $scan = @{
         panel = $null
         seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-        direction = 1
+        direction = -1
+        target = 100.0
         position = 'not measured'
+        visits = 0
     }
     $probe = {
         try {
             $count = Find-Element $countLabel $text
             if (!$count) { return }
-            # WinUI can realize only one row at a time. The count and distinct identities prove the full set.
-            foreach ($title in $Titles) {
-                if (Find-Element "Compare watch history for $title" $button -Visible) {
-                    $null = $scan.seen.Add($title)
+            # The virtual host rows are the last content, below a tall policy summary.
+            # Jump straight there, then let WinUI arrange the viewport before probing it.
+            if (!$scan.panel) {
+                $scan.panel = Find-NativeVerticalScroll $count
+                if ($scan.panel) {
+                    $scan.panel.SetScrollPercent(-1, $scan.target)
+                    return
+                }
+            }
+            # Read one viewport at a time. Looking up each absent row separately
+            # also searches every flyout and can miss an entire scroll transition.
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+            foreach ($item in $root.FindAll($scope, $visibleButtons)) {
+                $name = $item.Current.Name
+                if ($actions.ContainsKey($name)) {
+                    $null = $scan.seen.Add($actions[$name])
                 }
             }
             if ($scan.seen.Count -eq $Titles.Count) {
                 if ($scan.panel) { $scan.panel.SetScrollPercent(-1, 0) }
                 return $true
             }
-            if (!$scan.panel -or !$scan.panel.Current.VerticallyScrollable) {
-                $scan.panel = Find-NativeVerticalScroll $count
-                if (!$scan.panel) { return }
-            }
-            # Start near the filter. Overlap viewports and reverse at each end
-            # so a row realized after we passed its position gets another look.
+            if (!$scan.panel) { return }
             $current = $scan.panel.Current
             $scan.position = $current.VerticalScrollPercent
-            if ($scan.position -ge 100) { $scan.direction = -1 }
-            if ($scan.position -le 0) { $scan.direction = 1 }
-            $step = $scan.direction * $current.VerticalViewSize / 2.0
-            $next = [Math]::Min(100.0, [Math]::Max(0.0, $scan.position + $step))
-            $scan.panel.SetScrollPercent(-1, $next)
+            # Take two readings at each stop. Advance from the requested target
+            # so an intermediate animation position cannot keep us on one row.
+            if (++$scan.visits -lt 2) { return }
+            $scan.visits = 0
+            if ($scan.target -ge 100) { $scan.direction = -1 }
+            if ($scan.target -le 0) { $scan.direction = 1 }
+            $step = $scan.direction * [Math]::Max(1.0, $current.VerticalViewSize / 2.0)
+            $scan.target = [Math]::Min(100.0, [Math]::Max(0.0, $scan.target + $step))
+            $scan.panel.SetScrollPercent(-1, $scan.target)
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
             $scan.panel = $null
@@ -130,7 +151,7 @@ function Wait-WatchComparisonHosts([string]$Stage, [int]$Total, [string[]]$Title
         $null = Wait-Until $Stage $probe
     } catch {
         $missing = @($Titles | Where-Object { !$scan.seen.Contains($_) })
-        throw "$_ Expected '$countLabel'. Did not see $($missing -join ', '). Last scroll position was $($scan.position)."
+        throw "$_ Expected '$countLabel'. Did not see $($missing -join ', '). Last scroll position was $($scan.position), target $($scan.target)."
     }
 }
 
