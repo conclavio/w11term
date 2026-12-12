@@ -188,7 +188,7 @@ For a longer list of hosts, turn on **Settings → Interaction → Show tab side
 
 Open **Tabs** at the top of the sidebar to change its width, **Expand all split tabs** or **Collapse all split tabs**. The two actions also appear in the command palette and accept optional shortcuts under **Settings → Keyboard**. They leave focus and zoom in place. Newly split tabs start collapsed.
 
-The sidebar flags SSH sessions that are connecting, retrying or offline. A collapsed split tab counts pending and offline connections even when its focused pane is local PowerShell. Expand it to see each affected pane’s state. The label clears when SSH connects.
+The sidebar shows when SSH needs a host-key decision, sign-in or key passphrase. A collapsed split tab counts these prompts first, separately from offline or connecting panes, even when PowerShell has focus. Expand it to see each affected pane’s state. The label clears when SSH connects.
 
 Expand a split tab with its chevron to see each pane’s name and destination in layout order. You can inspect a background tab without leaving the current shell. Select a pane to focus it directly. Right-click a pane and choose **Zoom pane** to fill the tab with it, even from a background tab. Selecting another pane keeps it zoomed. Choose **Restore panes** on the zoomed row to return to the split layout. Use **Rename pane…** on any row to label a shell without switching to it. **Use default** clears that label. Collapsing the list leaves the split layout alone.
 

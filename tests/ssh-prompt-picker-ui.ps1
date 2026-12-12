@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 $keymap.shortcuts.find_ssh_prompts = 'F13'
+$keymap.interaction = @{tabSidebar=$true; restoreWindowOnTabSwitch=$false}
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 $edit = [System.Windows.Automation.ControlType]::Edit
 
@@ -10,6 +11,12 @@ function Wait-PromptSearch {
     $query = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
     $null = Wait-Until 'the live SSH prompt query' { $query.Current.Value.Trim() -ceq 'ssh:prompt' }
     return $query
+}
+function Wait-SidebarStatus([string]$Row, [string]$Expected) {
+    $null = Wait-Until "$Row reports '$Expected'" {
+        $item = Find-Element $Row $button -Visible
+        $item -and $item.Current.ItemStatus -ceq $Expected
+    }
 }
 function Cancel-Login([int]$Pane, [string]$Accept) {
     Wait-Focus $Pane
@@ -31,6 +38,9 @@ try {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $local = (Wait-Until 'local PowerShell' { Sessions | Where-Object label -eq 'Local shell' }).id
     Wait-Text $local 'PS '
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $scale = [FixtureMessages]::GetDpiForWindow($window) / 96.0
+    $root.GetCurrentPattern([System.Windows.Automation.TransformPattern]::Pattern).Resize(1130 * $scale, 520 * $scale)
     Run-Palette 'Find SSH prompts    F13' -Enter
     $query = Wait-PromptSearch
     $trust = (Control @('open','--profile','Trust host')).pane
@@ -38,13 +48,26 @@ try {
         $rows = @(Get-PickerRows)
         $rows.Count -eq 1 -and $rows[0].Contains('Trust host') -and $rows[0].Contains('SSH host key required')
     }
-    $login = (Control @('open','--profile','Password host')).pane
+    $trustRow = "Sidebar tab 2 $([char]0xb7) Trust host"
+    Wait-SidebarStatus $trustRow 'SSH host key required'
+    $login = (Control @('split-pane','--pane',"$trust",'--profile','Password host','--axis','columns')).pane
     $null = Wait-Until 'both prompts appear without displaying either dialog' {
         $rows = @(Get-PickerRows)
         $rows.Count -eq 2 -and $rows[1].Contains('Password host') -and $rows[1].Contains('SSH sign-in required') -and
             !(Find-Element 'Sign in' $button) -and !(Find-Element 'Accept and save' $button)
     }
     Wait-Focus $local
+    Press-Key 27
+    $null = Wait-Until 'close the picker to inspect the sidebar' { !(Find-Element 'Find pane' $edit) }
+    Wait-SidebarStatus $trustRow '2 SSH prompts'
+    Invoke-Button (Wait-Until 'expand the background logins' { Find-Element 'Show 2 panes in tab 2' $button -Visible })
+    $trustPane = "Sidebar pane $trust $([char]0xb7) Trust host"
+    $loginPane = "Sidebar pane $login $([char]0xb7) Password host"
+    Wait-SidebarStatus $trustPane 'Last focused, SSH host key required'
+    Wait-SidebarStatus $loginPane 'SSH sign-in required'
+    Wait-Focus $local
+    Press-Key 0x7c
+    $query = Wait-PromptSearch
     $query.SetValue('ssh:prompt sign-in')
     $null = Wait-Until 'sign-in filter chooses the password prompt' {
         $rows = @(Get-PickerRows)
@@ -64,6 +87,12 @@ try {
     Cancel-Login $trust 'Accept and save'
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
+    foreach ($row in @($loginPane, $trustPane)) {
+        $null = Wait-Until "$row clears its prompt on cancellation" {
+            $item = Find-Element $row $button -Visible
+            $item -and $item.Current.ItemStatus -notmatch 'required'
+        }
+    }
     Press-Key 0x7c
     $null = Wait-PromptSearch
     if (@(Get-PickerRows).Count) { throw 'Cancelled prompts remained in search' }
