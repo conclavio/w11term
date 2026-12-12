@@ -519,7 +519,7 @@ try {
     $path = Wait-Until 'path for the active SSH connection' { Find-Element 'Remote log path' }
     $path.GetCurrentPattern($value).SetValue('/shell directory/')
     $null = Wait-Until 'reject a folder with no filename' {
-        (Find-Element 'Include the log filename') -and !(Find-Element 'Open log' $button).Current.IsEnabled
+        (Find-Element 'Include the filename') -and !(Find-Element 'Open log' $button).Current.IsEnabled
     }
     $path.GetCurrentPattern($value).SetValue($direct)
     Click 'Open log'

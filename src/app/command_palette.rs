@@ -1,5 +1,6 @@
 use super::*;
 use diagnostics::DeploymentInput;
+use file_drawer::DocumentView;
 use file_drawer::folder_picker::{FolderSource, Scope as SftpFolderScope};
 use host_groups::WindowRunScope;
 use w11term::diagnostic_text::approval_multiline_text;
@@ -258,7 +259,7 @@ pub enum CommandId {
     UnavailablePin(w11term::palette_pins::Entry),
     FindSftpFolder(SftpFolderScope, Option<clipboard_paste::Origin>),
     OpenSftpFolder(clipboard_paste::Origin, FolderSource, String),
-    OpenSftpLog(Option<clipboard_paste::Origin>),
+    OpenSftpDocument(DocumentView, Option<clipboard_paste::Origin>),
     FindSavedSftpCopies(Option<clipboard_paste::Origin>),
     RecoverOfflineSftpCopies,
     ResumeDraft(TabId, close_review::Draft),
@@ -1285,13 +1286,18 @@ impl TerminalApp {
             enabled: pane.is_some() && self.export.pending.is_none(),
         });
         let frame = live.map(|tab| tab.session.frames.load());
-        let log_origin = self.sftp_log_origin();
-        rows.push(Row {
-            id: CommandId::OpenSftpLog(log_origin),
-            label: "Open SFTP log…".into(),
-            chord: String::new(),
-            enabled: log_origin.is_some(),
-        });
+        let document_origin = self.sftp_document_origin();
+        for (view, label) in [
+            (DocumentView::Text, "Preview SFTP file…"),
+            (DocumentView::Log, "Open SFTP log…"),
+        ] {
+            rows.push(Row {
+                id: CommandId::OpenSftpDocument(view, document_origin),
+                label: label.into(),
+                chord: String::new(),
+                enabled: document_origin.is_some(),
+            });
+        }
         for scope in [
             SftpFolderScope::RecentLogs,
             SftpFolderScope::Bookmarks,
@@ -2016,10 +2022,16 @@ impl TerminalApp {
                 ))
             }
             CommandId::FindSftpFolder(_, None) | CommandId::OpenSftpFolder(..) => return,
-            CommandId::OpenSftpLog(Some(origin)) if self.sftp_log_origin() == Some(origin) => {
-                Message::Files(FileAction::OpenLogPath(origin.pane, origin.connection))
+            CommandId::OpenSftpDocument(view, Some(origin))
+                if self.sftp_document_origin() == Some(origin) =>
+            {
+                Message::Files(FileAction::OpenFilePath(
+                    origin.pane,
+                    origin.connection,
+                    view,
+                ))
             }
-            CommandId::OpenSftpLog(_) => return,
+            CommandId::OpenSftpDocument(..) => return,
             CommandId::FindSavedSftpCopies(Some(origin))
                 if self.sftp_saved_copy_origin() == Some(origin) =>
             {

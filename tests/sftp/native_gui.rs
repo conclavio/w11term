@@ -8245,8 +8245,8 @@ async fn native_sftp_log_selection_reviews_the_path_and_line_before_reading() {
         .collect();
     assert_eq!(
         dirs,
-        ["/shell directory/src"],
-        "cancel must not open a folder"
+        ["/shell directory/src", "/shell directory/src"],
+        "only the confirmed file preview and log should open a folder"
     );
     assert!(
         fs::read(input).unwrap().is_empty(),

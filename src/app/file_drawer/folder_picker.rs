@@ -103,7 +103,7 @@ impl TerminalApp {
         Some((tab, origin))
     }
 
-    pub(in crate::app) fn sftp_log_origin(&self) -> Option<clipboard_paste::Origin> {
+    pub(in crate::app) fn sftp_document_origin(&self) -> Option<clipboard_paste::Origin> {
         self.sftp_folder_context().map(|(_, origin)| origin)
     }
 

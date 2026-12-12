@@ -30,7 +30,7 @@ impl FolderHistory {
     pub(super) fn opened_log(&mut self, path: &str) {
         // Keep only absolute, unambiguous paths the log dialog can reopen literally.
         if w11term::profiles::bookmark_directory(path) == Some(path)
-            && super::log_path(path, None).as_deref().ok() == Some(path)
+            && super::document_path(path, None).as_deref().ok() == Some(path)
         {
             remember(&mut self.logs, path);
         }
