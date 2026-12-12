@@ -109,17 +109,32 @@ function Wait-WatchComparisonHosts([string]$Stage, [int]$Total, [string[]]$Title
         }
     }
     foreach ($title in $Titles) {
-        $search = @{ scroll = $null }
-        $null = Wait-Until "$Stage, scroll to $title" {
+        # The host actions follow a variable-height policy summary. Starting
+        # at the bottom avoids spending the timeout on small line increments.
+        $search = @{ panel = $null; next = 100.0; clock = [Diagnostics.Stopwatch]::new(); last = 'no row' }
+        try { $null = Wait-Until "$Stage, scroll to $title" {
             try {
                 $row = Find-Element "$prefix$title" $button
-                if ($row -and $row.Current.IsEnabled -and !$row.Current.IsOffscreen) { return $true }
-                Move-NativeControlIntoView $row $search
+                if (!$row) { $search.last = 'row missing'; return }
+                if (!$row.Current.IsEnabled) { $search.last = 'action disabled'; return }
+                if (!$row.Current.IsOffscreen) { return $true }
+                if (!$search.panel) { $search.panel = Find-NativeVerticalScroll $row }
+                if (!$search.panel) { $search.last = 'no scrollable parent'; return }
+                $view = $search.panel.Current.VerticalViewSize
+                $search.last = "offscreen at $($search.panel.Current.VerticalScrollPercent)% with $view% visible"
+                if ($search.clock.IsRunning -and $search.clock.ElapsedMilliseconds -lt 200) { return }
+                $search.panel.SetScrollPercent([System.Windows.Automation.ScrollPattern]::NoScroll, $search.next)
+                # Overlap successive viewports and revisit the end if WinUI
+                # finished arranging the shorter filtered list during our scan.
+                $step = [Math]::Max(1.0, $view / 2.0)
+                $search.next = if ($search.next -eq 0) { 100.0 } else { [Math]::Max(0.0, $search.next - $step) }
+                $search.clock.Restart()
             } catch {
                 if (!(Test-RetiredNativeProvider $_)) { throw }
-                $search.scroll = $null
+                $search.panel = $null
+                $search.next = 100.0
             }
-        }
+        } } catch { throw "$_ Last observation was $($search.last)" }
     }
     $panel = Find-NativeVerticalScroll (Find-Element $countLabel $text)
     if ($panel) { $panel.SetScrollPercent(-1, 0) }
