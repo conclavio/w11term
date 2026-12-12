@@ -219,7 +219,7 @@ function Wait-RemotePreview([IntPtr]$Hwnd, [string]$Marker, [long]$WindowId) {
     }
 }
 
-function Open-WindowTextSearch([IntPtr]$Hwnd, [int]$LocalPane, [int]$RemotePane, [long]$RemoteWindow) {
+function Open-WindowTextSearch([IntPtr]$Hwnd, [int]$LocalPane, [int]$RemotePane, [long]$RemoteWindow, [int]$LocalHits = 1) {
     Use-Window $Hwnd
     $window = $Hwnd
     Press-Key 0x73 # F4, fixture Find in all panes shortcut
@@ -227,7 +227,7 @@ function Open-WindowTextSearch([IntPtr]$Hwnd, [int]$LocalPane, [int]$RemotePane,
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('fleet needle')
     $null = Wait-Until 'local PowerShell text and hidden sibling SSH history in order' {
         $rows = @(Get-PickerRows)
-        $rows.Count -eq 2 -and $rows[0] -like "Pane $LocalPane *1 match*local fleet needle*" -and
+        $rows.Count -eq 2 -and $rows[0] -like "Pane $LocalPane *$LocalHits match*local fleet needle*" -and
             $rows[1] -like "Pane $RemotePane *Window $RemoteWindow*1 match*old fleet needle*"
     }
 }
@@ -2782,6 +2782,16 @@ try {
 
         Open-WindowTextSearch $origin $anchor.id $ssh.id $newOwner
         Press-Key 40
+        Send-Line $anchor.id 'Write-Output ("updated fleet" + " needle")'
+        Expect-Text $anchor.id 'updated fleet needle'
+        Press-Key 0x74 # F5, then repeat before the debounced search completes.
+        Press-Key 0x74
+        $null = Wait-Until 'refresh includes later local output alongside the selected sibling' {
+            $rows = @(Get-PickerRows)
+            $rows.Count -eq 2 -and $rows[0] -like "Pane $($anchor.id) *2 matches*" -and
+                $rows[1] -like "Pane $($ssh.id) *old fleet needle*"
+        }
+        if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Refresh activated the sibling' }
         Press-Key 13
         Expect-Focus $destination $ssh.id 'Reveal restores the other window and selects the SSH pane'
         $window = $destination
@@ -2805,7 +2815,7 @@ try {
             }
         }
 
-        Open-WindowTextSearch $origin $anchor.id $ssh.id $newOwner
+        Open-WindowTextSearch $origin $anchor.id $ssh.id $newOwner -LocalHits 2
         Close-FixtureWindow $destination
         $null = Wait-Until 'the matched sibling window closes' { [TabFixtureWindows]::OwnedBy($app.Id) -notcontains $destination }
         $window = $origin

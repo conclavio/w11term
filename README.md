@@ -156,7 +156,9 @@ Use the scope selector or press **F7** to cycle through **All windows**, **This 
 
 **This SSH login** searches the retained text of shells sharing your connection across tabs and windows. Separate logins to the same address stay out of the results. If a shell disconnects, its old match won’t switch you to a replacement session. Use **Refresh** to search the current set of shells.
 
-Results show the text present when you searched. Use **Refresh** to include later output. Turn on **Match case** for case-sensitive matching or **Regex** for a regular expression. Both choices carry over to the selected pane’s Find bar. Queries accept up to 4,096 UTF-8 bytes, and results show `10,000+` when a pane contains additional matches. Regex search skips logical lines larger than 64 KiB and flags panes with incomplete results.
+Press **F5** or choose **Refresh** to include later output. The same pane stays highlighted if it still matches, even if its position changes. Otherwise the first remaining result is selected. Refresh leaves the terminal views alone until you open a result.
+
+Turn on **Match case** for case-sensitive matching or **Regex** for a regular expression. Both choices carry over to the selected pane’s Find bar. Queries accept up to 4,096 UTF-8 bytes, and results show `10,000+` when a pane contains additional matches. Regex search skips logical lines larger than 64 KiB and flags panes with incomplete results.
 
 The native WinUI tab strip sits in the title bar. Click **+** to open a profile in a new tab. **+** and **More** stay in the toolbar beside the window controls as tabs fill the strip. The other toolbar icons toggle SFTP files in an SSH pane, open **Pane layout**, open scrollback Find, and open the command palette or Attention inbox. When space gets tight, **Terminal tools** groups SFTP, pane layout, Find, and the command palette beside the inbox. **More** (the ellipsis) includes those commands alongside Workspaces, SSH host groups, SFTP transfers, Attention inbox, and Settings.
 
