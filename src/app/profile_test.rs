@@ -1,16 +1,35 @@
 //! A single, cancellable SSH authentication attempt for an unsaved profile.
 use super::*;
-use tokio::sync::oneshot;
+use std::sync::{Mutex, mpsc::SyncSender};
+use tokio::sync::{mpsc, oneshot};
 use w11term::prompts::{Prompt, Prompts};
+use w11term::ssh::{ConnectionProgress, Event};
+
+// One pending update per attempt. Fast jumps replace the previous step
+// without filling the window's work queue ahead of an authentication prompt.
+#[derive(Clone, Default)]
+struct LatestStep(Arc<Mutex<Option<Arc<ConnectionProgress>>>>);
+
+impl LatestStep {
+    fn publish(&self, id: TabId, step: Arc<ConnectionProgress>, wake: &SyncSender<UiWork>) {
+        let mut pending = self.0.lock().unwrap();
+        if pending.is_none() && wake.try_send(UiWork::ProfileTestChanged(id)).is_err() {
+            return;
+        }
+        *pending = Some(step);
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Running {
     token: Arc<()>,
+    latest: LatestStep,
     // Only the editor owns the sender. Dropping the draft also stops the attempt.
     _cancel: Arc<oneshot::Sender<()>>,
     pub(super) prompts: Prompts,
     pub(super) prompt: Option<Prompt>,
     pub(super) login: Login,
+    pub(super) status: String,
 }
 
 impl Running {
@@ -18,15 +37,21 @@ impl Running {
         let (stop, cancelled) = oneshot::channel();
         let test = Self {
             token: Arc::new(()),
+            latest: LatestStep::default(),
             _cancel: Arc::new(stop),
             prompts: Prompts::default(),
             prompt: None,
             login: Login::default(),
+            status: "Testing SSH login… Editing the connection cancels this test.".into(),
         };
         (Box::new(test), cancelled)
     }
 
-    pub(super) fn sync_prompt(&mut self) {
+    pub(super) fn sync(&mut self) {
+        if let Some(progress) = self.latest.0.lock().unwrap().take() {
+            let (action, target) = inspector::ssh_step(&progress);
+            self.status = format!("{action} · {target}\nEditing the connection cancels this test.");
+        }
         let next = self.prompts.current();
         if next.as_ref().map(|p| p.id) != self.prompt.as_ref().map(|p| p.id) {
             self.login = Login::new(next.as_ref());
@@ -87,6 +112,7 @@ impl TerminalApp {
         };
         let (test, mut cancelled) = Running::begin();
         let token = test.token.clone();
+        let latest = test.latest.clone();
         let prompts = test.prompts.clone();
         draft.testing = Some(test);
         let wake = self.profile_wake.clone();
@@ -101,7 +127,8 @@ impl TerminalApp {
                 .build()
                 .map_err(anyhow::Error::from)
                 .and_then(|runtime| runtime.block_on(async {
-                    let login = w11term::ssh::test_connection(options, prompts.clone());
+                    let (events, mut updates) = mpsc::channel(1);
+                    let login = w11term::ssh::test_connection_with_progress(options, prompts.clone(), Some(&events));
                     tokio::pin!(login);
                     loop {
                         tokio::select! {
@@ -109,8 +136,13 @@ impl TerminalApp {
                             _ = &mut cancelled => return Ok(()),
                             result = &mut login => return result,
                             _ = prompts.changed() => {
-                                wake.try_send(UiWork::ProfilePrompt(id))
+                                wake.try_send(UiWork::ProfileTestChanged(id))
                                     .map_err(|_| anyhow::anyhow!("The window is busy. Try again."))?;
+                            }
+                            Some(event) = updates.recv() => {
+                                if let Event::ConnectionProgress(progress) = event {
+                                    latest.publish(id, progress, &wake);
+                                }
                             }
                         }
                     }
@@ -123,6 +155,47 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use w11term::ssh::ConnectionStep;
+
+    #[test]
+    fn progress_keeps_the_latest_step_and_only_wakes_its_own_attempt() {
+        let (mut test, _cancelled) = Running::begin();
+        let (wake, updates) = std::sync::mpsc::sync_channel(2);
+        let mut step = ConnectionProgress {
+            step: ConnectionStep::OpeningJumpChannel,
+            user: "ops".into(),
+            host: "2001:db8::1".into(),
+            port: 2222,
+            jump: Some(2),
+        };
+        test.latest.publish(1, Arc::new(step.clone()), &wake);
+        assert!(matches!(
+            updates.try_recv(),
+            Ok(UiWork::ProfileTestChanged(1))
+        ));
+        test.sync();
+        assert!(test.status.contains("Opening tunnel"));
+        assert!(test.status.contains("Jump 2   ops@[2001:db8::1]:2222"));
+        for _ in 0..20 {
+            test.latest.publish(1, Arc::new(step.clone()), &wake);
+        }
+        step.jump = None;
+        step.step = ConnectionStep::Authenticating;
+        step.host = "app\nexample".into();
+        test.latest.publish(1, Arc::new(step), &wake);
+        assert!(matches!(
+            updates.try_recv(),
+            Ok(UiWork::ProfileTestChanged(1))
+        ));
+        assert!(updates.try_recv().is_err());
+        let (mut next, _cancelled) = Running::begin();
+        next.sync();
+        assert!(next.status.starts_with("Testing SSH login"));
+        test.sync();
+        assert!(test.status.contains("Authenticating SSH user"));
+        assert!(test.status.contains("Destination   ops@app�example:2222"));
+        assert!(!test.status.contains("Jump 2"));
+    }
 
     #[test]
     fn edits_cancel_pending_login_and_late_results_cannot_change_the_next_attempt() {

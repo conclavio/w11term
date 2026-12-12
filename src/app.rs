@@ -668,7 +668,7 @@ impl ProfileDraft {
 
     fn ssh_options(&self) -> anyhow::Result<SshOptions> {
         if let Some(reason) = self.save_blocker() {
-            anyhow::bail!(reason);
+            anyhow::bail!("{reason}");
         }
         let (host, user, port) = parse_ssh_address(&self.host, &self.user, &self.port)?;
         let authentication = ssh_authentication(
@@ -1313,7 +1313,7 @@ pub enum Field {
 }
 
 enum UiWork {
-    ProfilePrompt(TabId),
+    ProfileTestChanged(TabId),
     FolderAuthority,
     Control(w11term::control::UiRequest),
     AttentionChanged,
@@ -1533,7 +1533,7 @@ pub enum Message {
     ProfileJump(TabId, profile_jumps::Edit),
     ProfileSection(TabId, profile_form::Section, bool),
     FillProfileDestination(TabId, String),
-    ProfilePrompt(TabId),
+    ProfileTestChanged(TabId),
     TestConnection(TabId),
     CancelTest(TabId),
     TestFinished(TabId, Arc<()>, Result<(), String>),
@@ -1916,7 +1916,9 @@ impl TerminalApp {
                         .recv_timeout(Duration::from_millis(200))
                     {
                         Ok(UiWork::Control(request)) => return Message::Control(request),
-                        Ok(UiWork::ProfilePrompt(id)) => return Message::ProfilePrompt(id),
+                        Ok(UiWork::ProfileTestChanged(id)) => {
+                            return Message::ProfileTestChanged(id);
+                        }
                         Ok(UiWork::AttentionChanged) => return Message::AttentionChanged,
                         Ok(UiWork::FolderAuthority) => return Message::FolderAuthority,
                         Ok(UiWork::TextSizeChanged) => return Message::WindowsTextSizeChanged,
@@ -5978,7 +5980,7 @@ impl Component for TerminalApp {
         if matches!(
             &message,
             Message::Control(_)
-                | Message::ProfilePrompt(_)
+                | Message::ProfileTestChanged(_)
                 | Message::AttentionChanged
                 | Message::FolderAuthority
                 | Message::WindowsTextSizeChanged
@@ -8311,11 +8313,11 @@ impl Component for TerminalApp {
                     draft.finish_test(&token, result);
                 }
             }
-            Message::ProfilePrompt(id) => {
+            Message::ProfileTestChanged(id) => {
                 if let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|t| &mut t.page)
                     && let Some(test) = &mut draft.testing
                 {
-                    test.sync_prompt();
+                    test.sync();
                 }
             }
             Message::FillProfileDestination(id, reviewed) => {
