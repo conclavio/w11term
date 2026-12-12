@@ -3445,6 +3445,15 @@ impl Registry {
                 if let Some(connection) = inspection.ssh_connection {
                     report["ssh_connection"] = connection.as_json();
                 }
+                if let Some(gap) = inspection.ssh_interruption {
+                    report["ssh_interruption"] = json!({
+                        "count":gap.count,
+                        "connection_generation":gap.connection_generation,
+                        "started_unix_ms":gap.started_unix_ms,
+                        "in_progress":gap.in_progress(),
+                        "elapsed_ms":gap.elapsed_ms(),
+                    });
+                }
                 if let Some(progress) = inspection.ssh_progress {
                     report["ssh_progress"] = serde_json::to_value(progress.as_ref())?;
                 }

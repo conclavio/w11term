@@ -326,6 +326,7 @@ pub struct PaneInspection {
     pub ssh: Option<Arc<ssh::VerifiedSshRoute>>,
     pub ssh_transport: Option<Arc<ssh::SshTransport>>,
     pub ssh_connection: Option<crate::events::SshConnectionPhase>,
+    pub ssh_interruption: Option<crate::events::SshInterruption>,
     pub ssh_progress: Option<Arc<ssh::ConnectionProgress>>,
 }
 
@@ -343,7 +344,7 @@ impl PaneInspection {
             .map_or((None, None, None), |(route, transport, watch)| {
                 (Some(route), Some(transport), Some(watch))
             });
-        let ssh_connection = events.ssh_connection_phase();
+        let (ssh_connection, ssh_interruption) = events.ssh_inspection();
         let ssh_progress = match ssh_connection {
             Some(Connecting | Reconnecting { .. } | Failed(_)) => progress.cloned(),
             _ => None,
@@ -366,6 +367,7 @@ impl PaneInspection {
                 ssh: route,
                 ssh_transport,
                 ssh_connection,
+                ssh_interruption,
                 ssh_progress,
             },
             transport_watch,

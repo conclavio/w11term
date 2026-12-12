@@ -110,7 +110,8 @@ try {
     }
     $null = Wait-Until 'the connected inspector replaces progress with the verified state' {
         $m = Inspect
-        $m.ssh_connection.phase -ceq 'connected' -and !$m.ssh_progress -and (Find-Element 'SSH connection   Connected')
+        $m.ssh_connection.phase -ceq 'connected' -and !$m.ssh_progress -and !$m.ssh_interruption -and
+            (Find-Element 'SSH connection   Connected')
     }
     Set-NativeExpansion 'Verified SSH route' $true
     $null = Wait-Until 'the verified SSH key and destination match the control reply' {
@@ -201,7 +202,7 @@ try {
     Wait-Focus $localPane
     $null = Control @('wait-for-text','--pane',"$localPane",'--timeout','20','PS ')
     $localInspect = Control @('inspect','--pane',"$localPane")
-    if ($localInspect.ssh -or $localInspect.ssh_transport -or $localInspect.ssh_progress -or $localInspect.ssh_connection) {
+    if ($localInspect.ssh -or $localInspect.ssh_transport -or $localInspect.ssh_progress -or $localInspect.ssh_connection -or $localInspect.ssh_interruption) {
         throw 'PowerShell reported SSH diagnostics'
     }
     Type-Line '$inspectPid = $PID; "local-inspect-" + "ready"'
@@ -466,7 +467,16 @@ try {
             !$m.ssh -and !$m.ssh_transport -and !$m.ssh_progress -and !$m.running_command -and
             !$m.PSObject.Properties['reported_directory'] -and !(Find-Element "Reported directory   $hiddenFolder") -and
             $m.ssh_connection.phase -ceq 'failed' -and $m.ssh_connection.reason -and
+            $m.ssh_interruption.in_progress -and $m.ssh_interruption.count -eq 1 -and
+            $m.ssh_interruption.connection_generation -eq $initial.connection_generation -and
             (Find-Element 'SSH connection   Failed') -and (Find-Element $m.ssh_connection.reason)
+    }
+    $pattern = "Disconnects   1 $([char]0xb7) Offline for * s"
+    $first = Wait-Until 'inspector starts timing the SSH interruption' {
+        Get-NativeTextLabels | Where-Object { $_ -like $pattern } | Select-Object -First 1
+    }
+    $null = Wait-Until 'the offline clock advances without terminal output' {
+        Get-NativeTextLabels | Where-Object { $_ -like $pattern -and $_ -cne $first }
     }
     Assert-StaleOutput $remote $replacement.start_token
 } catch {

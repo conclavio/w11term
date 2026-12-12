@@ -133,6 +133,30 @@ pub(super) fn ssh_step(progress: &w11term::ssh::ConnectionProgress) -> (&'static
     (action, format!("{role}   {address}"))
 }
 
+fn ssh_interruption_view(gap: w11term::events::SshInterruption) -> View {
+    let timing = if gap.in_progress() {
+        format!("Offline for {} s", gap.elapsed_ms() / 1000)
+    } else {
+        format!(
+            "Last interruption {}",
+            command_history::elapsed_label(gap.elapsed_ms())
+        )
+    };
+    let line = TextBlock::new()
+        .text(format!("Disconnects   {} · {timing}", gap.count))
+        .text_wrapping(TextWrapping::Wrap);
+    if let Some(time) = command_history::timestamp_label(gap.started_unix_ms) {
+        let detail = format!(
+            "SSH connection {} ended at {time}",
+            gap.connection_generation
+        );
+        line.automation_help_text(&detail)
+            .tooltip_with(title_tools::below(detail))
+    } else {
+        line.into()
+    }
+}
+
 fn ssh_status_view(value: &PaneInspection) -> View {
     use SshConnectionPhase::*;
     let Some(phase) = &value.ssh_connection else {
@@ -173,6 +197,9 @@ fn ssh_status_view(value: &PaneInspection) -> View {
         TextBlock::new()
             .text(format!("SSH connection   {phase_label}"))
             .text_wrapping(TextWrapping::Wrap),
+        value
+            .ssh_interruption
+            .map_or_else(View::empty, ssh_interruption_view),
         step,
         if let Failed(reason) = phase {
             TextBlock::new()
@@ -274,12 +301,10 @@ fn running_command_view(command: &wezterm_term::RunningCommand) -> View {
 
 impl Inspection {
     pub(super) fn sync_running_timer(&mut self, context: &ComponentContext<TerminalApp>) {
-        if self
-            .current
-            .as_ref()
-            .and_then(|value| value.running_command.as_ref())
-            .is_none()
-        {
+        if !self.current.as_ref().is_some_and(|value| {
+            value.running_command.is_some()
+                || value.ssh_interruption.is_some_and(|gap| gap.in_progress())
+        }) {
             self.running_timer = None;
         } else if self.running_timer.is_none() {
             let sender = context.sender();
@@ -618,6 +643,7 @@ mod tests {
             ssh: None,
             ssh_transport: None,
             ssh_connection: None,
+            ssh_interruption: None,
             ssh_progress: None,
         };
         inspector.refresh(Some(observation.clone()));

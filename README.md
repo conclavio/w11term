@@ -1169,6 +1169,8 @@ Choose **More → Enter focus mode** or look up the action in the command palett
 
 Choose **More → Terminal inspector** to see the focused pane’s cell grid, text area in physical pixels, DPI, in-band resize subscription, primary or alternate screen, mouse and keyboard modes, bracketed paste and synchronized output. The panel follows focus across splits and tabs. It reads the local parser, so it can show a pending synchronized update while the terminal still displays the last committed frame. Close it with **×** or the More menu. To inspect a background pane, run `w11term-cli inspect --pane ID`. [Control protocol and example](CONTROL.md#live-pane-inspection)
 
+After an established SSH connection ends, **Disconnects** shows how many times this pane has gone offline and how long the current interruption has lasted. The clock keeps running through retries and freezes when a replacement connection succeeds. Hover over the line for the original connection number and local time. A manual disconnect counts too. This works with inbox notifications off.
+
 **Reported directory** shows the shell’s latest folder URI, including while idle. Check it when the tab tooltip has no folder. For example, a nested SSH login can report a different hostname. The inspector shows that report even when folder actions can’t use it.
 
 When shell integration reports a command start, the inspector shows the running command, its starting directory when available, and a live elapsed time. A matching directory appears only once. If the shell reports a new directory, both are shown. The control reply supplies the full shell-reported command line and its capture ID. When the command finishes, look up that ID in command history.

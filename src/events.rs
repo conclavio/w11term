@@ -41,7 +41,7 @@ pub use running_output::RunningOutputResult;
 pub(crate) use ssh_attempt::{AttemptGuard, RetryWait};
 pub use ssh_attempt::{
     PendingSshAttempt, PendingSshRetry, SshAttemptCompletion, SshAttemptOutcome,
-    SshConnectionSnapshot,
+    SshConnectionSnapshot, SshInterruption,
 };
 pub use tool_bundle::{ToolBundleSyncReport, ToolBundleSyncStatus, ToolPathSyncStatus};
 
@@ -270,6 +270,7 @@ struct State {
     connected_generation: Option<u64>,
     // Retained while offline, including after the journal rolls over.
     last_ssh_generation: u64,
+    ssh_interruption: Option<SshInterruption>,
     dotfile_sync: Option<Arc<DotfileSyncReport>>,
     tool_bundle_sync: Option<Arc<ToolBundleSyncReport>>,
     pane_process: PaneProcessState,
@@ -557,6 +558,11 @@ impl Events {
         self.state.lock().unwrap().ssh_connection_phase.clone()
     }
 
+    pub(crate) fn ssh_inspection(&self) -> (Option<SshConnectionPhase>, Option<SshInterruption>) {
+        let state = self.state.lock().unwrap();
+        (state.ssh_connection_phase.clone(), state.ssh_interruption)
+    }
+
     pub fn ssh_disconnect_notifications(&self) -> bool {
         self.state.lock().unwrap().ssh_disconnect_watch != SshDisconnectWatch::Off
     }
@@ -625,15 +631,14 @@ impl Events {
         // A connection can end with a failure or pane exit after the live
         // generation has already been cleared. Use the last published phase.
         let was_connected = state.ssh_connection_phase == Some(SshConnectionPhase::Connected);
+        let connected = phase == SshConnectionPhase::Connected;
         let mut data = phase.as_json();
-        if let Some(alert) = state
-            .ssh_disconnect_watch
-            .observe(was_connected, phase == SshConnectionPhase::Connected)
-        {
+        if let Some(alert) = state.ssh_disconnect_watch.observe(was_connected, connected) {
             data["alert"] = alert.into();
         }
         state.ssh_connection_phase = Some(phase);
-        Self::append_locked(state, "ssh-connection", data, EventLinks::default());
+        let timestamp = Self::append_locked(state, "ssh-connection", data, EventLinks::default());
+        SshInterruption::observe(state, was_connected, connected, timestamp);
         // Refresh open live searches even if the terminal produces no new
         // frame. The UI wake is independent of the program activity journal.
         if let Some((_, _, inbox)) = &state.inbox {

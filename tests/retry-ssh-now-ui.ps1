@@ -89,6 +89,9 @@ try {
         throw "Unexpected result for the disconnected text wait: $($oldScreen | ConvertTo-Json -Compress)"
     }
     $inspection = Control @('inspect','--pane',"$remote")
+    $outage = $inspection.ssh_interruption
+    if ($outage.count -ne 1 -or !$outage.in_progress -or $outage.connection_generation -ne $generation -or
+        $outage.started_unix_ms -le 0 -or $outage.elapsed_ms -lt 1000) { throw 'Retry waits lost the start of the interruption' }
     if ($inspection.ssh_connection.phase -cne 'reconnecting' -or
         $inspection.ssh_connection.attempt -ne 3 -or $inspection.ssh_progress -or $inspection.ssh) {
         throw 'The inspector retained SSH handshake or route details during the retry wait'
@@ -134,6 +137,11 @@ try {
         throw 'The previous SSH generation could still send input'
     }
     $current = $connected.result.connection_generation
+    $recovered = (Control @('inspect','--pane',"$remote")).ssh_interruption
+    if ($recovered.count -ne 1 -or $recovered.in_progress -or $recovered.connection_generation -ne $generation -or
+        $recovered.started_unix_ms -ne $outage.started_unix_ms -or $recovered.elapsed_ms -lt $outage.elapsed_ms) {
+        throw 'Recovery restarted the timer or lost the original generation'
+    }
     $late = Control @('wait-ssh-disconnected','--pane',"$remote",'--connection-generation',"$generation",'--timeout','2')
     if ($late.connection_generation -ne $generation -or $late.current_connection_generation -ne $current -or
         $late.ssh_connection.phase -cne 'connected') { throw 'A late wait missed the replacement SSH connection' }
@@ -155,6 +163,9 @@ try {
     }
     Reject-Retry $palette.ssh_retry_token
     Wait-RetryAccepted $background.ssh_retry_token
+    if ((Control @('inspect','--pane',"$remote")).ssh_interruption.elapsed_ms -ne $recovered.elapsed_ms) {
+        throw 'The interruption clock kept running after recovery'
+    }
     $output = Join-Path $State 'ssh-history.txt'
     $null = Control @('save-text','--pane',"$remote",$output)
     if (![IO.File]::ReadAllText($output).Contains('before-retry/')) { throw 'Retrying discarded terminal history' }

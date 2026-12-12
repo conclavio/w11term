@@ -460,7 +460,7 @@ fn command_status(entry: &CompletedCommand) -> String {
         .map_or_else(|| "status unknown".into(), |code| format!("exit {code}"))
 }
 
-fn elapsed_label(ms: u64) -> String {
+pub(super) fn elapsed_label(ms: u64) -> String {
     match ms {
         0 => "<1 ms".into(),
         1..=999 => format!("{ms} ms"),

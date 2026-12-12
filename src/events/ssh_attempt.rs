@@ -35,6 +35,56 @@ pub struct SshConnectionSnapshot {
     pub retry: Option<PendingSshRetry>,
 }
 
+/// Last interruption of a previously established SSH session. Keep the
+/// wall clock for display and a monotonic clock for timing across retries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SshInterruption {
+    pub count: u64,
+    pub connection_generation: u64,
+    pub started_unix_ms: u64,
+    started: Instant,
+    duration: Option<std::time::Duration>,
+}
+
+impl SshInterruption {
+    pub(super) fn observe(
+        state: &mut State,
+        was_connected: bool,
+        connected: bool,
+        timestamp_ms: u64,
+    ) {
+        if state.restart_closed {
+            return;
+        }
+        if was_connected && !connected {
+            state.ssh_interruption = Some(Self {
+                count: state
+                    .ssh_interruption
+                    .map_or(1, |previous| previous.count + 1),
+                connection_generation: state.last_ssh_generation,
+                started_unix_ms: timestamp_ms,
+                started: Instant::now(),
+                duration: None,
+            });
+        } else if connected
+            && let Some(last) = &mut state.ssh_interruption
+            && last.in_progress()
+        {
+            last.duration = Some(last.started.elapsed());
+        }
+    }
+
+    pub fn in_progress(&self) -> bool {
+        self.duration.is_none()
+    }
+
+    pub fn elapsed_ms(&self) -> u64 {
+        self.duration
+            .unwrap_or_else(|| self.started.elapsed())
+            .as_millis() as u64
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SshAttemptOutcome {
     Connected,
@@ -528,6 +578,49 @@ mod tests {
         );
         assert_eq!(events.failed_ssh_restart_token(first_id), None);
         assert_eq!(events.failed_ssh_restart_token(second_id), Some(2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn interruptions_only_measure_time_between_established_ssh_connections() {
+        use SshConnectionPhase::*;
+        use std::time::Duration;
+        let pane = Events::default();
+        pane.set_ssh_connection_phase(Connecting);
+        pane.set_ssh_connection_phase(Failed("pre-login failure".into()));
+        pane.set_ssh_connection_phase(Disconnected);
+        pane.terminal_connected(3, true);
+        assert!(pane.ssh_inspection().1.is_none());
+
+        pane.set_ssh_connection_phase(Disconnected);
+        let first = pane.ssh_inspection().1.unwrap();
+        assert!(first.in_progress());
+        assert_eq!(first.count, 1);
+        assert_eq!(first.connection_generation, 3);
+        assert_eq!(
+            first.started_unix_ms,
+            pane.since(0).events.last().unwrap().timestamp_ms
+        );
+        tokio::time::advance(Duration::from_millis(1500)).await;
+        pane.set_ssh_connection_phase(Reconnecting { attempt: Some(1) });
+        pane.pane_exited(1, Some(Stopped), true);
+        assert_eq!(pane.ssh_inspection().1, Some(first));
+        assert_eq!(first.elapsed_ms(), 1500);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        pane.terminal_connected(7, true);
+        tokio::time::advance(Duration::from_secs(5)).await;
+        let recovered = pane.ssh_inspection().1.unwrap();
+        assert!(!recovered.in_progress());
+        assert_eq!(recovered.elapsed_ms(), 3500);
+        assert_eq!(recovered.count, 1);
+        pane.pane_exited(2, Some(Failed("post-login failure".into())), true);
+        let next = pane.ssh_inspection().1.unwrap();
+        assert_eq!(next.count, 2);
+        assert_eq!(next.connection_generation, 7);
+        assert_eq!(next.elapsed_ms(), 0);
+        assert!(next.in_progress());
+        pane.terminal_connected(8, true);
+        pane.close_restart();
+        assert_eq!(pane.ssh_inspection().1.unwrap().count, 2);
     }
 
     #[tokio::test(start_paused = true)]
