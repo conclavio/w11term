@@ -63,12 +63,11 @@ function Click([string]$Name) {
 }
 
 function Edit-FixtureProfile {
-    # The local shell can take focus as it finishes starting. Set the search
-    # through UI Automation so the edit doesn't depend on keyboard focus.
-    Press-Key 0x76
-    $field = Wait-Until 'command palette' { Find-Element 'Search commands' $edit -Visible }
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Settings')
-    Invoke-PaletteResult 'Settings'
+    # The input window can be ready before the shell's initial focus handoff.
+    # Opening a flyout during that handoff can dismiss it immediately.
+    $local = Wait-Pane 'Palette PowerShell'
+    $null = Control @('wait-for-text', '--pane', "$local", '--timeout', '15', 'PS ')
+    Invoke-NativeMenuAction 'Tab menu' 'Settings'
     Click 'Edit profile palette-ssh'
 }
 
@@ -106,10 +105,10 @@ function Request-PasswordRemoval([string]$EndpointLabel, [switch]$Multiple) {
     }
 }
 
-function Wait-Pane {
+function Wait-Pane([string]$Label = 'palette-ssh') {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
-    Wait-Until 'the SSH pane is listed' {
-        ((Control @('list')).sessions | Where-Object label -eq 'palette-ssh').id
+    Wait-Until "the $Label pane is listed" {
+        ((Control @('list')).sessions | Where-Object label -eq $Label).id
     }
 }
 
