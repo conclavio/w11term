@@ -1404,6 +1404,9 @@ impl TerminalApp {
             .filter(|b| b.action != KeyAction::CommandPalette)
         {
             let shortcut = Shortcut::from(binding.action);
+            if matches!(shortcut, Shortcut::TabSidebarWidth(_)) && !self.tab_sidebar.visible() {
+                continue;
+            }
             if binding.action == KeyAction::TestConnection && self.active_profile_editor().is_none()
             {
                 continue;
@@ -1460,6 +1463,12 @@ impl TerminalApp {
                     )
                     .into();
                     row.enabled = true;
+                }
+                Shortcut::TabSidebarWidth(action) => {
+                    row.enabled = self
+                        .tab_sidebar
+                        .adjusted_width(action, self.width, appearance.tab_sidebar_width)
+                        .is_some();
                 }
                 Shortcut::TestConnection(_) => {
                     row.id =

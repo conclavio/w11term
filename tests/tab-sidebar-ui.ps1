@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"ssh_health_width":1100,"shortcuts":{"focus_mode":"F14","select_tab_1":"F8","command_palette":"F7","toggle_tab_sidebar":"F15"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"ssh_health_width":1100,"shortcuts":{"focus_mode":"F14","select_tab_1":"F8","command_palette":"F7","toggle_tab_sidebar":"F15","narrow_tab_sidebar":"F16","widen_tab_sidebar":"F17","reset_tab_sidebar_width":"F18"}}')
 $profiles = Join-Path $State 'profiles.json'
 $config = Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json
 $profile = $config.profiles.'palette-ssh'
@@ -19,6 +19,16 @@ $tab = [System.Windows.Automation.ControlType]::TabItem
 $selection = [System.Windows.Automation.SelectionItemPattern]::Pattern
 $remoteRow = "Sidebar tab 1 $([char]0xb7) $remoteName"
 $localRow = "Sidebar tab 2 $([char]0xb7) $localName"
+
+function Wait-SidebarWidth([int]$Preferred) {
+    $delta = if ($Preferred) { $Preferred - 240 } else { 0 }
+    $null = Wait-Until "sidebar width change $delta logical pixels, preference $Preferred" {
+        $entry = Find-Element $remoteRow $button -Visible
+        $saved = (Get-Content $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json).tab_sidebar_width
+        $entry -and [Math]::Abs(($entry.Current.BoundingRectangle.Width - $defaultWidth) / $scale - $delta) -lt 3 -and
+            [int]$saved -eq $Preferred
+    }
+}
 
 function Wait-Selected([string]$Row, [string]$Name) {
     $null = Wait-Until "sidebar and title strip both select $Name" {
@@ -69,16 +79,38 @@ try {
     Wait-Focus $ssh
     Wait-Selected $remoteRow $remoteName
     $narrowGrid = (Control @('list')).sessions | Where-Object id -eq $ssh
+    $defaultWidth = (Find-Element $remoteRow $button -Visible).Current.BoundingRectangle.Width
+    Run-Palette 'Widen tab sidebar    F17' -Enter
+    Wait-SidebarWidth 288
+    $null = Wait-Until 'the SSH viewport gives space to the wider tab list' {
+        ((Control @('list')).sessions | Where-Object id -eq $ssh).cols -lt $narrowGrid.cols
+    }
+    $transform.Resize(1068 * $scale, $height)
+    $null = Wait-Until 'the sidebar yields space without overwriting its preferred width' {
+        $entry = Find-Element $remoteRow $button -Visible
+        $entry -and ($entry.Current.BoundingRectangle.Width - $defaultWidth) -lt 35 * $scale -and
+            (Get-Content $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json).tab_sidebar_width -eq 288
+    }
+    $transform.Resize(1130 * $scale, $height)
+    Wait-SidebarWidth 288
+    Wait-Focus $ssh
     Invoke-Button (Find-Element $localRow $button -Visible)
     Wait-Focus $localPane
     Wait-Selected $localRow $localName
     Press-Key 0x77 # F8 selects tab 1
     Wait-Focus $ssh
     Wait-Selected $remoteRow $remoteName
+    Wait-SidebarWidth 288
+    $beforeFocus = (Control @('list')).sessions | Where-Object id -eq $ssh
     Press-Key 0x7d # F14 toggles focus mode
-    $null = Wait-Until 'focus mode returns the sidebar space to the terminal' {
-        (Find-Element 'Exit focus mode' $button) -and !(Find-Element $remoteRow $button) -and
-            ((Control @('list')).sessions | Where-Object id -eq $ssh).cols -gt $narrowGrid.cols
+    try {
+        $null = Wait-Until 'focus mode returns the sidebar space to the terminal' {
+            (Find-Element 'Exit focus mode' $button) -and !(Find-Element $remoteRow $button) -and
+                ((Control @('list')).sessions | Where-Object id -eq $ssh).cols -gt $beforeFocus.cols
+        }
+    } catch {
+        $actual = (Control @('list')).sessions | Where-Object id -eq $ssh
+        throw "$_ Initial $($narrowGrid.cols), before $($beforeFocus.cols), after $($actual.cols), focus mode $([bool](Find-Element 'Exit focus mode' $button)), sidebar $([bool](Find-Element $remoteRow $button))"
     }
     Press-Key 0x7d
     Wait-Selected $remoteRow $remoteName
@@ -95,6 +127,18 @@ try {
     }
     Press-Key 0x7e # F15 restores the sidebar
     Wait-Selected $remoteRow $remoteName
+    Wait-SidebarWidth 288
+    Press-Key 0x7f # F16 narrows by one step
+    Wait-SidebarWidth 0
+    Press-Key 0x7f
+    Wait-SidebarWidth 192
+    Press-Key 0x80 # F17
+    Wait-SidebarWidth 0
+    Press-Key 0x80
+    Wait-SidebarWidth 288
+    Press-Key 0x81 # F18 resets the width
+    Wait-SidebarWidth 0
+    Wait-Focus $ssh
     Invoke-Button (Find-Element 'Collapse tab sidebar' $button -Visible)
     $null = Wait-Until 'collapse button hides the sidebar' { !(Find-Element $remoteRow $button) }
     Run-Palette 'Show tab sidebar    F15'

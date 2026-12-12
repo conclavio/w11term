@@ -8103,6 +8103,7 @@ impl Component for TerminalApp {
                     self.sync_selection(context);
                     self.invalidator.invalidate();
                 }
+                Shortcut::TabSidebarWidth(action) => self.adjust_tab_sidebar(action),
                 Shortcut::ToggleTabSidebar => {
                     let enabled = self.appearance.read().unwrap().interaction.tab_sidebar;
                     self.update(
@@ -9102,6 +9103,7 @@ impl Component for TerminalApp {
             self.tabs.active_id().is_some()
                 && self.appearance.read().unwrap().interaction.tab_sidebar,
             self.windows.borrow().focus_mode(),
+            self.appearance.read().unwrap().tab_sidebar_width,
         );
         if let Some(AppTab {
             label,

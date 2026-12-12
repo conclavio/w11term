@@ -184,6 +184,8 @@ Expand a split tab with its chevron to see each pane’s name and destination in
 
 Use **Show tab sidebar** or **Hide tab sidebar** in the command palette, or click the left chevron to collapse it. These controls save the same preference. You can assign **Toggle tab sidebar** under **Settings → Keyboard** (`toggle_tab_sidebar`, unbound by default).
 
+While the sidebar is visible, use **Widen tab sidebar** or **Narrow tab sidebar** in the command palette. Each step is 48 logical pixels. **Reset tab sidebar width** restores the default of 240. You can assign shortcuts to all three actions under **Settings → Keyboard**. The saved width ranges from 192 to 480 logical pixels. A smaller window temporarily limits the width to leave at least 800 for the workspace.
+
 Long tab titles shorten in the middle so you can still see the host ending or port. When that would make different titles look identical, w11term tries to show the part that differs, such as `…prod-db-01…` and `…prod-db-02…`. Hover over a tab for the full title. **Find tab**, screen readers, and the CLI keep the full name.
 
 When a program status and title cannot fit together, the tab strip and sidebar use a short status mark to leave room for the host. `?` means input is needed, `!` means an error, `Ⅱ` means paused, `▶` means running and `✓` means done. Running tasks with a percentage keep their number. Hover over the tab for the full status and title.

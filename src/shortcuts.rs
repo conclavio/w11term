@@ -48,6 +48,9 @@ pub enum Action {
     CommandPalette,
     FocusMode,
     ToggleTabSidebar,
+    NarrowTabSidebar,
+    WidenTabSidebar,
+    ResetTabSidebarWidth,
     AlwaysOnTop,
     PanePicker,
     FindPaneActivity,
@@ -291,6 +294,27 @@ pub const BINDINGS: &[Binding] = &[
         ToggleTabSidebar,
         "toggle_tab_sidebar",
         "Toggle tab sidebar",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        NarrowTabSidebar,
+        "narrow_tab_sidebar",
+        "Narrow tab sidebar",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        WidenTabSidebar,
+        "widen_tab_sidebar",
+        "Widen tab sidebar",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        ResetTabSidebarWidth,
+        "reset_tab_sidebar_width",
+        "Reset tab sidebar width",
         0,
         Mods::NONE,
     ),
@@ -801,6 +825,9 @@ mod tests {
             (AlwaysOnTop, "F13", 0x7c),
             (FocusMode, "F14", 0x7d),
             (ToggleTabSidebar, "F15", 0x7e),
+            (NarrowTabSidebar, "F16", 0x7f),
+            (WidenTabSidebar, "F17", 0x80),
+            (ResetTabSidebarWidth, "F18", 0x81),
         ] {
             assert!(shortcuts.get(action.binding()).is_none());
             shortcuts.set(action, Some(chord.parse().unwrap())).unwrap();

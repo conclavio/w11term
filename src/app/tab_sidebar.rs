@@ -1,10 +1,14 @@
 //! Optional companion to the native TabView. Both lists use the same group IDs
 //! and the same cache lifetime, including when the focused split changes.
 use super::*;
+use crate::input::TabSidebarWidth;
 use std::collections::BTreeSet;
 use w11term::{pane_layout::Layout, tabs::Tab};
 
-const WIDTH: f32 = 240.0;
+const DEFAULT_WIDTH: u16 = 240;
+const MIN_WIDTH: u16 = 192;
+const MAX_WIDTH: u16 = 480;
+const STEP: u16 = 48;
 const MIN_CONTENT: f64 = 800.0;
 const RENAME_PANE: &str = "Rename pane…";
 
@@ -49,7 +53,12 @@ impl Target {
 }
 
 fn fits(width: f64) -> bool {
-    width >= MIN_CONTENT + f64::from(WIDTH)
+    width >= MIN_CONTENT + f64::from(DEFAULT_WIDTH)
+}
+
+fn fitted_width(window: f64, desired: u16) -> u16 {
+    let available = (window - MIN_CONTENT) as u16;
+    desired.clamp(MIN_WIDTH, MAX_WIDTH).min(available)
 }
 
 pub(super) fn command_label(enabled: bool, width: f64, focus_mode: bool) -> &'static str {
@@ -62,6 +71,23 @@ pub(super) fn command_label(enabled: bool, width: f64, focus_mode: bool) -> &'st
 }
 
 impl TerminalApp {
+    pub(super) fn adjust_tab_sidebar(&mut self, action: TabSidebarWidth) {
+        let saved = self.appearance.read().unwrap().tab_sidebar_width;
+        if let Some(width) = self.tab_sidebar.adjusted_width(action, self.width, saved) {
+            self.save_tab_sidebar_width(width);
+        }
+    }
+
+    fn save_tab_sidebar_width(&mut self, width: Option<u16>) {
+        let previous = self.appearance.read().unwrap().clone();
+        if previous.tab_sidebar_width != width {
+            let mut updated = previous.clone();
+            updated.tab_sidebar_width = width;
+            self.persist_preferences(&previous, &updated);
+            self.appearance.write().unwrap().tab_sidebar_width = width;
+        }
+    }
+
     pub(super) fn sidebar_pane(
         &mut self,
         target: Target,
@@ -132,9 +158,33 @@ impl State {
         }
     }
 
-    pub(super) fn layout(&self, width: f64, enabled: bool, focus_mode: bool) {
+    pub(super) fn adjusted_width(
+        &self,
+        action: TabSidebarWidth,
+        window: f64,
+        saved: Option<u16>,
+    ) -> Option<Option<u16>> {
+        if !self.visible() || !fits(window) {
+            return None;
+        }
+        let current = fitted_width(window, saved.unwrap_or(DEFAULT_WIDTH));
+        let desired = match action {
+            TabSidebarWidth::Narrow => current - STEP,
+            TabSidebarWidth::Widen => current + STEP,
+            TabSidebarWidth::Reset => return saved.map(|_| None),
+        };
+        let next = fitted_width(window, desired);
+        (next != current).then_some((next != DEFAULT_WIDTH).then_some(next))
+    }
+
+    pub(super) fn layout(&self, width: f64, enabled: bool, focus_mode: bool, saved: Option<u16>) {
         let show = enabled && !focus_mode && fits(width);
-        self.left.set(if show { WIDTH } else { 0.0 });
+        let actual = if show {
+            fitted_width(width, saved.unwrap_or(DEFAULT_WIDTH))
+        } else {
+            0
+        };
+        self.left.set(f32::from(actual));
         if !show && self.selected.take().is_some() {
             self.captions.take();
             self.pane_menus.borrow_mut().clear();
@@ -253,7 +303,7 @@ impl<'a> Rows<'a> {
             index,
             header.to_owned(),
             title,
-            if panes.is_empty() { 174 } else { 144 },
+            (self.state.width() as u32).saturating_sub(if panes.is_empty() { 66 } else { 96 }),
             activity,
         );
         self.entries.push(Row {
@@ -585,7 +635,7 @@ mod tests {
             leaf: left,
             pane: tabs.get(left).unwrap().pane_id().unwrap(),
         };
-        state.layout(1200.0, true, false);
+        state.layout(1200.0, true, false, None);
         state.set_expanded(&tabs, group, true);
         assert!(state.current(&tabs, target));
         assert_eq!(tabs.active_id(), Some(other));
@@ -628,7 +678,7 @@ mod tests {
         let group = tabs.active_group_id().unwrap();
         let second = tabs.split(first, (), Axis::Columns).unwrap();
         let third = tabs.split(first, (), Axis::Rows).unwrap();
-        state.layout(1200.0, true, false);
+        state.layout(1200.0, true, false, None);
         assert!(!state.accepts(&tabs, group, second));
         state.set_expanded(&tabs, group, true);
         tabs.set_zoom(first, true);
@@ -641,9 +691,9 @@ mod tests {
         state.set_expanded(&tabs, group, false);
         assert!(!state.accepts(&tabs, group, third));
         state.set_expanded(&tabs, group, true);
-        state.layout(800.0, true, false);
+        state.layout(800.0, true, false, None);
         assert!(!state.accepts(&tabs, group, first));
-        state.layout(1100.0, true, false);
+        state.layout(1100.0, true, false, None);
         tabs.remove(third);
         assert!(!state.accepts(&tabs, group, first));
     }
@@ -663,6 +713,30 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_width_clamps_to_the_workspace_without_erasing_the_preference() {
+        use TabSidebarWidth::*;
+        let state = State::default();
+        let saved = Some(384);
+        state.layout(1500.0, true, false, saved);
+        assert_eq!(state.width(), 384.0);
+        state.layout(1088.5, true, false, saved);
+        assert_eq!(state.width(), 288.0);
+        assert_eq!(state.adjusted_width(Widen, 1088.5, saved), None);
+        assert_eq!(state.adjusted_width(Narrow, 1088.5, saved), Some(None));
+        assert_eq!(state.adjusted_width(Reset, 1088.5, saved), Some(None));
+        state.layout(1000.0, true, false, saved);
+        assert!(!state.visible());
+        assert_eq!(state.adjusted_width(Narrow, 1000.0, saved), None);
+        state.layout(1400.0, true, false, saved);
+        assert_eq!(state.width(), 384.0);
+        assert_eq!(state.adjusted_width(Reset, 1400.0, None), None);
+        assert_eq!(state.adjusted_width(Narrow, 1400.0, Some(1)), None);
+        assert_eq!(state.adjusted_width(Widen, 1400.0, Some(u16::MAX)), None);
+        assert_eq!(state.adjusted_width(Widen, 1400.0, None), Some(Some(288)));
+        assert_eq!(state.adjusted_width(Narrow, 1400.0, None), Some(Some(192)));
+    }
+
+    #[test]
     fn sidebar_runs_in_logical_units_and_releases_the_space_and_selection_when_hidden() {
         let state = State::default();
         for (width, enabled, focus, expected) in [
@@ -673,7 +747,7 @@ mod tests {
             (1440.0, true, false, 240.0),
         ] {
             state.selected.set(Some((3, 2, None)));
-            state.layout(width, enabled, focus);
+            state.layout(width, enabled, focus, None);
             assert_eq!(state.width(), expected);
             assert_eq!(state.selected.get().is_some(), expected > 0.0);
         }

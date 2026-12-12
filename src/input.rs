@@ -213,10 +213,18 @@ pub enum SwitchJump {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabSidebarWidth {
+    Narrow,
+    Widen,
+    Reset,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shortcut {
     Fullscreen,
     FocusMode,
     ToggleTabSidebar,
+    TabSidebarWidth(TabSidebarWidth),
     AlwaysOnTop,
     RememberWindow,
     BeginResize,
@@ -2632,6 +2640,9 @@ impl From<Action> for Shortcut {
             Action::CommandPalette => Self::CommandPalette,
             Action::FocusMode => Self::FocusMode,
             Action::ToggleTabSidebar => Self::ToggleTabSidebar,
+            Action::NarrowTabSidebar => Self::TabSidebarWidth(TabSidebarWidth::Narrow),
+            Action::WidenTabSidebar => Self::TabSidebarWidth(TabSidebarWidth::Widen),
+            Action::ResetTabSidebarWidth => Self::TabSidebarWidth(TabSidebarWidth::Reset),
             Action::AlwaysOnTop => Self::AlwaysOnTop,
             Action::PanePicker => Self::PanePicker,
             Action::FindPaneActivity => Self::FindPaneActivity,
