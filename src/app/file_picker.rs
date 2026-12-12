@@ -114,6 +114,7 @@ pub(super) enum Purpose {
     SshLogSnapshot,
     SshBookmarkedLogSnapshot(NonZeroUsize),
     SshLogMatches,
+    SshFilteredLog,
     SshLogMatchContext,
     SshLogBookmarkExcerpts,
     SshLogBookmarkFile {
@@ -1801,6 +1802,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLogSnapshot
             | Purpose::SshBookmarkedLogSnapshot(_)
             | Purpose::SshLogMatches
+            | Purpose::SshFilteredLog
             | Purpose::SshLogMatchContext
             | Purpose::SshLogComparison
             | Purpose::SshLogComparisonArchive
@@ -1908,6 +1910,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshLogMatches => {
                         (w!("Save SSH log matches"), "ssh-log-matches.txt", w!("txt"))
                     }
+                    Purpose::SshFilteredLog => (
+                        w!("Save filtered SSH log lines"),
+                        "ssh-log-filtered.txt",
+                        w!("txt"),
+                    ),
                     Purpose::SshLogMatchContext => (
                         w!("Save SSH log matches with context"),
                         "ssh-log-context.txt",

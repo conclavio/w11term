@@ -145,6 +145,7 @@ impl Lines {
 pub enum Action {
     StartFollow,
     Save(SaveKind),
+    SaveFiltered(Arc<()>),
     SaveBookmarks(BookmarkSaveKind),
     CopyEntry,
     Bookmark(bookmarks::Action),
@@ -1318,10 +1319,13 @@ impl Document {
         {
             let ticket = follow.query_ticket.clone();
             let send = dispatch();
+            let export = dispatch();
+            let save_ticket = ticket.clone();
+            let save_label = "Save filtered lines…";
             body.push(KeyedView::new(
                 "log-filter-count",
                 Grid::new()
-                    .columns([GridLength::Auto, GridLength::STAR])
+                    .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
                     .column_spacing(8.0)
                     .children((
                         CheckBox::new()
@@ -1335,6 +1339,19 @@ impl Document {
                         caption(&filter.status())
                             .grid_column(1)
                             .vertical_alignment(VerticalAlignment::Center),
+                        title_tools::button(save_label)
+                            .grid_column(2)
+                            .width(32.0)
+                            .height(32.0)
+                            .is_enabled(save_allowed && filter.visible_count() != 0)
+                            .on_click(ctx.callback(move |_| {
+                                export(Action::SaveFiltered(save_ticket.clone()))
+                            }))
+                            .content(
+                                FontIcon::new()
+                                    .glyph("\u{e74e}")
+                                    .tooltip_with(title_tools::below(save_label)),
+                            ),
                     )),
             ));
             if !follow.received {

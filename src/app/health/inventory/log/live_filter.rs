@@ -78,6 +78,18 @@ impl Filter {
         }
     }
 
+    // Snapshot-relative offsets for the entire visible set, including
+    // older pages. Never infer misses in an unfinished scan.
+    pub(super) fn export_lines(&self) -> Vec<usize> {
+        if self.hide_matches {
+            let mut lines: Vec<_> = self.misses().map(|line| line - self.first).collect();
+            lines.reverse();
+            lines
+        } else {
+            self.hits.iter().map(|hit| hit.line - self.first).collect()
+        }
+    }
+
     pub(super) fn focus(&self, absolute: usize) -> Option<Hit> {
         let index = self
             .hits
@@ -290,12 +302,14 @@ mod tests {
         assert!(filter.newest().is_empty());
         assert!(filter.append(56, vec![Hit::at_line(53), Hit::at_line(55)]));
         assert_eq!(filter.newest(), [(54, None), (52, None)]);
+        assert_eq!(filter.export_lines(), [2, 4]);
         assert_eq!(filter.last_visible(), Some(54));
         assert_eq!(filter.focus(54), None);
         assert_eq!(filter.focus(53), Some(Hit::at_line(53)));
         filter.trim(53);
         assert_eq!(filter.visible_count(), 1);
         assert_eq!(filter.newest(), [(54, None)]);
+        assert_eq!(filter.export_lines(), [1]);
         filter.trim(100);
         assert!(!filter.append(60, vec![Hit::at_line(57)]));
         assert!(filter.newest().is_empty());
@@ -303,6 +317,7 @@ mod tests {
         assert_eq!(filter.focus(53), None);
         assert!(filter.append(200, vec![]));
         assert_eq!(filter.visible_count(), 100);
+        assert_eq!(filter.export_lines(), (0..100).collect::<Vec<_>>());
         assert_eq!(filter.newest().len(), PAGE_LINES);
         assert_eq!(filter.newest()[0], (199, None));
         filter.hide_matches = false;
@@ -337,6 +352,10 @@ mod tests {
         filter.trim(73);
         filter.append(73 + lines.len(), hits);
         assert_eq!(filter.hits.len(), PAGE_LINES + 1);
+        assert_eq!(
+            filter.export_lines(),
+            (0..=PAGE_LINES * 2).step_by(2).collect::<Vec<_>>()
+        );
         let latest = filter.last_visible().unwrap();
         assert_eq!(latest, 73 + 2 * PAGE_LINES);
         assert!(filter.focus(latest).unwrap().byte > DISPLAY_COLUMNS);

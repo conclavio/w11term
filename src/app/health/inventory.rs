@@ -2862,6 +2862,10 @@ impl TerminalApp {
             self.save_health_log(visit, *kind, ctx);
             return;
         }
+        if let Action::Document(visit, log::Action::SaveFiltered(ticket)) = &action {
+            self.save_filtered_log(visit, ticket, ctx);
+            return;
+        }
         if let Action::Document(visit, log::Action::SaveBookmarks(kind)) = &action {
             self.save_health_log_bookmarks(visit, *kind, ctx);
             return;

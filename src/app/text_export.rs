@@ -121,6 +121,7 @@ pub enum Subject {
     SshLogSnapshot,
     SshBookmarkedLogSnapshot(NonZeroUsize),
     SshLogMatches,
+    SshFilteredLog,
     SshLogMatchContext,
     SshLogBookmarkExcerpts,
     SshLogBookmarkFile,
@@ -228,6 +229,7 @@ impl Subject {
                 kind: LogSaveKind::Matches,
                 ..
             } => "SSH log matches".into(),
+            Self::SshFilteredLog => "filtered SSH log lines".into(),
             Self::SshLogMatchContext
             | Self::SftpLog {
                 kind: LogSaveKind::MatchContext,
@@ -391,6 +393,7 @@ impl Subject {
                 kind: LogSaveKind::Matches,
                 ..
             } => file_picker::Purpose::SshLogMatches,
+            Self::SshFilteredLog => file_picker::Purpose::SshFilteredLog,
             Self::SshLogMatchContext
             | Self::SftpLog {
                 kind: LogSaveKind::MatchContext,

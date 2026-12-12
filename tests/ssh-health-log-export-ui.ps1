@@ -97,11 +97,33 @@ try {
     }
     if ($docker.Contains('arrived after the dialog opened')) { throw 'The saved snapshot changed after opening the dialog' }
 
+    (Wait-CheckBox 'Hide matches' 'Off').Toggle()
+    $null = Wait-Until 'the live report includes more than one page' {
+        (Read-DisplayedHealthLog $window) -like '*retained event 68*' -and
+            (Find-Element "Latest 32 of 69${dot}1 hidden")
+    }
+    Click-Log ('Save filtered lines' + [char]0x2026)
+    $filteredDialog = Wait-OwnedDialog 'Save filtered SSH log lines'
+    [IO.File]::AppendAllText($liveOutput, "next live update$([char]10)")
+    $null = Wait-Until 'the filtered view keeps following during export' {
+        (Read-DisplayedHealthLog $window) -like '*next live update*'
+    }
+    $filtered = Save-To $filteredDialog (Join-Path $State 'filtered.txt') 'ssh-log-filtered.txt'
+    $filterHeader, $filterBody = $filtered -split "\n\n", 2
+    if (!$filterHeader.Contains("Filter${dot}Hide matches") -or $filtered.Contains('arrived') -or
+        !$filterBody.StartsWith("Line`tText`n1`tdocker follow stderr`n2`t2026-07-01T00:06:00") -or
+        !$filterBody.EndsWith("69`tretained event 68`n") -or $filtered.Contains('next live update')) {
+        throw 'Filtered report lost older entries or included hidden or later rows'
+    }
     Set-RangeField 'Log line number' '999'
     Click-Log 'Go to line'
     $null = Wait-Until 'invalid jumps keep filtering and identify the retained range' {
-        (Find-Element 'Enter a line number from 1 to 70.') -and
+        (Find-Element 'Enter a line number from 1 to 71.') -and
             (Find-Element 'Pause follow' $button) -and (Find-Element 'Show all live lines' $button)
+    }
+    (Wait-CheckBox 'Hide matches' 'On').Toggle()
+    $null = Wait-Until 'only the matching row remains before jumping' {
+        (Read-DisplayedHealthLog $window) -like '*arrived after the dialog opened*'
     }
     Set-RangeField 'Log line number' '3'
     Click-Log 'Go to line'
