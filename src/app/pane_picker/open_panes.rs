@@ -65,44 +65,21 @@ impl Choice {
 }
 
 impl TerminalApp {
-    fn count_panes<K: Ord>(&self, key: impl Fn(u64, &Choice) -> Option<K>) -> BTreeMap<K, usize> {
+    pub(in crate::app) fn profile_pane_counts(&self) -> BTreeMap<(String, Option<String>), usize> {
         let local = self.pane_search_entries();
         let siblings = self.sibling_pane_search_entries();
         let mut counts = BTreeMap::new();
-        for (window, entries) in std::iter::once((self.registry.window_id(), local.as_slice()))
-            .chain(siblings.iter().map(|w| (w.window, w.entries.as_ref())))
+        for pane in local
+            .iter()
+            .chain(siblings.iter().flat_map(|w| w.entries.iter()))
         {
-            for pane in entries {
-                if let Some(key) = key(window, &pane.choice) {
-                    *counts.entry(key).or_default() += 1;
-                }
+            if let Some((name, endpoint)) = pane.choice.profile_key() {
+                *counts
+                    .entry((name.to_owned(), endpoint.map(str::to_owned)))
+                    .or_default() += 1;
             }
         }
         counts
-    }
-
-    pub(in crate::app) fn profile_pane_counts(&self) -> BTreeMap<(String, Option<String>), usize> {
-        self.count_panes(|_, choice| {
-            let (name, endpoint) = choice.profile_key()?;
-            Some((name.to_owned(), endpoint.map(str::to_owned)))
-        })
-    }
-
-    pub(in crate::app) fn tab_pane_counts(&self, query: &str) -> BTreeMap<(u64, TabId), usize> {
-        let login = if current_login_terms(query).is_some() {
-            let Some(login) = self.picker_login() else {
-                return BTreeMap::new();
-            };
-            Some(login)
-        } else {
-            None
-        };
-        self.count_panes(|window, choice| {
-            login
-                .as_ref()
-                .is_none_or(|l| l.pane_ids.contains(&choice.pane))
-                .then_some((window, choice.group))
-        })
     }
 
     pub(super) fn filtered_pane_choices(&self, picker: &Picker, query: &str) -> Vec<Choice> {
@@ -118,6 +95,7 @@ impl TerminalApp {
         &mut self,
         id: CommandId,
         label: &str,
+        preview: Option<u64>,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(picker) = &self.picker else { return };
@@ -127,10 +105,7 @@ impl TerminalApp {
             }
             CommandId::FocusTab(window, group) => {
                 // Utility tabs and drafts have no terminal to preview.
-                if !self
-                    .tab_pane_counts(&picker.query)
-                    .contains_key(&(window, group))
-                {
+                if preview.is_none() {
                     self.focus_picker_input(0, ctx);
                     return;
                 }
@@ -156,7 +131,7 @@ impl TerminalApp {
         picker.selected = 0;
         picker.mode = Mode::Focus;
         self.keyboard.set_picker(Some(PickerStage::PaneSearch));
-        self.refresh_window_pane_search(ctx);
+        self.load_window_panes(preview, ctx);
         self.focus_picker_input(0, ctx);
     }
 

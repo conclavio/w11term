@@ -1315,6 +1315,10 @@ impl TerminalApp {
     }
 
     pub(super) fn refresh_window_pane_search(&mut self, ctx: &ComponentContext<Self>) {
+        self.load_window_panes(None, ctx);
+    }
+
+    fn load_window_panes(&mut self, preview: Option<u64>, ctx: &ComponentContext<Self>) {
         let Some(picker) = self
             .picker
             .as_ref()
@@ -1327,6 +1331,11 @@ impl TerminalApp {
         let picker = self.picker.as_mut().unwrap();
         picker._login_timer = timer;
         picker.replace_matches(matches);
+        if let Some(id) = preview
+            && let Some(index) = picker.matches.iter().position(|choice| choice.pane == id)
+        {
+            picker.selected = index;
+        }
         self.sync_picker_preview(ctx);
     }
 
@@ -1695,12 +1704,16 @@ impl TerminalApp {
             .as_ref()
             .is_some_and(|picker| picker.mode == mode && picker.fuzzy_search);
         let rows = match mode {
-            Mode::Commands(Search::Tabs) => match current_login_terms(query) {
-                Some(rest) => self.picker_login().map_or_else(Vec::new, |login| {
-                    self.tab_search_rows(rest, Some(&login.pane_ids))
-                }),
-                None => self.tab_search_rows(query, None),
-            },
+            Mode::Commands(Search::Tabs) => {
+                return match current_login_terms(query) {
+                    Some(rest) => self
+                        .picker_login()
+                        .map_or_else(CommandResults::default, |login| {
+                            self.tab_search_rows(rest, Some(&login.pane_ids))
+                        }),
+                    None => self.tab_search_rows(query, None),
+                };
+            }
             Mode::Commands(command_palette::Search::Windows) => self.window_search_rows(query),
             Mode::Commands(command_palette::Search::ClosedTabs) => self.closed_tab_rows(query),
             Mode::Commands(command_palette::Search::ClosedPanes) => self.closed_pane_rows(query),
@@ -1938,7 +1951,8 @@ impl TerminalApp {
                 if let command_palette::CommandId::FocusWindow(window) = id {
                     self.show_window_tabs(window, ctx);
                 } else {
-                    self.show_open_panes(id, &row.label, ctx);
+                    let preview = commands.preview_pane(&id);
+                    self.show_open_panes(id, &row.label, preview, ctx);
                 }
                 return;
             }

@@ -3159,22 +3159,43 @@ try {
         Press-Key 13
         Expect-Focus $origin $anchor.id 'Find tab also brings the original HWND forward'
 
-        Open-TabSearch $origin $splitQuery $splitResult
+        $byShell = "Cockpit tools $join Moved PowerShell $join powershell.exe    Window $newOwner $join Tab 1"
+        Open-TabSearch $origin "Window $newOwner MvdPSh" $byShell
         $window = $origin
         Invoke-Button (Wait-Until 'the split count opens the pane picker' {
-            Find-Here $origin "Find 2 panes in $splitResult"
+            Find-Here $origin "Find 2 panes in $byShell"
         })
-        $field = Wait-PickerEditor 'Find pane' 'the split count'
-        $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('MvdPSh')
-        $null = Wait-Until 'only the nonfocused PowerShell split' {
-            $rows = @(Get-PickerRows)
-            $rows.Count -eq 1 -and $rows[0].Contains('Tab 1 / pane 2')
+        $null = Wait-PickerEditor 'Find pane' 'the split count'
+        $null = Wait-Until 'the matching local pane is selected while both splits remain available' {
+            $copy = Find-Here $origin 'Copy selected pane address'
+            @(Get-PickerRows).Count -eq 2 -and $copy -and !$copy.Current.IsEnabled
         }
         Press-Key 13
         Expect-Focus $destination $moved.id 'Enter in the nested picker selects the exact pane'
         if ((Shell-State $moved.id 'viaTabSearch' $destination) -ne $localIdentity) {
             throw 'Browsing the split replaced the PowerShell process'
         }
+
+        Open-TabSearch $origin "Window $newOwner cockpit" $splitResult
+        $window = $origin
+        Press-Key 0x73
+        $null = Wait-PickerEditor 'Find pane' 'the last used split for a title-only match'
+        $null = Wait-Until 'a title match remembers the PowerShell split' {
+            $copy = Find-Here $origin 'Copy selected pane address'
+            @(Get-PickerRows).Count -eq 2 -and $copy -and !$copy.Current.IsEnabled
+        }
+        Press-Key 27
+        $field = Wait-PickerEditor 'Search tabs' 'return to search by folder'
+        $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue("Window $newOwner $address ^/srv/ Search$")
+        $null = Wait-Until 'the SSH folder wins over the remembered pane' { Find-Here $origin $byFolder }
+        Press-Key 0x73
+        $null = Wait-PickerEditor 'Find pane' 'the matching SSH folder'
+        $null = Wait-Until 'the SSH split is selected while both panes remain available' {
+            $copy = Find-Here $origin 'Copy selected pane address'
+            @(Get-PickerRows).Count -eq 2 -and $copy -and $copy.Current.IsEnabled
+        }
+        Press-Key 13
+        Expect-Focus $destination $ssh.id 'Enter selects the split that supplied the folder match'
 
         $helperResult = "Destination PowerShell    Window $newOwner $join Tab 2"
         Open-TabSearch $origin "Window $newOwner destination" $helperResult
