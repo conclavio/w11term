@@ -281,6 +281,7 @@ pub enum Shortcut {
     PickerPage(isize),
     PickerAccept,
     PickerEditProfile,
+    PickerProfilePanes,
     PickerCopyProfileAddress,
     PickerCopyPaneAddress,
     PickerSearchHelp,
@@ -1746,6 +1747,9 @@ impl State {
                     (PickerStage::Profiles, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerEditProfile
                     }
+                    (PickerStage::Profiles, 0x73) if modifiers().is_empty() => {
+                        Shortcut::PickerProfilePanes
+                    }
                     (PickerStage::Profiles | PickerStage::PaneSearch, 0x43)
                         if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
                     {
@@ -2826,6 +2830,24 @@ mod tests {
     #[test]
     fn closed_history_ctrl_enter_reopens_separately_and_suppresses_held_enter() {
         assert_picker_ctrl_enter(PickerStage::ClosedHistory, Shortcut::PickerReopenSeparately);
+    }
+
+    #[test]
+    fn profile_f4_keeps_repeats_and_release_local_after_opening_pane_search() {
+        let _keys = preserve_keyboard_state();
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            picker: Some(PickerStage::Profiles),
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        let f4 = |msg, repeat| find_key(msg, 0x73, 0x3e, repeat);
+        assert!(state.handle(&f4(WM_KEYDOWN, false)));
+        state.picker = Some(PickerStage::PaneSearch);
+        assert!(state.handle(&f4(WM_KEYDOWN, true)));
+        assert!(state.handle(&f4(WM_KEYUP, false)));
+        assert_eq!(*actions.borrow(), [Shortcut::PickerProfilePanes]);
     }
 
     #[test]

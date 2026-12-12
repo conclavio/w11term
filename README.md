@@ -182,6 +182,8 @@ Choose **+ → Find profile…** to search launchable profiles by name or SSH ad
 
 Type an abbreviation such as `fltnrth` for **Fleet North**, or combine it with an address term such as `fltnrth 6792`. Literal matches appear first. The same search works when opening a profile in a new window or split.
 
+Click the **2 open** count beside a profile or press **F4** to find its existing panes across windows. Search within those panes and press **Enter** to focus one, or press **Escape** to return to your original profile search. SSH panes must match both the profile name and the saved address. The same controls work when choosing a profile for a new window or split.
+
 Click the pencil beside a result or press **Ctrl+Enter** on the highlighted profile to edit it without opening a session. The finder returns to any unsaved SSH or local profile draft already open in this window. If the SSH address changed on disk while the finder was open, review the refreshed result and choose again.
 
 Hover over the copy icon beside the profile search field to check the selected SSH address. Click it or press **Ctrl+Shift+C** to copy `user@host:port` and keep searching. If the address changed on disk, the finder refreshes the result and leaves the clipboard alone. **Ctrl+C** still copies selected text in the search field.

@@ -7704,6 +7704,9 @@ impl Component for TerminalApp {
                 Shortcut::PickerEditProfile => {
                     self.accept_picker(pane_picker::CommandAction::EditProfile, context)
                 }
+                Shortcut::PickerProfilePanes => {
+                    self.accept_picker(pane_picker::CommandAction::ProfilePanes, context)
+                }
                 Shortcut::PickerCopyProfileAddress => {
                     self.accept_picker(pane_picker::CommandAction::CopyProfileAddress, context)
                 }
@@ -7725,7 +7728,7 @@ impl Component for TerminalApp {
                 Shortcut::PickerCancel => {
                     if self.cancel_running_interrupt_review() {
                         self.focus_picker_input(0, context);
-                    } else {
+                    } else if !self.return_to_profile_search(context) {
                         self.close_picker(context);
                     }
                 }

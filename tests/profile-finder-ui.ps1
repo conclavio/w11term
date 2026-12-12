@@ -203,6 +203,54 @@ try {
     }
     $ids += @($right, $below)
 
+    # Both split and tab launchers can switch to an existing pane. Returning
+    # from this scoped search must restore the original launch destination.
+    Press-Key 0x7e
+    $field = Wait-PickerEditor 'Search profiles to split right' 'the split launcher for open panes'
+    $field.GetCurrentPattern($value).SetValue('fltnrth')
+    $openNorth = 'Find 2 open panes for Fleet North'
+    $null = Wait-Until 'the SSH count includes both the tab and the split' {
+        Find-Element $openNorth $button -Visible
+    }
+    Press-Key 0x73 # F4
+    $field = Wait-PickerEditor 'Find pane' 'only existing Fleet North panes'
+    $null = Wait-Until 'two SSH panes in different tabs' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 2 -and $rows[0] -like '*Fleet North*Tab 2 / pane 1*' -and
+            $rows[1] -like '*Fleet North*Tab 3 / pane 2*'
+    }
+    $field.GetCurrentPattern($value).SetValue('PowerShell')
+    $null = Wait-Until 'another profile cannot escape the filter' {
+        Find-Element 'No matching open panes for this profile. Press Escape to return.'
+    }
+    Press-Key 27
+    $field = Wait-PickerEditor 'Search profiles to split right' 'Escape returns to the same split launcher'
+    if ($field.GetCurrentPattern($value).Current.Value -cne 'fltnrth') { throw 'Lost the original profile filter' }
+    Wait-Focus $below
+    Invoke-Button (Wait-Until 'open the SSH panes by count' { Find-Element $openNorth $button -Visible })
+    $field = Wait-PickerEditor 'Find pane' 'filter existing SSH panes by location'
+    $field.GetCurrentPattern($value).SetValue('^tab\ 2$')
+    $null = Wait-Until 'one SSH pane on tab 2' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like '*Fleet North*Tab 2 / pane 1*'
+    }
+    Press-Key 13
+    Wait-Focus $remote
+    $field = Open-ProfileFinder
+    $field.GetCurrentPattern($value).SetValue('plpsh')
+    Invoke-Button (Wait-Until 'open the two local panes' {
+        Find-Element 'Find 2 open panes for Palette PowerShell' $button -Visible
+    })
+    $field = Wait-PickerEditor 'Find pane' 'only the local profile panes'
+    $null = Wait-Until 'two local results and no SSH panes' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 2 -and $rows[0] -like '*Palette PowerShell*' -and $rows[1] -like '*Palette PowerShell*'
+    }
+    Press-Key 40
+    Press-Key 13
+    Wait-Focus $below
+    if (@((Control @('list')).sessions).Count -ne $ids.Count) { throw 'Viewing open panes launched a session' }
+
     Run-Palette 'Settings'
     $filter = Wait-Until 'profile filter in Settings' { Find-Element 'Filter profiles' $edit -Visible }
     $filter.SetFocus()
