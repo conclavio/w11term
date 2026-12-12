@@ -33,6 +33,21 @@ function Select-Search([string]$Query, [string]$Result, [string]$Editor = 'Searc
     Press-Key 13
 }
 
+function Edit-SearchResult([string]$Name) {
+    Invoke-Button (Wait-Until "pencil for $Name" {
+        Find-Element "Edit $Name from profile search" $button -Visible
+    })
+}
+function Wait-Field([string]$Name, [string]$Expected) {
+    Wait-Until "editor $Name shows '$Expected'" {
+        $item = Find-Element $Name $edit
+        if ($item) {
+            $field = $item.GetCurrentPattern($value)
+            if ($field.Current.Value -ceq $Expected) { return $field }
+        }
+    }
+}
+
 $launch = @('--profiles', ('"' + $profiles + '"'), '--demo', '--cols', '110', '--rows', '28')
 $app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -63,9 +78,10 @@ try {
     Wait-Focus $origin
     if (@((Control @('list')).sessions).Count -ne 1) { throw 'A stale profile row opened a pane' }
     [IO.File]::WriteAllBytes($profiles, $original)
-    Press-Key 13
-    $null = Wait-Until 'the original endpoint is offered again after revalidation' {
-        Find-Element $north $button -Visible
+    Edit-SearchResult 'Fleet North'
+    $null = Wait-Until 'a stale edit refreshes the endpoint and keeps the finder open' {
+        (Find-Element $north $button -Visible) -and (Find-Element 'Search profiles' $edit -Visible) -and
+            !(Find-Element 'Profile name' $edit)
     }
     Select-Search ('^fleet FLTNRTH test@127.0.0.1:{0}$ !south' -f $port) $north
     $remote = Wait-Until 'the matching SSH profile opens in a new pane' {
@@ -183,6 +199,28 @@ try {
             $name.GetCurrentPattern($value).Current.Value -ceq 'Fleet North' -and
             $hostField.GetCurrentPattern($value).Current.Value -ceq '127.0.0.1' -and
             $portField.GetCurrentPattern($value).Current.Value -ceq "$port"
+    }
+    # Both profile kinds should return to their existing draft even if the
+    # displayed name or executable has already been changed in the editor.
+    (Wait-Field 'Profile name' 'Fleet North').SetValue('Unsaved north')
+    $null = Wait-Field 'Profile name' 'Unsaved north'
+    $field = Open-ProfileFinder
+    $field.GetCurrentPattern($value).SetValue('plpsh')
+    Edit-SearchResult 'Palette PowerShell'
+    $null = Wait-Field 'Profile name' 'Palette PowerShell'
+    (Wait-Field 'Executable' 'powershell.exe').SetValue('draft.exe')
+    $null = Wait-Field 'Executable' 'draft.exe'
+    $field = Open-ProfileFinder
+    $field.GetCurrentPattern($value).SetValue('fltnrth')
+    Edit-SearchResult 'Fleet North'
+    $null = Wait-Field 'Profile name' 'Unsaved north'
+    $null = Wait-Field 'Port' "$port"
+    $field = Open-ProfileFinder
+    $field.GetCurrentPattern($value).SetValue('plpsh')
+    Edit-SearchResult 'Palette PowerShell'
+    $null = Wait-Field 'Executable' 'draft.exe'
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($profiles)) -cne [Convert]::ToBase64String($original)) {
+        throw 'Opening an editor from search wrote to the saved catalog'
     }
     $afterEdit = @((Control @('list')).sessions.id | Sort-Object)
     if (($afterEdit -join ',') -cne (($ids | Sort-Object) -join ',')) {

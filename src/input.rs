@@ -38,6 +38,7 @@ pub enum PickerStage {
     Search,
     PaneSearch,
     Palette,
+    Profiles,
     SearchSyntax,
     Commands,
     ClosedTabs,
@@ -261,6 +262,7 @@ pub enum Shortcut {
     PickerMove(isize),
     PickerPage(isize),
     PickerAccept,
+    PickerEditProfile,
     PickerSearchHelp,
     PickerPinAction,
     PickerReopenTabInWindow,
@@ -1705,6 +1707,7 @@ impl State {
                     (_, 0x1b) => Shortcut::PickerCancel,
                     (
                         PickerStage::Palette
+                        | PickerStage::Profiles
                         | PickerStage::SearchSyntax
                         | PickerStage::PaneSearch
                         | PickerStage::ClosedTabs
@@ -1716,6 +1719,9 @@ impl State {
                     (PickerStage::Palette, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerPinAction
                     }
+                    (PickerStage::Profiles, 0x0d) if modifiers() == KeyModifiers::CTRL => {
+                        Shortcut::PickerEditProfile
+                    }
                     (PickerStage::RunningCommands, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerConfirmRunningInterrupt
                     }
@@ -1724,6 +1730,7 @@ impl State {
                     }
                     (
                         PickerStage::Palette
+                        | PickerStage::Profiles
                         | PickerStage::SearchSyntax
                         | PickerStage::Commands
                         | PickerStage::ClosedTabs
@@ -1740,6 +1747,7 @@ impl State {
                         PickerStage::Search
                         | PickerStage::PaneSearch
                         | PickerStage::Palette
+                        | PickerStage::Profiles
                         | PickerStage::SearchSyntax
                         | PickerStage::Commands
                         | PickerStage::ClosedTabs
@@ -1752,6 +1760,7 @@ impl State {
                         PickerStage::Search
                         | PickerStage::PaneSearch
                         | PickerStage::Palette
+                        | PickerStage::Profiles
                         | PickerStage::SearchSyntax
                         | PickerStage::Commands
                         | PickerStage::ClosedTabs
@@ -1764,6 +1773,7 @@ impl State {
                         PickerStage::Search
                         | PickerStage::PaneSearch
                         | PickerStage::Palette
+                        | PickerStage::Profiles
                         | PickerStage::SearchSyntax
                         | PickerStage::Commands
                         | PickerStage::ClosedTabs
@@ -2657,20 +2667,52 @@ mod tests {
         assert!(input.try_recv().is_err());
     }
 
+    // SetKeyboardState only affects the current test thread's input queue.
+    struct RestoreKeys([u8; 256]);
+    impl Drop for RestoreKeys {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = SetKeyboardState(&self.0);
+            }
+        }
+    }
+    fn preserve_keyboard_state() -> RestoreKeys {
+        let mut original = RestoreKeys([0; 256]);
+        unsafe { GetKeyboardState(&mut original.0).unwrap() };
+        original
+    }
+
+    #[test]
+    fn profile_finder_ctrl_enter_edits_once_and_plain_enter_still_launches() {
+        let _keys = preserve_keyboard_state();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            picker: Some(PickerStage::Profiles),
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        let enter = |msg, repeat| find_key(msg, 0x0d, 0x1c, repeat);
+        let mut keys = [0; 256];
+        keys[VK_CONTROL.0 as usize] = 0x80;
+        unsafe { SetKeyboardState(&keys).unwrap() };
+        assert!(state.handle(&enter(WM_KEYDOWN, false)));
+        state.picker = None;
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        assert!(state.handle(&enter(WM_KEYDOWN, true)));
+        assert!(state.handle(&enter(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::Profiles);
+        assert!(state.handle(&enter(WM_KEYDOWN, false)));
+        assert!(state.handle(&enter(WM_KEYUP, false)));
+        assert_eq!(
+            *actions.borrow(),
+            [Shortcut::PickerEditProfile, Shortcut::PickerAccept]
+        );
+    }
+
     #[test]
     fn remapped_find_lets_altgr_type_and_does_not_reinterpret_the_held_shortcut_after_ctrl_release()
     {
-        // SetKeyboardState only affects the current test thread's input queue.
-        struct RestoreKeys([u8; 256]);
-        impl Drop for RestoreKeys {
-            fn drop(&mut self) {
-                unsafe {
-                    let _ = SetKeyboardState(&self.0);
-                }
-            }
-        }
-        let mut original = RestoreKeys([0; 256]);
-        unsafe { GetKeyboardState(&mut original.0).unwrap() };
+        let _keys = preserve_keyboard_state();
         let pane = Session::start(Source::Demo);
         let (sender, mut input) = mpsc::unbounded_channel();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));

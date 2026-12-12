@@ -18,6 +18,12 @@ pub(super) use window_history::WindowHistoryReturn;
 pub(super) use workspace_search::Action as WorkspaceSearchAction;
 pub(super) const FIND_TEXT_LABEL: &str = "Find in all panes…";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommandAction {
+    Run,
+    EditProfile,
+}
+
 struct Preview {
     pane: u64,
     source: PreviewSource,
@@ -1679,6 +1685,7 @@ impl TerminalApp {
     pub(super) fn choose_command(
         &mut self,
         id: command_palette::CommandId,
+        action: CommandAction,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(picker) = &self.picker else { return };
@@ -1690,6 +1697,8 @@ impl TerminalApp {
         // A profile, pane, selection, or remote connection can change while the palette is open.
         if matches!(picker.mode, Mode::Commands(search) if search.is_profiles()) {
             self.refresh_profiles();
+        } else if action == CommandAction::EditProfile {
+            return;
         }
         let Some(picker) = &self.picker else { return };
         if picker.uses_history_worker() {
@@ -1706,6 +1715,19 @@ impl TerminalApp {
         }
         let commands = self.picker_command_rows(picker.mode, &picker.query);
         if let Some(row) = commands.rows.iter().find(|row| row.id == id && row.enabled) {
+            if action == CommandAction::EditProfile {
+                // Match the exact offered destination against the refreshed catalog
+                // before opening the editor, just as we do for a normal launch.
+                if let command_palette::CommandId::LaunchProfile(_, name, address) = id {
+                    self.close_picker(ctx);
+                    if address.is_some() {
+                        self.edit_profile(name, ctx);
+                    } else {
+                        self.local_profile_action(local_profile::Action::Open(Some(name)), ctx);
+                    }
+                }
+                return;
+            }
             if picker.mode == Mode::Commands(command_palette::Search::Window) {
                 self.recent_palette_actions.record(row);
             }
@@ -1713,6 +1735,9 @@ impl TerminalApp {
         } else if let Some(picker) = &mut self.picker {
             picker.commands = commands;
             picker.move_by(0);
+            if matches!(picker.mode, Mode::Commands(Search::Profiles(_))) {
+                self.focus_picker_input(0, ctx);
+            }
         }
     }
 
@@ -1913,6 +1938,7 @@ impl TerminalApp {
             Mode::Commands(command_palette::Search::Window) => PickerStage::Palette,
             Mode::Focus | Mode::Destination { .. } | Mode::HostRoster(_) => PickerStage::PaneSearch,
             Mode::Commands(command_palette::Search::ClosedTabs) => PickerStage::ClosedTabs,
+            Mode::Commands(command_palette::Search::Profiles(_)) => PickerStage::Profiles,
             Mode::Commands(command_palette::Search::CommandHistory) => PickerStage::CommandHistory,
             Mode::Commands(command_palette::Search::RunningCommands) => {
                 PickerStage::RunningCommands
@@ -2051,7 +2077,15 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn accept_picker(&mut self, ctx: &ComponentContext<Self>) {
+    pub(super) fn accept_picker(&mut self, action: CommandAction, ctx: &ComponentContext<Self>) {
+        if action == CommandAction::EditProfile
+            && !matches!(
+                self.picker.as_ref().map(|p| p.mode),
+                Some(Mode::Commands(Search::Profiles(_)))
+            )
+        {
+            return;
+        }
         if let Some(picker) = &self.picker
             && picker.mode == Mode::Text
         {
@@ -2064,7 +2098,7 @@ impl TerminalApp {
             && picker.mode.has_commands()
         {
             if let Some(row) = picker.commands.rows.get(picker.selected) {
-                self.choose_command(row.id.clone(), ctx);
+                self.choose_command(row.id.clone(), action, ctx);
             }
             return;
         }
