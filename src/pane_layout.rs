@@ -140,7 +140,7 @@ impl Layout {
         }
     }
 
-    fn node_at(&self, path: &[bool]) -> Option<&Self> {
+    pub(crate) fn node_at(&self, path: &[bool]) -> Option<&Self> {
         let mut node = self;
         for &second_child in path {
             let Self::Split { first, second, .. } = node else {

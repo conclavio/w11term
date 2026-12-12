@@ -24,6 +24,12 @@ pub enum CommandAction {
     EditProfile,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ClosedItem {
+    Tab(TabId),
+    Pane(TabId),
+}
+
 struct Preview {
     pane: u64,
     source: PreviewSource,
@@ -475,13 +481,19 @@ impl Picker {
             .tooltip_with(title_tools::below("Available actions only · F6"))
     }
 
-    pub(super) fn selected_closed_tab(&self) -> Option<TabId> {
-        if self.mode != Mode::Commands(command_palette::Search::ClosedTabs) {
+    pub(super) fn selected_closed_item(&self) -> Option<ClosedItem> {
+        use command_palette::CommandId;
+        let entry = self.commands.rows.get(self.selected)?;
+        if !entry.enabled {
             return None;
         }
-        let entry = self.commands.rows.get(self.selected)?;
-        match entry.id {
-            command_palette::CommandId::ReopenTabFromHistory(group) if entry.enabled => Some(group),
+        match (self.mode, &entry.id) {
+            (Mode::Commands(Search::ClosedTabs), CommandId::ReopenTabFromHistory(group)) => {
+                Some(ClosedItem::Tab(*group))
+            }
+            (Mode::Commands(Search::ClosedPanes), CommandId::ReopenPaneFromHistory(id)) => {
+                Some(ClosedItem::Pane(*id))
+            }
             _ => None,
         }
     }
@@ -1936,7 +1948,7 @@ impl TerminalApp {
         self.keyboard.set_picker(Some(match mode {
             Mode::Commands(command_palette::Search::Window) => PickerStage::Palette,
             Mode::Focus | Mode::Destination { .. } | Mode::HostRoster(_) => PickerStage::PaneSearch,
-            Mode::Commands(command_palette::Search::ClosedTabs) => PickerStage::ClosedTabs,
+            Mode::Commands(Search::ClosedTabs | Search::ClosedPanes) => PickerStage::ClosedHistory,
             Mode::Commands(command_palette::Search::Profiles(_)) => PickerStage::Profiles,
             Mode::Commands(command_palette::Search::CommandHistory) => PickerStage::CommandHistory,
             Mode::Commands(command_palette::Search::RunningCommands) => {
@@ -2111,10 +2123,14 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn choose_closed_tab_window(&mut self, group: TabId, ctx: &ComponentContext<Self>) {
-        if self.picker.as_ref().and_then(Picker::selected_closed_tab) == Some(group) {
-            self.close_picker(ctx);
-            self.reopen_closed_tab_in_window(group, ctx);
+    pub(super) fn reopen_separately(&mut self, item: ClosedItem, ctx: &ComponentContext<Self>) {
+        if self.picker.as_ref().and_then(Picker::selected_closed_item) != Some(item) {
+            return;
+        }
+        self.close_picker(ctx);
+        match item {
+            ClosedItem::Tab(group) => self.reopen_closed_tab_in_window(group, ctx),
+            ClosedItem::Pane(id) => self.reopen_closed_pane(id, true, ctx),
         }
     }
 

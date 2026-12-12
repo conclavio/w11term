@@ -41,7 +41,7 @@ pub enum PickerStage {
     Profiles,
     SearchSyntax,
     Commands,
-    ClosedTabs,
+    ClosedHistory,
     CommandHistory,
     RunningCommands,
     FuzzyCommands,
@@ -269,7 +269,7 @@ pub enum Shortcut {
     PickerEditProfile,
     PickerSearchHelp,
     PickerPinAction,
-    PickerReopenTabInWindow,
+    PickerReopenSeparately,
     PickerCancel,
     PickerHistoryOption(HistoryPickerOption),
     PickerSaveHistory,
@@ -1714,7 +1714,7 @@ impl State {
                         | PickerStage::Profiles
                         | PickerStage::SearchSyntax
                         | PickerStage::PaneSearch
-                        | PickerStage::ClosedTabs
+                        | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands
                         | PickerStage::FuzzyCommands,
@@ -1729,15 +1729,15 @@ impl State {
                     (PickerStage::RunningCommands, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerConfirmRunningInterrupt
                     }
-                    (PickerStage::ClosedTabs, 0x0d) if modifiers() == KeyModifiers::CTRL => {
-                        Shortcut::PickerReopenTabInWindow
+                    (PickerStage::ClosedHistory, 0x0d) if modifiers() == KeyModifiers::CTRL => {
+                        Shortcut::PickerReopenSeparately
                     }
                     (
                         PickerStage::Palette
                         | PickerStage::Profiles
                         | PickerStage::SearchSyntax
                         | PickerStage::Commands
-                        | PickerStage::ClosedTabs
+                        | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands
                         | PickerStage::FuzzyCommands,
@@ -1754,7 +1754,7 @@ impl State {
                         | PickerStage::Profiles
                         | PickerStage::SearchSyntax
                         | PickerStage::Commands
-                        | PickerStage::ClosedTabs
+                        | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands
                         | PickerStage::FuzzyCommands,
@@ -1767,7 +1767,7 @@ impl State {
                         | PickerStage::Profiles
                         | PickerStage::SearchSyntax
                         | PickerStage::Commands
-                        | PickerStage::ClosedTabs
+                        | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands
                         | PickerStage::FuzzyCommands,
@@ -1780,7 +1780,7 @@ impl State {
                         | PickerStage::Profiles
                         | PickerStage::SearchSyntax
                         | PickerStage::Commands
-                        | PickerStage::ClosedTabs
+                        | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands
                         | PickerStage::FuzzyCommands,
@@ -2010,7 +2010,9 @@ impl State {
                     ) {
                         self.picker = Some(match shortcut {
                             Shortcut::FindCommandHistory => PickerStage::CommandHistory,
-                            Shortcut::FindClosedTab => PickerStage::ClosedTabs,
+                            Shortcut::FindClosedTab | Shortcut::FindClosedPane => {
+                                PickerStage::ClosedHistory
+                            }
                             Shortcut::FindProfile
                             | Shortcut::OpenProfileInNewWindow
                             | Shortcut::FindProfileSplit(_) => PickerStage::Profiles,
@@ -2018,10 +2020,9 @@ impl State {
                             Shortcut::PanePicker | Shortcut::MovePaneToExistingTab => {
                                 PickerStage::PaneSearch
                             }
-                            Shortcut::FindTab
-                            | Shortcut::FindWindow
-                            | Shortcut::FindWorkspace
-                            | Shortcut::FindClosedPane => PickerStage::SearchSyntax,
+                            Shortcut::FindTab | Shortcut::FindWindow | Shortcut::FindWorkspace => {
+                                PickerStage::SearchSyntax
+                            }
                             _ => PickerStage::Search,
                         });
                         self.local_held.insert(slot, false);
@@ -2736,6 +2737,33 @@ mod tests {
             );
             assert!(input.try_recv().is_err());
         }
+    }
+
+    #[test]
+    fn closed_history_ctrl_enter_reopens_separately_and_suppresses_held_enter() {
+        let _keys = preserve_keyboard_state();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            picker: Some(PickerStage::ClosedHistory),
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        let enter = |msg, repeat| find_key(msg, 0x0d, 0x1c, repeat);
+        let mut keys = [0; 256];
+        keys[VK_CONTROL.0 as usize] = 0x80;
+        unsafe { SetKeyboardState(&keys).unwrap() };
+        assert!(state.handle(&enter(WM_KEYDOWN, false)));
+        state.picker = None;
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        assert!(state.handle(&enter(WM_KEYDOWN, true)));
+        assert!(state.handle(&enter(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::ClosedHistory);
+        assert!(state.handle(&enter(WM_KEYDOWN, false)));
+        assert!(state.handle(&enter(WM_KEYUP, false)));
+        assert_eq!(
+            *actions.borrow(),
+            [Shortcut::PickerReopenSeparately, Shortcut::PickerAccept]
+        );
     }
 
     #[test]

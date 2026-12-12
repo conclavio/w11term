@@ -19,6 +19,10 @@ pub struct ClosedPaneLocation {
 }
 
 impl ClosedPaneLocation {
+    fn matches(&self, node: &Layout) -> bool {
+        node.leaves() == self.sibling_panes
+    }
+
     pub fn side(&self) -> Direction {
         match (self.axis, self.was_second) {
             (Axis::Columns, false) => Direction::Left,
@@ -960,13 +964,19 @@ impl<T> Tabs<T> {
         })
     }
 
+    pub fn can_reopen_in_place(&self, location: &ClosedPaneLocation) -> bool {
+        self.group_layout(location.group)
+            .and_then(|layout| layout.node_at(&location.path))
+            .is_some_and(|node| location.matches(node))
+    }
+
     /// Restore the removed split if the surviving subtree is still there.
     /// Open a separate tab if reopening would split an unrelated set of panes.
     pub fn reopen_pane(&mut self, location: &ClosedPaneLocation, value: T) -> TabId {
         let original = self.groups.iter_mut().find(|g| g.id == location.group);
         if let Some(group) = original
             && let Some(node) = group.layout.node_mut(&location.path)
-            && node.leaves() == location.sibling_panes
+            && location.matches(node)
         {
             let id = next_id();
             let old = Box::new(std::mem::replace(node, Layout::Leaf(id)));
@@ -2064,6 +2074,7 @@ mod tests {
         assert!(tabs.set_ratio(&[], 0.7));
         let unrelated = tabs.insert("unrelated");
 
+        assert!(tabs.can_reopen_in_place(&location));
         let reopened = tabs.reopen_pane(&location, "fresh local");
         assert_ne!(reopened, closed);
         assert_eq!(tabs.active_id(), Some(reopened));
@@ -2093,6 +2104,7 @@ mod tests {
         assert!(tabs.move_to_existing_tab(ssh, other, Direction::Right));
         let existing = tabs.active_layout().unwrap().clone();
 
+        assert!(!tabs.can_reopen_in_place(&location));
         let reopened = tabs.reopen_pane(&location, "fresh local");
         assert_eq!(tabs.active_layout(), Some(&Layout::Leaf(reopened)));
         assert_eq!(tabs.layout_for(other), Some(&existing));

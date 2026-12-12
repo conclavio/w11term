@@ -115,6 +115,10 @@ pub(in crate::app) struct ClosedPane {
 }
 
 impl ClosedPane {
+    pub(in crate::app) fn can_restore_split(&self, tabs: &Tabs<AppTab>) -> bool {
+        tabs.can_reopen_in_place(&self.location)
+    }
+
     pub(in crate::app) fn name(&self) -> &str {
         self.shell
             .pane_name
@@ -303,10 +307,11 @@ impl TerminalApp {
     pub(in crate::app) fn reopen_closed_pane(
         &mut self,
         id: TabId,
+        new_tab: bool,
         context: &ComponentContext<Self>,
     ) {
         self.window_error = self
-            .try_reopen_closed_pane(id, context)
+            .try_reopen_closed_pane(id, new_tab, context)
             .err()
             .map(|error| format!("Couldn’t reopen pane. {error:#}"));
     }
@@ -314,6 +319,7 @@ impl TerminalApp {
     fn try_reopen_closed_pane(
         &mut self,
         id: TabId,
+        new_tab: bool,
         context: &ComponentContext<Self>,
     ) -> Result<()> {
         let Some(index) = self.closed_panes.iter().position(|closed| closed.id == id) else {
@@ -323,9 +329,12 @@ impl TerminalApp {
         let catalog = self.store.catalog().ok();
         let shell = closed.shell.clone().prepare(catalog.as_ref())?;
         let preferences = self.appearance.read().unwrap().pane_preferences();
-        let reopened = self
-            .tabs
-            .reopen_pane(&closed.location, shell.launch(preferences));
+        let pane = shell.launch(preferences);
+        let reopened = if new_tab {
+            self.tabs.insert(pane)
+        } else {
+            self.tabs.reopen_pane(&closed.location, pane)
+        };
         self.closed_panes.remove(index);
         for earlier in &mut self.closed_panes {
             earlier.location.replace_sibling(id, reopened);

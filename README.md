@@ -474,6 +474,8 @@ Each reopened pane starts a fresh shell with its name, text size and input lock.
 
 To pick an older pane, run **Recently closed panes…** from the command palette or assign it a shortcut in **Settings → Keyboard**. Search by pane name, tab title, profile or SSH address. Each result shows the original side of the split. Press **F1** for search syntax, **Enter** to reopen the selection or **Esc** to leave the history unchanged.
 
+Choose **Reopen in new tab** or press **Ctrl+Enter** to give the selected pane its own tab and leave the current splits alone. A **New tab** marker in the results means the original split is unavailable, so plain **Enter** will also open a new tab.
+
 Duplication works with ordinary SSH and interactive local shell launches. The menu explains when a workspace startup command, durable viewer, RustMUSH player session or local command makes a tab ineligible. If a profile has been edited or removed, the duplicate still uses the original pane’s connection settings.
 
 Choose **More → Panes → Move tab to new window** to move the whole terminal tab, including every split, to another native window. The tab keeps its title, focused pane, split proportions and zoom. Each SSH channel and local shell keeps running with its scrollback. The last tab leaving a window closes that window after the destination takes ownership. Both windows share a process and control pipe. Use the pane’s `window_id` in `w11term-cli list` to find its current window.
