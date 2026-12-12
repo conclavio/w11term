@@ -1766,7 +1766,9 @@ Use `w11term-cli search-ssh-log pair.w11log --side after 'request failed'` to se
 
 If the counts match but events happened in a different order, run `w11term-cli compare-ssh-logs pair.w11log --first-difference`. It reports how many entries matched in sequence and where the two logs first diverged. [Find the first difference in log order](CONTROL.md#find-the-first-difference-in-ssh-log-order)
 
-In the Windows comparison viewer, expand **First difference in log order**. Choose the document icon beside either message to inspect the original line. **Return to SSH log comparison** keeps the result open. The scan uses the applied filter and grouping across all retained entries, independent of the count category and sort order.
+In the Windows comparison viewer, expand **Log order and step timing**. Choose the document icon beside the first difference to inspect the original line. **Return to SSH log comparison** keeps the result open. The scan uses the applied filter and grouping across all retained entries, independent of the count category and sort order.
+
+The viewer also shows the largest delay and speedup between consecutive matching entries. The line numbers beside each duration open the start and end of that step in the original log. Timing stops at the first difference. Missing or backward timestamps reduce the number of timed steps.
 
 To find a slow retry even when the messages match, run `w11term-cli compare-ssh-logs baseline.txt incident.txt --first-difference`. The [step timing report](CONTROL.md#compare-elapsed-time-between-matching-log-entries) shows where the time between consecutive messages increased or decreased most. It compares only the matching part of the two runs.
 

@@ -314,7 +314,14 @@ impl Expanded {
 pub enum EntryTarget {
     Complete,
     Occurrence(Expanded),
-    Difference(Arc<()>),
+    Order(Arc<()>, OrderPoint),
+}
+
+#[derive(Clone, Copy)]
+pub enum OrderPoint {
+    Difference,
+    Start(usize),
+    End(usize),
 }
 
 pub struct Browser {
@@ -908,8 +915,8 @@ impl Browser {
             number: None,
             occurrence: None,
         };
-        if let EntryTarget::Difference(ticket) = target {
-            entry.number = Some(self.order_line(&ticket, side)?);
+        if let EntryTarget::Order(ticket, point) = target {
+            entry.number = Some(self.order_line(&ticket, point, side)?);
         } else if let EntryTarget::Occurrence(target) = target {
             if self.expanded != Some(target) {
                 return None;

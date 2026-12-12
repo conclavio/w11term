@@ -22,10 +22,11 @@ $start = [DateTimeOffset]::Parse('2026-11-01T00:05:00Z', $invariant).ToLocalTime
 $end = [DateTimeOffset]::Parse('2026-11-01T09:30:00Z', $invariant).ToLocalTime().ToString($timeFormat, $invariant)
 $range = "From $start${dot}Before $end"
 
-function Click-Comparison([string]$Name) {
+function Click-Comparison([string]$Name, [switch]$Link) {
+    $kind = if ($Link) { [System.Windows.Automation.ControlType]::Hyperlink } else { $button }
     $scroll = @{ scroll = $null }
     Invoke-Button (Wait-Until "enabled '$Name'" {
-        $item = Find-Element $Name $button
+        $item = Find-Element $Name $kind
         if (!$item -or !$item.Current.IsEnabled) { return }
         if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
         else { $item }
@@ -110,7 +111,7 @@ try {
             (Find-Element "3 lines compared${dot}2 earlier lines dropped") -and
             (Find-Element "Messages 1${dash}20 of 25")
     }
-    $order = 'First difference in log order'
+    $order = 'Log order and step timing'
     Set-NativeExpansion $order $true
     $null = Wait-Until 'the first difference uses retained file order and original numbering' {
         (Find-Element "Matched pairs before the difference${dot}1") -and
@@ -625,6 +626,42 @@ try {
     }
     Click-Comparison 'Return to SSH log comparison'
     $null = Wait-Until 'Back restores the empty comparison' { Find-Element $none }
+    $timedBefore = Join-Path $State 'timed-before.txt'
+    $timedAfter = Join-Path $State 'timed-after.txt'
+    [IO.File]::WriteAllText($timedBefore, $header + "2026-02-01T00:00:00Z start`n2026-02-01T00:00:00.2Z retry`n2026-02-01T00:00:00.4Z retry`n2026-02-01T00:00:00.7Z ready`n", $utf8)
+    [IO.File]::WriteAllText($timedAfter, $header.Replace('group@example', 'other@example') + "2026-05-01T12:00:00Z start`n2026-05-01T12:00:00.2Z retry`n2026-05-01T12:00:01.2Z retry`n2026-05-01T12:00:01.3Z ready`n", $utf8)
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$timedBefore,'--compare-with',$timedAfter)
+    $null = Wait-Until 'timed sources have identical counts' {
+        (Find-Element "0 new${dot}0 missing${dot}0 frequency changes${dot}3 unchanged") -and
+            (Find-Element "Before${dot}timed-before.txt")
+    }
+    Set-NativeExpansion $order $true
+    $null = Wait-Until 'duration changes are visible even when message order matches' {
+        (Find-Element "Same message order${dot}4 matched pairs") -and
+            (Find-Element "Timed steps${dot}3 of 3") -and
+            (Find-Element "Largest delay${dot}+800 ms${dot}Step 2") -and
+            (Find-Element "Largest speedup${dot}${minus}200 ms${dot}Step 3")
+    }
+    Click-Comparison 'Open After end of step 2 at line 3' -Link
+    $null = Wait-Until 'the slow retry opens its After endpoint' {
+        (Find-Element 'SSH other@example:22') -and (Find-Element 'Opened at line 3')
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    Click-Comparison 'Open Before start of step 2 at line 2' -Link
+    $null = Wait-Until 'the same step can be opened at its Before start after returning' {
+        (Find-Element 'SSH group@example:22') -and (Find-Element 'Opened at line 2')
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    Click-Comparison 'Swap Before and After logs'
+    $null = Wait-Until 'swapping sources drops the old timing links' {
+        (Find-Element "Before${dot}timed-after.txt") -and !(Find-Element 'Open After end of step 2 at line 3')
+    }
+    Set-NativeExpansion $order $true
+    $null = Wait-Until 'the old delay is now a speedup' { Find-Element "Largest speedup${dot}${minus}800 ms${dot}Step 2" }
+    Click-Comparison 'Open After end of step 2 at line 3' -Link
+    $null = Wait-Until 'the step link follows the swapped source' {
+        (Find-Element 'SSH group@example:22') -and (Find-Element 'Opened at line 3')
+    }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Comparing saved logs started a terminal session' }
 
     Close-FixtureApp $app
