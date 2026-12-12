@@ -254,6 +254,7 @@ pub enum CommandId {
     BroadcastTyping(pane_broadcast::Action),
     RenamePane(Option<(u64, TabId)>),
     SaveLiveProfile(Option<clipboard_paste::Origin>),
+    CopySshAddress(Option<clipboard_paste::Origin>),
     QuickConnectSelection(Option<clipboard_paste::Origin>),
     FocusPreviousPane(Option<previous_pane::Target>),
     SaveScrollback(Option<u64>),
@@ -935,6 +936,12 @@ impl TerminalApp {
                 row.id = CommandId::CloseTabs(self.bulk_close_offer(scope));
             }
         }
+        rows.push(Row {
+            id: CommandId::CopySshAddress(origin),
+            label: "Copy SSH address".into(),
+            chord: String::new(),
+            enabled: self.copyable_ssh_address(origin).is_some(),
+        });
         menu_rows(self.profile_items(), true, &mut rows);
         let can_review_group = self.check_saved_group_launch().is_ok();
         for (name, members) in &self.catalog.ssh_host_groups {
@@ -1486,6 +1493,7 @@ impl TerminalApp {
             }
             CommandId::RenamePane(target) => tab_title::show_pane(target),
             CommandId::SaveLiveProfile(origin) => live_profile::open(origin),
+            CommandId::CopySshAddress(origin) => return self.copy_ssh_address(origin),
             CommandId::QuickConnectSelection(origin) => {
                 Message::QuickConnect(quick_connect::Action::FromSelection(origin))
             }

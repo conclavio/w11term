@@ -291,6 +291,16 @@ try {
     if ($reopenedAddress -cne $manualDraft -or $reopenedDirectory -cne $startingDirectory) {
         throw "Quick Connect replaced the older draft. Found address '$reopenedAddress' and directory '$reopenedDirectory'."
     }
+    Press-Key 0x77
+    Wait-Focus $remote
+    Run-Palette 'Copy SSH address'
+    $null = Wait-Until 'copy uses the read-only SSH pane rather than the terminal selection or draft' {
+        [IO.File]::Exists($env:W11TERM_TEST_COPY_FILE) -and
+            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq $endpoint
+    }
+    if (@((Sessions)).Count -ne 1 -or ([IO.File]::ReadAllText($recentHistory) | ConvertFrom-Json).addresses.Count) {
+        throw 'Copying the SSH address started a connection or changed Quick Connect history'
+    }
     if ([IO.File]::ReadAllText($profiles) -cne $before) { throw 'The direct SSH launch changed the profiles catalog' }
 } finally {
     Stop-Fixture
