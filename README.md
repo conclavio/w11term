@@ -212,7 +212,7 @@ To go straight to tab 10, press **Ctrl+Tab**, keep holding **Ctrl**, type **10**
 
 The highlighted row stays in view as you cycle. Row numbers follow the tab strip even in most-recently-used order. Each terminal shows its focused pane’s SSH destination or shell and reported folder when available. In short windows, hover over a row for those details.
 
-The tooltip and Windows UI Automation help text identify the original SSH destination or local shell even when you rename the tab. For a split tab, the last focused pane comes first, followed by up to three other panes.
+The tooltip and Windows UI Automation help text identify the original SSH destination or local shell even when you rename the tab. Both the tooltip and **Ctrl+Tab** show SSH prompts, pending connections and offline panes even with the sidebar hidden. Split tabs count each affected pane once. For a split tab, the last focused pane comes first, followed by up to three other panes.
 
 The **Folder** line shows the last focused pane’s reported working directory, even in a background tab. SSH, PowerShell and named WSL shells can report folders. Reports for other hosts and invalid paths clear the line. The directory is a hint from the shell and may differ from the folder a program is using.
 

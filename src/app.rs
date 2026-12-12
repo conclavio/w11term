@@ -1526,6 +1526,13 @@ impl PaneArrangement {
     }
 }
 
+#[derive(Clone)]
+struct CachedHeader {
+    bar: View,
+    sidebar: Option<View>,
+    connections: Rc<BTreeMap<TabId, String>>,
+}
+
 pub struct TerminalApp {
     caret_interval: Option<u32>,
     visual_bell_timer: Option<crate::ui_timer::RetryTimer>,
@@ -1571,7 +1578,7 @@ pub struct TerminalApp {
     closed_panes: VecDeque<workspace_view::ClosedPane>,
     metrics: Rc<Cell<Metrics>>,
     invalidator: Invalidator,
-    header: RefCell<Option<(View, Option<View>)>>,
+    header: RefCell<Option<CachedHeader>>,
     tab_sidebar: tab_sidebar::State,
     tab_captions: RefCell<tab_caption::Captions>,
     tab_header_bindings: RefCell<tab_header_menu::Bindings>,
@@ -4809,17 +4816,19 @@ impl TerminalApp {
         context: &ViewContext<Self>,
         application_titles: bool,
         active_title: &str,
-    ) -> (View, Option<View>) {
+    ) -> CachedHeader {
         self.publish_tab_search_entries(application_titles);
         let unread_counts = self.unread_counts();
         let mut indicators = self.tab_sidebar.indicators(&unread_counts.panes);
+        let mut connections = ssh_status::Summaries::default();
         let mut progress = BTreeMap::new();
         let mut programs: BTreeMap<u64, (u64, Arc<wezterm_term::ProgramStatus>)> = BTreeMap::new();
         for entry in self.tabs.entries() {
             if let Page::Terminal(pane) = &entry.value.page {
                 let group_id = entry.group_id();
                 let (next, status) = pane.session.events.terminal_activity();
-                indicators.record(group_id, pane, next, status.as_deref());
+                let connection = connections.record(group_id, pane);
+                indicators.record(group_id, pane, connection, next, status.as_deref());
                 if next != wezterm_term::Progress::None {
                     let group = progress.entry(group_id).or_default();
                     *group = taskbar::most_important(*group, next);
@@ -4855,6 +4864,7 @@ impl TerminalApp {
             previous,
             recordings,
         );
+        let connections = Rc::new(connections.labels(&self.tabs));
         if self.windows.borrow().focus_mode() {
             let title = self
                 .window_name
@@ -4888,7 +4898,11 @@ impl TerminalApp {
                             .content("Exit focus mode"),
                     ),
                 ]);
-            return (bar, None);
+            return CachedHeader {
+                bar,
+                sidebar: None,
+                connections,
+            };
         }
         let headers = self.tabs.headers();
         let window_items = self.tab_window_items();
@@ -4958,13 +4972,18 @@ impl TerminalApp {
                     item = item.automation_item_status(status);
                 }
                 let details_start = tooltip.len();
+                if let Some(connection) = connections.get(&group) {
+                    tooltip.push('\n');
+                    tooltip.push_str(connection);
+                }
                 tab_title::append_connections(&mut tooltip, &self.tabs, tab, title.as_ref());
                 (tab, item, tooltip, details_start)
             })
             .collect::<Vec<_>>();
         let labels = captions.labels(numbers);
         drop(captions);
-        let sidebar = sidebar.map(|rows| rows.view(self, &window_items, &indicators, context));
+        let sidebar =
+            sidebar.map(|rows| rows.view(self, &window_items, &indicators, &connections, context));
         let tab_strip = TabView::new()
             .height(44.0)
             .width(layout.tab_width)
@@ -5063,7 +5082,11 @@ impl TerminalApp {
                 ),
                 SlotView::new(TitleBarSlot::RightHeader, right_header),
             ]);
-        (bar, sidebar)
+        CachedHeader {
+            bar,
+            sidebar,
+            connections,
+        }
     }
 
     fn profile_items(&self) -> Vec<MenuItem> {
@@ -9207,7 +9230,11 @@ impl Component for TerminalApp {
         );
         context.on_window_size(context.callback(Message::WindowSize));
         let cached_header = self.header.borrow().clone();
-        let (header, sidebar) = cached_header.unwrap_or_else(|| {
+        let CachedHeader {
+            bar: header,
+            sidebar,
+            connections,
+        } = cached_header.unwrap_or_else(|| {
             let header = self.header_view(context, application_titles, title.as_ref());
             *self.header.borrow_mut() = Some(header.clone());
             header
@@ -9377,7 +9404,7 @@ impl Component for TerminalApp {
         if let Some(switcher) = &self.switcher {
             views.push(KeyedView::new(
                 "switcher",
-                switcher.view(self, application_titles, context),
+                switcher.view(self, application_titles, &connections, context),
             ));
         }
         if let Some(picker) = &self.picker {

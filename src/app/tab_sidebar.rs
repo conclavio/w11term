@@ -221,55 +221,6 @@ pub(super) struct Indicators<'a> {
     state: &'a State,
     unread: &'a BTreeMap<u64, usize>,
     activity: BTreeMap<u64, String>,
-    connections: BTreeMap<TabId, ConnectionSummary>,
-}
-
-#[derive(Default)]
-struct ConnectionSummary {
-    single: Option<&'static str>,
-    prompts: usize,
-    pending: usize,
-    offline: usize,
-}
-
-impl ConnectionSummary {
-    fn record(&mut self, status: ssh_status::Status) {
-        // A prompt is also a pending login. Count the pane only once and
-        // put the action the user can take first in a narrow sidebar.
-        if ssh_status::Filter::Prompt.matches(status) {
-            self.prompts += 1;
-        } else if status.phase.pending() {
-            self.pending += 1;
-        } else if status.phase.offline() {
-            self.offline += 1;
-        } else {
-            return;
-        }
-        self.single = Some(status.label());
-    }
-
-    fn label(&self, split: bool) -> Option<String> {
-        let single = self.single?;
-        if !split {
-            return Some(single.to_owned());
-        }
-        let mut labels = Vec::new();
-        if self.prompts > 0 {
-            let noun = if self.prompts == 1 {
-                "prompt"
-            } else {
-                "prompts"
-            };
-            labels.push(format!("{} SSH {noun}", self.prompts));
-        }
-        for (count, label) in [(self.offline, "offline"), (self.pending, "pending")] {
-            if count > 0 {
-                let prefix = if labels.is_empty() { "SSH " } else { "" };
-                labels.push(format!("{count} {prefix}{label}"));
-            }
-        }
-        Some(labels.join(" · "))
-    }
 }
 
 impl Indicators<'_> {
@@ -278,27 +229,17 @@ impl Indicators<'_> {
         &mut self,
         group: TabId,
         live: &LiveTab,
+        connection: Option<&'static str>,
         progress: wezterm_term::Progress,
         program: Option<&wezterm_term::ProgramStatus>,
     ) {
-        if !self.state.visible() {
+        if !self.state.visible() || !self.state.expanded.borrow().contains(&group) {
             return;
         }
-        let expanded = self.state.expanded.borrow().contains(&group);
         let pane = live.session.pane_id;
-        if matches!(live.source, Source::Ssh(_))
-            && let Some(phase) = live.session.events.ssh_connection_phase()
-            && phase != w11term::events::SshConnectionPhase::Connected
-        {
-            let status = ssh_status::Status::new(phase, live.session.frames.load().prompt.as_ref());
-            // Show the connection problem in place of a previous program
-            // report. Count hidden siblings even when PowerShell has focus.
-            if expanded {
-                self.activity.insert(pane, status.label().to_owned());
-            } else {
-                self.connections.entry(group).or_default().record(status);
-            }
-        } else if expanded && let Some(activity) = taskbar::pane_activity(progress, program) {
+        if let Some(label) = connection {
+            self.activity.insert(pane, label.to_owned());
+        } else if let Some(activity) = taskbar::pane_activity(progress, program) {
             self.activity.insert(pane, activity.label);
         }
     }
@@ -310,7 +251,6 @@ impl State {
             state: self,
             unread,
             activity: BTreeMap::new(),
-            connections: BTreeMap::new(),
         }
     }
 
@@ -554,6 +494,7 @@ impl<'a> Rows<'a> {
         app: &TerminalApp,
         windows: &[MenuItem; 2],
         indicators: &Indicators<'_>,
+        connections: &BTreeMap<TabId, String>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let active = app.tabs.active_group_id();
@@ -581,16 +522,9 @@ impl<'a> Rows<'a> {
             if let Some(destination) = &detail {
                 button = button.automation_help_text(destination);
             }
-            if let Some(connection) = indicators
-                .connections
-                .get(&group)
-                .and_then(|summary| summary.label(!row.panes.is_empty()))
-            {
-                detail = Some(match detail {
-                    Some(destination) => format!("{connection} · {destination}"),
-                    None => connection.clone(),
-                });
-                status.push(connection);
+            if !expanded && let Some(connection) = connections.get(&group) {
+                detail = Some(ssh_status::with_destination(connection, detail));
+                status.push(connection.clone());
             }
             if !status.is_empty() {
                 button = button.automation_item_status(status.join(", "));
@@ -914,77 +848,6 @@ mod tests {
         assert!(!target.select(&mut tabs, PaneAction::Restore));
         *tabs.get_mut(left).unwrap() = terminal();
         assert!(!state.current(&tabs, target));
-    }
-
-    #[test]
-    fn sidebar_names_single_ssh_failures_and_counts_hidden_split_problems() {
-        use w11term::events::SshConnectionPhase::{self, *};
-        let connection_summary = |phases: &[SshConnectionPhase], split| {
-            let mut summary = ConnectionSummary::default();
-            for phase in phases {
-                summary.record(ssh_status::Status::new(phase.clone(), None));
-            }
-            summary.label(split)
-        };
-        let reconnecting = Reconnecting { attempt: None };
-        let failed = Failed("untrusted".into());
-        assert_eq!(connection_summary(&[], false), None);
-        assert_eq!(connection_summary(&[Connected], false), None);
-        assert_eq!(connection_summary(&[Connected, Connected], true), None);
-        assert_eq!(
-            connection_summary(std::slice::from_ref(&reconnecting), false).as_deref(),
-            Some("SSH reconnecting")
-        );
-        assert_eq!(
-            connection_summary(std::slice::from_ref(&failed), false).as_deref(),
-            Some("SSH failed")
-        );
-        assert_eq!(
-            connection_summary(&[Disconnected], true).as_deref(),
-            Some("1 SSH offline")
-        );
-        assert_eq!(
-            connection_summary(&[Queued, Connecting], true).as_deref(),
-            Some("2 SSH pending")
-        );
-        assert_eq!(
-            connection_summary(
-                &[Disconnected, failed, Stopped, Connected, reconnecting],
-                true
-            )
-            .as_deref(),
-            Some("3 SSH offline · 1 pending")
-        );
-    }
-
-    #[test]
-    fn collapsed_prompts_take_priority_without_counting_the_same_login_twice() {
-        use w11term::{
-            events::SshConnectionPhase::*,
-            prompts::{Prompt, Question},
-        };
-        let prompt = Prompt {
-            id: 1,
-            question: Question::IdentityPassphrase {
-                identity: "private".into(),
-                retry: false,
-            },
-        };
-        let waiting = ssh_status::Status::new(Connecting, Some(&prompt));
-        let mut summary = ConnectionSummary::default();
-        summary.record(waiting);
-        assert_eq!(
-            summary.label(false).as_deref(),
-            Some("SSH key passphrase required")
-        );
-        assert_eq!(summary.label(true).as_deref(), Some("1 SSH prompt"));
-        summary.record(ssh_status::Status::new(Queued, None));
-        summary.record(ssh_status::Status::new(Disconnected, None));
-        summary.record(waiting);
-        assert_eq!(
-            summary.label(true).as_deref(),
-            Some("2 SSH prompts · 1 offline · 1 pending")
-        );
     }
 
     #[test]

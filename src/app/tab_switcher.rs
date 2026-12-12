@@ -143,6 +143,7 @@ impl TabSwitcher {
         &self,
         app: &TerminalApp,
         application_titles: bool,
+        connections: &BTreeMap<TabId, String>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let layout = Layout::for_window(app);
@@ -155,7 +156,10 @@ impl TabSwitcher {
                 .enumerate()
                 .find(|(_, tab)| tab.group_id() == group)?;
             let title = app.tab_label(header.id, application_titles);
-            let detail = tab_title::switcher_detail(&header.value, title.as_ref());
+            let mut detail = tab_title::switcher_detail(&header.value, title.as_ref());
+            if let Some(connection) = connections.get(&group) {
+                detail = Some(ssh_status::with_destination(connection, detail));
+            }
             let selected = target == Some(group);
             let name = format!("Tab {} · {title}", position + 1);
             let mut button = Button::new()

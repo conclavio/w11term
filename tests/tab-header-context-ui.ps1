@@ -87,6 +87,23 @@ try {
     $sshHeader = Wait-Until 'SSH tab header' { Find-Element 'palette-ssh' $tab -Visible }
     $sshHeader.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-Focus $ssh
+    # The control pipe can report SSH focus before WinUI has removed the
+    # identical duplicate header and updated the selected tab's preview.
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $tabItems = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $tab)
+    $null = Wait-Until 'the original shell and selected SSH destination remain in the strip' {
+        try {
+            $headers = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabItems)
+            if ($headers.Count -ne 2) { return }
+            $target = Find-Element 'palette-ssh' $tab -Visible
+            $target -and $target.Current.HelpText -ceq $address -and
+                $target.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected -and
+                (Find-Element $colored $tab -Visible)
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
     Invoke-Button (Open-Context $colored 'Close tab')
     $null = Wait-Until 'the clicked shell closed and the original SSH remains active' {
         $sessions = @((Control @('list')).sessions)

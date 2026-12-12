@@ -2,6 +2,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 $keymap.shortcuts.find_ssh_prompts = 'F13'
+$keymap.shortcuts.next_tab = 'F14'
+$keymap.shortcuts.toggle_tab_sidebar = 'F15'
 $keymap.interaction = @{tabSidebar=$true; restoreWindowOnTabSwitch=$false}
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 $edit = [System.Windows.Automation.ControlType]::Edit
@@ -16,6 +18,12 @@ function Wait-SidebarStatus([string]$Row, [string]$Expected) {
     $null = Wait-Until "$Row reports '$Expected'" {
         $item = Find-Element $Row $button -Visible
         $item -and $item.Current.ItemStatus -ceq $Expected
+    }
+}
+function Wait-TabStatus([string]$Title, [string]$Expected) {
+    $null = Wait-Until "tab tooltip reports '$Expected'" {
+        $item = Find-Element $Title ([System.Windows.Automation.ControlType]::TabItem) -Visible
+        $item -and ($item.Current.HelpText -split "`n")[0] -ceq $Expected
     }
 }
 function Cancel-Login([int]$Pane, [string]$Accept) {
@@ -50,6 +58,7 @@ try {
     }
     $trustRow = "Sidebar tab 2 $([char]0xb7) Trust host"
     Wait-SidebarStatus $trustRow 'SSH host key required'
+    Wait-TabStatus 'Trust host' 'SSH host key required'
     $login = (Control @('split-pane','--pane',"$trust",'--profile','Password host','--axis','columns')).pane
     $null = Wait-Until 'both prompts appear without displaying either dialog' {
         $rows = @(Get-PickerRows)
@@ -65,6 +74,19 @@ try {
     $loginPane = "Sidebar pane $login $([char]0xb7) Password host"
     Wait-SidebarStatus $trustPane 'Last focused, SSH host key required'
     Wait-SidebarStatus $loginPane 'SSH sign-in required'
+    Wait-TabStatus 'Trust host' '2 SSH prompts'
+    Press-Key 0x7e # F15
+    $null = Wait-Until 'hide the expanded sidebar' { !(Find-Element $trustRow $button -Visible) }
+    Post-Key 0x100 0x7d # Hold next_tab to inspect the Ctrl+Tab preview.
+    $null = Wait-Until 'the tab switcher shows both prompts ahead of the focused destination' {
+        $row = Find-Element "Tab 2 $([char]0xb7) Trust host" $button -Visible
+        $row -and $row.Current.ItemStatus -ceq 'Selected' -and
+            $row.Current.HelpText.StartsWith("2 SSH prompts $([char]0xb7) ") -and
+            $row.Current.HelpText.Contains('127.0.0.1:')
+    }
+    Press-Key 27
+    Post-Key 0x101 0x7d
+    $null = Wait-Until 'dismiss tab previews' { !(Find-Element 'Switch tab' ([System.Windows.Automation.ControlType]::Text)) }
     Wait-Focus $local
     Press-Key 0x7c
     $query = Wait-PromptSearch
@@ -77,6 +99,9 @@ try {
     Cancel-Login $login 'Sign in'
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
+    Wait-TabStatus 'Password host' "1 SSH prompt $([char]0xb7) 1 offline"
+    Press-Key 0x7e
+    Wait-SidebarStatus $trustPane 'SSH host key required'
     Press-Key 0x7c # F13
     $null = Wait-PromptSearch
     $null = Wait-Until 'only host verification is still pending' {
@@ -87,6 +112,7 @@ try {
     Cancel-Login $trust 'Accept and save'
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
+    Wait-TabStatus 'Trust host' '2 SSH offline'
     foreach ($row in @($loginPane, $trustPane)) {
         $null = Wait-Until "$row clears its prompt on cancellation" {
             $item = Find-Element $row $button -Visible
