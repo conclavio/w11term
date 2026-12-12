@@ -4,7 +4,7 @@ use w11term::workspace::{SavedSource, SshStartup};
 
 pub(super) const SAVE: &str = "Save SSH connection as profile…";
 
-fn quick_connect_address(ssh: &SshOptions) -> Option<String> {
+pub(super) fn quick_connect_address(ssh: &SshOptions) -> Option<String> {
     // A profile can contain a username or host that Quick Connect cannot
     // represent unambiguously. Never offer a different destination.
     let text = profile_query::address(ssh);
@@ -52,9 +52,13 @@ impl TerminalApp {
     }
 
     pub(super) fn copy_ssh_address(&mut self, origin: Option<Origin>) {
-        if let Some(address) = self.copyable_ssh_address(origin)
-            && let Err(error) = w11term::clipboard::write(&address)
-        {
+        if let Some(address) = self.copyable_ssh_address(origin) {
+            self.write_ssh_address(&address);
+        }
+    }
+
+    pub(super) fn write_ssh_address(&mut self, address: &str) {
+        if let Err(error) = w11term::clipboard::write(address) {
             self.window_error = Some(format!("Could not copy SSH address. {error:#}"));
         }
     }

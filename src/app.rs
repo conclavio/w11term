@@ -7568,6 +7568,9 @@ impl Component for TerminalApp {
                 Shortcut::PickerEditProfile => {
                     self.accept_picker(pane_picker::CommandAction::EditProfile, context)
                 }
+                Shortcut::PickerCopyProfileAddress => {
+                    self.accept_picker(pane_picker::CommandAction::CopyProfileAddress, context)
+                }
                 Shortcut::PickerSearchHelp => self.toggle_palette_search_help(context),
                 Shortcut::PickerPinAction => self.toggle_palette_pin(None, context),
                 Shortcut::PickerReopenSeparately => {
