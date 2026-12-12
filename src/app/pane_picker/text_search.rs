@@ -12,9 +12,38 @@ const PARALLEL_PANES: usize = 4;
 const PANE_TIMEOUT: Duration = Duration::from_secs(5);
 static NEXT_QUERY: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scope {
+    #[default]
+    All,
+    Window,
+    Tab,
+}
+
+const SCOPES: [(Scope, &str); 3] = [
+    (Scope::All, "All windows"),
+    (Scope::Window, "This window"),
+    (Scope::Tab, "This tab"),
+];
+
+impl Scope {
+    fn includes(self, local: bool, group: TabId, active: Option<TabId>) -> bool {
+        match self {
+            Self::All => true,
+            Self::Window => local,
+            Self::Tab => local && Some(group) == active,
+        }
+    }
+
+    fn index(self) -> usize {
+        SCOPES.iter().position(|&(scope, _)| scope == self).unwrap()
+    }
+}
+
 pub enum Action {
     Edit(u64, String),
     Option(u64, FindOption, bool),
+    Scope(u64, Scope),
     Start(u64),
     Ready(u64, Report),
     Invalid(u64, String),
@@ -179,6 +208,7 @@ impl RemoteReveal {
 pub(super) struct Results {
     instance: u64,
     epoch: u64,
+    scope: Scope,
     pub(super) rows: Vec<Row>,
     status: String,
     sensitive: bool,
@@ -195,6 +225,7 @@ impl Default for Results {
         Self {
             instance,
             epoch: instance,
+            scope: Scope::default(),
             rows: vec![],
             status: String::new(),
             sensitive: false,
@@ -260,8 +291,22 @@ impl Picker {
         Some(Action::Choose(self.text.epoch, row.pane))
     }
 
-    pub(super) fn text_page_size(window_height: f64) -> usize {
-        ((window_height - 205.0) / 40.0).clamp(1.0, 8.0) as usize
+    fn stack_text_options(app: &TerminalApp) -> bool {
+        let scale = app
+            .text_size
+            .as_ref()
+            .and_then(text_size::Monitor::current)
+            .unwrap_or(1.0);
+        app.width.min(812.0) < 185.0 + 290.0 * scale
+    }
+
+    pub(super) fn text_page_size(app: &TerminalApp) -> usize {
+        let extra = if Self::stack_text_options(app) {
+            38.0
+        } else {
+            0.0
+        };
+        ((app.window_height - 205.0 - extra) / 40.0).clamp(1.0, 8.0) as usize
     }
 
     pub(super) fn text_view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
@@ -274,7 +319,7 @@ impl Picker {
                     .element_ref(&self.input)
                     .text(&self.query)
                     .is_enabled(!self.text.revealing)
-                    .placeholder_text("Find text across windows")
+                    .placeholder_text("Find text")
                     .automation_name("Find in all panes")
                     .on_text_changed(
                         ctx.callback(move |text| Message::PaneText(Action::Edit(instance, text))),
@@ -298,7 +343,24 @@ impl Picker {
                     .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerCancel)))
                     .content("×"),
             ));
-        let options = StackPanel::new()
+        let scope = ComboBox::new()
+            .automation_name("Pane search scope")
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .is_enabled(!self.text.revealing)
+            .items_source(SCOPES.map(|(_, label)| label))
+            .selected_index(Some(self.text.scope.index()))
+            .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                index
+                    .and_then(|i| SCOPES.get(i))
+                    .map_or(Message::ControlIdle, |&(scope, _)| {
+                        Message::PaneText(Action::Scope(instance, scope))
+                    })
+            }))
+            .tooltip_with(title_tools::below("Change search scope · F7"));
+        let stacked = Self::stack_text_options(app);
+        let flags = StackPanel::new()
+            .grid_column(i32::from(!stacked))
+            .grid_row(i32::from(stacked))
             .orientation(Orientation::Horizontal)
             .spacing(12.0)
             .children((
@@ -321,7 +383,13 @@ impl Picker {
                     }))
                     .content("Regex"),
             ));
-        let page = Self::text_page_size(app.window_height);
+        let options = Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .rows([GridLength::Auto, GridLength::Auto])
+            .column_spacing(12.0)
+            .row_spacing(if stacked { 6.0 } else { 0.0 })
+            .children((scope, flags));
+        let page = Self::text_page_size(app);
         let first = self.selected / page * page;
         let mut results = vec![];
         for (i, row) in self.text.rows.iter().enumerate().skip(first).take(page) {
@@ -376,6 +444,14 @@ impl Picker {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn cycle_text_scope(&mut self, ctx: &ComponentContext<Self>) {
+        let Some(picker) = self.picker.as_ref().filter(|p| p.mode == Mode::Text) else {
+            return;
+        };
+        let next = SCOPES[(picker.text.scope.index() + 1) % SCOPES.len()].0;
+        self.pane_text_action(Action::Scope(picker.text.instance, next), ctx);
+    }
+
     pub(in crate::app) fn announce_text_selection(&self) {
         let Some(picker) = self
             .picker
@@ -461,9 +537,9 @@ impl TerminalApp {
         };
         let epoch = picker.text.epoch;
         let current = match &action {
-            Action::Edit(instance, _) | Action::Option(instance, ..) => {
-                *instance == picker.text.instance
-            }
+            Action::Edit(instance, _)
+            | Action::Option(instance, ..)
+            | Action::Scope(instance, _) => *instance == picker.text.instance,
             Action::Start(e)
             | Action::Invalid(e, _)
             | Action::Refresh(e)
@@ -480,6 +556,14 @@ impl TerminalApp {
             Action::Edit(_, query) => {
                 if query != picker.query {
                     self.edit_text_query(query, ctx);
+                }
+            }
+            Action::Scope(_, scope) => {
+                if !picker.text.revealing && scope != picker.text.scope {
+                    picker.text.scope = scope;
+                    let query = picker.query.clone();
+                    self.edit_text_query(query, ctx);
+                    self.focus_picker_input(0, ctx);
                 }
             }
             Action::Option(_, choice, checked) => {
@@ -502,10 +586,14 @@ impl TerminalApp {
                 let query = picker.query.clone();
                 let sensitive = picker.text.sensitive;
                 let regex = picker.text.regex;
+                let scope = picker.text.scope;
+                let active = self.tabs.active_group_id();
                 let current_window = self.registry.window_id();
                 let targets = self
                     .picker_choices(Mode::Text, "")
                     .into_iter()
+                    // Exclude unrelated panes before sending any scrollback scans.
+                    .filter(|choice| scope.includes(choice.window.is_none(), choice.group, active))
                     .enumerate()
                     .filter_map(|(order, choice)| {
                         let window = choice.window.unwrap_or(current_window);
@@ -563,6 +651,7 @@ impl TerminalApp {
                     return;
                 };
                 picker.selected = row;
+                let scope = picker.text.scope;
                 let query = picker.query.clone();
                 let row = &picker.text.rows[row];
                 let anchor = row.anchor.clone();
@@ -603,12 +692,14 @@ impl TerminalApp {
                     picker.text.task = Some(task);
                     return;
                 }
-                let Some((input, screen)) = self.search_target(pane).map(|(_, live)| {
-                    (
-                        live.session.input.clone(),
-                        ScreenId::from(live.session.frames.load().as_ref()),
-                    )
-                }) else {
+                let Some((input, screen)) =
+                    self.scoped_text_target(pane, scope).map(|(_, live)| {
+                        (
+                            live.session.input.clone(),
+                            ScreenId::from(live.session.frames.load().as_ref()),
+                        )
+                    })
+                else {
                     self.stale_text_result(pane);
                     self.focus_picker_input(0, ctx);
                     return;
@@ -646,8 +737,9 @@ impl TerminalApp {
                 let query = picker.query.clone();
                 let sensitive = picker.text.sensitive;
                 let regex = picker.text.regex;
+                let scope = picker.text.scope;
                 let Some(id) = self
-                    .search_target(pane)
+                    .scoped_text_target(pane, scope)
                     .filter(|(_, live)| {
                         ScreenId::from(live.session.frames.load().as_ref()) == screen
                     })
@@ -776,6 +868,14 @@ impl TerminalApp {
         request.complete(accepted);
     }
 
+    fn scoped_text_target(&self, pane: u64, scope: Scope) -> Option<(TabId, &LiveTab)> {
+        let (id, live) = self.search_target(pane)?;
+        // A split can move to another tab while a result is on screen.
+        scope
+            .includes(true, self.tabs.group_id(id)?, self.tabs.active_group_id())
+            .then_some((id, live))
+    }
+
     fn search_target(&self, pane: u64) -> Option<(TabId, &LiveTab)> {
         let id = self.tab_for_pane(pane)?;
         let Page::Terminal(live) = &self.tabs.get(id)?.page else {
@@ -806,6 +906,26 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_scope_treats_tab_numbers_as_local_to_the_window() {
+        for (scope, expected) in [
+            (Scope::All, [true, true, true, true]),
+            (Scope::Window, [true, true, false, true]),
+            (Scope::Tab, [true, false, false, false]),
+        ] {
+            assert_eq!(SCOPES[scope.index()].0, scope);
+            assert_eq!(
+                [
+                    scope.includes(true, 4, Some(4)),
+                    scope.includes(true, 5, Some(4)),
+                    scope.includes(false, 4, Some(4)),
+                    scope.includes(true, 4, None),
+                ],
+                expected
+            );
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn stalled_panes_release_their_requests_and_allow_the_remaining_pane_to_report() {

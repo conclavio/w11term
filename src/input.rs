@@ -35,7 +35,7 @@ enum LocalMode {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PickerStage {
-    Search,
+    TextSearch,
     PaneSearch,
     Palette,
     Profiles,
@@ -289,6 +289,7 @@ pub enum Shortcut {
     PickerForgetClosedItem,
     PickerCancel,
     PickerHistoryOption(HistoryPickerOption),
+    PickerTextScope,
     PickerSaveHistory,
     PickerToggleFuzzy,
     PaletteToggleAvailable,
@@ -1779,7 +1780,7 @@ impl State {
                         1
                     }),
                     (
-                        PickerStage::Search
+                        PickerStage::TextSearch
                         | PickerStage::PaneSearch
                         | PickerStage::Palette
                         | PickerStage::Profiles
@@ -1792,7 +1793,7 @@ impl State {
                         0x0d,
                     ) => Shortcut::PickerAccept,
                     (
-                        PickerStage::Search
+                        PickerStage::TextSearch
                         | PickerStage::PaneSearch
                         | PickerStage::Palette
                         | PickerStage::Profiles
@@ -1805,7 +1806,7 @@ impl State {
                         0x26,
                     ) => Shortcut::PickerMove(-1),
                     (
-                        PickerStage::Search
+                        PickerStage::TextSearch
                         | PickerStage::PaneSearch
                         | PickerStage::Palette
                         | PickerStage::Profiles
@@ -1821,6 +1822,9 @@ impl State {
                         if stage != PickerStage::Placement && modifiers().is_empty() =>
                     {
                         Shortcut::PickerPage(if vk == 0x21 { -1 } else { 1 })
+                    }
+                    (PickerStage::TextSearch, 0x76) if modifiers().is_empty() => {
+                        Shortcut::PickerTextScope
                     }
                     (PickerStage::CommandHistory, 0x75) if modifiers().is_empty() => {
                         Shortcut::PickerHistoryOption(HistoryPickerOption::Fuzzy)
@@ -2060,7 +2064,7 @@ impl State {
                             Shortcut::FindTab | Shortcut::FindWindow | Shortcut::FindWorkspace => {
                                 PickerStage::SearchSyntax
                             }
-                            _ => PickerStage::Search,
+                            _ => PickerStage::TextSearch,
                         });
                         self.local_held.insert(slot, false);
                     }
@@ -3447,7 +3451,7 @@ mod tests {
             (0x27, Direction::Right),
             (0x28, Direction::Down),
         ] {
-            state.picker = Some(PickerStage::Search);
+            state.picker = Some(PickerStage::TextSearch);
             if matches!(vk, 0x25 | 0x27) {
                 assert!(
                     !state.handle(&key_event(WM_KEYDOWN, vk, false)),
@@ -3786,7 +3790,7 @@ mod tests {
             "find text must stay in the native textbox"
         );
         state.search = false;
-        state.picker = Some(PickerStage::Search);
+        state.picker = Some(PickerStage::TextSearch);
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let observed = actions.clone();
         state.shortcut = Box::new(move |action| observed.borrow_mut().push(action));
