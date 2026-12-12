@@ -38,6 +38,9 @@ impl RecentAction {
 
 impl RecentActions {
     pub(in crate::app) fn record(&mut self, row: &Row) {
+        if matches!(row.id, CommandId::ResumeSftpDraft(..)) {
+            return;
+        }
         self.0.retain(|action| !action.matches(row));
         // The window's live rows supply the current target when this action is run again.
         let action = if let Some(identity) = row.toggle_identity() {
