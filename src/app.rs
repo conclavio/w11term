@@ -7592,6 +7592,7 @@ impl Component for TerminalApp {
                             }
                         }
                         "reconnect" => draft.player.reconnect = value,
+                        "notify_on_disconnect" => draft.player.notify_on_disconnect = value,
                         "mute" => draft.player.mute = value,
                         _ => {}
                     }

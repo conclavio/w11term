@@ -796,6 +796,12 @@ impl Form<'_> {
                             Message::Edit(id, Field::ReconnectWindow, value)
                         }),
                     ),
+                CheckBox::new()
+                    .is_checked(draft.player.notify_on_disconnect)
+                    .on_is_checked_changed(context.callback(move |value| {
+                        Message::DraftPlayer(id, "notify_on_disconnect".into(), value)
+                    }))
+                    .content("Notify when SSH disconnects or reconnects"),
             )),
         ));
         fields.push(KeyedView::new(

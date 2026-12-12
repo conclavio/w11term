@@ -2415,6 +2415,29 @@ mod order_tests {
     }
 
     #[test]
+    fn ssh_disconnect_notifications_are_opt_in_and_independent_of_automatic_retries() {
+        let (_dir, store) = fixture();
+        let initial = store.inspect("Alpha").unwrap().1.options;
+        assert!(!initial.player.notify_on_disconnect);
+        let mut changed = initial.clone();
+        changed.player.reconnect = false;
+        changed.player.notify_on_disconnect = true;
+        store.edit("Alpha", "Alpha", &changed, &initial).unwrap();
+        let saved = store.inspect("Alpha").unwrap().1.options;
+        assert_eq!(saved.player, changed.player);
+        assert_eq!(
+            disk(&store)["profiles"]["Alpha"]["player"]["notify_on_disconnect"],
+            true
+        );
+        store.edit("Alpha", "Alpha", &initial, &saved).unwrap();
+        assert!(
+            disk(&store)["profiles"]["Alpha"]["player"]
+                .get("notify_on_disconnect")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn reconnect_windows_round_trip_with_the_legacy_default_and_opt_out() {
         let (_dir, store) = fixture();
         let initial = store.inspect("Alpha").unwrap().1.options;

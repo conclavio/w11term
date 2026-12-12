@@ -5458,6 +5458,7 @@ async fn native_retry_ssh_now_skips_the_current_wait_and_keeps_pane_history() {
         unreachable!()
     };
     ssh.player.reconnect = true;
+    ssh.player.notify_on_disconnect = true;
     let state = tempfile::tempdir().unwrap();
     fs::write(remote.path().join("keep-first-connection"), []).unwrap();
     fs::write(

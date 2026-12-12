@@ -809,7 +809,10 @@ impl Session {
         if matches!(source, Source::Ssh(_) | Source::Local(_)) {
             events.track_pane_process();
         }
-        if matches!(source, Source::Ssh(_)) {
+        if let Source::Ssh(ssh) = &source {
+            // Seed once, before the first login. Restarts and profile edits
+            // must not overwrite the live pane's notification choice.
+            events.set_ssh_disconnect_notifications(ssh.player.notify_on_disconnect);
             let phase = if launch_gate.is_some() {
                 crate::events::SshConnectionPhase::Queued
             } else {

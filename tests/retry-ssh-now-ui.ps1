@@ -162,6 +162,16 @@ try {
     $null = Control @('send-text','--pane',"$local",'--no-paste','--base64','DQ==')
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','local-still-live')
     Wait-Focus $remote
+    $notices = @((Control @('events','--pane',"$remote")).journal.events | Where-Object {
+        $_.kind -ceq 'ssh-connection' -and $_.data.alert
+    })
+    if (($notices.data.alert -join ',') -cne 'disconnected,restored') {
+        throw 'The profile watch did not report a single disconnect and recovery'
+    }
+    Run-Palette 'Notify on SSH disconnect: On'
+    if (!(Get-Content $profiles -Raw | ConvertFrom-Json).profiles.'palette-ssh'.player.notify_on_disconnect) {
+        throw 'Disarming a live watch changed the saved profile'
+    }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {

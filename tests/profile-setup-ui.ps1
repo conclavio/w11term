@@ -453,6 +453,13 @@ try {
         }
         if ([IO.File]::ReadAllText($profiles) -cne $original) { throw 'An offline save replaced an existing profile' }
         Set-Field 'Profile name' 'Offline profile'
+        Set-NativeExpansion 'Connection settings' $true
+        $disconnectAlert = 'Notify when SSH disconnects or reconnects'
+        (Wait-CheckBox 'Reconnect after a network interruption' On).Toggle()
+        $null = Wait-CheckBox 'Reconnect after a network interruption' Off
+        (Wait-CheckBox $disconnectAlert Off).Toggle()
+        $null = Wait-CheckBox $disconnectAlert On
+        Set-NativeExpansion 'Connection settings' $false
         Click $saveOnly
         $null = Wait-Until 'saving keeps the editor open on the stored profile' {
             (Find-Element 'Changes saved.' -Visible) -and (Find-Element 'Save profile changes' $button -Visible) -and
@@ -463,6 +470,7 @@ try {
         $null = Wait-Until 'subsequent changes update the same profile' { Find-Element 'Changes saved.' -Visible }
         $stored = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'Offline profile'
         if ($stored.user -cne 'corrected' -or $stored.port -ne $listener.LocalEndpoint.Port -or
+            $stored.player.reconnect -or !$stored.player.notify_on_disconnect -or
             @((Control @('list')).sessions).Count -ne $sessions -or $listener.Pending()) {
             throw 'Saving offline lost the form values, created a pane or contacted the server'
         }

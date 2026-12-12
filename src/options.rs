@@ -319,6 +319,8 @@ pub struct PlayerOptions {
     pub reconnect: bool,
     #[serde(skip_serializing_if = "default_reconnect_window")]
     pub reconnect_window_seconds: NonZeroU32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub notify_on_disconnect: bool,
     pub game_mode: bool,
     /// None follows game mode: compatible cursor-key scrolling outside games.
     pub alternate_scroll: Option<bool>,
@@ -334,6 +336,7 @@ impl Default for PlayerOptions {
         Self {
             reconnect: true,
             reconnect_window_seconds: DEFAULT_RECONNECT_WINDOW,
+            notify_on_disconnect: false,
             game_mode: false,
             alternate_scroll: None,
             rustmush: false,
