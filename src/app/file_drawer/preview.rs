@@ -485,6 +485,12 @@ impl Drop for EntryPreview {
 }
 
 impl EntryPreview {
+    fn selected_line(&self) -> Option<NonZeroUsize> {
+        self.current_matches()
+            .and_then(|hits| hits.lines.get(hits.selected))
+            .and_then(|hit| NonZeroUsize::new(hit.line))
+    }
+
     pub(super) fn log_capture_cancel(&self) -> TransferCancel {
         self.log
             .as_ref()
@@ -1224,11 +1230,8 @@ impl FileDrawer {
             return None;
         }
         let target = preview.target.clone();
-        let mut preview = self.preview.take()?;
-        let line = preview
-            .current_matches()
-            .and_then(|hits| hits.lines.get(hits.selected))
-            .and_then(|hit| NonZeroUsize::new(hit.line));
+        let mut preview = self.take_preview()?;
+        let line = preview.selected_line();
         let Contents::Ready(text) = std::mem::replace(&mut preview.content, Contents::Loading)
         else {
             unreachable!()
@@ -2428,8 +2431,25 @@ impl FileDrawer {
         }
     }
 
+    fn take_preview(&mut self) -> Option<EntryPreview> {
+        let preview = self.preview.take()?;
+        // Remember only a completed document when the user leaves it, so a
+        // match chosen during local search wins over the original diagnostic.
+        let kind = match (&preview.kind, &preview.content) {
+            (PreviewKind::Text(_), Contents::Ready(_)) => {
+                PreviewKind::Text(preview.selected_line())
+            }
+            (PreviewKind::Image, Contents::Image(_)) => PreviewKind::Image,
+            _ => return Some(preview),
+        };
+        if let Ok(path) = self.checked_target_path(&preview.target) {
+            self.history.viewed_file(&path, kind);
+        }
+        Some(preview)
+    }
+
     pub(super) fn cancel_preview(&mut self) {
-        if self.preview.take().is_some() {
+        if self.take_preview().is_some() {
             if matches!(
                 self.pending.as_ref().map(|p| &p.step),
                 Some(
@@ -2514,6 +2534,7 @@ mod tests {
     #[test]
     fn finding_in_captured_text_restores_the_original_line_and_full_view() {
         let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let path = entry_path(&entry.parent, &entry.name).unwrap();
         let (serial, _) = files
             .begin_preview(
                 FileTarget::Listed(entry),
@@ -2554,6 +2575,27 @@ mod tests {
         let (_, original, line) = files.take_preview_for_edit(serial).unwrap();
         assert_eq!(original, text);
         assert_eq!(line, NonZeroUsize::new(3));
+        assert_eq!(
+            files.history.recent_preview(&path),
+            Some(PreviewKind::Text(line))
+        );
+    }
+
+    #[test]
+    fn cancelled_and_failed_previews_do_not_enter_the_recent_file_list() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let target = FileTarget::Listed(entry);
+        let (cancelled, _) = files
+            .begin_preview(target.clone(), PreviewKind::Text(None))
+            .unwrap();
+        files.close_preview(cancelled);
+        let (failed, _) = files
+            .begin_preview(target, PreviewKind::Text(None))
+            .unwrap();
+        files.finish_preview(cancelled, Ok(json!({"text":"stale"})));
+        files.finish_preview(failed, Err("not readable".into()));
+        files.close_preview(failed);
+        assert_eq!(files.history.recent_files().count(), 0);
     }
 
     #[test]

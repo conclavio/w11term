@@ -5,6 +5,7 @@ use command_palette::{CommandId, Row, query::Query};
 pub enum Scope {
     Bookmarks,
     Visited,
+    RecentFiles,
     RecentLogs,
 }
 
@@ -13,6 +14,7 @@ impl Scope {
         match self {
             Self::Bookmarks => "Find SFTP bookmark…",
             Self::Visited => "Find visited SFTP folder…",
+            Self::RecentFiles => "Find recent SFTP file…",
             Self::RecentLogs => "Find recent SFTP log…",
         }
     }
@@ -20,6 +22,10 @@ impl Scope {
     fn available(self, tab: &LiveTab, generation: u64) -> bool {
         match self {
             Self::Bookmarks => tab.profile_name.is_some(),
+            Self::RecentFiles => {
+                tab.files.generation == generation
+                    && tab.files.history.recent_files().next().is_some()
+            }
             Self::RecentLogs => {
                 tab.files.generation == generation
                     && tab.files.history.recent_logs().next().is_some()
@@ -35,6 +41,7 @@ impl Scope {
 pub enum FolderSource {
     Bookmark(String),
     Visited,
+    RecentFile,
     RecentLog,
 }
 
@@ -43,6 +50,7 @@ impl FolderSource {
         match self {
             Self::Bookmark(_) => Scope::Bookmarks,
             Self::Visited => Scope::Visited,
+            Self::RecentFile => Scope::RecentFiles,
             Self::RecentLog => Scope::RecentLogs,
         }
     }
@@ -125,6 +133,14 @@ impl TerminalApp {
             .filter(|(tab, current)| *current == origin && scope.available(tab, origin.connection))
             .context("The SSH connection or SFTP path list has changed")?;
         let (source, paths) = match scope {
+            Scope::RecentFiles => (
+                FolderSource::RecentFile,
+                tab.files
+                    .history
+                    .recent_files()
+                    .map(str::to_owned)
+                    .collect(),
+            ),
             Scope::RecentLogs => (
                 FolderSource::RecentLog,
                 tab.files.history.recent_logs().map(str::to_owned).collect(),

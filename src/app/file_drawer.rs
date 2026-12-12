@@ -3229,8 +3229,7 @@ impl FileDrawer {
         pane: u64,
         session: &Session,
         path: &str,
-        view: DocumentView,
-        line: Option<NonZeroUsize>,
+        kind: PreviewKind,
         context: &ComponentContext<TerminalApp>,
     ) -> Result<()> {
         let (parent, name) = path.rsplit_once('/').context("Missing remote folder")?;
@@ -3239,17 +3238,15 @@ impl FileDrawer {
             pane,
             session,
             folder.into(),
-            match view {
-                DocumentView::Log => format!("log {path}"),
-                DocumentView::File => format!("preview {path}"),
+            match kind {
+                PreviewKind::Log(_) => format!("log {path}"),
+                PreviewKind::Text(_) | PreviewKind::Image => format!("preview {path}"),
+                _ => bail!("Choose a text file, image or log to preview"),
             },
             None,
             context,
         )?;
-        self.reveal = Some(RevealTarget::Preview(
-            name.to_owned(),
-            view.preview(name, line),
-        ));
+        self.reveal = Some(RevealTarget::Preview(name.to_owned(), kind));
         Ok(())
     }
 
@@ -4200,6 +4197,13 @@ impl TerminalApp {
                     self.initial_grid.set(None);
                     crate::input::clear_grid();
                     let label = match source {
+                        FolderSource::RecentFile => {
+                            let kind = files
+                                .history
+                                .recent_preview(&path)
+                                .context("The file is no longer in this connection's history")?;
+                            return files.browse_document(pane, session, &path, kind, context);
+                        }
                         FolderSource::RecentLog => {
                             ensure!(
                                 files.history.recent_logs().any(|recent| recent == path),
@@ -4209,8 +4213,7 @@ impl TerminalApp {
                                 pane,
                                 session,
                                 &path,
-                                DocumentView::Log,
-                                None,
+                                PreviewKind::Log(None),
                                 context,
                             );
                         }
@@ -5116,8 +5119,7 @@ impl TerminalApp {
                                     pane,
                                     session,
                                     &path,
-                                    view,
-                                    view.parse_line(&path, &line)?,
+                                    view.preview(&path, view.parse_line(&path, &line)?),
                                     context,
                                 );
                             }
@@ -7445,11 +7447,16 @@ mod tests {
             ..Default::default()
         };
         drawer.history.opened_log("/old/private.log");
+        drawer
+            .history
+            .viewed_file("/old/private.txt", PreviewKind::Text(None));
         drawer.close();
+        assert_eq!(drawer.history.recent_files().count(), 1);
         assert_eq!(drawer.history.recent_logs().count(), 1);
         drawer.open = true;
         drawer.observe_connection(2);
         assert!(drawer.open);
+        assert_eq!(drawer.history.recent_files().count(), 0);
         assert_eq!(drawer.history.recent_logs().count(), 0);
         assert!(drawer.directory.is_none() && drawer.queue.remaining.is_empty());
         assert!(!drawer.replace && !drawer.busy());

@@ -101,6 +101,7 @@ impl Row {
             CommandId::FindSftpFolder(scope, _) => match scope {
                 SftpFolderScope::Bookmarks => "find_sftp_bookmark",
                 SftpFolderScope::Visited => "find_visited_sftp_folder",
+                SftpFolderScope::RecentFiles => "find_recent_sftp_file",
                 SftpFolderScope::RecentLogs => "find_recent_sftp_log",
             },
             CommandId::FindSavedSftpCopies(_) => "find_saved_sftp_copies",

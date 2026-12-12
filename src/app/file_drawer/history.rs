@@ -1,3 +1,4 @@
+use super::PreviewKind;
 use std::collections::VecDeque;
 
 const HISTORY_LIMIT: usize = 32;
@@ -14,6 +15,7 @@ pub(super) struct FolderHistory {
     current: usize,
     visited: VecDeque<String>,
     logs: VecDeque<String>,
+    files: VecDeque<(String, PreviewKind)>,
 }
 
 fn remember(paths: &mut VecDeque<String>, path: &str) {
@@ -22,16 +24,39 @@ fn remember(paths: &mut VecDeque<String>, path: &str) {
     paths.truncate(HISTORY_LIMIT);
 }
 
+fn reopenable(path: &str) -> bool {
+    w11term::profiles::bookmark_directory(path) == Some(path)
+        && super::document_path(path, None).as_deref().ok() == Some(path)
+}
+
 impl FolderHistory {
+    pub(super) fn recent_files(&self) -> impl Iterator<Item = &str> {
+        self.files.iter().map(|(path, _)| path.as_str())
+    }
+
+    pub(super) fn recent_preview(&self, path: &str) -> Option<PreviewKind> {
+        self.files
+            .iter()
+            .find(|(file, _)| file == path)
+            .map(|(_, kind)| *kind)
+    }
+
+    pub(super) fn viewed_file(&mut self, path: &str, kind: PreviewKind) {
+        if !matches!(kind, PreviewKind::Text(_) | PreviewKind::Image) || !reopenable(path) {
+            return;
+        }
+        self.files.retain(|(file, _)| file != path);
+        self.files.push_front((path.to_owned(), kind));
+        self.files.truncate(HISTORY_LIMIT);
+    }
+
     pub(super) fn recent_logs(&self) -> impl Iterator<Item = &str> {
         self.logs.iter().map(String::as_str)
     }
 
     pub(super) fn opened_log(&mut self, path: &str) {
         // Keep only absolute, unambiguous paths the log dialog can reopen literally.
-        if w11term::profiles::bookmark_directory(path) == Some(path)
-            && super::document_path(path, None).as_deref().ok() == Some(path)
-        {
+        if reopenable(path) {
             remember(&mut self.logs, path);
         }
     }
@@ -86,7 +111,34 @@ impl FolderHistory {
 
 #[cfg(test)]
 mod tests {
-    use super::{FolderHistory, HISTORY_LIMIT, HistoryDirection::*};
+    use super::{FolderHistory, HISTORY_LIMIT, HistoryDirection::*, PreviewKind};
+
+    #[test]
+    fn recent_files_keep_only_unique_reopenable_previews_and_the_last_location() {
+        let mut history = FolderHistory::default();
+        for i in 0..=HISTORY_LIMIT {
+            history.viewed_file(&format!("/work/{i}"), PreviewKind::Text(None));
+        }
+        assert!(history.recent_preview("/work/0").is_none());
+        let last = PreviewKind::Text(std::num::NonZeroUsize::new(9));
+        history.viewed_file("/work/1", last);
+        history.viewed_file("/work/雪 [2].png", PreviewKind::Image);
+        history.viewed_file("/tmp/../file", PreviewKind::Image);
+        history.viewed_file("file", PreviewKind::Text(None));
+        history.viewed_file("/temp", PreviewKind::Properties);
+        history.viewed_file("/tail", PreviewKind::Tail);
+        assert_eq!(history.recent_files().count(), HISTORY_LIMIT);
+        assert_eq!(
+            history.recent_files().take(2).collect::<Vec<_>>(),
+            ["/work/雪 [2].png", "/work/1"]
+        );
+        assert_eq!(history.recent_preview("/work/1"), Some(last));
+        assert_eq!(
+            history.recent_files().filter(|p| *p == "/work/1").count(),
+            1
+        );
+        assert_eq!(history.recent_logs().count(), 0);
+    }
 
     #[test]
     fn recent_logs_are_literal_bounded_and_independent_of_folder_navigation() {

@@ -1,0 +1,55 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+$env:W11TERM_DATA_DIR = Join-Path $State 'data'
+$env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$profiles = Join-Path $State 'profiles.json'
+$button = [System.Windows.Automation.ControlType]::Button
+$value = [System.Windows.Automation.ValuePattern]::Pattern
+$fixture = [IO.File]::ReadAllText((Join-Path $State 'fixture-file'))
+
+function Click([string]$Name) {
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $b = Find-Element $Name $button
+        if ($b -and $b.Current.IsEnabled) { $b }
+    })
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $pane = (Control @('list')).sessions[0]
+    $null = Control @('wait-for-text','--pane',"$($pane.id)",'--timeout','15','src/trace.rs')
+    Run-Palette ('Preview SFTP file' + [char]0x2026) -Enter
+    $path = Wait-Until 'remote file path' { Find-Element 'Remote file path' }
+    $path.GetCurrentPattern($value).SetValue('src/test file.txt')
+    Click 'Preview file'
+    $query = Wait-Until 'find within the first preview' { Find-Element 'Find in preview' }
+    $query.GetCurrentPattern($value).SetValue('old third')
+    $null = Wait-Until 'select line three' { Find-Element 'Match on line 3' }
+    Click 'Close preview'
+    $null = Wait-Until 'back to the file listing' { Find-Element 'test file.txt' $button }
+    Click 'Close files'
+    $null = Wait-Until 'no drawer' { !(Find-Element 'Close files' $button) }
+
+    [IO.File]::WriteAllText($fixture, "first`nsecond`nnew third`n")
+    Run-Palette ('Find recent SFTP file' + [char]0x2026) -Enter
+    $recent = Wait-PickerEditor 'Search recent SFTP files' 'recent file previews'
+    $recent.GetCurrentPattern($value).SetValue('missing')
+    $null = Wait-Until 'filter excludes the file' { Find-Element 'No matching recent SFTP files' }
+    $recent.GetCurrentPattern($value).SetValue('^/shell tstfl')
+    $null = Wait-Until 'file under its full path' { Find-Element '/shell directory/src/test file.txt' $button }
+    Press-Key 13
+    $null = Wait-Until 'fresh remote bytes and the previous line, without replaying the query' {
+        (Find-Element 'Source line 3') -and
+            (Find-Element 'new third').Current.AutomationId -eq 'sftp-preview-match-line' -and
+            (Find-Element 'Find in preview').GetCurrentPattern($value).Current.Value -ceq ''
+    }
+    Click 'Close preview'
+    $null = Wait-Until 'retain the file in its folder' { Find-Element 'test file.txt' $button }
+} finally {
+    Close-FixtureApp $app
+}

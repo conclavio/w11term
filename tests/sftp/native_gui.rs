@@ -8257,6 +8257,32 @@ async fn native_sftp_log_selection_reviews_the_path_and_line_before_reading() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reopens a recent SFTP preview from this connection at the selected line"]
+async fn native_sftp_recent_file_reads_current_bytes_at_the_last_selected_line() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let folder = remote.path().join("shell directory/src");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("test file.txt");
+    fs::write(&file, "first\nsecond\nold third\n").unwrap();
+    let trace = remote.path().join("transfer-trace");
+    fs::write(&trace, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-file"), file.to_str().unwrap()).unwrap();
+    drive_mixed_gui("sftp-recent-file-ui.ps1", &ssh, state.path());
+    let wire = fs::read_to_string(trace).unwrap();
+    assert_eq!(
+        wire.matches("OPEN /shell directory/src/test file.txt")
+            .count(),
+        2
+    );
+    assert!(!wire.contains("WRITE"));
+    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens a remote file directly from a compiler diagnostic in WinUI"]
 async fn native_sftp_file_hint_previews_the_reported_path() {
     let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {

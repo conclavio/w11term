@@ -150,6 +150,7 @@ impl Search {
             Self::Bookmarks(..) => "Search scrollback bookmarks",
             Self::SftpFolders(_, SftpFolderScope::Bookmarks) => "Search SFTP bookmarks",
             Self::SftpFolders(_, SftpFolderScope::Visited) => "Search visited SFTP folders",
+            Self::SftpFolders(_, SftpFolderScope::RecentFiles) => "Search recent SFTP files",
             Self::SftpFolders(_, SftpFolderScope::RecentLogs) => "Search recent SFTP logs",
             Self::SavedSftpSearches(_) => "Find saved SFTP searches",
             Self::SavedManuals => "Search saved manuals",
@@ -218,6 +219,7 @@ impl Search {
             }
             Self::SftpFolders(_, SftpFolderScope::Bookmarks) => "No matching SFTP bookmarks",
             Self::SftpFolders(_, SftpFolderScope::Visited) => "No matching visited folders",
+            Self::SftpFolders(_, SftpFolderScope::RecentFiles) => "No matching recent SFTP files",
             Self::SftpFolders(_, SftpFolderScope::RecentLogs) => "No matching recent SFTP logs",
             Self::SavedSftpSearches(_) if query.trim().is_empty() => {
                 "No saved searches for this SSH connection"
@@ -1299,6 +1301,7 @@ impl TerminalApp {
             });
         }
         for scope in [
+            SftpFolderScope::RecentFiles,
             SftpFolderScope::RecentLogs,
             SftpFolderScope::Bookmarks,
             SftpFolderScope::Visited,
@@ -2352,6 +2355,16 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 r"Use \ to escape a space or operator. Enter runs the saved search.",
             ],
         ),
+        Search::SftpFolders(_, SftpFolderScope::RecentFiles) => (
+            "Recent SFTP file search syntax",
+            [
+                "Search the last 32 text and image previews on this SSH connection.",
+                "mnrs matches main.rs by letters in the filename.",
+                "^/srv/ limits the folder. .png$ matches a filename ending in .png.",
+                "!archive excludes a term. conf | cfg matches either term.",
+                "Enter reads the current file and returns to the last selected line if available.",
+            ],
+        ),
         Search::SftpFolders(_, SftpFolderScope::RecentLogs) => (
             "Recent SFTP log search syntax",
             [
@@ -2702,6 +2715,7 @@ pub(super) fn view(
             Search::Bookmarks(..) => "scrollback bookmark",
             Search::SftpFolders(_, SftpFolderScope::Bookmarks) => "SFTP bookmark",
             Search::SftpFolders(_, SftpFolderScope::Visited) => "visited SFTP folder",
+            Search::SftpFolders(_, SftpFolderScope::RecentFiles) => "recent SFTP file",
             Search::SftpFolders(_, SftpFolderScope::RecentLogs) => "recent SFTP log",
             Search::SavedSftpSearches(_) => "saved SFTP search",
             Search::SavedManuals => "saved manual",
@@ -2837,6 +2851,9 @@ pub(super) fn view(
                     }
                     Search::SftpFolders(_, SftpFolderScope::Visited) => {
                         "Close visited SFTP folder search"
+                    }
+                    Search::SftpFolders(_, SftpFolderScope::RecentFiles) => {
+                        "Close recent SFTP file search"
                     }
                     Search::SftpFolders(_, SftpFolderScope::RecentLogs) => {
                         "Close recent SFTP log search"
