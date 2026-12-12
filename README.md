@@ -812,6 +812,8 @@ Choose **Follow tail** to refresh about once a second and keep new output in vie
 
 Run **Preview SFTP file…** from the command palette to read a remote file by path. PNG, JPEG and GIF paths switch to **Preview image** and hide the line field. Choose **Open SFTP log…** for the full log viewer. Enter a line number to see that line in context. Leave it blank for the entire text preview or the newest log page.
 
+You can also paste a location such as `/srv/app/main.rs:42` or `src/trace.rs:11:1` into either path field. Leave **Line number** empty and choose **Use line 42** or **Use line 11** to split the location into editable fields. Skip that action to keep a literal filename such as `server.log:12`.
+
 Select a path such as `src/trace.rs:11:1` in the terminal before running either command to prefill the path and line. Selected relative paths use the shell’s reported directory. For paths you type, the open drawer’s folder takes precedence. The dialog shows the host and base directory. You can edit both fields or cancel before w11term reads anything. **Preview file** or **Open log** lists the parent directory over SFTP and opens the exact regular file. Spaces and shell metacharacters are literal. You need permission to list the folder and read the file.
 
 Choose **Find recent SFTP log…** to search the last 32 distinct log paths opened successfully in this SSH pane. Search by filename or folder and press **Enter** to read the current file from the server and show the newest page. Closing the drawer keeps the list in memory. Reconnecting or closing the pane clears it. Use a saved log bookmark to keep a particular snapshot and line.

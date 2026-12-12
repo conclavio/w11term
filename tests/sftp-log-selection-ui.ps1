@@ -43,7 +43,18 @@ try {
         !(Find-Element 'Remote file path') -and !(Find-Element 'Close files' $button)
     }
     $line = Open-SelectedFile -Preview
-    $line.GetCurrentPattern($value).SetValue('7')
+    $path = Find-Element 'Remote file path'
+    $path.GetCurrentPattern($value).SetValue('/shell directory/src/trace.rs:7')
+    $null = Wait-Until 'preserve an explicit line and literal path until asked' {
+        $path.GetCurrentPattern($value).Current.Value -ceq '/shell directory/src/trace.rs:7' -and
+            $line.GetCurrentPattern($value).Current.Value -ceq '11' -and !(Find-Element 'Use line 7' $button)
+    }
+    $line.GetCurrentPattern($value).SetValue('')
+    Invoke-Button (Wait-Until 'offer to split a copied source location' { Find-Element 'Use line 7' $button })
+    $null = Wait-Until 'review path and line together before opening' {
+        $path.GetCurrentPattern($value).Current.Value -ceq '/shell directory/src/trace.rs' -and
+            $line.GetCurrentPattern($value).Current.Value -ceq '7' -and !(Find-Element 'Use line 7' $button)
+    }
     Invoke-Button (Wait-Until 'preview the selected file at a different line' {
         $preview = Find-Element 'Preview file' $button
         if ($preview -and $preview.Current.IsEnabled -and $line.GetCurrentPattern($value).Current.Value -ceq '7') { $preview }
@@ -60,7 +71,13 @@ try {
     $null = Wait-Until 'invalid line explains why opening is disabled' {
         (Find-Element 'Enter a positive line number or leave it blank') -and !(Find-Element 'Open log' $button).Current.IsEnabled
     }
-    $line.GetCurrentPattern($value).SetValue('3')
+    $line.GetCurrentPattern($value).SetValue('')
+    (Find-Element 'Remote log path').GetCurrentPattern($value).SetValue('src/trace.rs:3:2')
+    Invoke-Button (Wait-Until 'extract the line from a log location with a column' { Find-Element 'Use line 3' $button })
+    $null = Wait-Until 'review the extracted log path and line' {
+        (Find-Element 'Remote log path').GetCurrentPattern($value).Current.Value -ceq 'src/trace.rs' -and
+            $line.GetCurrentPattern($value).Current.Value -ceq '3'
+    }
     Invoke-Button (Wait-Until 'open the edited line' {
         $open = Find-Element 'Open log' $button
         if ($open -and $open.Current.IsEnabled) { $open }

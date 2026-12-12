@@ -240,6 +240,7 @@ pub enum FileAction {
     NewTextFile(u64, u64, u64),
     EditName(u64, u64, u64, String),
     EditFileLine(u64, u64, u64, String),
+    UseSourceLocation(u64, u64, u64, String),
     ResumeDownload(u64, u64, u64, bool),
     FinishEdit(u64, u64, u64, ContentDialogResult),
     Page(u64, u64, u64, usize),
@@ -583,6 +584,51 @@ impl EditAction {
 }
 
 impl EntryDialog {
+    // Colons are valid in a remote name. Only split a location on explicit
+    // request, and never reinterpret a separately entered line number.
+    fn suggested_location(&self) -> Option<(&str, NonZeroUsize)> {
+        let EditAction::OpenFile {
+            view, base, line, ..
+        } = &self.action
+        else {
+            return None;
+        };
+        if !line.trim().is_empty() || self.name.len() > 4096 || self.name.contains(char::is_control)
+        {
+            return None;
+        }
+        let (path, number) = match w11term::hints::selected_file_location(&self.name) {
+            Some((path, Some(number))) => (path, number),
+            // Explicit SFTP paths also include bare filenames and literal
+            // characters that the terminal's automatic hints deliberately skip.
+            _ => {
+                let (path, digits) = self.name.rsplit_once(':')?;
+                if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                (path, digits.parse().ok()?)
+            }
+        };
+        if path.starts_with('~') || view.is_image(path) {
+            return None;
+        }
+        document_path(path, base.as_deref()).ok()?;
+        Some((path, number))
+    }
+
+    fn use_source_location(&mut self, original: &str) {
+        if self.name != original {
+            return;
+        }
+        let Some((path, number)) = self.suggested_location() else {
+            return;
+        };
+        self.name = path.to_owned();
+        if let EditAction::OpenFile { line, .. } = &mut self.action {
+            *line = number.to_string();
+        }
+    }
+
     fn check_destination_folder(&self, folder: &str) -> Result<()> {
         let check = |parent: &str, name: &str, kind| {
             ensure!(
@@ -2149,6 +2195,24 @@ impl FileDrawer {
                                 })),
                         )),
                 ));
+                if let Some((_, number)) = dialog.suggested_location() {
+                    let original = dialog.name.clone();
+                    fields.push(KeyedView::new(
+                        "document-location",
+                        Button::new()
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .style(ButtonStyle::Subtle)
+                            .on_click(context.callback(move |_| {
+                                Message::Files(FileAction::UseSourceLocation(
+                                    pane,
+                                    generation,
+                                    serial,
+                                    original.clone(),
+                                ))
+                            }))
+                            .content(format!("Use line {number}")),
+                    ));
+                }
             }
         }
         if let EditAction::RenameSearch(_, hit) = &dialog.action {
@@ -3944,6 +4008,7 @@ impl TerminalApp {
             | NewTextFile(id, ..)
             | EditName(id, ..)
             | EditFileLine(id, ..)
+            | UseSourceLocation(id, ..)
             | ResumeDownload(id, ..)
             | FinishEdit(id, ..)
             | Page(id, ..)
@@ -4148,6 +4213,7 @@ impl TerminalApp {
                     | Log(_, _, _, log_document::Action::Poll)
                     | EditName(..)
                     | EditFileLine(..)
+                    | UseSourceLocation(..)
                     | FocusFilter(..)
                     | FocusSearch(..)
                     | OpenDefaultFolder(..)
@@ -5051,6 +5117,15 @@ impl TerminalApp {
                                 .map_err(|_| anyhow!("Choose one Windows folder for comparison"))?;
                             files.start_local_folder_reference(pane, revision, local, context);
                         }
+                    }
+                }
+                UseSourceLocation(_, generation, serial, original) => {
+                    if may_open_dialog
+                        && generation == files.generation
+                        && let Some(dialog) = files.dialog.as_mut().filter(|d| d.serial == serial)
+                        && matches!(&dialog.action, EditAction::OpenFile { revision, .. } if *revision == files.listing_revision)
+                    {
+                        dialog.use_source_location(&original);
                     }
                 }
                 EditFileLine(_, generation, serial, text) => {
@@ -6471,6 +6546,64 @@ mod tests {
             assert!(document_line_number(invalid).is_err(), "{invalid}");
         }
         assert_eq!(document_path("/srv/log:12", None).unwrap(), "/srv/log:12");
+    }
+
+    #[test]
+    fn pasted_source_locations_are_explicit_and_leave_the_review_editable() {
+        for view in [DocumentView::File, DocumentView::Log] {
+            let mut files = FileDrawer::default();
+            files.show_entry_dialog(
+                None,
+                EditAction::OpenFile {
+                    view,
+                    revision: 0,
+                    base: Some("/home".into()),
+                    line: String::new(),
+                },
+            );
+            let draft = files.dialog.as_mut().unwrap();
+            for (input, path, line) in [
+                ("/srv/night shift/雪.log:42", "/srv/night shift/雪.log", 42),
+                ("src/lib.rs:12:2", "src/lib.rs", 12),
+                ("README:8", "README", 8),
+                ("./foo=a:6", "./foo=a", 6),
+                ("src/test.cs(23,4)", "src/test.cs", 23),
+                (
+                    r#"File "src/task runner.py", line 7, in main"#,
+                    "src/task runner.py",
+                    7,
+                ),
+            ] {
+                draft.name = input.to_owned();
+                assert_eq!(
+                    draft.suggested_location(),
+                    Some((path, NonZeroUsize::new(line).unwrap()))
+                );
+            }
+            for input in [
+                "/var/log:0",
+                "/a:18446744073709551616",
+                "/tmp/:2",
+                "a\nb:4",
+                "https://host/a:7",
+                "~/x:7",
+                "/etc/hosts",
+                "/tmp:",
+            ] {
+                draft.name = input.into();
+                assert_eq!(draft.suggested_location(), None, "{input}");
+            }
+            draft.name = "/srv/log:12".into();
+            assert_eq!(draft.destination().unwrap(), "/srv/log:12");
+            draft.use_source_location("/srv/log:11");
+            assert_eq!(draft.name, "/srv/log:12");
+            draft.use_source_location("/srv/log:12");
+            assert_eq!(draft.destination().unwrap(), "/srv/log");
+            assert!(matches!(&draft.action, EditAction::OpenFile { line, .. } if line == "12"));
+            draft.name = "/srv/new:13".into();
+            draft.use_source_location("/srv/new:13");
+            assert_eq!(draft.name, "/srv/new:13");
+        }
     }
 
     #[test]
