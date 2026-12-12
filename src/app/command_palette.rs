@@ -1824,7 +1824,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "'cockpit matches a literal substring. 'tools' matches a whole word.",
                 r"^cockpit matches the start of a title. ^tab\ 2$ matches the second tab.",
                 "!logs excludes a term. tools | build matches either term.",
-                "Start with ssh:here for this SSH login. Add Window 2 to limit the search.",
+                "Use ssh:here or Window 2 to narrow the search. F4 shows a tab’s panes. Esc returns.",
             ],
         ),
         Search::Windows => (
@@ -2389,6 +2389,7 @@ pub(super) fn view(
     }
     let recent_end = pinned_count + recent_count;
     let open_panes = mode.is_profiles().then(|| app.profile_pane_counts());
+    let tab_counts = (mode == Search::Tabs).then(|| app.tab_pane_counts(query));
     for (index, row) in rows.iter().enumerate().skip(first).take(page) {
         if recent_end > 0 && (index == first || index == pinned_count || index == recent_end) {
             let section = if index < pinned_count {
@@ -2503,7 +2504,7 @@ pub(super) fn view(
                     .style(ButtonStyle::Subtle)
                     .automation_name(format!("Find {count} open {unit} for {name}"))
                     .on_click(ctx.callback(move |_| {
-                        Message::PaletteChoose(id.clone(), pane_picker::CommandAction::ProfilePanes)
+                        Message::PaletteChoose(id.clone(), pane_picker::CommandAction::OpenPanes)
                     }))
                     .content(format!("{count} open"))
                     .tooltip_with(title_tools::below("Find open panes for this profile · F4"))
@@ -2530,6 +2531,27 @@ pub(super) fn view(
                 .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .column_spacing(4.0)
                 .children((button, open, pencil))
+        } else if let CommandId::FocusTab(window, group) = &row.id
+            && let Some(&count) = tab_counts
+                .as_ref()
+                .and_then(|counts| counts.get(&(*window, *group)))
+            && count > 1
+        {
+            let id = row.id.clone();
+            let panes = Button::new()
+                .grid_column(1)
+                .height(32.0)
+                .style(ButtonStyle::Subtle)
+                .automation_name(format!("Find {count} panes in {caption}"))
+                .on_click(ctx.callback(move |_| {
+                    Message::PaletteChoose(id.clone(), pane_picker::CommandAction::OpenPanes)
+                }))
+                .content(format!("{count} panes"))
+                .tooltip_with(title_tools::below("Find panes in this tab · F4"));
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(4.0)
+                .children((button, panes))
         } else {
             button
         };

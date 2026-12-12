@@ -39,6 +39,7 @@ pub enum PickerStage {
     PaneSearch,
     Palette,
     Profiles,
+    Tabs,
     SearchSyntax,
     Commands,
     ClosedHistory,
@@ -283,7 +284,7 @@ pub enum Shortcut {
     PickerPage(isize),
     PickerAccept,
     PickerEditProfile,
-    PickerProfilePanes,
+    PickerOpenPanes,
     PickerCopyProfileAddress,
     PickerCopyPaneAddress,
     PickerSearchHelp,
@@ -1736,6 +1737,7 @@ impl State {
                     (
                         PickerStage::Palette
                         | PickerStage::Profiles
+                        | PickerStage::Tabs
                         | PickerStage::SearchSyntax
                         | PickerStage::PaneSearch
                         | PickerStage::ClosedHistory
@@ -1750,8 +1752,8 @@ impl State {
                     (PickerStage::Profiles, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerEditProfile
                     }
-                    (PickerStage::Profiles, 0x73) if modifiers().is_empty() => {
-                        Shortcut::PickerProfilePanes
+                    (PickerStage::Profiles | PickerStage::Tabs, 0x73) if modifiers().is_empty() => {
+                        Shortcut::PickerOpenPanes
                     }
                     (PickerStage::TextSearch, 0x43)
                         if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
@@ -1781,6 +1783,7 @@ impl State {
                     (
                         PickerStage::Palette
                         | PickerStage::Profiles
+                        | PickerStage::Tabs
                         | PickerStage::SearchSyntax
                         | PickerStage::Commands
                         | PickerStage::ClosedHistory
@@ -1798,6 +1801,7 @@ impl State {
                         | PickerStage::PaneSearch
                         | PickerStage::Palette
                         | PickerStage::Profiles
+                        | PickerStage::Tabs
                         | PickerStage::SearchSyntax
                         | PickerStage::Commands
                         | PickerStage::ClosedHistory
@@ -1811,6 +1815,7 @@ impl State {
                         | PickerStage::PaneSearch
                         | PickerStage::Palette
                         | PickerStage::Profiles
+                        | PickerStage::Tabs
                         | PickerStage::SearchSyntax
                         | PickerStage::Commands
                         | PickerStage::ClosedHistory
@@ -1824,6 +1829,7 @@ impl State {
                         | PickerStage::PaneSearch
                         | PickerStage::Palette
                         | PickerStage::Profiles
+                        | PickerStage::Tabs
                         | PickerStage::SearchSyntax
                         | PickerStage::Commands
                         | PickerStage::ClosedHistory
@@ -2085,7 +2091,8 @@ impl State {
                             Shortcut::PanePicker | Shortcut::MovePaneToExistingTab => {
                                 PickerStage::PaneSearch
                             }
-                            Shortcut::FindTab | Shortcut::FindWindow | Shortcut::FindWorkspace => {
+                            Shortcut::FindTab => PickerStage::Tabs,
+                            Shortcut::FindWindow | Shortcut::FindWorkspace => {
                                 PickerStage::SearchSyntax
                             }
                             _ => PickerStage::TextSearch,
@@ -2851,21 +2858,21 @@ mod tests {
     }
 
     #[test]
-    fn profile_f4_keeps_repeats_and_release_local_after_opening_pane_search() {
+    fn profile_and_tab_f4_keep_repeats_and_release_local_after_opening_pane_search() {
         let _keys = preserve_keyboard_state();
         unsafe { SetKeyboardState(&[0; 256]).unwrap() };
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
-        let mut state = State {
-            picker: Some(PickerStage::Profiles),
-            ..State::new(move |s| seen.borrow_mut().push(s))
-        };
+        let mut state = State::new(move |s| seen.borrow_mut().push(s));
         let f4 = |msg, repeat| find_key(msg, 0x73, 0x3e, repeat);
-        assert!(state.handle(&f4(WM_KEYDOWN, false)));
-        state.picker = Some(PickerStage::PaneSearch);
-        assert!(state.handle(&f4(WM_KEYDOWN, true)));
-        assert!(state.handle(&f4(WM_KEYUP, false)));
-        assert_eq!(*actions.borrow(), [Shortcut::PickerProfilePanes]);
+        for stage in [PickerStage::Profiles, PickerStage::Tabs] {
+            state.picker = Some(stage);
+            assert!(state.handle(&f4(WM_KEYDOWN, false)));
+            state.picker = Some(PickerStage::PaneSearch);
+            assert!(state.handle(&f4(WM_KEYDOWN, true)));
+            assert!(state.handle(&f4(WM_KEYUP, false)));
+            assert_eq!(actions.take(), [Shortcut::PickerOpenPanes]);
+        }
     }
 
     #[test]

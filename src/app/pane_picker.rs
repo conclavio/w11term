@@ -4,7 +4,7 @@ use file_drawer::find::saved::PickerEntries as SftpSearchEntries;
 use file_drawer::folder_picker::{Folders as SftpFolders, Scope as SftpFolderScope};
 use tab_windows::{PaneDestination, SearchScope, SearchTarget};
 use w11term::terminal::{BookmarkEntry, BookmarkScreen, FrameStore, Snapshot};
-mod profile_panes;
+mod open_panes;
 mod running_commands;
 mod running_interrupt;
 pub(in crate::app) use running_interrupt::Action as RunningInterruptAction;
@@ -23,7 +23,7 @@ pub(super) const FIND_TEXT_LABEL: &str = "Find in all panes…";
 pub enum CommandAction {
     Run,
     EditProfile,
-    ProfilePanes,
+    OpenPanes,
     CopyProfileAddress,
 }
 
@@ -382,6 +382,12 @@ enum Mode {
 }
 
 impl Mode {
+    fn supports_action(self, action: CommandAction) -> bool {
+        action == CommandAction::Run
+            || matches!(self, Self::Commands(Search::Profiles(_)))
+            || (action == CommandAction::OpenPanes && self == Self::Commands(Search::Tabs))
+    }
+
     fn has_commands(self) -> bool {
         matches!(self, Self::Commands(_))
     }
@@ -471,7 +477,7 @@ pub(super) struct Picker {
     input: ElementRef<TextBox>,
     default_side: ElementRef<Button>,
     matches: Vec<Choice>,
-    profile_panes: Option<profile_panes::Scope>,
+    open_panes: Option<open_panes::Scope>,
     commands: CommandResults,
     palette_pin: std::cell::OnceCell<Callback<()>>,
     pub(super) palette_search_help: bool,
@@ -851,7 +857,7 @@ impl Picker {
             page_size,
         } = self.search_layout(app);
         let first = self.selected / page_size * page_size;
-        let (topic, heading, scope) = if roster {
+        let (topic, heading, scope_help) = if roster {
             (
                 "SSH host",
                 "SSH host search syntax",
@@ -889,7 +895,7 @@ impl Picker {
                     })
             }),
         );
-        let profile = self.profile_panes.as_ref();
+        let scope = self.open_panes.as_ref();
         let search = Grid::new()
             .columns([
                 GridLength::STAR,
@@ -901,8 +907,8 @@ impl Picker {
                 TextBox::new()
                     .element_ref(&self.input)
                     .text(&self.query)
-                    .placeholder_text(if let Some(scope) = profile {
-                        format!("Search open panes for {}", scope.name)
+                    .placeholder_text(if let Some(scope) = scope {
+                        scope.placeholder()
                     } else if moving {
                         "Find a destination by name, title, folder, profile or user@host".into()
                     } else if roster {
@@ -923,13 +929,11 @@ impl Picker {
                 Button::new()
                     .grid_column(3)
                     .style(ButtonStyle::Subtle)
-                    .automation_name(if profile.is_some() {
-                        "Back to profile search"
-                    } else {
-                        "Close pane picker"
-                    })
+                    .automation_name(
+                        scope.map_or("Close pane picker", open_panes::Scope::back_label),
+                    )
                     .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerCancel)))
-                    .content(TextBlock::new().text(if profile.is_some() { "←" } else { "×" })),
+                    .content(TextBlock::new().text(if scope.is_some() { "←" } else { "×" })),
             ));
         let mut children = Vec::new();
         for (i, row) in self.matches.iter().enumerate().skip(first).take(page_size) {
@@ -963,8 +967,8 @@ impl Picker {
                     "Open a terminal in another tab or window to move this pane."
                 } else if roster {
                     "No matching SSH hosts in this roster"
-                } else if profile.is_some() {
-                    "No matching open panes for this profile. Press Escape to return."
+                } else if let Some(scope) = scope {
+                    scope.empty_label()
                 } else if PaneQuery::on_current_login(self.mode, &self.query).is_some() {
                     "No matching panes on the current SSH connection"
                 } else {
@@ -1040,7 +1044,7 @@ impl Picker {
                     "'build matches a literal substring. 'ops' matches a whole word.",
                     r"^build matches the start of a name. ^pane\ 2$ matches the second pane of a tab.",
                     "!staging excludes a term. logs | build matches either term.",
-                    scope,
+                    scope_help,
                 ],
             )
         } else {
@@ -1889,7 +1893,8 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         let Some(picker) = &self.picker else { return };
-        if !picker.mode.has_commands()
+        if !picker.mode.supports_action(action)
+            || !picker.mode.has_commands()
             || !picker.commands.rows.iter().any(|r| r.id == id && r.enabled)
         {
             return;
@@ -1897,8 +1902,6 @@ impl TerminalApp {
         // A profile, pane, selection, or remote connection can change while the palette is open.
         if matches!(picker.mode, Mode::Commands(search) if search.is_profiles()) {
             self.refresh_profiles();
-        } else if action != CommandAction::Run {
-            return;
         }
         let Some(picker) = &self.picker else { return };
         if picker.uses_history_worker() {
@@ -1928,10 +1931,8 @@ impl TerminalApp {
                 self.focus_picker_input(0, ctx);
                 return;
             }
-            if action == CommandAction::ProfilePanes {
-                if let command_palette::CommandId::LaunchProfile(destination, name, endpoint) = id {
-                    self.show_profile_panes(destination, name, endpoint, ctx);
-                }
+            if action == CommandAction::OpenPanes {
+                self.show_open_panes(id, &row.label, ctx);
                 return;
             }
             if action == CommandAction::EditProfile {
@@ -2153,7 +2154,7 @@ impl TerminalApp {
             default_side: ElementRef::new(),
             query: String::new(),
             matches,
-            profile_panes: None,
+            open_panes: None,
             commands,
             palette_pin: std::cell::OnceCell::new(),
             palette_search_help: false,
@@ -2186,6 +2187,7 @@ impl TerminalApp {
             Mode::Focus | Mode::Destination { .. } | Mode::HostRoster(_) => PickerStage::PaneSearch,
             Mode::Commands(Search::ClosedTabs | Search::ClosedPanes) => PickerStage::ClosedHistory,
             Mode::Commands(command_palette::Search::Profiles(_)) => PickerStage::Profiles,
+            Mode::Commands(Search::Tabs) => PickerStage::Tabs,
             Mode::Commands(command_palette::Search::CommandHistory) => PickerStage::CommandHistory,
             Mode::Commands(command_palette::Search::RunningCommands) => {
                 PickerStage::RunningCommands
@@ -2329,11 +2331,10 @@ impl TerminalApp {
     }
 
     pub(super) fn accept_picker(&mut self, action: CommandAction, ctx: &ComponentContext<Self>) {
-        if action != CommandAction::Run
-            && !matches!(
-                self.picker.as_ref().map(|p| p.mode),
-                Some(Mode::Commands(Search::Profiles(_)))
-            )
+        if self
+            .picker
+            .as_ref()
+            .is_none_or(|p| !p.mode.supports_action(action))
         {
             return;
         }
@@ -2424,7 +2425,7 @@ impl TerminalApp {
     pub(super) fn choose_picker_pane(&mut self, pane: u64, ctx: &ComponentContext<Self>) {
         // Background panes can reconnect or change folders while the picker is open.
         if self.picker.as_ref().is_some_and(|picker| {
-            picker.profile_panes.is_some()
+            picker.open_panes.is_some()
                 || PaneQuery::on_current_login(picker.mode, &picker.query).is_some()
                 || picker
                     .matches
@@ -2570,7 +2571,7 @@ mod tests {
         let snapshot = Snapshot::capture(&terminal, None, 2, 0, String::new(), 0);
         assert_eq!(preview_summary(&snapshot), "");
     }
-    fn row(pane: u64, title: &str, label: &str, destination: &str) -> Choice {
+    pub(super) fn row(pane: u64, title: &str, label: &str, destination: &str) -> Choice {
         Choice {
             read_only: false,
             pane,

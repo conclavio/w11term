@@ -202,6 +202,8 @@ Choose **More → Find tab…** or search for **Find tab** in the command palett
 
 **Find tab** also matches the address in an open SSH profile editor or Quick Connect form. Look for **Draft** beside the address. Hover over the tab or use **Ctrl+Tab** to see the destination. Selecting a draft takes you back to the form without connecting.
 
+To pick a particular split, click the pane count beside a **Find tab** result or press **F4**. Search or preview just that tab’s panes, even in another window. Enter focuses the chosen pane. Escape or the back arrow restores your tab search and selection. If you started with `ssh:here`, the pane search starts with the same filter. Remove it to include other panes in that tab.
+
 Start a **Find tab** query with `ssh:here` to see tabs with a pane on your current SSH connection. Separate logins to the same address stay out of the results. Try `ssh:here Window 2 /srv` to find a shared shell by window and folder. Tab numbers keep their original positions. The list updates as shells join or leave the connection.
 
 Search accepts abbreviations such as `ckpttls` for **Cockpit tools** and the command palette's operators. Press **F1** or choose **?** for syntax help. Use Up and Down to choose a match, Enter to bring its window forward and restore the tab's last focused pane, and Escape to keep your current tab. To focus a particular split, use **Find pane**. Assign a shortcut for **Find tab** under **Settings → Keyboard**.
