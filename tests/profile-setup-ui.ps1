@@ -106,9 +106,16 @@ try {
         Set-Field 'Port' $stalled.LocalEndpoint.Port
         Click 'Test connection'
         $null = Wait-Until 'local server receives an SSH attempt' { $stalled.Pending() }
+        $endpoint = "$($peer.user)@$($peer.host):$($stalled.LocalEndpoint.Port)"
+        $null = Wait-Until 'the footer identifies the stalled SSH handshake and endpoint' {
+            Get-NativeTextLabels | Where-Object { $_ -like "Exchanging SSH keys*Destination*$endpoint*" }
+        }
         Wait-Actions $false
         Click 'Cancel test'
         Wait-Actions $true
+        $null = Wait-Until 'cancelling clears the handshake progress' {
+            !(Get-NativeTextLabels | Where-Object { $_ -like '*Exchanging SSH keys*' })
+        }
         Set-Field 'Port' $peer.port
     } finally { $stalled.Stop() }
     Set-Field 'Host fingerprint' ('SHA256:' + ('A' * 43))

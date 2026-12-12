@@ -427,6 +427,51 @@ impl Drop for Fixture {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn profile_test_reports_both_jumps_and_destination_without_starting_a_shell() -> Result<()> {
+    use ssh::ConnectionStep::*;
+
+    let mut fixture = Fixture::start().await?;
+    let prompts = Prompts::with_known_hosts(fixture.keys.path().join("known_hosts"));
+    let (events, mut updates) = mpsc::channel(16);
+    tokio::time::timeout(Duration::from_secs(15), async {
+        ssh::test_connection_with_progress(fixture.options.clone(), prompts, Some(&events)).await?;
+        for server in &mut fixture.servers {
+            server.await?;
+        }
+        Ok::<(), anyhow::Error>(())
+    })
+    .await??;
+    assert_eq!(
+        *fixture.seen.lock().unwrap(),
+        [
+            Seen::Auth(0),
+            Seen::Forward(0),
+            Seen::Auth(1),
+            Seen::Forward(1),
+            Seen::Auth(2)
+        ]
+    );
+    for (index, jump) in [Some(1), Some(2), None].into_iter().enumerate() {
+        let opening = if index == 0 {
+            OpeningTcp
+        } else {
+            OpeningJumpChannel
+        };
+        for step in [opening, KeyExchange, Authenticating] {
+            let Event::ConnectionProgress(progress) = updates.try_recv()? else {
+                panic!("unexpected session activity during login test");
+            };
+            assert_eq!(progress.step, step);
+            assert_eq!(progress.jump, jump);
+            assert_eq!(progress.host, HOSTS[index]);
+            assert_eq!(progress.user, USERS[index]);
+        }
+    }
+    assert!(updates.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn imported_config_fragments_connect_through_both_trusted_jumps_and_close_with_the_terminal()
 {
     assert_imported_route(None, false).await;

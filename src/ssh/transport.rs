@@ -1069,7 +1069,17 @@ pub(super) async fn authenticate(
 
 /// Verify a draft route and authenticate each hop, without opening a session
 /// channel, requesting a shell, or starting profile automation.
-pub async fn test_connection(mut options: SshOptions, prompts: Prompts) -> Result<()> {
+pub async fn test_connection(options: SshOptions, prompts: Prompts) -> Result<()> {
+    test_connection_with_progress(options, prompts, None).await
+}
+
+/// As in [`test_connection`], optionally reporting each route step on the same
+/// bounded event channel used by live connections. Drain it while awaiting login.
+pub async fn test_connection_with_progress(
+    mut options: SshOptions,
+    prompts: Prompts,
+    output: Option<&mpsc::Sender<Event>>,
+) -> Result<()> {
     options.validate_route()?;
     // A draft vault reference may never be saved. Ask for the password as
     // usual, but don't create an orphaned Windows credential on a test run.
@@ -1081,7 +1091,7 @@ pub async fn test_connection(mut options: SshOptions, prompts: Prompts) -> Resul
     let mut credentials: Vec<_> = (0..=options.proxy_jump.len())
         .map(|_| EndpointCredentials::default())
         .collect();
-    let link = connect(&options, Some(&prompts), &mut credentials, None, None).await?;
+    let link = connect(&options, Some(&prompts), &mut credentials, None, output).await?;
     drop(link);
     Ok(())
 }

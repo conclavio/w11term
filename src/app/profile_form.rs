@@ -24,16 +24,16 @@ impl Section {
 }
 
 impl ProfileDraft {
-    pub(super) fn save_blocker(&self) -> Option<&'static str> {
+    pub(super) fn save_blocker(&self) -> Option<&str> {
         self.busy_reason().or_else(|| {
             self.has_pasted_destination()
                 .then_some("Review the SSH destination before continuing.")
         })
     }
 
-    fn busy_reason(&self) -> Option<&'static str> {
-        if self.testing.is_some() {
-            Some("Testing SSH login… Editing the connection cancels this test.")
+    fn busy_reason(&self) -> Option<&str> {
+        if let Some(test) = &self.testing {
+            Some(&test.status)
         } else if self.jump_editor.editing() {
             Some("Apply the pending edit in SSH jump hosts or discard it here.")
         } else if self.generating {

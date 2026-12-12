@@ -115,6 +115,27 @@ fn text_area_label(width: usize, height: usize, dpi: u32) -> String {
     }
 }
 
+pub(super) fn ssh_step(progress: &w11term::ssh::ConnectionProgress) -> (&'static str, String) {
+    let action = match progress.step {
+        ConnectionStep::OpeningTcp => "Opening TCP connection",
+        ConnectionStep::OpeningJumpChannel => "Opening tunnel through the previous jump",
+        ConnectionStep::KeyExchange => "Exchanging SSH keys",
+        ConnectionStep::Authenticating => "Authenticating SSH user",
+        ConnectionStep::OpeningSessionChannel => "Opening SSH session channel",
+        ConnectionStep::RequestingTerminal => "Requesting PTY and shell",
+        ConnectionStep::PreparingRemoteProgram => "Preparing remote session",
+    };
+    let role = progress
+        .jump
+        .map_or_else(|| "Destination".into(), |i| format!("Jump {i}"));
+    let address = host_groups::ssh_address(
+        &target_label(&progress.user),
+        &target_label(&progress.host),
+        progress.port,
+    );
+    (action, format!("{role}   {address}"))
+}
+
 fn ssh_status_view(value: &PaneInspection) -> View {
     use SshConnectionPhase::*;
     let Some(phase) = &value.ssh_connection else {
@@ -136,34 +157,18 @@ fn ssh_status_view(value: &PaneInspection) -> View {
         .ssh_progress
         .as_ref()
         .map_or_else(View::empty, |progress| {
-            let action = match progress.step {
-                ConnectionStep::OpeningTcp => "Opening TCP connection",
-                ConnectionStep::OpeningJumpChannel => "Opening tunnel through the previous jump",
-                ConnectionStep::KeyExchange => "Exchanging SSH keys",
-                ConnectionStep::Authenticating => "Authenticating SSH user",
-                ConnectionStep::OpeningSessionChannel => "Opening SSH session channel",
-                ConnectionStep::RequestingTerminal => "Requesting PTY and shell",
-                ConnectionStep::PreparingRemoteProgram => "Preparing remote session",
-            };
+            let (action, target) = ssh_step(progress);
             let description = if matches!(phase, Failed(_)) {
                 format!("Last step   {action}")
             } else {
                 action.to_owned()
             };
-            let role = progress
-                .jump
-                .map_or_else(|| "Destination".into(), |i| format!("Jump {i}"));
-            let address = host_groups::ssh_address(
-                &target_label(&progress.user),
-                &target_label(&progress.host),
-                progress.port,
-            );
             StackPanel::new().spacing(3.0).children((
                 TextBlock::new()
                     .text(description)
                     .text_wrapping(TextWrapping::Wrap),
                 TextBlock::new()
-                    .text(format!("{role}   {address}"))
+                    .text(target)
                     .text_wrapping(TextWrapping::Wrap),
             ))
         });
