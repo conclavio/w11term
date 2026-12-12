@@ -4186,38 +4186,31 @@ impl TerminalApp {
         );
     }
 
-    fn utility(&mut self, settings: bool, context: &ComponentContext<Self>) {
+    fn open_profile_draft(&mut self, draft: ProfileDraft, context: &ComponentContext<Self>) {
+        self.tabs.insert(AppTab {
+            label: "New Profile".into(),
+            page: Page::NewProfile(Box::new(draft)),
+        });
+        self.sync_selection(context);
+        self.activate(context);
+    }
+
+    fn show_settings(&mut self, context: &ComponentContext<Self>) {
         let existing = self
             .tabs
             .entries()
             .iter()
-            .find(|t| {
-                if settings {
-                    matches!(t.value.page, Page::Settings(_))
-                } else {
-                    matches!(&t.value.page, Page::NewProfile(draft) if matches!(draft.origin, DraftOrigin::New))
-                }
-            })
+            .find(|t| matches!(t.value.page, Page::Settings(_)))
             .map(|t| t.id);
         if let Some(id) = existing {
             self.tabs.select(id);
         } else {
-            if settings {
-                self.settings_filter.clear();
-                self.settings_search_help = false;
-                self.profile_search_help = false;
-            }
+            self.settings_filter.clear();
+            self.settings_search_help = false;
+            self.profile_search_help = false;
             self.tabs.insert(AppTab {
-                label: if settings {
-                    "Settings".into()
-                } else {
-                    "New Profile".into()
-                },
-                page: if settings {
-                    Page::Settings(None)
-                } else {
-                    Page::NewProfile(Box::default())
-                },
+                label: "Settings".into(),
+                page: Page::Settings(None),
             });
             self.sync_selection(context);
         }
@@ -4255,7 +4248,7 @@ impl TerminalApp {
             }
             Err(error) => {
                 self.profile_error = Some(format!("{error:#}"));
-                self.utility(true, context);
+                self.show_settings(context);
             }
         }
     }
@@ -4337,7 +4330,7 @@ impl TerminalApp {
             self.default_source = Source::Demo;
             self.default_label = LAB.into();
         }
-        self.utility(true, context);
+        self.show_settings(context);
         self.close_tab(id, context);
     }
 
@@ -7981,7 +7974,7 @@ impl Component for TerminalApp {
                 if let Some(shortcut) = profile_menu_shortcut(&label) {
                     self.open_picker_from_menu(shortcut, context);
                 } else if label == NEW_PROFILE {
-                    self.utility(false, context);
+                    self.open_profile_draft(ProfileDraft::default(), context);
                 } else if label == quick_connect::LABEL {
                     self.open_quick_connect(context);
                 } else if label == LAB {
@@ -8177,7 +8170,7 @@ impl Component for TerminalApp {
             }
             Message::SettingsMenu => {
                 self.refresh_profiles();
-                self.utility(true, context);
+                self.show_settings(context);
             }
             Message::LocalProfile(action) => self.local_profile_action(action, context),
             Message::Workspace(action) => self.workspace_action(action, context),
@@ -9315,7 +9308,7 @@ impl TerminalApp {
                 assert_eq!(self.tabs.active_id(), Some(1));
             }
             6 => {
-                self.utility(true, context);
+                self.show_settings(context);
                 if std::env::var_os("W11TERM_FONT_SMOKE").is_some() {
                     assert!(
                         std::env::var_os("W11TERM_SETTINGS_PATH").is_some(),
@@ -9347,7 +9340,7 @@ impl TerminalApp {
                     );
                 }
             }
-            7 => self.utility(false, context),
+            7 => self.open_profile_draft(ProfileDraft::default(), context),
             8 => {
                 assert!(!self.keyboard.has_target());
                 self.save_profile(4, context);
@@ -9399,7 +9392,7 @@ impl TerminalApp {
                 };
                 assert!(named.session.player.read().unwrap().mute);
                 self.close_tab(ad_hoc, context);
-                self.utility(true, context);
+                self.show_settings(context);
                 self.edit_profile("typo".into(), context);
             }
             1 => {
@@ -9451,7 +9444,7 @@ impl TerminalApp {
                 let count = self.tabs.entries().len();
                 self.edit_profile("corrected".into(), context);
                 assert_eq!(self.tabs.entries().len(), count);
-                self.utility(false, context);
+                self.open_profile_draft(ProfileDraft::default(), context);
                 let blank = self.tabs.active_id().unwrap();
                 assert_ne!(blank, id);
                 self.close_tab(blank, context);
@@ -9540,7 +9533,7 @@ impl TerminalApp {
                 assert_eq!(live.session.pane_id, pane);
                 assert!(live.session.frames.load().connection_generation > 0);
                 let before = std::fs::read(self.store.path()).unwrap();
-                self.utility(false, context);
+                self.open_profile_draft(ProfileDraft::default(), context);
                 let once = self.tabs.active_id().unwrap();
                 self.update(Message::ConnectOnce(once), context);
                 let Page::NewProfile(draft) = &mut self.tabs.get_mut(once).unwrap().page else {
@@ -9732,7 +9725,7 @@ impl TerminalApp {
                 }
                 self.update(Message::Shortcut(Shortcut::Fullscreen), context);
                 assert!(!self.windows.borrow().fullscreen());
-                self.utility(false, context);
+                self.open_profile_draft(ProfileDraft::default(), context);
                 context.spawn_background(|_| {
                     std::thread::sleep(Duration::from_millis(250));
                     Message::Smoke(6)

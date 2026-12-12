@@ -506,12 +506,7 @@ impl TerminalApp {
                     && let Some(Page::ImportConfig(page)) = self.tabs.get(id).map(|tab| &tab.page)
                     && let Some(draft) = page.profile_draft(revision, selected, &self.catalog)
                 {
-                    self.tabs.insert(AppTab {
-                        label: format!("New profile · {}", draft.name),
-                        page: Page::NewProfile(Box::new(draft)),
-                    });
-                    self.sync_selection(context);
-                    self.activate(context);
+                    self.open_profile_draft(draft, context);
                 }
             }
             Action::Save(id, revision, selected) => {
@@ -773,7 +768,7 @@ impl TerminalApp {
         let mut next = step + 1;
         match step {
             0 => {
-                self.utility(true, context);
+                self.show_settings(context);
                 self.update(Message::ImportConfig(Action::Show), context);
                 let id = self.tabs.active_id().unwrap();
                 let fixture = PathBuf::from(std::env::var_os("W11TERM_IMPORT_SMOKE").unwrap());
