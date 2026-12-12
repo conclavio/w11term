@@ -13,6 +13,7 @@ $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-address.txt'
 $existing = 'former@retired.test:2222'
 $replacement = "ssh://$existing"
 $recent = "ssh://$endpoint"
+$saved = "$recent    Profile " + [char]0xb7 + ' palette-ssh'
 $finder = 'Find recent SSH address' + [char]0x2026
 $search = 'Search recent SSH addresses'
 $quick = 'Quick connect' + [char]0x2026
@@ -45,7 +46,7 @@ try {
     $field = Wait-PickerEditor $search 'history search'
     $field.GetCurrentPattern($value).SetValue('frmr :2222$ !other')
     $null = Wait-Until 'one fuzzy login match' {
-        (Find-Element $existing $button -Visible) -and !(Find-Element $recent $button)
+        (Find-Element $existing $button -Visible) -and !(Find-Element $saved $button)
     }
     # Another window changes the spelling of the destination. The old row
     # must refresh in place instead of invoking its replacement.
@@ -68,11 +69,12 @@ try {
     Wait-Destination 'unchanged@draft'
     Press-Key 0x7c # F13 from an unfinished Quick Connect form
     $field = Wait-PickerEditor $search 'live address results'
-    $filter = ":$($peer.port)$"
+    $filter = "plttssh :$($peer.port)$"
     $field.GetCurrentPattern($value).SetValue($filter)
     $offer = "Find 1 open pane for $recent"
     $null = Wait-Until 'one live endpoint in the finder' {
-        (Find-Element $offer $button -Visible) -and !(Find-Element $replacement $button)
+        (Find-Element $saved $button -Visible) -and (Find-Element $offer $button -Visible) -and
+            !(Find-Element $replacement $button)
     }
     Invoke-Button (Find-Element 'Copy selected recent SSH address' $button)
     $null = Wait-Until 'copy writes the endpoint without the URI prefix' {
@@ -88,6 +90,18 @@ try {
     Press-Key 27
     $field = Wait-PickerEditor $search 'Escape restores the finder'
     if ($field.GetCurrentPattern($value).Current.Value -cne $filter) { throw 'Lost the address filter' }
+    Press-Key 13
+    Wait-Destination $recent
+    $null = Wait-Until 'the profile match does not load saved authentication' {
+        $combo = Find-Element 'Authentication' ([System.Windows.Automation.ControlType]::ComboBox)
+        if (!$combo) { return }
+        $auth = $combo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+        $auth.Count -eq 1 -and $auth[0].Current.Name -ceq 'Windows SSH agent'
+    }
+    Invoke-Button (Find-Element 'Cancel' $button)
+    $null = Wait-Until 'matching address review closed' { !(Find-Element 'Quick connect review' $tab) }
+    Run-Palette "$finder    F13"
+    $null = Wait-PickerEditor $search 'address finder after review'
     Invoke-Button (Wait-Until 'browse the pane count' { Find-Element $offer $button -Visible })
     $null = Wait-PickerEditor 'Find pane' 'choose the running connection'
     Press-Key 13

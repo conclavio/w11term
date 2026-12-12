@@ -500,7 +500,7 @@ pub(super) struct Picker {
     open_panes: Option<open_panes::Scope>,
     open_tabs: Option<open_tabs::Scope>,
     reviewed_drafts: Vec<(TabId, close_review::Draft)>,
-    recent_addresses: Result<Vec<String>, &'static str>,
+    recent_addresses: Result<Vec<recent_addresses::Entry>, &'static str>,
     commands: CommandResults,
     palette_pin: std::cell::OnceCell<Callback<()>>,
     pub(super) palette_search_help: bool,

@@ -2109,7 +2109,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
             "Recent SSH addresses",
             [
                 "F4 finds open panes. Ctrl+Shift+C copies the SSH address.",
-                "Search by username, host or port. The default port is 22.",
+                "Search by saved profile name, username, host or port. The default port is 22.",
                 "prdn matches production by letters in order. !test excludes a term.",
                 "^ops matches the start of a field. :2222$ matches the SSH port.",
                 "Enter opens Quick Connect. Ctrl+Enter starts a new profile. Esc goes back.",
@@ -2485,7 +2485,7 @@ pub(super) fn view(
     } else {
         mode.placeholder()
     };
-    let split_details = matches!(
+    let split_all_details = matches!(
         mode,
         Search::Windows
             | Search::Workspaces
@@ -2781,10 +2781,14 @@ pub(super) fn view(
                             .map(|range| (range.start + prefix.len())..(range.end + prefix.len())),
                     );
                     [label, Vec::new()]
+                } else if mode == Search::RecentAddresses {
+                    query.highlight_fields([(&row.label, true), (&row.chord, true)])
                 } else {
                     query.highlights(&row.label, &row.chord)
                 }
             });
+        let split_details =
+            split_all_details || (mode == Search::RecentAddresses && !row.chord.is_empty());
         let button = Button::new()
             .automation_name(&caption)
             .is_enabled(row.enabled)

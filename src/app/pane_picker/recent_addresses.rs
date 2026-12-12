@@ -4,6 +4,54 @@ use w11term::{diagnostic_text::approval_text, quick_connect_history::Store};
 
 const MODE: Mode = Mode::Commands(Search::RecentAddresses);
 
+// Only the endpoint and matching names belong in the picker. In particular,
+// a profile sharing the login does not supply authentication or a jump route.
+pub(super) struct Entry {
+    original: String,
+    endpoint: String,
+    exact: bool,
+    user: String,
+    host: String,
+    port: String,
+    profiles: Vec<String>,
+}
+
+fn snapshot(addresses: impl IntoIterator<Item = String>, catalog: Option<&Profiles>) -> Vec<Entry> {
+    addresses
+        .into_iter()
+        .filter_map(|original| {
+            let ssh = SshOptions::from_destination(&original).ok()?;
+            if ssh.user.contains(':') {
+                return None;
+            }
+            let endpoint = profile_query::address(&ssh);
+            let exact = live_profile::matches_ssh_address(&ssh, &endpoint)
+                && approval_text(&endpoint) == endpoint;
+            let mut profiles = Vec::new();
+            if let Some(catalog) = catalog {
+                for name in &catalog.profile_order {
+                    if let Some(profile) = catalog.profiles.get(name)
+                        && profile.user == ssh.user
+                        && profile.host == ssh.host
+                        && profile.port == ssh.port
+                    {
+                        profiles.push(approval_text(name));
+                    }
+                }
+            }
+            Some(Entry {
+                original,
+                endpoint,
+                exact,
+                user: ssh.user,
+                host: ssh.host,
+                port: ssh.port.to_string(),
+                profiles,
+            })
+        })
+        .collect()
+}
+
 impl TerminalApp {
     pub(in crate::app) fn open_recent_address_search(&mut self, ctx: &ComponentContext<Self>) {
         if self.picker.is_some() {
@@ -22,14 +70,18 @@ impl TerminalApp {
     // Filter one bounded snapshot while typing. Re-read on invocation so the
     // normal command ID check also covers history changes in other windows.
     pub(super) fn reload_recent_addresses(&mut self) {
+        self.refresh_profiles();
+        // A failed refresh leaves the previous catalog available elsewhere.
+        // Omit stale aliases but keep the independent history usable.
+        let catalog = self.profile_error.is_none().then_some(&self.catalog);
         if let Some(picker) = self.picker.as_mut() {
-            picker.recent_addresses =
-                Store::user()
-                    .and_then(|store| store.list())
-                    .map_err(|error| {
-                        log::warn!("Could not read recent SSH addresses. {error:#}");
-                        "Could not load recent SSH addresses"
-                    });
+            picker.recent_addresses = Store::user()
+                .and_then(|store| store.list())
+                .map(|addresses| snapshot(addresses, catalog))
+                .map_err(|error| {
+                    log::warn!("Could not read recent SSH addresses. {error:#}");
+                    "Could not load recent SSH addresses"
+                });
         }
     }
 }
@@ -40,35 +92,47 @@ impl Picker {
     }
 }
 
-pub(super) fn rows(addresses: &[String], query: &str) -> Vec<Row> {
+pub(super) fn rows(addresses: &[Entry], query: &str) -> Vec<Row> {
     let pattern = Query::names_and_details(query);
     let mut matches = addresses
         .iter()
-        .filter_map(|address| {
-            let ssh = SshOptions::from_destination(address).ok()?;
-            if ssh.user.contains(':') {
-                return None;
-            }
-            let endpoint = profile_query::address(&ssh);
-            let port = ssh.port.to_string();
-            let rank = pattern.rank_text_fields(
-                [
-                    (address.as_str(), true),
-                    (endpoint.as_str(), true),
-                    (ssh.user.as_str(), true),
-                    (ssh.host.as_str(), true),
-                    (port.as_str(), false),
-                ]
-                .into_iter(),
-            )?;
-            let exact = live_profile::matches_ssh_address(&ssh, &endpoint)
-                && approval_text(&endpoint) == endpoint;
+        .filter_map(|entry| {
+            let login = [
+                (entry.original.as_str(), true),
+                (entry.endpoint.as_str(), true),
+                (entry.user.as_str(), true),
+                (entry.host.as_str(), true),
+                (entry.port.as_str(), false),
+            ];
+            let names = entry.profiles.iter().map(|name| (name.as_str(), true));
+            let rank = pattern.rank_text_fields(login.into_iter().chain(names))?;
+            let detail = match entry.profiles.as_slice() {
+                [] => String::new(),
+                [name] => format!("Profile · {name}"),
+                [first, others @ ..] => {
+                    // Bring the matching alias forward even when it is not
+                    // first in profile order. Keep one row per login.
+                    let best = entry
+                        .profiles
+                        .iter()
+                        .find(|name| {
+                            pattern
+                                .rank_text_fields(login.into_iter().chain([(name.as_str(), true)]))
+                                == Some(rank)
+                        })
+                        .unwrap_or(first);
+                    format!("Profile · {best} +{}", others.len())
+                }
+            };
             Some((
                 rank,
                 Row {
-                    id: CommandId::ReviewRecentAddress(address.clone(), exact.then_some(endpoint)),
-                    label: approval_text(address),
-                    chord: String::new(),
+                    id: CommandId::ReviewRecentAddress(
+                        entry.original.clone(),
+                        entry.exact.then(|| entry.endpoint.clone()),
+                    ),
+                    label: approval_text(&entry.original),
+                    chord: detail,
                     enabled: true,
                 },
             ))
@@ -91,8 +155,9 @@ mod tests {
             "ssh://game%2Bpilot@[2001:db8::1]:6792",
         ]
         .map(String::from);
+        let entries = snapshot(addresses.clone(), None);
         let labels = |q| {
-            rows(&addresses, q)
+            rows(&entries, q)
                 .into_iter()
                 .map(|row| row.label)
                 .collect::<Vec<_>>()
@@ -101,7 +166,7 @@ mod tests {
         assert_eq!(labels("prdn ^ops$"), addresses[..2]);
         assert_eq!(labels("^prod !test :22$"), addresses[1..2]);
         assert_eq!(labels("game+pilot ^2001 6792$"), addresses[2..]);
-        let row = rows(&addresses, "^ssh:// :22$").pop().unwrap();
+        let row = rows(&entries, "^ssh:// :22$").pop().unwrap();
         assert!(
             row.id
                 == CommandId::ReviewRecentAddress(
@@ -112,6 +177,56 @@ mod tests {
     }
 
     #[test]
+    fn aliases_only_describe_the_exact_login_and_never_replace_the_review_target() {
+        let original = "ssh://ops@prod.dev/".to_owned();
+        let ssh = SshOptions::from_destination(&original).unwrap();
+        let mut catalog = Profiles::default();
+        for (name, login) in [
+            ("Finance", ssh.clone()),
+            ("West fleet", ssh.clone()),
+            (
+                "Backup",
+                SshOptions {
+                    port: 2222,
+                    ..ssh.clone()
+                },
+            ),
+            (
+                "Admin",
+                SshOptions {
+                    user: "root".into(),
+                    ..ssh.clone()
+                },
+            ),
+            (
+                "Staging",
+                SshOptions {
+                    host: "stage.dev".into(),
+                    ..ssh
+                },
+            ),
+        ] {
+            catalog.profiles.insert(name.into(), login);
+            catalog.profile_order.push(name.into());
+        }
+        let entries = snapshot([original.clone()], Some(&catalog));
+        let default = rows(&entries, "");
+        assert_eq!(default.len(), 1);
+        assert_eq!(default[0].chord, "Profile · Finance +1");
+        let by_name = rows(&entries, "wstflt :22$");
+        assert_eq!(by_name.len(), 1);
+        assert_eq!(by_name[0].label, original);
+        assert_eq!(by_name[0].chord, "Profile · West fleet +1");
+        assert_eq!(by_name[0].id, default[0].id);
+        for query in ["!finance", "backup", "admin", "staging"] {
+            assert!(rows(&entries, query).is_empty());
+        }
+        let without_catalog = snapshot([original], None);
+        assert!(rows(&without_catalog, "wstflt").is_empty());
+        assert!(rows(&without_catalog, "prod")[0].chord.is_empty());
+    }
+
+    #[test]
     fn only_offer_a_round_tripping_endpoint_for_copy_and_pane_lookup() {
         let addresses = [
             "ssh://game%2Bpilot@[2001:db8::1]:6792",
@@ -119,7 +234,7 @@ mod tests {
             "ssh://ops%E2%80%AE@host",
         ]
         .map(String::from);
-        let candidates = rows(&addresses, "");
+        let candidates = rows(&snapshot(addresses, None), "");
         assert_eq!(candidates.len(), 3);
         let catalog = Profiles::default();
         assert_eq!(
@@ -141,6 +256,6 @@ mod tests {
             "bad address",
         ]
         .map(String::from);
-        assert!(rows(&addresses, "").is_empty());
+        assert!(rows(&snapshot(addresses, None), "").is_empty());
     }
 }
