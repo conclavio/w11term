@@ -8,6 +8,8 @@ use tokio::time::Instant;
 pub enum OutputTrigger {
     NextOutput,
     QuietSeconds(u32),
+    ProgramInput,
+    ProgramFinish,
 }
 
 /// Snapshot for the pane picker. Automatic policies and query text stay out.
@@ -42,6 +44,33 @@ impl OutputWatch {
     fn change(&mut self, trigger: Option<OutputTrigger>) {
         self.trigger = trigger;
         self.revision += 1;
+    }
+
+    /// Observe the pane's reported state, never the program's free-form
+    /// title or message. Repainting an existing request is not a new request.
+    pub(super) fn observe_program(
+        &mut self,
+        before: Option<&wezterm_term::ProgramStatus>,
+        after: Option<&wezterm_term::ProgramStatus>,
+    ) -> Option<&'static str> {
+        use wezterm_term::{ProgramBlockKind, ProgramState};
+        let next = after?;
+        if before.is_some_and(|old| old.state == next.state && old.kind == next.kind) {
+            return None;
+        }
+        let status = match (self.trigger?, next.state) {
+            (OutputTrigger::ProgramInput, ProgramState::Blocked) => match next.kind {
+                Some(ProgramBlockKind::Permission) => "needs-approval",
+                Some(ProgramBlockKind::Question) => "needs-answer",
+                Some(ProgramBlockKind::Auth) => "needs-sign-in",
+                None => "waiting",
+            },
+            (OutputTrigger::ProgramFinish, ProgramState::Done) => "done",
+            (OutputTrigger::ProgramFinish, ProgramState::Error) => "error",
+            _ => return None,
+        };
+        self.change(None);
+        Some(status)
     }
 }
 
@@ -229,6 +258,121 @@ mod tests {
         events.command_stream(Some(2));
         assert!(inbox.acknowledge_wake().watches_changed);
         assert_eq!(events.pane_watches(), PaneWatches::default());
+    }
+
+    #[test]
+    fn program_watches_fire_once_on_a_new_state_and_omit_terminal_fields() {
+        use wezterm_term::{ProgramBlockKind::*, ProgramState::*, ProgramStatus, Progress};
+        for (trigger, state, kind, outcome, message) in [
+            (
+                ProgramInput,
+                Blocked,
+                Some(Permission),
+                "needs-approval",
+                "Program needs approval",
+            ),
+            (
+                ProgramInput,
+                Blocked,
+                Some(Question),
+                "needs-answer",
+                "Program needs an answer",
+            ),
+            (
+                ProgramInput,
+                Blocked,
+                Some(Auth),
+                "needs-sign-in",
+                "Program needs sign-in",
+            ),
+            (
+                ProgramInput,
+                Blocked,
+                None,
+                "waiting",
+                "Program needs input",
+            ),
+            (ProgramFinish, Done, None, "done", "Program finished"),
+            (
+                ProgramFinish,
+                Error,
+                None,
+                "error",
+                "Program reported an error",
+            ),
+        ] {
+            let (events, inbox) = make();
+            let report = |progress| {
+                Some(std::sync::Arc::new(ProgramStatus {
+                    state,
+                    kind,
+                    progress,
+                    app: Some("private app".into()),
+                    title: Some("private title".into()),
+                    message: Some("private message".into()),
+                }))
+            };
+            events.set_terminal_activity(Progress::None, report(None));
+            let stale = events.output_watch().unwrap();
+            events.set_output_watch(stale, Some(trigger));
+            events.check_output_watch(true);
+            events.set_terminal_activity(Progress::None, report(Some(30)));
+            events.set_terminal_activity(Progress::Paused(40), None);
+            assert!(events.since(0).events.is_empty());
+            assert_eq!(events.pane_watches().output, Some(trigger));
+            inbox.acknowledge_wake();
+            events.set_terminal_activity(Progress::None, report(None));
+            let wake = inbox.acknowledge_wake();
+            assert!(wake.activity_changed && wake.watches_changed && wake.flash_taskbar);
+            events.set_output_watch(stale, Some(trigger));
+            events.set_terminal_activity(Progress::None, None);
+            events.set_terminal_activity(Progress::None, report(None));
+            assert_eq!(events.pane_watches().output, None);
+            let batch = events.since(0);
+            assert_eq!(batch.events.len(), 1);
+            assert_eq!(batch.events[0].kind, "pane-program");
+            assert_eq!(
+                batch.events[0].data,
+                serde_json::json!({"connection": 1, "status": outcome})
+            );
+            assert_eq!(inbox.unread_count(), 1);
+            assert_eq!(inbox.rows()[0].message, message);
+        }
+    }
+
+    #[test]
+    fn program_watch_is_scoped_to_the_current_connection_and_its_trigger() {
+        use wezterm_term::{ProgramState::*, ProgramStatus, Progress};
+        let (events, inbox) = make();
+        let report = |state| {
+            events.set_terminal_activity(
+                Progress::None,
+                Some(std::sync::Arc::new(ProgramStatus {
+                    state,
+                    kind: None,
+                    progress: None,
+                    app: None,
+                    title: None,
+                    message: None,
+                })),
+            )
+        };
+        events.set_output_watch(events.output_watch().unwrap(), Some(ProgramFinish));
+        report(Blocked);
+        assert_eq!(events.pane_watches().output, Some(ProgramFinish));
+        events.set_output_watch(events.output_watch().unwrap(), Some(ProgramInput));
+        report(Done);
+        assert_eq!(events.pane_watches().output, Some(ProgramInput));
+        let old = events.output_watch().unwrap();
+        events.command_stream(None);
+        events.command_stream(Some(2));
+        events.set_output_watch(old, Some(ProgramInput));
+        report(Blocked);
+        events.set_output_watch(events.output_watch().unwrap(), Some(ProgramFinish));
+        events.set_output_watch(events.output_watch().unwrap(), None);
+        report(Error);
+        assert!(events.since(0).events.is_empty());
+        assert_eq!(inbox.unread_count(), 0);
     }
 
     #[tokio::test(start_paused = true)]

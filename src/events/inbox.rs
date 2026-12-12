@@ -172,6 +172,16 @@ impl Inbox {
         let message = match event.kind.as_str() {
             "bell" => "Bell".to_owned(),
             "pane-output" => "New terminal output".to_owned(),
+            "pane-program" => match event.data["status"].as_str().unwrap_or_default() {
+                "needs-approval" => "Program needs approval",
+                "needs-answer" => "Program needs an answer",
+                "needs-sign-in" => "Program needs sign-in",
+                "waiting" => "Program needs input",
+                "done" => "Program finished",
+                "error" => "Program reported an error",
+                _ => return,
+            }
+            .to_owned(),
             "pane-match" => "Matching terminal line".to_owned(),
             "pane-quiet" => {
                 let Some(seconds) = event.data["seconds"].as_u64() else {
@@ -231,9 +241,11 @@ impl Inbox {
             },
             (
                 match (live, event.kind.as_str()) {
-                    (true, "command-finished" | "pane-output" | "pane-quiet" | "pane-match") => {
-                        Effect::FlashTaskbar
-                    }
+                    (
+                        true,
+                        "command-finished" | "pane-output" | "pane-quiet" | "pane-match"
+                        | "pane-program",
+                    ) => Effect::FlashTaskbar,
                     (true, "notification") if event.data["protocol"] == "kitty" => {
                         Effect::FlashTaskbar
                     }
@@ -483,9 +495,10 @@ impl Inbox {
         self.wake_ui(state);
     }
 
-    pub(super) fn activity_changed(&self) {
+    pub(super) fn activity_changed(&self, watch_fired: bool) {
         let mut state = self.state.lock().unwrap();
         state.activity_changed = true;
+        state.watches_changed |= watch_fired;
         self.wake_ui(state);
     }
 

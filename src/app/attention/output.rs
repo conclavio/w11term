@@ -22,7 +22,7 @@ const CANCEL_MATCH: Choice = Choice {
     trigger: None,
 };
 
-const CHOICES: [Choice; 5] = [
+const CHOICES: [Choice; 7] = [
     Choice {
         key: "next-output",
         label: "Notify on next terminal output",
@@ -42,6 +42,16 @@ const CHOICES: [Choice; 5] = [
         key: "quiet-300",
         label: "Notify after 5 minutes without output",
         trigger: Some(OutputTrigger::QuietSeconds(300)),
+    },
+    Choice {
+        key: "program-input",
+        label: "Notify when a program needs input",
+        trigger: Some(OutputTrigger::ProgramInput),
+    },
+    Choice {
+        key: "program-finish",
+        label: "Notify when a program finishes",
+        trigger: Some(OutputTrigger::ProgramFinish),
     },
     Choice {
         key: "cancel-output",
@@ -87,6 +97,10 @@ impl TerminalApp {
         let mut label = match selected {
             None => "Output notifications".to_owned(),
             Some(OutputTrigger::NextOutput) => "Output notifications · Next output".to_owned(),
+            Some(OutputTrigger::ProgramInput) => "Output notifications · Program input".to_owned(),
+            Some(OutputTrigger::ProgramFinish) => {
+                "Output notifications · Program finish".to_owned()
+            }
             Some(OutputTrigger::QuietSeconds(seconds)) => {
                 format!("Output notifications · {seconds}s quiet")
             }

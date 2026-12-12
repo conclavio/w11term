@@ -1222,6 +1222,12 @@ A one-shot **Panes → Output notifications** watch adds `pane-output` with
 bytes. The connection number identifies the source generation. Neither event
 contains terminal text. Cancellation and disconnect discard a pending watch.
 
+The program input and completion choices in **Output notifications** emit one
+`pane-program` event, for example `{"connection":1,"status":"needs-approval"}`.
+Input requests use `needs-approval`, `needs-answer`, `needs-sign-in` or `waiting`.
+Completion uses `done` or `error`. These reflect the pane's OSC 7501 status.
+The event omits application names, titles and messages.
+
 The bell in **Find** records one `pane-match` event with `{"connection":1}`
 when a completed line matches. The event omits the query and terminal text.
 

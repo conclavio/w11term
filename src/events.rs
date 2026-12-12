@@ -1263,10 +1263,31 @@ impl Events {
     ) {
         let mut state = self.state.lock().unwrap();
         if state.progress != progress || state.program_status != status {
+            let State {
+                command_watch,
+                program_status,
+                ..
+            } = &mut *state;
+            let alert = command_watch.as_mut().and_then(|shell| {
+                shell
+                    .output
+                    .observe_program(program_status.as_deref(), status.as_deref())
+                    .map(|outcome| (shell.generation, outcome))
+            });
             state.progress = progress;
             state.program_status = status;
             if let Some((_, _, inbox)) = &state.inbox {
-                inbox.activity_changed();
+                inbox.activity_changed(alert.is_some());
+            }
+            if let Some((connection, outcome)) = alert {
+                self.append(
+                    state,
+                    "pane-program",
+                    serde_json::json!({
+                        "connection": connection, "status": outcome
+                    }),
+                    None,
+                );
             }
         }
     }

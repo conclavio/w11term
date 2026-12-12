@@ -220,6 +220,8 @@ impl Choice {
             self.watches.command.then_some("Command finish"),
             self.watches.output.map(|output| match output {
                 OutputTrigger::NextOutput => "Next output",
+                OutputTrigger::ProgramInput => "Program input",
+                OutputTrigger::ProgramFinish => "Program finish",
                 OutputTrigger::QuietSeconds(10) => "Quiet 10s",
                 OutputTrigger::QuietSeconds(60) => "Quiet 1m",
                 OutputTrigger::QuietSeconds(300) => "Quiet 5m",

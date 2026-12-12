@@ -20,6 +20,11 @@ function Read-Alerts {
     if ($journal.lost) { throw 'Alert fixture lost journal events' }
     $journal.events | Where-Object kind -in @('pane-output','pane-quiet')
 }
+function Send-ProgramReport([string]$Report) {
+    $message = "notification-fixture:$([char]27)]7501;$Report$([char]7)"
+    $wire = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($message))
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$wire)
+}
 function Visit-Alert([string]$Label) {
     $inbox = Wait-Until "new alert for $Label" { Find-Element 'Attention inbox, 1 unread' $button } 25
     Wait-Focus $local
@@ -130,6 +135,40 @@ try {
         $events[1].data.seconds -ne 10 -or ($events[0].data.PSObject.Properties.Name -join ',') -cne 'connection' -or
         (($events[1].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,seconds') {
         throw "Unexpected output events: $($events | ConvertTo-Json -Depth 5 -Compress)"
+    }
+
+    Run-Palette 'Notify when a program needs input'
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Open-PickerQuery 'is:watched program'
+    $null = Wait-Until 'SSH pane watched for a program input request' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0].Contains('Program input')
+    }
+    Send-ProgramReport 'state=working:progress=32'
+    Send-ProgramReport 'state=blocked:kind=permission:msg=Q29udGludWU/'
+    $null = Wait-Until 'input request consumes the watch' {
+        @(Get-PickerRows).Count -eq 0 -and (Find-Element 'No matching panes')
+    }
+    Press-Key 27
+    $null = Wait-Until 'watch picker closed' { !(Find-Element 'Find pane' $edit) }
+    Visit-Alert 'Program needs approval'
+    Run-Palette 'Notify when a program finishes'
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Send-ProgramReport 'state=working:progress=80'
+    Send-ProgramReport 'state=done'
+    Visit-Alert 'Program finished'
+    $programs = @((Control @('events','--pane',"$remote",'--since','0','--timeout','0')).journal.events |
+        Where-Object kind -ceq 'pane-program')
+    if ($programs.Count -ne 2 -or $programs[0].data.status -cne 'needs-approval' -or $programs[1].data.status -cne 'done') {
+        throw 'Expected one program input and one completion event'
+    }
+    foreach ($program in $programs) {
+        if ($program.data.connection -ne $events[0].data.connection -or
+            (($program.data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,status') {
+            throw 'Program watch exposed unexpected fields or changed connections'
+        }
     }
 
     $null = Control @('focus-pane','--pane',"$local")
