@@ -110,6 +110,11 @@ try {
     Invoke-Button (Wait-Until 'caret menu' { Find-Element 'Tab menu' $buttonType })
     Invoke-Button (Wait-Until 'Find in all panes menu action' { Find-Element ($globalAction + '    F6') })
     $all = Find-Edit 'Find in all panes'
+    Assert-Query $all 'local-prior-anchor'
+    $null = Wait-Until 'the menu searches for the current Find query immediately' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like "Pane $local *local-prior-anchor*"
+    }
     $all.GetCurrentPattern($valuePattern).SetValue('no-such-global-result')
     $null = Wait-Until 'empty search result' { Find-Element 'No matching panes' }
     Post-Key 0x102 ([uint32][char]'z')
@@ -146,6 +151,7 @@ try {
     Wait-Focus $local
     Press-Key 0x75 # F6, remapped global search from terminal input
     $all = Find-Edit 'Find in all panes'
+    Assert-Query $all ''
     $all.GetCurrentPattern($valuePattern).SetValue($query)
     $null = Wait-Results
     Press-Key 13 # The visually first result belongs to the background SSH tab.
@@ -204,6 +210,26 @@ try {
     $null = Wait-CheckBox 'Regular expression' ([System.Windows.Automation.ToggleState]::On)
     $null = Wait-CheckBox 'Match case' ([System.Windows.Automation.ToggleState]::On)
     Wait-LocalStatus '1 / 1'
+
+    Invoke-Button (Wait-Until 'expand this search from the Find bar' {
+        Find-Element 'Search this query in all panes' $buttonType -Visible
+    })
+    $all = Find-Edit 'Find in all panes'
+    Assert-Query $all $regex
+    $null = Wait-CheckBox 'Regular expression in all panes' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-CheckBox 'Match case in all panes' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-Results 1
+    $all.GetCurrentPattern($valuePattern).SetValue('no-such-regex')
+    $null = Wait-Until 'edits stay in the wider search' { Find-Element 'No matching panes' }
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Wait-LocalStatus '1 / 1'
+    Press-Key 0x75 # F6 works while the pane search field owns focus.
+    Assert-Query (Find-Edit 'Find in all panes') $regex
+    $null = Wait-Results 1
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Wait-Focus $remote
 } finally {
     Close-FixtureApp $app
 }

@@ -2313,6 +2313,16 @@ impl TerminalApp {
         let frame = tab.session.frames.load();
         let origin = self.paste_origin();
         let status = tab.find.status(frame.search.as_ref());
+        let expand_hint = self
+            .appearance
+            .read()
+            .unwrap()
+            .shortcuts
+            .get(KeyAction::FindAllPanes.binding())
+            .map_or_else(
+                || "Find in all panes".to_owned(),
+                |key| format!("Find in all panes ({key})"),
+            );
         Border::new()
             .grid_row(1)
             .horizontal_alignment(HorizontalAlignment::Right)
@@ -2328,6 +2338,7 @@ impl TerminalApp {
                     .row_spacing(4.0)
                     .columns([
                         GridLength::STAR,
+                        GridLength::Auto,
                         GridLength::Auto,
                         GridLength::Auto,
                         GridLength::Auto,
@@ -2359,8 +2370,16 @@ impl TerminalApp {
                                 }),
                             )
                             .content(TextBlock::new().text("↓")),
-                        Button::new()
+                        title_tools::button("Search this query in all panes")
                             .grid_column(3)
+                            .height(32.0)
+                            .on_click(context.callback(move |_| {
+                                Message::PaneFind(origin, Shortcut::FindAllPanes)
+                            }))
+                            .content(FontIcon::new().glyph("\u{e7c4}"))
+                            .tooltip_with(title_tools::below(expand_hint)),
+                        Button::new()
+                            .grid_column(4)
                             .style(ButtonStyle::Subtle)
                             .automation_name("Close find (Escape)")
                             .on_click(
@@ -2371,7 +2390,7 @@ impl TerminalApp {
                             .content(TextBlock::new().text("×")),
                         Grid::new()
                             .grid_row(1)
-                            .grid_column_span(4)
+                            .grid_column_span(5)
                             .columns([GridLength::Auto, GridLength::Auto, GridLength::STAR])
                             .column_spacing(12.0)
                             .children((

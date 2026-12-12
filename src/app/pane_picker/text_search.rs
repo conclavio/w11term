@@ -255,6 +255,7 @@ pub(super) struct Results {
     epoch: u64,
     scope: Scope,
     range: Option<SearchRange>,
+    pub(super) seeded: bool,
     pub(super) rows: Vec<Row>,
     status: String,
     sensitive: bool,
@@ -273,6 +274,7 @@ impl Default for Results {
             epoch: instance,
             scope: Scope::default(),
             range: None,
+            seeded: false,
             rows: vec![],
             status: String::new(),
             sensitive: false,
@@ -286,6 +288,15 @@ impl Default for Results {
 }
 
 impl Results {
+    pub(super) fn inherit_open_find(&mut self, find: &Find) -> Option<String> {
+        if !find.open {
+            return None;
+        }
+        self.sensitive = find.sensitive;
+        self.regex = find.regex;
+        Some(find.query.clone())
+    }
+
     fn cancel(&mut self) {
         self.stop.take();
         self.remote_lease.take();
@@ -552,6 +563,7 @@ impl TerminalApp {
         }
         picker.text.cancel();
         picker.text.range = None;
+        picker.text.seeded = false;
         picker.text.rows.clear();
         picker.selected = 0;
         // Preserve the overflow indication, including when the boundary splits a UTF-8 scalar.
@@ -1002,6 +1014,26 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn widening_find_uses_only_visible_options_and_the_latest_edit() {
+        let mut find = Find {
+            query: "fleet[.]雪".into(),
+            sensitive: true,
+            regex: true,
+            pending: true,
+            ..Default::default()
+        };
+        let mut search = Results::default();
+        assert_eq!(search.inherit_open_find(&find), None);
+        assert!(!search.sensitive && !search.regex);
+        find.open = true;
+        assert_eq!(
+            search.inherit_open_find(&find).as_deref(),
+            Some("fleet[.]雪")
+        );
+        assert!(search.sensitive && search.regex && find.pending);
+    }
 
     #[test]
     fn text_scope_treats_tab_numbers_as_local_to_the_window() {
