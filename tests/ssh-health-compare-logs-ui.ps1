@@ -54,33 +54,38 @@ function Set-GroupingRegex([string]$Text) {
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
 }
 
-function Save-Comparison([string]$Choice, [string]$Title, [string]$File, [string]$Suggestion, [switch]$Json) {
+function Save-Comparison([string]$Choice, [string]$Title, [string]$File) {
     Invoke-NativeMenuAction 'Export log comparison' ($Choice + [char]0x2026)
-    $dialog = Wait-OwnedDialog $Title
     $entered = $File
-    if ($Json) {
-        $null = Wait-Until 'select JSON for the log comparison' {
-            [FixtureDialog]::SelectFileType($dialog, 'JSON report (*.json)')
+    $format = switch ([IO.Path]::GetExtension($File)) {
+        '.md' { 'Markdown report (*.md)' }
+        '.json' {
+            # Exercise the extension selected by the native dialog.
+            $entered = Join-Path ([IO.Path]::GetDirectoryName($File)) ([IO.Path]::GetFileNameWithoutExtension($File))
+            'JSON report (*.json)'
         }
-        $entered = Join-Path ([IO.Path]::GetDirectoryName($File)) ([IO.Path]::GetFileNameWithoutExtension($File))
+        '.w11log' { '' }
+        default { throw "Unexpected log comparison extension for $File" }
     }
-    $null = Wait-Until 'enter the comparison export path' {
-        [FixtureDialog]::SetCommonDialogFilename($dialog, $entered) -or
-            [FixtureDialog]::SetFilename($dialog, $entered, $Suggestion)
+    Save-ComparisonDialog $Title $entered $format
+    try {
+        $null = Wait-Until "comparison file '$([IO.Path]::GetFileName($File))' is written" { [IO.File]::Exists($File) }
+    } catch {
+        $base = [IO.Path]::GetFileNameWithoutExtension($File)
+        $outputs = @(Get-ChildItem -LiteralPath $State -Filter "$base*" -Name)
+        throw "$_ Matching files=[$outputs]"
     }
-    $null = Wait-Until 'save the comparison report' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'the comparison file is written' { [IO.File]::Exists($file) }
 }
 
 function Export-Comparison([string]$Choice, [string]$Name) {
     $file = Join-Path $State $Name
-    Save-Comparison $Choice 'Export SSH log comparison' $file 'ssh-log-comparison.md'
+    Save-Comparison $Choice 'Export SSH log comparison' $file
     [IO.File]::ReadAllText($file)
 }
 
 function Export-ComparisonJson([string]$Choice, [string]$Name) {
     $file = Join-Path $State $Name
-    Save-Comparison $Choice 'Export SSH log comparison' $file 'ssh-log-comparison.json' -Json
+    Save-Comparison $Choice 'Export SSH log comparison' $file
     [IO.File]::ReadAllText($file) | ConvertFrom-Json
 }
 
@@ -318,7 +323,7 @@ try {
         !$swapped.Contains("Before 2${dot}After 1${dot}Change ${minus}1${dot}First entry${dot}Before line 2${dot}After line 5")) {
         throw 'The exported report lost the swapped source order, counts, or line numbers'
     }
-    Save-Comparison 'Save reopenable log comparison' 'Save SSH log comparison' $bundle 'ssh-log-comparison.w11log'
+    Save-Comparison 'Save reopenable log comparison' 'Save SSH log comparison' $bundle
 
     Click-Comparison 'Return to diagnostics overview'
     Click-Comparison "Reopen comparison SSH log snapshots${dot}before-log.txt $arrow after-log.txt"
@@ -399,7 +404,7 @@ try {
         $groupJson.rows[0].message -cne 'request * failed' -or $groupJson.rows[0].delta -ne 1) {
         throw 'The JSON report lost the applied grouping or the grouped count change'
     }
-    Save-Comparison 'Save reopenable log comparison' 'Save SSH log comparison' $groupBundle 'ssh-log-comparison.w11log'
+    Save-Comparison 'Save reopenable log comparison' 'Save SSH log comparison' $groupBundle
     $reply = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log-comparison','--file',$groupBundle)
     if (!$reply.comparison) { throw 'The grouped archive did not reopen as a comparison' }
     $null = Wait-Until 'the saved archive restores the regex and grouped results' {

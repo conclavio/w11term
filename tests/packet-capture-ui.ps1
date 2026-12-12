@@ -284,19 +284,8 @@ function Select-Viewer([switch]$FromComparison) {
 
 function Save-PacketComparison([string]$Path, [switch]$Json) {
     Click ('Export comparison' + [char]0x2026)
-    $dialog = Wait-Until 'owned packet comparison export dialog' {
-        Find-OwnedDialog 'Save packet capture comparison'
-    }
-    if ($Json) {
-        $null = Wait-Until 'select JSON in the packet comparison export' {
-            [FixtureDialog]::SelectFileType($dialog, 'JSON report (*.json)')
-        }
-    }
-    $null = Wait-Until 'enter the packet comparison export path' {
-        [FixtureDialog]::SetFilename($dialog, $Path, 'packet-capture-comparison.txt') -or
-            [FixtureDialog]::SetFilename($dialog, $Path, 'packet-capture-comparison.json')
-    }
-    $null = Wait-Until 'save the packet comparison report' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $format = if ($Json) { 'JSON report (*.json)' } else { 'Text report (*.txt)' }
+    Save-ComparisonDialog 'Save packet capture comparison' $Path $format
 }
 
 function Save-CaptureExcerpt([string]$Label, [string]$Path) {
