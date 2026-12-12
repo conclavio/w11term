@@ -2134,6 +2134,22 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn forget_closed_item(&mut self, item: ClosedItem, ctx: &ComponentContext<Self>) {
+        // A click can arrive after the selection changed or a window launch started.
+        if self.picker.as_ref().and_then(Picker::selected_closed_item) != Some(item) {
+            return;
+        }
+        match item {
+            ClosedItem::Tab(group) => self
+                .closed_tabs
+                .retain(|tab| tab.group != group || tab.is_opening()),
+            ClosedItem::Pane(id) => self.closed_panes.retain(|pane| pane.id != id),
+        }
+        self.header.borrow_mut().take();
+        self.refresh_open_commands();
+        self.focus_picker_input(0, ctx);
+    }
+
     pub(super) fn choose_picker_pane(&mut self, pane: u64, ctx: &ComponentContext<Self>) {
         if let Some(Mode::HostRoster(group)) = self.picker.as_ref().map(|picker| picker.mode)
             && !self

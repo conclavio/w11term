@@ -110,6 +110,28 @@ try {
     Wait-Text $fallback.id 'PS '
     Press-Key 0x72
     $null = Wait-Until 'no consumed pane remains in history' { Find-Element 'No recently closed split panes' }
+    Press-Key 27
+    Wait-Focus $fallback.id
+    $catalog = [IO.File]::ReadAllText($profiles)
+    $workspaceFile = Join-Path $env:W11TERM_DATA_DIR 'workspaces.json'
+    $workspaces = [IO.File]::ReadAllText($workspaceFile)
+    $null = Control @('close-pane','--pane',"$changed")
+    $liveIds = @((Sessions).id | Sort-Object)
+    Press-Key 0x72
+    $null = Wait-PickerEditor 'Search closed panes' 'history before removing the remaining entry'
+    Invoke-Button (Wait-Until 'remove the closed split without starting a shell' {
+        $item = Find-Element 'Remove from history' $button -Visible
+        if ($item -and $item.Current.IsEnabled) { $item }
+    })
+    $null = Wait-Until 'removed split disappears and the action goes away' {
+        (Find-Element 'No recently closed split panes') -and !(Find-Element 'Remove from history' $button)
+    }
+    Press-Key 27
+    Wait-Focus $fallback.id
+    if ((Compare-Object $liveIds @((Sessions).id | Sort-Object)) -or
+        [IO.File]::ReadAllText($profiles) -cne $catalog -or [IO.File]::ReadAllText($workspaceFile) -cne $workspaces) {
+        throw 'Removing a closed split changed live panes, profiles or saved workspaces'
+    }
 } finally {
     Close-FixtureApp $app
 }

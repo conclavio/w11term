@@ -1631,6 +1631,7 @@ pub enum Message {
     DuplicateTabLayout(TabId, DuplicateTabDestination),
     ReopenClosedTab(Option<TabId>),
     PickerReopenSeparately(pane_picker::ClosedItem),
+    PickerForgetClosedItem(pane_picker::ClosedItem),
     ClosedTabWindowFinished(TabId, Arc<()>, bool),
     ReopenClosedPane(Option<TabId>),
     MoveTab(TabId, Direction),
@@ -6154,6 +6155,7 @@ impl Component for TerminalApp {
             Message::PickerReopenSeparately(item) => {
                 self.reopen_separately(item, context);
             }
+            Message::PickerForgetClosedItem(item) => self.forget_closed_item(item, context),
             Message::ClosedTabWindowFinished(group, token, opened) => {
                 self.finish_closed_tab_window(group, &token, opened);
             }
@@ -7564,6 +7566,12 @@ impl Component for TerminalApp {
                     if let Some(item) = self.picker.as_ref().and_then(|p| p.selected_closed_item())
                     {
                         self.reopen_separately(item, context);
+                    }
+                }
+                Shortcut::PickerForgetClosedItem => {
+                    if let Some(item) = self.picker.as_ref().and_then(|p| p.selected_closed_item())
+                    {
+                        self.forget_closed_item(item, context);
                     }
                 }
                 Shortcut::PickerCancel => {
