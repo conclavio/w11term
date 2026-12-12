@@ -1930,6 +1930,9 @@ function Test-ControlWorkspace {
         (Control @('list')).sessions | Where-Object label -eq 'Destination PowerShell'
     }
     $targetId = $initialChild.window_id
+    # The interactive picker registers the child before handing it focus.
+    # Finish that launch before setting the baseline for focus-neutral CLI reads.
+    Expect-Focus $child $initialChild.id 'The interactive profile launch activates the destination window'
     Expect-Focus $origin $ssh.id 'The source SSH pane is foreground before workspace restore' -PrepareWindow
 
     $catalog = @((Control @('list-workspaces')).workspaces)
