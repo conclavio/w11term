@@ -280,6 +280,7 @@ pub enum CommandId {
     QuickConnectSelection(Option<clipboard_paste::Origin>),
     FocusPreviousPane(Option<previous_pane::Target>),
     FocusUnread(bool, Option<attention::FocusTarget>),
+    FocusWaiting(bool, Option<attention::FocusTarget>),
     MarkSourceRead(Option<attention::ReadTarget>),
     ShowPaneAlerts(Option<u64>),
     SaveScrollback(Option<u64>),
@@ -1063,6 +1064,7 @@ impl TerminalApp {
         let directory_split = self.directory_split_origin();
         let previous = previous_pane::target(&self.tabs);
         let unread = self.unread_destinations();
+        let waiting = self.waiting_destinations();
         let output_offer = self.output_offer();
         let recordings = self.recording_choices();
         menu_rows(
@@ -1495,6 +1497,11 @@ impl TerminalApp {
                     row.enabled = target.is_some();
                     row.id = CommandId::FocusUnread(previous, target);
                 }
+                Shortcut::FocusWaiting { previous } => {
+                    let target = waiting.get(previous);
+                    row.enabled = target.is_some();
+                    row.id = CommandId::FocusWaiting(previous, target);
+                }
                 Shortcut::MarkSourceRead => {
                     let target = self.unread_source();
                     row.enabled = target.is_some();
@@ -1832,7 +1839,15 @@ impl TerminalApp {
                 if let Some(target) = offered
                     && self.unread_destinations().get(previous) == Some(target)
                 {
-                    self.focus_unread(target, ctx);
+                    self.focus_source(target, ctx);
+                }
+                return;
+            }
+            CommandId::FocusWaiting(previous, offered) => {
+                if let Some(target) = offered
+                    && self.waiting_destinations().get(previous) == Some(target)
+                {
+                    self.focus_source(target, ctx);
                 }
                 return;
             }

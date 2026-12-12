@@ -5267,6 +5267,8 @@ async fn native_terminal_progress_updates_background_tab_and_resets_on_reconnect
     for report in [
         "7501;state=working:progress=24",
         "7501;state=blocked:kind=permission:msg=Q29udGludWU/",
+        "7501;state=blocked:kind=permission",
+        "7501;state=working:progress=24",
         "7501;state=done",
         "133;A",
         "9;4;1;99",

@@ -82,6 +82,8 @@ impl Row {
             CommandId::FocusPreviousPane(_) => "focus_previous_pane",
             CommandId::FocusUnread(false, _) => "focus_next_unread",
             CommandId::FocusUnread(true, _) => "focus_previous_unread",
+            CommandId::FocusWaiting(false, _) => "focus_next_waiting",
+            CommandId::FocusWaiting(true, _) => "focus_previous_waiting",
             CommandId::MarkSourceRead(_) => "mark_source_read",
             CommandId::ShowPaneAlerts(_) => KeyAction::ShowPaneAlerts.binding().id,
             CommandId::SaveScrollback(_) => "save_scrollback",

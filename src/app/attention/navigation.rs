@@ -1,4 +1,4 @@
-//! Traverse alert sources without visiting (or activating) a notification.
+//! Traverse unread sources and waiting panes without responding to a program.
 use super::*;
 use std::collections::BTreeSet;
 use w11term::events::Inbox;
@@ -76,10 +76,20 @@ impl Destinations {
 }
 
 fn destinations(tabs: &Tabs<AppTab>, unread: Vec<NoticeTarget>) -> Destinations {
-    let Some(from) = tabs.active_id().filter(|_| !unread.is_empty()) else {
+    if unread.is_empty() {
+        return Destinations::default();
+    }
+    let sources: BTreeSet<_> = unread.into_iter().map(source).collect();
+    matching_destinations(tabs, |_, source| sources.contains(&source))
+}
+
+fn matching_destinations(
+    tabs: &Tabs<AppTab>,
+    matches: impl Fn(TabId, SourceId) -> bool,
+) -> Destinations {
+    let Some(from) = tabs.active_id() else {
         return Destinations::default();
     };
-    let sources: BTreeSet<_> = unread.into_iter().map(source).collect();
     let from_session = tabs.active().and_then(AppTab::pane_id);
     // Follow strip and split order, including panes hidden by zoom.
     // The entry store is in creation order and can include moved panes.
@@ -97,7 +107,7 @@ fn destinations(tabs: &Tabs<AppTab>, unread: Vec<NoticeTarget>) -> Destinations 
         .chain(&order[..index])
         .filter_map(|&to| {
             let source = source_for(tabs, to)?;
-            sources.contains(&source).then_some(FocusTarget {
+            matches(to, source).then_some(FocusTarget {
                 from,
                 from_session,
                 to,
@@ -129,7 +139,20 @@ impl TerminalApp {
         destinations(&self.tabs, self.inbox.unread_targets())
     }
 
-    pub(in crate::app) fn focus_unread(
+    pub(in crate::app) fn waiting_destinations(&self) -> Destinations {
+        use w11term::events::activity::{ActivityKind, Report};
+
+        matching_destinations(&self.tabs, |to, _| {
+            let Some(Page::Terminal(pane)) = self.tabs.get(to).map(|tab| &tab.page) else {
+                return false;
+            };
+            let (progress, program) = pane.session.events.terminal_activity();
+            Report::from_reports(progress, program.as_deref())
+                .is_some_and(|report| report.state == ActivityKind::Waiting)
+        })
+    }
+
+    pub(in crate::app) fn focus_source(
         &mut self,
         target: FocusTarget,
         ctx: &ComponentContext<Self>,
@@ -154,6 +177,23 @@ mod tests {
             pane: tabs.get(id).unwrap().pane_id().unwrap(),
             sequence: 1,
         }
+    }
+
+    #[test]
+    fn waiting_navigation_skips_the_current_pane_and_revalidates_live_matches() {
+        let mut tabs = Tabs::default();
+        let left = tabs.insert(terminal());
+        let local = tabs.insert(terminal());
+        let right = tabs.split(left, terminal(), Axis::Columns).unwrap();
+        tabs.select(local);
+        let waiting = |ids: &[TabId]| matching_destinations(&tabs, |id, _| ids.contains(&id));
+        let targets = waiting(&[right, local, left]);
+        assert_eq!(targets.next.unwrap().to, left);
+        assert_eq!(targets.previous.unwrap().to, right);
+        assert_ne!(waiting(&[right]).next, targets.next);
+        assert_eq!(waiting(&[right]).next, targets.previous);
+        assert_eq!(waiting(&[local]).next, None);
+        assert_eq!(waiting(&[]).previous, None);
     }
 
     #[test]

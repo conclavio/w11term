@@ -8064,7 +8064,12 @@ impl Component for TerminalApp {
                 }
                 Shortcut::FocusUnread { previous } => {
                     if let Some(target) = self.unread_destinations().get(previous) {
-                        self.focus_unread(target, context);
+                        self.focus_source(target, context);
+                    }
+                }
+                Shortcut::FocusWaiting { previous } => {
+                    if let Some(target) = self.waiting_destinations().get(previous) {
+                        self.focus_source(target, context);
                     }
                 }
                 Shortcut::MarkSourceRead => {

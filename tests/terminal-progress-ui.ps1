@@ -12,6 +12,8 @@ $button = [System.Windows.Automation.ControlType]::Button
 $settings = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
 $settings.shortcuts | Add-Member -NotePropertyName find_pane_activity -NotePropertyValue 'F13'
 $settings.shortcuts | Add-Member -NotePropertyName find_waiting_panes -NotePropertyValue 'F14'
+$settings.shortcuts | Add-Member -NotePropertyName focus_next_waiting -NotePropertyValue 'F15'
+$settings.shortcuts | Add-Member -NotePropertyName focus_previous_waiting -NotePropertyValue 'F16'
 $settings | Add-Member -NotePropertyName interaction -NotePropertyValue @{tabSidebar=$true; restoreWindowOnTabSwitch=$false}
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($settings | ConvertTo-Json))
 
@@ -96,6 +98,8 @@ try {
     Assert-ActivityReport $left 'working' 42
     Assert-ActivityReport $right 'paused' 68
     Assert-ActivityReport $local ''
+    Press-Key 0x7e # F15 skips ordinary paused progress.
+    Wait-Focus $local
     $running = Control @('wait-for-activity','--pane',"$left",'--state','working','--timeout','3')
     $listed = (Control @('list')).sessions | Where-Object id -eq $left
     if ($running.pane -ne $left -or $running.activity.percent -ne 42 -or
@@ -177,6 +181,22 @@ try {
     Wait-Focus $right
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
+    # Both splits need input. Move in strip order, wrap past local PowerShell,
+    # and reverse direction without responding to either remote application.
+    Set-SshReport $left '7501;state=blocked:kind=permission' "Needs approval $dot palette-ssh"
+    Wait-Activity $left 'Needs approval'
+    Run-Palette 'Focus next waiting pane    F15' -Enter
+    Wait-Focus $left
+    Press-Key 0x7e
+    Wait-Focus $right
+    Press-Key 0x7e
+    Wait-Focus $left
+    Press-Key 0x7f # F16
+    Wait-Focus $right
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Set-SshReport $left '7501;state=working:progress=24' "Needs approval $dot palette-ssh"
+    Wait-Activity $left '24%'
     Press-Key 0x7d
     $null = Wait-PickerEditor 'Find pane' 'reopen the waiting search'
     $null = Wait-Until 'one waiting result before the prompt' { @(Get-PickerRows).Count -eq 1 }
