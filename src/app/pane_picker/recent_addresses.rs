@@ -9,6 +9,11 @@ impl TerminalApp {
         if self.picker.is_some() {
             return;
         }
+        if !self.can_open_window_dialog() {
+            // A prompt may have appeared since keydown claimed the picker keys.
+            self.keyboard.set_picker(None);
+            return;
+        }
         self.start_picker(MODE, ctx);
         self.reload_recent_addresses();
         self.refresh_open_commands();

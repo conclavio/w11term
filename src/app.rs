@@ -7829,6 +7829,7 @@ impl Component for TerminalApp {
                 Shortcut::FindWindow => self.open_window_picker(context),
                 Shortcut::FindWorkspace => self.open_workspace_search(context),
                 Shortcut::FindUnsavedDrafts => self.find_unsaved_drafts(context),
+                Shortcut::FindRecentAddress => self.open_recent_address_search(context),
                 Shortcut::QuickConnect => self.open_quick_connect(context),
                 Shortcut::NewProfile => self.open_blank_profile(false, context),
                 Shortcut::TestConnection(editor) => {

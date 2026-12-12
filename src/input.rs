@@ -275,6 +275,7 @@ pub enum Shortcut {
     FindWindow,
     FindWorkspace,
     FindUnsavedDrafts,
+    FindRecentAddress,
     FindProfile,
     QuickConnect,
     NewProfile,
@@ -2118,6 +2119,7 @@ impl State {
                             | Shortcut::FindWindow
                             | Shortcut::FindWorkspace
                             | Shortcut::FindUnsavedDrafts
+                            | Shortcut::FindRecentAddress
                             | Shortcut::FindProfile
                             | Shortcut::OpenProfileInNewWindow
                             | Shortcut::FindProfileSplit(_)
@@ -2132,7 +2134,8 @@ impl State {
                             Shortcut::FindClosedTab | Shortcut::FindClosedPane => {
                                 PickerStage::ClosedHistory
                             }
-                            Shortcut::FindProfile
+                            Shortcut::FindRecentAddress
+                            | Shortcut::FindProfile
                             | Shortcut::OpenProfileInNewWindow
                             | Shortcut::FindProfileSplit(_) => PickerStage::Profiles,
                             Shortcut::CommandPalette => PickerStage::Palette,
@@ -2509,6 +2512,7 @@ impl From<Action> for Shortcut {
             Action::FindWindow => Self::FindWindow,
             Action::FindWorkspace => Self::FindWorkspace,
             Action::FindUnsavedDrafts => Self::FindUnsavedDrafts,
+            Action::FindRecentAddress => Self::FindRecentAddress,
             Action::FindProfile => Self::FindProfile,
             Action::QuickConnect => Self::QuickConnect,
             Action::NewProfile => Self::NewProfile,
@@ -2866,6 +2870,7 @@ mod tests {
             Action::QuickConnect,
             Action::NewProfile,
             Action::FindUnsavedDrafts,
+            Action::FindRecentAddress,
             Action::FindProfile,
             Action::OpenProfileInNewWindow,
             Action::FindProfileSplitRight,

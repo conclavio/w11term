@@ -406,7 +406,9 @@ impl TerminalApp {
                 }
                 draft.schedule_focus(id, AFTER_LAYOUT_MS, context);
             }
-            Action::Recent(_, label) if active && label == command_palette::FIND_RECENT_ADDRESS => {
+            Action::Recent(_, label)
+                if active && label == KeyAction::FindRecentAddress.binding().label =>
+            {
                 self.open_recent_address_search(context);
             }
             Action::Recent(_, label) if active => {
@@ -573,7 +575,7 @@ pub(super) fn view(
         items.push(MenuItem::separator("recent-actions"));
         items.push(MenuItem::item(
             "find-recent",
-            command_palette::FIND_RECENT_ADDRESS,
+            KeyAction::FindRecentAddress.binding().label,
         ));
         items.push(MenuItem::submenu(
             "forget-recent",
