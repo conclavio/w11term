@@ -6,6 +6,9 @@ const MODE: Mode = Mode::Commands(Search::RecentAddresses);
 
 impl TerminalApp {
     pub(in crate::app) fn open_recent_address_search(&mut self, ctx: &ComponentContext<Self>) {
+        if self.picker.is_some() {
+            return;
+        }
         self.start_picker(MODE, ctx);
         self.reload_recent_addresses();
         self.refresh_open_commands();
@@ -14,7 +17,7 @@ impl TerminalApp {
     // Filter one bounded snapshot while typing. Re-read on invocation so the
     // normal command ID check also covers history changes in other windows.
     pub(super) fn reload_recent_addresses(&mut self) {
-        if let Some(picker) = self.picker.as_mut().filter(|picker| picker.mode == MODE) {
+        if let Some(picker) = self.picker.as_mut() {
             picker.recent_addresses =
                 Store::user()
                     .and_then(|store| store.list())
@@ -53,10 +56,12 @@ pub(super) fn rows(addresses: &[String], query: &str) -> Vec<Row> {
                 ]
                 .into_iter(),
             )?;
+            let exact = live_profile::matches_ssh_address(&ssh, &endpoint)
+                && approval_text(&endpoint) == endpoint;
             Some((
                 rank,
                 Row {
-                    id: CommandId::ReviewRecentAddress(address.clone()),
+                    id: CommandId::ReviewRecentAddress(address.clone(), exact.then_some(endpoint)),
                     label: approval_text(address),
                     chord: String::new(),
                     enabled: true,
@@ -92,7 +97,35 @@ mod tests {
         assert_eq!(labels("^prod !test :22$"), addresses[1..2]);
         assert_eq!(labels("game+pilot ^2001 6792$"), addresses[2..]);
         let row = rows(&addresses, "^ssh:// :22$").pop().unwrap();
-        assert!(row.id == CommandId::ReviewRecentAddress(addresses[1].clone()));
+        assert!(
+            row.id
+                == CommandId::ReviewRecentAddress(
+                    addresses[1].clone(),
+                    Some("ops@production.dev:22".into())
+                )
+        );
+    }
+
+    #[test]
+    fn only_offer_a_round_tripping_endpoint_for_copy_and_pane_lookup() {
+        let addresses = [
+            "ssh://game%2Bpilot@[2001:db8::1]:6792",
+            "ssh://user%2Fname@host",
+            "ssh://ops%E2%80%AE@host",
+        ]
+        .map(String::from);
+        let candidates = rows(&addresses, "");
+        assert_eq!(candidates.len(), 3);
+        let catalog = Profiles::default();
+        assert_eq!(
+            candidates[0].profile_address(&catalog),
+            Some("game+pilot@[2001:db8::1]:6792")
+        );
+        assert!(
+            candidates[1..]
+                .iter()
+                .all(|row| row.profile_address(&catalog).is_none())
+        );
     }
 
     #[test]

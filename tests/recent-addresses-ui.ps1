@@ -7,6 +7,7 @@ $peer = ($before | ConvertFrom-Json).profiles.'palette-ssh'
 $endpoint = "$($peer.user)@$($peer.host):$($peer.port)"
 $null = [IO.Directory]::CreateDirectory($env:W11TERM_DATA_DIR)
 $history = Join-Path $env:W11TERM_DATA_DIR 'recent-ssh-addresses.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-address.txt'
 $existing = 'former@retired.test:2222'
 $replacement = "ssh://$existing"
 $recent = "ssh://$endpoint"
@@ -62,6 +63,48 @@ try {
     $null = Wait-PickerEditor $search 'Quick Connect history menu'
     Press-Key 27
     $null = Wait-PickerEditor 'SSH destination' 'returning to original draft'
+    Wait-Destination 'unchanged@draft'
+    Run-Palette $finder
+    $field = Wait-PickerEditor $search 'live address results'
+    $filter = ":$($peer.port)$"
+    $field.GetCurrentPattern($value).SetValue($filter)
+    $offer = "Find 1 open pane for $recent"
+    $null = Wait-Until 'one live endpoint in the finder' {
+        (Find-Element $offer $button -Visible) -and !(Find-Element $replacement $button)
+    }
+    Invoke-Button (Find-Element 'Copy selected recent SSH address' $button)
+    $null = Wait-Until 'copy writes the endpoint without the URI prefix' {
+        (Read-ClipboardFixture) -ceq $endpoint
+    }
+    $null = Wait-PickerEditor $search 'refocused after copy'
+    Press-Key 0x73
+    $null = Wait-PickerEditor 'Find pane' 'F4 finds the existing SSH session'
+    $null = Wait-Until 'one matching pane from the profile' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like '*palette-ssh*'
+    }
+    Press-Key 27
+    $field = Wait-PickerEditor $search 'Escape restores the finder'
+    if ($field.GetCurrentPattern($value).Current.Value -cne $filter) { throw 'Lost the address filter' }
+    Invoke-Button (Wait-Until 'browse the pane count' { Find-Element $offer $button -Visible })
+    $null = Wait-PickerEditor 'Find pane' 'choose the running connection'
+    Press-Key 13
+    Wait-Focus $origin
+    Run-Palette $finder
+    $null = Wait-PickerEditor $search 'create profile from another destination'
+    Invoke-Button (Wait-Until 'new profile action' { Find-Element "New profile from $replacement" $button -Visible })
+    $null = Wait-Until 'new profile draft uses only the requested endpoint' {
+        $nameField = Find-Element 'Profile name' $edit
+        $hostField = Find-Element 'Host' $edit
+        $portField = Find-Element 'Port' $edit
+        $nameField -and $hostField -and $portField -and
+            !$nameField.GetCurrentPattern($value).Current.Value -and
+            $hostField.GetCurrentPattern($value).Current.Value -ceq 'retired.test' -and
+            $portField.GetCurrentPattern($value).Current.Value -ceq '2222'
+    }
+    Invoke-Button (Find-Element 'Cancel' $button)
+    $null = Wait-Until 'profile draft closed' { !(Find-Element 'Profile name' $edit) }
+    Run-Palette $quick
     Wait-Destination 'unchanged@draft'
     if ([IO.File]::ReadAllText($history) -cne $expected -or [IO.File]::ReadAllText($profiles) -cne $before -or
         @((Sessions)).Count -ne 1 -or (Sessions)[0].id -ne $origin) {
