@@ -6,6 +6,7 @@ use w11term::{pane_layout::Layout, tabs::Tab};
 
 const WIDTH: f32 = 240.0;
 const MIN_CONTENT: f64 = 800.0;
+const RENAME_PANE: &str = "Rename pane…";
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Target {
@@ -19,6 +20,7 @@ pub enum PaneAction {
     Select,
     Zoom,
     Restore,
+    Rename,
     Alerts,
 }
 
@@ -40,7 +42,7 @@ impl Target {
             PaneAction::Restore if self.zoomed(tabs) => {
                 tabs.set_zoom(self.leaf, false);
             }
-            PaneAction::Restore | PaneAction::Alerts => return false,
+            PaneAction::Restore | PaneAction::Rename | PaneAction::Alerts => return false,
         }
         tabs.select(self.leaf)
     }
@@ -69,11 +71,14 @@ impl TerminalApp {
         if !self.tab_sidebar.current(&self.tabs, target) {
             return;
         }
-        if matches!(action, PaneAction::Alerts) {
-            self.update(attention::open_pane(target.pane), context);
-        } else if target.select(&mut self.tabs, action) {
-            self.sync_selection(context);
-            self.activate(context);
+        match action {
+            PaneAction::Rename => self.rename_listed_pane(target.group, target.leaf, target.pane),
+            PaneAction::Alerts => self.update(attention::open_pane(target.pane), context),
+            _ if target.select(&mut self.tabs, action) => {
+                self.sync_selection(context);
+                self.activate(context);
+            }
+            _ => {}
         }
     }
 
@@ -456,6 +461,7 @@ impl State {
                     let action = match choice.as_str() {
                         "Zoom pane" => PaneAction::Zoom,
                         "Restore panes" => PaneAction::Restore,
+                        RENAME_PANE => PaneAction::Rename,
                         label if label == alerts => PaneAction::Alerts,
                         _ => return Message::ControlIdle,
                     };
@@ -469,6 +475,7 @@ impl State {
                     "zoom-pane",
                     if zoomed { "Restore panes" } else { "Zoom pane" },
                 ),
+                MenuItem::item("rename-pane", RENAME_PANE),
                 MenuItem::item("pane-alerts", alerts),
             ],
             binding,

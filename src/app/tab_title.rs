@@ -28,16 +28,36 @@ pub(super) fn show_pane(target: Option<(u64, TabId)>) -> Message {
 enum Target {
     Window,
     Group(TabId),
-    Pane { pane: u64, group: TabId },
+    Pane {
+        pane: u64,
+        group: TabId,
+    },
+    ListedPane {
+        pane: u64,
+        group: TabId,
+        leaf: TabId,
+    },
     Profile(clipboard_paste::Origin),
 }
 
 impl Target {
-    fn matches_focus(self, actual_pane: u64, actual_group: TabId) -> bool {
+    // A shortcut follows focus and must still match the original session.
+    // A sidebar row identifies a specific leaf even while its tab is inactive.
+    fn entry(self, tabs: &Tabs<AppTab>) -> Option<TabId> {
+        match self {
+            Self::Group(group) => switcher_leaf(&tabs.headers(), group),
+            Self::ListedPane { leaf, .. } => tabs.get(leaf).map(|_| leaf),
+            _ => tabs.active_id(),
+        }
+    }
+
+    fn matches_terminal(self, actual_pane: u64, actual_group: TabId) -> bool {
         match self {
             Self::Window => true,
             Self::Group(group) => group == actual_group,
-            Self::Pane { pane, group } => pane == actual_pane && group == actual_group,
+            Self::Pane { pane, group } | Self::ListedPane { pane, group, .. } => {
+                pane == actual_pane && group == actual_group
+            }
             Self::Profile(origin) => origin.pane == actual_pane && origin.group == actual_group,
         }
     }
@@ -45,13 +65,14 @@ impl Target {
     fn apply(self, tabs: &mut Tabs<AppTab>, title: Option<TabTitle>) {
         match self {
             Self::Group(group) => tabs.set_group_title(group, title),
-            Self::Pane { .. } => {
-                if let (Some(active), Some(group)) = (tabs.active_id(), tabs.active_group_id())
+            Self::Pane { .. } | Self::ListedPane { .. } => {
+                if let Some(leaf) = self.entry(tabs)
+                    && let Some(group) = tabs.group_id(leaf)
                     && let Some(AppTab {
                         page: Page::Terminal(live),
                         ..
-                    }) = tabs.get_mut(active)
-                    && self.matches_focus(live.session.pane_id, group)
+                    }) = tabs.get_mut(leaf)
+                    && self.matches_terminal(live.session.pane_id, group)
                     && live.session.prompts.current().is_none()
                     && live.session.frames.load().prompt.is_none()
                 {
@@ -99,6 +120,7 @@ impl Editor {
                 "Pane name",
                 "Use the default pane name",
             ),
+            Target::ListedPane { .. } => ("Rename pane", "Pane name", "Use the default pane name"),
             Target::Profile(_) => (
                 "Save SSH connection as profile",
                 "Profile name",
@@ -434,6 +456,10 @@ impl TerminalApp {
         )
     }
 
+    pub(super) fn rename_listed_pane(&mut self, group: TabId, leaf: TabId, pane: u64) {
+        self.show_title_editor(Target::ListedPane { pane, group, leaf });
+    }
+
     fn show_title_editor(&mut self, target: Target) {
         let blocked = |live: &LiveTab| {
             live.session.frames.load().prompt.is_some()
@@ -451,11 +477,7 @@ impl TerminalApp {
             self.present_title_editor(target, self.window_name.clone());
             return;
         }
-        let id = match target {
-            Target::Group(group) => switcher_leaf(&self.tabs.headers(), group),
-            _ => self.tabs.active_id(),
-        };
-        let Some(id) = id else {
+        let Some(id) = target.entry(&self.tabs) else {
             return;
         };
         let Some(AppTab {
@@ -466,14 +488,14 @@ impl TerminalApp {
             return;
         };
         let group = self.tabs.group_id(id).expect("pane has a tab");
-        if !target.matches_focus(live.session.pane_id, group)
+        if !target.matches_terminal(live.session.pane_id, group)
             || matches!(target, Target::Profile(origin) if self.saveable_ssh_origin() != Some(origin))
             || blocked(live)
         {
             return;
         }
         let title = match target {
-            Target::Pane { .. } => live.pane_name.as_ref(),
+            Target::Pane { .. } | Target::ListedPane { .. } => live.pane_name.as_ref(),
             Target::Group(_) => self.tabs.title_for(id),
             Target::Window | Target::Profile(_) => None,
         };
@@ -856,13 +878,13 @@ mod tests {
     #[test]
     fn pane_editor_requires_the_same_session_and_group_and_validates_only_the_name() {
         let target = Target::Pane { pane: 11, group: 7 };
-        assert!(!target.matches_focus(12, 7), "focus moved to a sibling");
-        assert!(!target.matches_focus(11, 8), "the original pane moved");
+        assert!(!target.matches_terminal(12, 7), "focus moved to a sibling");
+        assert!(!target.matches_terminal(11, 8), "the original pane moved");
         assert!(
-            !target.matches_focus(22, 7),
+            !target.matches_terminal(22, 7),
             "a replacement reused a layout position"
         );
-        assert!(target.matches_focus(11, 7));
+        assert!(target.matches_terminal(11, 7));
         let mut editor = Editor {
             target,
             serial: 4,
@@ -878,6 +900,38 @@ mod tests {
         assert!(editor.title().is_err());
         editor.text = "z".repeat(129);
         assert!(editor.title().is_err());
+    }
+
+    #[test]
+    fn listed_pane_rename_keeps_focus_and_rejects_a_moved_or_replaced_session() {
+        let mut tabs = Tabs::default();
+        let shell = || live_tab("shell".into(), Source::Demo, false);
+        let group = tabs.insert(shell());
+        let leaf = tabs.split(group, shell(), Axis::Columns).unwrap();
+        let pane = tabs.get(leaf).unwrap().pane_id().unwrap();
+        let target = Target::ListedPane { pane, group, leaf };
+        tabs.select(group);
+        tabs.set_zoom(group, true);
+        let other = tabs.insert(shell());
+        let name = TabTitle::try_from("Database".to_owned()).unwrap();
+        target.apply(&mut tabs, Some(name.clone()));
+        assert_eq!(tabs.get(leaf).unwrap().pane_name(), Some(&name));
+        assert_eq!(tabs.active_id(), Some(other));
+        assert_eq!(tabs.group_focus(group), Some(group));
+        assert!(tabs.group_zoomed(group));
+        assert!(tabs.get(group).unwrap().pane_name().is_none());
+        assert!(tabs.get(other).unwrap().pane_name().is_none());
+        target.apply(&mut tabs, None);
+        assert!(tabs.get(leaf).unwrap().pane_name().is_none());
+        *tabs.get_mut(leaf).unwrap() = shell();
+        target.apply(&mut tabs, Some(name.clone()));
+        assert!(tabs.get(leaf).unwrap().pane_name().is_none());
+        let pane = tabs.get(leaf).unwrap().pane_id().unwrap();
+        let updated = Target::ListedPane { pane, group, leaf };
+        tabs.select(leaf);
+        assert!(tabs.move_active_to_new_tab());
+        updated.apply(&mut tabs, Some(name));
+        assert!(tabs.get(leaf).unwrap().pane_name().is_none());
     }
 
     #[test]

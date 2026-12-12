@@ -16,6 +16,23 @@ function Wait-SidebarPane([int]$Id, [string]$Label, [string]$Status) {
         if ($row -and $row.Current.ItemStatus -ceq $Status) { $row }
     }
 }
+function Rename-SidebarPane([string]$Row, [string]$Expected, [string]$Name) {
+    Invoke-Button (Open-Context $Row ('Rename pane' + [char]0x2026) -SidebarButton)
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $field = Wait-Until 'pane name editor' { Find-Element 'Pane name' $edit }
+    $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($value.Current.Value -cne $Expected) { throw "Wrong initial pane name for $Row" }
+    $action = 'Use default'
+    if ($Name) {
+        $value.SetValue($Name)
+        $action = 'Save'
+    }
+    Invoke-Button (Wait-Until $action {
+        $submit = Find-Element $action $button
+        if ($submit -and $submit.Current.IsEnabled) { $submit }
+    })
+    $null = Wait-Until 'pane name editor closed' { !(Find-Element 'Pane name' $edit) }
+}
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile',
     'palette-ssh','--cols','110','--rows','26') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -46,6 +63,12 @@ try {
     Wait-Focus $other
     $null = Wait-SidebarPane $localPane 'Palette PowerShell' 'Last focused, zoomed'
     $row = Wait-SidebarPane $remote 'Production' ''
+    Rename-SidebarPane $row.Current.Name 'Production' ''
+    $row = Wait-SidebarPane $remote 'palette-ssh' ''
+    Wait-Focus $other
+    Rename-SidebarPane $row.Current.Name '' 'Production'
+    $row = Wait-SidebarPane $remote 'Production' ''
+    $null = Wait-SidebarPane $localPane 'Palette PowerShell' 'Last focused, zoomed'
     if ($row.Current.HelpText -notlike '*127.0.0.1*') { throw 'Missing SSH destination on renamed pane' }
     Wait-Focus $other
     Invoke-Button $row
