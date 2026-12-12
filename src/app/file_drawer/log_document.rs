@@ -121,6 +121,10 @@ impl Drop for Document {
 }
 
 impl Document {
+    pub(super) fn opened_path(&self) -> Option<&str> {
+        self.page.as_ref().map(|_| self.path.as_str())
+    }
+
     pub(super) fn open(path: String, opening_line: Option<NonZeroUsize>) -> (Self, Operation) {
         let output = LogOutput::default();
         let operation = Operation::CaptureLog {

@@ -3128,6 +3128,30 @@ impl FileDrawer {
         )
     }
 
+    fn browse_log(
+        &mut self,
+        pane: u64,
+        session: &Session,
+        path: &str,
+        context: &ComponentContext<TerminalApp>,
+    ) -> Result<()> {
+        let (parent, name) = path.rsplit_once('/').context("Missing remote folder")?;
+        let folder = if parent.is_empty() { "/" } else { parent };
+        self.browse_named(
+            pane,
+            session,
+            folder.into(),
+            format!("log {path}"),
+            None,
+            context,
+        )?;
+        self.reveal = Some(RevealTarget::Preview(
+            name.to_owned(),
+            PreviewKind::Log(None),
+        ));
+        Ok(())
+    }
+
     fn browse_named(
         &mut self,
         pane: u64,
@@ -4040,6 +4064,13 @@ impl TerminalApp {
                     self.initial_grid.set(None);
                     crate::input::clear_grid();
                     let label = match source {
+                        FolderSource::RecentLog => {
+                            ensure!(
+                                files.history.recent_logs().any(|recent| recent == path),
+                                "The log is no longer in this connection's history"
+                            );
+                            return files.browse_log(pane, session, &path, context);
+                        }
                         FolderSource::Bookmark(profile) => {
                             let (current, peer) = transfer_profile(generation)
                                 .context("The SSH connection has changed")?;
@@ -4925,25 +4956,10 @@ impl TerminalApp {
                             .map(|(serial, hit)| (serial, hit.clone()));
                         let (change, operation) = match action {
                             EditAction::OpenLog { .. } => {
-                                let (parent, name) =
-                                    path.rsplit_once('/').context("Missing remote folder")?;
-                                let folder = if parent.is_empty() { "/" } else { parent };
                                 files.open = true;
                                 self.initial_grid.set(None);
                                 crate::input::clear_grid();
-                                files.browse_named(
-                                    pane,
-                                    session,
-                                    folder.into(),
-                                    format!("log {path}"),
-                                    None,
-                                    context,
-                                )?;
-                                files.reveal = Some(RevealTarget::Preview(
-                                    name.to_owned(),
-                                    PreviewKind::Log(None),
-                                ));
-                                return Ok(());
+                                return files.browse_log(pane, session, &path, context);
                             }
                             EditAction::GoToFolder { .. } => {
                                 return files.browse_named(
@@ -7229,8 +7245,13 @@ mod tests {
             .unwrap(),
             ..Default::default()
         };
+        drawer.history.opened_log("/old/private.log");
+        drawer.close();
+        assert_eq!(drawer.history.recent_logs().count(), 1);
+        drawer.open = true;
         drawer.observe_connection(2);
         assert!(drawer.open);
+        assert_eq!(drawer.history.recent_logs().count(), 0);
         assert!(drawer.directory.is_none() && drawer.queue.remaining.is_empty());
         assert!(!drawer.replace && !drawer.busy());
         assert_eq!(drawer.generation, 2);

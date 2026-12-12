@@ -149,6 +149,7 @@ impl Search {
             Self::Bookmarks(..) => "Search scrollback bookmarks",
             Self::SftpFolders(_, SftpFolderScope::Bookmarks) => "Search SFTP bookmarks",
             Self::SftpFolders(_, SftpFolderScope::Visited) => "Search visited SFTP folders",
+            Self::SftpFolders(_, SftpFolderScope::RecentLogs) => "Search recent SFTP logs",
             Self::SavedSftpSearches(_) => "Find saved SFTP searches",
             Self::SavedManuals => "Search saved manuals",
             Self::SavedDiagnostics => "Search saved diagnostics",
@@ -216,6 +217,7 @@ impl Search {
             }
             Self::SftpFolders(_, SftpFolderScope::Bookmarks) => "No matching SFTP bookmarks",
             Self::SftpFolders(_, SftpFolderScope::Visited) => "No matching visited folders",
+            Self::SftpFolders(_, SftpFolderScope::RecentLogs) => "No matching recent SFTP logs",
             Self::SavedSftpSearches(_) if query.trim().is_empty() => {
                 "No saved searches for this SSH connection"
             }
@@ -1279,7 +1281,11 @@ impl TerminalApp {
             chord: String::new(),
             enabled: log_origin.is_some(),
         });
-        for scope in [SftpFolderScope::Bookmarks, SftpFolderScope::Visited] {
+        for scope in [
+            SftpFolderScope::RecentLogs,
+            SftpFolderScope::Bookmarks,
+            SftpFolderScope::Visited,
+        ] {
             let origin = self.sftp_folder_origin(scope);
             rows.push(Row {
                 id: CommandId::FindSftpFolder(scope, origin),
@@ -2271,19 +2277,31 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 r"Use \ to escape a space or operator. Enter runs the saved search.",
             ],
         ),
-        Search::SftpFolders(_, scope) => (
-            match scope {
-                SftpFolderScope::Bookmarks => "SFTP bookmark search syntax",
-                SftpFolderScope::Visited => "Visited SFTP folder search syntax",
-            },
+        Search::SftpFolders(_, SftpFolderScope::RecentLogs) => (
+            "Recent SFTP log search syntax",
             [
-                "bldout matches build-output by letters in the folder name.",
-                "'build matches a literal substring. 'logs' matches a whole word.",
-                "^/srv/ limits matches to paths under /srv. logs$ matches a path ending in logs.",
-                "!archive excludes a term. logs | work matches either term.",
-                r"Use \ to escape a space or operator. Enter opens the folder in SFTP.",
+                "Search the last 32 logs opened in this pane on the current SSH connection.",
+                "srvlg matches server.log by letters in the filename.",
+                "^/var/log/ limits the folder. .log$ matches a filename ending in .log.",
+                "!archive excludes a term. error | access matches either term.",
+                "Enter reads the current file over SFTP and opens the newest page.",
             ],
         ),
+        Search::SftpFolders(_, scope @ (SftpFolderScope::Bookmarks | SftpFolderScope::Visited)) => {
+            (
+                match scope {
+                    SftpFolderScope::Bookmarks => "SFTP bookmark search syntax",
+                    _ => "Visited SFTP folder search syntax",
+                },
+                [
+                    "bldout matches build-output by letters in the folder name.",
+                    "'build matches a literal substring. 'logs' matches a whole word.",
+                    "^/srv/ limits matches to paths under /srv. logs$ matches a path ending in logs.",
+                    "!archive excludes a term. logs | work matches either term.",
+                    r"Use \ to escape a space or operator. Enter opens the folder in SFTP.",
+                ],
+            )
+        }
         Search::Bookmarks(..) => (
             "Scrollback bookmark search syntax",
             [
@@ -2609,6 +2627,7 @@ pub(super) fn view(
             Search::Bookmarks(..) => "scrollback bookmark",
             Search::SftpFolders(_, SftpFolderScope::Bookmarks) => "SFTP bookmark",
             Search::SftpFolders(_, SftpFolderScope::Visited) => "visited SFTP folder",
+            Search::SftpFolders(_, SftpFolderScope::RecentLogs) => "recent SFTP log",
             Search::SavedSftpSearches(_) => "saved SFTP search",
             Search::SavedManuals => "saved manual",
             Search::SavedDiagnostics => "saved diagnostic",
@@ -2743,6 +2762,9 @@ pub(super) fn view(
                     }
                     Search::SftpFolders(_, SftpFolderScope::Visited) => {
                         "Close visited SFTP folder search"
+                    }
+                    Search::SftpFolders(_, SftpFolderScope::RecentLogs) => {
+                        "Close recent SFTP log search"
                     }
                     Search::SavedSftpSearches(_) => "Close saved SFTP search",
                     Search::SavedManuals => "Close saved manual search",

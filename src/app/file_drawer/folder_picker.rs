@@ -5,6 +5,7 @@ use command_palette::{CommandId, Row, query::Query};
 pub enum Scope {
     Bookmarks,
     Visited,
+    RecentLogs,
 }
 
 impl Scope {
@@ -12,12 +13,17 @@ impl Scope {
         match self {
             Self::Bookmarks => "Find SFTP bookmark…",
             Self::Visited => "Find visited SFTP folder…",
+            Self::RecentLogs => "Find recent SFTP log…",
         }
     }
 
     fn available(self, tab: &LiveTab, generation: u64) -> bool {
         match self {
             Self::Bookmarks => tab.profile_name.is_some(),
+            Self::RecentLogs => {
+                tab.files.generation == generation
+                    && tab.files.history.recent_logs().next().is_some()
+            }
             Self::Visited => {
                 tab.files.generation == generation && tab.files.history.visited().next().is_some()
             }
@@ -29,6 +35,7 @@ impl Scope {
 pub enum FolderSource {
     Bookmark(String),
     Visited,
+    RecentLog,
 }
 
 impl FolderSource {
@@ -36,6 +43,7 @@ impl FolderSource {
         match self {
             Self::Bookmark(_) => Scope::Bookmarks,
             Self::Visited => Scope::Visited,
+            Self::RecentLog => Scope::RecentLogs,
         }
     }
 }
@@ -115,8 +123,12 @@ impl TerminalApp {
         let (tab, _) = self
             .sftp_folder_context()
             .filter(|(tab, current)| *current == origin && scope.available(tab, origin.connection))
-            .context("The SSH connection or SFTP folder list has changed")?;
+            .context("The SSH connection or SFTP path list has changed")?;
         let (source, paths) = match scope {
+            Scope::RecentLogs => (
+                FolderSource::RecentLog,
+                tab.files.history.recent_logs().map(str::to_owned).collect(),
+            ),
             Scope::Visited => (
                 FolderSource::Visited,
                 tab.files.history.visited().map(str::to_owned).collect(),
@@ -143,6 +155,36 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_log_search_preserves_recency_and_disambiguates_duplicate_names_by_path() {
+        let origin = clipboard_paste::Origin {
+            pane: 3,
+            group: 4,
+            connection: 5,
+        };
+        let list = Folders {
+            source: FolderSource::RecentLog,
+            paths: [
+                "/var/log/server.log",
+                "/apps/staging/server.log",
+                "/apps/live/server.log",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        };
+        assert_eq!(list.search_rows(origin, "")[0].label, "/var/log/server.log");
+        let rows = list.search_rows(origin, "srvl ^/apps/ !staging");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].id,
+            CommandId::OpenSftpFolder(
+                origin,
+                FolderSource::RecentLog,
+                "/apps/live/server.log".into()
+            )
+        );
+    }
 
     #[test]
     fn searches_folder_names_and_literal_paths_without_changing_spelling() {

@@ -670,7 +670,7 @@ impl Picker {
             return None;
         };
         if app.sftp_folder_origin(scope) != Some(origin) {
-            return Some("The SSH connection or SFTP folder list changed. Reopen the search.");
+            return Some("The SSH connection or SFTP path list changed. Reopen the search.");
         }
         self.sftp_folders
             .as_ref()?

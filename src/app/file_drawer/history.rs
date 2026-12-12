@@ -13,9 +13,29 @@ pub(super) struct FolderHistory {
     directories: VecDeque<String>,
     current: usize,
     visited: VecDeque<String>,
+    logs: VecDeque<String>,
+}
+
+fn remember(paths: &mut VecDeque<String>, path: &str) {
+    paths.retain(|entry| entry != path);
+    paths.push_front(path.to_owned());
+    paths.truncate(HISTORY_LIMIT);
 }
 
 impl FolderHistory {
+    pub(super) fn recent_logs(&self) -> impl Iterator<Item = &str> {
+        self.logs.iter().map(String::as_str)
+    }
+
+    pub(super) fn opened_log(&mut self, path: &str) {
+        // Keep only absolute, unambiguous paths the log dialog can reopen literally.
+        if w11term::profiles::bookmark_directory(path) == Some(path)
+            && super::log_path(path, None).as_deref().ok() == Some(path)
+        {
+            remember(&mut self.logs, path);
+        }
+    }
+
     pub(super) fn visited(&self) -> impl Iterator<Item = &str> {
         self.visited.iter().map(String::as_str)
     }
@@ -37,11 +57,7 @@ impl FolderHistory {
     /// Only call after REALPATH, READDIR and parsing have all succeeded.
     pub(super) fn listed(&mut self, path: &str, direction: Option<HistoryDirection>) {
         if let Some(path) = w11term::profiles::bookmark_directory(path) {
-            if let Some(index) = self.visited.iter().position(|entry| entry == path) {
-                self.visited.remove(index);
-            }
-            self.visited.push_front(path.to_owned());
-            self.visited.truncate(HISTORY_LIMIT);
+            remember(&mut self.visited, path);
         }
         if let Some(index) = direction.and_then(|d| self.neighbor(d)) {
             self.current = index;
@@ -71,6 +87,38 @@ impl FolderHistory {
 #[cfg(test)]
 mod tests {
     use super::{FolderHistory, HISTORY_LIMIT, HistoryDirection::*};
+
+    #[test]
+    fn recent_logs_are_literal_bounded_and_independent_of_folder_navigation() {
+        let mut history = FolderHistory::default();
+        history.listed("/work", None);
+        for invalid in [
+            "/",
+            "/tmp/",
+            "relative",
+            "/../bad",
+            "/a\nb",
+            "/bad\\name",
+            "/a//b",
+        ] {
+            history.opened_log(invalid);
+        }
+        assert_eq!(history.recent_logs().count(), 0);
+        for i in 0..=HISTORY_LIMIT {
+            history.opened_log(&format!("/logs/{i}"));
+        }
+        assert!(!history.recent_logs().any(|path| path == "/logs/0"));
+        history.opened_log("/logs/雪 [2].log");
+        history.opened_log("/logs/3");
+        assert_eq!(history.recent_logs().count(), HISTORY_LIMIT);
+        assert_eq!(history.recent_logs().filter(|p| *p == "/logs/3").count(), 1);
+        assert_eq!(
+            history.recent_logs().take(2).collect::<Vec<_>>(),
+            ["/logs/3", "/logs/雪 [2].log"]
+        );
+        assert_eq!(history.visited().collect::<Vec<_>>(), ["/work"]);
+        assert_eq!(history.target(Back), None);
+    }
 
     #[test]
     fn visits_stay_recent_and_unique_across_history_branches() {

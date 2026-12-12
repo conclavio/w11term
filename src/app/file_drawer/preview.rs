@@ -1370,6 +1370,7 @@ impl FileDrawer {
             .filter(|preview| preview.serial == serial)
             && let Some(log) = &mut preview.log
         {
+            let opening = log.opened_path().is_none();
             log.act(
                 action,
                 log_document::Request {
@@ -1380,6 +1381,9 @@ impl FileDrawer {
                     context,
                 },
             );
+            if opening && let Some(path) = log.opened_path() {
+                self.history.opened_log(path);
+            }
         }
     }
 

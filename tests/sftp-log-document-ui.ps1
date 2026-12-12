@@ -510,6 +510,21 @@ try {
     $null = Wait-Until 'report the missing file without reopening the last log' {
         (Find-Element 'No entry named missing.log in this directory') -and !(Find-Element 'Close log' $button)
     }
+    Click 'Close files'
+    $null = Wait-Until 'close files before reopening a recent log' { !(Find-Element 'Close files' $button) }
+    [IO.File]::AppendAllText((Join-Path (Split-Path -Parent $disk) $direct), "freshly appended entry`n", $utf8)
+    Run-Palette ('Find recent SFTP log' + [char]0x2026) -Enter
+    $recent = Wait-PickerEditor 'Search recent SFTP logs' 'recent logs on this SSH connection'
+    $recent.GetCurrentPattern($value).SetValue('missing')
+    $null = Wait-Until 'failed opens stay out of recent logs' { Find-Element 'No matching recent SFTP logs' }
+    $recent.GetCurrentPattern($value).SetValue('^/shell nshft')
+    $null = Wait-Until 'find a literal remote path by folder and filename' {
+        Find-Element "/shell directory/$direct" $button
+    }
+    Press-Key 13
+    Wait-Log 'freshly appended entry'
+    Click 'Close log'
+    $null = Wait-Until 'return to the current remote folder' { Find-Element $direct $button }
     $current = (Control @('list')).sessions | Where-Object id -eq $pane.id
     if (!$current.active -or $current.connection_generation -ne $pane.connection_generation) {
         throw 'The log viewer changed the selected SSH connection'
