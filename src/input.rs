@@ -1681,11 +1681,11 @@ impl State {
                         let mods = modifiers();
                         let right_alt = unsafe { GetKeyState(VK_RMENU.0 as i32) < 0 };
                         let action = self.keymap.resolve(vk, mods, true, right_alt);
-                        if action == Some(Action::Find) {
+                        if let Some(action @ (Action::Find | Action::FindAllPanes)) = action {
                             self.local_held.remove(&slot);
                             self.find_keys.insert(slot, FindPress::Held);
                             if !repeat {
-                                (self.shortcut)(Shortcut::Find);
+                                (self.shortcut)(Shortcut::from(action));
                             }
                         } else if action == Some(Action::SelectAll) {
                             if !repeat {
