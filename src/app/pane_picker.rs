@@ -2131,11 +2131,10 @@ impl TerminalApp {
 
     pub(super) fn browse_quick_connect_panes(
         &mut self,
-        tab: TabId,
         address: String,
         ctx: &ComponentContext<Self>,
     ) {
-        let scope = open_panes::Scope::quick_connect(tab, address);
+        let scope = open_panes::Scope::quick_connect(address);
         self.start_picker_from(Mode::Focus, None, Some(scope), ctx);
     }
 
@@ -2662,6 +2661,25 @@ impl TerminalApp {
             self.sync_selection(ctx);
         }
         self.close_picker(ctx);
+    }
+
+    pub(super) fn cancel_picker(&mut self, ctx: &ComponentContext<Self>) {
+        if self.picker.is_none() {
+            return;
+        }
+        if self.cancel_running_interrupt_review() {
+            self.focus_picker_input(0, ctx);
+        } else if !self.return_from_pane_search(ctx) && !self.return_from_tab_search(ctx) {
+            self.close_picker(ctx);
+            // Restore the address field only after an explicit dismissal.
+            // Accepting a result can hand keyboard input to another window.
+            if self.picker.is_none()
+                && let Some(tab) = self.tabs.active_id()
+                && let Some(Page::QuickConnect(draft)) = self.tabs.get_mut(tab).map(|t| &mut t.page)
+            {
+                draft.activate(tab, ctx);
+            }
+        }
     }
 
     pub(super) fn close_picker(&mut self, ctx: &ComponentContext<Self>) {
