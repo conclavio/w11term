@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'tab-address.txt'
 $tab = [System.Windows.Automation.ControlType]::TabItem
 $menu = [System.Windows.Automation.ControlType]::MenuItem
 $edit = [System.Windows.Automation.ControlType]::Edit
@@ -52,6 +53,7 @@ try {
     $close = Open-Context $pinned 'Close tab'
     $unpin = Wait-Until 'the clicked menu belongs to the pinned tab' { Find-Element 'Unpin tab' $menu -Visible }
     if ($close.Current.IsEnabled) { throw 'Pinned tab could be closed' }
+    if (Find-Element 'Copy SSH address' $menu -Visible) { throw 'Local PowerShell offered an SSH address' }
     Invoke-Button $unpin
     $null = Wait-Until 'the background tab was unpinned' { Find-Element $renamed $tab -Visible }
     Wait-Focus $ssh
@@ -60,6 +62,15 @@ try {
     Invoke-Button (Wait-Until 'blue tab color' { Find-Element 'Set tab color to Blue' $menu -Visible })
     $colored = "$renamed (Blue tab)"
     $null = Wait-Until 'the background tab changed color' { Find-Element $colored $tab -Visible }
+    Wait-Focus $ssh
+    $null = Control @('focus-pane','--pane',"$shell")
+    Wait-Focus $shell
+    $peer = $config.profiles.'palette-ssh'
+    $address = "$($peer.user)@$($peer.host):$($peer.port)"
+    Invoke-Button (Open-Context 'palette-ssh' 'Copy SSH address')
+    $null = Wait-Until 'background SSH tab copied its own address' { (Read-ClipboardFixture) -ceq $address }
+    Wait-Focus $shell
+    $null = Control @('focus-pane','--pane',"$ssh")
     Wait-Focus $ssh
     foreach ($ch in 'still-in-ssh'.ToCharArray()) { Post-Key 0x102 ([uint32]$ch) }
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','12','still-in-ssh')

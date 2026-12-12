@@ -16,24 +16,36 @@ pub(super) struct Bindings {
 impl Bindings {
     pub(super) fn refresh(
         &mut self,
-        strip: Vec<(TabId, bool)>,
+        tabs: &Tabs<AppTab>,
+        headers: &[&w11term::tabs::Tab<AppTab>],
         context: &ViewContext<TerminalApp>,
     ) {
-        if self.strip == strip {
-            return;
+        let strip = bulk_tab_close::strip_order(tabs, headers);
+        let reordered = self.strip != strip;
+        if reordered {
+            self.by_tab
+                .retain(|&id, _| strip.iter().any(|&(group, _)| id == group));
         }
-        self.by_tab
-            .retain(|&id, _| strip.iter().any(|&(group, _)| id == group));
-        for &(group, _) in &strip {
-            let offers = Scope::ALL.map(|scope| Offer::from_header(&strip, group, scope));
-            if self
-                .by_tab
-                .get(&group)
-                .is_none_or(|binding| *binding.offers != offers)
-            {
-                self.by_tab
-                    .insert(group, Binding::new(group, offers, context));
-            }
+        for tab in headers {
+            let group = tab.group_id();
+            let pane = tab.value.pane_id();
+            let previous = self.by_tab.get(&group);
+            // Switching splits changes the address offered by this header,
+            // even if the order, pinned tabs and close offers are unchanged.
+            let offers = if let Some(binding) = previous.filter(|_| !reordered) {
+                if binding.pane == pane {
+                    continue;
+                }
+                Rc::clone(&binding.offers)
+            } else {
+                let offers = Scope::ALL.map(|scope| Offer::from_header(&strip, group, scope));
+                if previous.is_some_and(|b| b.pane == pane && *b.offers == offers) {
+                    continue;
+                }
+                Rc::new(offers)
+            };
+            self.by_tab
+                .insert(group, Binding::new(group, pane, offers, context));
         }
         self.strip = strip;
     }
@@ -42,21 +54,30 @@ impl Bindings {
 struct Binding {
     // WinUI can deliver a click after the strip has changed.
     // Keep the targets that went with the displayed menu.
+    pane: Option<u64>,
     offers: Rc<Offers>,
     callback: Callback<String>,
 }
 
 impl Binding {
-    fn new(group: TabId, offers: Offers, context: &ViewContext<TerminalApp>) -> Self {
-        let offers = Rc::new(offers);
+    fn new(
+        group: TabId,
+        pane: Option<u64>,
+        offers: Rc<Offers>,
+        context: &ViewContext<TerminalApp>,
+    ) -> Self {
         let actions = Rc::clone(&offers);
         let callback = context.callback(move |label: String| {
             Scope::from_label(&label).map_or_else(
-                || Message::TabHeaderMenu(group, label),
+                || Message::TabHeaderMenu(group, pane, label),
                 |scope| scope.action(&actions),
             )
         });
-        Self { offers, callback }
+        Self {
+            pane,
+            offers,
+            callback,
+        }
     }
 }
 
@@ -69,7 +90,7 @@ impl TerminalApp {
     ) -> Menu {
         let pinned = self.tabs.group_is_pinned(group);
         let mut items = Vec::new();
-        if matches!(page, Page::Terminal(_)) {
+        if let Page::Terminal(live) = page {
             items.extend([
                 self.binding_menu("rename", RENAME, KeyAction::RenameTab),
                 self.duplicate_tab_item_for(Some(group), DuplicateTabDestination::Tab),
@@ -78,6 +99,9 @@ impl TerminalApp {
                 MenuItem::item("pin", if pinned { UNPIN } else { PIN }),
             ]);
             items.extend(window_items.iter().cloned());
+            if live.quick_connect_address().is_some() {
+                items.push(MenuItem::item("copy-address", live_profile::COPY_ADDRESS));
+            }
         }
         if matches!(page, Page::Terminal(_) | Page::HostGroup(_)) {
             items.push(MenuItem::item("attention", SHOW_ALERTS));
@@ -100,6 +124,7 @@ impl TerminalApp {
     pub(super) fn tab_header_action(
         &mut self,
         group: TabId,
+        pane: Option<u64>,
         label: &str,
         context: &ComponentContext<Self>,
     ) {
@@ -108,6 +133,12 @@ impl TerminalApp {
         };
         if label == CLOSE {
             self.close_user_tab(entry, context);
+            return;
+        }
+        if label == live_profile::COPY_ADDRESS {
+            if pane.is_some() && self.tabs.get(entry).and_then(AppTab::pane_id) == pane {
+                self.copy_listed_ssh_address(entry);
+            }
             return;
         }
         let page = self.tabs.get(entry).map(|tab| &tab.page);

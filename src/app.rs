@@ -1766,7 +1766,7 @@ pub enum Message {
     ReopenClosedPane(Option<TabId>),
     MoveTab(TabId, Direction),
     SetTabPinned(TabId, bool),
-    TabHeaderMenu(TabId, String),
+    TabHeaderMenu(TabId, Option<u64>, String),
     SetTabColor(TabId, Option<TabColor>),
     CloseTabs(bulk_tab_close::Offer),
     CloseReviewed(Arc<close_review::Review>, ContentDialogResult),
@@ -4898,7 +4898,7 @@ impl TerminalApp {
         };
         self.tab_header_bindings
             .borrow_mut()
-            .refresh(bulk_tab_close::strip_order(&self.tabs, &headers), context);
+            .refresh(&self.tabs, &headers, context);
         let tab_count = headers.len();
         let mut captions = self.tab_captions.borrow_mut();
         let text_scale = self
@@ -6549,7 +6549,9 @@ impl Component for TerminalApp {
                     self.set_tab_pinned(group, pinned, context);
                 }
             }
-            Message::TabHeaderMenu(group, label) => self.tab_header_action(group, &label, context),
+            Message::TabHeaderMenu(group, pane, label) => {
+                self.tab_header_action(group, pane, &label, context)
+            }
             Message::SetTabColor(group, color) => {
                 if self.active_terminal_group() == Some(group) {
                     self.set_tab_color(group, color);
