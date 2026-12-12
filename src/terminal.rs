@@ -1095,7 +1095,15 @@ struct ViewState {
 struct WindowInbox {
     inbox: crate::events::Inbox,
     pane: u64,
-    follows_title: bool,
+    header: HeaderWatch,
+}
+
+/// Only a tab's last focused leaf supplies its header. Custom names
+/// suppress application titles but keep the folder in the tooltip live.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HeaderWatch {
+    pub title: bool,
+    pub directory: bool,
 }
 
 impl FrameStore {
@@ -1122,7 +1130,9 @@ impl FrameStore {
                 .as_ref()
                 .filter(|owner| {
                     let old = &state.frame;
-                    (owner.follows_title && frame.application_title() != old.application_title())
+                    (owner.header.title && frame.application_title() != old.application_title())
+                        || (owner.header.directory
+                            && frame.reported_directory != old.reported_directory)
                         || ((frame.connection_generation != old.connection_generation
                             || !Arc::ptr_eq(&frame.command_history, &old.command_history))
                             && owner.inbox.command_links_changed(owner.pane, |link| {
@@ -1142,10 +1152,25 @@ impl FrameStore {
 
     /// Wake the owning window when a committed caption or inbox link changes.
     pub fn watch_window(&self, owner: Option<(&crate::events::Inbox, u64, bool)>) {
-        self.0.0.lock().unwrap().inbox = owner.map(|(inbox, pane, follows_title)| WindowInbox {
+        if let Some((inbox, pane, title)) = owner {
+            self.watch_header(
+                inbox,
+                pane,
+                HeaderWatch {
+                    title,
+                    directory: false,
+                },
+            );
+        } else {
+            self.0.0.lock().unwrap().inbox = None;
+        }
+    }
+
+    pub fn watch_header(&self, inbox: &crate::events::Inbox, pane: u64, header: HeaderWatch) {
+        self.0.0.lock().unwrap().inbox = Some(WindowInbox {
             inbox: inbox.clone(),
             pane,
-            follows_title,
+            header,
         });
     }
     pub async fn changed(&self, generation: u64, deadline: tokio::time::Instant) -> bool {

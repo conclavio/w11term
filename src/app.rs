@@ -3138,11 +3138,15 @@ impl TerminalApp {
                 let Page::Terminal(tab) = &entry.value.page else {
                     return None;
                 };
-                tab.session.frames.watch_window(Some((
+                tab.session.frames.watch_header(
                     &self.inbox,
                     tab.session.pane_id,
-                    titles.contains(&entry.id),
-                )));
+                    w11term::terminal::HeaderWatch {
+                        title: titles.contains(&entry.id),
+                        directory: matches!(tab.source, Source::Ssh(_) | Source::Local(_))
+                            && self.tabs.group_focus(entry.group_id()) == Some(entry.id),
+                    },
+                );
                 tab.session.events.connect_inbox(
                     tab.session.pane_id,
                     &entry.value.label,

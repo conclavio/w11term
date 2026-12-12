@@ -158,6 +158,8 @@ Long tab titles shorten in the middle so you can still see the host ending or po
 
 The tooltip and Windows UI Automation help text identify the original SSH destination or local shell even when you rename the tab. For a split tab, the last focused pane comes first, followed by up to three other panes.
 
+The **Folder** line shows the last focused pane’s reported working directory, even in a background tab. SSH, PowerShell and named WSL shells can report folders. Reports for other hosts and invalid paths clear the line. The directory is a hint from the shell and may differ from the folder a program is using.
+
 Under **Settings → Interaction → Title bar tools**, **Automatic** adjusts the toolbar to the available space. Choose **Compact** to group tools into a menu next to the inbox even in wide windows, or **Minimal** to keep just **+** and **More**. You can still reach the other tools through **More**.
 
 Choose **+ → Find profile…** to search launchable profiles by name or SSH address, including the username and port. Profile names accept abbreviations, and the profile pickers for tabs, windows, and splits support the command palette's search operators. For example, `^fleet :2222$ !staging` finds Fleet profiles at port 2222 and excludes staging. Press **F1** or choose **?** for syntax help. Press Enter to open the selected profile in a new tab or Escape to return without opening anything. Local shell profiles appear alongside SSH profiles. **Find profile…** is also available in the command palette.

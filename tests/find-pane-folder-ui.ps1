@@ -42,13 +42,30 @@ try {
     $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
     Wait-Text $local 'Picker Work>'
     Wait-Focus $local
+    $tabItem = [System.Windows.Automation.ControlType]::TabItem
+    $dot = " $([char]0xb7) "
+    $info = Sessions | Where-Object id -eq $ssh
+    $null = Control @('rename-tab','--window',"$($info.window_id)",'--tab',"$($info.tab_id)",'--name','Build')
+    $base = Wait-Until 'separate SSH and local folder details on the two tab headers' {
+        $remote = Find-Element 'Build' $tabItem
+        $shell = Find-Element 'Palette PowerShell' $tabItem
+        if ($remote -and $shell -and $remote.Current.HelpText.Contains('test@127.0.0.1:') -and
+            $shell.Current.HelpText.EndsWith("Folder$dot$folder")) { $remote.Current.HelpText }
+    }
     Report 'report-current' 'current-reported'
+    $null = Wait-Until 'the renamed background SSH tab shows the decoded folder' {
+        (Find-Element 'Build' $tabItem).Current.HelpText -ceq "$base`nFolder$dot/srv/Pilot's Work"
+    }
+    Wait-Focus $local
     Open-PickerQuery '/srv/Pilot'
     $copy = Wait-Until 'an SSH result offers address copy' {
         $item = Find-Element 'Copy selected pane address' ([System.Windows.Automation.ControlType]::Button)
         if ($item -and $item.Current.IsEnabled -and @(Get-PickerRows).Count -eq 1) { $item }
     }
     Report 'report-foreign' 'foreign-reported'
+    $null = Wait-Until 'a foreign-host report clears the previous folder in the background' {
+        (Find-Element 'Build' $tabItem).Current.HelpText -ceq $base
+    }
     Invoke-Button $copy
     $null = Wait-Until 'copy refreshes a stale result without leaving the search' {
         (Find-Element 'No matching panes') -and @(Get-PickerRows).Count -eq 0
