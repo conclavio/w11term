@@ -366,6 +366,7 @@ pub(super) struct CommandResults {
     pub(super) rows: Vec<Row>,
     // Keep the best matching split separate from the stable tab command ID.
     tab_panes: BTreeMap<(u64, TabId), TabPanes>,
+    draft_addresses: BTreeMap<(u64, TabId), String>,
     pinned_count: usize,
     recent_count: usize,
 }
@@ -380,6 +381,15 @@ impl From<Vec<Row>> for CommandResults {
 }
 
 impl CommandResults {
+    pub(super) fn draft_address(&self, id: &CommandId) -> Option<&str> {
+        let CommandId::FocusTab(window, group) = id else {
+            return None;
+        };
+        self.draft_addresses
+            .get(&(*window, *group))
+            .map(String::as_str)
+    }
+
     pub(super) fn preview_pane(&self, id: &CommandId) -> Option<u64> {
         let CommandId::FocusTab(window, group) = id else {
             return None;
@@ -653,6 +663,7 @@ fn search_tabs(
         return CommandResults::default();
     };
     let mut tab_panes = BTreeMap::new();
+    let mut draft_addresses = BTreeMap::new();
     let mut matches = Vec::new();
     for tab_windows::WindowEntries {
         window,
@@ -736,6 +747,9 @@ fn search_tabs(
             } else if let Some(rank) = direct {
                 if let Some(draft) = &tab.draft {
                     label = format!("{} · {draft}", tab.title);
+                    if draft.exact {
+                        draft_addresses.insert((window, tab.group), draft.address.clone());
+                    }
                 }
                 rank
             } else {
@@ -787,6 +801,7 @@ fn search_tabs(
     CommandResults {
         rows: matches.into_iter().map(|(_, row)| row).collect(),
         tab_panes,
+        draft_addresses,
         ..CommandResults::default()
     }
 }
@@ -2617,7 +2632,16 @@ pub(super) fn view(
                 .tab_panes
                 .get(&(*window, *group))
                 .filter(|panes| panes.count > 1)
-                .map(|panes| (panes.count, "panes", "Find panes in this tab · F4")),
+                .map(|panes| (panes.count, "panes", "Find panes in this tab · F4"))
+                .or_else(|| {
+                    let address = commands.draft_address(&row.id)?;
+                    let count = app.open_ssh_pane_count(address);
+                    (count > 0).then_some((
+                        count,
+                        "open",
+                        "Find open panes for this SSH address · F4",
+                    ))
+                }),
             CommandId::FocusWindow(window) => app.window_tabs(*window).map(|(count, _)| {
                 (
                     count,
@@ -2632,7 +2656,12 @@ pub(super) fn view(
                 .grid_column(1)
                 .height(32.0)
                 .style(ButtonStyle::Subtle)
-                .automation_name(format!("Find {count} {noun} in {caption}"))
+                .automation_name(if let Some(address) = commands.draft_address(&row.id) {
+                    let unit = if count == 1 { "pane" } else { "panes" };
+                    format!("Find {count} open {unit} for draft {address}")
+                } else {
+                    format!("Find {count} {noun} in {caption}")
+                })
                 .on_click(ctx.callback(move |_| {
                     Message::PaletteChoose(id.clone(), pane_picker::CommandAction::Browse)
                 }))
@@ -2930,6 +2959,7 @@ mod tests {
                 draft: Some(tab_title::DraftDestination {
                     address: "ops@build.example:2200".into(),
                     label: "Draft · Test failed",
+                    exact: true,
                 }),
             }]
             .into(),
@@ -2945,6 +2975,19 @@ mod tests {
             )
             .rows
         };
+        let results = search_tabs(
+            "draft",
+            1,
+            None,
+            windows.clone(),
+            &TabConnections::new(),
+            false,
+        );
+        let id = CommandId::FocusTab(2, 7);
+        assert_eq!(results.draft_address(&id), Some("ops@build.example:2200"));
+        assert_eq!(results.draft_address(&CommandId::FocusTab(1, 7)), None);
+        assert_eq!(results.preview_pane(&id), None);
+        assert!(results.split_offer(0).is_none());
         let rows = find("Window 2 farm ops@build :2200$", false);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, CommandId::FocusTab(2, 7));

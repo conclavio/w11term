@@ -253,6 +253,7 @@ fn append_folder(tooltip: &mut String, pane: &LiveTab) {
 pub(super) struct DraftDestination {
     pub(super) address: String,
     pub(super) label: &'static str,
+    pub(super) exact: bool,
 }
 
 impl std::fmt::Display for DraftDestination {
@@ -273,9 +274,17 @@ pub(super) fn draft_destination(tab: &AppTab) -> Option<DraftDestination> {
     if user.contains(':') {
         return None;
     }
+    let endpoint = ssh_endpoint(&user, &host, port);
+    let address = approval_text_preview(&endpoint, 320);
+    // Never match a displayed abbreviation or escaped string to a different
+    // login. The pane picker also checks that its SSH source round-trips.
+    let exact = address == endpoint
+        && SshOptions::from_destination(&endpoint)
+            .is_ok_and(|ssh| ssh.host == host && ssh.user == user && ssh.port == port);
     Some(DraftDestination {
-        address: approval_text_preview(&ssh_endpoint(&user, &host, port), 320),
+        address,
         label,
+        exact,
     })
 }
 
@@ -668,6 +677,15 @@ mod tests {
             switcher_detail(tabs.get(id).unwrap(), title).as_deref(),
             Some(detail)
         );
+        assert!(draft_destination(tabs.get(id).unwrap()).unwrap().exact);
+        for user in ["o".repeat(330), "ops\u{202e}name".into()] {
+            tabs.get_mut(id).unwrap().page = Page::NewProfile(Box::new(ProfileDraft {
+                host: "host.test".into(),
+                user,
+                ..Default::default()
+            }));
+            assert!(!draft_destination(tabs.get(id).unwrap()).unwrap().exact);
+        }
         for (field, value) in [
             (Field::User, "ops:password"),
             (Field::Host, "ssh -i key ops@server"),

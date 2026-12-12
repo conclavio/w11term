@@ -7,6 +7,11 @@ enum Parent {
         tab: TabId,
         address: String,
     },
+    Draft {
+        window: u64,
+        group: TabId,
+        address: String,
+    },
     Profile(ProfileDestination, String, Option<String>),
     Tab {
         window: u64,
@@ -32,7 +37,7 @@ impl Scope {
 
     pub(super) fn placeholder(&self) -> String {
         match &self.parent {
-            Parent::QuickConnect { address, .. } => format!(
+            Parent::QuickConnect { address, .. } | Parent::Draft { address, .. } => format!(
                 "Search open panes for {}",
                 w11term::diagnostic_text::approval_text_preview(address, 320)
             ),
@@ -45,13 +50,13 @@ impl Scope {
         match self.parent {
             Parent::QuickConnect { .. } => "Back to Quick Connect",
             Parent::Profile(..) => "Back to profile search",
-            Parent::Tab { .. } => "Back to tab search",
+            Parent::Tab { .. } | Parent::Draft { .. } => "Back to tab search",
         }
     }
 
     pub(super) fn empty_label(&self) -> &'static str {
         match self.parent {
-            Parent::QuickConnect { .. } => {
+            Parent::QuickConnect { .. } | Parent::Draft { .. } => {
                 "No matching open panes for this address. Press Escape to return."
             }
             Parent::Profile(..) => {
@@ -63,7 +68,9 @@ impl Scope {
 
     fn includes(&self, choice: &Choice, local: u64) -> bool {
         match &self.parent {
-            Parent::QuickConnect { address, .. } => choice.matches_address(address),
+            Parent::QuickConnect { address, .. } | Parent::Draft { address, .. } => {
+                choice.matches_address(address)
+            }
             // A profile name can contain search operators. Match its identity
             // separately, including the SSH destination used at launch.
             Parent::Profile(_, name, endpoint) => {
@@ -132,6 +139,7 @@ impl TerminalApp {
         id: CommandId,
         label: &str,
         preview: Option<u64>,
+        address: Option<&str>,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(picker) = &self.picker else { return };
@@ -139,16 +147,21 @@ impl TerminalApp {
             CommandId::LaunchProfile(destination, name, endpoint) => {
                 Parent::Profile(destination, name, endpoint)
             }
+            CommandId::FocusTab(window, group) if preview.is_some() => Parent::Tab {
+                window,
+                group,
+                title: label.to_owned(),
+            },
             CommandId::FocusTab(window, group) => {
-                // Utility tabs and drafts have no terminal to preview.
-                if preview.is_none() {
+                let Some(address) = address.filter(|address| self.open_ssh_pane_count(address) > 0)
+                else {
                     self.focus_picker_input(0, ctx);
                     return;
-                }
-                Parent::Tab {
+                };
+                Parent::Draft {
                     window,
                     group,
-                    title: label.to_owned(),
+                    address: address.to_owned(),
                 }
             }
             _ => return,
@@ -194,7 +207,7 @@ impl TerminalApp {
                     PickerStage::Profiles,
                 )
             }
-            Parent::Tab { window, group, .. } => (
+            Parent::Tab { window, group, .. } | Parent::Draft { window, group, .. } => (
                 Search::Tabs,
                 CommandId::FocusTab(window, group),
                 PickerStage::WindowsOrTabs,
