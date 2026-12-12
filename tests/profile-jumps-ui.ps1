@@ -125,7 +125,29 @@ try {
     Set-NativeExpansion 'SSH jump hosts' $true
 
     Add-Jump $inner -CheckInvalidPort
-    Add-Jump $outer
+    $pickGateway = 'From profile' + [char]0x2026
+    $searchGateway = 'Search SSH profiles for a jump host'
+    $gatewayResult = "Outer gateway $separator $($outer.user)@$($outer.host):$($outer.port)"
+    foreach ($discard in $true,$false) {
+        Click $pickGateway
+        $null = Wait-Until 'jump profile finder excludes local profiles' {
+            (Find-Element $searchGateway $edit) -and (Find-Element $gatewayResult $button) -and
+                !(Find-Element "Palette PowerShell $separator Local" $button)
+        }
+        Set-Field $searchGateway "otrgw :$($outer.port)$"
+        Click $gatewayResult
+        $null = Wait-Until 'review the selected gateway and its pin before adding it' {
+            $save = Find-Element 'Save and connect' $button
+            $save -and !$save.Current.IsEnabled -and !(Find-Element 'Jump host 2 actions' $button) -and
+                (Get-NativeTextLabels | Where-Object { $_ -like "ProxyJump route*$($outer.user)@*$($outer.host_key)*" })
+        }
+        if ($discard) {
+            Click 'Discard jump edit'
+            Wait-Jump 1 $inner
+        } else {
+            Click 'Append jump hosts'
+        }
+    }
     Wait-Jump 1 $inner
     Wait-Jump 2 $outer
     Jump-Action 2 'Move earlier'
@@ -192,6 +214,10 @@ try {
         throw "Wrong verified route: $($verified | ConvertTo-Json -Compress)"
     }
     $saved = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'palette-ssh'.proxy_jump
+    $source = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'Outer gateway'
+    if ($source.auth -cne 'none' -or $source.host_key_alias -or $saved[0].host_key -cne $outer.host_key) {
+        throw 'Editing the copied jump changed the saved source profile or lost its host key pin'
+    }
     if ($saved.Count -ne 2 -or $saved[0].user -cne $outer.user -or $saved[0].port -ne $outer.port -or
         $saved[1].user -cne $inner.user -or $saved[1].port -ne $inner.port -or
         $saved[0].connect_timeout_seconds -ne 9 -or $saved[0].keepalive.interval_seconds -ne 11 -or

@@ -37,6 +37,7 @@ pub enum ProfileDestination {
     Tab,
     Window,
     Split { axis: Axis, origin: TabId },
+    Jump { origin: TabId },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -129,6 +130,9 @@ impl Search {
             Self::RunningCommands => "Search running commands",
             Self::Profiles(ProfileDestination::Tab) => "Search profiles",
             Self::Profiles(ProfileDestination::Window) => "Search profiles for a new window",
+            Self::Profiles(ProfileDestination::Jump { .. }) => {
+                "Search SSH profiles for a jump host"
+            }
             Self::Profiles(ProfileDestination::Split {
                 axis: Axis::Columns,
                 ..
@@ -580,6 +584,9 @@ pub(super) fn profile_search_rows(
     let mut matches = Vec::new();
     for name in &catalog.profile_order {
         let endpoint = catalog.profiles.get(name).map(profile_query::address);
+        if matches!(destination, ProfileDestination::Jump { .. }) && endpoint.is_none() {
+            continue;
+        }
         let details = endpoint.as_deref().unwrap_or("Local");
         let folded_name = name.to_lowercase();
         if let Some(rank) = pattern.rank(name, &folded_name, &details.to_lowercase()) {
@@ -1764,6 +1771,7 @@ impl TerminalApp {
                         self.split_pane(axis, Some(name), ctx);
                     }
                     ProfileDestination::Split { .. } => {}
+                    ProfileDestination::Jump { origin } => self.review_jump_profile(origin, name),
                 }
                 return;
             }
@@ -2961,6 +2969,17 @@ mod tests {
             ]
         );
         assert_eq!(labels("LOCAL LAB"), ["Terminal lab · Local"]);
+        let jump = ProfileDestination::Jump { origin: 17 };
+        assert_eq!(profile_search_rows(&catalog, jump, "").len(), 2);
+        assert!(profile_search_rows(&catalog, jump, "Local").is_empty());
+        assert_eq!(
+            profile_search_rows(&catalog, jump, "wlab :6789$")[0].id,
+            CommandId::LaunchProfile(
+                jump,
+                "West lab".into(),
+                Some("ops@[2001:db8::1]:6789".into())
+            )
+        );
         assert_eq!(
             labels("6789 WEST OPS"),
             ["West lab · ops@[2001:db8::1]:6789"]

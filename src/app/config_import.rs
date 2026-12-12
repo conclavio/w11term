@@ -314,7 +314,7 @@ pub(super) fn endpoint(
     }
 }
 
-fn jump_summary(hops: &[JumpHost]) -> String {
+pub(super) fn jump_summary(hops: &[JumpHost]) -> String {
     let mut text = String::from("ProxyJump route");
     for hop in hops {
         text.push('\n');
@@ -326,6 +326,9 @@ fn jump_summary(hops: &[JumpHost]) -> String {
             hop.host_key_alias.as_deref(),
             hop.agent_pipe.as_ref(),
         ));
+        if let Some(pin) = &hop.host_key {
+            text.push_str(&format!("\n  Host key · {pin}"));
+        }
         if hop.keepalive != SshKeepalive::default() {
             text.push_str("\n  ");
             text.push_str(&keepalive_summary(hop.keepalive));
