@@ -43,11 +43,16 @@ try {
     Wait-Focus $ssh
     Invoke-Button (Open-Context $renamed 'Pin tab')
     $pinned = "Pinned: $renamed"
-    $null = Wait-Until 'the background tab is pinned' { Find-Element $pinned $tab -Visible }
+    $null = Wait-Until 'the pinned tab moved ahead of SSH' {
+        $first = Find-Element $pinned $tab -Visible
+        $next = Find-Element 'palette-ssh' $tab -Visible
+        $first -and $next -and $first.Current.BoundingRectangle.Left -lt $next.Current.BoundingRectangle.Left
+    }
     Wait-Focus $ssh
     $close = Open-Context $pinned 'Close tab'
+    $unpin = Wait-Until 'the clicked menu belongs to the pinned tab' { Find-Element 'Unpin tab' $menu -Visible }
     if ($close.Current.IsEnabled) { throw 'Pinned tab could be closed' }
-    Invoke-Button (Wait-Until 'Unpin tab' { Find-Element 'Unpin tab' $menu -Visible })
+    Invoke-Button $unpin
     $null = Wait-Until 'the background tab was unpinned' { Find-Element $renamed $tab -Visible }
     Wait-Focus $ssh
     $colors = Open-Context $renamed 'Tab color'
