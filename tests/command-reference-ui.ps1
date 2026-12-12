@@ -52,13 +52,14 @@ function Set-Field([string]$Name, [string]$Text) {
         }
     }
 }
-function Open-ReferenceControl([string]$Label, [scriptblock]$Opened) {
+function Open-ReferenceControl([string]$Label, [scriptblock]$Opened, [int]$TimeoutSeconds = 15) {
     # A panel update can replace or move the provider after Invoke returns.
     # Only use this for opening an editor or picker, never applying changes.
     $search = @{ scroll = $null; retryAt = [DateTime]::MinValue }
-    $null = Wait-Until "Command Reference accepts '$Label'" {
+    Wait-Until "Command Reference opens '$Label'" {
         try {
-            if (& $Opened) { return $true }
+            $result = & $Opened
+            if ($result) { return $result }
             if ([DateTime]::UtcNow -lt $search.retryAt) { return }
             $action = Find-Element $Label $button
             if (!$action -or !$action.Current.IsEnabled) { return }
@@ -66,15 +67,15 @@ function Open-ReferenceControl([string]$Label, [scriptblock]$Opened) {
                 Move-NativeControlIntoView $action $search
                 return
             }
-            Invoke-Button $action
+            $null = Invoke-Button $action
             $search.retryAt = [DateTime]::UtcNow.AddMilliseconds(750)
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
-    }
+    } -TimeoutSeconds $TimeoutSeconds
 }
 function Open-FirstExampleEditor {
-    Open-ReferenceControl 'Edit example 1' {
+    $null = Open-ReferenceControl 'Edit example 1' {
         $field = Find-Element 'Edit command example' $edit
         $field -and $field.Current.IsEnabled
     }
@@ -246,11 +247,17 @@ try {
     $null = Wait-Until 'PATH repair completed without reconnecting' {
         Find-Element 'Managed PATH repaired for new shells'
     }
-    Open-ReferenceControl 'Browse for tool bundle' {
-        (Find-OwnedDialog 'Choose SSH tool bundle') -or
-            (Find-Element ('Choosing a manifest' + [char]0x2026))
+    # The pending label precedes creation of the native dialog. Browse stays
+    # disabled while the request is pending. Only the owned HWND proves it opened.
+    try {
+        $manifestDialog = Open-ReferenceControl 'Browse for tool bundle' {
+            Find-OwnedDialog 'Choose SSH tool bundle'
+        } -TimeoutSeconds 30
+    } catch {
+        $visible = [FixtureDialog]::DescribeWindows($app.Id)
+        $pending = $null -ne (Find-Element ('Choosing a manifest' + [char]0x2026))
+        throw "$_ Expected owner $window. Manifest request pending=$pending. Visible windows: $visible"
     }
-    $manifestDialog = Wait-OwnedDialog 'Choose SSH tool bundle'
     $manifestPath = Join-Path $State 'Tool review.json'
     $null = Wait-Until 'enter the full update manifest path' { [FixtureDialog]::SetFilename($manifestDialog, $manifestPath, '') }
     $null = Wait-Until 'select the update manifest' { [FixtureDialog]::ClickButton($manifestDialog, 1) }
