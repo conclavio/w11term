@@ -1,6 +1,8 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/cursor-cell.ps1')
+. (Join-Path $PSScriptRoot 'support/tab-context.ps1')
 $keymap.interaction = @{tabSidebar=$true; restoreWindowOnTabSwitch=$false}
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 
@@ -29,10 +31,19 @@ try {
     Wait-Focus $localPane
     Wait-Text $localPane 'PS '
     $null = Control @('rename-pane','--pane',"$remote",'--name','Production')
-    $null = Control @('zoom-pane','--pane',"$localPane",'--on')
     $other = (Control @('open','--profile','Palette PowerShell','--activate')).pane
     Wait-Focus $other
     Click-Sidebar 'Show 2 panes in tab 1'
+    $console = Wait-SidebarPane $localPane 'Palette PowerShell' 'Last focused'
+    Wait-Focus $other
+    Show-CursorWindow
+    Invoke-Button (Open-Context $console.Current.Name 'Zoom pane' -SidebarButton)
+    Wait-Focus $localPane
+    $null = Wait-SidebarPane $localPane 'Palette PowerShell' 'Selected, zoomed'
+    $layout = Control @('get-tab-layout','--pane',"$localPane")
+    if (!$layout.zoomed -or $layout.focused_pane -ne $localPane) { throw 'Wrong pane zoomed from background tab' }
+    $null = Control @('focus-pane','--pane',"$other")
+    Wait-Focus $other
     $null = Wait-SidebarPane $localPane 'Palette PowerShell' 'Last focused, zoomed'
     $row = Wait-SidebarPane $remote 'Production' ''
     if ($row.Current.HelpText -notlike '*127.0.0.1*') { throw 'Missing SSH destination on renamed pane' }
@@ -49,8 +60,11 @@ try {
     Wait-Focus $localPane
     Type-Line "Write-Output ('sidebar' + '-local/')"
     Wait-Text $localPane 'sidebar-local/'
-    $null = Control @('zoom-pane','--pane',"$localPane",'--off')
+    $console = Wait-SidebarPane $localPane 'Console' 'Selected, zoomed'
+    Invoke-Button (Open-Context $console.Current.Name 'Restore panes' -SidebarButton)
     $null = Wait-SidebarPane $localPane 'Console' 'Selected'
+    $layout = Control @('get-tab-layout','--pane',"$localPane")
+    if ($layout.zoomed -or $layout.focused_pane -ne $localPane) { throw 'Restore did not retain the focused pane' }
     Click-Sidebar 'Hide 2 panes in tab 1'
     $null = Wait-Until 'collapsing the split hides both child rows' {
         (Find-Element 'Show 2 panes in tab 1' $button) -and

@@ -174,7 +174,7 @@ Choose **Settings → Interaction → Tab width** to show more of each title wit
 
 For a longer list of hosts, turn on **Settings → Interaction → Show tab sidebar in wide windows**. The left side shows numbered tabs and the focused pane’s connection or folder when available. Click to switch, right-click for tab actions, or use the magnifier to search. The top strip still supports dragging and closing tabs. The sidebar hides in focus mode and below 1,040 logical pixels of window width (1,560 pixels at 150% scaling). It returns automatically when there’s room.
 
-Expand a split tab with its chevron to see each pane’s name and destination in layout order. You can inspect a background tab without leaving the current shell. Select a pane to focus it directly. If the tab is zoomed, it stays zoomed on the chosen pane. Collapsing the list leaves the split layout alone.
+Expand a split tab with its chevron to see each pane’s name and destination in layout order. You can inspect a background tab without leaving the current shell. Select a pane to focus it directly. Right-click a pane and choose **Zoom pane** to fill the tab with it, even from a background tab. Selecting another pane keeps it zoomed. Choose **Restore panes** on the zoomed row to return to the split layout. Collapsing the list leaves the split layout alone.
 
 Use **Show tab sidebar** or **Hide tab sidebar** in the command palette, or click the left chevron to collapse it. These controls save the same preference. You can assign **Toggle tab sidebar** under **Settings → Keyboard** (`toggle_tab_sidebar`, unbound by default).
 

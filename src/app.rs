@@ -1865,7 +1865,7 @@ pub enum Message {
     PickTab(TabId),
     SelectSidebarTab(TabId),
     ExpandSidebarTab(TabId, bool),
-    SelectSidebarPane(TabId, TabId, u64),
+    SidebarPane(tab_sidebar::Target, tab_sidebar::PaneAction),
     RevealSidebarTab(TabId),
     CaptureLost(TabId),
     FinalizeCapture(TabId, u64),
@@ -8531,15 +8531,7 @@ impl Component for TerminalApp {
             Message::ExpandSidebarTab(group, expand) => {
                 self.tab_sidebar.set_expanded(&self.tabs, group, expand);
             }
-            Message::SelectSidebarPane(group, leaf, pane) => {
-                if self.tab_sidebar.accepts(&self.tabs, group, leaf)
-                    && self.tabs.get(leaf).and_then(AppTab::pane_id) == Some(pane)
-                    && self.tabs.select(leaf)
-                {
-                    self.sync_selection(context);
-                    self.activate(context);
-                }
-            }
+            Message::SidebarPane(target, action) => self.sidebar_pane(target, action, context),
             Message::SelectSidebarTab(group) => {
                 if self.tab_sidebar.visible() && !self.selection_pending {
                     self.select_switched_group(group, context);

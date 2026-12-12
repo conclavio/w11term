@@ -7,6 +7,45 @@ use w11term::{pane_layout::Layout, tabs::Tab};
 const WIDTH: f32 = 240.0;
 const MIN_CONTENT: f64 = 800.0;
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct Target {
+    group: TabId,
+    leaf: TabId,
+    pane: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PaneAction {
+    Select,
+    Zoom,
+    Restore,
+    Alerts,
+}
+
+impl Target {
+    fn zoomed<T>(self, tabs: &Tabs<T>) -> bool {
+        tabs.group_zoomed(self.group) && tabs.group_focus(self.group) == Some(self.leaf)
+    }
+
+    fn select<T>(self, tabs: &mut Tabs<T>, action: PaneAction) -> bool {
+        // A flyout may outlive a focus change. In particular, never restore
+        // a different pane that has since taken over the zoomed view.
+        match action {
+            PaneAction::Select => {}
+            PaneAction::Zoom => {
+                if tabs.set_zoom(self.leaf, true).is_none() {
+                    return false;
+                }
+            }
+            PaneAction::Restore if self.zoomed(tabs) => {
+                tabs.set_zoom(self.leaf, false);
+            }
+            PaneAction::Restore | PaneAction::Alerts => return false,
+        }
+        tabs.select(self.leaf)
+    }
+}
+
 fn fits(width: f64) -> bool {
     width >= MIN_CONTENT + f64::from(WIDTH)
 }
@@ -21,6 +60,23 @@ pub(super) fn command_label(enabled: bool, width: f64, focus_mode: bool) -> &'st
 }
 
 impl TerminalApp {
+    pub(super) fn sidebar_pane(
+        &mut self,
+        target: Target,
+        action: PaneAction,
+        context: &ComponentContext<Self>,
+    ) {
+        if !self.tab_sidebar.current(&self.tabs, target) {
+            return;
+        }
+        if matches!(action, PaneAction::Alerts) {
+            self.update(attention::open_pane(target.pane), context);
+        } else if target.select(&mut self.tabs, action) {
+            self.sync_selection(context);
+            self.activate(context);
+        }
+    }
+
     /// DIPs shared by the terminal and its right-hand tools. The title strip,
     /// window overlays and native sizing still use the whole client width.
     pub(super) fn workspace_width(&self) -> f64 {
@@ -33,7 +89,7 @@ pub(super) struct State {
     pub(super) left: Rc<Cell<f32>>,
     captions: RefCell<tab_caption::Captions>,
     expanded: RefCell<BTreeSet<TabId>>,
-    pane_menus: RefCell<BTreeMap<u64, Menu>>,
+    pane_menus: RefCell<BTreeMap<Target, Callback<String>>>,
     selected: Cell<Option<(TabId, usize, Option<TabId>)>>,
     target: ElementRef<Button>,
 }
@@ -70,11 +126,16 @@ impl State {
         }
     }
 
-    pub(super) fn accepts<T>(&self, tabs: &Tabs<T>, group: TabId, leaf: TabId) -> bool {
+    fn accepts<T>(&self, tabs: &Tabs<T>, group: TabId, leaf: TabId) -> bool {
         self.visible()
             && self.expanded.borrow().contains(&group)
             && Self::split(tabs, group)
             && tabs.group_id(leaf) == Some(group)
+    }
+
+    fn current(&self, tabs: &Tabs<AppTab>, target: Target) -> bool {
+        self.accepts(tabs, target.group, target.leaf)
+            && tabs.get(target.leaf).and_then(AppTab::pane_id) == Some(target.pane)
     }
 
     pub(super) fn rows<'a>(
@@ -87,12 +148,9 @@ impl State {
             .borrow_mut()
             .retain(|&group| Self::split(tabs, group));
         self.visible().then(|| {
-            self.pane_menus.borrow_mut().retain(|&pane, _| {
-                tabs.entries().iter().any(|entry| {
-                    entry.value.pane_id() == Some(pane)
-                        && self.expanded.borrow().contains(&entry.group_id())
-                })
-            });
+            self.pane_menus
+                .borrow_mut()
+                .retain(|&target, _| self.current(tabs, target));
             self.captions.borrow_mut().prepare(count, scale);
             Rows {
                 state: self,
@@ -348,10 +406,11 @@ impl State {
             return None;
         };
         let pane = live.session.pane_id;
+        let target = Target { group, leaf, pane };
         let unread = unread_panes.get(&pane).copied().unwrap_or_default();
         let selected = tabs.active_id() == Some(leaf);
         let focused = tabs.group_focus(group) == Some(leaf);
-        let zoomed = focused && tabs.group_zoomed(group);
+        let zoomed = target.zoomed(tabs);
         let title = w11term::diagnostic_text::approval_text_preview(
             live.pane_name
                 .as_ref()
@@ -363,7 +422,7 @@ impl State {
         let mut button = row_button(&name, selected)
             .margin(Thickness::new(18.0, 0.0, 0.0, 0.0))
             .min_height(34.0)
-            .on_click(ctx.callback(move |_| Message::SelectSidebarPane(group, leaf, pane)));
+            .on_click(ctx.callback(move |_| Message::SidebarPane(target, PaneAction::Select)));
         let mut tip = name;
         let status = pane_status(selected, focused, zoomed, unread);
         if !status.is_empty() {
@@ -387,24 +446,33 @@ impl State {
         };
         // A shell can change its title while the context menu is open. Reuse
         // the binding for this session so a refresh leaves the flyout alone.
-        let menu = self
+        let alerts = KeyAction::ShowPaneAlerts.binding().label;
+        let binding = self
             .pane_menus
             .borrow_mut()
-            .entry(pane)
+            .entry(target)
             .or_insert_with(|| {
-                let label = KeyAction::ShowPaneAlerts.binding().label;
-                Menu::new(
-                    [MenuItem::item("pane-alerts", label)],
-                    ctx.callback(move |choice: String| {
-                        if choice == label {
-                            attention::open_pane(pane)
-                        } else {
-                            Message::ControlIdle
-                        }
-                    }),
-                )
+                ctx.callback(move |choice: String| {
+                    let action = match choice.as_str() {
+                        "Zoom pane" => PaneAction::Zoom,
+                        "Restore panes" => PaneAction::Restore,
+                        label if label == alerts => PaneAction::Alerts,
+                        _ => return Message::ControlIdle,
+                    };
+                    Message::SidebarPane(target, action)
+                })
             })
             .clone();
+        let menu = Menu::new(
+            [
+                MenuItem::item(
+                    "zoom-pane",
+                    if zoomed { "Restore panes" } else { "Zoom pane" },
+                ),
+                MenuItem::item("pane-alerts", alerts),
+            ],
+            binding,
+        );
         Some(KeyedView::new(
             format!("pane-{leaf}"),
             button
@@ -435,6 +503,40 @@ fn pane_status(selected: bool, focused: bool, zoomed: bool, unread: usize) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_targets_a_background_pane_and_stale_restore_leaves_its_sibling_alone() {
+        let state = State::default();
+        let mut tabs = Tabs::default();
+        let terminal = || live_tab("shell".into(), Source::Demo, false);
+        let left = tabs.insert(terminal());
+        let group = tabs.active_group_id().unwrap();
+        let right = tabs.split(left, terminal(), Axis::Columns).unwrap();
+        let other = tabs.insert(terminal());
+        let target = Target {
+            group,
+            leaf: left,
+            pane: tabs.get(left).unwrap().pane_id().unwrap(),
+        };
+        state.layout(1200.0, true, false);
+        state.set_expanded(&tabs, group, true);
+        assert!(state.current(&tabs, target));
+        assert_eq!(tabs.active_id(), Some(other));
+        assert!(target.select(&mut tabs, PaneAction::Zoom));
+        assert_eq!(tabs.active_id(), Some(left));
+        assert!(tabs.zoomed());
+        tabs.select(right);
+        assert!(!target.select(&mut tabs, PaneAction::Restore));
+        assert_eq!(tabs.active_id(), Some(right));
+        assert!(tabs.zoomed());
+        assert!(target.select(&mut tabs, PaneAction::Zoom));
+        assert_eq!(tabs.active_id(), Some(left));
+        assert!(target.select(&mut tabs, PaneAction::Restore));
+        assert!(!tabs.zoomed());
+        assert!(!target.select(&mut tabs, PaneAction::Restore));
+        *tabs.get_mut(left).unwrap() = terminal();
+        assert!(!state.current(&tabs, target));
+    }
 
     #[test]
     fn pane_alerts_preserve_focus_and_zoom_and_only_abbreviate_the_visual_count() {
