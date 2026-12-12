@@ -304,6 +304,19 @@ try {
         ($value -ceq '^retry') -and !$apply.Current.IsEnabled -and
             (Find-Element "First entry${dot}Before line 5${dot}After line 2")
     }
+    (Wait-CheckBox 'Last occurrence' $off).Toggle()
+    $null = Wait-Until 'the single Before entry stays put while After advances' {
+        Find-Element "Last entry${dot}Before line 5${dot}After line 3"
+    }
+    Click-Comparison 'Open After log entry'
+    $null = Wait-Until 'open the final retry on the After side' {
+        (Find-Element 'Opened at line 3') -and (Find-Element 'SSH after@example:2222')
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    $null = Wait-Until 'the expanded message remembers the last occurrence' {
+        Find-Element "Last entry${dot}Before line 5${dot}After line 3"
+    }
+    $null = Wait-CheckBox 'Last occurrence' ([System.Windows.Automation.ToggleState]::On)
     Click-Comparison 'Swap Before and After logs'
     $null = Wait-Until 'swap reverses sources and frequency deltas' {
         (Find-Element "Before${dot}after-log.txt") -and (Find-Element "After${dot}before-log.txt") -and
@@ -356,6 +369,8 @@ try {
     $null = Wait-Until 'open the comparison bundle file' { [FixtureDialog]::ClickButton($picker, 1) }
     Wait-ReopenedBundle
     Set-NativeExpansion 'missing response' $true
+    $null = Wait-Until 'open the archived singleton' { Find-Element 'Open After log entry' $button }
+    if (Find-Element 'Last occurrence') { throw 'A singleton has no second occurrence to choose' }
     Click-Comparison 'Open After log entry'
     $null = Wait-Until 'the archived source still contains its original entries' {
         (Find-Element 'Opened at line 4') -and (Find-Element 'SSH before@example:22') -and
@@ -421,6 +436,16 @@ try {
     }
     Click-Comparison 'Return to SSH log comparison'
     $null = Wait-Until 'the grouped archive is restored' { Find-Element $groupBundle }
+    (Wait-CheckBox 'Last occurrence' $off).Toggle()
+    $null = Wait-Until 'both grouped sides point at the final matching source lines' {
+        Find-Element "Last entry${dot}Before line 2${dot}After line 3"
+    }
+    Click-Comparison 'Open Before log entry'
+    $null = Wait-Until 'the grouped archive opens its final unmasked request' {
+        (Find-Element 'Opened at line 2') -and (Read-DisplayedHealthLog $window) -like '*request 101 failed*'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    $null = Wait-Until 'returning keeps the grouped comparison' { Find-Element $groupBundle }
     Set-NativeExpansion 'Message grouping' $true
     Set-GroupingRegex ''
     Click-Comparison 'Apply message grouping'

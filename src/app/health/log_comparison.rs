@@ -41,7 +41,7 @@ pub enum Action {
         include_sources: bool,
     },
     ReviewWithOpenRouter(Arc<()>),
-    InspectEntry(Arc<()>, usize, usize),
+    InspectEntry(Arc<()>, Expanded, usize),
     OpenSourceWatch(Arc<()>, usize),
     SourceWatchReady(
         Arc<()>,
@@ -64,6 +64,7 @@ pub enum Change {
     ApplyFilter,
     Page(usize),
     Expand(usize, bool),
+    LastOccurrence(usize, bool),
     Swap,
 }
 
@@ -288,6 +289,22 @@ impl Page {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Expanded {
+    index: usize,
+    last: bool,
+}
+
+impl Expanded {
+    fn lines(self, row: &Row) -> [usize; 2] {
+        if self.last {
+            row.occurrences.last
+        } else {
+            row.occurrences.first
+        }
+    }
+}
+
 pub struct Browser {
     visit: Arc<()>,
     model: Arc<Comparison>,
@@ -295,7 +312,7 @@ pub struct Browser {
     draft: Query,
     grouping_open: bool,
     grouping_draft: String,
-    expanded: Option<usize>,
+    expanded: Option<Expanded>,
     pending: Option<Pending>,
     error: Option<String>,
 }
@@ -718,7 +735,7 @@ impl Browser {
         } else {
             counts
         };
-        let open = self.expanded == Some(index);
+        let expanded = self.expanded.filter(|entry| entry.index == index);
         let visit = self.visit.clone();
         let in_timing_view = self.page.selection.group == Group::Timing;
         let timing = row
@@ -727,13 +744,32 @@ impl Browser {
             .map(timing_caption);
         let timing_view = |show: bool| {
             if show && let Some(text) = &timing {
+                if expanded.is_some_and(|entry| entry.last) {
+                    return caption(&format!("First entry · {text}")).into();
+                }
                 return caption(text).into();
             }
             View::empty()
         };
-        let details = if open {
-            let [before_line, after_line] =
-                [row.occurrences.first[before], row.occurrences.first[after]];
+        let details = if let Some(target) = expanded {
+            let lines = target.lines(row);
+            let which = if target.last { "Last" } else { "First" };
+            let occurrence = if a > 1 || b > 1 {
+                let visit = self.visit.clone();
+                CheckBox::new()
+                    .min_width(0.0)
+                    .is_enabled(self.pending.is_none())
+                    .is_checked(target.last)
+                    .on_is_checked_changed(ctx.callback(move |last| {
+                        message(Action::Navigate(
+                            visit.clone(),
+                            Change::LastOccurrence(index, last),
+                        ))
+                    }))
+                    .content("Last occurrence")
+            } else {
+                View::empty()
+            };
             let line = |number: usize| {
                 if number == 0 {
                     "—".into()
@@ -742,7 +778,7 @@ impl Browser {
                 }
             };
             let entry = |side, label, name| -> View {
-                if row.occurrences.first[side] == 0 {
+                if lines[side] == 0 {
                     return View::empty();
                 }
                 let visit = self.visit.clone();
@@ -751,18 +787,19 @@ impl Browser {
                     .automation_name(name)
                     .is_enabled(self.pending.is_none())
                     .on_click(ctx.callback(move |_| {
-                        message(Action::InspectEntry(visit.clone(), index, side))
+                        message(Action::InspectEntry(visit.clone(), target, side))
                     }))
                     .content(label)
             };
             StackPanel::new().spacing(4.0).children((
                 caption(&format!(
-                    "First entry · Before line {} · After line {}",
-                    line(before_line),
-                    line(after_line)
+                    "{which} entry · Before line {} · After line {}",
+                    line(lines[before]),
+                    line(lines[after])
                 )),
                 caption(&message_text).is_text_selection_enabled(true),
                 timing_view(!in_timing_view),
+                occurrence,
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(4.0)
@@ -777,7 +814,7 @@ impl Browser {
         Expander::new()
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .automation_name(&trimmed)
-            .is_expanded(open)
+            .is_expanded(expanded.is_some())
             .on_is_expanded_changed(ctx.callback(move |open| {
                 message(Action::Navigate(visit.clone(), Change::Expand(index, open)))
             }))
@@ -797,18 +834,21 @@ impl Browser {
     fn entry(
         &self,
         visit: &Arc<()>,
-        index: usize,
+        target: Expanded,
         side: usize,
     ) -> Option<inventory::saved_log::Entry> {
         if !Arc::ptr_eq(&self.visit, visit)
             || self.pending.is_some()
-            || self.expanded != Some(index)
+            || self.expanded != Some(target)
         {
             return None;
         }
         let capture = self.model.captures.get(side)?;
-        let row = self.page.rows.get(index.checked_sub(self.page.first)?)?;
-        let number = row.occurrences.first[side];
+        let row = self
+            .page
+            .rows
+            .get(target.index.checked_sub(self.page.first)?)?;
+        let number = target.lines(row)[side];
         if number == 0 {
             return None;
         }
@@ -831,12 +871,23 @@ impl Browser {
                 return;
             }
             Change::Expand(index, true) => {
-                self.expanded = Some(index);
+                if self.expanded.is_none_or(|entry| entry.index != index) {
+                    self.expanded = Some(Expanded { index, last: false });
+                }
                 return;
             }
             Change::Expand(index, false) => {
-                if self.expanded == Some(index) {
+                if self.expanded.is_some_and(|entry| entry.index == index) {
                     self.expanded = None;
+                }
+                return;
+            }
+            Change::LastOccurrence(index, last) => {
+                if self.pending.is_none()
+                    && let Some(entry) = &mut self.expanded
+                    && entry.index == index
+                {
+                    entry.last = last;
                 }
                 return;
             }

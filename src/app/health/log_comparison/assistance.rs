@@ -16,7 +16,7 @@ impl Browser {
         let sides = page.selection.sides();
         let selected = self
             .expanded
-            .and_then(|index| index.checked_sub(page.first));
+            .and_then(|entry| entry.index.checked_sub(page.first));
         let shown = page.rows.len().min(MAX_REVIEW_ROWS);
         let mut evidence = format!(
             "SSH log comparison\n{} · Rows {}–{} of {} matching rows · {shown} included\n",
