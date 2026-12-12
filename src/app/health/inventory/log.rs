@@ -15,7 +15,8 @@ pub(in crate::app::health) mod offline;
 mod results;
 
 const PAGE_LINES: usize = 32;
-const DISPLAY_COLUMNS: usize = 2048;
+#[cfg(test)]
+use log_text::DISPLAY_COLUMNS;
 const MATCH_CONTEXT: usize = 3;
 const FOLLOW_POLL_MS: u32 = 200;
 
@@ -1594,22 +1595,7 @@ impl TerminalApp {
 }
 
 fn display_line(line: Cow<'_, str>, focus: Option<Hit>) -> Cow<'_, str> {
-    let Some((end, _)) = line.char_indices().nth(DISPLAY_COLUMNS) else {
-        return line;
-    };
-    let Some(focus) = focus.filter(|hit| hit.byte >= end) else {
-        return format!("{}…", &line[..end]).into();
-    };
-    let start = line[..focus.byte]
-        .char_indices()
-        .rev()
-        .nth(80)
-        .map_or(0, |(start, _)| start);
-    let context = &line[start..];
-    match context.char_indices().nth(DISPLAY_COLUMNS) {
-        Some((end, _)) => format!("…{}…", &context[..end]).into(),
-        None => format!("…{context}").into(),
-    }
+    log_text::preview(line, focus.map(|hit| hit.byte))
 }
 
 fn find(

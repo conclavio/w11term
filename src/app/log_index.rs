@@ -1,4 +1,4 @@
-use crate::app::log_text::{Query, TimestampFormat};
+use crate::app::log_text::{self, TimestampFormat};
 use anyhow::{Result, ensure};
 use std::{
     fs::File,
@@ -83,6 +83,24 @@ pub struct Page {
     pub(super) first: usize,
     pub(super) lines: Vec<String>,
     pub(super) matched: Option<usize>,
+    pub(super) selection_clipped: bool,
+    focus_byte: Option<usize>,
+}
+
+impl Page {
+    pub(super) fn displayed(
+        &self,
+        timestamps: TimestampFormat,
+    ) -> impl Iterator<Item = std::borrow::Cow<'_, str>> {
+        self.lines.iter().enumerate().map(move |(offset, line)| {
+            let focus = if self.matched == Some(self.first + offset) {
+                self.focus_byte
+            } else {
+                None
+            };
+            log_text::preview(timestamps.for_line(line), focus)
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -311,18 +329,58 @@ impl Index {
     pub(super) fn page(
         &self,
         line: usize,
-        matched: Option<usize>,
+        selection: Option<usize>,
+        cancel: &TransferCancel,
+    ) -> Result<Page> {
+        self.read_page(line, selection, None, cancel)
+    }
+
+    pub(super) fn matched_page(
+        &self,
+        line: usize,
+        pattern: &regex::Regex,
+        timestamps: TimestampFormat,
+        cancel: &TransferCancel,
+    ) -> Result<Page> {
+        self.read_page(
+            line.saturating_sub(log_text::LINE_CONTEXT),
+            Some(line),
+            Some((pattern, timestamps)),
+            cancel,
+        )
+    }
+
+    fn read_page(
+        &self,
+        line: usize,
+        selection: Option<usize>,
+        search: Option<(&regex::Regex, TimestampFormat)>,
         cancel: &TransferCancel,
     ) -> Result<Page> {
         let first = line.min(self.stats().lines.saturating_sub(1));
         let mut reader = self.reader_at(first, cancel)?;
         let mut bytes = Vec::new();
         let mut lines = Vec::new();
-        for _ in first..self.stats().lines.min(first + PAGE_LINES) {
-            let clipped = read_line(&mut reader, &mut bytes, DISPLAY_LIMIT, cancel)?;
+        let mut selection_clipped = false;
+        let mut focus_byte = None;
+        for number in first..self.stats().lines.min(first + PAGE_LINES) {
+            // Only the selected row needs full text for copying and match context.
+            let selected = Some(number) == selection;
+            let limit = if selected { LINE_LIMIT } else { DISPLAY_LIMIT };
+            let clipped = read_line(&mut reader, &mut bytes, limit, cancel)?;
             // Replace stray non-UTF-8 and control bytes for display. Search
             // uses the source bytes decoded as UTF-8 with the same replacement.
             let text = String::from_utf8_lossy(&bytes);
+            if selected {
+                selection_clipped = clipped;
+                if let Some((pattern, timestamps)) = search {
+                    let displayed = timestamps.for_line(&text);
+                    if let Some(hit) = pattern.find(&displayed) {
+                        // A control character can turn into a multi-byte replacement glyph.
+                        focus_byte = Some(log_text::visible_text(&displayed[..hit.start()]).len());
+                    }
+                }
+            }
             let mut row = super::log_text::visible_text(&text);
             if clipped {
                 row.push('…');
@@ -332,19 +390,20 @@ impl Index {
         Ok(Page {
             first,
             lines,
-            matched,
+            matched: search.and(selection),
+            focus_byte,
+            selection_clipped,
         })
     }
 
     pub(super) fn find(
         &self,
-        query: &Query,
+        regex: &regex::Regex,
         direction: Direction,
         position: usize,
         timestamps: TimestampFormat,
         cancel: &TransferCancel,
     ) -> Result<Option<usize>> {
-        let regex = query.compile()?;
         let matches =
             |bytes: &[u8]| regex.is_match(&timestamps.for_line(&String::from_utf8_lossy(bytes)));
         let position = position.min(self.stats().lines.saturating_sub(1));
@@ -407,6 +466,7 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::log_text::Query;
     use sha2::{Digest, Sha256};
     use std::io::{BufWriter, Write};
 
@@ -466,6 +526,8 @@ mod tests {
             match_case: true,
         };
         let timestamps = TimestampFormat::Windows;
+        let literal = literal.compile()?;
+        let regex = regex.compile()?;
         assert_eq!(
             index.find(&literal, Direction::First, 0, timestamps, &cancel)?,
             Some(199)
@@ -487,16 +549,10 @@ mod tests {
             Some(199)
         );
         let mut hits = Vec::new();
-        index.visit_matching_prefix(
-            index.scan.bytes,
-            &regex.compile()?,
-            timestamps,
-            &cancel,
-            |line, _| {
-                hits.push(line);
-                Ok(())
-            },
-        )?;
+        index.visit_matching_prefix(index.scan.bytes, &regex, timestamps, &cancel, |line, _| {
+            hits.push(line);
+            Ok(())
+        })?;
         assert_eq!(hits, [200, 999_999]);
         cancel.cancel();
         assert!(
@@ -612,6 +668,42 @@ mod tests {
     }
 
     #[test]
+    fn focused_pages_keep_full_selected_text_and_show_matches_after_the_preview() -> Result<()> {
+        let cancel = TransferCancel::default();
+        let prefix = "雪".repeat(DISPLAY_LIMIT + 40);
+        let row = format!(
+            "2026-07-01T00:05:00Z {prefix}\u{7}important marker {}",
+            "x".repeat(DISPLAY_LIMIT)
+        );
+        let neighbor = "n".repeat(DISPLAY_LIMIT + 500);
+        let mut file = tempfile::tempfile()?;
+        writeln!(file, "{neighbor}\n{row}\n{neighbor}")?;
+        let index = Index::build(Arc::new(file), &cancel)?;
+        let pattern = regex::Regex::new("important marker")?;
+        for clock in [TimestampFormat::Windows, TimestampFormat::Server] {
+            let page = index.matched_page(1, &pattern, clock, &cancel)?;
+            assert_eq!(page.matched, Some(1));
+            assert!(!page.selection_clipped);
+            assert_eq!(page.lines[1], log_text::visible_text(&row));
+            let shown = page.displayed(clock).nth(1).unwrap();
+            assert!(shown.starts_with('…') && shown.ends_with('…'));
+            assert!(shown.contains("雪�important marker"));
+            assert!(shown.chars().count() <= log_text::DISPLAY_COLUMNS + 2);
+            assert!(page.lines[0].ends_with('…') && page.lines[2].ends_with('…'));
+        }
+        let page = index.page(0, Some(1), &cancel)?;
+        assert!(page.matched.is_none());
+        assert_eq!(page.lines[1], log_text::visible_text(&row));
+        assert!(
+            page.displayed(TimestampFormat::Server)
+                .nth(1)
+                .unwrap()
+                .starts_with("2026-")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn indexes_long_and_blank_lines_without_matching_a_truncated_prefix() -> Result<()> {
         let output = Arc::new(tempfile::tempfile()?);
         let mut file = output.try_clone()?;
@@ -629,12 +721,16 @@ mod tests {
         assert_eq!(page.lines[1].chars().count(), DISPLAY_LIMIT + 1);
         assert!(page.lines[1].ends_with('…'));
         assert_eq!(page.lines[2], "xx");
+        let selected = index.page(0, Some(1), &cancel)?;
+        assert!(selected.selection_clipped);
+        assert_eq!(selected.lines[1].chars().count(), LINE_LIMIT + 1);
         let pattern = Query {
             text: "^x+$".into(),
             regex: true,
             match_case: true,
         };
         let timestamps = TimestampFormat::Windows;
+        let pattern = pattern.compile()?;
         assert_eq!(
             index.find(&pattern, Direction::First, 0, timestamps, &cancel)?,
             Some(2)

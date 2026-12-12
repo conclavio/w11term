@@ -112,11 +112,7 @@ impl Rule {
             match index.first_complete_match(first, &self.pattern, self.timestamps, &self.cancel) {
                 Ok(None) => return None,
                 Ok(Some(line)) => index
-                    .page(
-                        line.saturating_sub(log_text::LINE_CONTEXT),
-                        Some(line),
-                        &self.cancel,
-                    )
+                    .matched_page(line, &self.pattern, self.timestamps, &self.cancel)
                     .map(Arc::new),
                 Err(error) => Err(error),
             };

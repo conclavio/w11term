@@ -1,6 +1,6 @@
 //! Shared search options and rendering for captured SSH log text.
 use chrono::{DateTime, Local, Utc};
-use std::{fmt::Write as _, path::Path, sync::LazyLock};
+use std::{borrow::Cow, fmt::Write as _, path::Path, sync::LazyLock};
 use w11term::ssh::health::log_snapshot::archive::Side;
 use windows_reactor::{
     AutomationExt, Button, Callback, ChildrenControl, Color, ContentControl, Grid, GridChildExt,
@@ -17,6 +17,31 @@ const WARNING: Color = Color::rgb(247, 203, 119);
 const INFO: Color = Color::rgb(131, 211, 181);
 
 pub(super) const LINE_CONTEXT: usize = 2;
+pub(super) const DISPLAY_COLUMNS: usize = 2048;
+
+/// Keep late matches in view without sending an entire long row to WinUI.
+/// The offset refers to the timestamp representation being displayed.
+pub(super) fn preview(line: Cow<'_, str>, focus: Option<usize>) -> Cow<'_, str> {
+    let Some((end, _)) = line.char_indices().nth(DISPLAY_COLUMNS) else {
+        return line;
+    };
+    let Some(prefix) = focus
+        .filter(|&byte| byte >= end)
+        .and_then(|byte| line.get(..byte))
+    else {
+        return format!("{}…", &line[..end]).into();
+    };
+    let start = prefix
+        .char_indices()
+        .rev()
+        .nth(80)
+        .map_or(0, |(start, _)| start);
+    let context = &line[start..];
+    match context.char_indices().nth(DISPLAY_COLUMNS) {
+        Some((end, _)) => format!("…{}…", &context[..end]).into(),
+        None => format!("…{context}").into(),
+    }
+}
 
 pub(super) fn next_view_id() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};

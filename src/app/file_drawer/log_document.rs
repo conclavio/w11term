@@ -621,15 +621,12 @@ impl Document {
                         )
                     }
                     Action::OpenMatchResult(index) if self.show_match_list => {
-                        let Some(cursor) = self
-                            .match_list
-                            .as_ref()
-                            .and_then(|list| list.page.cursor(index))
-                        else {
+                        let Some(list) = &self.match_list else { return };
+                        let Some(cursor) = list.page.cursor(index) else {
                             return;
                         };
                         self.show_match_list = false;
-                        Read::Matched(cursor.line)
+                        Read::Matched(cursor.line, list.matches.pattern.clone())
                     }
                     Action::PreviousMatch | Action::NextMatch => {
                         let Some(query) = self
@@ -670,7 +667,7 @@ impl Document {
         self.working = true;
         self.status = Some(
             match operation {
-                Read::Page(_) | Read::Line(_) | Read::Matched(_) => "Reading page…",
+                Read::Page(_) | Read::Line(_) | Read::Matched(..) => "Reading page…",
                 Read::AtTime(..) => "Looking up log timestamp…",
                 Read::Find(..) => "Searching whole snapshot…",
             }
@@ -1002,7 +999,15 @@ impl Document {
                                     .keyed_children([
                                         KeyedView::new(
                                             "copy",
-                                            button("Copy log entry", true, Action::CopyEntry),
+                                            button(
+                                                if page.selection_clipped {
+                                                    "Copy shortened entry"
+                                                } else {
+                                                    "Copy log entry"
+                                                },
+                                                true,
+                                                Action::CopyEntry,
+                                            ),
                                         ),
                                         KeyedView::new(
                                             "bookmark",
@@ -1320,7 +1325,7 @@ enum Read {
     Page(usize),
     Line(usize),
     AtTime(DateTime<Utc>, u64),
-    Matched(usize),
+    Matched(usize, regex::Regex),
     Find(Query, Direction, usize),
 }
 
@@ -1341,7 +1346,11 @@ impl Read {
         let (page, target) = match self {
             Self::Page(line) => (index.page(line, None, cancel)?, None),
             Self::Line(line) => (
-                index.page(line.saturating_sub(log_text::LINE_CONTEXT), None, cancel)?,
+                index.page(
+                    line.saturating_sub(log_text::LINE_CONTEXT),
+                    Some(line),
+                    cancel,
+                )?,
                 Some(line),
             ),
             Self::AtTime(time, end) => {
@@ -1351,33 +1360,27 @@ impl Read {
                     cancel,
                 )?;
                 (
-                    index.page(line.saturating_sub(log_text::LINE_CONTEXT), None, cancel)?,
+                    index.page(
+                        line.saturating_sub(log_text::LINE_CONTEXT),
+                        Some(line),
+                        cancel,
+                    )?,
                     Some(line),
                 )
             }
-            Self::Matched(line) => (
-                index.page(
-                    line.saturating_sub(log_text::LINE_CONTEXT),
-                    Some(line),
-                    cancel,
-                )?,
+            Self::Matched(line, pattern) => (
+                index.matched_page(line, &pattern, timestamps, cancel)?,
                 None,
             ),
             Self::Find(query, direction, line) => {
-                let Some(hit) = index.find(&query, direction, line, timestamps, cancel)? else {
+                let pattern = query.compile()?;
+                let Some(hit) = index.find(&pattern, direction, line, timestamps, cancel)? else {
                     if matches!(direction, Direction::First | Direction::Last) {
                         anyhow::bail!("No matching line in this snapshot");
                     }
                     return Ok(None);
                 };
-                (
-                    index.page(
-                        hit.saturating_sub(log_text::LINE_CONTEXT),
-                        Some(hit),
-                        cancel,
-                    )?,
-                    None,
-                )
+                (index.matched_page(hit, &pattern, timestamps, cancel)?, None)
             }
         };
         Ok(Some(ReadPage {
@@ -1407,7 +1410,7 @@ fn page_view(
                     "Log lines",
                     "sftp-log-lines",
                     page.first,
-                    page.lines.iter().map(|line| timestamps.for_line(line)),
+                    page.displayed(timestamps),
                     selected_line.or(page.matched),
                 ),
                 Grid::new()

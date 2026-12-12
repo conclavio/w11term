@@ -437,6 +437,29 @@ try {
         (Find-Element "Paused on match${dot}line 1") -and (Find-Element 'Follow log' $button)
     }
     Wait-Log 'same size after rotation'
+    Click 'Follow log'
+    Click 'Pause on next match'
+    $null = Wait-Until 'the watch is ready for a long entry' { Find-Element 'Following until the next match' }
+    $longLine = "start " + ([string][char]0x96ea * 2600) + " same size late marker " + ('x' * 2200) + " end"
+    [IO.File]::AppendAllText($disk, "$longLine`n", $utf8)
+    $null = Wait-Until 'the new match is beyond the normal display limit' {
+        Find-Element "Paused on match${dot}line 2"
+    }
+    Wait-Log 'same size late marker'
+    $expectedEntry = @("SSH $endpoint", 'SFTP /shell directory/server.log', 'Line 2', $longLine) -join "`r`n"
+    if ($verifyClipboard) { $before = [FixtureClipboard]::GetClipboardSequenceNumber() }
+    Click 'Copy log entry'
+    $null = Wait-Until 'copy includes the entire selected row beyond both preview edges' {
+        $copied = if ($verifyClipboard) { [FixtureClipboard]::ReadNewText($before) } else { Read-ClipboardFixture }
+        $copied -ceq $expectedEntry
+    }
+    Click 'Previous match'
+    $null = Wait-Until 'navigate away from the long entry' { Find-Element 'Match on line 1' }
+    Click 'Next match'
+    Wait-Log 'same size late marker'
+    Click 'Show matches'
+    Click 'Open matching line 2'
+    Wait-Log 'same size late marker'
     Click 'Close log'
     $null = Wait-Until 'return to file list' { Find-Element 'server.log' $button }
     $current = (Control @('list')).sessions | Where-Object id -eq $pane.id
