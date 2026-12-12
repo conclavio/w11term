@@ -52,6 +52,15 @@ function Edit-SearchResult([string]$Name) {
 function Cancel-Draft {
     Invoke-Button (Wait-Until 'cancel the active SSH draft' { Find-Element 'Cancel' $button -Visible })
 }
+function Wait-BlankProfile([string]$Source) {
+    $null = Wait-Field 'Profile name' ''
+    $null = Wait-Field 'Host' ''
+    $null = Wait-Until "Profile name ready for typing from $Source" {
+        $field = Find-Element 'Profile name' $edit -Visible
+        # Do not take keyboard focus from another application during a background run.
+        $field -and ([FixtureMessages]::GetForegroundWindow() -ne $window -or $field.Current.HasKeyboardFocus)
+    }
+}
 function Wait-Field([string]$Name, [string]$Expected) {
     Wait-Until "editor $Name shows '$Expected'" {
         $item = Find-Element $Name $edit
@@ -76,15 +85,18 @@ try {
     (Wait-Field 'SSH destination' '').SetValue('ops@draft.example')
     $null = Wait-Field 'SSH destination' 'ops@draft.example'
     Press-Key 0x81 # F18
-    $null = Wait-Field 'Profile name' ''
-    $null = Wait-Field 'Host' ''
+    Wait-BlankProfile 'the shortcut'
     Cancel-Draft
     $null = Wait-Field 'SSH destination' 'ops@draft.example'
     Cancel-Draft
     Wait-Focus $origin
 
     Invoke-Button (Get-NativeMenuAction 'New tab' $newProfile)
-    $null = Wait-Field 'Profile name' ''
+    Wait-BlankProfile 'the New tab menu'
+    Cancel-Draft
+    Wait-Focus $origin
+    Run-Palette $newProfile
+    Wait-BlankProfile 'the command palette'
     Cancel-Draft
     Wait-Focus $origin
     Run-Palette $quickConnect

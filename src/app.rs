@@ -589,7 +589,7 @@ impl<T> DraftOrigin<T> {
 struct ProfileDraft {
     origin: DraftOrigin,
     expanded: std::collections::BTreeSet<profile_form::Section>,
-    problem: Option<profile_form::Problem>,
+    reveal: Option<profile_form::FieldTarget>,
     testing: Option<Box<profile_test::Running>>,
     tested: Option<Result<profile_test::Verified, String>>,
     folder_revoke: folder_revoke::Editor,
@@ -640,7 +640,7 @@ impl Default for ProfileDraft {
         Self {
             origin: DraftOrigin::New,
             expanded: Default::default(),
-            problem: None,
+            reveal: None,
             testing: None,
             tested: None,
             folder_revoke: Default::default(),
@@ -1650,7 +1650,7 @@ pub enum Message {
     FillProfileDestination(TabId, String),
     ProfileTestChanged(TabId),
     TestConnection(TabId),
-    RevealProfileProblem(TabId, Arc<()>, profile_form::Reveal),
+    RevealProfileField(TabId, Arc<()>, profile_form::Reveal),
     CancelTest(TabId),
     TestFinished(TabId, Arc<()>, Result<profile_test::Verified, String>),
     FolderAuthority,
@@ -3519,6 +3519,7 @@ impl TerminalApp {
         {
             match &mut tab.page {
                 Page::NewProfile(draft) => {
+                    draft.reveal = None;
                     draft.folder_revoke.cancel_confirmation();
                     draft.vault_forget.cancel_confirmation();
                 }
@@ -7753,7 +7754,7 @@ impl Component for TerminalApp {
                 Shortcut::FindWindow => self.open_window_picker(context),
                 Shortcut::FindWorkspace => self.open_workspace_search(context),
                 Shortcut::QuickConnect => self.open_quick_connect(context),
-                Shortcut::NewProfile => self.open_profile_draft(ProfileDraft::default(), context),
+                Shortcut::NewProfile => self.open_blank_profile(false, context),
                 Shortcut::FindProfile => {
                     self.start_profile_search(command_palette::ProfileDestination::Tab, context)
                 }
@@ -7987,7 +7988,11 @@ impl Component for TerminalApp {
             },
             Message::ProfileMenu(label) => {
                 if let Some(shortcut) = profile_menu_shortcut(&label) {
-                    self.open_picker_from_menu(shortcut, context);
+                    if shortcut == Shortcut::NewProfile {
+                        self.open_blank_profile(true, context);
+                    } else {
+                        self.open_picker_from_menu(shortcut, context);
+                    }
                 } else if label == LAB {
                     self.open(LAB.into(), Source::Demo, None, context);
                 } else if let Some((name, profile)) = self
@@ -8555,11 +8560,11 @@ impl Component for TerminalApp {
                 }
             }
             Message::TestConnection(id) => self.start_profile_test(id, context),
-            Message::RevealProfileProblem(id, token, attempt) => {
+            Message::RevealProfileField(id, token, attempt) => {
                 if self.tabs.active_id() == Some(id)
                     && let Some(Page::NewProfile(draft)) = self.tabs.active().map(|tab| &tab.page)
                 {
-                    draft.reveal_problem(id, token, attempt, context);
+                    draft.reveal_field(id, token, attempt, context);
                 }
             }
             Message::CancelTest(id) => {
