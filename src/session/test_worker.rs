@@ -301,7 +301,8 @@ pub(super) async fn with_worker(
     let mut terminal =
         terminal::create_with_palette(size, writer.clone(), Default::default(), colors.effective());
     if let Some(viewer) = viewer {
-        terminal::enter_herdr_viewer(&mut terminal, &viewer, &Default::default());
+        terminal::replace_transport(&mut terminal, viewer);
+        terminal::configure_output_viewer(&mut terminal, &Default::default());
     }
     let initial = Snapshot::capture(&terminal, None, 1, 0, String::new(), 0);
     let frames = FrameStore::new(initial.clone());

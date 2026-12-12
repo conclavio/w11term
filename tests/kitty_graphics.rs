@@ -313,10 +313,10 @@ async fn read_through(
     let mut answer = Vec::new();
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         while !answer.ends_with(suffix) {
-            let Some(TransportInput::Data(bytes)) = replies.recv().await else {
-                panic!("expected a terminal reply");
+            let Some(TransportInput::Automatic(reply)) = replies.recv().await else {
+                panic!("expected an automatic terminal reply");
             };
-            answer.extend(bytes);
+            answer.extend_from_slice(reply.as_slice());
         }
     })
     .await

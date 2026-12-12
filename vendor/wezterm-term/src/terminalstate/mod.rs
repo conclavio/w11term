@@ -1021,14 +1021,9 @@ impl TerminalState {
         self.clipboard = None;
     }
 
-    /// Install separate, nonblocking input and reply sinks for a framed viewer.
-    /// Both sinks run on the parser thread to preserve order between writes.
-    pub fn set_nonblocking_viewer_writers(
-        &mut self,
-        input: Box<dyn std::io::Write + Send>,
-        reply: Box<dyn std::io::Write + Send>,
-    ) {
-        self.writer = BufWriter::new(input);
+    /// Install a separate nonblocking sink for terminal-generated replies.
+    /// It runs on the same thread as the input writer, preserving write order.
+    pub fn set_nonblocking_reply_writer(&mut self, reply: Box<dyn std::io::Write + Send>) {
         self.parser_reply_writer = Some(BufWriter::new(reply));
     }
 

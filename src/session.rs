@@ -1992,7 +1992,7 @@ async fn run(
                         ssh::Event::HerdrViewer => {
                             show_progress = false;
                             events.set_terminal_activity(wezterm_term::Progress::None, None);
-                            terminal::enter_herdr_viewer(&mut terminal, &writer, &events);
+                            terminal::configure_output_viewer(&mut terminal, &events);
                         }
                         ssh::Event::Disconnected => {
                             if is_ssh {

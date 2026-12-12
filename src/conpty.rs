@@ -59,8 +59,10 @@ fn write_input(
 ) -> Result<()> {
     while let Some(message) = rx.blocking_recv() {
         match message {
-            TransportInput::Data(bytes) | TransportInput::Automatic(bytes) => {
-                pipe.write_all(&bytes).context("write local input")?
+            TransportInput::Data(bytes) => pipe.write_all(&bytes).context("write local input")?,
+            TransportInput::Automatic(reply) => {
+                pipe.write_all(reply.as_slice())
+                    .context("write terminal reply")?;
             }
             TransportInput::Scoped {
                 connection,

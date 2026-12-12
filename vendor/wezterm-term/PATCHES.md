@@ -3,7 +3,7 @@
 - The Contour color-scheme query reports the embedding's configured light or
   dark preference. Private mode 2031 subscribes the connection to user palette changes.
 
-- Framed terminal viewers can install separate nonblocking writers for user input and parser replies. The default writer remains threaded. The embedding can also detach its clipboard handler when a stream may repaint earlier output.
+- Embeddings can install a separate nonblocking writer for parser replies and automatic resize and color reports. w11term uses it to bound pending replies and to distinguish them from user input on framed transports. The default writer remains threaded. The embedding can also detach its clipboard handler when a stream may repaint earlier output.
 - DA1 reports the OSC 52 write capability only when the embedding has an enabled clipboard handler.
 - Kitty ED 22 archives the primary display through the normal scrollback buffer and clips relative image placements at the archived screen edge.
 - Kitty's `CSI Ps + T` restores history into the primary display. Surviving command output anchors follow their rows, and the embedding can keep a scrolled viewport anchored as rows leave history.

@@ -125,19 +125,17 @@ mod tests {
     }
 
     #[test]
-    fn framed_viewer_sends_requested_and_unsolicited_theme_reports_as_automatic_input() {
-        let (mut term, _original) = engine(ColorScheme::OneHalfDark);
-        let (writer, mut viewer) = mpsc::unbounded_channel();
-        crate::terminal::enter_herdr_viewer(&mut term, &writer, &Default::default());
+    fn requested_and_unsolicited_theme_reports_use_automatic_input() {
+        let (mut term, mut output) = engine(ColorScheme::OneHalfDark);
         term.advance_bytes(b"\x1b[?2031h\x1b[?996n");
         crate::terminal::set_color_scheme(&mut term, Default::default(), ColorScheme::OneHalfLight);
         for expected in [b"\x1b[?997;1n", b"\x1b[?997;2n"] {
-            let TransportInput::Automatic(bytes) = viewer.try_recv().unwrap() else {
+            let TransportInput::Automatic(bytes) = output.try_recv().unwrap() else {
                 panic!("theme report was sent as user input");
             };
-            assert_eq!(bytes, expected);
+            assert_eq!(bytes.as_slice(), expected);
         }
-        assert!(viewer.try_recv().is_err());
+        assert!(output.try_recv().is_err());
     }
 
     #[test]
