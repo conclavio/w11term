@@ -1093,6 +1093,10 @@ impl TerminalApp {
         self.start_picker(Mode::Commands(command_palette::Search::ClosedTabs), ctx);
     }
 
+    pub(super) fn open_closed_pane_search(&mut self, ctx: &ComponentContext<Self>) {
+        self.start_picker(Mode::Commands(command_palette::Search::ClosedPanes), ctx);
+    }
+
     pub(super) fn active_window_search(&self) -> Option<(SearchScope, std::sync::Weak<()>)> {
         let picker = self.picker.as_ref()?;
         Some((picker.mode.window_search()?, Arc::downgrade(&picker.launch)))
@@ -1491,6 +1495,7 @@ impl TerminalApp {
             Mode::Commands(command_palette::Search::Tabs) => self.tab_search_rows(query),
             Mode::Commands(command_palette::Search::Windows) => self.window_search_rows(query),
             Mode::Commands(command_palette::Search::ClosedTabs) => self.closed_tab_rows(query),
+            Mode::Commands(command_palette::Search::ClosedPanes) => self.closed_pane_rows(query),
             Mode::Commands(command_palette::Search::RunningCommands) => {
                 self.running_command_rows(query, fuzzy)
             }

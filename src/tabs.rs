@@ -19,6 +19,15 @@ pub struct ClosedPaneLocation {
 }
 
 impl ClosedPaneLocation {
+    pub fn side(&self) -> Direction {
+        match (self.axis, self.was_second) {
+            (Axis::Columns, false) => Direction::Left,
+            (Axis::Columns, true) => Direction::Right,
+            (Axis::Rows, false) => Direction::Up,
+            (Axis::Rows, true) => Direction::Down,
+        }
+    }
+
     /// A fresh shell takes the place of a pane referenced by an older split.
     pub fn replace_sibling(&mut self, closed: TabId, reopened: TabId) {
         for id in &mut self.sibling_panes {

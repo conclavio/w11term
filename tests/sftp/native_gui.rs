@@ -4902,6 +4902,12 @@ async fn native_reopen_closed_pane_keeps_the_neighboring_ssh_session() {
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "selects an older SSH pane while retaining a newer PowerShell split for undo"]
+async fn native_find_closed_pane_reopens_the_selected_split() {
+    check_mixed_tab_layout("find-closed-pane-ui.ps1", b"before-search/after-search/", 2).await;
+}
+
 async fn check_mixed_tab_layout(script: &str, expected_input: &[u8], ssh_logins: usize) {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, channels, server) =

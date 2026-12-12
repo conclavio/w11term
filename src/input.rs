@@ -260,6 +260,7 @@ pub enum Shortcut {
     OpenProfileInNewWindow,
     FindProfileSplit(Axis),
     FindClosedTab,
+    FindClosedPane,
     FindCommandHistory,
     FindAllPanes,
     PickerMove(isize),
@@ -2002,6 +2003,7 @@ impl State {
                             | Shortcut::OpenProfileInNewWindow
                             | Shortcut::FindProfileSplit(_)
                             | Shortcut::FindClosedTab
+                            | Shortcut::FindClosedPane
                             | Shortcut::FindCommandHistory
                             | Shortcut::FindAllPanes
                             | Shortcut::MovePaneToExistingTab
@@ -2016,9 +2018,10 @@ impl State {
                             Shortcut::PanePicker | Shortcut::MovePaneToExistingTab => {
                                 PickerStage::PaneSearch
                             }
-                            Shortcut::FindTab | Shortcut::FindWindow | Shortcut::FindWorkspace => {
-                                PickerStage::SearchSyntax
-                            }
+                            Shortcut::FindTab
+                            | Shortcut::FindWindow
+                            | Shortcut::FindWorkspace
+                            | Shortcut::FindClosedPane => PickerStage::SearchSyntax,
                             _ => PickerStage::Search,
                         });
                         self.local_held.insert(slot, false);
@@ -2383,6 +2386,7 @@ impl From<Action> for Shortcut {
             Action::FindProfileSplitRight => Self::FindProfileSplit(Axis::Columns),
             Action::FindProfileSplitBelow => Self::FindProfileSplit(Axis::Rows),
             Action::FindClosedTab => Self::FindClosedTab,
+            Action::FindClosedPane => Self::FindClosedPane,
             Action::FindCommandHistory => Self::FindCommandHistory,
             Action::Find => Self::Find,
             Action::FindNext => Self::FindNext,
