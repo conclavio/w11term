@@ -12,29 +12,11 @@ foreach ($platform in 'linux','windows') {
 }
 
 $edit = [System.Windows.Automation.ControlType]::Edit
-$document = [System.Windows.Automation.ControlType]::Document
 $value = [System.Windows.Automation.ValuePattern]::Pattern
-$textPattern = [System.Windows.Automation.TextPattern]::Pattern
-$dot = ' ' + [char]0xb7 + ' '
 $command = 'sudo -n /usr/bin/git log -5 --note=' + ('r' * 108) + '/end'
 
-function Terminal-Text {
-    $surface = Find-Element "Terminal${dot}palette-ssh" $document
-    if ($surface) { $surface.GetCurrentPattern($textPattern) }
-}
-
 function Lookup-Selection([string]$Text) {
-    $selection = Wait-Until "select terminal text '$Text'" {
-        $provider = Terminal-Text
-        if ($provider) { $provider.DocumentRange.FindText($Text, $false, $false) }
-    }
-    $selection.Select()
-    $null = Wait-Until 'the terminal has applied the selection' {
-        $provider = Terminal-Text
-        if ($provider) {
-            (@($provider.GetSelection() | ForEach-Object { $_.GetText(-1) }) -join '') -ceq $Text
-        }
-    }
+    Select-NativeTerminalText 'palette-ssh' $Text
     Invoke-NativeMenuAction 'Tab menu' 'Look up selected command'
 }
 

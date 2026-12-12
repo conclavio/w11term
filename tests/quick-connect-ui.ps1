@@ -97,22 +97,6 @@ function Wait-Connected([string]$Ready = 'ready') {
     Wait-Text $id $Ready
     Send-Remote $id 'quick-connect-echo'
 }
-function Select-TerminalText([string]$Text) {
-    $document = [System.Windows.Automation.ControlType]::Document
-    $textPattern = [System.Windows.Automation.TextPattern]::Pattern
-    $title = 'Terminal ' + [char]0xb7 + " $endpoint"
-    $range = Wait-Until "terminal range for '$Text'" {
-        $surface = Find-Element $title $document
-        if ($surface) { $surface.GetCurrentPattern($textPattern).DocumentRange.FindText($Text, $false, $false) }
-    }
-    $range.Select()
-    $null = Wait-Until 'the terminal selection matches the address' {
-        $surface = Find-Element $title $document
-        if ($surface) {
-            (@($surface.GetCurrentPattern($textPattern).GetSelection() | ForEach-Object { $_.GetText(-1) }) -join '') -ceq $Text
-        }
-    }
-}
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--demo','--profiles',('"' + $profiles + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -500,11 +484,11 @@ try {
     Send-Remote $remote $selected
     Run-Palette 'Enable read-only pane input'
     $null = Wait-Until 'the source pane is read-only' { (Sessions | Where-Object id -eq $remote).read_only }
-    Select-TerminalText $invalid
+    Select-NativeTerminalText $endpoint $invalid
     Invoke-NativeMenuAction 'Tab menu' $selectionAction
     Click ('Select one SSH address with a username. Use an ssh:// address  ' + [char]0xb7 + '  Dismiss')
     Wait-Focus $remote
-    Select-TerminalText $selected
+    Select-NativeTerminalText $endpoint $selected
     Run-Palette $selectionAction
     if ((Address).Current.Value -cne $selected) { throw 'The picker did not fill the selected SSH address' }
     if ((Directory).Current.Value) { throw 'A new review inherited the other draft directory' }

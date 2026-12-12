@@ -388,6 +388,33 @@ function Move-NativeControlIntoView($Element, [hashtable]$Search) {
         $Search.scroll = $null
     }
 }
+function Select-NativeTerminalText([string]$Label, [string]$Text) {
+    $document = [System.Windows.Automation.ControlType]::Document
+    $pattern = [System.Windows.Automation.TextPattern]::Pattern
+    $title = 'Terminal ' + [char]0xb7 + " $Label"
+    $request = @{ sent = $false }
+    $null = Wait-Until "terminal '$Label' to select '$Text'" {
+        try {
+            $surface = Find-Element $title $document
+            if (!$surface) { return }
+            $provider = $surface.GetCurrentPattern($pattern)
+            if ($request.sent) {
+                $selected = @($provider.GetSelection() | ForEach-Object { $_.GetText(-1) })
+                if (($selected -join '') -ceq $Text) { return $true }
+            }
+            # Ranges belong to one frame. A redraw can invalidate the range
+            # before Select, or the posted request before the UI applies it.
+            $range = $provider.DocumentRange.FindText($Text, $false, $false)
+            if ($range) {
+                $range.Select()
+                $request.sent = $true
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+            # Get a fresh provider and range on the next bounded poll.
+        }
+    }
+}
 function Select-NativeComboItem([string]$Selector, [string]$Name, [switch]$Close) {
     $combo = [System.Windows.Automation.ControlType]::ComboBox
     $item = [System.Windows.Automation.ControlType]::ListItem
