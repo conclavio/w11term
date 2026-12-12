@@ -92,12 +92,12 @@ function Wait-FilesToggle([string]$Expected) {
     }
 }
 
-function Wait-CaptionGap {
+function Wait-CaptionGap([string]$LastTool = 'Attention inbox, 0 unread') {
     $null = Wait-Until 'a small clear gap between the toolbar and the system buttons' {
-        $inbox = Find-Element 'Attention inbox, 0 unread' $button -Visible
+        $last = Find-Element $LastTool $button -Visible
         $minimize = Find-Element 'Minimize' $button -Visible
-        if (!$inbox -or !$minimize) { return }
-        $gap = ($minimize.Current.BoundingRectangle.Left - $inbox.Current.BoundingRectangle.Right) / $scale
+        if (!$last -or !$minimize) { return }
+        $gap = ($minimize.Current.BoundingRectangle.Left - $last.Current.BoundingRectangle.Right) / $scale
         $gap -ge 8 -and $gap -le 24
     }
 }
@@ -285,6 +285,24 @@ try {
     Set-TabWidth 'Compact' 104 119
     Set-TabWidth 'Wide' 182 201
     Set-TabWidth 'Standard' 138 152
+    $search = Wait-Until 'Settings search after tab width' { Find-Element 'Search settings' $edit -Visible }
+    $search.GetCurrentPattern($value).SetValue('toolbar')
+    Select-NativeComboItem 'Title bar tools' 'Compact (tools menu and inbox)' -Close
+    Wait-CompactTitle 'compact preference groups tools even in a wide window'
+    Wait-CaptionGap
+    Select-NativeComboItem 'Title bar tools' 'Minimal (New tab and More only)' -Close
+    $null = Wait-Until 'minimal preference keeps New tab and More and preserves tab settings' {
+        $settings = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
+        $settings.interaction.toolbarMode -ceq 'minimal' -and $settings.interaction.tabWidth -ceq 'standard' -and
+            $settings.shortcuts.command_palette -ceq 'F7' -and
+            (Find-Element 'New tab' $button -Visible) -and (Find-Element 'Tab menu' $button -Visible) -and
+            !(Find-Element 'Terminal tools' $button -Visible) -and !(Find-Element 'Pane layout' $button -Visible) -and
+            !(Find-Element 'Attention inbox, 0 unread' $button -Visible)
+    }
+    Wait-CaptionGap 'Tab menu'
+    Select-NativeComboItem 'Title bar tools' 'Automatic' -Close
+    $null = Wait-Until 'automatic preference restores individual tools' { Find-Element 'Pane layout' $button -Visible }
+    Wait-CaptionGap
 } catch {
     $observed = if ($window) { [System.Windows.Automation.AutomationElement]::FromHandle($window) }
     $geometry = if ($observed) { $observed.Current.BoundingRectangle }

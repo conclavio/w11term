@@ -361,7 +361,7 @@ pub fn installed_fonts() -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interaction::TabWidth;
+    use crate::interaction::{TabWidth, ToolbarMode};
     use crate::shortcuts::Action;
     use serde_json::json;
 
@@ -432,6 +432,7 @@ mod tests {
         assert!(appearance.ligatures);
         assert!(!appearance.interaction.application_tab_titles);
         assert_eq!(appearance.interaction.tab_width, TabWidth::Standard);
+        assert_eq!(appearance.interaction.toolbar_mode, ToolbarMode::Automatic);
         assert!(appearance.interaction.failed_command_marks);
         assert!(appearance.interaction.sticky_command_context);
         assert!(!appearance.interaction.visual_bell);
@@ -440,6 +441,7 @@ mod tests {
         appearance.ligatures = false;
         appearance.interaction.application_tab_titles = true;
         appearance.interaction.tab_width = TabWidth::Wide;
+        appearance.interaction.toolbar_mode = ToolbarMode::Minimal;
         appearance.interaction.failed_command_marks = false;
         appearance.interaction.sticky_command_context = false;
         appearance.interaction.visual_bell = true;
@@ -449,6 +451,7 @@ mod tests {
         assert!(!saved.ligatures);
         assert!(saved.interaction.application_tab_titles);
         assert_eq!(saved.interaction.tab_width, TabWidth::Wide);
+        assert_eq!(saved.interaction.toolbar_mode, ToolbarMode::Minimal);
         assert!(!saved.interaction.failed_command_marks);
         assert!(!saved.interaction.sticky_command_context);
         assert!(saved.interaction.visual_bell);
