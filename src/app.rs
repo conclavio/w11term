@@ -589,6 +589,7 @@ impl<T> DraftOrigin<T> {
 struct ProfileDraft {
     origin: DraftOrigin,
     expanded: std::collections::BTreeSet<profile_form::Section>,
+    problem: Option<profile_form::Problem>,
     testing: Option<Box<profile_test::Running>>,
     tested: Option<Result<profile_test::Verified, String>>,
     folder_revoke: folder_revoke::Editor,
@@ -639,6 +640,7 @@ impl Default for ProfileDraft {
         Self {
             origin: DraftOrigin::New,
             expanded: Default::default(),
+            problem: None,
             testing: None,
             tested: None,
             folder_revoke: Default::default(),
@@ -685,6 +687,43 @@ impl Default for ProfileDraft {
 }
 
 impl ProfileDraft {
+    fn edit(&mut self, field: Field, text: String) {
+        let target = match field {
+            Field::Name => &mut self.name,
+            Field::Host => &mut self.host,
+            Field::User => &mut self.user,
+            Field::Port => &mut self.port,
+            Field::KeepaliveInterval => &mut self.keepalive_interval,
+            Field::ConnectTimeout => &mut self.connect_timeout,
+            Field::RemoteStartingDirectory => &mut self.remote_starting_directory,
+            Field::KeepaliveMax => &mut self.keepalive_max,
+            Field::ReconnectWindow => &mut self.reconnect_window,
+            Field::ScrollbackLines => &mut self.scrollback_lines,
+            Field::FontSize => &mut self.font_size,
+            Field::CustomTerminal => &mut self.custom_terminal,
+            Field::Identity => &mut self.identity,
+            Field::Certificate => &mut self.certificate,
+            Field::AgentFingerprint => &mut self.agent_fingerprint,
+            Field::AgentPipe => &mut self.agent_pipe,
+            Field::Fingerprint => &mut self.fingerprint,
+            Field::HostKeyAlias => &mut self.host_key_alias,
+            Field::GroupPrompt => &mut self.group_prompt,
+        };
+        let changed = *target != text;
+        *target = text;
+        if changed {
+            match field {
+                Field::Name | Field::FontSize | Field::ScrollbackLines => {
+                    self.presentation_changed();
+                }
+                _ => {
+                    self.saved = false;
+                    self.clear_feedback();
+                }
+            }
+        }
+    }
+
     fn prepared_connection(&self, catalog: &Path) -> anyhow::Result<SshOptions> {
         let mut options = self.ssh_options()?;
         options.prepare_profile_connection(catalog)?;
@@ -692,6 +731,7 @@ impl ProfileDraft {
     }
 
     fn ssh_options(&self) -> anyhow::Result<SshOptions> {
+        use profile_form::Setting::{Bell, Connection, Terminal};
         if let Some(reason) = self.save_blocker() {
             anyhow::bail!("{reason}");
         }
@@ -707,26 +747,48 @@ impl ProfileDraft {
         match self.reconnect_window.trim().parse() {
             Ok(seconds) => player.reconnect_window_seconds = seconds,
             Err(error) if player.reconnect => {
-                return Err(error).context("Enter a positive SSH retry window in whole seconds");
+                return Err(error)
+                    .context("Enter a positive SSH retry window in whole seconds")
+                    .context(Connection(Field::ReconnectWindow));
             }
             Err(_) => {}
         }
-        Ok(SshOptions {
+        let host_key_alias = self.host_key_alias();
+        if let Some(alias) = &host_key_alias {
+            w11term::options::validate_host_key_alias(alias)
+                .context(Connection(Field::HostKeyAlias))?;
+        }
+        if !w11term::assets::name(&player.bell) {
+            return Err(anyhow::anyhow!("Enter a bell sound name, system or off")).context(Bell);
+        }
+        let options = SshOptions {
             host,
-            terminal_type: self.terminal_type()?,
+            terminal_type: self
+                .terminal_type()
+                .context(Terminal(Field::CustomTerminal))?,
             color_scheme: self.color_scheme,
-            font_size: profile_font_size(&self.font_size)?,
+            font_size: profile_font_size(&self.font_size).context(Terminal(Field::FontSize))?,
             tab_color: self.tab_color,
-            scrollback_lines: self.scrollback_lines.parse()?,
+            scrollback_lines: self
+                .scrollback_lines
+                .parse()
+                .context(Terminal(Field::ScrollbackLines))?,
             user,
             port,
-            connect_timeout_seconds: parse_ssh_connect_timeout(&self.connect_timeout)?,
+            connect_timeout_seconds: parse_ssh_connect_timeout(&self.connect_timeout)
+                .context(Connection(Field::ConnectTimeout))?,
             remote_starting_directory: self.remote_starting_directory.clone(),
-            keepalive: parse_ssh_keepalive(&self.keepalive_interval, &self.keepalive_max)?,
-            agent_pipe: ssh_agent_pipe(&authentication, &self.agent_pipe)?,
+            keepalive: SshKeepalive {
+                interval_seconds: parse_keepalive_interval(&self.keepalive_interval)
+                    .context(Connection(Field::KeepaliveInterval))?,
+                max_unanswered: parse_keepalive_max(&self.keepalive_max)
+                    .context(Connection(Field::KeepaliveMax))?,
+            },
+            agent_pipe: ssh_agent_pipe(&authentication, &self.agent_pipe)
+                .context(Connection(Field::AgentPipe))?,
             authentication,
             host_key: (!self.fingerprint.trim().is_empty()).then(|| self.fingerprint.trim().into()),
-            host_key_alias: self.host_key_alias(),
+            host_key_alias,
             player,
             proxy_jump: self.proxy_jump.clone(),
             local_forwards: self
@@ -742,9 +804,14 @@ impl ProfileDraft {
             tool_bundle: self.tool_bundle.approval(),
             group_prompt: (!self.group_prompt.trim().is_empty())
                 .then(|| self.group_prompt.clone().try_into())
-                .transpose()?,
+                .transpose()
+                .context(Connection(Field::GroupPrompt))?,
             durable: self.durable,
-        })
+        };
+        options
+            .profile_startup()
+            .context(Connection(Field::RemoteStartingDirectory))?;
+        Ok(options)
     }
 
     fn host_key_alias(&self) -> Option<String> {
@@ -886,17 +953,18 @@ fn parse_ssh_connect_timeout(value: &str) -> anyhow::Result<Option<std::num::Non
         .context("Enter a positive SSH connection timeout in whole seconds or leave it blank for the default")
 }
 
-fn parse_ssh_keepalive(interval: &str, max: &str) -> anyhow::Result<SshKeepalive> {
-    Ok(SshKeepalive {
-        interval_seconds: interval
-            .trim()
-            .parse()
-            .context("Enter the SSH keepalive interval in whole seconds. Use 0 to disable it")?,
-        max_unanswered: max
-            .trim()
-            .parse()
-            .context("Enter a positive whole number of unanswered SSH keepalives")?,
-    })
+fn parse_keepalive_interval(value: &str) -> anyhow::Result<u32> {
+    value
+        .trim()
+        .parse()
+        .context("Enter the SSH keepalive interval in whole seconds. Use 0 to disable it")
+}
+
+fn parse_keepalive_max(value: &str) -> anyhow::Result<std::num::NonZeroU32> {
+    value
+        .trim()
+        .parse()
+        .context("Enter a positive whole number of unanswered SSH keepalives")
 }
 
 fn ssh_auth_fields(authentication: &Authentication) -> (usize, String, String, String) {
@@ -1050,7 +1118,7 @@ fn tab_header_content(
     (header, name)
 }
 
-fn scrollback_editor(value: &str, on_change: Callback<String>) -> View {
+fn scrollback_editor(input: TextBox, value: &str, on_change: Callback<String>) -> View {
     let hint = TextBlock::new().text_wrapping(TextWrapping::Wrap);
     let hint = match value.parse::<ScrollbackLines>() {
         Ok(_) => hint.text(format!(
@@ -1063,7 +1131,7 @@ fn scrollback_editor(value: &str, on_change: Callback<String>) -> View {
     };
     StackPanel::new().spacing(5.0).children((
         TextBlock::new().text("Scrollback lines"),
-        TextBox::new()
+        input
             .automation_name("Scrollback lines")
             .text(value)
             .on_text_changed(on_change),
@@ -1086,7 +1154,7 @@ fn profile_font_size(value: &str) -> anyhow::Result<Option<ProfileTextSize>> {
     size.try_into().map(Some)
 }
 
-fn profile_font_size_editor(value: &str, on_change: Callback<String>) -> View {
+fn profile_font_size_editor(input: TextBox, value: &str, on_change: Callback<String>) -> View {
     let hint = TextBlock::new().text_wrapping(TextWrapping::Wrap);
     let hint = match profile_font_size(value) {
         Ok(Some(size)) => hint.text(format!("New panes will use text size {size} after saving.")),
@@ -1101,7 +1169,7 @@ fn profile_font_size_editor(value: &str, on_change: Callback<String>) -> View {
     };
     StackPanel::new().spacing(5.0).children((
         TextBlock::new().text("Terminal text size"),
-        TextBox::new()
+        input
             .automation_name("Terminal text size")
             .text(value)
             .placeholder_text("Use window text size")
@@ -1327,7 +1395,7 @@ pub enum DuplicateTabDestination {
     Window,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Field {
     Name,
     Host,
@@ -1576,6 +1644,7 @@ pub enum Message {
     FillProfileDestination(TabId, String),
     ProfileTestChanged(TabId),
     TestConnection(TabId),
+    RevealProfileProblem(TabId, Arc<()>, profile_form::Reveal),
     CancelTest(TabId),
     TestFinished(TabId, Arc<()>, Result<profile_test::Verified, String>),
     FolderAuthority,
@@ -4293,7 +4362,7 @@ impl TerminalApp {
                 self.sync_selection(context);
                 self.activate(context);
             }
-            Err(error) => draft.error = Some(format!("{error:#}")),
+            Err(error) => draft.report_problem(id, error, context),
         }
     }
     fn save_profile_action(&mut self, id: TabId, connect: bool, context: &ComponentContext<Self>) {
@@ -4385,7 +4454,7 @@ impl TerminalApp {
                     ..
                 }) = self.tabs.get_mut(id)
                 {
-                    draft.error = Some(format!("{error:#}"));
+                    draft.report_problem(id, error, context);
                 }
             }
         }
@@ -8473,40 +8542,7 @@ impl Component for TerminalApp {
                     ..
                 }) = self.tabs.get_mut(id)
                 {
-                    let target = match field {
-                        Field::Name => &mut draft.name,
-                        Field::Host => &mut draft.host,
-                        Field::User => &mut draft.user,
-                        Field::Port => &mut draft.port,
-                        Field::KeepaliveInterval => &mut draft.keepalive_interval,
-                        Field::ConnectTimeout => &mut draft.connect_timeout,
-                        Field::RemoteStartingDirectory => &mut draft.remote_starting_directory,
-                        Field::KeepaliveMax => &mut draft.keepalive_max,
-                        Field::ReconnectWindow => &mut draft.reconnect_window,
-                        Field::ScrollbackLines => &mut draft.scrollback_lines,
-                        Field::FontSize => &mut draft.font_size,
-                        Field::CustomTerminal => &mut draft.custom_terminal,
-                        Field::Identity => &mut draft.identity,
-                        Field::Certificate => &mut draft.certificate,
-                        Field::AgentFingerprint => &mut draft.agent_fingerprint,
-                        Field::AgentPipe => &mut draft.agent_pipe,
-                        Field::Fingerprint => &mut draft.fingerprint,
-                        Field::HostKeyAlias => &mut draft.host_key_alias,
-                        Field::GroupPrompt => &mut draft.group_prompt,
-                    };
-                    let changed = *target != text;
-                    *target = text;
-                    if changed {
-                        match field {
-                            Field::Name | Field::FontSize | Field::ScrollbackLines => {
-                                draft.presentation_changed();
-                            }
-                            _ => {
-                                draft.saved = false;
-                                draft.clear_feedback();
-                            }
-                        }
-                    }
+                    draft.edit(field, text);
                 }
             }
             Message::ProfileForward(id, action) => {
@@ -8523,6 +8559,13 @@ impl Component for TerminalApp {
                 }
             }
             Message::TestConnection(id) => self.start_profile_test(id, context),
+            Message::RevealProfileProblem(id, token, attempt) => {
+                if self.tabs.active_id() == Some(id)
+                    && let Some(Page::NewProfile(draft)) = self.tabs.active().map(|tab| &tab.page)
+                {
+                    draft.reveal_problem(id, token, attempt, context);
+                }
+            }
             Message::CancelTest(id) => {
                 if let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|t| &mut t.page) {
                     draft.testing = None;
@@ -8558,6 +8601,7 @@ impl Component for TerminalApp {
                         draft.expanded.insert(section);
                     } else {
                         draft.expanded.remove(&section);
+                        draft.cancel_reveal(section);
                     }
                 }
             }

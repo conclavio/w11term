@@ -45,9 +45,18 @@ pub(super) fn field(
 }
 
 pub(super) fn pipe_field(label: &str, pipe: &str, on_changed: Callback<String>) -> View {
+    pipe_input(TextBox::new(), label, pipe, on_changed)
+}
+
+pub(super) fn pipe_input(
+    input: TextBox,
+    label: &str,
+    pipe: &str,
+    on_changed: Callback<String>,
+) -> View {
     StackPanel::new().spacing(5.0).children((
         TextBlock::new().text(label),
-        TextBox::new()
+        input
             .automation_name(label)
             .placeholder_text(r"\\.\pipe\name or the default when blank")
             .text(pipe)
