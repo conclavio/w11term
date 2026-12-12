@@ -262,7 +262,7 @@ try {
     Stop-WorkspaceGui $quick
     $picker = Start-WorkspaceGui @('--demo') 'picker.err'
     $app = $picker
-    $window = Wait-Until 'picker window' { $app.Refresh(); if ($app.MainWindowHandle -ne [IntPtr]::Zero) { $app.MainWindowHandle } }
+    $window = Wait-InputWindow
     foreach ($attempt in 1..2) {
         $search = Open-WorkspacePicker
         if ($attempt -eq 1) {
@@ -323,7 +323,7 @@ try {
     }
     $duplicate = Start-WorkspaceGui @('--workspace', 'two-tabs') 'duplicate.err'
     $app = $duplicate
-    $window = Wait-Until 'duplicate window' { $app.Refresh(); if ($app.MainWindowHandle -ne [IntPtr]::Zero) { $app.MainWindowHandle } }
+    $window = Wait-InputWindow
     Assert-FailedLaunch 'two-tabs' 'Multiple windows have this workspace open' '--switch-workspace'
     $null = Open-WorkspacePicker
     Invoke-Button (Wait-Until 'same workspace from inside its second window' { Find-Element 'Switch to workspace two-tabs' })

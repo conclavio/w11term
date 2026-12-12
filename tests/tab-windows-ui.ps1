@@ -615,9 +615,7 @@ function Test-WorkspaceInNewWindow {
         throw 'The existing append action is missing'
     }
 
-    Invoke-Button (Wait-Until 'the saved workspace offers a new window' {
-        Find-Here $origin 'Open workspace two-windows in new window'
-    })
+    Open-FixtureWorkspaceWindow $origin 'two-windows'
     $child = Wait-DetachedWindow $origin
     $copy = @(Wait-Until 'all three fresh panes and their two tabs are registered' {
         $panes = @((Control @('list')).sessions)
@@ -893,6 +891,13 @@ function Test-ManageWorkspace {
     }
     Close-FixtureWindow $manager
     Close-FixtureWindow $origin
+}
+
+function Open-FixtureWorkspaceWindow([IntPtr]$Hwnd, [string]$Name) {
+    # InvokePattern can click a background button. Only a foreground source
+    # can pass focus to its child. Leave the actual handoff to the application.
+    Use-Window $Hwnd
+    Invoke-WorkspaceButton $Hwnd "Open workspace $Name in new window"
 }
 
 function Invoke-WorkspaceButton([IntPtr]$Hwnd, [string]$Name) {
@@ -2126,7 +2131,7 @@ function Test-RepairWorkspace {
         throw 'Repair changed the saved layout or opened sessions'
     }
 
-    Invoke-WorkspaceButton $origin 'Open workspace broken-copy in new window'
+    Open-FixtureWorkspaceWindow $origin 'broken-copy'
     $child = Wait-DetachedWindow $origin
     $opened = @(Wait-Until 'the repaired layout opens both tabs and all three panes' {
         $new = @((Control @('list')).sessions | Where-Object window_id -ne $ssh.window_id)
@@ -2206,7 +2211,7 @@ function Test-CopySavedWorkspace {
         throw 'Saving a workspace copy opened panes or changed the original window registration'
     }
 
-    Invoke-WorkspaceButton $origin "Open workspace $copyName in new window"
+    Open-FixtureWorkspaceWindow $origin $copyName
     $copied = Wait-DetachedWindow $origin
     $panes = @(Wait-Until 'all panes of the duplicate are open' {
         $new = @((Control @('list')).sessions | Where-Object window_id -ne $ssh.window_id)

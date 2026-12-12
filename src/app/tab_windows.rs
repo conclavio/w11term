@@ -562,6 +562,7 @@ impl TerminalApp {
 
     pub(super) fn window_tick(&mut self, ctx: &ComponentContext<Self>) {
         self.poll_running_interrupt();
+        let already_bound = self.native_bound;
         if let Some(offer) = self
             .incoming
             .as_ref()
@@ -611,18 +612,6 @@ impl TerminalApp {
                     if let Some((control, result)) = self.child_open_reply.take() {
                         control.finish(Ok(result));
                     }
-                    // By now this HWND is bound to the selected pane. Only the
-                    // initiating foreground window can hand its focus to us.
-                    if let Some(source) = self.child_foreground_source.take()
-                        && activate_on_ready(
-                            false,
-                            true,
-                            registered_hwnd(source),
-                            foreground_root(),
-                        )
-                    {
-                        foreground(hwnd);
-                    }
                     if let Some(offer) = &self.incoming {
                         if offer.phase.get() != TransferPhase::Opening
                             || !offer.source.send(Message::TransferReady(offer.id()))
@@ -647,6 +636,24 @@ impl TerminalApp {
                 }
             }
         }
+        // Let the first bound render and the initiating button's focus work
+        // finish before activating a child. Background CLI launches have no source.
+        if self.native_bound
+            && let Some(source) = self.child_foreground_source
+        {
+            match child_focus(already_bound, registered_hwnd(source), foreground_root()) {
+                ChildFocus::Cancel => self.child_foreground_source = None,
+                ChildFocus::Defer => {}
+                ChildFocus::Activate => {
+                    self.child_foreground_source = None;
+                    if let Some(hwnd) = self.keyboard.hwnd()
+                        && !unsafe { IsIconic(hwnd) }.as_bool()
+                    {
+                        foreground(hwnd);
+                    }
+                }
+            }
+        }
         if let Some(offer) = self.outgoing.clone() {
             match offer.phase.get().on_tick(offer.started.elapsed()) {
                 TransferPhase::Claimed => self.finish_transfer(offer.id(), ctx),
@@ -656,6 +663,7 @@ impl TerminalApp {
             }
         }
         if self.native_bound
+            && self.child_foreground_source.is_none()
             && self.outgoing.is_none()
             && self.incoming.is_none()
             && self.running_interrupt_pending.is_none()
@@ -1792,6 +1800,23 @@ fn activate_on_ready(
         && (existing || foreground_source.is_some_and(|source| Some(source) == current_foreground))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ChildFocus {
+    Cancel,
+    Defer,
+    Activate,
+}
+
+fn child_focus(already_bound: bool, source: Option<HWND>, foreground: Option<HWND>) -> ChildFocus {
+    if !activate_on_ready(false, true, source, foreground) {
+        ChildFocus::Cancel
+    } else if already_bound {
+        ChildFocus::Activate
+    } else {
+        ChildFocus::Defer
+    }
+}
+
 pub(super) fn foreground(hwnd: HWND) {
     // Both terminal windows are owned by this UI thread. Restore before activating.
     unsafe {
@@ -1828,6 +1853,19 @@ impl Drop for TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn child_focus_waits_for_the_bound_window_and_rechecks_the_initiator() {
+        let source = Some(HWND(std::ptr::without_provenance_mut(1)));
+        let other = Some(HWND(std::ptr::without_provenance_mut(2)));
+        assert_eq!(child_focus(false, source, source), ChildFocus::Defer);
+        assert_eq!(child_focus(true, source, source), ChildFocus::Activate);
+        for bound in [false, true] {
+            assert_eq!(child_focus(bound, source, other), ChildFocus::Cancel);
+            assert_eq!(child_focus(bound, source, None), ChildFocus::Cancel);
+            assert_eq!(child_focus(bound, None, source), ChildFocus::Cancel);
+        }
+    }
 
     #[test]
     fn a_new_window_only_activates_if_its_source_kept_foreground() {
