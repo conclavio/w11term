@@ -156,7 +156,9 @@ Choose **Settings → Interaction → Tab width** to show more of each title wit
 
 Long tab titles shorten in the middle so you can still see the host ending or port. When that would make different titles look identical, w11term tries to show the part that differs, such as `…prod-db-01…` and `…prod-db-02…`. Hover over a tab for the full title. **Find tab**, screen readers, and the CLI keep the full name.
 
-Hold **Ctrl** and press **Tab** or **Shift+Tab** to look through tabs in this window. Use Up and Down to move, release Ctrl to switch, or press Escape to stay put. The highlighted row stays in view as you cycle. Row numbers follow the tab strip even in most-recently-used order. Each terminal shows its focused pane’s SSH destination or shell and reported folder when available. In short windows, hover over a row for those details.
+Hold **Ctrl** and press **Tab** or **Shift+Tab** to look through tabs in this window. Use Up and Down to move one row, Page Up and Page Down to move one visible page, or Home and End to jump to the first or last choice. Release Ctrl to switch or press Escape to stay put.
+
+The highlighted row stays in view as you cycle. Row numbers follow the tab strip even in most-recently-used order. Each terminal shows its focused pane’s SSH destination or shell and reported folder when available. In short windows, hover over a row for those details.
 
 The tooltip and Windows UI Automation help text identify the original SSH destination or local shell even when you rename the tab. For a split tab, the last focused pane comes first, followed by up to three other panes.
 

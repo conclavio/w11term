@@ -85,6 +85,25 @@ try {
     Wait-SwitchChoice 2 'Palette PowerShell' 'powershell.exe'
     Press-Key 0x28
     Wait-SwitchChoice 3 'Palette PowerShell' 'powershell.exe'
+    Press-Key 0x23 # End
+    Wait-SwitchChoice 10 'Last shell' 'powershell.exe'
+    Press-Key 0x24 # Home
+    $profile = $config.profiles.'palette-ssh'
+    $endpoint = "$($profile.user)@$($profile.host):$($profile.port)"
+    Wait-SwitchChoice 1 'palette-ssh' $endpoint
+    # Use the rendered page size so the check also covers different text scales.
+    $page = 1
+    while ($page -lt 9 -and (Find-Element "Tab $($page + 1) $([char]0xb7) Palette PowerShell" $button -Visible)) {
+        $page++
+    }
+    if ($page -gt 8) { throw 'The switcher exceeded its page limit' }
+    Press-Key 0x22 # Page Down
+    Wait-SwitchChoice ($page + 1) 'Palette PowerShell' 'powershell.exe'
+    Press-Key 0x21 # Page Up
+    Wait-SwitchChoice 1 'palette-ssh' $endpoint
+    Wait-Focus $ssh
+    Press-Key 0x23
+    Wait-SwitchChoice 10 'Last shell' 'powershell.exe'
     Press-Key 27
     Post-Key 0x101 0x7c
     $null = Wait-Until 'switcher closes on Escape' { !(Find-Element 'Switch tab' ([System.Windows.Automation.ControlType]::Text)) }
@@ -96,9 +115,8 @@ try {
     Post-Key 0x101 0x7d
     Wait-Focus $last
     Wait-Header 'Last shell' 'after releasing the reverse switcher'
-    $profile = $config.profiles.'palette-ssh'
     Post-Key 0x100 0x7c
-    Wait-SwitchChoice 1 'palette-ssh' "$($profile.user)@$($profile.host):$($profile.port)"
+    Wait-SwitchChoice 1 'palette-ssh' $endpoint
     Post-Key 0x101 0x7c
     Wait-Focus $ssh
     Wait-Header 'palette-ssh' 'after wrapping to the SSH tab'

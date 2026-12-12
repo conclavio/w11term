@@ -201,6 +201,14 @@ impl WheelPanes {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwitchJump {
+    First,
+    Last,
+    PageUp,
+    PageDown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shortcut {
     Fullscreen,
     FocusMode,
@@ -249,6 +257,7 @@ pub enum Shortcut {
     ResetZoom,
     CommitTab,
     CancelTab,
+    SwitchJump(SwitchJump),
     Find,
     FindNext,
     FindPrevious,
@@ -1916,8 +1925,14 @@ impl State {
                     GetKeyState(VK_RMENU.0 as i32) < 0
                 });
                 let shortcut = match (binding, vk) {
-                    (Some(Action::PreviousTab), _) | (_, 0x26) => Some(Shortcut::PreviousTab),
-                    (Some(Action::NextTab), _) | (_, 0x28) => Some(Shortcut::NextTab),
+                    (Some(Action::PreviousTab), _) => Some(Shortcut::PreviousTab),
+                    (Some(Action::NextTab), _) => Some(Shortcut::NextTab),
+                    (_, 0x26) => Some(Shortcut::PreviousTab),
+                    (_, 0x28) => Some(Shortcut::NextTab),
+                    (_, 0x24) => Some(Shortcut::SwitchJump(SwitchJump::First)),
+                    (_, 0x23) => Some(Shortcut::SwitchJump(SwitchJump::Last)),
+                    (_, 0x21) => Some(Shortcut::SwitchJump(SwitchJump::PageUp)),
+                    (_, 0x22) => Some(Shortcut::SwitchJump(SwitchJump::PageDown)),
                     (_, 0x1b) => Some(Shortcut::CancelTab),
                     (_, 0x0d) => Some(Shortcut::CommitTab),
                     _ => None,
@@ -2956,6 +2971,46 @@ mod tests {
             details.physical.is_none(),
             "Shift does not change the PC-101 identity"
         );
+    }
+
+    #[test]
+    fn switcher_keeps_navigation_and_repeat_keys_out_of_the_terminal() {
+        let _scope = WindowScope::default().enter();
+        let _keys = preserve_keyboard_state();
+        let mut keys = [0u8; 256];
+        keys[VK_CONTROL.0 as usize] = 0x80;
+        unsafe { SetKeyboardState(&keys).unwrap() };
+        let pane = Session::start(Source::Demo);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            target: Some(Target {
+                sender,
+                frames: pane.frames.clone(),
+            }),
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        assert!(state.handle(&find_key(WM_KEYDOWN, 0x09, 0x0f, false)));
+        assert!(state.handle(&find_key(WM_KEYUP, 0x09, 0x0f, false)));
+        let mut expected = vec![Shortcut::NextTab];
+        for (vk, scan, jump) in [
+            (0x24, 0x47, SwitchJump::First),
+            (0x23, 0x4f, SwitchJump::Last),
+            (0x21, 0x49, SwitchJump::PageUp),
+            (0x22, 0x51, SwitchJump::PageDown),
+        ] {
+            for repeated in [false, true] {
+                assert!(state.handle(&find_key(WM_KEYDOWN, vk, scan, repeated)));
+                expected.push(Shortcut::SwitchJump(jump));
+            }
+            assert!(state.handle(&find_key(WM_KEYUP, vk, scan, false)));
+        }
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        assert!(state.handle(&find_key(WM_KEYUP, 0x11, 0x1d, false)));
+        expected.push(Shortcut::CommitTab);
+        assert_eq!(*actions.borrow(), expected);
+        assert!(input.try_recv().is_err());
     }
 
     #[test]
