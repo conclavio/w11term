@@ -2098,6 +2098,8 @@ Choose **Panes → Save scrollback as text…** to keep the output of a complete
 
 Choose **Panes → Clear scrollback** to discard the rows above the current screen in that pane and return to its live output. The current screen, cursor and shell stay in place. The action is available when the primary screen has history, including in a read-only pane or after a shell exits. Find and text exports immediately use the remaining rows. You can assign the action a shortcut under **Settings → Keyboard**.
 
+To restart a background shell, right-click its tab and choose **Restart exited pane**. This acts on that tab’s focused pane. For another split, expand the tab in the sidebar and right-click the individual pane, even if a sibling is zoomed. The current shell keeps focus. The action appears only when that pane can restart.
+
 When a direct SSH shell or local program has exited, choose **Panes → Restart exited pane** or find the action in the command palette. It opens a fresh login or local process in the same split, with the same pane ID and retained scrollback. The action becomes available after the previous transport finishes, including any automatic reconnect attempts. Durable sessions use their own reattach actions. Saved remote startup commands require an explicit new launch.
 
 While a direct SSH pane is connecting or retrying, choose **Panes → Stop SSH attempt** or find the same action in the command palette. The pane and its scrollback stay available for **Restart exited pane**. For a background pane, scripts can read its attempt token from `w11term-cli list` and pass it to `stop-ssh-attempt`.

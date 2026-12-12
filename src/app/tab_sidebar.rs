@@ -36,7 +36,7 @@ pub enum PaneAction {
     Zoom,
     Restore,
     Rename,
-    CopyAddress,
+    Session(pane_menu::Action),
     Alerts,
 }
 
@@ -60,7 +60,7 @@ impl Target {
             }
             PaneAction::Restore
             | PaneAction::Rename
-            | PaneAction::CopyAddress
+            | PaneAction::Session(_)
             | PaneAction::Alerts => return false,
         }
         tabs.select(self.leaf)
@@ -181,7 +181,9 @@ impl TerminalApp {
         }
         match action {
             PaneAction::Rename => self.rename_listed_pane(target.group, target.leaf, target.pane),
-            PaneAction::CopyAddress => self.copy_listed_ssh_address(target.leaf),
+            PaneAction::Session(action) => {
+                self.listed_pane_action(target.leaf, target.pane, action, context)
+            }
             PaneAction::Alerts => self.update(attention::open_pane(target.pane), context),
             _ if target.select(&mut self.tabs, action) => {
                 self.sync_selection(context);
@@ -205,9 +207,14 @@ pub(super) struct State {
     options: std::cell::OnceCell<Callback<String>>,
     captions: RefCell<tab_caption::Captions>,
     expanded: RefCell<BTreeSet<TabId>>,
-    pane_menus: RefCell<BTreeMap<Target, Callback<String>>>,
+    pane_menus: RefCell<BTreeMap<Target, PaneMenu>>,
     selected: Cell<Option<(TabId, usize, Option<TabId>)>>,
     target: ElementRef<Button>,
+}
+
+struct PaneMenu {
+    offer: pane_menu::Offer,
+    callback: Callback<String>,
 }
 
 pub(super) struct Indicators<'a> {
@@ -766,24 +773,33 @@ impl State {
         // A shell can change its title while the context menu is open. Reuse
         // the binding for this session so a refresh leaves the flyout alone.
         let alerts = KeyAction::ShowPaneAlerts.binding().label;
-        let binding = self
-            .pane_menus
-            .borrow_mut()
-            .entry(target)
-            .or_insert_with(|| {
-                ctx.callback(move |choice: String| {
-                    let action = match choice.as_str() {
-                        "Zoom pane" => PaneAction::Zoom,
-                        "Restore panes" => PaneAction::Restore,
-                        RENAME_PANE => PaneAction::Rename,
-                        live_profile::COPY_ADDRESS => PaneAction::CopyAddress,
-                        label if label == alerts => PaneAction::Alerts,
-                        _ => return Message::ControlIdle,
-                    };
-                    Message::SidebarPane(target, action)
-                })
-            })
-            .clone();
+        let offer = pane_menu::Offer::capture(live);
+        let mut menus = self.pane_menus.borrow_mut();
+        let binding = if let Some(menu) = menus.get(&target).filter(|menu| menu.offer == offer) {
+            menu.callback.clone()
+        } else {
+            let callback = ctx.callback(move |choice: String| {
+                let action = match choice.as_str() {
+                    "Zoom pane" => PaneAction::Zoom,
+                    "Restore panes" => PaneAction::Restore,
+                    RENAME_PANE => PaneAction::Rename,
+                    label if label == alerts => PaneAction::Alerts,
+                    other => match offer.action(other) {
+                        Some(action) => PaneAction::Session(action),
+                        None => return Message::ControlIdle,
+                    },
+                };
+                Message::SidebarPane(target, action)
+            });
+            menus.insert(
+                target,
+                PaneMenu {
+                    offer,
+                    callback: callback.clone(),
+                },
+            );
+            callback
+        };
         let mut items = vec![
             MenuItem::item(
                 "zoom-pane",
@@ -791,9 +807,7 @@ impl State {
             ),
             MenuItem::item("rename-pane", RENAME_PANE),
         ];
-        if live.quick_connect_address().is_some() {
-            items.push(MenuItem::item("copy-address", live_profile::COPY_ADDRESS));
-        }
+        offer.append(live, &mut items);
         items.push(MenuItem::item("pane-alerts", alerts));
         let menu = Menu::new(items, binding);
         Some(KeyedView::new(

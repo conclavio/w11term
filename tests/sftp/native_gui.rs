@@ -5376,6 +5376,22 @@ async fn native_restart_exited_panes_preserves_history_and_their_live_neighbor()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "restarts background SSH and local panes from native tab and sidebar menus"]
+async fn native_background_restart_preserves_the_focused_shell_and_zoom() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_connections(false, 4).await else {
+        unreachable!()
+    };
+    let trace = remote.path().join("keyboard-input.bin");
+    fs::write(&trace, []).unwrap();
+    fs::write(remote.path().join("exit-on-eot"), []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("background-restart-ui.ps1", &ssh, state.path());
+    assert_eq!(channels.load(Ordering::Relaxed), 3);
+    assert_eq!(fs::read(trace).unwrap(), b"history/\x04second/\x04third/");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "disconnects a reviewed SSH shell in a mixed split and checks scoped CLI disconnects"]
 async fn native_disconnect_ssh_shell_leaves_its_pane_and_powershell_neighbor() {
     let accepted = Arc::new(AtomicUsize::new(0));

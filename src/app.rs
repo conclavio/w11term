@@ -112,6 +112,7 @@ mod openrouter_assistance;
 mod packet_capture;
 mod pane_broadcast;
 mod pane_colors;
+mod pane_menu;
 mod pane_picker;
 mod pane_view;
 mod previous_pane;
@@ -1767,7 +1768,7 @@ pub enum Message {
     ReopenClosedPane(Option<TabId>),
     MoveTab(TabId, Direction),
     SetTabPinned(TabId, bool),
-    TabHeaderMenu(TabId, Option<u64>, String),
+    TabHeaderMenu(TabId, Option<pane_menu::Offer>, String),
     SetTabColor(TabId, Option<TabColor>),
     CloseTabs(bulk_tab_close::Offer),
     CloseReviewed(Arc<close_review::Review>, ContentDialogResult),

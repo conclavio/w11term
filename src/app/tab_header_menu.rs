@@ -28,10 +28,13 @@ impl Bindings {
         }
         for tab in headers {
             let group = tab.group_id();
-            let pane = tab.value.pane_id();
+            let pane = match &tab.value.page {
+                Page::Terminal(live) => Some(pane_menu::Offer::capture(live)),
+                _ => None,
+            };
             let previous = self.by_tab.get(&group);
-            // Switching splits changes the address offered by this header,
-            // even if the order, pinned tabs and close offers are unchanged.
+            // A focus or session change can replace the pane actions even
+            // when the order, pinned tabs and close offers are unchanged.
             let offers = if let Some(binding) = previous.filter(|_| !reordered) {
                 if binding.pane == pane {
                     continue;
@@ -54,7 +57,7 @@ impl Bindings {
 struct Binding {
     // WinUI can deliver a click after the strip has changed.
     // Keep the targets that went with the displayed menu.
-    pane: Option<u64>,
+    pane: Option<pane_menu::Offer>,
     offers: Rc<Offers>,
     callback: Callback<String>,
 }
@@ -62,7 +65,7 @@ struct Binding {
 impl Binding {
     fn new(
         group: TabId,
-        pane: Option<u64>,
+        pane: Option<pane_menu::Offer>,
         offers: Rc<Offers>,
         context: &ViewContext<TerminalApp>,
     ) -> Self {
@@ -89,6 +92,8 @@ impl TerminalApp {
         window_items: &[MenuItem; 2],
     ) -> Menu {
         let pinned = self.tabs.group_is_pinned(group);
+        let bindings = self.tab_header_bindings.borrow();
+        let binding = &bindings.by_tab[&group];
         let mut items = Vec::new();
         if let Page::Terminal(live) = page {
             items.extend([
@@ -99,8 +104,8 @@ impl TerminalApp {
                 MenuItem::item("pin", if pinned { UNPIN } else { PIN }),
             ]);
             items.extend(window_items.iter().cloned());
-            if live.quick_connect_address().is_some() {
-                items.push(MenuItem::item("copy-address", live_profile::COPY_ADDRESS));
+            if let Some(offer) = binding.pane {
+                offer.append(live, &mut items);
             }
         }
         if matches!(page, Page::Terminal(_) | Page::HostGroup(_)) {
@@ -108,8 +113,6 @@ impl TerminalApp {
             items.push(MenuItem::separator("close-separator"));
         }
         items.push(command_menu_item("close", CLOSE, !pinned));
-        let bindings = self.tab_header_bindings.borrow();
-        let binding = &bindings.by_tab[&group];
         items.extend(
             Scope::ALL
                 .into_iter()
@@ -124,7 +127,7 @@ impl TerminalApp {
     pub(super) fn tab_header_action(
         &mut self,
         group: TabId,
-        pane: Option<u64>,
+        pane: Option<pane_menu::Offer>,
         label: &str,
         context: &ComponentContext<Self>,
     ) {
@@ -135,10 +138,10 @@ impl TerminalApp {
             self.close_user_tab(entry, context);
             return;
         }
-        if label == live_profile::COPY_ADDRESS {
-            if pane.is_some() && self.tabs.get(entry).and_then(AppTab::pane_id) == pane {
-                self.copy_listed_ssh_address(entry);
-            }
+        if let Some(offer) = pane
+            && let Some(action) = offer.action(label)
+        {
+            self.listed_pane_action(entry, offer.pane, action, context);
             return;
         }
         let page = self.tabs.get(entry).map(|tab| &tab.page);
