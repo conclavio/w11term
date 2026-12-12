@@ -4892,7 +4892,7 @@ async fn native_recently_closed_tab_reopens_in_a_new_window() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "restores a single PowerShell pane beside a live SSH shell after closing the split"]
+#[ignore = "restores nested PowerShell panes beside a live SSH shell after closing the splits"]
 async fn native_reopen_closed_pane_keeps_the_neighboring_ssh_session() {
     check_mixed_tab_layout(
         "reopen-pane-ui.ps1",

@@ -1096,7 +1096,7 @@ impl TerminalApp {
                     row.id = CommandId::ReopenClosedTab(closed);
                 }
                 Shortcut::ReopenClosedPane => {
-                    let closed = self.closed_pane.as_ref().map(|pane| pane.id);
+                    let closed = self.closed_panes.back().map(|pane| pane.id);
                     row.enabled = closed.is_some();
                     row.id = CommandId::ReopenClosedPane(closed);
                 }

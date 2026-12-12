@@ -18,6 +18,17 @@ pub struct ClosedPaneLocation {
     was_second: bool,
 }
 
+impl ClosedPaneLocation {
+    /// A fresh shell takes the place of a pane referenced by an older split.
+    pub fn replace_sibling(&mut self, closed: TabId, reopened: TabId) {
+        for id in &mut self.sibling_panes {
+            if *id == closed {
+                *id = reopened;
+            }
+        }
+    }
+}
+
 /// The exact split tree that was visible when the balance action was offered.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaneBalance {
@@ -573,6 +584,40 @@ impl<T> Tabs<T> {
             (None, None) => recipe.index,
         };
         Ok(self.insert_fresh_group(index, recipe.group.clone(), panes, launch))
+    }
+
+    /// When a whole tab is reopened in this window, earlier split closures
+    /// still refer to the old tab and leaf IDs. Preserve their original paths.
+    pub fn reopen_group_with_locations<'a, P, L, E>(
+        &mut self,
+        recipe: &TabLayoutRecipe<P>,
+        locations: impl IntoIterator<Item = &'a mut ClosedPaneLocation>,
+        prepare: impl FnMut(&P) -> Result<L, E>,
+        launch: impl FnMut(L) -> T,
+    ) -> Result<TabId, E> {
+        let reopened = self.reopen_group(recipe, prepare, launch)?;
+        let mut replacements = None;
+        for location in locations {
+            if location.group == recipe.group.id {
+                let ids = replacements.get_or_insert_with(|| {
+                    let layout = self.group_layout(reopened).expect("just reopened this tab");
+                    recipe
+                        .group
+                        .layout
+                        .leaves()
+                        .into_iter()
+                        .zip(layout.leaves())
+                        .collect::<HashMap<_, _>>()
+                });
+                location.group = reopened;
+                for id in &mut location.sibling_panes {
+                    if let Some(new_id) = ids.get(id) {
+                        *id = *new_id;
+                    }
+                }
+            }
+        }
+        Ok(reopened)
     }
 
     pub fn duplicate_active_group<P, E>(
@@ -1943,6 +1988,58 @@ mod tests {
         assert_eq!(tabs.active_id(), Some(after));
         assert!(tabs.get(second).is_none() && tabs.get(third).is_none());
         assert_eq!(tabs.headers().len(), 1);
+    }
+
+    #[test]
+    fn reopening_a_tab_and_its_earlier_panes_rebuilds_nested_splits_with_fresh_ids() {
+        let mut tabs = Tabs::default();
+        let left = tabs.insert("ssh");
+        let top = tabs.split(left, "top", Axis::Columns).unwrap();
+        let bottom = tabs.split(top, "bottom", Axis::Rows).unwrap();
+        tabs.set_ratio(&[], 0.375);
+        tabs.set_ratio(&[true], 0.62);
+        let mut inner = tabs.closed_pane_location(bottom).unwrap();
+        tabs.remove(bottom);
+        let mut outer = tabs.closed_pane_location(top).unwrap();
+        tabs.remove(top);
+        let tab = tabs
+            .capture_group(left, |pane| Ok::<_, ()>(*pane))
+            .unwrap()
+            .unwrap();
+        let other = tabs.insert("untouched");
+        assert!(tabs.remove_group(left));
+
+        let group = tabs
+            .reopen_group_with_locations(
+                &tab,
+                [&mut inner, &mut outer],
+                |pane| Ok::<_, ()>(*pane),
+                |value| value,
+            )
+            .unwrap();
+        let fresh_left = tabs.active_id().unwrap();
+        let fresh_top = tabs.reopen_pane(&outer, "new top");
+        inner.replace_sibling(top, fresh_top);
+        let fresh_bottom = tabs.reopen_pane(&inner, "new bottom");
+        assert_ne!(group, left);
+        assert_eq!(tabs.headers().len(), 2);
+        assert_eq!(tabs.get(other), Some(&"untouched"));
+        assert_eq!(tabs.active_group_id(), Some(group));
+        assert_eq!(tabs.active_id(), Some(fresh_bottom));
+        assert_eq!(
+            tabs.active_layout(),
+            Some(&Layout::Split {
+                axis: Axis::Columns,
+                ratio: 0.375,
+                first: Box::new(Layout::Leaf(fresh_left)),
+                second: Box::new(Layout::Split {
+                    axis: Axis::Rows,
+                    ratio: 0.62,
+                    first: Box::new(Layout::Leaf(fresh_top)),
+                    second: Box::new(Layout::Leaf(fresh_bottom)),
+                }),
+            })
+        );
     }
 
     #[test]
