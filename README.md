@@ -943,7 +943,7 @@ Choose **Settings → Keyboard** to edit shortcuts for panes, tabs, the command 
 | Zoom pane or restore layout | Ctrl+Alt+Shift+Z |
 | Close focused pane | Ctrl+Alt+Shift+W |
 
-Open **+ → New Profile…**, enter a profile name, host, port and user, then choose **Authentication**. Any key or certificate fields appear directly under that choice. **Save and connect** saves the profile and opens the SSH session. A duplicate name is rejected.
+Open **+ → New Profile…**, enter a profile name, host, port and user, then choose **Authentication**. Any key or certificate fields appear directly under that choice. Choose **Save** beside the name to add the profile without contacting the server. The editor stays open for further changes. **Save and connect** saves the profile and opens the SSH session. A duplicate name is rejected.
 
 Choose **Test connection** beside **Authentication** to try the current SSH settings before saving a new profile, an edit or a duplicate. The test uses the values in the form, even if the profile has no name yet. It checks the jump hosts, verifies the destination and signs in, then disconnects without requesting a shell, running setup tasks or starting forwards. The footer shows the result and lets you cancel an attempt. Editing the connection also cancels a running test. Accepting a new host key still writes to `known_hosts`. For a Windows vault password, testing prompts for the password and leaves the vault unchanged.
 

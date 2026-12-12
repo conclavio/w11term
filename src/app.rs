@@ -4272,7 +4272,7 @@ impl TerminalApp {
                         *editor.vault_forget = Default::default();
                         editor.confirm_delete = false;
                         editor.name = name.clone();
-                        editor.error = None;
+                        editor.clear_feedback();
                         editor.saved = true;
                         tab.label = format!("Edit {name}");
                     }
