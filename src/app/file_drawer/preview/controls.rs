@@ -1,34 +1,5 @@
 use super::*;
 
-pub(super) fn change_navigation(
-    source: String,
-    index: usize,
-    total: usize,
-    go: impl Fn(usize) -> Message + Copy + 'static,
-    context: &ViewContext<TerminalApp>,
-) -> View {
-    let step = |name: &'static str, glyph: &'static str, target: Option<usize>| {
-        title_tools::button(name)
-            .is_enabled(target.is_some())
-            .on_click(context.callback(move |_| go(target.unwrap_or(index))))
-            .content(FontIcon::new().glyph(glyph))
-    };
-    StackPanel::new()
-        .orientation(Orientation::Horizontal)
-        .spacing(6.0)
-        .children((
-            step("Previous change", "\u{e70e}", index.checked_sub(1)),
-            step(
-                "Next change",
-                "\u{e70d}",
-                (index + 1 < total).then_some(index + 1),
-            ),
-            TextBlock::new()
-                .vertical_alignment(VerticalAlignment::Center)
-                .text(format!("{} of {total} · {source}", index + 1)),
-        ))
-}
-
 impl Comparison {
     pub(super) fn actions(
         &self,

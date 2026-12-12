@@ -6,6 +6,7 @@ use w11term::sftp::{ComparedFolderText, ComparisonArchive};
 #[derive(Clone)]
 pub enum Action {
     Prepared(Arc<()>, Result<Arc<Review>, String>),
+    Context(Arc<()>, Option<usize>),
     Export(Arc<()>, Format),
     Exported(Arc<()>, Result<Option<PathBuf>, String>),
 }
@@ -15,6 +16,7 @@ pub(super) struct Preview {
     pub(super) cancel: TransferCancel,
     relative: String,
     result: Option<Result<Arc<Review>, String>>,
+    context_index: Option<usize>,
     saving: bool,
     status: Option<String>,
 }
@@ -26,6 +28,7 @@ impl Preview {
             cancel: TransferCancel::default(),
             relative: relative.into(),
             result: None,
+            context_index: None,
             saving: false,
             status: None,
         }
@@ -79,8 +82,19 @@ impl Preview {
                         }))
                         .content(label)
                 };
+                let view_ticket = self.ticket.clone();
                 StackPanel::new().spacing(6.0).children((
-                    review.contents("The live file snapshots are identical."),
+                    review.contents(
+                        "The live file snapshots are identical.",
+                        self.context_index,
+                        move |index| {
+                            message(super::Action::Text(Action::Context(
+                                view_ticket.clone(),
+                                index,
+                            )))
+                        },
+                        context,
+                    ),
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
                         .spacing(6.0)
@@ -232,6 +246,15 @@ impl FileDrawer {
         match action {
             Action::Prepared(ticket, result) if Arc::ptr_eq(&preview.ticket, &ticket) => {
                 preview.finish(result);
+            }
+            Action::Context(ticket, index)
+                if Arc::ptr_eq(&preview.ticket, &ticket) && !preview.saving =>
+            {
+                if let Some(Ok(review)) = &preview.result
+                    && review.accepts(index)
+                {
+                    preview.context_index = index;
+                }
             }
             Action::Export(ticket, format)
                 if Arc::ptr_eq(&preview.ticket, &ticket) && !preview.saving =>

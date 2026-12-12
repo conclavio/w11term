@@ -98,6 +98,19 @@ try {
                 ($labels -like "Current remote file  $afterLabel* /shell directory/config.txt")
         }
     }
+    $dot = [char]0xb7
+    Click 'Show context'
+    $null = Wait-Until 'folder text context starts on the reference' {
+        Find-Element "1 of 2 $dot Removed line 1"
+    }
+    Click 'Next change'
+    $null = Wait-Until 'folder text context selects the second host without another read' {
+        $item = Find-Element 'Text differences'
+        if (!$item -or !(Find-Element "2 of 2 $dot Added line 1")) { return }
+        $diff = $item.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+        $diff.Contains('current from second host') -and !$diff.Contains('live reference after capture') -and
+            !(Find-Element 'Next change' $button).Current.IsEnabled
+    }
     Click 'Back to comparison'
     Click 'Compare contents of config.txt'
     Click 'Compare SHA-256'

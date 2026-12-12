@@ -1,12 +1,8 @@
 use super::*;
-use crate::app::{
-    log_text::TimestampFormat,
-    text_diff::{Difference, Edit},
-};
+use crate::app::{log_text::TimestampFormat, text_diff::Difference};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::borrow::Cow;
 use std::cell::{Ref, RefCell};
-use std::fmt::Write as _;
 use std::sync::Weak;
 use w11term::sftp::{FileTail, FileTextMatch, PermissionReview};
 
@@ -385,18 +381,17 @@ impl Comparison {
                 summary(identical).into()
             }
             Some(Ok(ComparisonOutput::Text(comparison))) => {
-                let diff = &comparison.difference;
-                let side = |edit| match edit {
-                    Edit::Removed => before_line,
-                    Edit::Added => after_line,
-                };
-                let mut sections = Vec::new();
-                let mut text = String::new();
-                if let Some(index) = self.context_index
-                    && let Some(change) = diff.changes.get(index)
-                {
-                    let id = self.id;
-                    let go = move |to| {
+                let id = self.id;
+                comparison_view::Snapshots {
+                    before: &comparison.before,
+                    after: &comparison.after,
+                    difference: &comparison.difference,
+                    labels: (before_line, after_line),
+                    wrap: false,
+                }
+                .changes(
+                    self.context_index,
+                    move |to| {
                         Message::Files(FileAction::ChangeContext(
                             pane,
                             generation,
@@ -404,58 +399,9 @@ impl Comparison {
                             id,
                             Some(to),
                         ))
-                    };
-                    sections.push(KeyedView::new(
-                        "context-heading",
-                        controls::change_navigation(
-                            format!("{} line {}", side(change.edit), change.line),
-                            index,
-                            diff.changes.len(),
-                            go,
-                            context,
-                        ),
-                    ));
-                    text = change.file_context(&comparison.before, &comparison.after);
-                } else {
-                    for change in &diff.changes {
-                        let _ = writeln!(
-                            text,
-                            "{} line {} · {}",
-                            side(change.edit),
-                            change.line,
-                            change.text
-                        );
-                    }
-                }
-                let scroll = ScrollViewer::new()
-                    .max_height(350.0)
-                    .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                    .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                    .content(
-                        TextBlock::new()
-                            .automation_name("Text differences")
-                            .automation_id("sftp-text-differences")
-                            .is_text_selection_enabled(true)
-                            .text(text),
-                    );
-                sections.push(KeyedView::new(
-                    format!("changes-{:?}", self.context_index),
-                    scroll,
-                ));
-                if diff.unaligned {
-                    sections.push(KeyedView::new("unaligned", TextBlock::new()
-                        .text("The changed sections are too large to align. Lines are shown by file.")
-                        .text_wrapping(TextWrapping::Wrap)));
-                }
-                if diff.limited {
-                    sections.push(KeyedView::new(
-                        "limited",
-                        TextBlock::new()
-                            .text("Additional changed lines are omitted.")
-                            .text_wrapping(TextWrapping::Wrap),
-                    ));
-                }
-                StackPanel::new().spacing(6.0).keyed_children(sections)
+                    },
+                    context,
+                )
             }
             Some(Ok(ComparisonOutput::Checksum(_))) => View::empty(),
         };

@@ -23,6 +23,7 @@ use w11term::sftp::{
 mod bookmarks;
 pub(super) mod comparison_archive;
 mod comparison_export;
+mod comparison_view;
 mod destination;
 mod downloads;
 mod editor;
@@ -4853,7 +4854,11 @@ impl TerminalApp {
                 }
                 FolderReport(_, _, serial, folder_report::Action::Text(action)) => {
                     if may_open_dialog
-                        || !matches!(&action, folder_report::text::Action::Export(..))
+                        || matches!(
+                            &action,
+                            folder_report::text::Action::Prepared(..)
+                                | folder_report::text::Action::Exported(..)
+                        )
                     {
                         files.compared_text_action(pane, serial, action, context);
                     }

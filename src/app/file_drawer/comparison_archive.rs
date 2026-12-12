@@ -6,6 +6,7 @@ use w11term::sftp::ComparisonArchive;
 pub enum Action {
     Open,
     Loaded(Arc<()>, Result<Option<Arc<Review>>, String>),
+    Context(Arc<()>, Option<usize>),
     Export(Arc<()>),
     Exported(Arc<()>, Result<Option<PathBuf>, String>),
     Close(Arc<()>),
@@ -29,39 +30,70 @@ impl Review {
         })
     }
 
-    pub(super) fn contents(&self, identical: &str) -> View {
+    pub(super) fn accepts(&self, index: Option<usize>) -> bool {
+        index.is_none_or(|i| i < self.difference.changes.len())
+    }
+
+    pub(super) fn contents(
+        &self,
+        identical: &str,
+        index: Option<usize>,
+        navigate: impl Fn(Option<usize>) -> Message + Clone + 'static,
+        context: &ViewContext<TerminalApp>,
+    ) -> View {
         let label = |text: &str| {
             TextBlock::new()
                 .text(text)
                 .text_wrapping(TextWrapping::Wrap)
         };
-        let changes = if self.difference.changes.is_empty() {
-            label(identical).into()
-        } else {
-            ScrollViewer::new()
-                .max_height(350.0)
-                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                .content(vscode::difference_view(
-                    &self.difference,
-                    "Text differences",
-                    TextWrapping::Wrap,
-                ))
-        };
-        StackPanel::new().spacing(6.0).children((
+        let sources = StackPanel::new().spacing(6.0).children((
             label(self.archive.before().0)
                 .max_lines(3)
                 .text_trimming(TextTrimming::CharacterEllipsis),
             label(self.archive.after().0)
                 .max_lines(3)
                 .text_trimming(TextTrimming::CharacterEllipsis),
-            changes,
-        ))
+        ));
+        if self.difference.changes.is_empty() {
+            return StackPanel::new()
+                .spacing(6.0)
+                .children((sources, label(identical)));
+        }
+        let show = navigate.clone();
+        let toggle = Button::new()
+            .style(ButtonStyle::Subtle)
+            .on_click(context.callback(move |_| show(index.is_none().then_some(0))))
+            .content(if index.is_some() {
+                "All changes"
+            } else {
+                "Show context"
+            });
+        let header = Grid::new()
+            .columns([GridLength::Star(1.0), GridLength::Auto])
+            .children((sources, Border::new().grid_column(1).content(toggle)));
+        let changes = comparison_view::Snapshots {
+            before: self.archive.before().1,
+            after: self.archive.after().1,
+            labels: ("Removed", "Added"),
+            difference: &self.difference,
+            wrap: true,
+        }
+        .changes(index, move |to| navigate(Some(to)), context);
+        StackPanel::new().spacing(6.0).children((header, changes))
     }
 
     fn view(&self, panel: &Panel, context: &ViewContext<TerminalApp>) -> View {
         let ticket = panel.ticket.clone();
+        let view_ticket = ticket.clone();
         StackPanel::new().spacing(6.0).children((
-            self.contents("The saved file snapshots are identical."),
+            self.contents(
+                "The saved file snapshots are identical.",
+                panel.context_index,
+                move |index| {
+                    Message::SavedFileComparison(Action::Context(view_ticket.clone(), index))
+                },
+                context,
+            ),
             Button::new()
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .is_enabled(!panel.saving)
@@ -82,6 +114,7 @@ impl Review {
 pub(in crate::app) struct Panel {
     ticket: Arc<()>,
     review: Option<Result<Arc<Review>, String>>,
+    context_index: Option<usize>,
     saving: bool,
     status: Option<String>,
 }
@@ -123,6 +156,7 @@ impl TerminalApp {
                 self.saved_file_comparison = Some(Panel {
                     ticket: ticket.clone(),
                     review: None,
+                    context_index: None,
                     saving: false,
                     status: None,
                 });
@@ -156,6 +190,16 @@ impl TerminalApp {
                     if panel.review.is_none() {
                         self.close_saved_file_comparison();
                     }
+                }
+            }
+            Action::Context(ticket, index) => {
+                if let Some(panel) = self.saved_file_comparison.as_mut()
+                    && Arc::ptr_eq(&panel.ticket, &ticket)
+                    && !panel.saving
+                    && let Some(Ok(review)) = &panel.review
+                    && review.accepts(index)
+                {
+                    panel.context_index = index;
                 }
             }
             Action::Export(ticket) => {

@@ -233,8 +233,25 @@ try {
     Enter-OpenDialogPath $dialog $archive
     $null = Wait-Until 'open the saved comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-WindowDifference
+    $mark = [char]0x25b6
+    $dot = [char]0xb7
+    Click 'Show context'
+    $null = Wait-Until 'the offline reference includes its unchanged header' {
+        (Find-Element "1 of 3 $dot Removed line 2") -and
+            (Text-In 'Text differences' "1 $dot header [CRLF]") -and
+            (Text-In 'Text differences' "$mark 2 $dot pinned on first host [CRLF]") -and
+            !(Find-Element 'Previous change' $button).Current.IsEnabled
+    }
+    Click 'Next change'
+    $null = Wait-Until 'navigate to the other archived snapshot' {
+        (Find-Element "2 of 3 $dot Added line 2") -and
+            (Text-In 'Text differences' "$mark 2 $dot live on second host [LF]") -and
+            !(Text-In 'Text differences' 'pinned on first host')
+    }
     Click ('Save full differences' + [char]0x2026)
     Save-Comparison 'Save SFTP comparison as text' $offlineReport
+    Click 'All changes'
+    Wait-WindowDifference
     Click 'Close comparison'
     $null = Wait-Until 'the offline comparison closed' { !(Find-Element 'Close comparison' $button) }
     $offlineBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($offlineReport))
