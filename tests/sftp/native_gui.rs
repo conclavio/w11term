@@ -6486,7 +6486,8 @@ Host palette-ssh
     .unwrap();
 
     drive_mixed_gui("openssh-connect-once-ui.ps1", &ssh, state.path());
-    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    // Connect once and Test connection authenticate independently. Only the first opens a shell.
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
     assert_eq!(opens.load(Ordering::Relaxed), 1);
     server.abort();
 }
