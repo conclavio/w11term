@@ -8064,6 +8064,13 @@ impl Component for TerminalApp {
                     self.sync_selection(context);
                     self.invalidator.invalidate();
                 }
+                Shortcut::ToggleTabSidebar => {
+                    let enabled = self.appearance.read().unwrap().interaction.tab_sidebar;
+                    self.update(
+                        Message::Interaction(InteractionField::TabSidebar, !enabled),
+                        context,
+                    );
+                }
                 Shortcut::AlwaysOnTop => {
                     if let Err(error) = self.windows.borrow().toggle_always_on_top() {
                         self.window_error =

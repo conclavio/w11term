@@ -8,7 +8,7 @@ $profiles = Join-Path $State 'profiles.json'
 $config = Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json
 $config.profiles | Add-Member -NotePropertyName 'Last shell' -NotePropertyValue $config.profiles.'Palette PowerShell'
 [IO.File]::WriteAllText($profiles, ($config | ConvertTo-Json -Depth 8))
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"find_tab":"F10","select_tab_1":"F8","next_tab":"F13","previous_tab":"F14"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"find_tab":"F10","select_tab_1":"F8","next_tab":"F13","previous_tab":"F14","toggle_tab_sidebar":"F15","select_tab_2":"F6","select_tab_9":"F9"}}')
 $tab = [System.Windows.Automation.ControlType]::TabItem
 $button = [System.Windows.Automation.ControlType]::Button
 $edit = [System.Windows.Automation.ControlType]::Edit
@@ -153,6 +153,28 @@ try {
     Post-Key 0x101 0x7c
     Wait-Focus $last
     Wait-Header 'Last shell' 'after typing its two-digit position'
+    # Use two tabs of the same profile so switching doesn't restore a different
+    # window size and hide the sidebar as part of the narrow-window fallback.
+    Press-Key 0x78 # F9 selects tab 9.
+    $null = Wait-Until 'PowerShell profile restored' {
+        (Control @('list')).sessions | Where-Object { $_.active -and $_.label -eq 'Palette PowerShell' }
+    }
+    $transform.Resize(1140 * $scale, 410 * $scale)
+    $null = Wait-Until 'wide enough for the sidebar' { $root.Current.BoundingRectangle.Width -gt 1080 * $scale }
+    Press-Key 0x7e
+    $lastRow = "Sidebar tab 9 $([char]0xb7) Palette PowerShell"
+    $firstRow = "Sidebar tab 2 $([char]0xb7) Palette PowerShell"
+    $null = Wait-Until 'sidebar scrolls the ninth tab into view' {
+        $row = Find-Element $lastRow $button -Visible
+        $row -and $row.Current.ItemStatus -eq 'Selected' -and
+            $root.Current.BoundingRectangle.Contains($row.Current.BoundingRectangle) -and
+            !(Find-Element $firstRow $button -Visible)
+    }
+    Press-Key 0x75 # F6 selects tab 2.
+    $null = Wait-Until 'sidebar follows the keyboard back to the second tab' {
+        $row = Find-Element $firstRow $button -Visible
+        $row -and $row.Current.ItemStatus -eq 'Selected' -and !(Find-Element $lastRow $button -Visible)
+    }
     Press-Key 0x77
     Wait-Focus $ssh
     foreach ($ch in 'still-focused'.ToCharArray()) { Post-Key 0x102 ([uint32]$ch) }

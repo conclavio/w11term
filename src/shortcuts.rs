@@ -44,6 +44,7 @@ pub enum Action {
     MovePaneToExistingTab,
     CommandPalette,
     FocusMode,
+    ToggleTabSidebar,
     AlwaysOnTop,
     PanePicker,
     RenameTab,
@@ -260,6 +261,13 @@ pub const BINDINGS: &[Binding] = &[
         CTRL_SHIFT,
     ),
     Binding::new(FocusMode, "focus_mode", "Toggle focus mode", 0, Mods::NONE),
+    Binding::new(
+        ToggleTabSidebar,
+        "toggle_tab_sidebar",
+        "Toggle tab sidebar",
+        0,
+        Mods::NONE,
+    ),
     Binding::new(AlwaysOnTop, "always_on_top", "Always on top", 0, Mods::NONE),
     Binding::new(PanePicker, "pane_picker", "Find pane", 0x50, CTRL_SHIFT),
     Binding::new(RenameTab, "rename_tab", "Rename tab…", 0, Mods::NONE),
@@ -748,7 +756,11 @@ mod tests {
     #[test]
     fn window_presentation_actions_have_optional_window_shortcuts() {
         let mut shortcuts = Shortcuts::default();
-        for (action, chord, key) in [(AlwaysOnTop, "F13", 0x7c), (FocusMode, "F14", 0x7d)] {
+        for (action, chord, key) in [
+            (AlwaysOnTop, "F13", 0x7c),
+            (FocusMode, "F14", 0x7d),
+            (ToggleTabSidebar, "F15", 0x7e),
+        ] {
             assert!(shortcuts.get(action.binding()).is_none());
             shortcuts.set(action, Some(chord.parse().unwrap())).unwrap();
             let keymap = shortcuts.keymap().unwrap();

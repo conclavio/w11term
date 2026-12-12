@@ -216,6 +216,7 @@ pub enum SwitchJump {
 pub enum Shortcut {
     Fullscreen,
     FocusMode,
+    ToggleTabSidebar,
     AlwaysOnTop,
     RememberWindow,
     BeginResize,
@@ -2620,6 +2621,7 @@ impl From<Action> for Shortcut {
             Action::Workspaces => Self::Workspaces,
             Action::CommandPalette => Self::CommandPalette,
             Action::FocusMode => Self::FocusMode,
+            Action::ToggleTabSidebar => Self::ToggleTabSidebar,
             Action::AlwaysOnTop => Self::AlwaysOnTop,
             Action::PanePicker => Self::PanePicker,
             Action::FindTab => Self::FindTab,

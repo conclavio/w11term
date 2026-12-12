@@ -174,6 +174,8 @@ Choose **Settings → Interaction → Tab width** to show more of each title wit
 
 For a longer list of hosts, turn on **Settings → Interaction → Show tab sidebar in wide windows**. The left side shows numbered tabs and the focused pane’s connection or folder when available. Click to switch, right-click for tab actions, or use the magnifier to search. The top strip still supports dragging and closing tabs. The sidebar hides in focus mode and below 1,040 logical pixels of window width (1,560 pixels at 150% scaling). It returns automatically when there’s room.
 
+Use **Show tab sidebar** or **Hide tab sidebar** in the command palette, or click the left chevron to collapse it. These controls save the same preference. You can assign **Toggle tab sidebar** under **Settings → Keyboard** (`toggle_tab_sidebar`, unbound by default).
+
 Long tab titles shorten in the middle so you can still see the host ending or port. When that would make different titles look identical, w11term tries to show the part that differs, such as `…prod-db-01…` and `…prod-db-02…`. Hover over a tab for the full title. **Find tab**, screen readers, and the CLI keep the full name.
 
 When titles match, the strip shows their positions, for example `2 · PowerShell` and `5 · PowerShell`. The numbers follow the tab order and match **Ctrl+Alt+1** through **Ctrl+Alt+9**. They disappear when the titles become distinct. Under **Settings → Interaction → Tab numbers**, choose **Matching titles only** (default), **Always**, or **Never**.

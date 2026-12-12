@@ -141,21 +141,28 @@ mod tests {
         recent.record(&menu("Mute: Off"));
         recent.record(&shortcut(Shortcut::Fullscreen, "Fullscreen: Off"));
         recent.record(&shortcut(Shortcut::FocusMode, "Enter focus mode"));
+        recent.record(&shortcut(
+            Shortcut::ToggleTabSidebar,
+            "Show tab sidebar in wide windows",
+        ));
+        recent.record(&shortcut(Shortcut::ToggleTabSidebar, "Hide tab sidebar"));
         recent.record(&menu("Settings: Off"));
         recent.record(&menu("Mute: On"));
-        assert_eq!(recent.0.len(), 4);
+        assert_eq!(recent.0.len(), 5);
 
         let mut rows = [
             menu("Settings: On"),
             shortcut(Shortcut::Fullscreen, "Fullscreen: On"),
             shortcut(Shortcut::FocusMode, "Exit focus mode"),
+            shortcut(Shortcut::ToggleTabSidebar, "Show tab sidebar"),
             menu("Mute: Off"),
         ];
-        assert_eq!(recent.promote(&mut rows), 3);
+        assert_eq!(recent.promote(&mut rows), 4);
         assert_eq!(
             rows.map(|row| row.label),
             [
                 "Mute: Off",
+                "Show tab sidebar",
                 "Exit focus mode",
                 "Fullscreen: On",
                 "Settings: On"

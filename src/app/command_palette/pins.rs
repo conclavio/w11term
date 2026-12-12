@@ -14,6 +14,9 @@ impl Row {
             CommandId::LongCommands(..) => Some((Kind::Menu, attention::LONG_COMMANDS)),
             CommandId::Shortcut(Shortcut::Fullscreen) => Some((Kind::Action, "fullscreen")),
             CommandId::Shortcut(Shortcut::FocusMode) => Some((Kind::Action, "focus_mode")),
+            CommandId::Shortcut(Shortcut::ToggleTabSidebar) => {
+                Some((Kind::Action, KeyAction::ToggleTabSidebar.binding().id))
+            }
             CommandId::Shortcut(Shortcut::AlwaysOnTop) => Some((Kind::Action, "always_on_top")),
             _ => None,
         }

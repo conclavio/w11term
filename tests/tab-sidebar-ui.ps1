@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"focus_mode":"F14","select_tab_1":"F8"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"focus_mode":"F14","select_tab_1":"F8","command_palette":"F7","toggle_tab_sidebar":"F15"}}')
 $profiles = Join-Path $State 'profiles.json'
 $config = Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json
 $profile = $config.profiles.'palette-ssh'
@@ -88,6 +88,18 @@ try {
     }
     $transform.Resize(1130 * $scale, $height)
     Wait-Selected $remoteRow $remoteName
+    Run-Palette 'Hide tab sidebar    F15'
+    $null = Wait-Until 'palette hides and persists the sidebar choice' {
+        !(Find-Element $remoteRow $button) -and
+            (Get-Content $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json).interaction.tabSidebar -eq $false
+    }
+    Press-Key 0x7e # F15 restores the sidebar
+    Wait-Selected $remoteRow $remoteName
+    Invoke-Button (Find-Element 'Collapse tab sidebar' $button -Visible)
+    $null = Wait-Until 'collapse button hides the sidebar' { !(Find-Element $remoteRow $button) }
+    Run-Palette 'Show tab sidebar    F15'
+    Wait-Selected $remoteRow $remoteName
+    Wait-Focus $ssh
     foreach ($ch in 'sidebar-focus'.ToCharArray()) { Post-Key 0x102 ([uint32]$ch) }
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','12','sidebar-focus')
 } finally {

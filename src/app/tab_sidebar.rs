@@ -6,6 +6,19 @@ use w11term::tabs::Tab;
 const WIDTH: f32 = 240.0;
 const MIN_CONTENT: f64 = 800.0;
 
+fn fits(width: f64) -> bool {
+    width >= MIN_CONTENT + f64::from(WIDTH)
+}
+
+pub(super) fn command_label(enabled: bool, width: f64, focus_mode: bool) -> &'static str {
+    match (enabled, fits(width), focus_mode) {
+        (true, _, _) => "Hide tab sidebar",
+        (false, false, _) => "Show tab sidebar in wide windows",
+        (false, true, true) => "Show tab sidebar outside focus mode",
+        (false, true, false) => "Show tab sidebar",
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub(super) left: Rc<Cell<f32>>,
@@ -16,7 +29,7 @@ pub(super) struct State {
 
 impl State {
     pub(super) fn layout(&self, width: f64, enabled: bool, focus_mode: bool) {
-        let show = enabled && !focus_mode && width >= MIN_CONTENT + f64::from(WIDTH);
+        let show = enabled && !focus_mode && fits(width);
         self.left.set(if show { WIDTH } else { 0.0 });
         if !show && self.selected.take().is_some() {
             self.captions.take();
@@ -170,8 +183,18 @@ impl<'a> Rows<'a> {
                             .menu(app.tab_header_menu(group, &row.tab.value.page, windows)),
                     )
                 });
+        let collapse_tip = app
+            .appearance
+            .read()
+            .unwrap()
+            .shortcuts
+            .get(KeyAction::ToggleTabSidebar.binding())
+            .map_or_else(
+                || "Hide tab sidebar".to_owned(),
+                |chord| format!("Hide tab sidebar ({chord})"),
+            );
         let heading = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .children((
                 TextBlock::new()
                     .margin(8.0)
@@ -182,6 +205,13 @@ impl<'a> Rows<'a> {
                     .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::FindTab)))
                     .content(FontIcon::new().glyph("\u{e721}"))
                     .tooltip_with(title_tools::below("Find tab")),
+                title_tools::button("Collapse tab sidebar")
+                    .grid_column(2)
+                    .on_click(
+                        ctx.callback(|_| Message::Interaction(InteractionField::TabSidebar, false)),
+                    )
+                    .content(FontIcon::new().glyph("\u{e76b}"))
+                    .tooltip_with(title_tools::below(collapse_tip)),
             ));
         Border::new()
             .grid_row(1)
@@ -207,6 +237,20 @@ impl<'a> Rows<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_palette_explains_when_showing_the_sidebar_will_take_effect() {
+        assert_eq!(command_label(false, 1040.0, false), "Show tab sidebar");
+        assert_eq!(
+            command_label(false, 1039.0, false),
+            "Show tab sidebar in wide windows"
+        );
+        assert_eq!(
+            command_label(false, 1040.0, true),
+            "Show tab sidebar outside focus mode"
+        );
+        assert_eq!(command_label(true, 800.0, true), "Hide tab sidebar");
+    }
 
     #[test]
     fn sidebar_runs_in_logical_units_and_releases_the_space_and_selection_when_hidden() {

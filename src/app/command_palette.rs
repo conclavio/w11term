@@ -1447,6 +1447,15 @@ impl TerminalApp {
                 .map(|chord| chord.to_string())
                 .unwrap_or_default();
             match shortcut {
+                Shortcut::ToggleTabSidebar => {
+                    row.label = tab_sidebar::command_label(
+                        appearance.interaction.tab_sidebar,
+                        self.width,
+                        self.windows.borrow().focus_mode(),
+                    )
+                    .into();
+                    row.enabled = true;
+                }
                 Shortcut::TestConnection(_) => {
                     row.id =
                         CommandId::Shortcut(Shortcut::TestConnection(self.active_profile_editor()));
