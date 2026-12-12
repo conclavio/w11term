@@ -2648,6 +2648,14 @@ async fn native_pointer_shape_is_scoped_to_the_hovered_ssh_pane() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks the Health comparison toolbar and scrolling at the minimum sidebar width"]
+async fn native_narrow_diagnostic_header_leaves_the_watch_results_reachable() {
+    let state = tempfile::tempdir().unwrap();
+    openrouter_ui::write_watch_review_archive(&state.path().join("comparison.json"));
+    drive_gui("narrow-watch-header-ui.ps1", state.path());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "watches SSH output and silence in the background alongside real PowerShell"]
 async fn native_output_alerts_are_one_shot_and_never_steal_focus() {
     let (Source::Ssh(ssh), remote, shells, server) = fixture_server(false).await else {

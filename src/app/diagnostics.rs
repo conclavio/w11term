@@ -560,38 +560,47 @@ pub(super) fn header_with_action(
     back: Option<(&str, Callback<()>)>,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
-    let close = Button::new().automation_name(close_name).on_click(close);
-    let actions = if let Some(action) = action {
-        StackPanel::new()
-            .grid_column(2)
-            .orientation(Orientation::Horizontal)
-            .spacing(4.0)
-            .children((action, close.content("Close")))
-    } else {
-        close.grid_column(2).content("Close")
-    };
     let (back_name, back) = back.unwrap_or_else(|| {
         (
             "Return to diagnostics overview",
             ctx.callback(|_| Message::Diagnostics(Action::Open)),
         )
     });
-    Grid::new()
-        .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
-        .column_spacing(8.0)
+    // A long comparison toolbar can consume both Auto columns and leave
+    // the wrapping title with zero width. Its height then starves the report.
+    let nav = |name: &str, glyph: &str, callback: Callback<()>| {
+        title_tools::button(name)
+            .width(32.0)
+            .height(32.0)
+            .on_click(callback)
+            .content(
+                FontIcon::new()
+                    .glyph(glyph)
+                    .tooltip_with(title_tools::below(name)),
+            )
+    };
+    let heading = Grid::new()
+        .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+        .column_spacing(4.0)
         .children((
-            Button::new()
-                .automation_name(back_name)
-                .on_click(back)
-                .content("Back"),
+            nav(back_name, "\u{e72b}", back),
             TextBlock::new()
                 .grid_column(1)
                 .vertical_alignment(VerticalAlignment::Center)
                 .text(title)
                 .font_size(18.0)
-                .text_wrapping(TextWrapping::Wrap),
-            actions,
-        ))
+                .text_wrapping(TextWrapping::Wrap)
+                .max_lines(2)
+                .text_trimming(TextTrimming::CharacterEllipsis)
+                .tooltip_with(title_tools::below(title)),
+            Border::new()
+                .grid_column(2)
+                .content(nav(close_name, "\u{e8bb}", close)),
+        ));
+    match action {
+        Some(action) => StackPanel::new().spacing(4.0).children((heading, action)),
+        None => heading,
+    }
 }
 
 impl TerminalApp {

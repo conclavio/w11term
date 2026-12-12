@@ -41,7 +41,7 @@ async fn native_openrouter_requires_an_explicit_review_and_never_submits_the_rep
     ssh_server.abort();
 }
 
-fn write_watch_review_archive(path: &Path) {
+pub(super) fn write_watch_review_archive(path: &Path) {
     use chrono::DateTime;
     use std::sync::Arc;
     use w11term::ssh::health::{
