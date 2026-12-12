@@ -1015,7 +1015,7 @@ Choose **Settings → Keyboard** to edit shortcuts for panes, tabs, the command 
 | Zoom pane or restore layout | Ctrl+Alt+Shift+Z |
 | Close focused pane | Ctrl+Alt+Shift+W |
 
-Open **+ → New Profile…**, enter a profile name, host, port and user, then choose **Authentication**. Any key or certificate fields appear directly under that choice. Choose **Save** beside the name to add the profile without contacting the server. The editor stays open for further changes. **Save and connect** saves the profile and opens the SSH session. A duplicate name is rejected.
+Open **+ → New Profile…** and start typing the profile name. Press Tab to move through the form, enter the host, port and user, then choose **Authentication**. Any key or certificate fields appear directly under that choice. Choose **Save** beside the name to add the profile without contacting the server. The editor stays open for further changes. **Save and connect** saves the profile and opens the SSH session. A duplicate name is rejected.
 
 You can paste `play@conclav.io:6792`, an `ssh://` URL or a command such as `ssh -p 2222 -i "C:\Work Keys\id" ops@build` into **Host** on a new profile. Review the destination and choose **Fill fields**. This replaces Host, User and Port (22 if omitted). A supplied identity selects private key authentication and clears any previous certificate. Without an identity, the authentication choice stays as entered. The command is never executed. Supported options are `-l`, `-p`, `-i`, `-J`, `-o IdentityFile=…` and `-o ProxyJump=…`.
 

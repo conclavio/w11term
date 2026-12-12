@@ -121,12 +121,12 @@ impl ProfileDraft {
     pub(super) fn presentation_changed(&mut self) {
         self.saved = false;
         self.error = None;
-        self.problem = None;
+        self.reveal = None;
     }
 
     pub(super) fn clear_feedback(&mut self) {
         self.error = None;
-        self.problem = None;
+        self.reveal = None;
         self.tested = None;
         self.expanded.remove(&profile_form::Section::TestRoute);
         self.testing = None;

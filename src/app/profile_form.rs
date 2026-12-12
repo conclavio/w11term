@@ -79,7 +79,7 @@ impl std::fmt::Display for Invalid {
 }
 
 #[derive(Clone)]
-pub(super) struct Problem {
+pub(super) struct FieldTarget {
     field: Field,
     input: ElementRef<TextBox>,
     token: Arc<()>,
@@ -92,6 +92,16 @@ pub enum Reveal {
 }
 
 impl ProfileDraft {
+    fn target_field(&mut self, field: Field) -> Arc<()> {
+        let token = Arc::new(());
+        self.reveal = Some(FieldTarget {
+            field,
+            input: ElementRef::new(),
+            token: token.clone(),
+        });
+        token
+    }
+
     pub(super) fn report_problem(
         &mut self,
         id: TabId,
@@ -99,18 +109,13 @@ impl ProfileDraft {
         context: &ComponentContext<TerminalApp>,
     ) {
         self.error = Some(format!("{error:#}"));
-        self.problem = None;
+        self.reveal = None;
         if let Some(&Invalid { field, .. }) = error.downcast_ref::<Invalid>() {
             let opening = field
                 .section()
                 .is_some_and(|section| self.expanded.insert(section));
-            let token = Arc::new(());
-            self.problem = Some(Problem {
-                field,
-                input: ElementRef::new(),
-                token: token.clone(),
-            });
-            context.sender().send(Message::RevealProfileProblem(
+            let token = self.target_field(field);
+            context.sender().send(Message::RevealProfileField(
                 id,
                 token.clone(),
                 Reveal::Focus(0),
@@ -120,7 +125,7 @@ impl ProfileDraft {
                 // Repeat just the scroll once the opening animation has settled.
                 context.spawn_background(move |_| {
                     std::thread::sleep(Duration::from_millis(350));
-                    Message::RevealProfileProblem(id, token, Reveal::Scroll)
+                    Message::RevealProfileField(id, token, Reveal::Scroll)
                 });
             }
         }
@@ -128,37 +133,37 @@ impl ProfileDraft {
 
     pub(super) fn cancel_reveal(&mut self, section: Section) {
         if self
-            .problem
+            .reveal
             .as_ref()
             .is_some_and(|p| p.field.section() == Some(section))
         {
-            self.problem = None;
+            self.reveal = None;
         }
     }
 
-    pub(super) fn reveal_problem(
+    pub(super) fn reveal_field(
         &self,
         id: TabId,
         token: Arc<()>,
         reveal: Reveal,
         context: &ComponentContext<TerminalApp>,
     ) {
-        let Some(problem) = self.problem.as_ref().filter(|p| {
+        let Some(target) = self.reveal.as_ref().filter(|p| {
             Arc::ptr_eq(&p.token, &token)
                 && p.field.section().is_none_or(|s| self.expanded.contains(&s))
         }) else {
             return;
         };
         // Expanding a section and publishing its native controls can take separate renders.
-        let _ = problem.input.request_bring_into_view();
+        let _ = target.input.request_bring_into_view();
         let Reveal::Focus(attempt) = reveal else {
             return;
         };
         let sender = context.sender();
         let retry = token.clone();
-        let queued = problem.input.request_focus_result(move |result| {
+        let queued = target.input.request_focus_result(move |result| {
             if attempt < 4 && !result.unwrap_or(false) {
-                sender.send(Message::RevealProfileProblem(
+                sender.send(Message::RevealProfileField(
                     id,
                     retry.clone(),
                     Reveal::Focus(attempt + 1),
@@ -168,13 +173,13 @@ impl ProfileDraft {
         if !queued && attempt < 4 {
             context.spawn_background(move |_| {
                 std::thread::sleep(Duration::from_millis(20));
-                Message::RevealProfileProblem(id, token, Reveal::Focus(attempt + 1))
+                Message::RevealProfileField(id, token, Reveal::Focus(attempt + 1))
             });
         }
     }
 
-    fn problem_input(&self, field: Field) -> Option<&ElementRef<TextBox>> {
-        self.problem
+    fn target_input(&self, field: Field) -> Option<&ElementRef<TextBox>> {
+        self.reveal
             .as_ref()
             .filter(|p| p.field == field)
             .map(|p| &p.input)
@@ -182,7 +187,7 @@ impl ProfileDraft {
 
     fn input_for(&self, field: Field) -> TextBox {
         let input = TextBox::new();
-        if let Some(reference) = self.problem_input(field) {
+        if let Some(reference) = self.target_input(field) {
             input.element_ref(reference)
         } else {
             input
@@ -210,6 +215,26 @@ impl ProfileDraft {
 }
 
 impl TerminalApp {
+    pub(super) fn open_blank_profile(&mut self, from_menu: bool, context: &ComponentContext<Self>) {
+        let mut draft = ProfileDraft::default();
+        let token = draft.target_field(Field::Name);
+        self.open_profile_draft(draft, context);
+        let Some(id) = self.tabs.active_id() else {
+            return;
+        };
+        let focus = move || Message::RevealProfileField(id, token, Reveal::Focus(0));
+        if from_menu {
+            // MenuFlyout restores focus to the + button as it closes. Edits,
+            // validation and tab changes invalidate this field's token.
+            context.spawn_background(move |_| {
+                std::thread::sleep(Duration::from_millis(200));
+                focus()
+            });
+        } else {
+            context.sender().send(focus());
+        }
+    }
+
     pub(super) fn profile_form(
         &self,
         id: TabId,
@@ -496,7 +521,7 @@ impl Form<'_> {
             fields.push(KeyedView::new(
                 "agent-key",
                 agent_key_picker::field(
-                    draft.problem_input(Field::AgentFingerprint).cloned(),
+                    draft.target_input(Field::AgentFingerprint).cloned(),
                     "SSH agent key fingerprint",
                     &draft.agent_fingerprint,
                     &draft.agent_pipe,
@@ -919,6 +944,23 @@ impl Form<'_> {
 mod tests {
     use super::*;
     use profile_jumps::Edit;
+
+    #[test]
+    fn opening_focus_is_not_an_error_and_yields_to_edits_and_validation() {
+        let mut draft = ProfileDraft::default();
+        for field in [Field::Name, Field::Host] {
+            draft.target_field(Field::Name);
+            assert!(draft.error.is_none());
+            assert!(draft.target_input(Field::Name).is_some());
+            draft.edit(field, "server".to_owned());
+            assert!(draft.reveal.is_none());
+        }
+        let opening = draft.target_field(Field::Name);
+        let replacement = draft.target_field(Field::User);
+        assert!(!Arc::ptr_eq(&opening, &replacement));
+        assert!(draft.target_input(Field::Name).is_none());
+        assert!(draft.target_input(Field::User).is_some());
+    }
 
     #[test]
     fn invalid_settings_point_to_the_field_in_the_correct_section() {
