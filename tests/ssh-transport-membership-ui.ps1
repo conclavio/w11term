@@ -49,6 +49,11 @@ try {
     $independent = Wait-Transport $other "$other"
     if ($independent.id -eq $shared.id) { throw 'Opening the same profile should use its own transport' }
     Wait-Focus $child
+    Open-PickerQuery 'ssh:here ^test@127.0.0.1'
+    $null = Wait-Until 'Find pane excludes the independent login at the same address' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 2 -and @($rows | Where-Object { $_ -match 'Tab 1 / pane [12]' }).Count -eq 2
+    }
     $generation = (Get-Pane $original).connection_generation
     $null = Control @('disconnect-ssh-shell','--pane',"$original",'--connection-generation',"$generation")
     $exit = Wait-Until 'the original pane disconnected and lost its transport' {
@@ -56,6 +61,13 @@ try {
         if ($pane.restart_token -and !$pane.ssh_transport_id -and !(Inspect-Transport $original)) { $pane.restart_token }
     }
     if ((Wait-Transport $child "$child").id -ne $shared.id) { throw 'Disconnect changed the child transport' }
+    $null = Wait-Until 'the open picker drops the disconnected pane without another keystroke' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -match 'Tab 1 / pane 2'
+    }
+    Press-Key 27
+    $null = Wait-Until 'Escape dismisses the scoped search' { !(Find-Element 'Find pane') }
+    Wait-Focus $child
     $null = Wait-Until 'the still-focused inspector drops the retired member' {
         (Find-Element "SSH transport   #$($shared.id)") -and (Find-Element 'Other panes   None')
     }
@@ -102,6 +114,20 @@ try {
     if ((Wait-Transport $newTab ((@($child, $newTab) | Sort-Object) -join ',')).id -ne $shared.id) {
         throw 'Closing the source pane replaced the shared login'
     }
+    Open-PickerQuery 'ssh:here'
+    $null = Wait-Until 'the separate tab and the remaining split share the login' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 2 -and $rows[0] -match 'Tab 1 / pane 2' -and $rows[1] -match 'Tab 3 / pane 1'
+    }
+    Press-Key 13
+    Wait-Focus $child
+    Open-PickerQuery 'ssh:here ^tab\ 3$'
+    $null = Wait-Until 'the login filter combines with an exact tab term' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -match 'Tab 3 / pane 1'
+    }
+    Press-Key 13
+    Wait-Focus $newTab
     $null = Control @('send-text','--pane',"$newTab",'--no-paste','tab-still-live/')
     $null = Control @('wait-for-text','--pane',"$newTab",'--timeout','15','tab-still-live/')
     $current = $newTab
