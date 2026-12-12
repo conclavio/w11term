@@ -36,6 +36,7 @@ pub enum PaneAction {
     Zoom,
     Restore,
     Rename,
+    CopyAddress,
     Alerts,
 }
 
@@ -57,7 +58,10 @@ impl Target {
             PaneAction::Restore if self.zoomed(tabs) => {
                 tabs.set_zoom(self.leaf, false);
             }
-            PaneAction::Restore | PaneAction::Rename | PaneAction::Alerts => return false,
+            PaneAction::Restore
+            | PaneAction::Rename
+            | PaneAction::CopyAddress
+            | PaneAction::Alerts => return false,
         }
         tabs.select(self.leaf)
     }
@@ -177,6 +181,7 @@ impl TerminalApp {
         }
         match action {
             PaneAction::Rename => self.rename_listed_pane(target.group, target.leaf, target.pane),
+            PaneAction::CopyAddress => self.copy_listed_ssh_address(target.leaf),
             PaneAction::Alerts => self.update(attention::open_pane(target.pane), context),
             _ if target.select(&mut self.tabs, action) => {
                 self.sync_selection(context);
@@ -718,6 +723,7 @@ impl State {
                         "Zoom pane" => PaneAction::Zoom,
                         "Restore panes" => PaneAction::Restore,
                         RENAME_PANE => PaneAction::Rename,
+                        live_profile::COPY_ADDRESS => PaneAction::CopyAddress,
                         label if label == alerts => PaneAction::Alerts,
                         _ => return Message::ControlIdle,
                     };
@@ -725,17 +731,18 @@ impl State {
                 })
             })
             .clone();
-        let menu = Menu::new(
-            [
-                MenuItem::item(
-                    "zoom-pane",
-                    if zoomed { "Restore panes" } else { "Zoom pane" },
-                ),
-                MenuItem::item("rename-pane", RENAME_PANE),
-                MenuItem::item("pane-alerts", alerts),
-            ],
-            binding,
-        );
+        let mut items = vec![
+            MenuItem::item(
+                "zoom-pane",
+                if zoomed { "Restore panes" } else { "Zoom pane" },
+            ),
+            MenuItem::item("rename-pane", RENAME_PANE),
+        ];
+        if live.quick_connect_address().is_some() {
+            items.push(MenuItem::item("copy-address", live_profile::COPY_ADDRESS));
+        }
+        items.push(MenuItem::item("pane-alerts", alerts));
+        let menu = Menu::new(items, binding);
         Some(KeyedView::new(
             format!("pane-{leaf}"),
             button

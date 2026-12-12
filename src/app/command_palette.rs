@@ -1167,7 +1167,7 @@ impl TerminalApp {
         }
         rows.push(Row {
             id: CommandId::CopySshAddress(origin),
-            label: "Copy SSH address".into(),
+            label: live_profile::COPY_ADDRESS.into(),
             chord: String::new(),
             enabled: self.copyable_ssh_address(origin).is_some(),
         });

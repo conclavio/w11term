@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 . (Join-Path $PSScriptRoot 'support/cursor-cell.ps1')
 . (Join-Path $PSScriptRoot 'support/tab-context.ps1')
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'sidebar-copy.txt'
 $keymap.interaction = @{tabSidebar=$true; restoreWindowOnTabSwitch=$false}
 $keymap.shortcuts.fit_tab_sidebar = 'F19'
 $keymap.shortcuts.expand_sidebar_tabs = 'F20'
@@ -106,7 +107,15 @@ try {
     $row = Wait-SidebarPane $remote 'Production' ''
     $null = Wait-SidebarPane $localPane 'Palette PowerShell' 'Last focused, zoomed'
     if ($row.Current.HelpText -notlike '*127.0.0.1*') { throw 'Missing SSH destination on renamed pane' }
+    $peer = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
+    $address = "$($peer.user)@$($peer.host):$($peer.port)"
+    Invoke-Button (Open-Context $row.Current.Name 'Copy SSH address' -SidebarButton)
+    $null = Wait-Until 'copy the hidden SSH destination from its renamed row' {
+        (Read-ClipboardFixture) -ceq $address
+    }
     Wait-Focus $other
+    $null = Wait-SidebarPane $localPane 'Palette PowerShell' 'Last focused, zoomed'
+    $row = Wait-SidebarPane $remote 'Production' ''
     Invoke-Button $row
     Wait-Focus $remote
     $null = Wait-SidebarPane $remote 'Production' 'Selected, zoomed'

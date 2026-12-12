@@ -184,6 +184,8 @@ Open **Tabs** at the top of the sidebar to change its width, **Expand all split 
 
 Expand a split tab with its chevron to see each pane’s name and destination in layout order. You can inspect a background tab without leaving the current shell. Select a pane to focus it directly. Right-click a pane and choose **Zoom pane** to fill the tab with it, even from a background tab. Selecting another pane keeps it zoomed. Choose **Restore panes** on the zoomed row to return to the split layout. Use **Rename pane…** on any row to label a shell without switching to it. **Use default** clears that label. Collapsing the list leaves the split layout alone.
 
+Right-click an SSH pane and choose **Copy SSH address** to copy its Quick Connect destination, including any nondefault port. This works even when another pane is zoomed or another tab is active. It leaves both focus and zoom alone.
+
 Use **Show tab sidebar** or **Hide tab sidebar** in the command palette, or click the left chevron to collapse it. These controls save the same preference. You can assign **Toggle tab sidebar** under **Settings → Keyboard** (`toggle_tab_sidebar`, unbound by default).
 
 Drag the right edge of the tab sidebar to resize it. Release the divider to save the width for future windows. While the sidebar is visible, use **Widen tab sidebar** or **Narrow tab sidebar** in the command palette. Each step is 48 logical pixels. **Reset tab sidebar width** restores the default of 240. You can assign shortcuts to all three actions under **Settings → Keyboard**. The saved width ranges from 192 to 480 logical pixels. A smaller window temporarily limits the width to leave at least 800 for the workspace.

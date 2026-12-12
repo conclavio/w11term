@@ -3,6 +3,16 @@ use clipboard_paste::Origin;
 use w11term::workspace::{SavedSource, SshStartup};
 
 pub(super) const SAVE: &str = "Save SSH connection as profile…";
+pub(super) const COPY_ADDRESS: &str = "Copy SSH address";
+
+impl LiveTab {
+    pub(super) fn quick_connect_address(&self) -> Option<String> {
+        match &self.source {
+            Source::Ssh(ssh) => quick_connect_address(ssh),
+            _ => None,
+        }
+    }
+}
 
 pub(super) fn quick_connect_address(ssh: &SshOptions) -> Option<String> {
     let text = profile_query::address(ssh);
@@ -50,10 +60,21 @@ impl TerminalApp {
         let Page::Terminal(live) = &self.tabs.active()?.page else {
             return None;
         };
-        let Source::Ssh(ssh) = &live.source else {
-            return None;
-        };
-        quick_connect_address(ssh)
+        live.quick_connect_address()
+    }
+
+    pub(super) fn copy_listed_ssh_address(&mut self, leaf: TabId) {
+        if self.clipboard.is_open() {
+            return;
+        }
+        if let Some(AppTab {
+            page: Page::Terminal(live),
+            ..
+        }) = self.tabs.get(leaf)
+            && let Some(address) = live.quick_connect_address()
+        {
+            self.write_ssh_address(&address);
+        }
     }
 
     pub(super) fn copy_ssh_address(&mut self, origin: Option<Origin>) {
