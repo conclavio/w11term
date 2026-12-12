@@ -54,6 +54,7 @@ mod agent_key_picker;
 mod attention;
 mod bulk_tab_close;
 mod clipboard_paste;
+mod close_review;
 mod command_history;
 mod config_import;
 mod control_resize;
@@ -1614,7 +1615,7 @@ pub struct TerminalApp {
     remote_text_reveal: Option<u64>,
     title_editor: Option<tab_title::Editor>,
     disconnect_review: Option<Arc<disconnect_ssh::Review>>,
-    bulk_close_review: Option<Arc<bulk_tab_close::Review>>,
+    close_review: Option<Arc<close_review::Review>>,
     offline_copies: Option<file_drawer::recent_copies::Panel>,
     saved_file_comparison: Option<file_drawer::comparison_archive::Panel>,
     saved_folder_comparison: Option<file_drawer::folder_report::saved::Panel>,
@@ -1756,7 +1757,7 @@ pub enum Message {
     TabHeaderMenu(TabId, String),
     SetTabColor(TabId, Option<TabColor>),
     CloseTabs(bulk_tab_close::Offer),
-    BulkCloseReviewed(Arc<bulk_tab_close::Review>, ContentDialogResult),
+    CloseReviewed(Arc<close_review::Review>, ContentDialogResult),
     WindowTick,
     WindowTargetsChanged,
     WindowSearchChanged,
@@ -2075,7 +2076,7 @@ impl TerminalApp {
             && self.saved_folder_comparison.is_none()
             && self.title_editor.is_none()
             && self.disconnect_review.is_none()
-            && self.bulk_close_review.is_none()
+            && self.close_review.is_none()
             && !self.clipboard.is_open()
             && match self.tabs.active().map(|tab| &tab.page) {
                 Some(Page::Terminal(tab)) => {
@@ -2142,7 +2143,7 @@ impl TerminalApp {
             self.title_editor = None;
             self.disconnect_review = None;
             if active {
-                self.bulk_close_review = None;
+                self.close_review = None;
                 self.offline_copies = None;
                 self.saved_file_comparison = None;
                 self.saved_folder_comparison = None;
@@ -2169,7 +2170,7 @@ impl TerminalApp {
             prompt_id.is_some()
                 || self.title_editor.is_some()
                 || self.disconnect_review.is_some()
-                || self.bulk_close_review.is_some()
+                || self.close_review.is_some()
                 || editing_files
                 || self.offline_copies.is_some()
                 || self.saved_file_comparison.is_some()
@@ -3531,7 +3532,7 @@ impl TerminalApp {
         self.watch_forward_panel(context);
         self.title_editor = None;
         self.disconnect_review = None;
-        self.bulk_close_review = None;
+        self.close_review = None;
         self.cancel_inactive_entry_dialog();
         self.close_copy_mode();
         self.close_hints();
@@ -3702,7 +3703,7 @@ impl TerminalApp {
             self.tabs.layout_for(id),
             Some(w11term::pane_layout::Layout::Split { .. })
         ) {
-            self.close_user_tab(id, context);
+            self.close_tab_with_history(id, context);
             return;
         }
         let selected = self.tabs.active_id() == Some(id);
@@ -3767,6 +3768,10 @@ impl TerminalApp {
                 "Use the window controls to close its last tab"
             );
         }
+        anyhow::ensure!(
+            self.tabs.get(id).and_then(AppTab::at_risk_draft).is_none(),
+            "This pane has an unsaved SFTP draft. Resume it in Files and save or discard it before closing."
+        );
         self.close_pane_entry(id, context);
         Ok(serde_json::json!({"pane":pane,"tab_closed":tab_closed}))
     }
@@ -6050,7 +6055,7 @@ impl Component for TerminalApp {
             remote_text_reveal: None,
             title_editor: None,
             disconnect_review: None,
-            bulk_close_review: None,
+            close_review: None,
             offline_copies: None,
             saved_file_comparison: None,
             saved_folder_comparison: None,
@@ -6448,8 +6453,8 @@ impl Component for TerminalApp {
                 }
             }
             Message::CloseTabs(offer) => self.close_tabs_from_offer(offer, context),
-            Message::BulkCloseReviewed(review, result) => {
-                self.finish_bulk_close(review, result, context)
+            Message::CloseReviewed(review, result) => {
+                self.finish_reviewed_close(review, result, context)
             }
             Message::WindowTick => self.window_tick(context),
             Message::WindowTargetsChanged => {
@@ -7708,7 +7713,7 @@ impl Component for TerminalApp {
             }
             Message::ClosePane => {
                 if let Some(id) = self.tabs.active_id() {
-                    self.close_pane_entry(id, context);
+                    self.close_user_pane(id, context);
                 }
             }
             Message::SplitPane(axis, profile) => self.split_pane(axis, profile, context),
@@ -8619,7 +8624,7 @@ impl Component for TerminalApp {
                     && let Some(test) = &mut draft.testing
                 {
                     test.sync();
-                    if active && test.prompt.is_some() && self.bulk_close_review.take().is_some() {
+                    if active && test.prompt.is_some() && self.close_review.take().is_some() {
                         self.keyboard.set_modal(false);
                     }
                 }
@@ -8844,7 +8849,7 @@ impl Component for TerminalApp {
             && self.hints.borrow().is_none()
             && self.title_editor.is_none()
             && self.disconnect_review.is_none()
-            && self.bulk_close_review.is_none()
+            && self.close_review.is_none()
             && !self.clipboard.is_open()
             && let (Some(parent), Some(bounds)) = (crate::input::window(), self.focused_pane_rect())
         {
@@ -9090,8 +9095,8 @@ impl Component for TerminalApp {
         if let Some(dialog) = self.disconnect_dialog(context) {
             views.push(KeyedView::new("disconnect-ssh-shell", dialog));
         }
-        if let Some(review) = &self.bulk_close_review {
-            views.push(KeyedView::new("bulk-close-review", review.dialog(context)));
+        if let Some(review) = &self.close_review {
+            views.push(KeyedView::new("close-review", review.dialog(context)));
         }
         if let Some(dialog) = self.paste_dialog(context) {
             views.push(dialog);
@@ -9115,7 +9120,7 @@ impl Component for TerminalApp {
         }) = self.tabs.active()
             && self.title_editor.is_none()
             && self.disconnect_review.is_none()
-            && self.bulk_close_review.is_none()
+            && self.close_review.is_none()
             && tab.session.frames.load().prompt.is_none()
             && let Source::Ssh(ssh) = &tab.source
             && let Some(dialog) = tab.files.entry_dialog(

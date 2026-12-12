@@ -130,7 +130,16 @@ try {
     $null = Wait-Until 'drawer closed with the pending file' { !(Find-Element 'Resume draft' $button) }
     $null = Control @('focus-pane','--pane',"$localPane")
     Wait-Focus $localPane
-    Run-Palette 'Settings'
+    $refused = & $Cli --pid $app.Id close-pane --pane "$remote" | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $refused.ok -or $refused.error -notlike '*unsaved SFTP draft*') {
+        throw 'Control close-pane did not protect the hidden draft'
+    }
+    Wait-Focus $localPane
+    Click 'Close Tab'
+    $null = Wait-Until 'tab close includes the hidden SSH draft' { Find-Element 'Discard and close' $button }
+    Click 'Cancel'
+    Wait-Focus $localPane
+    Run-PaletteAfterDialog 'Settings'
     $tab = [System.Windows.Automation.ControlType]::TabItem
     $null = Wait-Until 'a second target with no draft' { Find-Element 'Settings' $tab }
     $anchor = (Control @('open','--profile','Palette PowerShell','--activate')).pane
@@ -319,6 +328,24 @@ try {
     Wait-Focus $localPane
     Type-Line 'if ($editorPid -eq $PID) { "ps-edit-" + "still-alive" }'
     $null = Control @('wait-for-text','--pane',"$localPane",'--timeout','15','ps-edit-still-alive')
+
+    # Closing the SSH split with explicit consent must leave PowerShell alive
+    # and never create the unsaved remote file.
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    Run-Palette 'Open files here'
+    Invoke-SftpFolderAction $newTextFile
+    $field = Wait-Until 'new draft to discard' { By-Id 'sftp-editor-filename' }
+    $field.GetCurrentPattern($getValue).SetValue('discard-me.txt')
+    Click 'Close editor'
+    $null = Wait-Until 'pending named draft' { (Find-Element 'Resume draft' $button) -and !(By-Id 'sftp-editor-text') }
+    Run-PaletteAfterDialog 'Close pane    Ctrl+Alt+Shift+W'
+    Click 'Discard and close'
+    Wait-Focus $localPane
+    $remaining = @((Control @('list')).sessions)
+    if ($remaining.Count -ne 1 -or $remaining[0].id -ne $localPane -or [IO.File]::Exists((Join-Path $folder 'discard-me.txt'))) {
+        throw 'Discarding an SSH draft changed the wrong pane or wrote the file'
+    }
 } finally {
     Close-FixtureApp $app
 }

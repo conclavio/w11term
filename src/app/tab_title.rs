@@ -441,7 +441,7 @@ impl TerminalApp {
                 || live.files.entry_dialog_open()
         };
         if self.clipboard.is_open()
-            || self.bulk_close_review.is_some()
+            || self.close_review.is_some()
             || self.offline_copies.is_some()
             || matches!(self.tabs.active().map(|tab| &tab.page), Some(Page::Terminal(active)) if blocked(active))
         {

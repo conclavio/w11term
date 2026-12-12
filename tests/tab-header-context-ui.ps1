@@ -18,8 +18,10 @@ foreach ($label in 'Left shell','Keep shell','Right shell','Pinned shell') {
 
 . (Join-Path $PSScriptRoot 'support/tab-context.ps1')
 
+# Debug builds use the console subsystem. Hide the startup console so its
+# Windows Terminal window cannot cover the independently activated WinUI tabs.
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile',
-    'palette-ssh', '--cols', '115', '--rows', '26') -WindowStyle Normal -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+    'palette-ssh', '--cols', '115', '--rows', '26') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }

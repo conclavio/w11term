@@ -282,7 +282,7 @@ Use **Copy login report** or **Save login report…** to share the captured resu
 
 Use **Review failed logins** to see which failures from the report can still be retried. Confirm to reconnect the listed panes through the roster's login queue. If a pane has already reconnected or the eligible hosts change, review the remaining hosts again.
 
-Choose **Close ended SSH panes…** to review and close checked, visible panes whose connection has ended. Closing discards their scrollback. Panes in pinned tabs stay open, and a pane that reconnects before confirmation is kept. The command palette offers **Review close for ended SSH panes**.
+Choose **Close ended SSH panes…** to review and close checked, visible panes whose connection has ended. Closing discards their scrollback. Panes in pinned tabs, panes with unsaved SFTP drafts and panes that reconnect before confirmation stay open. The command palette offers **Review close for ended SSH panes**.
 
 Choose **Open next SSH prompt** to open the first pending host-key or sign-in prompt in the displayed roster. The button shows how many visible hosts are waiting and follows the roster filters and sort order. Select the group tab to return to the roster.
 
@@ -523,6 +523,8 @@ Assign **Rename tab…**, **Rename focused pane…**, or **Rename window…** un
 Choose **Close tabs to the left**, **Close tabs to the right** or **Close other tabs** from the More menu or command palette to close tabs around your selection. From a tab's right-click menu, these commands use the clicked tab. All pinned tabs stay open. Focus stays on the selected tab if it survives and moves to the clicked tab if the selection closes. Closed terminal layouts enter the usual reopen history, with the rightmost eligible tab reopening first.
 
 If a bulk close includes a profile editor, a Quick Connect form or an unsaved SFTP draft, w11term asks before closing it. **Keep editors** preserves each affected tab and all its panes, even when the Files drawer is closed or another split is focused. Only the other targeted tabs close. **Cancel** keeps everything open. Confirming the full count discards these drafts, which cannot be reopened from terminal history.
+
+**Close pane** checks the selected pane for unsaved SFTP work. **Close tab** checks every pane in the tab, including hidden splits. Choose **Cancel** to keep the draft or **Discard and close** to close without saving. The CLI `close-pane` command returns an error for an unsaved SFTP draft and leaves keyboard focus alone. Closing the entire window still ends its in-memory drafts.
 
 Choose **More → Duplicate tab layout** to open a fresh copy near the current tab. It keeps the tab name, pane arrangement, divider positions, focused pane, zoom and read-only input locks. Each SSH pane makes an independent login, and each local shell starts a new process. The original tab keeps its jobs and scrollback. A configured local or SSH starting directory carries over. Copies start unpinned. You can assign **Duplicate tab layout** a shortcut in Settings.
 
