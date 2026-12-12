@@ -4812,7 +4812,7 @@ impl TerminalApp {
             if let Page::Terminal(pane) = &entry.value.page {
                 let group_id = entry.group_id();
                 let (next, status) = pane.session.events.terminal_activity();
-                indicators.record(group_id, pane.session.pane_id, next, status.as_deref());
+                indicators.record(group_id, pane, next, status.as_deref());
                 if next != wezterm_term::Progress::None {
                     let group = progress.entry(group_id).or_default();
                     *group = taskbar::most_important(*group, next);

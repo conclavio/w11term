@@ -214,6 +214,32 @@ pub(super) struct Indicators<'a> {
     state: &'a State,
     unread: &'a BTreeMap<u64, usize>,
     activity: BTreeMap<u64, String>,
+    connections: BTreeMap<TabId, Vec<ssh_status::Phase>>,
+}
+
+fn connection_summary(phases: &[ssh_status::Phase], split: bool) -> Option<String> {
+    use ssh_status::{Filter, Phase};
+    if !split {
+        return phases
+            .first()
+            .filter(|&&phase| phase != Phase::Connected)
+            .map(|phase| phase.label().to_owned());
+    }
+    let mut pending = 0;
+    let mut offline = 0;
+    for &phase in phases {
+        if Filter::Pending.matches(phase) {
+            pending += 1;
+        } else if Filter::Offline.matches(phase) {
+            offline += 1;
+        }
+    }
+    match (offline, pending) {
+        (0, 0) => None,
+        (0, n) => Some(format!("{n} SSH pending")),
+        (n, 0) => Some(format!("{n} SSH offline")),
+        _ => Some(format!("{offline} SSH offline · {pending} pending")),
+    }
 }
 
 impl Indicators<'_> {
@@ -221,14 +247,31 @@ impl Indicators<'_> {
     pub(super) fn record(
         &mut self,
         group: TabId,
-        pane: u64,
+        live: &LiveTab,
         progress: wezterm_term::Progress,
         program: Option<&wezterm_term::ProgramStatus>,
     ) {
-        if self.state.visible()
-            && self.state.expanded.borrow().contains(&group)
-            && let Some(activity) = taskbar::pane_activity(progress, program)
+        if !self.state.visible() {
+            return;
+        }
+        let expanded = self.state.expanded.borrow().contains(&group);
+        let pane = live.session.pane_id;
+        if matches!(live.source, Source::Ssh(_))
+            && let Some(phase) = live
+                .session
+                .events
+                .ssh_connection_phase()
+                .map(ssh_status::Phase::from)
+            && phase != ssh_status::Phase::Connected
         {
+            // Show the connection problem in place of a previous program
+            // report. Count hidden siblings even when PowerShell has focus.
+            if expanded {
+                self.activity.insert(pane, phase.label().to_owned());
+            } else {
+                self.connections.entry(group).or_default().push(phase);
+            }
+        } else if expanded && let Some(activity) = taskbar::pane_activity(progress, program) {
             self.activity.insert(pane, activity.label);
         }
     }
@@ -240,6 +283,7 @@ impl State {
             state: self,
             unread,
             activity: BTreeMap::new(),
+            connections: BTreeMap::new(),
         }
     }
 
@@ -506,22 +550,31 @@ impl<'a> Rows<'a> {
             if row.unread > 0 {
                 status.push(format!("{} unread", row.unread));
             }
+            let mut detail = row.detail;
+            if let Some(destination) = &detail {
+                button = button.automation_help_text(destination);
+            }
+            if let Some(connection) = indicators
+                .connections
+                .get(&group)
+                .and_then(|phases| connection_summary(phases, !row.panes.is_empty()))
+            {
+                detail = Some(match detail {
+                    Some(destination) => format!("{connection} · {destination}"),
+                    None => connection.clone(),
+                });
+                status.push(connection);
+            }
             if !status.is_empty() {
                 button = button.automation_item_status(status.join(", "));
             }
             let mut tip = row.name;
-            if let Some(detail) = &row.detail {
-                button = button.automation_help_text(detail);
+            if let Some(line) = &detail {
                 tip.push('\n');
-                tip.push_str(detail);
+                tip.push_str(line);
             }
             let header = button
-                .content(row_content(
-                    (index + 1).to_string(),
-                    caption,
-                    row.detail,
-                    None,
-                ))
+                .content(row_content((index + 1).to_string(), caption, detail, None))
                 .tooltip_with(title_tools::below(tip))
                 .button_context_menu(app.tab_header_menu(group, &row.tab.value.page, windows));
             if row.panes.is_empty() {
@@ -827,6 +880,38 @@ mod tests {
         assert!(!target.select(&mut tabs, PaneAction::Restore));
         *tabs.get_mut(left).unwrap() = terminal();
         assert!(!state.current(&tabs, target));
+    }
+
+    #[test]
+    fn sidebar_names_single_ssh_failures_and_counts_hidden_split_problems() {
+        use ssh_status::Phase::*;
+        assert_eq!(connection_summary(&[], false), None);
+        assert_eq!(connection_summary(&[Connected], false), None);
+        assert_eq!(connection_summary(&[Connected, Connected], true), None);
+        assert_eq!(
+            connection_summary(&[Reconnecting], false).as_deref(),
+            Some("SSH reconnecting")
+        );
+        assert_eq!(
+            connection_summary(&[Failed], false).as_deref(),
+            Some("SSH failed")
+        );
+        assert_eq!(
+            connection_summary(&[Disconnected], true).as_deref(),
+            Some("1 SSH offline")
+        );
+        assert_eq!(
+            connection_summary(&[Queued, Connecting], true).as_deref(),
+            Some("2 SSH pending")
+        );
+        assert_eq!(
+            connection_summary(
+                &[Disconnected, Failed, Stopped, Connected, Reconnecting],
+                true
+            )
+            .as_deref(),
+            Some("3 SSH offline · 1 pending")
+        );
     }
 
     #[test]
