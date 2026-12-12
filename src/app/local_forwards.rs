@@ -335,6 +335,51 @@ impl Routes {
             .iter()
             .filter(move |_| self.automatic_generation == Some(generation))
     }
+
+    fn failed_preset<'a>(
+        &self,
+        generation: u64,
+        source: &'a Source,
+        ports: (u16, u16),
+    ) -> Option<&'a LocalForwardPreset> {
+        if self.automatic_generation != Some(generation)
+            || !self.automatic_errors.contains_key(&ports)
+        {
+            return None;
+        }
+        automatic_preset(source, ports)
+    }
+
+    fn retry_failed(
+        &mut self,
+        session: &Session,
+        origin: Origin,
+        source: &Source,
+        pair: (u16, u16),
+    ) {
+        // The launch profile can differ from the underlying shared SSH session.
+        // Never turn an expired error row into an arbitrary manual listener.
+        let Some(preset) = self.failed_preset(origin.generation, source, pair) else {
+            return;
+        };
+        if self
+            .shared_forward(session, origin.generation, source, pair.0, Some(pair.1))
+            .is_some()
+        {
+            self.automatic_attempts.remove(&pair);
+            self.automatic_errors.remove(&pair);
+            self.notify_readiness();
+        } else if let Err(error) = self.start_saved(session, origin, preset) {
+            self.automatic_errors.insert(
+                pair,
+                format!(
+                    "Retry failed for {} · {error:#}",
+                    preset_description(preset)
+                ),
+            );
+            self.notify_readiness();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -448,6 +493,7 @@ impl Panel {
 pub enum Action {
     Open(Origin),
     Panel(TabId, Origin, Edit),
+    Retry(TabId, Origin, (u16, u16)),
     OpenOverview,
     Overview(TabId, overview::Edit),
     ReconcileAutomatic,
@@ -478,15 +524,47 @@ fn windows_address(port: u16) -> String {
     format!("127.0.0.1:{port}")
 }
 
-fn start_from_panel(tab: &mut LiveTab, origin: Origin, local: u16, remote: u16) -> String {
-    let preset = match &tab.source {
+fn automatic_preset(source: &Source, ports: (u16, u16)) -> Option<&LocalForwardPreset> {
+    match source {
         Source::Ssh(options) => options
             .local_forwards
             .iter()
-            .find(|preset| preset.start_on_connect && preset.ports() == (local, remote)),
+            .find(|preset| preset.start_on_connect && preset.ports() == ports),
         _ => None,
-    };
-    let result = if let Some(preset) = preset {
+    }
+}
+
+fn failed_row(
+    id: TabId,
+    origin: Origin,
+    ports: (u16, u16),
+    description: &str,
+    ctx: &ViewContext<TerminalApp>,
+) -> View {
+    let (local, remote) = ports;
+    Grid::new()
+        .columns([GridLength::STAR, GridLength::Auto])
+        .column_spacing(8.0)
+        .children((
+            TextBlock::new()
+                .text(description)
+                .text_wrapping(TextWrapping::Wrap)
+                .vertical_alignment(VerticalAlignment::Center),
+            Button::new()
+                .grid_column(1)
+                .automation_name(format!(
+                    "Retry Windows {local} to remote {remote} in pane {}",
+                    origin.pane
+                ))
+                .on_click(
+                    ctx.callback(move |_| Message::LocalForward(Action::Retry(id, origin, ports))),
+                )
+                .content("Retry"),
+        ))
+}
+
+fn start_from_panel(tab: &mut LiveTab, origin: Origin, local: u16, remote: u16) -> String {
+    let result = if let Some(preset) = automatic_preset(&tab.source, (local, remote)) {
         if let Some(ready) = tab.forwards.shared_forward(
             &tab.session,
             origin.generation,
@@ -763,6 +841,25 @@ impl TerminalApp {
                 return;
             }
             Action::Panel(id, origin, action) => (id, origin, action),
+            Action::Retry(id, origin, pair) => {
+                if self.tabs.active_id() != Some(id) {
+                    return;
+                }
+                match self.tabs.get(id).map(|t| &t.page) {
+                    Some(Page::ForwardOverview(_)) => {}
+                    Some(Page::LocalForwards(panel)) if panel.origin == origin => {}
+                    _ => return,
+                }
+                if let Some(source) = self.forward_source(origin)
+                    && let Some(Page::Terminal(tab)) =
+                        self.tabs.get_mut(source).map(|t| &mut t.page)
+                {
+                    tab.forwards
+                        .retry_failed(&tab.session, origin, &tab.source, pair);
+                    self.watch_forward_panel(ctx);
+                }
+                return;
+            }
             Action::OpenOverview => return self.open_forward_overview(ctx),
             Action::Overview(id, action) => return self.edit_forward_overview(id, action, ctx),
             Action::ReconcileAutomatic => return self.reconcile_automatic_forwards(ctx),
@@ -1025,9 +1122,7 @@ impl TerminalApp {
             for (&(local, remote), error) in tab.forwards.automatic_errors(origin.generation) {
                 items.push(KeyedView::new(
                     format!("automatic/{local}/{remote}"),
-                    TextBlock::new()
-                        .text(error)
-                        .text_wrapping(TextWrapping::Wrap),
+                    failed_row(id, origin, (local, remote), error, ctx),
                 ));
             }
             if !panel.feedback.is_empty() {
@@ -1055,6 +1150,42 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_requires_a_current_error_on_the_exact_automatic_pair() {
+        let pair = (15432, 5432);
+        let mut routes = Routes {
+            entries: Vec::new(),
+            connection: watch::channel(()).1,
+            automatic_generation: Some(8),
+            automatic_attempts: BTreeSet::from([pair]),
+            automatic_errors: BTreeMap::from([(pair, "port busy".to_string())]),
+            readiness: None,
+        };
+        let launch = |auto: bool, remote: u16| {
+            let options = serde_json::json!({
+                "host": "host", "user": "dev", "auth": "none",
+                "local_forwards": [{
+                    "local_port": 15432, "remote_port": remote, "start_on_connect": auto
+                }]
+            });
+            Source::Ssh(serde_json::from_value(options).unwrap())
+        };
+        let source = launch(true, 5432);
+        assert_eq!(
+            routes.failed_preset(8, &source, pair).unwrap().ports(),
+            pair
+        );
+        assert!(routes.failed_preset(9, &source, pair).is_none());
+        assert!(routes.failed_preset(8, &launch(true, 5433), pair).is_none());
+        assert!(
+            routes
+                .failed_preset(8, &launch(false, 5432), pair)
+                .is_none()
+        );
+        routes.automatic_errors.clear();
+        assert!(routes.failed_preset(8, &source, pair).is_none());
+    }
 
     #[test]
     fn choosing_a_saved_pair_only_fills_the_draft_and_an_unoffered_pair_cannot_overwrite_manual_edits()

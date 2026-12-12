@@ -232,9 +232,13 @@ impl TerminalApp {
             for (&(local, remote), error) in tab.forwards.automatic_errors(origin.generation) {
                 rows.push(KeyedView::new(
                     format!("automatic/{}/{local}/{remote}", origin.pane),
-                    TextBlock::new()
-                        .text(format!("{} · {error}", entry.value.label))
-                        .text_wrapping(TextWrapping::Wrap),
+                    failed_row(
+                        id,
+                        origin,
+                        (local, remote),
+                        &format!("{} · Pane {} · {error}", entry.value.label, origin.pane),
+                        ctx,
+                    ),
                 ));
             }
         }

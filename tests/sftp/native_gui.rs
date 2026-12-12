@@ -1955,7 +1955,7 @@ async fn native_saved_forward_starts_and_restores_in_a_background_tab() {
         unreachable!();
     };
     let state = tempfile::tempdir().unwrap();
-    let (remote, service) = serve_forward_http(state.path(), root.path(), 4).await;
+    let (remote, service) = serve_forward_http(state.path(), root.path(), 5).await;
     let reserve = || std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     let (automatic, manual, occupied) = (reserve(), reserve(), reserve());
     let port = |socket: &std::net::TcpListener| socket.local_addr().unwrap().port();
@@ -1979,13 +1979,28 @@ async fn native_saved_forward_starts_and_restores_in_a_background_tab() {
     fs::write(root.path().join("forward-trace"), []).unwrap();
     drop((automatic, manual));
 
+    // Keep the conflicting port reserved through the failed retry. Release
+    // it only when the GUI fixture is ready to retry on the same connection.
+    let dir = state.path().to_owned();
+    let release = tokio::spawn(async move {
+        let requested = dir.join("release-port");
+        while !requested.exists() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        drop(occupied);
+        fs::write(dir.join("port-released"), []).unwrap();
+    });
     drive_mixed_gui("auto-local-forwards-ui.ps1", &ssh, state.path());
+    tokio::time::timeout(Duration::from_secs(5), release)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(5), service)
             .await
             .unwrap()
             .unwrap(),
-        [1, 1, 1, 2]
+        [1, 1, 1, 1, 2]
     );
     let origins = fs::read_to_string(state.path().join("client-ports")).unwrap();
     let trace = fs::read_to_string(root.path().join("forward-trace")).unwrap();
