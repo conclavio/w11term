@@ -434,10 +434,28 @@ async fn profile_test_reports_both_jumps_and_destination_without_starting_a_shel
     let prompts = Prompts::with_known_hosts(fixture.keys.path().join("known_hosts"));
     let (events, mut updates) = mpsc::channel(16);
     tokio::time::timeout(Duration::from_secs(15), async {
-        ssh::test_connection_with_progress(fixture.options.clone(), prompts, Some(&events)).await?;
+        let route =
+            ssh::test_connection_route(fixture.options.clone(), prompts, Some(&events)).await?;
+        assert_eq!(route.jump_hosts.len(), 2);
+        for (peer, hop) in route.jump_hosts.iter().zip(&fixture.options.proxy_jump) {
+            assert_eq!(peer.user, hop.user);
+            assert_eq!(Some(&peer.key_fingerprint), hop.host_key.as_ref());
+            assert!(peer.initial_algorithms.is_some());
+        }
+        assert_eq!(route.destination.user, fixture.options.user);
+        assert_eq!(
+            Some(&route.destination.key_fingerprint),
+            fixture.options.host_key.as_ref()
+        );
+        assert!(matches!(
+            route.destination.authentication,
+            ssh::VerifiedSshAuthentication::PublicKey { .. }
+        ));
+        // Holding the snapshot must not keep any of the SSH connections alive.
         for server in &mut fixture.servers {
             server.await?;
         }
+        drop(route);
         Ok::<(), anyhow::Error>(())
     })
     .await??;

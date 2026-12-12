@@ -226,7 +226,7 @@ impl ConnectionShare {
             self.fingerprint(),
         )
     }
-    fn verified_route(&self) -> Arc<VerifiedSshRoute> {
+    pub(super) fn verified_route(&self) -> Arc<VerifiedSshRoute> {
         self.0
             .verified_route
             .get_or_init(|| {

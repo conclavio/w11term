@@ -3,7 +3,7 @@ use super::*;
 use std::sync::{Mutex, mpsc::SyncSender};
 use tokio::sync::{mpsc, oneshot};
 use w11term::prompts::{Prompt, Prompts};
-use w11term::ssh::{ConnectionProgress, Event};
+use w11term::ssh::{ConnectionProgress, Event, VerifiedSshRoute};
 
 // One pending update per attempt. Fast jumps replace the previous step
 // without filling the window's work queue ahead of an authentication prompt.
@@ -64,10 +64,15 @@ impl ProfileDraft {
     pub(super) fn clear_feedback(&mut self) {
         self.error = None;
         self.tested = None;
+        self.expanded.remove(&profile_form::Section::TestRoute);
         self.testing = None;
     }
 
-    pub(super) fn finish_test(&mut self, token: &Arc<()>, result: Result<(), String>) {
+    pub(super) fn finish_test(
+        &mut self,
+        token: &Arc<()>,
+        result: Result<Arc<VerifiedSshRoute>, String>,
+    ) {
         if !self
             .testing
             .as_ref()
@@ -77,14 +82,7 @@ impl ProfileDraft {
         }
         self.testing = None;
         match result {
-            Ok(()) => {
-                self.tested = Some(format!(
-                    "SSH login succeeded for {}@{} on port {}.",
-                    self.user.trim(),
-                    self.host.trim(),
-                    self.port.trim()
-                ))
-            }
+            Ok(route) => self.tested = Some(route),
             Err(error) => self.error = Some(format!("Connection test failed. {error}")),
         }
     }
@@ -128,12 +126,12 @@ impl TerminalApp {
                 .map_err(anyhow::Error::from)
                 .and_then(|runtime| runtime.block_on(async {
                     let (events, mut updates) = mpsc::channel(1);
-                    let login = w11term::ssh::test_connection_with_progress(options, prompts.clone(), Some(&events));
+                    let login = w11term::ssh::test_connection_route(options, prompts.clone(), Some(&events));
                     tokio::pin!(login);
                     loop {
                         tokio::select! {
                             biased;
-                            _ = &mut cancelled => return Ok(()),
+                            _ = &mut cancelled => anyhow::bail!("Connection test cancelled"),
                             result = &mut login => return result,
                             _ = prompts.changed() => {
                                 wake.try_send(UiWork::ProfileTestChanged(id))
@@ -212,12 +210,35 @@ mod tests {
         let (second, _cancelled) = Running::begin();
         let token = second.token.clone();
         draft.testing = Some(second);
-        draft.finish_test(&old_token, Ok(()));
+        let route = Arc::new(VerifiedSshRoute {
+            destination: w11term::ssh::VerifiedSshPeer {
+                host: "build.test".into(),
+                port: 2222,
+                user: "ops".into(),
+                key_fingerprint: "SHA256:verified".into(),
+                authentication: w11term::ssh::VerifiedSshAuthentication::None,
+                host_key_alias: None,
+                initial_algorithms: None,
+            },
+            jump_hosts: vec![],
+        });
+        draft.finish_test(&old_token, Ok(route.clone()));
         assert!(draft.testing.is_some() && draft.tested.is_none());
         draft.finish_test(&token, Err("unreachable".into()));
         assert!(draft.save_blocker().is_none());
         assert!(draft.error.as_deref().unwrap().contains("unreachable"));
-        draft.finish_test(&old_token, Ok(()));
+        draft.finish_test(&old_token, Ok(route.clone()));
         assert!(draft.tested.is_none());
+
+        draft.clear_feedback();
+        let (last, _cancelled) = Running::begin();
+        let token = last.token.clone();
+        draft.testing = Some(last);
+        draft.finish_test(&token, Ok(route.clone()));
+        assert_eq!(draft.tested.as_ref(), Some(&route));
+        draft.expanded.insert(profile_form::Section::TestRoute);
+        draft.clear_feedback();
+        assert!(draft.tested.is_none());
+        assert!(!draft.expanded.contains(&profile_form::Section::TestRoute));
     }
 }

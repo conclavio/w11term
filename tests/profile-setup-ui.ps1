@@ -170,11 +170,41 @@ try {
     Click 'Test connection'
     $success = "SSH login succeeded for $($peer.user)@$($peer.host) on port $($peer.port)."
     $null = Wait-Until 'a successful SSH login without naming the profile' { Find-Element $success -Visible }
+    $null = Wait-Until 'verified route starts collapsed' {
+        (Get-NativeExpander 'Verified SSH route').Current.ExpandCollapseState -eq 'Collapsed'
+    }
+    Set-NativeExpansion 'Verified SSH route' $true
+    $null = Wait-Until 'verified destination details available after disconnect' {
+        (Find-Element "Host key   $($peer.host_key)") -and
+            (Find-Element 'Authentication   None') -and
+            (Get-NativeTextLabels | Where-Object { $_ -like 'Cipher   *' })
+    }
+    $search = @{ scroll = $null }
+    $null = Wait-Until 'the host fingerprint can be selected without the label' {
+        try {
+            $hostKey = Find-Element "Host key   $($peer.host_key)"
+            if (!$hostKey -or $hostKey.Current.IsOffscreen) {
+                Move-NativeControlIntoView $hostKey $search
+                return
+            }
+            $pattern = $hostKey.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+            # The native WinUI TextBlock provider does not implement FindText.
+            $range = $pattern.DocumentRange
+            $null = $range.MoveEndpointByUnit([System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start,
+                [System.Windows.Automation.Text.TextUnit]::Character, 'Host key   '.Length)
+            $range.Select()
+            (@($pattern.GetSelection() | ForEach-Object { $_.GetText(-1) }) -join '') -ceq $peer.host_key
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            $search.scroll = $null
+        }
+    }
     if ([IO.File]::ReadAllText($profiles) -cne $original -or @((Control @('list')).sessions).Count -ne 1) {
         throw 'Testing a connection changed the catalog or opened a terminal'
     }
     Set-Field 'User' 'changed'
-    $null = Wait-Until 'editing the destination clears the previous test result' { !(Find-Element $success) }
+    $null = Wait-Until 'editing the destination clears the previous test result' {
+        !(Find-Element $success) -and !(Get-NativeExpander 'Verified SSH route')
+    }
     Set-Field 'User' $peer.user
     Set-Field 'Profile name' 'New test profile'
     Set-NativeExpansion 'SSH jump hosts' $true
