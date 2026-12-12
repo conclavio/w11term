@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 /// A reviewed workspace recipe or an explicit terminal action can supply a
-/// command. Directory splits and Quick Connect can set a starting directory.
+/// command. Directory splits, SSH profiles and Quick Connect can set a starting directory.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SshStartup {

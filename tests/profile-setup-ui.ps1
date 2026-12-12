@@ -135,6 +135,12 @@ try {
         $save = Find-Element 'Save and connect' $button -Visible
         $save -and $save.Current.BoundingRectangle.Top -eq $saveTop
     }
+    Set-Field 'Remote starting directory' 'relative'
+    Click 'Test connection'
+    $null = Wait-Until 'a relative path is rejected before SSH login' {
+        Get-NativeTextLabels | Where-Object { $_ -like '*absolute remote directory*' }
+    }
+    Set-Field 'Remote starting directory' "/srv/Pilot's Work"
     Set-NativeExpansion 'Connection settings' $false
     Select-NativeComboItem 'Authentication' 'Password' -Close
     Click 'Test connection'
@@ -190,8 +196,11 @@ try {
     $pane = Wait-Until 'saved SSH pane' {
         ((Control @('list')).sessions | Where-Object label -eq 'New test profile').id
     }
-    $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','ready')
+    $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','workspace-command-started')
     $saved = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'New test profile'
+    if ($saved.remote_starting_directory -cne "/srv/Pilot's Work") {
+        throw 'Save and connect lost the remote starting directory'
+    }
     if ($saved.proxy_jump -or $saved.host_key -cne $peer.host_key -or $saved.auth -cne 'none') {
         throw 'Discarding the pending hop changed the destination or saved a jump host'
     }

@@ -713,7 +713,7 @@ impl Session {
         size: TerminalSize,
         preferences: impl Into<PanePreferences>,
     ) -> Self {
-        options.durable = true;
+        options.enable_discovery();
         Self::start_worker(
             Source::Ssh(options),
             Some(size),
@@ -731,7 +731,7 @@ impl Session {
         size: TerminalSize,
         preferences: impl Into<PanePreferences>,
     ) -> Self {
-        options.durable = true;
+        options.enable_discovery();
         Self::start_worker(
             Source::Ssh(options),
             Some(size),

@@ -284,7 +284,7 @@ impl SavedSource {
                         !options.player.rustmush,
                         "Remote shell discovery requires an SSH shell profile"
                     );
-                    options.durable = true;
+                    options.enable_discovery();
                 }
                 Source::Ssh(options)
             }
@@ -997,6 +997,7 @@ mod tests {
             dotfiles: None,
             tool_bundle: None,
             group_prompt: None,
+            remote_starting_directory: String::new(),
             player: Default::default(),
         }
     }

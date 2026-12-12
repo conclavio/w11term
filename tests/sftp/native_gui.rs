@@ -1783,8 +1783,14 @@ async fn native_profile_setup_keeps_authentication_and_save_feedback_in_reach() 
     };
     let authenticated = remote.path().join("authenticated-users");
     fs::write(&authenticated, []).unwrap();
+    let trace = remote.path().join("workspace-exec.bin");
+    fs::write(&trace, []).unwrap();
     let state = tempfile::tempdir().unwrap();
     drive_mixed_gui("profile-setup-ui.ps1", &ssh, state.path());
+    let startup =
+        w11term::workspace::SshStartup::new(&ssh, "/srv/Pilot's Work".into(), String::new())
+            .unwrap();
+    assert_eq!(fs::read_to_string(trace).unwrap(), startup.exec_request());
     // New profile, real connection, unsaved edit and unsaved copy. Only the real
     // connection gets a shell, and each draft uses its own username.
     assert_eq!(

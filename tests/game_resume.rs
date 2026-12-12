@@ -246,6 +246,7 @@ impl Fixture {
                 dotfiles: None,
                 tool_bundle: None,
                 group_prompt: None,
+                remote_starting_directory: String::new(),
                 player: PlayerOptions {
                     rustmush: true,
                     ..Default::default()

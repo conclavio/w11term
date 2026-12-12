@@ -248,6 +248,7 @@ fn options() -> Result<SshOptions> {
         dotfiles: None,
         tool_bundle: None,
         group_prompt: None,
+        remote_starting_directory: String::new(),
         player: crate::options::PlayerOptions {
             reconnect: false,
             ..Default::default()

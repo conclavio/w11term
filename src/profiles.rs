@@ -1161,6 +1161,9 @@ impl ProfileStore {
             if options.group_prompt.is_none() {
                 object.remove("group_prompt");
             }
+            if options.remote_starting_directory.is_empty() {
+                object.remove("remote_starting_directory");
+            }
             if options.dotfiles.is_none() {
                 object.remove("dotfiles");
             }
@@ -1629,6 +1632,7 @@ mod tests {
             dotfiles: None,
             tool_bundle: None,
             group_prompt: None,
+            remote_starting_directory: String::new(),
             player: Default::default(),
         };
         store.add("new", &options).unwrap();
@@ -1642,6 +1646,63 @@ mod tests {
         );
         assert!(store.add("new", &options).is_err());
         assert_eq!(std::fs::read(path).unwrap(), saved);
+    }
+
+    #[test]
+    fn remote_starting_directory_is_validated_copied_and_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        let original =
+            r#"{"profiles":{"Build":{"host":"rack.test","user":"ops","auth":"none","custom":42}}}"#;
+        std::fs::write(&path, original).unwrap();
+        let store = ProfileStore::new(path.clone()).unwrap();
+        let (_, previous) = store.inspect("Build").unwrap();
+        let mut next = previous.options.clone();
+        for (directory, durable, game) in [
+            ("relative", false, false),
+            ("/srv/\nwork", false, false),
+            ("/work", true, false),
+            ("/work", false, true),
+        ] {
+            next.remote_starting_directory = directory.into();
+            next.durable = durable;
+            next.player.rustmush = game;
+            let error = store
+                .edit("Build", "Build", &next, &previous.options)
+                .unwrap_err();
+            assert!(
+                format!("{error:#}").contains("Connection settings"),
+                "{error:#}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        }
+        next.player.rustmush = false;
+        let literal = "/srv/Team's $literal work ";
+        next.remote_starting_directory = literal.into();
+        store
+            .edit("Build", "Build", &next, &previous.options)
+            .unwrap();
+        let (_, saved) = store.inspect("Build").unwrap();
+        assert_eq!(saved.options.remote_starting_directory, literal);
+        store.duplicate(&saved, "Copy", &saved.options).unwrap();
+        let mut discovery = saved.options.clone();
+        discovery.enable_discovery();
+        assert!(discovery.durable);
+        assert!(discovery.profile_startup().unwrap().is_none());
+        next.remote_starting_directory.clear();
+        store.edit("Build", "Build", &next, &saved.options).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(
+            json["profiles"]["Build"]
+                .get("remote_starting_directory")
+                .is_none()
+        );
+        assert_eq!(json["profiles"]["Build"]["custom"], 42);
+        assert_eq!(
+            json["profiles"]["Copy"]["remote_starting_directory"],
+            literal
+        );
     }
 
     #[test]

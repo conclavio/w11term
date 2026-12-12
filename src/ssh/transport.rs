@@ -1977,6 +1977,13 @@ async fn run_channel(
     ));
     let setup_deadline = tokio::time::Instant::now() + SESSION_SETUP_TIMEOUT;
     const SETUP_TIMEOUT: &str = "SSH PTY or shell setup timed out";
+    // An explicit workspace, directory split or tool launch owns its startup.
+    // A profile directory still gets the normal pre-shell setup above.
+    let profile_startup = if !managed && sharing.startup.is_none() {
+        options.profile_startup()?
+    } else {
+        None
+    };
     if !managed {
         tokio::time::timeout_at(setup_deadline, async {
             request_terminal(channel, options, *size).await?;
@@ -1985,7 +1992,7 @@ async fn run_channel(
                     .set_env(false, game_resume::ENVIRONMENT, probe.marker())
                     .await?;
             }
-            if let Some(startup) = &sharing.startup {
+            if let Some(startup) = sharing.startup.as_ref().or(profile_startup.as_ref()) {
                 *command_dispatched = !startup.command.is_empty();
                 channel.exec(true, startup.exec_request()).await?;
             } else {
@@ -2177,7 +2184,7 @@ async fn run_channel(
                         output.send(Event::Status(status)).await?;
                     }
                 },
-                Some(russh::ChannelMsg::Failure)=>return Err(stop(format!("remote server rejected a PTY or {} request ({pending} outstanding)", if sharing.startup.is_some() {"workspace exec"} else {"shell"}))),
+                Some(russh::ChannelMsg::Failure)=>return Err(stop(format!("remote server rejected a PTY or {} request ({pending} outstanding)", if sharing.startup.is_some() {"workspace exec"} else if profile_startup.is_some() {"starting directory exec"} else {"shell"}))),
                 // Exit status is advisory until EOF/close; the peer can still
                 // deliver final terminal bytes after reporting it.
                 Some(russh::ChannelMsg::ExitStatus{exit_status})=>{process_exited=true;output.send(Event::Status(format!("Remote process exited ({exit_status})"))).await?;if output_eof{return Ok(());}},

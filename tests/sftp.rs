@@ -4875,6 +4875,7 @@ async fn fixture_with_wire(
         dotfiles: None,
         tool_bundle: None,
         group_prompt: None,
+        remote_starting_directory: String::new(),
         player: Default::default(),
     });
     (source, root, opens, server)
@@ -5340,6 +5341,15 @@ async fn lost_workspace_exec_reply_does_not_dispatch_command_again() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn directory_only_workspace_reconnects_to_an_interactive_shell() {
+    assert_directory_reconnect(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn profile_starting_directory_reconnects_to_an_interactive_shell() {
+    assert_directory_reconnect(false).await;
+}
+
+async fn assert_directory_reconnect(workspace_override: bool) {
     use w11term::folder_grants::FolderScope;
     use w11term::sftp::{Job, Operation};
     let (Source::Ssh(mut ssh), remote, opens, server) = fixture_connections(false, 2).await else {
@@ -5349,7 +5359,14 @@ async fn directory_only_workspace_reconnects_to_an_interactive_shell() {
     let trace = remote.path().join("workspace-exec.bin");
     fs::write(&trace, []).unwrap();
     fs::write(remote.path().join("drop-before-exec-reply"), []).unwrap();
-    let startup = w11term::workspace::SshStartup::new(&ssh, "/work".into(), String::new()).unwrap();
+    ssh.remote_starting_directory = "/srv/Team's $literal work ".into();
+    let directory = if workspace_override {
+        "/work"
+    } else {
+        &ssh.remote_starting_directory
+    };
+    let startup =
+        w11term::workspace::SshStartup::new(&ssh, directory.into(), String::new()).unwrap();
     let local = tempfile::tempdir().unwrap();
     let catalog = local.path().join("profiles.json");
     fs::write(
@@ -5358,7 +5375,11 @@ async fn directory_only_workspace_reconnects_to_an_interactive_shell() {
     )
     .unwrap();
     let expected_exec = startup.exec_request();
-    let session = Session::start_workspace_ssh(ssh, Default::default(), false, startup);
+    let session = if workspace_override {
+        Session::start_workspace_ssh(ssh, Default::default(), false, startup)
+    } else {
+        Session::start(Source::Ssh(ssh))
+    };
     tokio::time::timeout(Duration::from_secs(10), async {
         while session.frames.load().connection_generation != 2 {
             tokio::time::sleep(Duration::from_millis(20)).await;
