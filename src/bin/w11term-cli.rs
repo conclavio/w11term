@@ -134,6 +134,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "wait-pane-exit"
             | "close-pane"
             | "split-pane"
+            | "open-ssh-shell"
             | "move-pane"
             | "move-tab"
             | "list-tabs"
@@ -1840,6 +1841,45 @@ mod tests {
             "move-pane --pane 42 --target-pane 9 --direction left --window 1",
         ] {
             assert!(parse_line(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn opens_tabs_or_splits_only_on_an_explicit_ssh_login() {
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        let cmd = "open-ssh-shell --pane 42 --connection-generation 7";
+        let (_, request) = parse_line(cmd).unwrap();
+        let mut expected = serde_json::json!({
+            "verb": "open-ssh-shell", "pane": 42, "connection_generation": 7, "activate": false,
+        });
+        assert_eq!(serde_json::to_value(request).unwrap(), expected);
+        for axis in ["rows", "columns"] {
+            let (_, request) = parse_line(&format!("{cmd} --axis {axis} --activate")).unwrap();
+            expected["axis"] = axis.into();
+            expected["activate"] = true.into();
+            assert_eq!(serde_json::to_value(request).unwrap(), expected);
+        }
+        for args in [
+            "--pane 42",
+            "--connection-generation 7",
+            "--pane 0 --connection-generation 7",
+            "--pane 42 --connection-generation 0",
+        ] {
+            assert!(
+                parse_line(&format!("open-ssh-shell {args}")).is_err(),
+                "{args}"
+            );
+        }
+        for extra in [
+            "--pane 2",
+            "--connection-generation 2",
+            "--axis rows --axis columns",
+            "--axis right",
+            "--profile desk",
+            "--new-window",
+            "--window 3",
+        ] {
+            assert!(parse_line(&format!("{cmd} {extra}")).is_err(), "{extra}");
         }
     }
 

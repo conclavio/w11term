@@ -4848,6 +4848,26 @@ async fn native_inspector_tracks_other_panes_on_the_same_ssh_transport() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens SSH tabs and splits through the CLI on a specific live login without stealing selection"]
+async fn native_control_opens_ssh_shells_on_the_selected_login_in_background() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), _remote, channels, server) =
+        fixture_counting_accepts(false, 4, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("ssh-channel-cli.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1, "expected one login");
+    assert_eq!(
+        channels.load(Ordering::Relaxed),
+        4,
+        "one shell per SSH pane"
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "duplicates a named, zoomed SSH and PowerShell split and verifies two independent sets of sessions"]
 async fn native_duplicate_tab_layout_starts_independent_ssh_and_powershell() {
     check_mixed_tab_layout(

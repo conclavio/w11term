@@ -522,6 +522,14 @@ pub enum Request {
     ClosePane {
         pane: u64,
     },
+    OpenSshShell {
+        pane: u64,
+        connection_generation: std::num::NonZeroU64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<Axis>,
+        #[serde(default)]
+        activate: bool,
+    },
     SplitPane {
         pane: u64,
         profile: String,
@@ -1163,6 +1171,13 @@ pub enum UiRequest {
         pane: u64,
         reply: oneshot::Sender<Result<Value, String>>,
     },
+    OpenSshShell {
+        pane: u64,
+        connection_generation: u64,
+        axis: Option<Axis>,
+        activate: bool,
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
     SplitPane {
         pane: u64,
         profile: String,
@@ -1220,6 +1235,7 @@ impl UiRequest {
         let reply = match self {
             Self::Open { reply, .. }
             | Self::ClosePane { reply, .. }
+            | Self::OpenSshShell { reply, .. }
             | Self::SplitPane { reply, .. }
             | Self::MovePane { reply, .. }
             | Self::MoveTab { reply, .. }
@@ -1299,6 +1315,7 @@ impl UiRequest {
         match self {
             Self::Resize { pane, .. }
             | Self::ClosePane { pane, .. }
+            | Self::OpenSshShell { pane, .. }
             | Self::SplitPane { pane, .. }
             | Self::MovePane { pane, .. }
             | Self::MoveTab { pane, .. }
@@ -1324,6 +1341,7 @@ impl UiRequest {
         matches!(self,
             Self::Resize { reply, .. }
             | Self::ClosePane { reply, .. }
+            | Self::OpenSshShell { reply, .. }
             | Self::SplitPane { reply, .. }
             | Self::MovePane { reply, .. }
             | Self::MoveTab { reply, .. }
@@ -1581,6 +1599,31 @@ impl Registry {
                 tokio::time::timeout(TIMEOUT, response)
                     .await
                     .context("close-pane timed out. Use list to check whether the pane closed")?
+                    .context("GUI is closed")?
+                    .map_err(anyhow::Error::msg)
+            }
+            Request::OpenSshShell {
+                pane,
+                connection_generation,
+                axis,
+                activate,
+            } => {
+                let (reply, response) = oneshot::channel();
+                self.post_pane_request(
+                    pane,
+                    UiRequest::OpenSshShell {
+                        pane,
+                        connection_generation: connection_generation.get(),
+                        axis,
+                        activate,
+                        reply,
+                    },
+                );
+                tokio::time::timeout(TIMEOUT, response)
+                    .await
+                    .context(
+                        "open-ssh-shell timed out. Use list to check whether the shell was created",
+                    )?
                     .context("GUI is closed")?
                     .map_err(anyhow::Error::msg)
             }
