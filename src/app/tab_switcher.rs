@@ -8,7 +8,7 @@ impl TerminalApp {
     pub(super) fn jump_switcher(&mut self, jump: SwitchJump) {
         let capacity = Layout::for_window(self).capacity;
         if let Some(switcher) = &mut self.switcher {
-            switcher.jump(jump, capacity);
+            switcher.jump(jump, capacity, &self.tabs);
         }
     }
 }
@@ -16,6 +16,20 @@ impl TerminalApp {
 pub(super) struct TabSwitcher {
     groups: Vec<TabId>,
     index: usize,
+    number: Option<NumberEntry>,
+}
+
+struct NumberEntry {
+    before: TabId,
+    digits: String,
+    matched: bool,
+}
+
+impl NumberEntry {
+    fn resolve<T>(&self, tabs: &Tabs<T>) -> Option<TabId> {
+        let number = self.digits.parse::<usize>().ok()?;
+        tabs.group_at(number.checked_sub(1)?)
+    }
 }
 
 impl TabSwitcher {
@@ -28,11 +42,27 @@ impl TabSwitcher {
             });
         }
         let index = groups.iter().position(|&id| id == active)?;
-        Some(Self { groups, index })
+        Some(Self {
+            groups,
+            index,
+            number: None,
+        })
     }
 
-    pub(super) fn selected(&self) -> TabId {
+    fn selected(&self) -> TabId {
         self.groups[self.index]
+    }
+
+    /// An invalid number never commits the last highlighted row. Recheck
+    /// the strip in case another tab moved or closed before key release.
+    pub(super) fn target<T>(&self, tabs: &Tabs<T>) -> Option<TabId> {
+        let selected = self.selected();
+        if let Some(number) = &self.number
+            && (!number.matched || number.resolve(tabs) != Some(selected))
+        {
+            return None;
+        }
+        Some(selected)
     }
 
     pub(super) fn contains(&self, group: TabId) -> bool {
@@ -40,17 +70,52 @@ impl TabSwitcher {
     }
 
     pub(super) fn step(&mut self, delta: isize) {
+        self.number = None;
         self.index = (self.index as isize + delta).rem_euclid(self.groups.len() as isize) as usize;
     }
 
-    fn jump(&mut self, jump: SwitchJump, capacity: usize) {
+    fn jump<T>(&mut self, jump: SwitchJump, capacity: usize, tabs: &Tabs<T>) {
         let last = self.groups.len() - 1;
         self.index = match jump {
             SwitchJump::First => 0,
             SwitchJump::Last => last,
             SwitchJump::PageUp => self.index.saturating_sub(capacity),
             SwitchJump::PageDown => (self.index + capacity).min(last),
+            SwitchJump::Digit(digit) => return self.edit_number(Some(digit), tabs),
+            SwitchJump::Backspace => return self.edit_number(None, tabs),
         };
+        self.number = None;
+    }
+
+    fn edit_number<T>(&mut self, digit: Option<u8>, tabs: &Tabs<T>) {
+        let before = self.selected();
+        let number = self.number.get_or_insert_with(|| NumberEntry {
+            before,
+            digits: String::new(),
+            matched: false,
+        });
+        if let Some(digit) = digit {
+            if number.digits.len() >= 20 {
+                return;
+            }
+            number.digits.push(char::from(b'0' + digit));
+        } else {
+            number.digits.pop();
+        }
+        if number.digits.is_empty() {
+            if let Some(index) = self.groups.iter().position(|&id| id == number.before) {
+                self.index = index;
+            }
+            self.number = None;
+            return;
+        }
+        let index = number
+            .resolve(tabs)
+            .and_then(|group| self.groups.iter().position(|&id| id == group));
+        number.matched = index.is_some();
+        if let Some(index) = index {
+            self.index = index;
+        }
     }
 
     /// Drop closed groups. Losing the selected group cancels the switch
@@ -62,6 +127,9 @@ impl TabSwitcher {
         }
         self.groups.retain(|id| tabs.group_focus(*id).is_some());
         self.index = self.groups.iter().position(|&id| id == selected).unwrap();
+        if let Some(number) = &mut self.number {
+            number.matched &= number.resolve(tabs) == Some(selected);
+        }
         true
     }
 
@@ -79,6 +147,7 @@ impl TabSwitcher {
     ) -> View {
         let layout = Layout::for_window(app);
         let headers = app.tabs.headers();
+        let target = self.target(&app.tabs);
         let rows = self.visible(layout.capacity).filter_map(|index| {
             let group = self.groups[index];
             let (position, header) = headers
@@ -87,7 +156,7 @@ impl TabSwitcher {
                 .find(|(_, tab)| tab.group_id() == group)?;
             let title = app.tab_label(header.id, application_titles);
             let detail = tab_title::switcher_detail(&header.value, title.as_ref());
-            let selected = self.index == index;
+            let selected = target == Some(group);
             let name = format!("Tab {} · {title}", position + 1);
             let mut button = Button::new()
                 .automation_name(&name)
@@ -143,15 +212,16 @@ impl TabSwitcher {
                     .tooltip_with(title_tools::below(tooltip)),
             ))
         });
+        let status = match &self.number {
+            Some(number) if target.is_some() => format!("Tab {}", number.digits),
+            Some(number) => format!("No tab {}", number.digits),
+            None => format!("{} of {}", self.index + 1, self.groups.len()),
+        };
         let heading = Grid::new()
             .columns([GridLength::STAR, GridLength::Auto])
             .children((
                 TextBlock::new().text("Switch tab"),
-                TextBlock::new().grid_column(1).text(format!(
-                    "{} of {}",
-                    self.index + 1,
-                    self.groups.len()
-                )),
+                TextBlock::new().grid_column(1).text(status),
             ));
         Border::new()
             .grid_row(1)
@@ -217,6 +287,7 @@ mod tests {
         let mut switcher = TabSwitcher {
             groups: (1..=37).collect(),
             index: 0,
+            number: None,
         };
         for (height, scale) in [(140.0, 2.0), (350.0, 1.5), (540.0, 1.0), (1600.0, 1.0)] {
             let layout = Layout::new(height, scale);
@@ -238,6 +309,7 @@ mod tests {
         let mut switcher = TabSwitcher {
             groups: (1..=16).rev().collect(),
             index: 1,
+            number: None,
         };
         for (jump, capacity, selected) in [
             (SwitchJump::PageDown, 8, 7),
@@ -249,9 +321,63 @@ mod tests {
             (SwitchJump::PageUp, 5, 16),
             (SwitchJump::Last, 5, 1),
         ] {
-            switcher.jump(jump, capacity);
+            switcher.jump(jump, capacity, &Tabs::<()>::default());
             assert_eq!(switcher.selected(), selected);
             assert!(switcher.visible(capacity).contains(&switcher.index));
+        }
+    }
+
+    #[test]
+    fn numbers_follow_strip_positions_across_pages_even_in_recent_order() {
+        let mut tabs = Tabs::default();
+        let ids: Vec<_> = (0..12).map(|_| tabs.insert("Shell")).collect();
+        let recent: Vec<_> = ids.iter().copied().rev().collect();
+        let mut switcher = TabSwitcher::open(&tabs, TabSwitcherMode::Mru, &recent).unwrap();
+        switcher.step(1);
+        assert_eq!(switcher.target(&tabs), Some(ids[10]));
+        switcher.jump(SwitchJump::Digit(1), 3, &tabs);
+        assert!(switcher.visible(3).contains(&11));
+        assert_eq!(switcher.target(&tabs), Some(ids[0]));
+        switcher.jump(SwitchJump::Digit(0), 3, &tabs);
+        assert!(switcher.visible(3).contains(&2));
+        assert_eq!(switcher.target(&tabs), Some(ids[9]));
+        assert_eq!(tabs.active_group_id(), Some(ids[11]));
+        switcher.jump(SwitchJump::Digit(9), 3, &tabs);
+        assert_eq!(switcher.target(&tabs), None);
+        switcher.jump(SwitchJump::Backspace, 3, &tabs);
+        assert_eq!(switcher.target(&tabs), Some(ids[9]));
+        switcher.jump(SwitchJump::Backspace, 3, &tabs);
+        switcher.jump(SwitchJump::Backspace, 3, &tabs);
+        assert_eq!(switcher.target(&tabs), Some(ids[10]));
+        switcher.jump(SwitchJump::Digit(0), 3, &tabs);
+        assert_eq!(switcher.target(&tabs), None);
+        switcher.step(1);
+        assert_eq!(switcher.target(&tabs), Some(ids[9]));
+        switcher.jump(SwitchJump::Digit(8), 3, &tabs);
+        switcher.jump(SwitchJump::First, 3, &tabs);
+        assert_eq!(switcher.target(&tabs), Some(ids[11]));
+    }
+
+    #[test]
+    fn changed_positions_and_new_tabs_cannot_take_a_pending_number() {
+        let mut tabs = Tabs::default();
+        let first = tabs.insert("First");
+        let second = tabs.insert("Second");
+        let mut switcher = TabSwitcher::open(&tabs, TabSwitcherMode::Mru, &[]).unwrap();
+        switcher.jump(SwitchJump::Digit(1), 2, &tabs);
+        assert_eq!(switcher.target(&tabs), Some(first));
+        tabs.reorder(&[second, first]);
+        assert_eq!(switcher.target(&tabs), None);
+        assert!(switcher.reconcile(&tabs));
+        tabs.reorder(&[first, second]);
+        assert_eq!(switcher.target(&tabs), None);
+        switcher.jump(SwitchJump::Backspace, 2, &tabs);
+        tabs.insert("New");
+        switcher.jump(SwitchJump::Digit(3), 2, &tabs);
+        assert_eq!(switcher.target(&tabs), None);
+        for _ in 0..50 {
+            switcher.jump(SwitchJump::Digit(9), 2, &tabs);
+            assert_eq!(switcher.target(&tabs), None);
         }
     }
 

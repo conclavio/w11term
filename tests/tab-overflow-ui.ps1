@@ -14,15 +14,16 @@ $button = [System.Windows.Automation.ControlType]::Button
 $edit = [System.Windows.Automation.ControlType]::Edit
 $selection = [System.Windows.Automation.SelectionItemPattern]::Pattern
 
-function Wait-SwitchChoice([int]$Number, [string]$Title, [string]$Detail) {
+function Wait-SwitchChoice([int]$Number, [string]$Title, [string]$Detail, [switch]$Typed) {
     $name = "Tab $Number $([char]0xb7) $Title"
+    $status = if ($Typed) { "Tab $Number" } else { "$Number of 10" }
     $null = Wait-Until "visible switcher selection '$name' with detail '$Detail'" {
         $row = Find-Element $name $button -Visible
         if (!$row -or $row.Current.ItemStatus -cne 'Selected') { return }
         if ($Detail -and $row.Current.HelpText -cne $Detail) { return }
         $rect = $row.Current.BoundingRectangle
         $rect.Height -gt 0 -and $root.Current.BoundingRectangle.Contains($rect) -and
-            (Find-Element "$Number of 10" ([System.Windows.Automation.ControlType]::Text) -Visible)
+            (Find-Element $status ([System.Windows.Automation.ControlType]::Text) -Visible)
     }
 }
 
@@ -125,6 +126,35 @@ try {
     Post-Key 0x101 0x7c
     Wait-Focus $ssh
     Wait-Header 'palette-ssh' 'after wrapping to the SSH tab'
+
+    Post-Key 0x100 0x7c
+    Wait-SwitchChoice 2 'Palette PowerShell' 'powershell.exe'
+    Press-Key 0x31
+    Press-Key 0x39
+    $null = Wait-Until 'invalid tab number' {
+        Find-Element 'No tab 19' ([System.Windows.Automation.ControlType]::Text) -Visible
+    }
+    Post-Key 0x101 0x7c
+    $null = Wait-Until 'switcher closes without accepting a partial match' {
+        !(Find-Element 'Switch tab' ([System.Windows.Automation.ControlType]::Text))
+    }
+    Wait-Focus $ssh
+
+    Post-Key 0x100 0x7c
+    Wait-SwitchChoice 2 'Palette PowerShell' 'powershell.exe'
+    Press-Key 0x31
+    Press-Key 0x30
+    Wait-SwitchChoice 10 'Last shell' 'powershell.exe' -Typed
+    Wait-Focus $ssh
+    Press-Key 0x08 # Backspace
+    Wait-SwitchChoice 1 'palette-ssh' $endpoint -Typed
+    Press-Key 0x60 # Keypad zero
+    Wait-SwitchChoice 10 'Last shell' 'powershell.exe' -Typed
+    Post-Key 0x101 0x7c
+    Wait-Focus $last
+    Wait-Header 'Last shell' 'after typing its two-digit position'
+    Press-Key 0x77
+    Wait-Focus $ssh
     foreach ($ch in 'still-focused'.ToCharArray()) { Post-Key 0x102 ([uint32]$ch) }
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','12','still-focused')
 } finally {
