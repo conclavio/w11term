@@ -28,7 +28,11 @@ impl Draft {
     // Copy the editable fields before resolving keys or preparing a connection.
     // The user can still complete authentication in the full editor.
     fn new_profile(&self) -> anyhow::Result<ProfileDraft> {
-        let address = SshOptions::from_destination(&self.destination)?;
+        self.profile_for(&self.destination)
+    }
+
+    fn profile_for(&self, destination: &str) -> anyhow::Result<ProfileDraft> {
+        let address = SshOptions::from_destination(destination)?;
         Ok(ProfileDraft {
             host: address.host,
             user: address.user,
@@ -192,6 +196,15 @@ impl TerminalApp {
         }
     }
 
+    fn open_quick_profile(&mut self, profile: ProfileDraft, context: &ComponentContext<Self>) {
+        self.tabs.insert(AppTab {
+            label: "New Profile".into(),
+            page: Page::NewProfile(Box::new(profile)),
+        });
+        self.sync_selection(context);
+        self.activate(context);
+    }
+
     pub(super) fn edit_quick_connect(&mut self, action: Action, context: &ComponentContext<Self>) {
         let id = match &action {
             Action::FromSelection(origin) => return self.quick_connect_selection(*origin, context),
@@ -226,6 +239,18 @@ impl TerminalApp {
             }
             Action::ReviewSshCommand(_) if active && SshCommand::recognizes(&draft.destination) => {
                 match SshCommand::parse(&draft.destination) {
+                    Ok(command) if !command.proxy_jump.is_empty() => {
+                        // Quick Connect has no hop editor. Keep the original command in
+                        // place so it cannot turn into a direct connection on return.
+                        match draft.profile_for(&command.destination) {
+                            Ok(mut profile) => {
+                                profile.apply_command_fields(command.identity, command.proxy_jump);
+                                draft.error = None;
+                                return self.open_quick_profile(profile, context);
+                            }
+                            Err(error) => draft.error = Some(format!("{error:#}")),
+                        }
+                    }
                     Ok(command) => {
                         draft.destination = command.destination;
                         if let Some(identity) = command.identity {
@@ -283,12 +308,7 @@ impl TerminalApp {
                 match draft.new_profile() {
                     Ok(profile) => {
                         draft.error = None;
-                        self.tabs.insert(AppTab {
-                            label: "New Profile".into(),
-                            page: Page::NewProfile(Box::new(profile)),
-                        });
-                        self.sync_selection(context);
-                        self.activate(context);
+                        self.open_quick_profile(profile, context);
                     }
                     Err(error) => draft.error = Some(format!("{error:#}")),
                 }

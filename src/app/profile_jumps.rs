@@ -379,17 +379,7 @@ impl Editor {
             ));
         }
         let mut hops = profile.proxy_jump.clone();
-        hops.push(JumpHost {
-            host: profile.host.clone(),
-            user: profile.user.clone(),
-            port: profile.port,
-            authentication: profile.authentication.clone(),
-            agent_pipe: profile.agent_pipe.clone(),
-            host_key: profile.host_key.clone(),
-            host_key_alias: profile.host_key_alias.clone(),
-            connect_timeout_seconds: profile.connect_timeout_seconds,
-            keepalive: profile.keepalive,
-        });
+        hops.push(profile.jump_endpoint());
         // A copied route must never read or overwrite the source profile's saved passwords.
         for hop in &mut hops {
             if let Authentication::WindowsVault { credential_ref } = &mut hop.authentication {
