@@ -433,6 +433,7 @@ mod tests {
         assert!(!appearance.interaction.application_tab_titles);
         assert_eq!(appearance.interaction.tab_width, TabWidth::Standard);
         assert_eq!(appearance.interaction.tab_numbers, TabNumbers::Duplicates);
+        assert!(!appearance.interaction.tab_sidebar);
         assert_eq!(appearance.interaction.toolbar_mode, ToolbarMode::Automatic);
         assert!(appearance.interaction.failed_command_marks);
         assert!(appearance.interaction.sticky_command_context);
@@ -443,6 +444,7 @@ mod tests {
         appearance.interaction.application_tab_titles = true;
         appearance.interaction.tab_width = TabWidth::Wide;
         appearance.interaction.tab_numbers = TabNumbers::Always;
+        appearance.interaction.tab_sidebar = true;
         appearance.interaction.toolbar_mode = ToolbarMode::Minimal;
         appearance.interaction.failed_command_marks = false;
         appearance.interaction.sticky_command_context = false;
@@ -454,6 +456,7 @@ mod tests {
         assert!(saved.interaction.application_tab_titles);
         assert_eq!(saved.interaction.tab_width, TabWidth::Wide);
         assert_eq!(saved.interaction.tab_numbers, TabNumbers::Always);
+        assert!(saved.interaction.tab_sidebar);
         assert_eq!(saved.interaction.toolbar_mode, ToolbarMode::Minimal);
         assert!(!saved.interaction.failed_command_marks);
         assert!(!saved.interaction.sticky_command_context);

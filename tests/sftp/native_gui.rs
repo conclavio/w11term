@@ -2839,6 +2839,20 @@ async fn native_title_tools_follow_the_active_ssh_and_powershell_panes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks the optional tab sidebar, keyboard focus and narrow-window fallback"]
+async fn native_tab_sidebar_keeps_ssh_and_local_sessions_in_sync_with_the_strip() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let trace = remote.path().join("keyboard-input.bin");
+    fs::write(&trace, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("tab-sidebar-ui.ps1", &ssh, state.path());
+    assert_eq!(fs::read(trace).unwrap(), b"sidebar-focus");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "selects tabs at opposite ends of an overflowing native title strip"]
 async fn native_tab_search_reveals_the_selected_header_in_an_overflowing_strip() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {

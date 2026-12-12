@@ -455,6 +455,12 @@ fn interaction<'a>(
             options.application_tab_titles,
         ),
         (
+            ctx.callback(|value| Message::Interaction(InteractionField::TabSidebar, value)),
+            "Show tab sidebar in wide windows",
+            "tabs vertical left list navigation hostnames",
+            options.tab_sidebar,
+        ),
+        (
             ctx.callback(|value| Message::Interaction(InteractionField::FailedCommandMarks, value)),
             "Mark failed commands on the scrollbar",
             "shell history exit status",

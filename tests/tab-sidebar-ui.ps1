@@ -1,0 +1,95 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+$env:W11TERM_DATA_DIR = Join-Path $State 'data'
+$env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"focus_mode":"F14","select_tab_1":"F8"}}')
+$profiles = Join-Path $State 'profiles.json'
+$config = Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json
+$profile = $config.profiles.'palette-ssh'
+$remoteName = 'admin-conclav.io'
+$localName = 'admin-conclav.dev'
+$config.profiles | Add-Member -NotePropertyName $remoteName -NotePropertyValue $profile
+$config.profiles | Add-Member -NotePropertyName $localName -NotePropertyValue $config.profiles.'Palette PowerShell'
+[IO.File]::WriteAllText($profiles, ($config | ConvertTo-Json -Depth 8))
+
+$button = [System.Windows.Automation.ControlType]::Button
+$tab = [System.Windows.Automation.ControlType]::TabItem
+$selection = [System.Windows.Automation.SelectionItemPattern]::Pattern
+$remoteRow = "Sidebar tab 1 $([char]0xb7) $remoteName"
+$localRow = "Sidebar tab 2 $([char]0xb7) $localName"
+
+function Wait-Selected([string]$Row, [string]$Name) {
+    $null = Wait-Until "sidebar and title strip both select $Name" {
+        $entry = Find-Element $Row $button -Visible
+        $header = Find-Element $Name $tab -Visible
+        $entry -and $entry.Current.ItemStatus -eq 'Selected' -and $header -and
+            $header.GetCurrentPattern($selection).Current.IsSelected
+    }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile',
+    $remoteName, '--cols', '110', '--rows', '26') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $ssh = (Wait-Until 'SSH session' { (Control @('list')).sessions | Where-Object label -eq $remoteName }).id
+    $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15','ready')
+    $transform = $root.GetCurrentPattern([System.Windows.Automation.TransformPattern]::Pattern)
+    $scale = [FixtureMessages]::GetDpiForWindow($window) / 96.0
+    $height = $root.Current.BoundingRectangle.Height
+    $transform.Resize(1130 * $scale, $height)
+    $null = Wait-Until 'wide title bar' { $root.Current.BoundingRectangle.Width -gt 1080 * $scale }
+    if (Find-Element $remoteRow $button) { throw 'The sidebar must start off' }
+    $null = Control @('open','--profile',$localName)
+    $localPane = (Wait-Until 'local terminal' { (Control @('list')).sessions | Where-Object label -eq $localName }).id
+    Invoke-NativeMenuAction 'Tab menu' 'Settings'
+    $search = Wait-Until 'search settings' { Find-Element 'Search settings' ([System.Windows.Automation.ControlType]::Edit) -Visible }
+    $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('tab sidebar')
+    $setting = Wait-Until 'disabled sidebar preference' {
+        $name = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,'Show tab sidebar in wide windows')
+        $toggle = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty,$true)
+        $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.AndCondition]::new($name,$toggle))
+        if ($item) {
+            $pattern = $item.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+            if ($pattern.Current.ToggleState -eq 'Off') { $pattern }
+        }
+    }
+    $setting.Toggle()
+    $endpoint = "$($profile.user)@$($profile.host):$($profile.port)"
+    $row = Wait-Until 'a full SSH destination in the newly enabled sidebar' {
+        $item = Find-Element $remoteRow $button -Visible
+        if ($item -and $item.Current.HelpText -ceq $endpoint -and
+            $item.Current.BoundingRectangle.Width -gt 190 * $scale -and
+            (Get-Content $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json).interaction.tabSidebar) { $item }
+    }
+    Invoke-Button $row
+    Wait-Focus $ssh
+    Wait-Selected $remoteRow $remoteName
+    $narrowGrid = (Control @('list')).sessions | Where-Object id -eq $ssh
+    Invoke-Button (Find-Element $localRow $button -Visible)
+    Wait-Focus $localPane
+    Wait-Selected $localRow $localName
+    Press-Key 0x77 # F8 selects tab 1
+    Wait-Focus $ssh
+    Wait-Selected $remoteRow $remoteName
+    Press-Key 0x7d # F14 toggles focus mode
+    $null = Wait-Until 'focus mode returns the sidebar space to the terminal' {
+        (Find-Element 'Exit focus mode' $button) -and !(Find-Element $remoteRow $button) -and
+            ((Control @('list')).sessions | Where-Object id -eq $ssh).cols -gt $narrowGrid.cols
+    }
+    Press-Key 0x7d
+    Wait-Selected $remoteRow $remoteName
+    $transform.Resize(820 * $scale, $height)
+    $null = Wait-Until 'a narrow window keeps only the native tab strip' {
+        (Find-Element $remoteName $tab -Visible) -and !(Find-Element $remoteRow $button)
+    }
+    $transform.Resize(1130 * $scale, $height)
+    Wait-Selected $remoteRow $remoteName
+    foreach ($ch in 'sidebar-focus'.ToCharArray()) { Post-Key 0x102 ([uint32]$ch) }
+    $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','12','sidebar-focus')
+} finally {
+    Close-FixtureApp $app
+}

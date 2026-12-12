@@ -128,6 +128,7 @@ mod syscall_view;
 mod tab_caption;
 mod tab_colors;
 mod tab_header_menu;
+mod tab_sidebar;
 mod tab_switcher;
 mod tab_title;
 mod tab_windows;
@@ -447,6 +448,7 @@ impl Find {
 pub enum InteractionField {
     VisualBell,
     ApplicationTabTitles,
+    TabSidebar,
     FailedCommandMarks,
     StickyCommandContext,
     CopyOnSelect,
@@ -1562,7 +1564,8 @@ pub struct TerminalApp {
     closed_panes: VecDeque<workspace_view::ClosedPane>,
     metrics: Rc<Cell<Metrics>>,
     invalidator: Invalidator,
-    header: RefCell<Option<View>>,
+    header: RefCell<Option<(View, Option<View>)>>,
+    tab_sidebar: tab_sidebar::State,
     tab_captions: RefCell<tab_caption::Captions>,
     tab_header_bindings: RefCell<tab_header_menu::Bindings>,
     caret_menu_binding: Rc<RefCell<Option<CaretMenuBinding>>>,
@@ -1856,6 +1859,8 @@ pub enum Message {
     TabNumbers(Option<usize>),
     ToolbarMode(Option<usize>),
     PickTab(TabId),
+    SelectSidebarTab(TabId),
+    RevealSidebarTab(TabId),
     CaptureLost(TabId),
     FinalizeCapture(TabId, u64),
     PointerExit(TabId),
@@ -4779,7 +4784,7 @@ impl TerminalApp {
         context: &ViewContext<Self>,
         application_titles: bool,
         active_title: &str,
-    ) -> View {
+    ) -> (View, Option<View>) {
         self.publish_tab_search_entries(application_titles);
         let unread_tabs = self.unread_tab_counts();
         let mut progress = BTreeMap::new();
@@ -4828,7 +4833,7 @@ impl TerminalApp {
                 .window_name
                 .as_ref()
                 .map_or(active_title, |name| name.as_str());
-            return TitleBar::new()
+            let bar = TitleBar::new()
                 .preferred_height(WindowTitleBarHeight::Standard)
                 .height(32.0)
                 .slots([
@@ -4856,6 +4861,7 @@ impl TerminalApp {
                             .content("Exit focus mode"),
                     ),
                 ]);
+            return (bar, None);
         }
         let headers = self.tabs.headers();
         let window_items = self.tab_window_items();
@@ -4876,13 +4882,13 @@ impl TerminalApp {
             .refresh(bulk_tab_close::strip_order(&self.tabs, &headers), context);
         let tab_count = headers.len();
         let mut captions = self.tab_captions.borrow_mut();
-        captions.prepare(
-            tab_count,
-            self.text_size
-                .as_ref()
-                .and_then(text_size::Monitor::current)
-                .unwrap_or(1.0),
-        );
+        let text_scale = self
+            .text_size
+            .as_ref()
+            .and_then(text_size::Monitor::current)
+            .unwrap_or(1.0);
+        captions.prepare(tab_count, text_scale);
+        let mut sidebar = self.tab_sidebar.rows(tab_count, text_scale);
         let items = headers
             .into_iter()
             .enumerate()
@@ -4905,6 +4911,9 @@ impl TerminalApp {
                 let color = self.effective_tab_color(group, &tab.value.page);
                 let unread = unread_tabs.get(&group).copied().unwrap_or_default();
                 let (header, name) = tab_header_content(label, pinned, color, unread);
+                if let Some(rows) = &mut sidebar {
+                    rows.add(tab, &title, &header, &name, unread);
+                }
                 captions.measure(
                     index,
                     header,
@@ -4929,6 +4938,7 @@ impl TerminalApp {
             .collect::<Vec<_>>();
         let labels = captions.labels(numbers);
         drop(captions);
+        let sidebar = sidebar.map(|rows| rows.view(self, &window_items, context));
         let tab_strip = TabView::new()
             .height(44.0)
             .width(layout.tab_width)
@@ -5008,7 +5018,7 @@ impl TerminalApp {
         let dpi = self.keyboard.hwnd().map_or(96, |hwnd| unsafe {
             windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd)
         });
-        TitleBar::new()
+        let bar = TitleBar::new()
             .margin(Thickness::new(
                 0.0,
                 0.0,
@@ -5026,7 +5036,8 @@ impl TerminalApp {
                         .content(self.recording_title_content()),
                 ),
                 SlotView::new(TitleBarSlot::RightHeader, right_header),
-            ])
+            ]);
+        (bar, sidebar)
     }
 
     fn profile_items(&self) -> Vec<MenuItem> {
@@ -6059,6 +6070,7 @@ impl Component for TerminalApp {
             metrics: Rc::new(Cell::new(Metrics::default())),
             invalidator: Invalidator::new(),
             header: RefCell::new(None),
+            tab_sidebar: tab_sidebar::State::default(),
             tab_captions: RefCell::default(),
             tab_header_bindings: RefCell::default(),
             caret_menu_binding,
@@ -6243,6 +6255,7 @@ impl Component for TerminalApp {
         if !matches!(
             &message,
             Message::FrameReady(..)
+                | Message::RevealSidebarTab(_)
                 | Message::Health(..)
                 | Message::FolderShare(folder_shares::Action::Panel(..))
                 | Message::LocalForward(
@@ -8410,6 +8423,7 @@ impl Component for TerminalApp {
                     InteractionField::ApplicationTabTitles => {
                         &mut appearance.interaction.application_tab_titles
                     }
+                    InteractionField::TabSidebar => &mut appearance.interaction.tab_sidebar,
                     InteractionField::CopyOnSelect => &mut appearance.interaction.copy_on_select,
                     InteractionField::LargePasteWarning => {
                         &mut appearance.interaction.large_paste_warning
@@ -8479,6 +8493,12 @@ impl Component for TerminalApp {
                         appearance.interaction.toolbar_mode = mode;
                         self.save_preferences(appearance);
                     }
+                }
+            }
+            Message::RevealSidebarTab(group) => self.tab_sidebar.reveal(group),
+            Message::SelectSidebarTab(group) => {
+                if self.tab_sidebar.visible() && !self.selection_pending {
+                    self.select_switched_group(group, context);
                 }
             }
             Message::PickTab(group) => {
@@ -9021,6 +9041,11 @@ impl Component for TerminalApp {
 
     fn view(&self, input: &Self::Input, context: &mut ViewContext<Self>) -> View {
         let _native = self.keyboard.scope().enter();
+        self.tab_sidebar.layout(
+            self.width,
+            self.appearance.read().unwrap().interaction.tab_sidebar,
+            self.windows.borrow().focus_mode(),
+        );
         if let Some(AppTab {
             label,
             page: Page::Terminal(tab),
@@ -9106,7 +9131,7 @@ impl Component for TerminalApp {
         );
         context.on_window_size(context.callback(Message::WindowSize));
         let cached_header = self.header.borrow().clone();
-        let header = cached_header.unwrap_or_else(|| {
+        let (header, sidebar) = cached_header.unwrap_or_else(|| {
             let header = self.header_view(context, application_titles, title.as_ref());
             *self.header.borrow_mut() = Some(header.clone());
             header
@@ -9191,8 +9216,17 @@ impl Component for TerminalApp {
                     .background(Color::rgb(35, 35, 35))
                     .content(header),
             ),
-            KeyedView::new("content", Border::new().grid_row(1).content(content)),
+            KeyedView::new(
+                "content",
+                Border::new()
+                    .grid_row(1)
+                    .margin(Thickness::new(self.tab_sidebar.width(), 0.0, 0.0, 0.0))
+                    .content(content),
+            ),
         ];
+        if let Some(sidebar) = sidebar {
+            views.push(KeyedView::new("tab-sidebar", sidebar));
+        }
         if let Some(plan) = &self.broadcast_typing {
             views.push(KeyedView::new("broadcast-typing", plan.indicator(context)));
         }

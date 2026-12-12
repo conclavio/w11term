@@ -29,6 +29,7 @@ type CanvasArea = Rc<Cell<Option<(f32, f32, f32)>>>;
 /// Locate a leaf using the measured canvases on both sides of every divider.
 /// The header occupies the space above the bottom-aligned terminal layout.
 pub(super) struct PaneGeometry {
+    left: Rc<Cell<f32>>,
     layout: Layout,
     focused: TabId,
     areas: BTreeMap<TabId, CanvasArea>,
@@ -84,7 +85,12 @@ impl PaneGeometry {
         let (x, y) = origin?;
         let (w, h, scale) = self.areas.get(&pane)?.get()?;
         let px = |v: f32| (v * scale).round() as i32;
-        Some((px(x), client_height - px(total_h - y), px(w), px(h)))
+        Some((
+            px(x + self.left.get()),
+            client_height - px(total_h - y),
+            px(w),
+            px(h),
+        ))
     }
 
     fn contains(&self, pane: TabId, point: (i32, i32), client_height: i32) -> bool {
@@ -394,6 +400,7 @@ impl TerminalApp {
             })
             .collect::<Option<_>>()?;
         Some(PaneGeometry {
+            left: self.tab_sidebar.left.clone(),
             layout,
             focused,
             areas,
@@ -1130,10 +1137,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_live_sidebar_offset_moves_the_ime_and_pointer_bounds_at_150_percent() {
+        let geometry = PaneGeometry {
+            left: Rc::default(),
+            layout: Layout::Leaf(1),
+            focused: 1,
+            areas: BTreeMap::from([(1, Rc::new(Cell::new(Some((320.0, 200.0, 1.5)))))]),
+        };
+        assert_eq!(geometry.rect(360), Some((0, 60, 480, 300)));
+        geometry.left.set(240.0);
+        assert_eq!(geometry.rect(360), Some((360, 60, 480, 300)));
+        assert!(!geometry.contains(1, (359, 65), 360));
+        assert!(geometry.contains(1, (360, 65), 360));
+    }
+
+    #[test]
     fn a_stationary_cursor_uses_final_canvas_bounds_after_every_rotated_leaf_is_measured() {
         let left = Rc::new(Cell::new(Some((98.0, 98.0, 2.0))));
         let right = Rc::new(Cell::new(left.get()));
         let mut geometry = PaneGeometry {
+            left: Rc::default(),
             layout: Layout::Split {
                 axis: Axis::Columns,
                 ratio: 0.5,
