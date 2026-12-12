@@ -27,6 +27,7 @@ pub(super) struct Draft {
     agent_fingerprint: String,
     agent_pipe: String,
     pub(super) error: Option<String>,
+    pub(super) test: profile_test::State,
     input: ElementRef<TextBox>,
     focus: Option<PendingFocus>,
     actions: OnceCell<FormActions>,
@@ -50,9 +51,38 @@ impl Draft {
             .any(|field| !field.is_empty())
     }
 
-    fn edited(&mut self) {
+    pub(super) fn edited(&mut self) {
         self.focus = None;
         self.error = None;
+        self.test = Default::default();
+    }
+
+    pub(super) fn can_submit(&self) -> bool {
+        self.test.running.is_none()
+            && !self.destination.trim().is_empty()
+            && !SshCommand::recognizes(&self.destination)
+    }
+
+    // Validate the exact settings that Connect will use. Only Connect
+    // submits the startup request or records the destination in history.
+    pub(super) fn prepare(
+        &self,
+        catalog: &Path,
+    ) -> anyhow::Result<(SshOptions, Option<SshStartup>)> {
+        let mut options = SshOptions::from_destination(&self.destination)?;
+        options.authentication = ssh_authentication(
+            self.authentication,
+            &self.identity,
+            &self.certificate,
+            &self.agent_fingerprint,
+            None,
+        )?;
+        options.agent_pipe = ssh_agent_pipe(&options.authentication, &self.agent_pipe)?;
+        options.prepare_profile_connection(catalog)?;
+        let startup = (!self.directory.is_empty())
+            .then(|| SshStartup::new(&options, self.directory.clone(), String::new()))
+            .transpose()?;
+        Ok((options, startup))
     }
 
     pub(super) fn deactivate(&mut self) {
@@ -146,6 +176,8 @@ struct FormActions {
     directory: Callback<String>,
     authentication: Callback<Option<usize>>,
     review: Callback<()>,
+    test: Callback<()>,
+    cancel_test: Callback<()>,
     profile: Callback<()>,
     connect: Callback<()>,
 }
@@ -289,7 +321,11 @@ impl TerminalApp {
         };
         match action {
             Action::Focus(_, token) => {
-                if active && self.picker.is_none() && self.identity_picker.is_none() {
+                if active
+                    && draft.test.running.is_none()
+                    && self.picker.is_none()
+                    && self.identity_picker.is_none()
+                {
                     draft.focus_tick(id, token, context);
                 } else {
                     draft.deactivate();
@@ -337,6 +373,7 @@ impl TerminalApp {
                         }
                     }
                     Ok(command) => {
+                        draft.edited();
                         draft.destination = command.destination;
                         if let Some(identity) = command.identity {
                             draft.identity = identity;
@@ -362,7 +399,11 @@ impl TerminalApp {
                             draft.recent.contains(&label),
                             "That address is no longer in recent history"
                         );
-                        draft.destination = label;
+                        if draft.destination != label {
+                            draft.edited();
+                            draft.pane_watch.take();
+                            draft.destination = label;
+                        }
                     }
                     Ok(())
                 });
@@ -389,36 +430,15 @@ impl TerminalApp {
                 draft.agent_pipe = value;
                 draft.edited();
             }
-            Action::NewProfile(_) if active && !SshCommand::recognizes(&draft.destination) => {
-                match draft.new_profile() {
-                    Ok(profile) => {
-                        draft.error = None;
-                        self.open_profile_draft(profile, context);
-                    }
-                    Err(error) => draft.error = Some(format!("{error:#}")),
+            Action::NewProfile(_) if active && draft.can_submit() => match draft.new_profile() {
+                Ok(profile) => {
+                    draft.error = None;
+                    self.open_profile_draft(profile, context);
                 }
-            }
-            Action::Connect(_) if active && !SshCommand::recognizes(&draft.destination) => {
-                let result =
-                    SshOptions::from_destination(&draft.destination).and_then(|mut options| {
-                        options.authentication = ssh_authentication(
-                            draft.authentication,
-                            &draft.identity,
-                            &draft.certificate,
-                            &draft.agent_fingerprint,
-                            None,
-                        )?;
-                        options.agent_pipe =
-                            ssh_agent_pipe(&options.authentication, &draft.agent_pipe)?;
-                        options.prepare_profile_connection(self.store.path())?;
-                        let startup = (!draft.directory.is_empty())
-                            .then(|| {
-                                SshStartup::new(&options, draft.directory.clone(), String::new())
-                            })
-                            .transpose()?;
-                        Ok((options, startup))
-                    });
-                match result {
+                Err(error) => draft.error = Some(format!("{error:#}")),
+            },
+            Action::Connect(_) if active && draft.can_submit() => {
+                match draft.prepare(self.store.path()) {
                     Ok((options, startup)) => {
                         if let Err(error) =
                             Store::user().and_then(|store| store.remember(&draft.destination))
@@ -504,11 +524,13 @@ pub(super) fn view(
         authentication: context
             .callback(move |value| Message::QuickConnect(Action::Authentication(id, value))),
         review: context.callback(move |_| Message::QuickConnect(Action::ReviewSshCommand(id))),
+        test: context.callback(move |_| Message::TestConnection(id)),
+        cancel_test: context.callback(move |_| Message::CancelTest(id)),
         profile: context.callback(move |_| Message::QuickConnect(Action::NewProfile(id))),
         connect: context.callback(move |_| Message::QuickConnect(Action::Connect(id))),
     });
     let has_command = SshCommand::recognizes(&draft.destination);
-    let has_address = !has_command && !draft.destination.trim().is_empty();
+    let can_submit = draft.can_submit();
     let review = if has_command {
         Button::new()
             .on_click(actions.review.clone())
@@ -595,12 +617,29 @@ pub(super) fn view(
             "authentication",
             StackPanel::new().spacing(5.0).children((
                 TextBlock::new().text("Authentication"),
-                ComboBox::new()
-                    .automation_name("Authentication")
-                    .items_source(SSH_AUTH_LABELS[..WINDOWS_VAULT_AUTH].iter().copied())
-                    .selected_index(draft.authentication)
-                    .horizontal_alignment(HorizontalAlignment::Stretch)
-                    .on_selection_changed(actions.authentication.clone()),
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(8.0)
+                    .children((
+                        ComboBox::new()
+                            .automation_name("Authentication")
+                            .items_source(SSH_AUTH_LABELS[..WINDOWS_VAULT_AUTH].iter().copied())
+                            .selected_index(draft.authentication)
+                            .horizontal_alignment(HorizontalAlignment::Stretch)
+                            .on_selection_changed(actions.authentication.clone()),
+                        if draft.test.running.is_some() {
+                            Button::new()
+                                .grid_column(1)
+                                .on_click(actions.cancel_test.clone())
+                                .content("Cancel test")
+                        } else {
+                            Button::new()
+                                .grid_column(1)
+                                .is_enabled(can_submit)
+                                .on_click(actions.test.clone())
+                                .content("Test connection")
+                        },
+                    )),
             )),
         ),
     ];
@@ -668,14 +707,15 @@ pub(super) fn view(
             ),
         ));
     }
-    if let Some(error) = &draft.error {
+    if let Some(test) = &draft.test.running {
         fields.push(KeyedView::new(
-            "error",
+            "testing",
             TextBlock::new()
-                .text(error)
-                .text_wrapping(TextWrapping::Wrap)
-                .foreground(Color::rgb(255, 160, 150)),
+                .text(&test.status)
+                .text_wrapping(TextWrapping::Wrap),
         ));
+    } else if let Some(feedback) = draft.test.feedback(draft.error.as_deref()) {
+        fields.push(KeyedView::new("feedback", feedback));
     }
     fields.push(KeyedView::new(
         "actions",
@@ -685,11 +725,11 @@ pub(super) fn view(
             .children((
                 Button::new()
                     .style(ButtonStyle::Accent)
-                    .is_enabled(has_address)
+                    .is_enabled(can_submit)
                     .on_click(actions.connect.clone())
                     .content("Connect"),
                 Button::new()
-                    .is_enabled(has_address)
+                    .is_enabled(can_submit)
                     .on_click(actions.profile.clone())
                     .content(NEW_PROFILE)
                     .tooltip_with(title_tools::below(
@@ -706,6 +746,9 @@ pub(super) fn view(
                     .content("OpenSSH aliases…"),
             )),
     ));
+    if let Some(route) = draft.test.route_view(id, context) {
+        fields.push(KeyedView::new("test-route", route));
+    }
     ScrollViewer::new().content(
         StackPanel::new()
             .margin(20.0)
@@ -737,6 +780,30 @@ mod tests {
         draft.authentication = 0;
         draft.directory = "/work".into();
         assert!(draft.has_input());
+    }
+
+    #[test]
+    fn test_and_connect_share_destination_and_startup_validation() {
+        let mut draft = Draft::default();
+        assert!(!draft.can_submit());
+        draft.destination = "ssh -J ops@jump ops@host".into();
+        assert!(!draft.can_submit());
+        draft.destination = "ssh://ops@[2001:db8::1]:2222".into();
+        draft.directory = "relative".into();
+        assert!(draft.can_submit());
+        let catalog = Path::new("profiles.json");
+        assert!(draft.prepare(catalog).is_err());
+        draft.directory = "/srv/my project".into();
+        let (ssh, startup) = draft.prepare(catalog).unwrap();
+        assert_eq!(
+            (ssh.user.as_str(), ssh.host.as_str(), ssh.port),
+            ("ops", "2001:db8::1", 2222)
+        );
+        assert!(startup.is_some());
+        draft.directory.clear();
+        assert!(draft.prepare(catalog).unwrap().1.is_none());
+        draft.authentication = PRIVATE_KEY_AUTH;
+        assert!(draft.prepare(catalog).is_err());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! A single, cancellable SSH authentication attempt for an unsaved profile.
+//! A single, cancellable SSH authentication attempt owned by its connection form.
 use super::*;
 use std::sync::{Mutex, mpsc::SyncSender};
 use tokio::sync::{mpsc, oneshot};
@@ -9,6 +9,18 @@ use w11term::ssh::{ConnectionProgress, ConnectionStep, Event, VerifiedSshRoute};
 pub struct Verified {
     pub(super) route: Arc<VerifiedSshRoute>,
     pub(super) timings: String,
+}
+
+impl Verified {
+    fn details(&self) -> View {
+        StackPanel::new().spacing(8.0).children((
+            TextBlock::new()
+                .text(&self.timings)
+                .is_text_selection_enabled(true)
+                .text_wrapping(TextWrapping::Wrap),
+            inspector::ssh_route_details(&self.route),
+        ))
+    }
 }
 
 fn elapsed(start: Instant, end: Instant) -> String {
@@ -116,9 +128,34 @@ impl Running {
     }
 }
 
-impl ProfileDraft {
+#[derive(Clone, Default)]
+pub(super) struct State {
+    pub(super) running: Option<Box<Running>>,
+    pub(super) result: Option<Result<Verified, String>>,
+    pub(super) expanded: bool,
+}
+
+impl State {
+    pub(super) fn route_view(&self, id: TabId, context: &ViewContext<TerminalApp>) -> Option<View> {
+        let verified = self.result.as_ref()?.as_ref().ok()?;
+        let label = "Verified SSH route";
+        Some(
+            Expander::new()
+                .automation_name(label)
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .is_expanded(self.expanded)
+                .on_is_expanded_changed(
+                    context.callback(move |expanded| Message::TestRouteExpanded(id, expanded)),
+                )
+                .slots([
+                    SlotView::new(ExpanderSlot::Header, TextBlock::new().text(label)),
+                    SlotView::new(ExpanderSlot::Content, verified.details()),
+                ]),
+        )
+    }
+
     pub(super) fn tab_status(&self) -> &'static str {
-        match (&self.testing, &self.tested) {
+        match (&self.running, &self.result) {
             (Some(test), _) if test.prompt.is_some() => "Draft · Input needed",
             (Some(_), _) => "Draft · Testing",
             (_, Some(Ok(_))) => "Draft · Test passed",
@@ -127,6 +164,70 @@ impl ProfileDraft {
         }
     }
 
+    pub(super) fn feedback(&self, error: Option<&str>) -> Option<View> {
+        let label = TextBlock::new()
+            .text_wrapping(TextWrapping::Wrap)
+            .is_text_selection_enabled(true);
+        let test_error = self.result.as_ref().and_then(|test| test.as_ref().err());
+        if let Some(error) = error.or(test_error.map(String::as_str)) {
+            return Some(
+                ScrollViewer::new()
+                    .max_height(96.0)
+                    .content(label.text(error).foreground(Color::rgb(255, 160, 150))),
+            );
+        }
+        let peer = &self.result.as_ref()?.as_ref().ok()?.route.destination;
+        Some(
+            label
+                .text(format!(
+                    "SSH login succeeded for {}@{} on port {}.",
+                    peer.user, peer.host, peer.port
+                ))
+                .foreground(Color::rgb(130, 220, 160))
+                .into(),
+        )
+    }
+
+    pub(super) fn finish(&mut self, token: &Arc<()>, result: Result<Verified, String>) {
+        if !self
+            .running
+            .as_ref()
+            .is_some_and(|test| Arc::ptr_eq(&test.token, token))
+        {
+            return;
+        }
+        self.running = None;
+        self.result = Some(result.map_err(|error| format!("Connection test failed. {error}")));
+    }
+}
+
+impl Page {
+    pub(super) fn connection_test(&self) -> Option<&State> {
+        match self {
+            Self::NewProfile(draft) => Some(&draft.test),
+            Self::QuickConnect(draft) => Some(&draft.test),
+            _ => None,
+        }
+    }
+
+    pub(super) fn connection_test_mut(&mut self) -> Option<&mut State> {
+        match self {
+            Self::NewProfile(draft) => Some(&mut draft.test),
+            Self::QuickConnect(draft) => Some(&mut draft.test),
+            _ => None,
+        }
+    }
+
+    pub(super) fn can_test_connection(&self) -> bool {
+        match self {
+            Self::NewProfile(draft) => draft.save_blocker().is_none(),
+            Self::QuickConnect(draft) => draft.can_submit(),
+            _ => false,
+        }
+    }
+}
+
+impl ProfileDraft {
     // These edits can resolve form errors but leave the SSH login unchanged.
     pub(super) fn presentation_changed(&mut self) {
         self.saved = false;
@@ -137,49 +238,56 @@ impl ProfileDraft {
     pub(super) fn clear_feedback(&mut self) {
         self.error = None;
         self.reveal = None;
-        self.tested = None;
-        self.expanded.remove(&profile_form::Section::TestRoute);
-        self.testing = None;
-    }
-
-    pub(super) fn finish_test(&mut self, token: &Arc<()>, result: Result<Verified, String>) {
-        if !self
-            .testing
-            .as_ref()
-            .is_some_and(|test| Arc::ptr_eq(&test.token, token))
-        {
-            return;
-        }
-        self.testing = None;
-        self.tested = Some(result.map_err(|error| format!("Connection test failed. {error}")));
+        self.test = State::default();
     }
 }
 
 impl TerminalApp {
     pub(super) fn start_profile_test(&mut self, id: TabId, context: &ComponentContext<Self>) {
-        let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|tab| &mut tab.page) else {
-            return;
-        };
-        if draft.save_blocker().is_some() {
+        if self.tabs.active_id() != Some(id)
+            || self.identity_picker.is_some()
+            || !self.can_open_window_dialog()
+        {
             return;
         }
-        draft.confirm_delete = false;
-        draft.vault_forget.cancel_confirmation();
-        draft.folder_revoke.cancel_confirmation();
-        draft.clear_feedback();
-        let prepared = draft.prepared_connection(self.store.path());
-        let options = match prepared {
-            Ok(options) => options,
-            Err(error) => {
-                draft.report_problem(id, error, context);
-                return;
+        let Some(tab) = self
+            .tabs
+            .get_mut(id)
+            .filter(|tab| tab.page.can_test_connection())
+        else {
+            return;
+        };
+        let (state, options) = match &mut tab.page {
+            Page::NewProfile(draft) => {
+                draft.confirm_delete = false;
+                draft.vault_forget.cancel_confirmation();
+                draft.folder_revoke.cancel_confirmation();
+                draft.clear_feedback();
+                match draft.prepared_connection(self.store.path()) {
+                    Ok(options) => (&mut draft.test, options),
+                    Err(error) => {
+                        draft.report_problem(id, error, context);
+                        return;
+                    }
+                }
             }
+            Page::QuickConnect(draft) => {
+                draft.edited();
+                match draft.prepare(self.store.path()) {
+                    Ok((options, _)) => (&mut draft.test, options),
+                    Err(error) => {
+                        draft.error = Some(format!("{error:#}"));
+                        return;
+                    }
+                }
+            }
+            _ => return,
         };
         let (test, mut cancelled) = Running::begin();
         let token = test.token.clone();
         let latest = test.latest.clone();
         let prompts = test.prompts.clone();
-        draft.testing = Some(test);
+        state.running = Some(test);
         let wake = self.ui_wake.clone();
         let rejected = Message::TestFinished(
             id,
@@ -335,10 +443,36 @@ mod tests {
             },
         });
         let draft = ProfileDraft {
-            testing: Some(test),
+            test: State {
+                running: Some(test),
+                ..Default::default()
+            },
             ..Default::default()
         };
-        assert_eq!(draft.tab_status(), "Draft · Input needed");
+        assert_eq!(draft.test.tab_status(), "Draft · Input needed");
+    }
+
+    #[test]
+    fn editing_quick_connect_cancels_only_its_own_attempt_and_drops_late_results() {
+        let (first, mut cancelled) = Running::begin();
+        let stale = first.token.clone();
+        let mut draft = quick_connect::Draft::default();
+        draft.test.running = Some(first);
+        assert_eq!(draft.test.tab_status(), "Draft · Testing");
+        draft.edited();
+        assert!(matches!(
+            cancelled.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        let (second, _cancelled) = Running::begin();
+        let current = second.token.clone();
+        draft.test.running = Some(second);
+        draft.test.finish(&stale, Err("old failure".into()));
+        assert!(draft.test.running.is_some() && draft.test.result.is_none());
+        draft.test.finish(&current, Err("new failure".into()));
+        assert_eq!(draft.test.tab_status(), "Draft · Test failed");
+        draft.edited();
+        assert_eq!(draft.test.tab_status(), "Draft");
     }
 
     #[test]
@@ -346,7 +480,7 @@ mod tests {
         let mut draft = ProfileDraft::default();
         let (first, mut cancelled) = Running::begin();
         let old_token = first.token.clone();
-        draft.testing = Some(first);
+        draft.test.running = Some(first);
         assert!(draft.save_blocker().unwrap().contains("Testing SSH"));
         draft.clear_feedback();
         assert!(matches!(
@@ -355,7 +489,7 @@ mod tests {
         ));
         let (second, _cancelled) = Running::begin();
         let token = second.token.clone();
-        draft.testing = Some(second);
+        draft.test.running = Some(second);
         let route = Arc::new(VerifiedSshRoute {
             destination: w11term::ssh::VerifiedSshPeer {
                 host: "build.test".into(),
@@ -372,31 +506,31 @@ mod tests {
             route,
             timings: "SSH setup".into(),
         };
-        draft.finish_test(&old_token, Ok(route.clone()));
-        assert!(draft.testing.is_some() && draft.tested.is_none());
-        assert_eq!(draft.tab_status(), "Draft · Testing");
-        draft.finish_test(&token, Err("unreachable".into()));
+        draft.test.finish(&old_token, Ok(route.clone()));
+        assert!(draft.test.running.is_some() && draft.test.result.is_none());
+        assert_eq!(draft.test.tab_status(), "Draft · Testing");
+        draft.test.finish(&token, Err("unreachable".into()));
         assert!(draft.save_blocker().is_none());
         draft.error = Some("Enter a profile name".into());
         draft.presentation_changed();
         assert!(draft.error.is_none());
-        draft.finish_test(&old_token, Ok(route.clone()));
-        assert!(matches!(&draft.tested, Some(Err(error)) if error.contains("unreachable")));
-        assert_eq!(draft.tab_status(), "Draft · Test failed");
+        draft.test.finish(&old_token, Ok(route.clone()));
+        assert!(matches!(&draft.test.result, Some(Err(error)) if error.contains("unreachable")));
+        assert_eq!(draft.test.tab_status(), "Draft · Test failed");
 
         draft.clear_feedback();
         let (last, _cancelled) = Running::begin();
         let token = last.token.clone();
-        draft.testing = Some(last);
-        draft.finish_test(&token, Ok(route.clone()));
-        draft.expanded.insert(profile_form::Section::TestRoute);
+        draft.test.running = Some(last);
+        draft.test.finish(&token, Ok(route.clone()));
+        draft.test.expanded = true;
         draft.presentation_changed();
-        assert_eq!(draft.tested, Some(Ok(route)));
-        assert_eq!(draft.tab_status(), "Draft · Test passed");
-        assert!(draft.expanded.contains(&profile_form::Section::TestRoute));
+        assert_eq!(draft.test.result, Some(Ok(route)));
+        assert_eq!(draft.test.tab_status(), "Draft · Test passed");
+        assert!(draft.test.expanded);
         draft.clear_feedback();
-        assert_eq!(draft.tab_status(), "Draft");
-        assert!(draft.tested.is_none());
-        assert!(!draft.expanded.contains(&profile_form::Section::TestRoute));
+        assert_eq!(draft.test.tab_status(), "Draft");
+        assert!(draft.test.result.is_none());
+        assert!(!draft.test.expanded);
     }
 }

@@ -1,6 +1,8 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+$keymap.shortcuts.test_connection = 'F13'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 
 $env:USERPROFILE = Join-Path $State 'ssh-home'
 $null = [IO.Directory]::CreateDirectory((Join-Path $env:USERPROFILE '.ssh'))
@@ -58,6 +60,29 @@ function Directory {
         if ($field) { $field.GetCurrentPattern($value) }
     }
 }
+function Wait-RecentAddressMenuClosed {
+    # Invoking a menu item can update the form before WinUI has dismissed
+    # the flyout. Quick Connect restores focus after that close animation.
+    # A background fixture may never own keyboard focus, so also require
+    # the menu to stay closed through the 200 ms focus handoff.
+    $settled = [Diagnostics.Stopwatch]::new()
+    $null = Wait-Until 'recent addresses flyout closes and returns to the SSH field' {
+        try {
+            $field = Find-Element 'SSH destination' $edit -Visible
+            if (!$field -or (Find-Element 'Clear recent addresses' $menu -Visible) -or
+                (Find-Element 'Forget address' $menu -Visible) -or
+                ([FixtureMessages]::GetForegroundWindow() -eq $window -and !$field.Current.HasKeyboardFocus)) {
+                $settled.Reset()
+                return
+            }
+            if (!$settled.IsRunning) { $settled.Start() }
+            $settled.ElapsedMilliseconds -ge 200
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+            $settled.Reset()
+        }
+    }
+}
 function Stop-Fixture {
     Close-FixtureApp $app
 }
@@ -96,6 +121,10 @@ try {
     Click 'New tab'
     Click $label $menu
     $null = Address
+    $null = Wait-Until 'empty Quick Connect cannot start an SSH test' {
+        $item = Find-Element 'Test connection' $button -Visible
+        $item -and !$item.Current.IsEnabled
+    }
     Run-Palette 'Close tab    F10'
     $null = Wait-Until 'empty Quick Connect closed without confirmation' { !(Find-Element 'Quick connect' $tab) }
     Run-Palette $label
@@ -215,7 +244,7 @@ try {
     $popup = (Find-Element 'Authentication' $combo).GetCurrentPattern($expand)
     if ($popup.Current.ExpandCollapseState -eq 'Expanded') { $popup.Collapse() }
     (Directory).SetValue('relative/project')
-    Click 'Connect'
+    Press-Key 0x7c # Test connection checks the same directory as Connect.
     $null = Wait-Until 'relative directory is rejected before connecting' {
         Find-Element 'Enter an absolute remote directory'
     }
@@ -223,8 +252,50 @@ try {
         throw 'An invalid starting directory recorded a destination or attempted SSH'
     }
     (Directory).SetValue($startingDirectory)
-    Click 'Connect'
+    $stalled = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $stalled.Start()
+    try {
+        (Find-Element 'SSH destination' $edit).GetCurrentPattern($value).SetValue("test@127.0.0.1:$($stalled.LocalEndpoint.Port)")
+        Run-Palette 'Test connection    F13' -Enter
+        $null = Wait-Until 'Quick Connect keeps the login test separate from a session' {
+            $stalled.Pending() -and (Find-Element 'Cancel test' $button -Visible) -and
+                !(Find-Element 'Connect' $button).Current.IsEnabled -and
+                !(Find-Element $newProfile $button).Current.IsEnabled
+        }
+        Click 'Cancel test'
+        $null = Wait-Until 'cancelling leaves Quick Connect ready to use' {
+            (Find-Element 'Test connection' $button).Current.IsEnabled -and
+                (Find-Element 'Connect' $button).Current.IsEnabled
+        }
+    } finally { $stalled.Stop() }
+    (Find-Element 'SSH destination' $edit).GetCurrentPattern($value).SetValue("ssh://$endpoint")
+    Click 'Test connection'
     Click 'Accept and save'
+    $success = "SSH login succeeded for $($peer.user)@$($peer.host) on port $($peer.port)."
+    $null = Wait-Until 'an in-place login succeeds and keeps the form open' {
+        (Find-Element $success -Visible) -and (Find-Element 'SSH destination' $edit) -and
+            (Find-Element 'Connect' $button).Current.IsEnabled
+    }
+    Set-NativeExpansion 'Verified SSH route' $true
+    $null = Wait-Until 'the login report identifies the verified host' {
+        Find-Element "Host key   $($peer.host_key)"
+    }
+    Press-Key 0x77
+    $null = Wait-Until 'leave the login report' { !(Find-Element 'SSH destination' $edit) }
+    Press-Key 0x78
+    $null = Wait-Until 'the expanded login report survives switching tabs' {
+        (Get-NativeExpander 'Verified SSH route').Current.ExpandCollapseState -eq 'Expanded' -and
+            (Find-Element "Host key   $($peer.host_key)")
+    }
+    if ([IO.File]::Exists($recentHistory) -or [IO.File]::ReadAllText($profiles) -cne $before -or @((Sessions)).Count -ne 1) {
+        throw 'Testing wrote recent addresses, saved a profile or started a terminal'
+    }
+    (Directory).SetValue('/edited')
+    $null = Wait-Until 'edits remove stale verification details' {
+        !(Find-Element $success) -and !(Find-Element 'Verified SSH route')
+    }
+    (Directory).SetValue($startingDirectory)
+    Click 'Connect'
     Wait-Connected 'workspace-command-started'
     $history = [IO.File]::ReadAllText($recentHistory) | ConvertFrom-Json
     if ($history.version -ne 1 -or @($history.addresses).Count -ne 1 -or
@@ -332,6 +403,7 @@ try {
     Run-Palette $label
     if ((Address).Current.Value) { throw 'A new Quick Connect draft unexpectedly selected a destination' }
     Invoke-Button (Get-NativeMenuAction 'Recent addresses' "ssh://$endpoint" -VisibleItem)
+    Wait-RecentAddressMenuClosed
     $null = Wait-Until 'choosing history fills the native edit field' {
         $field = Find-Element 'SSH destination' $edit
         $field -and $field.GetCurrentPattern($value).Current.Value -ceq "ssh://$endpoint"
@@ -342,7 +414,27 @@ try {
     if ($auth.Count -ne 1 -or $auth[0].Current.Name -cne 'Windows SSH agent' -or @((Sessions)).Count -ne 1) {
         throw 'Choosing a recent address restored authentication or opened a new SSH connection'
     }
-    Invoke-Button (Get-NativeMenuAction 'Recent addresses' "Forget $forgetAddress" -Submenu 'Forget address' -VisibleItem)
+    $forget = Get-NativeMenuAction 'Recent addresses' "Forget $forgetAddress" -Submenu 'Forget address' -VisibleItem
+    # The submenu provider can appear mid-animation. Require a second
+    # matching on-screen layout before issuing the one destructive action.
+    $layout = @{ Bounds = $forget.Current.BoundingRectangle }
+    $forget = Wait-Until 'expanded Forget address submenu and stable target' {
+        try {
+            $parent = Find-Element 'Forget address' $menu -Visible
+            if (!$parent -or $parent.GetCurrentPattern($expand).Current.ExpandCollapseState -ne 'Expanded') { return }
+            $target = Find-Element "Forget $forgetAddress" $menu -Visible
+            if (!$target -or !$target.Current.IsEnabled) { return }
+            $bounds = $target.Current.BoundingRectangle
+            if ($bounds.Width -gt 0 -and $bounds.Height -gt 0 -and $bounds.Equals($layout.Bounds)) {
+                return $target
+            }
+            $layout.Bounds = $bounds
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+    Invoke-Button $forget
+    Wait-RecentAddressMenuClosed
     $null = Wait-Until 'forgetting one address keeps the other address and current draft' {
         $saved = Read-AtomicFixtureJson $recentHistory
         $saved -and $saved.addresses.Count -eq 1 -and $saved.addresses[0] -ceq "ssh://$endpoint"

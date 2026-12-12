@@ -170,6 +170,7 @@ impl TerminalApp {
                 if matches!(target, Target::Endpoint(..))
                     && target.kind().available(draft.authentication) =>
             {
+                draft.edited();
                 Some(Field {
                     value: target
                         .kind()
