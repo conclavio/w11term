@@ -2246,7 +2246,9 @@ pub(super) fn view(
             } else {
                 ButtonStyle::Subtle
             })
-            .on_click(ctx.callback(move |_| Message::PaletteChoose(id.clone())))
+            .on_click(ctx.callback(move |_| {
+                Message::PaletteChoose(id.clone(), pane_picker::CommandAction::Run)
+            }))
             .content(
                 Grid::new()
                     .columns(if split_details {
@@ -2268,7 +2270,31 @@ pub(super) fn view(
                         ),
                     )),
             );
-        results.push(KeyedView::new(index, button));
+        let result = if let CommandId::LaunchProfile(_, name, _) = &row.id {
+            let edit = row.id.clone();
+            let pencil = title_tools::button(&format!("Edit {name} from profile search"))
+                .grid_column(1)
+                .height(32.0)
+                .width(32.0)
+                .is_enabled(row.enabled)
+                .on_click(ctx.callback(move |_| {
+                    Message::PaletteChoose(edit.clone(), pane_picker::CommandAction::EditProfile)
+                }))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e70f}")
+                        .tooltip_with(title_tools::below(
+                            "Edit profile · Ctrl+Enter for the selected profile",
+                        )),
+                );
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(4.0)
+                .children((button, pencil))
+        } else {
+            button
+        };
+        results.push(KeyedView::new(index, result));
     }
     if rows.is_empty() && workspace_status.is_none() {
         results.push(KeyedView::new(

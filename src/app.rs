@@ -1557,7 +1557,7 @@ pub enum Message {
     InspectorTick,
     PaneTextSize(pane_text_size::Change),
     InspectSshRoute(u64, bool),
-    PaletteChoose(command_palette::CommandId),
+    PaletteChoose(command_palette::CommandId, pane_picker::CommandAction),
     PaletteTogglePin(Arc<()>),
     PaletteAvailable(Arc<()>, bool),
     PickerQuery(String),
@@ -6197,7 +6197,7 @@ impl Component for TerminalApp {
             }
             Message::History(action) => self.handle_history(action, context),
             Message::HostGroup(action) => self.handle_host_group(action, context),
-            Message::PaletteChoose(id) => self.choose_command(id, context),
+            Message::PaletteChoose(id, action) => self.choose_command(id, action, context),
             Message::PaletteTogglePin(launch) => self.toggle_palette_pin(Some(&launch), context),
             Message::PaletteAvailable(launch, enabled) => {
                 self.set_palette_available(Some(&launch), enabled, context);
@@ -7499,7 +7499,12 @@ impl Component for TerminalApp {
                 Shortcut::CopyKey(key) => self.copy_key(key, context),
                 Shortcut::KeyboardHints => self.open_hints(),
                 Shortcut::HintKey(key) => self.hint_key(key, context),
-                Shortcut::PickerAccept => self.accept_picker(context),
+                Shortcut::PickerAccept => {
+                    self.accept_picker(pane_picker::CommandAction::Run, context)
+                }
+                Shortcut::PickerEditProfile => {
+                    self.accept_picker(pane_picker::CommandAction::EditProfile, context)
+                }
                 Shortcut::PickerSearchHelp => self.toggle_palette_search_help(context),
                 Shortcut::PickerPinAction => self.toggle_palette_pin(None, context),
                 Shortcut::PickerReopenTabInWindow => {

@@ -128,6 +128,15 @@ impl TerminalApp {
         let id = match action {
             Action::Open(name) => {
                 let draft = if let Some(name) = name {
+                    if let Some(id) = self.tabs.entries().iter().find_map(|entry| {
+                        matches!(&entry.value.page, Page::LocalProfile(draft)
+                            if draft.origin.editing().is_some_and(|base| base.name == name))
+                        .then_some(entry.id)
+                    }) {
+                        self.tabs.select(id);
+                        self.activate(context);
+                        return;
+                    }
                     match self.store.inspect_local(&name) {
                         Ok(base) => {
                             let mut draft = Draft::from_options(name, &base.options);
