@@ -151,6 +151,7 @@ pub enum Action {
     PauseFollow,
     PauseOnMatch(Arc<()>),
     FilterLive(Arc<()>),
+    HideMatches(Arc<()>, bool),
     Filtered(Arc<()>, Option<(usize, Vec<Hit>)>),
     LocalTimestamps(bool),
     Query(String),
@@ -719,6 +720,19 @@ impl Document {
             self.toggle_live_filter(ticket, ctx);
             return;
         }
+        if let Action::HideMatches(ticket, hide) = action {
+            if let Some(follow) = &mut self.follow
+                && Arc::ptr_eq(&ticket, &follow.query_ticket)
+                && let Some(filter) = follow.filter.as_mut()
+                && filter.hide_matches != hide
+            {
+                filter.hide_matches = hide;
+                follow.query_ticket = Arc::new(());
+                self.page_view.take();
+                self.scroll_to_end = filter.visible_count() != 0;
+            }
+            return;
+        }
         if let Action::PauseOnMatch(ticket) = action {
             if let Some(follow) = &mut self.follow
                 && Arc::ptr_eq(&ticket, &follow.query_ticket)
@@ -1262,12 +1276,31 @@ impl Document {
                 caption("No matching lines in this snapshot"),
             ));
         }
-        if let Some(filter) = self.live_filter() {
+        if let Some(follow) = &self.follow
+            && let Some(filter) = &follow.filter
+        {
+            let ticket = follow.query_ticket.clone();
+            let send = dispatch();
             body.push(KeyedView::new(
                 "log-filter-count",
-                caption(&filter.status()),
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::STAR])
+                    .column_spacing(8.0)
+                    .children((
+                        CheckBox::new()
+                            .automation_name("Hide matches")
+                            .min_width(0.0)
+                            .is_checked(filter.hide_matches)
+                            .on_is_checked_changed(ctx.callback(move |hide| {
+                                send(Action::HideMatches(ticket.clone(), hide))
+                            }))
+                            .content("Hide matches"),
+                        caption(&filter.status())
+                            .grid_column(1)
+                            .vertical_alignment(VerticalAlignment::Center),
+                    )),
             ));
-            if !filter.hits.is_empty() {
+            if filter.visible_count() != 0 {
                 body.push(self.log_page(name, last));
             }
             return body;

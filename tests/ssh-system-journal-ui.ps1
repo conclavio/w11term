@@ -131,6 +131,16 @@ try {
             !$shown.Contains('unrelated log entry') -and (Find-Element '2 matching live lines')
     }
     Confirm-Shell $remote '/filtered-journal-shell-active/'
+    (Wait-CheckBox 'Hide matches' 'Off').Toggle()
+    Wait-Journal 'unrelated log entry' 'new warning with filter'
+    [IO.File]::AppendAllText($warningOutput, "new warning during exclusion`nrare failure`n")
+    $null = Wait-Until 'exclude mode shows new nonmatches with their source numbers' {
+        $shown = Read-DisplayedHealthLog $window
+        $shown -like '*1  *initial warning on follow*3  unrelated log entry*6  rare failure*' -and
+            !$shown.Contains('new warning')
+    }
+    (Wait-CheckBox 'Hide matches' 'On').Toggle()
+    Wait-Journal 'new warning during exclusion' 'rare failure'
     Click-Journal 'Show all live lines'
     Wait-Journal 'unrelated log entry'
     Click-Journal 'Show only matching live lines'

@@ -5,8 +5,10 @@ use std::collections::VecDeque;
 
 pub(super) struct Filter {
     pattern: regex::Regex,
+    first: usize,
     next: usize,
-    pub(super) hits: VecDeque<Hit>,
+    hits: VecDeque<Hit>,
+    pub(super) hide_matches: bool,
     pending: Option<Pending>,
 }
 
@@ -14,13 +16,16 @@ impl Filter {
     fn new(query: &Query) -> anyhow::Result<Self> {
         Ok(Self {
             pattern: query.compile()?,
+            first: 0,
             next: 0,
             hits: VecDeque::new(),
+            hide_matches: false,
             pending: None,
         })
     }
 
     fn trim(&mut self, first: usize) {
+        self.first = first;
         while self.hits.front().is_some_and(|hit| hit.line < first) {
             self.hits.pop_front();
         }
@@ -28,14 +33,34 @@ impl Filter {
     }
 
     fn append(&mut self, end: usize, hits: Vec<Hit>) -> bool {
-        let previous = self.hits.len();
+        let previous = self.visible_count();
         self.hits
             .extend(hits.into_iter().filter(|hit| hit.line >= self.next));
         self.next = self.next.max(end);
-        previous != self.hits.len()
+        previous != self.visible_count()
+    }
+
+    pub(super) fn visible_count(&self) -> usize {
+        if self.hide_matches {
+            // Until a scan completes, new rows are neither hits nor misses.
+            self.next - self.first - self.hits.len()
+        } else {
+            self.hits.len()
+        }
     }
 
     pub(super) fn status(&self) -> String {
+        if self.hide_matches {
+            let count = self.visible_count();
+            return match count {
+                0 if self.pending.is_some() => "Filtering live lines…".into(),
+                0 => "No live lines left after filtering".into(),
+                n if n > PAGE_LINES => {
+                    format!("Latest {PAGE_LINES} of {n} · {} hidden", self.hits.len())
+                }
+                n => format!("{n} shown · {} hidden", self.hits.len()),
+            };
+        }
         match self.hits.len() {
             0 if self.pending.is_some() => "Filtering live lines…".into(),
             0 => "No matching lines in the live log".into(),
@@ -45,21 +70,39 @@ impl Filter {
         }
     }
 
+    fn newest(&self) -> Vec<(usize, Option<Hit>)> {
+        let mut hits = self.hits.iter().rev().peekable();
+        if !self.hide_matches {
+            return hits
+                .take(PAGE_LINES)
+                .map(|hit| (hit.line, Some(*hit)))
+                .collect();
+        }
+        // Walk gaps in the finished part of the scan. Switching modes
+        // never schedules another search or stores a second row index.
+        (self.first..self.next)
+            .rev()
+            .filter_map(|line| {
+                if hits.next_if(|hit| hit.line == line).is_some() {
+                    None
+                } else {
+                    Some((line, None))
+                }
+            })
+            .take(PAGE_LINES)
+            .collect()
+    }
+
     pub(super) fn rows<'a>(
         &'a self,
         doc: &'a Document,
     ) -> impl Iterator<Item = (usize, Cow<'a, str>)> {
-        self.hits
-            .iter()
+        self.newest()
+            .into_iter()
             .rev()
-            .take(PAGE_LINES)
-            .rev()
-            .filter_map(move |hit| {
-                let line = doc.line(hit.line.checked_sub(doc.snapshot.first)?)?;
-                Some((
-                    hit.line,
-                    display_line(doc.timestamps.for_line(line), Some(*hit)),
-                ))
+            .filter_map(move |(number, focus)| {
+                let line = doc.line(number.checked_sub(doc.snapshot.first)?)?;
+                Some((number, display_line(doc.timestamps.for_line(line), focus)))
             })
     }
 }
@@ -107,9 +150,9 @@ impl Document {
         };
         let first = self.snapshot.first;
         let end = first + self.snapshot.len();
-        let before = filter.hits.len();
+        let before = filter.visible_count();
         filter.trim(first);
-        if before != filter.hits.len() {
+        if before != filter.visible_count() {
             self.page_view.take();
         }
         // Coalesce ticks while a scan is in flight. Completion immediately
@@ -216,6 +259,34 @@ mod tests {
     }
 
     #[test]
+    fn hiding_matches_only_reveals_scanned_gaps_that_are_still_retained() {
+        let mut filter = Filter::new(&Query {
+            text: "probe".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        filter.hide_matches = true;
+        filter.trim(50);
+        assert!(!filter.append(52, vec![Hit::at_line(50), Hit::at_line(51)]));
+        assert_eq!(filter.visible_count(), 0);
+        assert!(filter.newest().is_empty());
+        assert!(filter.append(56, vec![Hit::at_line(53), Hit::at_line(55)]));
+        assert_eq!(filter.newest(), [(54, None), (52, None)]);
+        filter.trim(53);
+        assert_eq!(filter.visible_count(), 1);
+        assert_eq!(filter.newest(), [(54, None)]);
+        filter.trim(100);
+        assert!(!filter.append(60, vec![Hit::at_line(57)]));
+        assert!(filter.newest().is_empty());
+        assert!(filter.append(200, vec![]));
+        assert_eq!(filter.visible_count(), 100);
+        assert_eq!(filter.newest().len(), PAGE_LINES);
+        assert_eq!(filter.newest()[0], (199, None));
+        filter.hide_matches = false;
+        assert!(filter.newest().is_empty());
+    }
+
+    #[test]
     fn sparse_preview_keeps_source_numbers_and_long_unicode_context() {
         let data = format!(
             "{}{} error 42",
@@ -240,6 +311,7 @@ mod tests {
             doc.timestamps,
             &TransferCancel::default(),
         );
+        filter.trim(73);
         filter.append(73 + lines.len(), hits);
         assert_eq!(filter.hits.len(), PAGE_LINES + 1);
         let rows: Vec<_> = filter.rows(&doc).collect();
