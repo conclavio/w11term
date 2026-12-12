@@ -47,15 +47,12 @@ try {
     Invoke-Button (Wait-Until 'cancel window close' { Find-Element 'Cancel' $button -Visible })
     $null = Wait-Until 'window still open' { !(Find-Element 'Discard and close' $button) }
     Wait-Focus $local
-    # WinUI removes the buttons before Closed retires the modal input guard.
-    $null = Wait-Until 'return to SSH once the dialog has finished closing' {
-        $reply = & $Cli --pid $app.Id focus-pane --pane "$($ssh.id)" | ConvertFrom-Json
-        if ($reply.ok) { return $true }
-        if ($reply.error -notlike 'This window is busy.*') { throw $reply.error }
-    }
+    # Wait for the modal to finish closing and resume from a non-terminal tab.
+    Run-PaletteAfterDialog 'Settings'
+    $null = Wait-Until 'Settings selected' { Find-Element 'Settings' ([System.Windows.Automation.ControlType]::TabItem) }
+    $null = Request-FixtureClose
+    Invoke-Button (Wait-Until 'resume the pinned draft from the close dialog' { Find-Element 'Resume draft' $button -Visible })
     Wait-Focus $ssh.id
-    Run-Palette 'SFTP files'
-    Invoke-Button (Wait-Until 'recover the file' { Find-Element 'Resume draft' $button })
     if ((Wait-Filename).Current.Value -cne 'still-editing.txt') { throw 'Window close lost the draft' }
     Invoke-Button (Wait-Until 'stash again' { Find-Element 'Close editor' $button })
     Run-PaletteAfterDialog 'SFTP files'

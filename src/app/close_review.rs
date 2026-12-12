@@ -81,14 +81,14 @@ impl Single {
 
 impl Review {
     pub(super) fn dialog(self: &Arc<Self>, context: &ViewContext<TerminalApp>) -> View {
-        let (title, detail, discard, keep) = match self.as_ref() {
+        let (title, detail, discard, primary) = match self.as_ref() {
             Self::Bulk(bulk) => {
                 let count = count_label(bulk.tab_count(), "tab");
                 (
                     format!("Close {count}?"),
                     bulk.dialog_detail(),
                     format!("Close {count}"),
-                    bulk.other_count() > 0,
+                    (bulk.other_count() > 0).then_some("Keep editors"),
                 )
             }
             Self::Single(single) => {
@@ -110,7 +110,12 @@ impl Review {
                 } else {
                     format!("Closing will discard {drafts}.")
                 };
-                (title.into(), detail, "Discard and close".into(), false)
+                (
+                    title.into(),
+                    detail,
+                    "Discard and close".into(),
+                    (single.drafts.len() == 1).then_some("Resume draft"),
+                )
             }
         };
         let review = self.clone();
@@ -122,8 +127,8 @@ impl Review {
             .on_closed(
                 context.callback(move |result| Message::CloseReviewed(review.clone(), result)),
             );
-        if keep {
-            dialog = dialog.primary_button_text("Keep editors");
+        if let Some(label) = primary {
+            dialog = dialog.primary_button_text(label);
         }
         dialog.content(
             TextBlock::new()
@@ -208,11 +213,14 @@ impl TerminalApp {
                     self.close_offered_tabs(offer, context);
                 }
             }
-            Review::Single(single)
-                if result == ContentDialogResult::Secondary
-                    && single.still_matches(&self.tabs, AppTab::at_risk_draft) =>
-            {
-                single.close(self, context)
+            Review::Single(single) if single.still_matches(&self.tabs, AppTab::at_risk_draft) => {
+                match (result, single.drafts.as_slice()) {
+                    (ContentDialogResult::Primary, &[(id, serial)]) => {
+                        self.resume_sftp_draft(id, serial, context);
+                    }
+                    (ContentDialogResult::Secondary, _) => single.close(self, context),
+                    _ => {}
+                }
             }
             _ => {}
         }
