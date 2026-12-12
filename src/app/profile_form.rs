@@ -2,6 +2,8 @@
 //! the optional sections so changing authentication never replaces the form.
 use super::*;
 
+mod paste;
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Section {
     Connection,
@@ -23,6 +25,13 @@ impl Section {
 
 impl ProfileDraft {
     pub(super) fn save_blocker(&self) -> Option<&'static str> {
+        self.busy_reason().or_else(|| {
+            self.has_pasted_destination()
+                .then_some("Review the SSH destination before continuing.")
+        })
+    }
+
+    fn busy_reason(&self) -> Option<&'static str> {
         if self.testing.is_some() {
             Some("Testing SSH login… Editing the connection cancels this test.")
         } else if self.jump_editor.editing() {
@@ -231,7 +240,16 @@ impl Form<'_> {
                 .columns([GridLength::STAR, GridLength::Pixel(96.0)])
                 .column_spacing(12.0)
                 .children((
-                    self.field(Field::Host, "Host", &draft.host, "example.com"),
+                    self.field(
+                        Field::Host,
+                        "Host",
+                        &draft.host,
+                        if matches!(draft.origin, DraftOrigin::New) {
+                            "Host, user@host:port or ssh command"
+                        } else {
+                            "example.com"
+                        },
+                    ),
                     Border::new().grid_column(1).content(self.field(
                         Field::Port,
                         "Port",
@@ -577,7 +595,7 @@ impl Form<'_> {
     fn feedback(&self) -> View {
         let Self { id, context, draft } = *self;
         let label = TextBlock::new().text_wrapping(TextWrapping::Wrap);
-        if let Some(reason) = draft.save_blocker() {
+        if let Some(reason) = draft.busy_reason() {
             let reason = label
                 .text(reason)
                 .vertical_alignment(VerticalAlignment::Center);
@@ -607,6 +625,9 @@ impl Form<'_> {
                     .children((reason, action));
             }
             return reason.into();
+        }
+        if draft.has_pasted_destination() {
+            return self.review_destination();
         }
         if let Some(error) = &draft.error {
             return ScrollViewer::new()

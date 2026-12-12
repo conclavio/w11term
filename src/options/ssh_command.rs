@@ -70,11 +70,11 @@ impl SshCommand {
                                 value.split_once('=').context("Use -o IdentityFile=path")?;
                             ensure!(
                                 name.eq_ignore_ascii_case("IdentityFile"),
-                                "Quick Connect accepts only IdentityFile after -o"
+                                "Only IdentityFile is supported after -o"
                             );
                             ensure!(
                                 !path.eq_ignore_ascii_case("none"),
-                                "Choose authentication in Quick Connect for IdentityFile=none"
+                                "Choose authentication in the form for IdentityFile=none"
                             );
                             path.to_owned()
                         } else {

@@ -1528,6 +1528,7 @@ pub enum Message {
     ProfileForward(TabId, profile_forwards::Edit),
     ProfileJump(TabId, profile_jumps::Edit),
     ProfileSection(TabId, profile_form::Section, bool),
+    FillProfileDestination(TabId, String),
     ProfilePrompt(TabId),
     TestConnection(TabId),
     CancelTest(TabId),
@@ -8267,6 +8268,14 @@ impl Component for TerminalApp {
                     && let Some(test) = &mut draft.testing
                 {
                     test.sync_prompt();
+                }
+            }
+            Message::FillProfileDestination(id, reviewed) => {
+                if self.tabs.active_id() == Some(id)
+                    && let Some(Page::NewProfile(draft)) =
+                        self.tabs.get_mut(id).map(|t| &mut t.page)
+                {
+                    draft.fill_destination(&reviewed);
                 }
             }
             Message::ProfileSection(id, section, expanded) => {
