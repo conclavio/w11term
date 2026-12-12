@@ -3750,22 +3750,28 @@ impl TerminalApp {
             return;
         }
         if let Some(name) = &self.window_profile {
-            let windows = self.windows.borrow();
+            let mut windows = self.windows.borrow_mut();
             if windows.fullscreen() {
                 return;
             }
             if matches!(windows.restore(name), Ok(true))
-                && !windows.focus_mode()
                 && matches!(self.tabs.active().map(|tab| &tab.page), Some(Page::Terminal(tab))
                     if tab.pane_font_size.get().is_none())
-                && let Some(placement) = windows.profiles.get(name)
-                && let Some((cols, rows)) = placement.cols.zip(placement.rows)
-                && (1..=1000).contains(&cols)
-                && (1..=500).contains(&rows)
+                && let Some(grid) = windows.restore_grid(name)
             {
-                self.initial_grid.set(Some((cols, rows)));
+                self.initial_grid.set(Some(grid));
             }
         }
+    }
+
+    fn schedule_grid_fallback(epoch: u64, context: &ComponentContext<Self>) {
+        context.spawn_background_with_rejection(
+            move |_| {
+                std::thread::sleep(Duration::from_millis(750));
+                Message::GridFallback(epoch)
+            },
+            Message::GridFallback(epoch),
+        );
     }
 
     fn close_pane_entry(&mut self, id: TabId, context: &ComponentContext<Self>) {
@@ -8772,18 +8778,15 @@ impl Component for TerminalApp {
                         self.client_size = corrected;
                     }
                     if first {
-                        context.spawn_background_with_rejection(
-                            move |_| {
-                                std::thread::sleep(Duration::from_millis(750));
-                                Message::GridFallback(epoch)
-                            },
-                            Message::GridFallback(epoch),
-                        );
+                        Self::schedule_grid_fallback(epoch, context);
                     }
                 }
             }
             Message::GridFallback(epoch) => {
-                if self.initial_grid.expire(epoch) {
+                if self.initial_grid.retry_unchanged_viewport(epoch) {
+                    self.invalidator.invalidate();
+                    Self::schedule_grid_fallback(epoch, context);
+                } else if self.initial_grid.expire(epoch) {
                     self.invalidator.invalidate();
                 }
             }

@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
+$env:RUST_LOG = 'w11term::app::pane_view=debug'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
 [IO.Directory]::CreateDirectory($env:W11TERM_DATA_DIR) | Out-Null
@@ -54,6 +55,11 @@ try {
     $null = Wait-Grid 'palette-ssh' 86 22
     Press-Key 0x78 # F9
     $null = Wait-Grid 'Palette PowerShell' 89 23
+    $saved = Get-Content -LiteralPath $placement -Raw | ConvertFrom-Json
+    if ($saved.'palette-ssh'.cols -ne 86 -or $saved.'palette-ssh'.rows -ne 22 -or
+        $saved.'Palette PowerShell'.cols -ne 89 -or $saved.'Palette PowerShell'.rows -ne 23) {
+        throw "A rapid switch saved the other profile's grid: $($saved | ConvertTo-Json -Compress)"
+    }
     $null = Wait-Until 'restored window bounds between the 86x22 and 92x24 grids' {
         $actual = $root.Current.BoundingRectangle
         $actual.Width -gt $small.Width -and $actual.Width -lt $large.Width -and

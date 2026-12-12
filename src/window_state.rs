@@ -111,6 +111,15 @@ impl RequestedGrid {
     pub fn expire(&self, epoch: u64) -> bool {
         self.epoch() == epoch && self.target.take().is_some()
     }
+    /// A saved placement can already match the first ResizeClient request
+    /// (including custom title bar padding). With no size change WinUI need
+    /// not measure again. Allow one fresh paint to use the second correction.
+    pub fn retry_unchanged_viewport(&self, epoch: u64) -> bool {
+        self.epoch() == epoch
+            && self.get().is_some()
+            && self.attempts.get() == 1
+            && self.last_measurement.take().is_some()
+    }
     pub fn correction(&self, measured: (usize, usize), pixels: (u32, u32, u32)) -> GridCorrection {
         let Some((cols, rows)) = self.get() else {
             return GridCorrection::Publish;
@@ -211,6 +220,17 @@ impl Windows {
         if !self.focus_mode {
             self.grid = grid;
         }
+    }
+    pub fn restore_grid(&mut self, name: &str) -> Option<(usize, usize)> {
+        let placement = self.profiles.get(name)?;
+        let (cols, rows) = placement.cols.zip(placement.rows)?;
+        if self.focus_mode || !(1..=1000).contains(&cols) || !(1..=500).contains(&rows) {
+            return None;
+        }
+        // Switching again before the first paint must save this profile's
+        // requested cells, not the grid of the previously visible pane.
+        self.grid = Some((cols, rows));
+        self.grid
     }
     pub fn always_on_top(&self) -> Option<bool> {
         self.scope.hwnd().map(is_topmost)
@@ -587,6 +607,73 @@ mod tests {
         grid.prepare_activation(Some(4), false);
         assert_eq!(grid.get(), None);
         assert_eq!(grid.pane(), None);
+    }
+
+    #[test]
+    fn a_rapid_switch_before_first_paint_never_borrows_the_previous_profile_grid() {
+        let mut windows = Windows::default();
+        windows.profiles.insert(
+            "ssh".into(),
+            Placement {
+                x: 30,
+                y: 40,
+                width: 905,
+                height: 534,
+                maximized: false,
+                cols: Some(86),
+                rows: Some(22),
+            },
+        );
+        windows.observe_grid(Some((92, 24)));
+        assert_eq!(windows.restore_grid("ssh"), Some((86, 22)));
+        assert_eq!(windows.grid, Some((86, 22)));
+        windows.toggle_focus_mode();
+        assert_eq!(windows.restore_grid("ssh"), None);
+        assert_eq!(windows.grid, None);
+        windows.toggle_focus_mode();
+        windows.profiles.get_mut("ssh").unwrap().rows = Some(0);
+        assert_eq!(windows.restore_grid("ssh"), None);
+        assert_eq!(windows.grid, None);
+    }
+
+    #[test]
+    fn a_restored_window_stuck_at_the_caption_offset_gets_one_bounded_remeasurement() {
+        let request = RequestedGrid::new(Some((89, 23)));
+        let epoch = request.epoch();
+        let measured = (89, 25);
+        let viewport = (919, 519, 96);
+        assert!(matches!(
+            request.correction(measured, viewport),
+            GridCorrection::Resize { first: true, .. }
+        ));
+        assert_eq!(request.correction(measured, viewport), GridCorrection::Wait);
+        assert!(request.retry_unchanged_viewport(epoch));
+        assert!(!request.retry_unchanged_viewport(epoch));
+        assert_eq!(
+            request.correction(measured, viewport),
+            GridCorrection::Resize {
+                cols: 89,
+                rows: 23,
+                first: false
+            }
+        );
+        assert!(!request.retry_unchanged_viewport(epoch));
+        assert_eq!(
+            request.correction((89, 23), (919, 489, 96)),
+            GridCorrection::Publish
+        );
+        assert!(!request.retry_unchanged_viewport(epoch));
+
+        let replacement = request.set_for_pane(5, (86, 22));
+        assert!(matches!(
+            request.correction(measured, viewport),
+            GridCorrection::Resize { first: true, .. }
+        ));
+        assert!(!request.retry_unchanged_viewport(epoch));
+        assert_eq!(request.correction(measured, viewport), GridCorrection::Wait);
+        assert!(request.retry_unchanged_viewport(replacement));
+        assert!(request.expire(replacement));
+        assert!(!request.retry_unchanged_viewport(replacement));
     }
 
     #[test]
