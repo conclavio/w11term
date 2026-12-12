@@ -61,6 +61,7 @@ impl Row {
                 Shortcut::Zoom(1) => "increase_font_size",
                 Shortcut::Zoom(-1) => "decrease_font_size",
                 Shortcut::ResetZoom => "reset_font_size",
+                Shortcut::TestConnection(_) => KeyAction::TestConnection.binding().id,
                 _ => {
                     BINDINGS
                         .iter()

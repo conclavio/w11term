@@ -2074,6 +2074,12 @@ impl TerminalApp {
             Message::WatchRejected,
         ));
     }
+    fn active_profile_editor(&self) -> Option<TabId> {
+        match &self.tabs.active()?.page {
+            Page::NewProfile(_) => self.tabs.active_id(),
+            _ => None,
+        }
+    }
     fn can_open_window_dialog(&self) -> bool {
         self.offline_copies.is_none()
             && self.saved_file_comparison.is_none()
@@ -3627,6 +3633,8 @@ impl TerminalApp {
             self.keyboard.watch_file_drawer(None);
             self.keyboard.watch_search_field(None);
         }
+        self.keyboard
+            .set_profile_editor(self.active_profile_editor());
         self.keyboard.set_target(target);
         self.sync_ime_surface();
         self.refresh_wheel_panes();
@@ -7823,6 +7831,15 @@ impl Component for TerminalApp {
                 Shortcut::FindUnsavedDrafts => self.find_unsaved_drafts(context),
                 Shortcut::QuickConnect => self.open_quick_connect(context),
                 Shortcut::NewProfile => self.open_blank_profile(false, context),
+                Shortcut::TestConnection(editor) => {
+                    if let Some(id) = editor
+                        && self.active_profile_editor() == Some(id)
+                        && self.picker.is_none()
+                        && self.can_open_window_dialog()
+                    {
+                        self.start_profile_test(id, context);
+                    }
+                }
                 Shortcut::FindProfile => {
                     self.start_profile_search(command_palette::ProfileDestination::Tab, context)
                 }

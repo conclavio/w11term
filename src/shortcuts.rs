@@ -53,6 +53,7 @@ pub enum Action {
     FindProfile,
     QuickConnect,
     NewProfile,
+    TestConnection,
     OpenProfileInNewWindow,
     FindProfileSplitRight,
     FindProfileSplitBelow,
@@ -275,6 +276,13 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(NewProfile, "new_profile", "New Profile…", 0, Mods::NONE),
+    Binding::new(
+        TestConnection,
+        "test_connection",
+        "Test connection",
+        0,
+        Mods::NONE,
+    ),
     Binding::new(
         OpenProfileInNewWindow,
         "open_profile_in_new_window",
@@ -676,13 +684,20 @@ impl KeyMap {
     }
 
     pub fn resolve(&self, key: u32, mods: Mods, terminal: bool, right_alt: bool) -> Option<Action> {
+        self.lookup(key, mods, right_alt)
+            .filter(|action| *action != TestConnection && (terminal || !action.requires_terminal()))
+    }
+
+    pub fn resolve_in_profile(&self, key: u32, mods: Mods, right_alt: bool) -> Option<Action> {
+        self.lookup(key, mods, right_alt)
+            .filter(|action| !action.requires_terminal())
+    }
+
+    fn lookup(&self, key: u32, mods: Mods, right_alt: bool) -> Option<Action> {
         if right_alt {
             return None;
         }
-        self.0
-            .get(&Chord { key, mods })
-            .copied()
-            .filter(|action| terminal || !action.requires_terminal())
+        self.0.get(&Chord { key, mods }).copied()
     }
 }
 
@@ -822,6 +837,35 @@ mod tests {
             );
         }
         assert_eq!(serde_json::to_string(&shortcuts).unwrap(), json);
+    }
+
+    #[test]
+    fn testing_a_connection_only_claims_its_key_in_an_ssh_profile_form() {
+        let mut shortcuts = Shortcuts::default();
+        assert_eq!(shortcuts.get(TestConnection.binding()), None);
+        shortcuts
+            .set(TestConnection, Some("F13".parse().unwrap()))
+            .unwrap();
+        let saved = serde_json::to_string(&shortcuts).unwrap();
+        assert_eq!(saved, r#"{"test_connection":"F13"}"#);
+        let keys = serde_json::from_str::<Shortcuts>(&saved)
+            .unwrap()
+            .keymap()
+            .unwrap();
+        assert_eq!(
+            keys.resolve_in_profile(0x7c, Mods::NONE, false),
+            Some(TestConnection)
+        );
+        assert_eq!(keys.resolve_in_profile(0x7c, Mods::NONE, true), None);
+        assert_eq!(
+            keys.resolve_in_profile(0x09, Mods::CTRL, false),
+            Some(NextTab)
+        );
+        assert_eq!(keys.resolve_in_profile(0x41, CTRL_SHIFT, false), None);
+        assert_eq!(keys.resolve_in_find(0x7c, Mods::NONE, false), None);
+        for terminal in [false, true] {
+            assert_eq!(keys.resolve(0x7c, Mods::NONE, terminal, false), None);
+        }
     }
 
     #[test]

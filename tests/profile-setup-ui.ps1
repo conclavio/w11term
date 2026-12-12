@@ -5,6 +5,9 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$prefs = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
+$prefs.shortcuts | Add-Member -NotePropertyName test_connection -NotePropertyValue 'F13'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($prefs | ConvertTo-Json -Depth 6))
 $profiles = Join-Path $State 'profiles.json'
 $peer = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'palette-ssh'
 $button = [System.Windows.Automation.ControlType]::Button
@@ -81,7 +84,7 @@ try {
     Click 'Save and connect'
     $null = Wait-Until 'visible missing name error' { Find-Element 'Enter a profile name' -Visible }
     Wait-ProblemField '' 'Profile name'
-    Click 'Test connection'
+    Press-Key 0x7c # F13 validates the current profile without requiring a name.
     Wait-ProblemField '' 'Host'
     $original = [IO.File]::ReadAllText($profiles)
     $login = "$($peer.user)@$($peer.host)"
@@ -124,7 +127,7 @@ try {
     $stalled.Start()
     try {
         Set-Field 'Port' $stalled.LocalEndpoint.Port
-        Click 'Test connection'
+        Run-Palette 'Test connection    F13' -Enter
         $null = Wait-Until 'local server receives an SSH attempt' { $stalled.Pending() }
         $endpoint = "$($peer.user)@$($peer.host):$($stalled.LocalEndpoint.Port)"
         $null = Wait-Until 'the footer identifies the stalled SSH handshake and endpoint' {
@@ -145,7 +148,7 @@ try {
         $null = Wait-Until 'cancelling clears the handshake progress' {
             !(Get-NativeTextLabels | Where-Object { $_ -like '*Exchanging SSH keys*' })
         }
-        Click 'Test connection'
+        Press-Key 0x7c
         $null = Wait-Until 'the next login reaches the local server' {
             Get-NativeTextLabels | Where-Object { $_ -like "Exchanging SSH keys*Destination*$endpoint*" }
         }
@@ -335,6 +338,15 @@ try {
     if ((Find-Element 'Test connection' $button).Current.IsEnabled) {
         throw 'Testing is allowed while a jump edit is pending'
     }
+    Press-Key 0x7c
+    $search = Open-Palette 'Test connection'
+    $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Test connection')
+    $null = Wait-Until 'a pending jump edit also blocks the palette test command' {
+        $item = Find-Element 'Test connection    F13' $button
+        $item -and !$item.Current.IsEnabled
+    }
+    Press-Key 27
+    $null = Wait-Until 'return to the pending jump edit' { !(Find-Element 'Search commands' $edit) }
     $null = Wait-Until 'visible explanation and recovery for a collapsed, pending jump host' {
         (Find-Element 'Apply the pending edit in SSH jump hosts or discard it here.' -Visible) -and
             (Find-Element 'Discard jump edit' $button -Visible)
