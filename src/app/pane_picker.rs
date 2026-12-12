@@ -699,6 +699,7 @@ impl Picker {
         if self.placement().is_some() || self.text.revealing {
             return;
         }
+        self.text.copy_notice = None;
         self.selected = self
             .selected
             .saturating_add_signed(amount)

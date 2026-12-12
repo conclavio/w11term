@@ -1,6 +1,7 @@
 use super::{Cell, LIMIT, MAX_QUERY_BYTES, Match, Search, compile_regex, literal, scan_regex};
 use crate::interaction::Point;
 use regex::Regex;
+use std::ops::Range;
 use std::sync::Arc;
 use wezterm_term::{Line, Terminal};
 
@@ -64,6 +65,7 @@ pub struct PaneSearchAnchor {
     rows: usize,
     alternate: bool,
     index: usize,
+    excerpt_match: Option<Range<usize>>,
     matched: Match,
     revisions: Vec<usize>,
 }
@@ -75,6 +77,12 @@ impl PaneSearchAnchor {
 
     pub fn index(&self) -> usize {
         self.index
+    }
+
+    /// Byte range of the complete matched terminal cells within the paired
+    /// excerpt. A shortened match must never be copied as a complete value.
+    pub fn excerpt_match(&self) -> Option<Range<usize>> {
+        self.excerpt_match.clone()
     }
 
     fn current(&self, terminal: &Terminal, origin: &Arc<()>) -> bool {
@@ -252,7 +260,7 @@ impl PreviewHits {
         let rows = hit_rows(terminal, &matched)?.inspect(|line| {
             revisions.push(line.current_seqno());
         });
-        let text = snippet(rows, &matched);
+        let (text, excerpt_match) = snippet(rows, &matched);
         let screen = terminal.screen();
         Some((
             text,
@@ -263,6 +271,7 @@ impl PreviewHits {
                 rows: screen.physical_rows,
                 alternate: terminal.is_alt_screen_active(),
                 index: self.wanted,
+                excerpt_match,
                 matched,
                 revisions,
             },
@@ -270,7 +279,10 @@ impl PreviewHits {
     }
 }
 
-fn snippet<'a>(rows: impl Iterator<Item = &'a Line>, hit: &Match) -> String {
+fn snippet<'a>(
+    rows: impl Iterator<Item = &'a Line>,
+    hit: &Match,
+) -> (String, Option<Range<usize>>) {
     // Keep the original spelling of the match and a little context on either
     // side. A single terminal cell can contain arbitrarily many combining
     // marks, so bound bytes as well as columns before copying to the UI.
@@ -312,13 +324,15 @@ fn snippet<'a>(rows: impl Iterator<Item = &'a Line>, hit: &Match) -> String {
             }
         }
     }
-    format!(
-        "{}{}{}{}",
-        before.trim_start(),
-        body,
-        if oversize { "…" } else { "" },
-        after.trim_end()
-    )
+    let mut text = before.trim_start().to_owned();
+    let start = text.len();
+    text.push_str(&body);
+    let range = (!oversize && !body.is_empty()).then_some(start..text.len());
+    if oversize {
+        text.push('…');
+    }
+    text.push_str(after.trim_end());
+    (text, range)
 }
 
 #[cfg(test)]
@@ -431,8 +445,26 @@ mod tests {
         let preview = PaneSearchPreview::scan(&term, &id, query, || false);
         assert!(preview.incomplete);
         assert_eq!(preview.total, 1);
-        let (excerpt, _) = preview.first.unwrap();
+        let (excerpt, anchor) = preview.first.unwrap();
         assert_eq!(excerpt, format!("{}…", "a".repeat(MAX_QUERY_BYTES * 4)));
+        assert_eq!(anchor.excerpt_match(), None);
+    }
+
+    #[test]
+    fn preview_ranges_point_at_the_requested_occurrence_even_in_identical_context() {
+        let id = Arc::new(());
+        let term = screen(80, 4, "   界 token-42 / token-42   ");
+        let query = PaneSearchQuery::new(r"token-\d+".into(), false, true).unwrap();
+        let (first, anchor) = PaneSearchPreview::scan(&term, &id, query, || false)
+            .first
+            .unwrap();
+        let a = anchor.excerpt_match().unwrap();
+        let (next, other) = anchor.preview_at(&term, &id, 1, || false).unwrap();
+        let b = other.excerpt_match().unwrap();
+        assert_eq!(first, next);
+        assert_eq!(&first[a.clone()], "token-42");
+        assert_eq!(&next[b.clone()], "token-42");
+        assert!(a.end < b.start);
     }
 
     #[test]
@@ -446,6 +478,7 @@ mod tests {
         assert_eq!(preview.total, 1);
         let (snippet, anchor) = preview.first.unwrap();
         assert_eq!(snippet, "prefix界e\u{301}AbC x");
+        assert_eq!(&snippet[anchor.excerpt_match().unwrap()], "界e\u{301}AbC");
         assert_eq!(anchor.start(), Point { row: 0, col: 6 });
         assert_eq!(anchor.matched.spans.len(), 2);
         assert!(scan(&term, &id, "xthird").first.is_none());

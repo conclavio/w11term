@@ -292,6 +292,7 @@ pub enum Shortcut {
     PickerHistoryOption(HistoryPickerOption),
     PickerTextScope,
     PickerTextRefresh,
+    PickerCopyMatch,
     PickerTextStep { previous: bool },
     PickerSaveHistory,
     PickerToggleFuzzy,
@@ -1750,6 +1751,11 @@ impl State {
                     (PickerStage::Profiles, 0x73) if modifiers().is_empty() => {
                         Shortcut::PickerProfilePanes
                     }
+                    (PickerStage::TextSearch, 0x43)
+                        if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
+                    {
+                        Shortcut::PickerCopyMatch
+                    }
                     (PickerStage::Profiles | PickerStage::PaneSearch, 0x43)
                         if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
                     {
@@ -2851,7 +2857,7 @@ mod tests {
     }
 
     #[test]
-    fn picker_address_copy_is_local_and_leaves_ctrl_c_to_the_search_field() {
+    fn picker_copy_is_local_and_leaves_ctrl_c_to_the_search_field() {
         let _keys = preserve_keyboard_state();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
@@ -2874,6 +2880,10 @@ mod tests {
         assert!(state.handle(&c(WM_KEYDOWN, false)));
         assert!(state.handle(&c(WM_KEYDOWN, true)));
         assert!(state.handle(&c(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::TextSearch);
+        assert!(state.handle(&c(WM_KEYDOWN, false)));
+        assert!(state.handle(&c(WM_KEYDOWN, true)));
+        assert!(state.handle(&c(WM_KEYUP, false)));
         keys[VK_SHIFT.0 as usize] = 0;
         unsafe { SetKeyboardState(&keys).unwrap() };
         assert!(!state.handle(&c(WM_KEYDOWN, false)));
@@ -2886,7 +2896,8 @@ mod tests {
             *actions.borrow(),
             [
                 Shortcut::PickerCopyProfileAddress,
-                Shortcut::PickerCopyPaneAddress
+                Shortcut::PickerCopyPaneAddress,
+                Shortcut::PickerCopyMatch
             ]
         );
     }

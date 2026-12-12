@@ -150,6 +150,8 @@ Choose **More → Find in all panes…** to search terminal text across tabs and
 
 Press **F3** or **Shift+F3** to preview the next or previous match in the highlighted pane. The excerpt and position update without scrolling the terminal. Navigation wraps at either end. Press **Enter** to open that exact occurrence.
 
+Use the copy icon or **Ctrl+Shift+C** to copy just the bold match as plain text. You get the original spelling from the displayed result, including for case-insensitive and regex searches. The search stays open. If the match itself exceeds the 16 KiB preview limit, copying is disabled. **Ctrl+C** still copies selected text in the search field.
+
 To widen a search you already have open, choose the panes icon beside the arrows in the Find bar, use **More → Find in all panes…**, or press your assigned shortcut. The wider search starts with the current text, **Match case** and **Regex** settings. Edit it freely and press Escape to return to the original search.
 
 With the Find bar closed, select a phrase and open **Find in all panes** to search for it literally. This works with mouse selections and keyboard copy mode and reads the text directly from the terminal. Soft wraps are fine. A selection with a hard line break, an oversized selection or no selection leaves the field empty. The wider search ignores options from a closed Find bar.
