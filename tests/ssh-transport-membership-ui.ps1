@@ -219,6 +219,10 @@ try {
     Wait-TextHits "$sibling,$current"
     Press-Key 0x76 # F7 cycles from This tab to This SSH login.
     Wait-TextHits "$child,$sibling,$current"
+    Press-Key 0x76 # This profile also includes the two separate logins.
+    Wait-TextHits ($all -join ',')
+    Select-NativeComboItem 'Pane search scope' 'This SSH login' -Close
+    Wait-TextHits "$child,$sibling,$current"
     Wait-Focus $current
 
     $generation = (Get-Pane $child).connection_generation
