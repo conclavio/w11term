@@ -263,6 +263,7 @@ pub(super) struct Results {
     range: Option<SearchRange>,
     pub(super) seeded: bool,
     pub(super) rows: Vec<Row>,
+    refresh_pane: Option<u64>,
     status: String,
     sensitive: bool,
     regex: bool,
@@ -282,6 +283,7 @@ impl Default for Results {
             range: None,
             seeded: false,
             rows: vec![],
+            refresh_pane: None,
             status: String::new(),
             sensitive: false,
             regex: false,
@@ -317,7 +319,7 @@ impl Results {
         }
     }
 
-    fn set_report(&mut self, report: Report) {
+    fn set_report(&mut self, report: Report) -> usize {
         self.rows = report.rows;
         self.status = match self.rows.len() {
             0 => "No matching panes".into(),
@@ -345,6 +347,10 @@ impl Results {
                 report.incomplete
             ));
         }
+        self.refresh_pane
+            .take()
+            .and_then(|pane| self.rows.iter().position(|row| row.pane == pane))
+            .unwrap_or(0)
     }
 }
 
@@ -355,6 +361,10 @@ impl Drop for Results {
 }
 
 impl Picker {
+    fn can_refresh_text(&self) -> bool {
+        !self.text.revealing && !self.query.is_empty() && self.query.len() <= MAX_QUERY_BYTES
+    }
+
     pub(super) fn text_choice(&self, index: usize) -> Option<Action> {
         let row = self.text.rows.get(index)?;
         Some(Action::Choose(self.text.epoch, row.pane))
@@ -396,14 +406,11 @@ impl Picker {
                 Button::new()
                     .grid_column(1)
                     .style(ButtonStyle::Subtle)
-                    .is_enabled(
-                        !self.text.revealing
-                            && !self.query.is_empty()
-                            && self.query.len() <= MAX_QUERY_BYTES,
-                    )
+                    .is_enabled(self.can_refresh_text())
                     .automation_name("Refresh pane search")
                     .on_click(ctx.callback(move |_| Message::PaneText(Action::Refresh(epoch))))
-                    .content("Refresh"),
+                    .content("Refresh")
+                    .tooltip_with(title_tools::below("Refresh pane search · F5")),
                 Button::new()
                     .grid_column(2)
                     .style(ButtonStyle::Subtle)
@@ -534,6 +541,12 @@ impl TerminalApp {
         });
     }
 
+    pub(in crate::app) fn refresh_text_search(&mut self, ctx: &ComponentContext<Self>) {
+        if let Some(picker) = self.picker.as_ref().filter(|p| p.mode == Mode::Text) {
+            self.pane_text_action(Action::Refresh(picker.text.epoch), ctx);
+        }
+    }
+
     pub(in crate::app) fn cycle_text_scope(&mut self, ctx: &ComponentContext<Self>) {
         let Some(picker) = self.picker.as_ref().filter(|p| p.mode == Mode::Text) else {
             return;
@@ -585,7 +598,16 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn edit_text_query(&mut self, mut query: String, ctx: &ComponentContext<Self>) {
+    pub(super) fn edit_text_query(&mut self, query: String, ctx: &ComponentContext<Self>) {
+        self.start_text_query(query, None, ctx);
+    }
+
+    fn start_text_query(
+        &mut self,
+        mut query: String,
+        refresh_pane: Option<u64>,
+        ctx: &ComponentContext<Self>,
+    ) {
         let Some(picker) = &mut self.picker else {
             return;
         };
@@ -596,6 +618,7 @@ impl TerminalApp {
         picker.text.range = None;
         picker.text.seeded = false;
         picker.text.rows.clear();
+        picker.text.refresh_pane = refresh_pane;
         picker.selected = 0;
         // Preserve the overflow indication, including when the boundary splits a UTF-8 scalar.
         Find::limit_query(&mut query, true);
@@ -685,8 +708,20 @@ impl TerminalApp {
                 }
             }
             Action::Refresh(_) => {
+                if !picker.can_refresh_text() {
+                    return;
+                }
+                // Refresh can be pressed again while the rows are empty. Keep
+                // only the pane ID, never a previous excerpt or reveal anchor.
+                let pane = picker
+                    .text
+                    .rows
+                    .get(picker.selected)
+                    .map(|row| row.pane)
+                    .or(picker.text.refresh_pane);
                 let query = picker.query.clone();
-                self.edit_text_query(query, ctx);
+                self.start_text_query(query, pane, ctx);
+                self.focus_picker_input(0, ctx);
             }
             Action::Start(_) => {
                 let query = picker.query.clone();
@@ -769,7 +804,7 @@ impl TerminalApp {
                     report.rows.retain(|row| range.login_includes(row.pane));
                     report.closed += count - report.rows.len();
                 }
-                picker.text.set_report(report);
+                picker.selected = picker.text.set_report(report);
                 self.announce_text_selection();
             }
             Action::Invalid(_, error) => {

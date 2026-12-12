@@ -290,6 +290,7 @@ pub enum Shortcut {
     PickerCancel,
     PickerHistoryOption(HistoryPickerOption),
     PickerTextScope,
+    PickerTextRefresh,
     PickerSaveHistory,
     PickerToggleFuzzy,
     PaletteToggleAvailable,
@@ -1822,6 +1823,9 @@ impl State {
                         if stage != PickerStage::Placement && modifiers().is_empty() =>
                     {
                         Shortcut::PickerPage(if vk == 0x21 { -1 } else { 1 })
+                    }
+                    (PickerStage::TextSearch, 0x74) if modifiers().is_empty() => {
+                        Shortcut::PickerTextRefresh
                     }
                     (PickerStage::TextSearch, 0x76) if modifiers().is_empty() => {
                         Shortcut::PickerTextScope
@@ -3815,6 +3819,14 @@ mod tests {
         assert!(state.handle(&down(WM_KEYDOWN, false)));
         assert!(state.handle(&down(WM_KEYUP, false)));
         assert_eq!(actions.borrow().as_slice(), &[Shortcut::PickerMove(1)]);
+        actions.borrow_mut().clear();
+        for (message, repeat) in [(WM_KEYDOWN, false), (WM_KEYDOWN, true), (WM_KEYUP, false)] {
+            assert!(state.handle(&MSG {
+                wParam: WPARAM(0x74),
+                ..down(message, repeat)
+            }));
+        }
+        assert_eq!(actions.borrow().as_slice(), &[Shortcut::PickerTextRefresh]);
         assert!(!state.handle(&MSG {
             message: WM_CHAR,
             wParam: WPARAM('q' as usize),
