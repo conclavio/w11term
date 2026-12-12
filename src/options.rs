@@ -1904,7 +1904,7 @@ impl Options {
             let metadata = path.with_extension("vt.json");
             if metadata.is_file() {
                 let metadata: serde_json::Value =
-                    serde_json::from_slice(&std::fs::read(&metadata)?)
+                    serde_json::from_slice(&crate::recorder::read_geometry_file(&metadata)?)
                         .context("reading VT recording geometry")?;
                 ensure!(
                     metadata["version"] == 1,
@@ -3428,6 +3428,32 @@ mod tests {
             (raw.source, raw.cols, raw.rows),
             (Source::Replay(path), Some(91), Some(37))
         );
+    }
+
+    #[test]
+    fn raw_replay_bounds_geometry_sidecars_and_preserves_axis_overrides() {
+        let parse = |args: &[&str]| Options::parse_from(args.iter().map(|s| s.to_string()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raw capture.vt");
+        std::fs::write(&path, b"ready").unwrap();
+        let file = path.to_str().unwrap();
+        let sidecar = path.with_extension("vt.json");
+        let mut metadata = br#"{"version":1,"cols":"supplied on launch","rows":37}"#.to_vec();
+        metadata.resize(64 * 1024, b' ');
+        std::fs::write(&sidecar, &metadata).unwrap();
+
+        let replay = parse(&["--replay", file, "--cols", "73"]).unwrap().unwrap();
+        assert_eq!(
+            (replay.source, replay.cols, replay.rows),
+            (Source::Replay(path.clone()), Some(73), Some(37))
+        );
+        assert!(parse(&["--replay", file]).is_err());
+
+        metadata.push(b' ');
+        std::fs::write(&sidecar, metadata).unwrap();
+        let oversized = parse(&["--replay", file, "--cols", "73", "--rows", "24"])
+            .expect_err("explicit dimensions still require a bounded sidecar");
+        assert!(oversized.to_string().contains("oversized recording file"));
     }
 
     #[test]

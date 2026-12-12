@@ -13,6 +13,7 @@ use timed::TimelineWriter;
 pub(crate) use timed::{ReplayEvent, TimedReplay};
 
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_GEOMETRY_BYTES: u64 = 64 * 1024;
 
 fn valid_grid(cols: usize, rows: usize) -> bool {
     (1..=4096).contains(&cols) && (1..=2048).contains(&rows) && cols * rows <= 500_000
@@ -141,6 +142,18 @@ impl RawView {
             bytes: read_bounded(path, MAX_BYTES)?,
         })
     }
+
+    pub(crate) fn open_replay(path: &Path) -> Result<Self> {
+        // The caller already chose the initial geometry for explicit replay.
+        Ok(Self {
+            grid: None,
+            bytes: read_bounded(path, MAX_BYTES)?,
+        })
+    }
+}
+
+pub(crate) fn read_geometry_file(path: &Path) -> Result<Vec<u8>> {
+    read_bounded(path, MAX_GEOMETRY_BYTES)
 }
 
 pub(crate) fn raw_grid(path: &Path) -> Result<Option<(usize, usize)>> {
@@ -148,13 +161,13 @@ pub(crate) fn raw_grid(path: &Path) -> Result<Option<(usize, usize)>> {
     if !sidecar.try_exists()? {
         return Ok(None);
     }
-    parse_grid(&read_bounded(&sidecar, 64 * 1024)?).map(Some)
+    parse_grid(&read_geometry_file(&sidecar)?).map(Some)
 }
 
 fn local_raw_grid(path: &Path) -> Result<Option<(usize, usize)>> {
     let sidecar = path.with_extension("vt.json");
-    open_local_recording(&sidecar, 64 * 1024)?
-        .map(|file| parse_grid(&read_bounded_file(file, &sidecar, 64 * 1024)?))
+    open_local_recording(&sidecar, MAX_GEOMETRY_BYTES)?
+        .map(|file| parse_grid(&read_bounded_file(file, &sidecar, MAX_GEOMETRY_BYTES)?))
         .transpose()
 }
 

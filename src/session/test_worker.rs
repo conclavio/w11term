@@ -156,10 +156,19 @@ async fn raw_recording_viewer_uses_saved_grid_and_emits_only_title_alerts() {
 }
 
 #[tokio::test]
-async fn gui_replay_uses_an_explicit_grid_or_waits_for_the_first_measured_grid() {
-    let recording = tempfile::NamedTempFile::new().unwrap();
-    let bytes = b"READY\x1b[999;2H\x1b_Ga=T,i=7,f=24,s=1,v=1,c=1,r=1,C=1,q=2;/wAA\x1b\\\x1b[2;1H";
-    std::fs::write(recording.path(), bytes).unwrap();
+async fn gui_raw_replay_uses_the_panes_grid_and_displays_only_recorded_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("plain replay.vt");
+    let bytes = b"READY\x1b]2;Recorded title\x07\x07\x1b]9;old notice\x07\
+                  \x1b]440;1;play;shot\x07\
+                  \x1b[999;2H\x1b_Ga=T,i=7,f=24,s=1,v=1,c=1,r=1,C=1,q=2;/wAA\x1b\\\x1b[2;1H";
+    std::fs::write(&path, bytes).unwrap();
+    // The CLI resolves sidecar dimensions before launch and may override them.
+    std::fs::write(
+        path.with_extension("vt.json"),
+        br#"{"version":1,"cols":43,"rows":21}"#,
+    )
+    .unwrap();
     let measured = TerminalSize {
         rows: 6,
         cols: 16,
@@ -168,7 +177,8 @@ async fn gui_replay_uses_an_explicit_grid_or_waits_for_the_first_measured_grid()
         dpi: 96,
     };
     for initial in [measured, TerminalSize::default()] {
-        let pane = Session::start_replay_pane(recording.path().into(), initial, false);
+        let pane =
+            Session::start_replay_pane(path.clone(), initial, RemoteClipboardPolicy::AnyPane);
         if initial == TerminalSize::default() {
             assert_eq!(capture(&pane.input).await.bytes_received, 0);
             // A resize without a whole pixel per cell cannot place images.
@@ -183,7 +193,16 @@ async fn gui_replay_uses_an_explicit_grid_or_waits_for_the_first_measured_grid()
         }
         let frame = capture(&pane.input).await;
         assert_eq!(frame.bytes_received, bytes.len() as u64);
+        assert_eq!(frame.size, measured);
         assert!(frame.rows[0].as_str().starts_with("READY"));
+        assert_eq!(frame.title, "Recorded title");
+        assert!(!pane.remote_clipboard.writes_enabled());
+        let events = pane.events.since(0).events;
+        assert!(events.iter().any(|e| e.kind == "title"));
+        assert!(!events.iter().any(|e| matches!(
+            e.kind.as_str(),
+            "bell" | "notification" | "sound" | "sound-error" | "remote-extension-blocked"
+        )));
         let last_row = &frame.rows[measured.rows - 1];
         let images = last_row.get_cell(1).unwrap().attrs().images().unwrap();
         assert_eq!(images[0].image_id(), Some(7));
@@ -214,6 +233,16 @@ async fn headless_replay_runs_without_a_resize() {
             .as_str()
             .starts_with("READY")
     );
+}
+
+#[tokio::test]
+async fn raw_replay_displays_an_error_for_an_oversized_capture() {
+    let recording = tempfile::NamedTempFile::new().unwrap();
+    recording.as_file().set_len(256 * 1024 * 1024 + 1).unwrap();
+    let pane = Session::start(Source::Replay(recording.path().into()));
+    let frame = capture(&pane.input).await;
+    assert!(frame.status.contains("Invalid or oversized recording file"));
+    assert_eq!(frame.bytes_received, 0);
 }
 
 #[tokio::test(start_paused = true)]

@@ -1744,6 +1744,9 @@ cargo run -- --demo --smoke-seconds 5
 ```
 
 You can open a raw VT file containing inline images directly with `--replay`.
+Raw replay accepts recordings up to 256 MiB and geometry sidecars up to 64 KiB.
+Playback displays the recorded terminal output and titles without applying
+recorded clipboard requests, sounds, or notifications.
 The GUI uses the pane's measured cell grid for captures without recording metadata.
 Use `--cols` and `--rows` to choose an initial grid for a particular capture.
 For a restored background replay pane with unknown dimensions, showing the pane

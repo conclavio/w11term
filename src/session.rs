@@ -811,13 +811,7 @@ impl Session {
             colors.effective(),
         );
         terminal.set_default_cursor_shape(preferences.default_cursor_shape);
-        let output_viewer = matches!(
-            source,
-            Source::TimedReplay(_)
-                | Source::PausedReplay(_)
-                | Source::ViewRecording(_)
-                | Source::WorkspaceRecording(_)
-        );
+        let output_viewer = source.recording_mode().is_some();
         let remote_clipboard = Arc::new(RemoteClipboardAccess::new(if output_viewer {
             RemoteClipboardPolicy::Disabled
         } else {
@@ -1029,9 +1023,7 @@ async fn run(
             let capture = if matches!(source, Source::ViewRecording(_)) {
                 RawView::open(path)
             } else {
-                std::fs::read(path)
-                    .map(|bytes| RawView { bytes, grid: None })
-                    .map_err(Into::into)
+                RawView::open_replay(path)
             };
             status = prepare_raw(path, capture);
             // Keep consuming engine replies; replay has no peer to answer them.
