@@ -109,9 +109,10 @@ function Wait-WatchComparisonHosts([string]$Stage, [int]$Total, [string[]]$Title
         }
     }
     foreach ($title in $Titles) {
-        # The host actions follow a variable-height policy summary. Starting
-        # at the bottom avoids spending the timeout on small line increments.
-        $search = @{ next = 100.0; clock = [Diagnostics.Stopwatch]::new(); last = 'no row' }
+        # Ask the provider to reveal the exact button before estimating offsets
+        # through a variable-height summary. Neither operation invokes the action.
+        $search = @{ next = 100.0; clock = [Diagnostics.Stopwatch]::new(); last = 'no row'
+            triedScrollItem = $false; triedFocus = $false }
         try { $null = Wait-Until "$Stage, scroll to $title" {
             try {
                 $row = Find-Element "$prefix$title" $button
@@ -119,6 +120,27 @@ function Wait-WatchComparisonHosts([string]$Stage, [int]$Total, [string[]]$Title
                 if (!$row.Current.IsEnabled) { $search.last = 'action disabled'; return }
                 if (!$row.Current.IsOffscreen) { return $true }
                 if ($search.clock.IsRunning -and $search.clock.ElapsedMilliseconds -lt 200) { return }
+                if (!$search.triedScrollItem) {
+                    $search.triedScrollItem = $true
+                    $item = $null
+                    if ($row.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$item)) {
+                        $item.ScrollIntoView()
+                        $search.last = 'requested ScrollIntoView'
+                        $search.clock.Restart()
+                        return
+                    }
+                }
+                if (!$search.triedFocus -and $row.Current.IsKeyboardFocusable) {
+                    $search.triedFocus = $true
+                    try {
+                        $row.SetFocus()
+                        $search.last = 'requested keyboard focus on the history button'
+                        $search.clock.Restart()
+                        return
+                    } catch [System.InvalidOperationException] {
+                        # A provider may advertise keyboard focus but refuse it offscreen.
+                    }
+                }
                 # A filter can replace the viewport while retaining the row.
                 $panel = Find-NativeVerticalScroll $row
                 if (!$panel) { $search.last = 'no scrollable parent'; return }
