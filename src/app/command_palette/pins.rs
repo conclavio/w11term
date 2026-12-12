@@ -108,6 +108,7 @@ impl Row {
             CommandId::OpenSftpDocument(DocumentView::Log, _) => "open_sftp_log",
             CommandId::OpenSftpDocument(DocumentView::File, _) => "preview_sftp_file",
             CommandId::OpenSftpDocument(DocumentView::Compare(_), _) => "compare_sftp_file",
+            CommandId::CompareSftpFolder(..) => "compare_sftp_folder",
             CommandId::RecoverOfflineSftpCopies => "recover_offline_sftp_copies",
             CommandId::OpenSavedFileComparison => "open_saved_file_comparison",
             CommandId::OpenSavedFolderComparison => "open_saved_folder_comparison",

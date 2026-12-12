@@ -2049,10 +2049,8 @@ impl FileDrawer {
             .ready_preview(serial)
             .filter(|(preview, _)| self.picking.is_none() && preview.editable())?;
         let path = self.checked_target_path(&preview.target).ok()?;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT_REFERENCE: AtomicU64 = AtomicU64::new(1);
         Some(WindowReference {
-            id: NEXT_REFERENCE.fetch_add(1, Ordering::Relaxed),
+            id: next_window_reference_id(),
             label: format!("{} · {path}", peer.destination_label()),
             path,
             text: Arc::from(text),

@@ -58,7 +58,31 @@ try {
     $target = (Control @('open','--profile','comparison-ssh','--activate')).pane
     Wait-Focus $target
     $null = Control @('wait-for-text','--pane',"$target",'--timeout','15','src/trace.rs')
-    Run-Palette 'Open files here'
+    $command = 'Compare SFTP folder with window reference' + [char]0x2026
+    $listingTrace = Join-Path (Split-Path -Parent $currentFolder) 'listing-trace'
+    [IO.File]::WriteAllText($listingTrace, '')
+    Run-Palette $command -Enter
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $field = Wait-Until 'review both SSH hosts and the pinned folder before scanning' {
+        $path = Find-Element 'Folder to compare'
+        if ($path -and $path.GetCurrentPattern($value).Current.Value -ceq '/shell directory' -and
+            ((Get-NativeTextLabels) -like "Window folder reference  $beforeLabel* /shell directory*Compare on  $afterLabel*")) {
+            $path
+        }
+    }
+    $field.GetCurrentPattern($value).SetValue('/shell directory/../')
+    $null = Wait-Until 'refuse ambiguous scan roots' {
+        !(Find-Element 'Compare folders' $button).Current.IsEnabled -and (Find-Element 'Use a folder path without . or .. components')
+    }
+    Click 'Cancel'
+    $null = Wait-Until 'cancel back to the second shell' { !(Find-Element 'Folder to compare') }
+    if ([IO.File]::ReadAllText($listingTrace) -cne '') {
+        throw 'Comparison draft listed a remote folder before confirmation'
+    }
+    Run-PaletteAfterDialog $command
+    Click 'Compare folders'
+    Wait-FolderReport
+    Click 'Close folder comparison'
     Window-FolderAction $compare
     Wait-FolderReport
 

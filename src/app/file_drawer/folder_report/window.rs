@@ -4,6 +4,7 @@ use w11term::session::{FolderComparisonSide, compare_remote_folder_sides};
 use w11term::sftp::ComparedRemoteContent;
 
 pub struct WindowFolderReference {
+    pub(in crate::app) id: u64,
     pub(super) inventory: Arc<FolderInventory>,
     pub(super) peer: BookmarkPeer,
     input: mpsc::WeakUnboundedSender<Command>,
@@ -12,6 +13,10 @@ pub struct WindowFolderReference {
 }
 
 impl WindowFolderReference {
+    pub(in crate::app::file_drawer) fn root(&self) -> &str {
+        &self.inventory.root
+    }
+
     fn live_input(&self) -> Option<mpsc::UnboundedSender<Command>> {
         if !matches!(self.changed.has_changed(), Ok(false)) {
             return None;
@@ -77,6 +82,7 @@ impl FileDrawer {
         let changed = session.ssh_connection_changes();
         let live = session.ssh_connection_at(self.generation)?;
         Some(Arc::new(WindowFolderReference {
+            id: next_window_reference_id(),
             inventory: inventory.clone(),
             peer: BookmarkPeer::from_connection(&live),
             input: session.input.downgrade(),

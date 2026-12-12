@@ -268,6 +268,7 @@ pub enum CommandId {
     FindSftpFolder(SftpFolderScope, Option<clipboard_paste::Origin>),
     OpenSftpFolder(clipboard_paste::Origin, FolderSource, String),
     OpenSftpDocument(DocumentView, Option<clipboard_paste::Origin>),
+    CompareSftpFolder(u64, Option<clipboard_paste::Origin>),
     FindSavedSftpCopies(Option<clipboard_paste::Origin>),
     RecoverOfflineSftpCopies,
     ResumeDraft(TabId, close_review::Draft),
@@ -1314,6 +1315,14 @@ impl TerminalApp {
                 enabled: document_origin.is_some(),
             });
         }
+        if let Some(reference) = &self.window_folder_reference {
+            rows.push(Row {
+                id: CommandId::CompareSftpFolder(reference.id, document_origin),
+                label: "Compare SFTP folder with window reference…".into(),
+                chord: String::new(),
+                enabled: document_origin.is_some(),
+            });
+        }
         for scope in [
             SftpFolderScope::RecentFiles,
             SftpFolderScope::RecentLogs,
@@ -2059,6 +2068,16 @@ impl TerminalApp {
                 ))
             }
             CommandId::OpenSftpDocument(..) => return,
+            CommandId::CompareSftpFolder(id, Some(origin))
+                if self.sftp_document_origin() == Some(origin) =>
+            {
+                Message::Files(FileAction::CompareFolderPath(
+                    origin.pane,
+                    origin.connection,
+                    id,
+                ))
+            }
+            CommandId::CompareSftpFolder(..) => return,
             CommandId::FindSavedSftpCopies(Some(origin))
                 if self.sftp_saved_copy_origin() == Some(origin) =>
             {
