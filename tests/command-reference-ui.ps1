@@ -52,14 +52,15 @@ function Set-Field([string]$Name, [string]$Text) {
         }
     }
 }
-function Open-FirstExampleEditor {
+function Open-ReferenceControl([string]$Label, [scriptblock]$Opened) {
+    # A panel update can replace or move the provider after Invoke returns.
+    # Only use this for opening an editor or picker, never applying changes.
     $search = @{ scroll = $null; retryAt = [DateTime]::MinValue }
-    $null = Wait-Until 'the first command example opens its editor' {
+    $null = Wait-Until "Command Reference accepts '$Label'" {
         try {
-            $field = Find-Element 'Edit command example' $edit
-            if ($field -and $field.Current.IsEnabled) { return $true }
+            if (& $Opened) { return $true }
             if ([DateTime]::UtcNow -lt $search.retryAt) { return }
-            $action = Find-Element 'Edit example 1' $button
+            $action = Find-Element $Label $button
             if (!$action -or !$action.Current.IsEnabled) { return }
             if ($action.Current.IsOffscreen) {
                 Move-NativeControlIntoView $action $search
@@ -70,6 +71,12 @@ function Open-FirstExampleEditor {
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
+    }
+}
+function Open-FirstExampleEditor {
+    Open-ReferenceControl 'Edit example 1' {
+        $field = Find-Element 'Edit command example' $edit
+        $field -and $field.Current.IsEnabled
     }
 }
 function Open-CommandReference {
@@ -239,7 +246,10 @@ try {
     $null = Wait-Until 'PATH repair completed without reconnecting' {
         Find-Element 'Managed PATH repaired for new shells'
     }
-    Click 'Browse for tool bundle'
+    Open-ReferenceControl 'Browse for tool bundle' {
+        (Find-OwnedDialog 'Choose SSH tool bundle') -or
+            (Find-Element ('Choosing a manifest' + [char]0x2026))
+    }
     $manifestDialog = Wait-OwnedDialog 'Choose SSH tool bundle'
     $manifestPath = Join-Path $State 'Tool review.json'
     $null = Wait-Until 'enter the full update manifest path' { [FixtureDialog]::SetFilename($manifestDialog, $manifestPath, '') }
