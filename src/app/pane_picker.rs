@@ -490,6 +490,7 @@ pub(super) struct Picker {
     matches: Vec<Choice>,
     open_panes: Option<open_panes::Scope>,
     open_tabs: Option<open_tabs::Scope>,
+    reviewed_drafts: Vec<(TabId, u64)>,
     commands: CommandResults,
     palette_pin: std::cell::OnceCell<Callback<()>>,
     pub(super) palette_search_help: bool,
@@ -1297,6 +1298,23 @@ impl TerminalApp {
         self.start_picker(Mode::Commands(command_palette::Search::ClosedTabs), ctx);
     }
 
+    pub(super) fn find_reviewed_drafts(
+        &mut self,
+        drafts: &[(TabId, u64)],
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.close_picker(ctx);
+        self.start_picker(Mode::Commands(Search::ReviewedDrafts), ctx);
+        if let Some(picker) = self
+            .picker
+            .as_mut()
+            .filter(|p| p.mode == Mode::Commands(Search::ReviewedDrafts))
+        {
+            picker.reviewed_drafts = drafts.to_vec();
+            self.refresh_open_commands();
+        }
+    }
+
     pub(super) fn open_closed_pane_search(&mut self, ctx: &ComponentContext<Self>) {
         self.start_picker(Mode::Commands(command_palette::Search::ClosedPanes), ctx);
     }
@@ -1726,6 +1744,12 @@ impl TerminalApp {
             }
             Mode::Commands(command_palette::Search::Windows) => self.window_search_rows(query),
             Mode::Commands(command_palette::Search::ClosedTabs) => self.closed_tab_rows(query),
+            Mode::Commands(Search::ReviewedDrafts) => {
+                let Some(picker) = &self.picker else {
+                    return CommandResults::default();
+                };
+                self.reviewed_draft_rows(&picker.reviewed_drafts, query)
+            }
             Mode::Commands(command_palette::Search::ClosedPanes) => self.closed_pane_rows(query),
             Mode::Commands(command_palette::Search::RunningCommands) => {
                 self.running_command_rows(query, fuzzy)
@@ -2220,6 +2244,7 @@ impl TerminalApp {
             matches,
             open_panes,
             open_tabs: None,
+            reviewed_drafts: Vec::new(),
             commands,
             palette_pin: std::cell::OnceCell::new(),
             palette_search_help: false,

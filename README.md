@@ -524,7 +524,11 @@ Choose **Close tabs to the left**, **Close tabs to the right** or **Close other 
 
 If a bulk close includes a profile editor, a Quick Connect form or an unsaved SFTP draft, w11term asks before closing it. **Keep editors** preserves each affected tab and all its panes, even when the Files drawer is closed or another split is focused. Only the other targeted tabs close. **Cancel** keeps everything open. Confirming the full count discards these drafts, which cannot be reopened from terminal history.
 
-**Close pane** checks the selected pane for unsaved SFTP work. **Close tab** checks every pane in the tab, including hidden splits. Closing a window checks every tab in that window, including pinned tabs. With a single draft, choose **Resume draft** to cancel the close and return directly to its editor. **Cancel** keeps your current pane selected. **Discard and close** closes without saving. If an editor dialog is open, finish or close that dialog first. The CLI `close-pane` command returns an error for an unsaved SFTP draft and leaves keyboard focus alone. Drafts are held in memory and cannot survive a forced process exit.
+**Close pane** checks the selected pane for unsaved SFTP work. **Close tab** checks every pane in the tab, including hidden splits. Closing a window checks every tab in that window, including pinned tabs.
+
+With one draft, **Resume draft** cancels the close and returns directly to its editor. With several, **Find drafts** lists just the files that would be lost. Search by filename, profile or pane number. Enter resumes the selected file and Esc returns to your current tab. Both keep all panes open.
+
+**Cancel** keeps your current pane selected. **Discard and close** closes without saving. If an editor dialog is open, finish or close that dialog first. The CLI `close-pane` command returns an error for an unsaved SFTP draft and leaves keyboard focus alone. Drafts are held in memory and cannot survive a forced process exit.
 
 Choose **More → Duplicate tab layout** to open a fresh copy near the current tab. It keeps the tab name, pane arrangement, divider positions, focused pane, zoom and read-only input locks. Each SSH pane makes an independent login, and each local shell starts a new process. The original tab keeps its jobs and scrollback. A configured local or SSH starting directory carries over. Copies start unpinned. You can assign **Duplicate tab layout** a shortcut in Settings.
 
