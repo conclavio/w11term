@@ -25,6 +25,14 @@ pub(super) struct Draft {
 }
 
 impl Draft {
+    pub(super) fn address(&self) -> Option<(String, String, u16)> {
+        if self.destination.len() > MAX_ADDRESS_BYTES {
+            return None;
+        }
+        let address = SshOptions::from_destination(&self.destination).ok()?;
+        Some((address.host, address.user, address.port))
+    }
+
     // Copy the editable fields before resolving keys or preparing a connection.
     // The user can still complete authentication in the full editor.
     fn new_profile(&self) -> anyhow::Result<ProfileDraft> {
@@ -586,6 +594,29 @@ pub(super) fn view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_search_publishes_only_a_complete_quick_connect_address() {
+        let mut draft = Draft {
+            destination: "ssh://ops@[2001:db8::1]:2222".into(),
+            identity: "private key".into(),
+            directory: "/secret".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            draft.address(),
+            Some(("2001:db8::1".into(), "ops".into(), 2222))
+        );
+        for input in [
+            "ops@",
+            "ssh://ops:password@example",
+            "ssh -i key ops@example",
+            "ops@example/path",
+        ] {
+            draft.destination = input.into();
+            assert!(draft.address().is_none());
+        }
+    }
 
     #[test]
     fn new_profile_preserves_editable_authentication_and_directory() {

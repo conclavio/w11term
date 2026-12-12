@@ -609,6 +609,7 @@ pub(super) fn profile_search_rows(
 pub(super) struct SearchTab {
     pub(super) group: TabId,
     pub(super) title: String,
+    draft: Option<String>,
 }
 
 type TabConnection<'a> = ([&'a str; 3], Option<String>);
@@ -654,7 +655,11 @@ fn search_tabs(
                 (name, true),
                 (position.as_str(), false),
             ];
-            let direct = pattern.rank_text_fields(fields.into_iter());
+            let direct = pattern.rank_text_fields(
+                fields
+                    .into_iter()
+                    .chain(tab.draft.as_deref().map(|address| (address, false))),
+            );
             let mut label = tab.title.clone();
             let rank = if let Some(panes) = panes
                 && (pattern.has_exclusions() || direct.is_none_or(|rank| rank.0 > 0))
@@ -699,6 +704,9 @@ fn search_tabs(
                 }
                 rank
             } else if let Some(rank) = direct {
+                if let Some(address) = &tab.draft {
+                    label = format!("{} · Draft · {address}", tab.title);
+                }
                 rank
             } else {
                 continue;
@@ -804,6 +812,7 @@ impl TerminalApp {
             .map(|tab| SearchTab {
                 group: tab.group_id(),
                 title: self.tab_label(tab.id, follow_titles).into_owned(),
+                draft: tab_title::draft_destination(&tab.value),
             })
             .collect()
     }
@@ -2742,6 +2751,7 @@ mod tests {
         let tab = |group, title: &str| SearchTab {
             group,
             title: title.into(),
+            draft: None,
         };
         let windows = [
             tab_windows::WindowEntries {
@@ -2796,6 +2806,41 @@ mod tests {
     }
 
     #[test]
+    fn tab_search_matches_a_draft_in_another_window_without_counting_it_as_a_login() {
+        let windows = [tab_windows::WindowEntries {
+            window: 2,
+            name: None,
+            entries: [SearchTab {
+                group: 7,
+                title: "New · Build farm".into(),
+                draft: Some("ops@build.example:2200".into()),
+            }]
+            .into(),
+        }];
+        let find = |q, connected| {
+            search_tabs(
+                q,
+                1,
+                None,
+                windows.clone(),
+                &TabConnections::new(),
+                connected,
+            )
+        };
+        let rows = find("Window 2 farm ops@build :2200$", false);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, CommandId::FocusTab(2, 7));
+        assert_eq!(
+            rows[0].label,
+            "New · Build farm · Draft · ops@build.example:2200"
+        );
+        assert!(find("farm !ops@build", false).is_empty());
+        assert!(find("Window 1 farm", false).is_empty());
+        assert!(find("ops@build", true).is_empty());
+        assert!(find("farm", true).is_empty());
+    }
+
+    #[test]
     fn tab_search_uses_one_connection_per_match_and_keeps_the_tab_target() {
         let windows = [tab_windows::WindowEntries {
             window: 2,
@@ -2804,14 +2849,17 @@ mod tests {
                 SearchTab {
                     group: 8,
                     title: "Cockpit".into(),
+                    draft: None,
                 },
                 SearchTab {
                     group: 9,
                     title: "Tools".into(),
+                    draft: None,
                 },
                 SearchTab {
                     group: 10,
                     title: "Fleet notes".into(),
+                    draft: None,
                 },
             ]
             .into(),
@@ -2886,6 +2934,7 @@ mod tests {
                 .map(|group| SearchTab {
                     group,
                     title: "Build".into(),
+                    draft: None,
                 })
                 .into(),
         }];
@@ -2919,10 +2968,12 @@ mod tests {
                 SearchTab {
                     group: 8,
                     title: "Build logs".into(),
+                    draft: None,
                 },
                 SearchTab {
                     group: 9,
                     title: "Last blg".into(),
+                    draft: None,
                 },
             ]
             .into(),
