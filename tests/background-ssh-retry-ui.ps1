@@ -31,6 +31,12 @@ try {
     Show-CursorWindow
     Invoke-Button (Wait-Until 'expand background tab' { Find-Element 'Show 2 panes in tab 1' $button -Visible })
     $row = "Sidebar pane $remote $([char]0xb7) palette-ssh"
+    # The header sees the palette setting. The pane row must see the
+    # header's change without needing to visit the tab or reopen the sidebar.
+    Invoke-Button (Open-Context 'palette-ssh' 'Notify on SSH disconnect: On')
+    Wait-Focus $other
+    Invoke-Button (Open-Context $row 'Notify on SSH disconnect: Off' -SidebarButton)
+    Wait-Focus $other
     [IO.File]::WriteAllText($drop,'')
     [IO.File]::Delete((Join-Path $peer 'keep-first-connection'))
     # The third wait gives the native context menu enough time to open.

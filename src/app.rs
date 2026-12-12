@@ -5731,12 +5731,8 @@ impl TerminalApp {
                 ),
                 None => MenuItem::disabled("long-command-notifications", attention::LONG_COMMANDS),
             });
-            if matches!(live.source, Source::Ssh(_)) {
-                items.push(state_menu_item(
-                    "ssh-disconnect-notifications",
-                    attention::SSH_DISCONNECTS,
-                    Some(live.session.events.ssh_disconnect_notifications()),
-                ));
+            if let Some(enabled) = attention::ssh_disconnects(live) {
+                items.push(attention::ssh_disconnect_item(enabled));
             }
             items.push(self.output_menu());
             if let Some(menu) = durable_view::pane_menu(live) {

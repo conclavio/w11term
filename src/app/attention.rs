@@ -58,6 +58,19 @@ pub(super) fn set_long_commands(origin: Option<clipboard_paste::Origin>, enabled
     })
 }
 
+pub(super) fn ssh_disconnects(live: &LiveTab) -> Option<bool> {
+    matches!(live.source, Source::Ssh(_))
+        .then(|| live.session.events.ssh_disconnect_notifications())
+}
+
+pub(super) fn ssh_disconnect_item(enabled: bool) -> MenuItem {
+    state_menu_item(
+        "ssh-disconnect-notifications",
+        SSH_DISCONNECTS,
+        Some(enabled),
+    )
+}
+
 pub(super) fn set_ssh_disconnects(pane: Option<u64>, enabled: bool) -> Message {
     pane.map_or(Message::ControlIdle, |pane| {
         Message::Attention(Action::SshDisconnects(pane, enabled))

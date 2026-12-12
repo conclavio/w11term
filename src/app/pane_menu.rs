@@ -10,6 +10,7 @@ pub struct Offer {
     restart: Option<u64>,
     attempt: Option<PendingSshAttempt>,
     retry: Option<PendingSshRetry>,
+    ssh_disconnects: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -18,6 +19,7 @@ pub enum Action {
     Restart(u64),
     Stop(PendingSshAttempt),
     Retry(PendingSshRetry),
+    SshDisconnects(bool),
 }
 
 impl Offer {
@@ -28,6 +30,7 @@ impl Offer {
             restart: snapshot.restart_token,
             attempt: snapshot.attempt,
             retry: snapshot.retry,
+            ssh_disconnects: attention::ssh_disconnects(live),
         }
     }
 
@@ -44,6 +47,9 @@ impl Offer {
         if self.attempt.is_some() {
             items.push(MenuItem::item("stop-ssh-attempt", STOP_SSH_ATTEMPT));
         }
+        if let Some(enabled) = self.ssh_disconnects {
+            items.push(attention::ssh_disconnect_item(enabled));
+        }
     }
 
     pub(super) fn action(self, label: &str) -> Option<Action> {
@@ -52,6 +58,12 @@ impl Offer {
             RESTART_EXITED_PANE => self.restart.map(Action::Restart),
             STOP_SSH_ATTEMPT => self.attempt.map(Action::Stop),
             RETRY_SSH_NOW => self.retry.map(Action::Retry),
+            label
+                if let Some(enabled) =
+                    attention::notification_toggle(label, attention::SSH_DISCONNECTS) =>
+            {
+                (self.ssh_disconnects == Some(!enabled)).then_some(Action::SshDisconnects(enabled))
+            }
             _ => None,
         }
     }
@@ -86,6 +98,15 @@ impl TerminalApp {
             Action::Retry(token) => {
                 live.session.events.retry_ssh_now(token);
             }
+            Action::SshDisconnects(enabled) => {
+                // Apply the choice shown in the menu once, even if a second
+                // surface has already made the same change in the meantime.
+                if matches!(live.source, Source::Ssh(_)) {
+                    live.session
+                        .events
+                        .set_ssh_disconnect_notifications(enabled);
+                }
+            }
         }
     }
 }
@@ -105,6 +126,7 @@ mod tests {
             restart: None,
             attempt: Some(attempt),
             retry: Some(retry),
+            ssh_disconnects: Some(false),
         };
         let connecting = Offer {
             retry: None,
@@ -126,12 +148,40 @@ mod tests {
     }
 
     #[test]
+    fn disconnect_menu_captures_the_requested_state_only_for_ssh() {
+        let local = Offer {
+            pane: 7,
+            restart: None,
+            attempt: None,
+            retry: None,
+            ssh_disconnects: None,
+        };
+        let off = Offer {
+            ssh_disconnects: Some(false),
+            ..local
+        };
+        let on = Offer {
+            ssh_disconnects: Some(true),
+            ..off
+        };
+        let arm = "Notify on SSH disconnect: Off";
+        let disarm = "Notify on SSH disconnect: On";
+        assert_eq!(local.action(arm), None);
+        assert_eq!(off.action(arm), Some(Action::SshDisconnects(true)));
+        assert_eq!(off.action(disarm), None);
+        assert_eq!(on.action(disarm), Some(Action::SshDisconnects(false)));
+        assert_eq!(on.action(arm), None);
+        assert_ne!(off, on);
+    }
+
+    #[test]
     fn restart_is_bound_to_the_exit_that_created_the_menu() {
         let live = Offer {
             pane: 7,
             restart: None,
             attempt: None,
             retry: None,
+            ssh_disconnects: None,
         };
         assert_eq!(live.action(STOP_SSH_ATTEMPT), None);
         assert_eq!(live.action(RETRY_SSH_NOW), None);
