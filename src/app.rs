@@ -494,6 +494,12 @@ struct AppTab {
 }
 
 impl AppTab {
+    fn request_shutdown(&self) {
+        if let Page::Terminal(live) = &self.page {
+            live.session.request_shutdown();
+        }
+    }
+
     fn pane_name(&self) -> Option<&w11term::tabs::TabTitle> {
         match &self.page {
             Page::Terminal(live) => live.pane_name.as_ref(),
@@ -3774,28 +3780,35 @@ impl TerminalApp {
         entries: impl IntoIterator<Item = TabId>,
         context: &ComponentContext<Self>,
     ) {
-        let mut closed = false;
-        let mut active_closed = false;
-        for id in entries {
-            let Some(group) = self.tabs.group_id(id) else {
-                continue;
-            };
-            if self.active_group.get() == Some(group) {
-                active_closed = true;
-                self.keyboard.set_target(None);
-                self.cancel_frame_tasks();
-            }
+        let closing: Vec<_> = entries
+            .into_iter()
+            .filter_map(|id| Some((id, self.tabs.group_id(id)?)))
+            .collect();
+        if closing.is_empty() {
+            return;
+        }
+        let active_closed = closing
+            .iter()
+            .any(|&(_, group)| self.active_group.get() == Some(group));
+        if active_closed {
+            self.keyboard.set_target(None);
+            self.cancel_frame_tasks();
+        }
+        // remove_group drops its sessions synchronously. Start every selected
+        // worker's cleanup first, including hidden splits in zoomed tabs.
+        for &(id, _) in &closing {
             if let Some(layout) = self.tabs.layout_for(id) {
                 for pane in layout.leaves() {
                     self.remember_closed_sftp_transfers(pane);
+                    if let Some(tab) = self.tabs.get(pane) {
+                        tab.request_shutdown();
+                    }
                 }
             }
+        }
+        for (id, group) in closing {
             self.tabs.remove_group(id);
             self.mru_groups.retain(|g| *g != group);
-            closed = true;
-        }
-        if !closed {
-            return;
         }
         self.publish_panes();
         if self.tabs.entries().is_empty() {

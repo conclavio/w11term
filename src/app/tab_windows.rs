@@ -1925,6 +1925,11 @@ impl Drop for TerminalApp {
             offer.cancel_target();
         }
         let _ = self.registry.unregister();
+        // Only the entries still owned by this window are being dropped.
+        // A tab in a transfer payload may already belong to another window.
+        for entry in self.tabs.entries() {
+            entry.value.request_shutdown();
+        }
     }
 }
 

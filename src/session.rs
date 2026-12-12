@@ -379,6 +379,7 @@ pub struct Session {
     ssh_connection: ssh::ShareSlot,
     direct_ssh_shell: bool,
     durable: Option<Arc<ssh::DurableControl>>,
+    shutdown_requested: std::sync::atomic::AtomicBool,
     worker: Option<thread::JoinHandle<()>>,
 }
 
@@ -927,19 +928,33 @@ impl Session {
             ssh_connection,
             direct_ssh_shell,
             durable,
+            shutdown_requested: std::sync::atomic::AtomicBool::new(false),
             worker: Some(worker),
         }
     }
-}
 
-impl Drop for Session {
-    fn drop(&mut self) {
+    /// Begin irreversible teardown without joining the worker yet. Signal all
+    /// panes being closed together before dropping the first session.
+    pub fn request_shutdown(&self) {
+        if self
+            .shutdown_requested
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
         self.remote_clipboard
             .set_policy(RemoteClipboardPolicy::Disabled);
         self.events.close_restart();
         self.events.command_stream(None);
         self.events.notification_stream(None);
         let _ = self.input.send(Command::Shutdown);
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.request_shutdown();
+        // Finish recordings and transport cleanup before the owner goes away.
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
