@@ -6,7 +6,11 @@ const GAP: f64 = 2.0;
 const CAPTION_BUTTONS: f64 = 3.0 * 48.0;
 const CAPTION_GAP: f64 = 16.0;
 const CAPTION_RESERVE: f64 = CAPTION_BUTTONS + CAPTION_GAP;
-const TAB_WIDTH: f64 = 143.0;
+pub(super) const TAB_WIDTHS: [(TabWidth, &str); 3] = [
+    (TabWidth::Compact, "Compact"),
+    (TabWidth::Standard, "Standard"),
+    (TabWidth::Wide, "Wide"),
+];
 const DRAG_RESERVE: f64 = 28.0;
 const TAB_ACTIONS_WIDTH: f64 = 2.0 * BUTTON_WIDTH;
 const FULL_TOOLS_WIDTH: f64 = 4.0 * (BUTTON_WIDTH + GAP) + INBOX_WIDTH;
@@ -40,9 +44,14 @@ impl Layout {
         CAPTION_RESERVE - (CAPTION_BUTTONS * scale + 48.0)
     }
 
-    pub(super) fn new(window_width: f64, tabs: usize) -> Self {
+    pub(super) fn new(window_width: f64, tabs: usize, preference: TabWidth) -> Self {
         let width = (window_width - CAPTION_RESERVE).max(TAB_ACTIONS_WIDTH);
-        let tab_width = tabs as f64 * TAB_WIDTH + 16.0;
+        let preferred_width = match preference {
+            TabWidth::Compact => 110.0,
+            TabWidth::Standard => 143.0,
+            TabWidth::Wide => 192.0,
+        };
+        let tab_width = tabs as f64 * preferred_width + 16.0;
         // Keep the former tab-strip budget when the tabs start to crowd. WinUI
         // can leave a newly selected tab outside the realized header range.
         let tab_budget =
@@ -277,15 +286,35 @@ mod tests {
             let native_padding = 144.0 * f64::from(dpi) / 96.0 + 48.0;
             assert_eq!(native_padding + Layout::right_margin(dpi), 160.0);
         }
-        let layout = Layout::new(1100.0, 4);
+        let layout = Layout::new(1100.0, 4, TabWidth::default());
         assert_eq!(layout.tools, Tools::Full);
         assert_eq!(layout.tab_width, 4.0 * 143.0 + 16.0);
         assert!(layout.tab_width + DRAG_RESERVE <= layout.content_width);
     }
 
     #[test]
+    fn tab_width_presets_share_the_same_caption_and_drag_reserves() {
+        for (preset, preferred) in [
+            (TabWidth::Compact, 110.0),
+            (TabWidth::Standard, 143.0),
+            (TabWidth::Wide, 192.0),
+        ] {
+            let roomy = Layout::new(1500.0, 4, preset);
+            assert_eq!(roomy.tools, Tools::Full);
+            assert_eq!(roomy.tab_width, preferred * 4.0 + 16.0);
+            for width in [440.0, 640.0, 950.0, 1120.0, 1500.0] {
+                for count in [1, 4, 12, 100] {
+                    let layout = Layout::new(width, count, preset);
+                    assert!(layout.tab_width + DRAG_RESERVE <= layout.content_width);
+                    assert!(layout.content_width + TAB_ACTIONS_WIDTH + CAPTION_RESERVE <= width);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn toolbar_yields_space_to_a_crowded_tab_strip() {
-        let single = Layout::new(1120.0, 1);
+        let single = Layout::new(1120.0, 1, TabWidth::default());
         assert_eq!(single.tools, Tools::Full);
         assert_eq!(single.tab_width, 159.0);
         assert_eq!(
@@ -293,7 +322,7 @@ mod tests {
             1120.0 - CAPTION_RESERVE - FULL_TOOLS_WIDTH - TAB_ACTIONS_WIDTH
         );
 
-        let crowded = Layout::new(1120.0, 8);
+        let crowded = Layout::new(1120.0, 8, TabWidth::default());
         assert_eq!(crowded.tools, Tools::Compact);
         assert!(crowded.tab_width >= 730.0);
         assert_eq!(
@@ -301,7 +330,7 @@ mod tests {
             1120.0 - CAPTION_RESERVE - COMPACT_TOOLS_WIDTH - TAB_ACTIONS_WIDTH
         );
 
-        let narrow = Layout::new(440.0, 8);
+        let narrow = Layout::new(440.0, 8, TabWidth::default());
         assert_eq!(narrow.tools, Tools::Hidden);
         assert!(narrow.tab_width >= MIN_TAB_STRIP_WIDTH);
         assert_eq!(
