@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","split_right":"F6"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","split_right":"F6","new_tab_on_ssh_connection":"F13","split_right_on_ssh_connection":"F14","split_below_on_ssh_connection":"F15"}}')
 $profiles = Join-Path $State 'profiles.json'
 
 function Get-Pane([uint64]$Pane) { (Control @('list')).sessions | Where-Object id -eq $Pane }
@@ -68,7 +68,7 @@ try {
     $null = Control @('send-text','--pane',"$child",'--no-paste','child-still-live/')
     $null = Control @('wait-for-text','--pane',"$child",'--timeout','15','child-still-live/')
 
-    Run-Palette 'Split below on this SSH connection'
+    Run-Palette 'Split below on this SSH connection    F15'
     $lower = Wait-Until 'new shared-only SSH pane' {
         ((Control @('list')).sessions | Where-Object { $_.id -notin @($original, $child, $other) }).id
     }
@@ -86,7 +86,7 @@ try {
     $null = Control @('send-text','--pane',"$lower",'--no-paste','shared-only-shell/')
     $null = Control @('wait-for-text','--pane',"$lower",'--timeout','15','shared-only-shell/')
 
-    Run-Palette 'New tab on this SSH connection'
+    Run-Palette 'New tab on this SSH connection    F13'
     $newTab = Wait-Until 'a separate tab opens on the existing SSH login' {
         $pane = (Control @('list')).sessions | Where-Object { $_.active -and $_.id -notin @($original, $other, $lower, $child) }
         if ($pane -and $pane.tab_id -ne (Get-Pane $lower).tab_id) { $pane.id }
@@ -104,6 +104,30 @@ try {
     }
     $null = Control @('send-text','--pane',"$newTab",'--no-paste','tab-still-live/')
     $null = Control @('wait-for-text','--pane',"$newTab",'--timeout','15','tab-still-live/')
+    $current = $newTab
+    $members = @($child, $newTab)
+    foreach ($key in 0x7c,0x7d,0x7e) {
+        $before = Get-Pane $current
+        Press-Key $key
+        $next = Wait-Until "a shared shell opens from key $key" {
+            (Control @('list')).sessions | Where-Object { $_.active -and $_.id -ne $before.id }
+        }
+        $current = $next.id
+        $members += $current
+        if ((Wait-Transport $current (($members | Sort-Object) -join ',')).id -ne $shared.id) {
+            throw "Key $key did not reuse the original SSH connection"
+        }
+        if ($key -eq 0x7c) {
+            if ($next.tab_id -eq $before.tab_id) { throw 'F13 did not open a separate tab' }
+        } else {
+            $expectedAxis = if ($key -eq 0x7d) { 'columns' } else { 'rows' }
+            $nodes = (Control @('get-tab-layout','--pane',"$current")).layout
+            $match = $nodes | Where-Object {
+                $_.axis -ceq $expectedAxis -and $nodes[$_.first].pane -eq $before.id -and $nodes[$_.second].pane -eq $current
+            }
+            if ($next.tab_id -ne $before.tab_id -or !$match) { throw "Unexpected layout for key $key" }
+        }
+    }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {
