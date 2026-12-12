@@ -5,15 +5,21 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$appearance = Get-Content -LiteralPath $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json
+$appearance.shortcuts | Add-Member NoteProperty 'find_profile' 'F13'
+$appearance.shortcuts | Add-Member NoteProperty 'open_profile_in_new_window' 'F14'
+$appearance.shortcuts | Add-Member NoteProperty 'find_profile_split_right' 'F15'
+$appearance.shortcuts | Add-Member NoteProperty 'find_profile_split_below' 'F16'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($appearance | ConvertTo-Json -Depth 8))
 $profiles = Join-Path $State 'profiles.json'
 $original = [IO.File]::ReadAllBytes($profiles)
 $catalog = [Text.Encoding]::UTF8.GetString($original) | ConvertFrom-Json
 $port = $catalog.profiles.'Fleet North'.port
 $newPort = if ($port -eq 65535) { $port - 1 } else { $port + 1 }
 $dot = ' ' + [char]0xb7 + ' '
-$findProfile = 'Find profile' + [char]0x2026
-$findRight = 'Find profile to split right' + [char]0x2026
-$findBelow = 'Find profile to split below' + [char]0x2026
+$findProfile = 'Find profile' + [char]0x2026 + '    F13'
+$findRight = 'Find profile to split right' + [char]0x2026 + '    F15'
+$findBelow = 'Find profile to split below' + [char]0x2026 + '    F16'
 $button = [System.Windows.Automation.ControlType]::Button
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
@@ -65,7 +71,13 @@ try {
     Wait-Focus $origin
     if (@((Control @('list')).sessions).Count -ne 1) { throw 'Canceling the profile finder created a pane' }
 
-    $field = Open-ProfileFinder
+    Press-Key 0x7d
+    $null = Wait-PickerEditor 'Search profiles for a new window' 'the new-window shortcut'
+    Press-Key 27
+    $null = Wait-Until 'cancel new-window profile search' { !(Find-Element 'Search profiles for a new window' $edit) }
+    Wait-Focus $origin
+    Press-Key 0x7c
+    $field = Wait-PickerEditor 'Search profiles' 'the new-tab shortcut'
     $field.GetCurrentPattern($value).SetValue('fleet north')
     $null = Wait-Until 'the currently offered SSH endpoint' { Find-Element $north $button -Visible }
     $catalog.profiles.'Fleet North'.port = $newPort
@@ -127,7 +139,7 @@ try {
     Wait-Focus $local
     if (@((Control @('list')).sessions).Count -ne $ids.Count) { throw 'Canceling the split created a pane' }
 
-    Invoke-NativeMenuAction 'Pane layout' $findRight
+    Press-Key 0x7e
     Select-Search "$port FLTNRTH TEST@127.0.0.1" $north 'Search profiles to split right'
     $right = Wait-Until 'SSH opens on the PowerShell tab' {
         ((Control @('list')).sessions | Where-Object {
@@ -144,6 +156,11 @@ try {
     }
 
     Run-Palette $findBelow
+    $null = Wait-PickerEditor 'Search profiles to split below' 'the split-below palette action'
+    Press-Key 27
+    $null = Wait-Until 'cancel the lower split' { !(Find-Element 'Search profiles to split below' $edit) }
+    Wait-Focus $right
+    Press-Key 0x7f
     Select-Search "^palette 'local' !fleet" "Palette PowerShell${dot}Local" 'Search profiles to split below'
     $below = Wait-Until 'another PowerShell opens below the SSH pane on the same tab' {
         ((Control @('list')).sessions | Where-Object {
