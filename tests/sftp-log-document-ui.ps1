@@ -462,6 +462,29 @@ try {
     Wait-Log 'same size late marker'
     Click 'Close log'
     $null = Wait-Until 'return to file list' { Find-Element 'server.log' $button }
+    Click 'Close files'
+    $null = Wait-Until 'close the file drawer before opening a log by path' { !(Find-Element 'Close files' $button) }
+    $direct = 'night shift [1].log'
+    [IO.File]::WriteAllText((Join-Path (Split-Path -Parent $disk) $direct), "direct log marker`n", $utf8)
+    $openLog = 'Open SFTP log' + [char]0x2026
+    Run-PaletteAfterDialog $openLog
+    $path = Wait-Until 'path for the active SSH connection' { Find-Element 'Remote log path' }
+    $path.GetCurrentPattern($value).SetValue('/shell directory/')
+    $null = Wait-Until 'reject a folder with no filename' {
+        (Find-Element 'Include the log filename') -and !(Find-Element 'Open log' $button).Current.IsEnabled
+    }
+    $path.GetCurrentPattern($value).SetValue($direct)
+    Click 'Open log'
+    Wait-Log 'direct log marker'
+    Click 'Close log'
+    $null = Wait-Until 'the log folder stays open' { Find-Element $direct $button }
+    Run-PaletteAfterDialog $openLog
+    $path = Wait-Until 'request a missing log' { Find-Element 'Remote log path' }
+    $path.GetCurrentPattern($value).SetValue('/shell directory/missing.log')
+    Click 'Open log'
+    $null = Wait-Until 'report the missing file without reopening the last log' {
+        (Find-Element 'No entry named missing.log in this directory') -and !(Find-Element 'Close log' $button)
+    }
     $current = (Control @('list')).sessions | Where-Object id -eq $pane.id
     if (!$current.active -or $current.connection_generation -ne $pane.connection_generation) {
         throw 'The log viewer changed the selected SSH connection'

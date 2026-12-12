@@ -96,6 +96,7 @@ impl Row {
                 SftpFolderScope::Visited => "find_visited_sftp_folder",
             },
             CommandId::FindSavedSftpCopies(_) => "find_saved_sftp_copies",
+            CommandId::OpenSftpLog(_) => "open_sftp_log",
             CommandId::RecoverOfflineSftpCopies => "recover_offline_sftp_copies",
             CommandId::OpenSavedFileComparison => "open_saved_file_comparison",
             CommandId::OpenSavedFolderComparison => "open_saved_folder_comparison",

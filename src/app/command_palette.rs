@@ -256,6 +256,7 @@ pub enum CommandId {
     UnavailablePin(w11term::palette_pins::Entry),
     FindSftpFolder(SftpFolderScope, Option<clipboard_paste::Origin>),
     OpenSftpFolder(clipboard_paste::Origin, FolderSource, String),
+    OpenSftpLog(Option<clipboard_paste::Origin>),
     FindSavedSftpCopies(Option<clipboard_paste::Origin>),
     RecoverOfflineSftpCopies,
     ResumeDraft(TabId, close_review::Draft),
@@ -1271,6 +1272,13 @@ impl TerminalApp {
             enabled: pane.is_some() && self.export.pending.is_none(),
         });
         let frame = live.map(|tab| tab.session.frames.load());
+        let log_origin = self.sftp_log_origin();
+        rows.push(Row {
+            id: CommandId::OpenSftpLog(log_origin),
+            label: "Open SFTP log…".into(),
+            chord: String::new(),
+            enabled: log_origin.is_some(),
+        });
         for scope in [SftpFolderScope::Bookmarks, SftpFolderScope::Visited] {
             let origin = self.sftp_folder_origin(scope);
             rows.push(Row {
@@ -1942,6 +1950,10 @@ impl TerminalApp {
                 ))
             }
             CommandId::FindSftpFolder(_, None) | CommandId::OpenSftpFolder(..) => return,
+            CommandId::OpenSftpLog(Some(origin)) if self.sftp_log_origin() == Some(origin) => {
+                Message::Files(FileAction::OpenLogPath(origin.pane, origin.connection))
+            }
+            CommandId::OpenSftpLog(_) => return,
             CommandId::FindSavedSftpCopies(Some(origin))
                 if self.sftp_saved_copy_origin() == Some(origin) =>
             {
