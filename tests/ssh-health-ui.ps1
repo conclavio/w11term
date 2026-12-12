@@ -94,12 +94,24 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced, [sw
 
 function Click-Health([string]$Name) {
     $scroll = @{ scroll = $null }
-    Invoke-Button (Wait-Until "enabled '$Name'" {
+    $null = Wait-Until "invoke enabled Health button '$Name'" {
         $element = Find-Element $Name $button
         if (!$element -or !$element.Current.IsEnabled) { return }
-        if ($element.Current.IsOffscreen) { Move-NativeControlIntoView $element $scroll }
-        else { $element }
-    })
+        if ($element.Current.IsOffscreen) {
+            Move-NativeControlIntoView $element $scroll
+            return
+        }
+        # A background sample can disable Refresh between IsEnabled and Invoke.
+        # Retry only an explicit rejection. Never repeat a successful click.
+        try {
+            Invoke-Button $element
+            return $true
+        } catch {
+            if ($_.Exception.GetBaseException() -isnot [System.Windows.Automation.ElementNotEnabledException]) {
+                throw
+            }
+        }
+    }
 }
 
 function Get-Probes {
@@ -152,6 +164,10 @@ try {
     }
     $shell = @(Get-Content -LiteralPath (Join-Path $fixture 'pty-trace'))[0]
     if ($first -eq "probe $shell") { throw 'Health reused the shell channel' }
+    $null = Wait-Until 'Refresh is disabled while the first sample is held' {
+        $refresh = Find-Element 'Refresh SSH Health' $button
+        $refresh -and !$refresh.Current.IsEnabled
+    }
     Assert-LiveShell $remote 'shell-live-before-health/'
     if (Find-Element 'CPU') { throw 'The fixture has not replied to the Health probe' }
 
@@ -444,6 +460,8 @@ try {
     Assert-LiveShell $remote 'shell-live-after-health/'
     Start-Sleep -Milliseconds 5500
     if (@(Get-Probes).Count -ne $count) { throw 'Health kept sampling after closing the sidebar' }
+} catch {
+    throw "$_ at $($_.ScriptStackTrace)"
 } finally {
     Close-FixtureApp $app
 }
