@@ -606,6 +606,10 @@ impl TerminalApp {
         }
         let kind = launch.kind();
         let comparison = launch.is_comparison();
+        let archive_side = match &launch {
+            DiagnosticLaunch::ArchivedHealthLog { side, .. } => Some(*side),
+            _ => None,
+        };
         let busy = self
             .diagnostic_control
             .0
@@ -623,11 +627,14 @@ impl TerminalApp {
             let _ = reply.send(Err("The diagnostic viewer did not start loading".into()));
             return;
         };
-        let receipt = serde_json::json!({
+        let mut receipt = serde_json::json!({
             "window_id": self.registry.window_id(),
             "kind": kind,
             "comparison": comparison,
         });
+        if let Some(side) = archive_side {
+            receipt["side"] = serde_json::json!(side);
+        }
         self.diagnostic_control.0 = Some(PendingOpen {
             ticket,
             receipt,

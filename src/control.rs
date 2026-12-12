@@ -746,6 +746,8 @@ pub enum Request {
         window_id: WindowId,
         artifact: Artifact,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<crate::ssh::health::log_snapshot::archive::Side>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         line: Option<std::num::NonZeroUsize>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at_time: Option<String>,
@@ -2951,6 +2953,7 @@ impl Registry {
             Request::OpenDiagnostic {
                 window_id,
                 artifact,
+                side,
                 line,
                 at_time,
                 compare_with,
@@ -2968,7 +2971,7 @@ impl Registry {
                     },
                 )?
                 .with_log_location(
-                    None,
+                    side,
                     crate::options::LogLocation::from_args(line, at_time.as_deref())?,
                 )?;
                 let ui = self.window_ui(window_id)?;

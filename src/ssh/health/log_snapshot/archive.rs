@@ -372,7 +372,7 @@ pub fn snapshot_headers(path: &Path) -> Result<[(String, Header); 2]> {
     read_snapshot_headers(&mut input, manifest.sources)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
     Before,

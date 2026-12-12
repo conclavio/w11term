@@ -2267,6 +2267,8 @@ For a reopenable SSH log comparison saved as one `.w11log` file, use `open-diagn
 
 To open a source directly, launch `w11term --open-health-log-comparison pair.w11log --side after --line 42`. Choose `before` or `after` from the saved order. Use the original line number returned by `search-ssh-log`, substitute `--at-time TIME` for a timestamp, or omit both to browse the complete source. **Return to SSH log comparison** restores the pair. Recent diagnostics keeps the archive path.
 
+In an existing window, use `w11term-cli open-diagnostic --window ID --kind health-log-comparison --file pair.w11log --side after --line 42`. A successful reply includes `side` and, for a targeted entry, the resolved original `line`. With `--at-time TIME` the reply also includes the resolved `timestamp` with the Windows client's UTC offset at that instant. Pass an explicit offset to select a repeated local hour.
+
 For a Linux triage comparison bundle, use `open-diagnostic --window ID --kind triage-comparison-bundle --file PATH` or launch `w11term --open-triage-comparison PATH`. The control reply reports `comparison: true`.
 
 #### List and inspect systemd timers
@@ -2382,6 +2384,17 @@ The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connecti
 `w11term-cli search-ssh-log FILE [--side before|after] [--exact-message [--group-regex PATTERN | --clear-grouping]] [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--after-line N] [--limit N] [--context N] [--] TEXT` reads one saved SSH log offline, including Compose snapshots and snapshots from the SFTP full-log viewer. It searches the same text as the viewer, using case-insensitive literal matching and the Windows client's local time zone by default. Use `--original-timestamps` to search the timestamps as saved in the file. Use `--` before search text that starts with `--`.
 
 For a saved comparison, run `w11term-cli search-ssh-log pair.w11log --side after --context 3 'request failed'`. Choose `before` or `after` in the order stored in the archive. This works even if both snapshots have the same filename or the originals are unavailable. The result adds `archive.side`, `archive.file_name` and `archive.grouping_regex`. Searches use the selected snapshot’s original entries. Neither matching nor context crosses into the other snapshot or an attached watch. Use the same side when resuming with `--after-line`.
+
+To view the first match in an open window, set `$windowId` from `list-windows` and run
+
+```powershell
+$pair = 'pair.w11log'
+$search = w11term-cli search-ssh-log $pair --side after --limit 1 'request failed' | ConvertFrom-Json
+if ($search.ok -and $search.result.matches.Count) {
+    w11term-cli open-diagnostic --window $windowId --kind health-log-comparison --file $pair `
+        --side $search.result.archive.side --line $search.result.matches[0].line
+}
+```
 
 Use `--exact-message` with the `message` from a comparison row. It removes recognized leading timestamps, applies the comparison’s grouping rule to each source entry, and compares the entire result case-sensitively. A `*` in the supplied message is literal. Returned lines and context keep the original values that grouping replaced. You can use an empty string for an empty message.
 

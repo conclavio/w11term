@@ -426,6 +426,32 @@ try {
         throw 'The control pipe did not report a reopenable comparison'
     }
     Wait-ReopenedBundle
+    $openBundle = @('open-diagnostic','--window',"$windowId",'--kind','health-log-comparison','--file',$bundle)
+    $search = & $Cli search-ssh-log $bundle --side after 'missing response' | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$search.ok) { throw 'Unable to search the archived After log' }
+    $reply = Control ($openBundle + @('--side',$search.result.archive.side,'--line',"$($search.result.matches[0].line)"))
+    if ($reply.side -cne 'after' -or $reply.line -ne 4 -or !$reply.comparison -or $reply.kind -cne 'health-log-comparison') {
+        throw "Unexpected archived line receipt $($reply | ConvertTo-Json -Compress)"
+    }
+    $null = Wait-Until 'a search hit opens in the archived After log' {
+        (Find-Element 'Opened at line 4') -and (Find-Element 'SSH before@example:22') -and
+            (Read-DisplayedHealthLog $window) -like '*missing response*'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    Wait-ReopenedBundle
+    $reply = Control ($openBundle + @('--side','before','--at-time','2026-11-01T01:20:00-08:00'))
+    $resolved = [DateTimeOffset]::Parse($reply.timestamp, $invariant)
+    $expected = [DateTimeOffset]::Parse('2026-11-01T09:20:00Z', $invariant).ToLocalTime()
+    if ($reply.side -cne 'before' -or $reply.line -ne 3 -or $resolved.UtcDateTime -ne $expected.UtcDateTime -or
+        $resolved.Offset -ne $expected.Offset) {
+        throw "Unexpected archived timestamp receipt $($reply | ConvertTo-Json -Compress)"
+    }
+    $null = Wait-Until 'an exact instant selects the second occurrence of the repeated hour' {
+        (Find-Element 'Opened at line 3') -and (Find-Element "Opened at timestamp $($reply.timestamp)") -and
+            (Find-Element 'SSH after@example:2222')
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    Wait-ReopenedBundle
     $groupBefore = Join-Path $State 'group-before.txt'
     $groupAfter = Join-Path $State 'group-after.txt'
     $groupBundle = Join-Path $State 'grouped-comparison.w11log'
