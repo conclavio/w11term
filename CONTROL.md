@@ -2660,13 +2660,20 @@ Choose **Open attached source watch** on either side to inspect its recorded rou
 
 #### Check SSH log limits
 
-Use `w11term-cli check-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle. Use `--max-new N` for the number of distinct matching messages that first appear in After and `--max-missing N` for those that disappear from After. Use `--max-increase N` or `--max-decrease N` for the largest change in occurrences of any one matching message in that direction. A message that disappears counts toward both the missing-message total and the largest decrease. Specify at least one limit. Each is inclusive and follows the same filter, grouping, swap, and output-file options as `compare-ssh-logs`.
+Use `w11term-cli check-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle. Use `--max-new N` for the number of distinct matching messages that first appear in After and `--max-missing N` for those that disappear from After. Use `--max-increase N` or `--max-decrease N` for the largest change in occurrences of any one matching message in that direction. A message that disappears counts toward both the missing-message total and the largest decrease. Specify a limit or use `--require-same-order`. Each limit is inclusive and follows the same filter, grouping, swap, and output-file options as `compare-ssh-logs`.
 
 ```powershell
 w11term-cli check-ssh-logs before.txt after.txt --filter '^ERROR' --regex --max-new 0 --max-increase 2 --output-file check.json
 w11term-cli check-ssh-logs worker-runs.w11log --filter 'dependencies ready' --max-delay-ms 250 --max-missing 0
 w11term-cli check-ssh-logs deploy.w11log --filter '^deployment ready' --regex --max-missing 0 --max-decrease 0
+w11term-cli check-ssh-logs startup.w11log --filter '^(loaded|listening|ready)' --regex --require-same-order
 ```
+
+Use `--require-same-order` alone or alongside the count and timing limits to catch reordered messages, repeated steps, and extra or missing entries. This check follows the same normalized sequence as [the first difference scan](#find-the-first-difference-in-ssh-log-order). The `order_mismatch` check reports 0 for equal sequences and 1 for a difference. Its maximum is 0.
+
+The `message_order` section reports `status` and the count of `matched_pairs` for `equal` or `different` sequences. A difference includes the first mismatched `before_line` and `after_line`. A null line means that side ended. These are the original retained line numbers, including any dropped prefix. Use `compare-ssh-logs --first-difference` to see their contents.
+
+If neither side has a match (`no_matches`) or either capture skipped a line over 64 KiB (`oversized_lines`), the order check is inconclusive even with `--allow-partial`. That flag allows comparison of retained sequences when earlier lines were dropped or entries were shortened.
 
 The versioned `w11term-ssh-log-check` report records the outcome, each limit and observed value, source coverage, and the largest increase. When a missing-message or decrease limit is requested and a matching count went down, `largest_decrease` gives the message, counts, and decrease. Both `largest_increase` and `largest_decrease` include first and last line numbers using the same fields as comparison rows. Both After lines are `null` if the message disappeared. Exit code `0` passes, `2` means a limit was exceeded, and `1` means the check was inconclusive or an error occurred. If either snapshot reports dropped or shortened lines, or the comparison skips oversized entries, the default outcome is inconclusive. Use `--allow-partial` to apply the limits to the captured rows with the coverage details still present.
 

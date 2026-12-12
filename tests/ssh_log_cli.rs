@@ -3395,6 +3395,142 @@ fn rejects_archive_row_options_and_invalid_snapshots_before_publishing() {
 }
 
 #[test]
+fn checks_message_order_independently_of_counts_and_reports_lines_without_text() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    write_snapshot(
+        &root.join("a"),
+        "",
+        "2026-07-01T00:00:01Z start\nprivate marker\nready\n",
+    );
+    write_snapshot(
+        &root.join("b"),
+        "",
+        "2026-08-01T00:00:01Z start\nready\nprivate marker\n",
+    );
+    let counts = check(root, &["a", "b", "--max-new", "0"], 0);
+    assert!(counts.get("message_order").is_none());
+    let order = check(
+        root,
+        &["a", "b", "--max-new", "0", "--require-same-order"],
+        2,
+    );
+    assert_eq!(order["outcome"], "exceeded");
+    assert_eq!(order["matched_changes"], 0);
+    assert_eq!(order["checks"][0]["outcome"], "passed");
+    assert_eq!(
+        order["checks"][1],
+        json!({
+            "metric":"order_mismatch", "observed":1, "maximum":0, "outcome":"exceeded",
+        })
+    );
+    assert_eq!(
+        order["message_order"],
+        json!({
+            "status":"different","matched_pairs":1,"before_line":2,"after_line":2,
+        })
+    );
+    assert!(!order.to_string().contains("private marker"));
+    let same = check(
+        root,
+        &[
+            "a",
+            "b",
+            "--filter",
+            "^(START|READY)$",
+            "--regex",
+            "--require-same-order",
+        ],
+        0,
+    );
+    assert_eq!(
+        same["message_order"],
+        json!({"status":"equal","matched_pairs":2})
+    );
+    assert_eq!(same["checks"][0]["observed"], 0);
+    let empty = check(
+        root,
+        &[
+            "a",
+            "b",
+            "--filter",
+            "absent",
+            "--require-same-order",
+            "--allow-partial",
+        ],
+        1,
+    );
+    assert_eq!(empty["message_order"]["status"], "no_matches");
+    assert_eq!(empty["checks"][0]["outcome"], "inconclusive");
+    assert!(empty["checks"][0]["observed"].is_null());
+}
+
+#[test]
+fn order_checks_preserve_archive_grouping_and_coverage_guards() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    write_snapshot(
+        &root.join("a"),
+        "10 earlier live lines dropped\n",
+        "request 1\nrequest 2",
+    );
+    write_snapshot(&root.join("b"), "", "request 4\nrequest 5\nrequest 6\n");
+    report(run(
+        root,
+        &[
+            "a",
+            "b",
+            "--group-regex",
+            "[0-9]+",
+            "--archive",
+            "--output-file",
+            "pair.w11log",
+        ],
+    ));
+    let args = ["pair.w11log", "--require-same-order", "--swap"];
+    let partial = check(root, &args, 1);
+    assert_eq!(partial["outcome"], "inconclusive");
+    assert_eq!(partial["incomplete_sources"], json!(["after"]));
+    assert_eq!(
+        partial["message_order"],
+        json!({
+            "status":"different","matched_pairs":2,"before_line":3,"after_line":null,
+        })
+    );
+    let receipt = check(
+        root,
+        &[
+            &args[..],
+            &["--allow-partial", "--output-file", "gate.json"],
+        ]
+        .concat(),
+        2,
+    );
+    assert_eq!(receipt["ok"], true);
+    let report: Value = serde_json::from_slice(&fs::read(root.join("gate.json")).unwrap()).unwrap();
+    assert_eq!(report["outcome"], "exceeded");
+    assert_eq!(report["message_order"], partial["message_order"]);
+    let ungrouped = check(
+        root,
+        &[&args[..], &["--clear-grouping", "--allow-partial"]].concat(),
+        2,
+    );
+    assert_eq!(ungrouped["message_order"]["after_line"], 11);
+    write_snapshot(
+        &root.join("a"),
+        "",
+        &format!("request 4\n{}\nrequest 5\nrequest 6\n", "x".repeat(65537)),
+    );
+    let oversize = check(
+        root,
+        &["a", "b", "--require-same-order", "--allow-partial"],
+        1,
+    );
+    assert_eq!(oversize["message_order"]["status"], "oversized_lines");
+    assert_eq!(oversize["outcome"], "inconclusive");
+}
+
+#[test]
 fn checks_inclusive_budgets_for_new_messages_and_count_increases() {
     let fixture = tempfile::tempdir().unwrap();
     let path = fixture.path();

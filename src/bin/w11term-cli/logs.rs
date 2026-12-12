@@ -39,10 +39,10 @@ pub(super) const CHECK_VERB: &str = "check-ssh-logs";
 pub(super) const CHECK_HELP: &str = concat!(
     "w11term-cli check-ssh-logs (BEFORE AFTER | ARCHIVE) ",
     "[--max-new N] [--max-increase N] [--max-missing N] [--max-decrease N] ",
-    "[--max-delay-ms N] ",
+    "[--max-delay-ms N] [--require-same-order] ",
     "[--filter TEXT [--regex] [--match-case]] ",
     "[--group-regex PATTERN | --clear-grouping] [--swap] [--allow-partial] [--output-file PATH]\n",
-    "Specify at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
+    "Specify at least one limit or --require-same-order. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
 );
 pub(super) const UNPACK_VERB: &str = "unpack-ssh-logs";
 pub(super) const UNPACK_HELP: &str =
@@ -264,6 +264,10 @@ pub(super) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
             "--max-increase" => &mut limits.max_increase,
             "--max-missing" => &mut limits.max_missing,
             "--max-decrease" => &mut limits.max_decrease,
+            "--require-same-order" => {
+                limits.require_same_order = true;
+                return Ok(true);
+            }
             "--max-delay-ms" => {
                 limits.max_delay_ms = Some(
                     value()?

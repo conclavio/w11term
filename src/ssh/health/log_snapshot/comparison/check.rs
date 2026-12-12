@@ -1,6 +1,6 @@
 use super::{
-    Capture, Category, Comparison, Input, Query, Row, SORT_GROUPS, Sorter, TransferCancel,
-    grouping, json,
+    Capture, Category, Comparison, FirstDifference, Input, Query, Row, SORT_GROUPS, Sorter,
+    TransferCancel, grouping, json,
 };
 use crate::ssh::health::saved::Outcome;
 use anyhow::{Context, Result, ensure};
@@ -15,6 +15,7 @@ pub struct Limits {
     pub max_missing: Option<usize>,
     pub max_decrease: Option<usize>,
     pub max_delay_ms: Option<u64>,
+    pub require_same_order: bool,
 }
 
 impl Limits {
@@ -28,7 +29,8 @@ impl Limits {
             ]
             .iter()
             .any(Option::is_some)
-                || self.max_delay_ms.is_some(),
+                || self.max_delay_ms.is_some()
+                || self.require_same_order,
             "Specify at least one SSH log limit"
         );
         Ok(())
@@ -52,7 +54,59 @@ pub struct CheckReport<'a> {
     largest_decrease: Option<LargestDecrease>,
     #[serde(skip_serializing_if = "Option::is_none")]
     first_entry_timing: Option<TimingCoverage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_order: Option<OrderCoverage>,
     checks: Vec<Evaluation>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum OrderCoverage {
+    NoMatches,
+    OversizedLines,
+    Equal {
+        matched_pairs: usize,
+    },
+    Different {
+        matched_pairs: usize,
+        before_line: Option<usize>,
+        after_line: Option<usize>,
+    },
+}
+
+impl OrderCoverage {
+    fn measure(
+        model: &Comparison,
+        query: &Query,
+        swapped: bool,
+        cancel: &TransferCancel,
+    ) -> Result<Self> {
+        // A skipped entry could be anywhere in the sequence, even between two matches.
+        if model.captures.iter().any(|capture| capture.skipped != 0) {
+            return Ok(Self::OversizedLines);
+        }
+        let report = FirstDifference::from_comparison(model, query, swapped, cancel)?;
+        let matched_pairs = report.matched_pairs;
+        Ok(if !report.equal {
+            Self::Different {
+                matched_pairs,
+                before_line: report.before.entry.map(|entry| entry.line),
+                after_line: report.after.entry.map(|entry| entry.line),
+            }
+        } else if matched_pairs == 0 {
+            Self::NoMatches
+        } else {
+            Self::Equal { matched_pairs }
+        })
+    }
+
+    fn observed(&self) -> Option<u64> {
+        match self {
+            Self::Equal { .. } => Some(0),
+            Self::Different { .. } => Some(1),
+            Self::NoMatches | Self::OversizedLines => None,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -282,6 +336,19 @@ impl Comparison {
         } else {
             None
         };
+        let message_order = if limits.require_same_order {
+            let coverage = OrderCoverage::measure(self, filter, swapped, cancel)
+                .context("Checking SSH log message order")?;
+            checks.push(Evaluation::new(
+                "order_mismatch",
+                0,
+                coverage.observed(),
+                incomplete,
+            ));
+            Some(coverage)
+        } else {
+            None
+        };
         let outcome = if checks
             .iter()
             .any(|check| check.outcome == Outcome::Inconclusive)
@@ -311,6 +378,7 @@ impl Comparison {
             largest_decrease: largest_decrease
                 .map(|(decrease, change)| LargestDecrease { change, decrease }),
             first_entry_timing,
+            message_order,
             checks,
         })
     }

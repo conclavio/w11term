@@ -1802,6 +1802,8 @@ Add `--boot BOOT_ID` to either a system journal or `--service UNIT` capture to s
 
 Use `w11term-cli check-ssh-logs` in CI to limit new or missing messages and increases or decreases in message frequency. [Exit codes and capture coverage](CONTROL.md#check-ssh-log-limits)
 
+To catch a change in startup sequence, run `w11term-cli check-ssh-logs startup.w11log --require-same-order`. Use `--filter` to focus on the steps that matter. Exit code 2 flags a difference. Exit code 1 signals a failed check or insufficient evidence, including a filter that matched neither log.
+
 Choose **Save reopenable log comparison** from the same menu to save one `.w11log` file with both original snapshots in the displayed Before and After order. From a script, use `w11term-cli compare-ssh-logs BEFORE AFTER --archive --output-file comparison.w11log`. The file includes the full log contents. Open it offline with **Open saved diagnostic…**, from recent diagnostics, or with `w11term --open-health-log-comparison PATH`. You can still open a changed message in its source snapshot. [Bundle options](CONTROL.md#save-an-ssh-log-comparison-bundle)
 
 Log comparisons and offline OOM journal reports use private scratch storage under w11term’s standard local Windows data directory. When a process first needs this storage, it reclaims verified scratch files from abandoned w11term runs in bounded batches. Running captures and viewers keep their scratch files until they finish.
