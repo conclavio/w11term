@@ -554,6 +554,26 @@ fn interaction<'a>(
             )
         },
     );
+    interaction.setting(
+        "Title bar tools",
+        "toolbar compact automatic minimal icons inbox more new tab",
+        || {
+            field(
+                "Title bar tools",
+                ComboBox::new()
+                    .width(360.0)
+                    .automation_name("Title bar tools")
+                    .items_source(title_tools::TOOLBAR_MODES.map(|(_, label)| label))
+                    .selected_index(
+                        title_tools::TOOLBAR_MODES
+                            .iter()
+                            .position(|(mode, _)| *mode == options.toolbar_mode),
+                    )
+                    .on_selection_changed(ctx.callback(Message::ToolbarMode))
+                    .into(),
+            )
+        },
+    );
     interaction.setting("Tab switcher", "MRU order recent Ctrl+Tab", || {
         field(
             "Tab switcher",

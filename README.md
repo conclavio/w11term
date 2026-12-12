@@ -148,6 +148,8 @@ The native WinUI tab strip sits in the title bar. Click **+** to open a profile 
 
 Choose **Settings → Interaction → Tab width** to show more of each title with **Wide**, or fit more tabs with **Compact**. **Standard** is the default. The setting applies immediately. The tab strip can still shrink in small windows to leave room for dragging the window and using the caption buttons.
 
+Under **Settings → Interaction → Title bar tools**, **Automatic** adjusts the toolbar to the available space. Choose **Compact** to group tools into a menu next to the inbox even in wide windows, or **Minimal** to keep just **+** and **More**. You can still reach the other tools through **More**.
+
 Choose **+ → Find profile…** to search launchable profiles by name or SSH address, including the username and port. Profile names accept abbreviations, and the profile pickers for tabs, windows, and splits support the command palette's search operators. For example, `^fleet :2222$ !staging` finds Fleet profiles at port 2222 and excludes staging. Press **F1** or choose **?** for syntax help. Press Enter to open the selected profile in a new tab or Escape to return without opening anything. Local shell profiles appear alongside SSH profiles. **Find profile…** is also available in the command palette.
 
 Type an abbreviation such as `fltnrth` for **Fleet North**, or combine it with an address term such as `fltnrth 6792`. Literal matches appear first. The same search works when opening a profile in a new window or split.
