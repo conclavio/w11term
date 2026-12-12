@@ -242,6 +242,28 @@ try {
     if ($fresh -eq $original.id) { throw 'Opening the saved profile reused the live pane' }
     Wait-Text $fresh 'workspace-command-started'
     Send-Remote $fresh 'saved-directory-echo'
+
+    $historyBefore = [IO.File]::ReadAllText($recentHistory)
+    Run-Palette $label
+    (Address).SetValue("ssh://$endpoint")
+    (Directory).SetValue($startingDirectory)
+    $open = "Find 2 open panes for $endpoint"
+    Click $open
+    $null = Wait-PickerEditor 'Find pane' 'open SSH panes by address'
+    $null = Wait-Until 'only the two project shells are offered' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 2 -and !($rows | Where-Object { $_ -notlike '*project-shell*' })
+    }
+    Press-Key 27
+    if ((Address).Current.Value -cne "ssh://$endpoint" -or (Directory).Current.Value -cne $startingDirectory) {
+        throw 'Browsing SSH panes changed the Quick Connect draft'
+    }
+    (Address).SetValue("other@$($peer.host):$($peer.port)")
+    $null = Wait-Until 'another username clears the open pane offer' { !(Find-Element $open $button) }
+    if ([IO.File]::ReadAllText($recentHistory) -cne $historyBefore -or
+        [IO.File]::ReadAllText($profiles) -cne $before -or @((Sessions)).Count -ne 3) {
+        throw 'Browsing existing panes recorded or opened a connection'
+    }
 } finally {
     Stop-Fixture
 }

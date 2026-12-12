@@ -569,12 +569,35 @@ function Test-ProfileInNewWindow {
 
     Type-In $origin 'source-window/'
     Expect-Text $ssh.id 'source-window/'
+    $window = $localWindow
+    Run-WindowCommand $localWindow ('Quick connect' + [char]0x2026)
+    $endpoint = "$($target.user)@$($target.host):$($target.port)"
+    $field = Wait-PickerEditor 'SSH destination' 'Quick Connect from the PowerShell window'
+    $field.GetCurrentPattern($value).SetValue($endpoint)
+    $null = Wait-Until 'Quick Connect counts both SSH windows' {
+        Find-Here $localWindow "Find 2 open panes for $endpoint"
+    }
     Close-FixtureWindow $origin
     $null = Wait-Until 'both new windows outlive their source' {
         $panes = @((Control @('list')).sessions)
         $panes.Count -eq 2 -and $remote.id -in $panes.id -and $local.id -in $panes.id
     }
     if ((Shell-State $local.id 'stillLocal') -ne $localProof) { throw 'The new PowerShell process restarted' }
+    Invoke-Button (Wait-Until 'Quick Connect removes the closed source from its count' {
+        Find-Here $localWindow "Find 1 open pane for $endpoint"
+    })
+    $null = Wait-PickerEditor 'Find pane' 'the remaining SSH address match'
+    $null = Wait-Until 'the surviving pane is the only Quick Connect result' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like "*window-ssh*Window $($remote.window_id)*"
+    }
+    Press-Key 13
+    Expect-Focus $remoteWindow $remote.id 'Quick Connect switches to the original remote pane'
+    $remaining = @((Control @('list')).sessions)
+    if ($remaining.Count -ne 2 -or
+        ($remaining | Where-Object id -eq $remote.id).connection_generation -ne $remote.connection_generation) {
+        throw 'Browsing Quick Connect matches started a new SSH login'
+    }
     Expect-Text $remote.id 'fresh-window/'
     Close-FixtureWindow $localWindow
     Close-FixtureWindow $remoteWindow

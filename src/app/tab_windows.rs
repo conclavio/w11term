@@ -895,6 +895,19 @@ impl TerminalApp {
         windows_changed();
     }
 
+    // Use the published snapshots while the user types. Counting a match
+    // doesn't need a terminal frame, a directory lookup or a new login.
+    pub(super) fn open_ssh_pane_count(&self, address: &str) -> usize {
+        WINDOWS.with_borrow(|windows| {
+            windows
+                .values()
+                .filter(|endpoint| unsafe { IsWindow(Some(endpoint.hwnd)) }.as_bool())
+                .flat_map(|endpoint| endpoint.panes.iter())
+                .filter(|pane| pane.matches_address(address))
+                .count()
+        })
+    }
+
     pub(super) fn has_sibling_panes(&self) -> bool {
         let source = self.registry.window_id();
         WINDOWS.with_borrow(|windows| {
