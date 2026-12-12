@@ -268,6 +268,8 @@ struct State {
     ssh_disconnect_watch: SshDisconnectWatch,
     ssh_connection_phase: Option<SshConnectionPhase>,
     connected_generation: Option<u64>,
+    // Retained while offline, including after the journal rolls over.
+    last_ssh_generation: u64,
     dotfile_sync: Option<Arc<DotfileSyncReport>>,
     tool_bundle_sync: Option<Arc<ToolBundleSyncReport>>,
     pane_process: PaneProcessState,
@@ -600,6 +602,9 @@ impl Events {
             return;
         }
         let generation_changed = state.connected_generation.replace(generation) != Some(generation);
+        if ssh {
+            state.last_ssh_generation = generation;
+        }
         if generation_changed {
             state.activity.connected();
         }

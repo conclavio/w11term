@@ -1158,6 +1158,29 @@ timeout, which defaults to 30 seconds and accepts 1–3600 seconds. Use
 The same pipe request is
 `{"verb":"wait-ssh-connected","pane":2,"after_generation":1,"timeout_seconds":60}`.
 
+`wait-ssh-disconnected --pane ID --connection-generation N [--timeout SECONDS]`
+waits for a specific live SSH connection to end. Pass the generation from
+`wait-ssh-connected` for the same pane. This works during automatic retries
+and does not require enabling inbox notifications. It never initiates a disconnect.
+
+```powershell
+$login = (& $ctl --pid 12345 wait-ssh-connected --pane 2 | ConvertFrom-Json).result
+$generation = $login.connection_generation
+& $ctl --pid 12345 wait-ssh-disconnected --pane 2 --connection-generation $generation --timeout 600
+& $ctl --pid 12345 wait-ssh-connected --pane 2 --after-generation $generation --timeout 60
+```
+
+The pipe request is
+`{"verb":"wait-ssh-disconnected","pane":2,"connection_generation":1,"timeout_seconds":600}`.
+The reply identifies the original `pane` and `connection_generation`, plus
+the current `ssh_connection` and `current_connection_generation`. The latter
+is `null` while offline. If a newer generation has already connected, the
+wait returns immediately with that generation and the connected phase.
+The generation is a boundary, not proof that every lower number was used.
+A generation beyond the last successful login, a closed pane or a non-SSH
+pane returns an error. The timeout defaults to 30 seconds and accepts
+1–3600 seconds. Use `wait-pane-exit` when you need a settled exit token.
+
 `events` returns `{"pane":1,"journal":{"events":[...],"next":42,"oldest":1,"lost":false},"restart_token":null}`.
 Each event has `sequence`, Unix `timestamp_ms`, `kind`, and JSON `data`. Use the
 returned `next` for the next request. `--timeout` long-polls until an event arrives

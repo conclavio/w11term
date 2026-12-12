@@ -132,6 +132,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "retry-ssh-now"
             | "disconnect-ssh-shell"
             | "wait-ssh-connected"
+            | "wait-ssh-disconnected"
             | "wait-pane-exit"
             | "close-pane"
             | "split-pane"
@@ -3023,6 +3024,37 @@ mod tests {
             "wait-command --pane 8 --start-token 27 --timeout 0",
         ] {
             assert!(parse_line(line).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn ssh_disconnect_wait_requires_one_observed_generation_and_a_bounded_timeout() {
+        let parse_line = |line: &str| parse(line.split_ascii_whitespace().map(str::to_owned));
+        for (args, seconds) in [("", 30), (" --timeout 3600", 3600)] {
+            let line =
+                format!("--pid 9 wait-ssh-disconnected --pane 7 --connection-generation 4{args}");
+            assert!(
+                matches!(parse_line(&line).unwrap(), (Some(9), Request::WaitSshDisconnected {
+                pane: 7, connection_generation, timeout_seconds
+            }) if connection_generation.get() == 4 && timeout_seconds == seconds)
+            );
+        }
+        for args in [
+            "--connection-generation 4",
+            "--pane 0 --connection-generation 4",
+            "--pane 7",
+            "--pane 7 --after-generation 4",
+            "--pane 7 --connection-generation 0",
+            "--pane 7 --connection-generation 4 --connection-generation 5",
+            "--pane 7 --connection-generation 4 --pane 8",
+            "--pane 7 --connection-generation 4 --timeout 0",
+            "--pane 7 --connection-generation 4 --timeout 3601",
+            "--pane 7 --connection-generation 4 --timeout 1 --timeout 2",
+        ] {
+            assert!(
+                parse_line(&format!("wait-ssh-disconnected {args}")).is_err(),
+                "{args}"
+            );
         }
     }
 

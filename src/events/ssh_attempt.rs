@@ -202,6 +202,37 @@ impl Events {
         }
     }
 
+    /// Wait for the supplied generation to stop being live. It may already
+    /// have been replaced by the time the caller gets the result.
+    pub(crate) async fn wait_ssh_disconnected(
+        &self,
+        generation: NonZeroU64,
+        deadline: Instant,
+    ) -> anyhow::Result<(SshConnectionPhase, Option<u64>)> {
+        {
+            let state = self.state.lock().unwrap();
+            anyhow::ensure!(!state.restart_closed, "pane is closed");
+            anyhow::ensure!(
+                state.ssh_connection_phase.is_some(),
+                "pane does not use SSH"
+            );
+            anyhow::ensure!(
+                generation.get() <= state.last_ssh_generation,
+                "SSH connection generation is newer than the last successful login"
+            );
+        }
+        tokio::time::timeout_at(deadline, self.terminal_connection_changed(generation.get()))
+            .await
+            .map_err(|_| anyhow::anyhow!("wait-ssh-disconnected timed out"))?;
+        let state = self.state.lock().unwrap();
+        anyhow::ensure!(!state.restart_closed, "pane is closed");
+        let phase = state
+            .ssh_connection_phase
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("pane does not use SSH"))?;
+        Ok((phase, state.connected_generation))
+    }
+
     pub fn watch_ssh_attempt(&self, id: PendingSshAttempt) -> Option<SshAttemptCompletion> {
         let state = self.state.lock().unwrap();
         let attempt = state
@@ -497,6 +528,77 @@ mod tests {
         );
         assert_eq!(events.failed_ssh_restart_token(first_id), None);
         assert_eq!(events.failed_ssh_restart_token(second_id), Some(2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disconnect_wait_observes_the_requested_generation_even_after_fast_recovery() {
+        use SshConnectionPhase::*;
+        use std::time::Duration;
+        let events = Events::default();
+        let first = NonZeroU64::new(1).unwrap();
+        events.terminal_connected(1, true);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let reconnect = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            events.set_ssh_connection_phase(Disconnected);
+            events.set_ssh_connection_phase(Reconnecting { attempt: Some(1) });
+            events.terminal_connected(3, true);
+        };
+        let (result, ()) = tokio::join!(events.wait_ssh_disconnected(first, deadline), reconnect);
+        assert_eq!(result.unwrap(), (Connected, Some(3)));
+        assert_eq!(
+            events.wait_ssh_disconnected(first, deadline).await.unwrap(),
+            (Connected, Some(3))
+        );
+        let current = NonZeroU64::new(3).unwrap();
+        assert_eq!(
+            events
+                .wait_ssh_disconnected(current, deadline)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "wait-ssh-disconnected timed out"
+        );
+        events.pane_exited(3, Some(Disconnected), true);
+        assert_eq!(
+            events
+                .wait_ssh_disconnected(current, Instant::now())
+                .await
+                .unwrap(),
+            (Disconnected, None)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disconnect_wait_rejects_non_ssh_future_generations_and_closed_panes() {
+        use std::time::Duration;
+        let events = Events::default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let first = NonZeroU64::new(1).unwrap();
+        assert_eq!(
+            events
+                .wait_ssh_disconnected(first, deadline)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "pane does not use SSH"
+        );
+        events.set_ssh_connection_phase(SshConnectionPhase::Connecting);
+        assert!(
+            events
+                .wait_ssh_disconnected(first, deadline)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("newer")
+        );
+        events.terminal_connected(1, true);
+        let close = async {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            events.close_restart();
+        };
+        let (result, ()) = tokio::join!(events.wait_ssh_disconnected(first, deadline), close);
+        assert_eq!(result.unwrap_err().to_string(), "pane is closed");
     }
 
     #[tokio::test(start_paused = true)]

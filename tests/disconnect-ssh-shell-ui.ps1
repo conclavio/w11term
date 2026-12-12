@@ -35,6 +35,9 @@ function Wait-Ready([uint64]$Previous = 0) {
     $pane.connection_generation
 }
 function Wait-Disconnected([uint64]$Generation) {
+    $ended = Control @('wait-ssh-disconnected','--pane',"$remote",'--connection-generation',"$Generation",'--timeout','10')
+    if ($ended.pane -ne $remote -or $ended.ssh_connection.phase -cne 'disconnected' -or
+        $null -ne $ended.current_connection_generation) { throw 'The SSH shell did not leave its previous generation' }
     $pane = Wait-Until 'the original SSH pane became restartable' {
         $p = Get-RemotePane
         if ($p.ssh_connection.phase -ceq 'disconnected' -and $p.restart_token) { $p }

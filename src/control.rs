@@ -519,6 +519,12 @@ pub enum Request {
         #[serde(default = "default_wait_timeout")]
         timeout_seconds: u64,
     },
+    WaitSshDisconnected {
+        pane: u64,
+        connection_generation: std::num::NonZeroU64,
+        #[serde(default = "default_wait_timeout")]
+        timeout_seconds: u64,
+    },
     WaitPaneExit {
         pane: u64,
         #[serde(default)]
@@ -1931,6 +1937,29 @@ impl Registry {
                     _ = target.input.closed() => anyhow::bail!("pane is closed"),
                 };
                 Ok(json!({"pane":pane,"connection_generation":generation}))
+            }
+            Request::WaitSshDisconnected {
+                pane,
+                connection_generation,
+                timeout_seconds,
+            } => {
+                ensure!(
+                    (1..=3600).contains(&timeout_seconds),
+                    "wait timeout must be 1..=3600 seconds"
+                );
+                let target = self.pane(pane)?;
+                let events = Self::pane_events(&target).await?;
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_seconds);
+                let (phase, current) = tokio::select! {
+                    result = events.wait_ssh_disconnected(connection_generation, deadline) => result?,
+                    _ = target.input.closed() => anyhow::bail!("pane is closed"),
+                };
+                Ok(json!({
+                    "pane": pane,
+                    "connection_generation": connection_generation,
+                    "current_connection_generation": current,
+                    "ssh_connection": phase.as_json(),
+                }))
             }
             Request::WaitPaneExit {
                 pane,
@@ -3703,6 +3732,7 @@ async fn serve(
                         | Request::WaitCommandCapture { .. }
                         | Request::WaitRunningOutput { .. }
                         | Request::WaitSshConnected { .. }
+                        | Request::WaitSshDisconnected { .. }
                         | Request::WaitLocalForward { .. }
                         | Request::WaitPaneExit { .. }
                         | Request::WaitSftpTransfer { .. }
@@ -4207,6 +4237,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
                 timeout_seconds, ..
             }
             | Request::WaitSshConnected {
+                timeout_seconds, ..
+            }
+            | Request::WaitSshDisconnected {
                 timeout_seconds, ..
             }
             | Request::WaitLocalForward {
