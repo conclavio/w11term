@@ -4472,6 +4472,12 @@ async fn native_application_titles_follow_the_focused_shell_and_preserve_a_manua
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "renames a tab, window and separate SSH and PowerShell panes using assigned shortcuts"]
+async fn native_rename_shortcuts_keep_the_original_mixed_shells() {
+    run_palette_fixture("rename-shortcuts-ui.ps1", b"after-rename/", None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "names one of two identical SSH splits, navigates by name and reopens its workspace"]
 async fn native_pane_names_identify_one_ssh_split_and_survive_workspace_restore() {
     let (Source::Ssh(ssh), remote, shells, server) = fixture_connections(false, 4).await else {

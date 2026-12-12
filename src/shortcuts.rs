@@ -43,6 +43,9 @@ pub enum Action {
     FocusMode,
     AlwaysOnTop,
     PanePicker,
+    RenameTab,
+    RenamePane,
+    RenameWindow,
     FindTab,
     FindWindow,
     FindWorkspace,
@@ -229,6 +232,21 @@ pub const BINDINGS: &[Binding] = &[
     Binding::new(FocusMode, "focus_mode", "Toggle focus mode", 0, Mods::NONE),
     Binding::new(AlwaysOnTop, "always_on_top", "Always on top", 0, Mods::NONE),
     Binding::new(PanePicker, "pane_picker", "Find pane", 0x50, CTRL_SHIFT),
+    Binding::new(RenameTab, "rename_tab", "Rename tab…", 0, Mods::NONE),
+    Binding::new(
+        RenamePane,
+        "rename_pane",
+        "Rename focused pane…",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        RenameWindow,
+        "rename_window",
+        "Rename window…",
+        0,
+        Mods::NONE,
+    ),
     Binding::new(FindTab, "find_tab", "Find tab", 0, Mods::NONE),
     Binding::new(FindWindow, "find_window", "Find window", 0, Mods::NONE),
     Binding::new(
@@ -416,6 +434,8 @@ impl Action {
                 | SplitRightOnSshConnection
                 | SplitBelowOnSshConnection
                 | CopyCurrentDirectory
+                | RenameTab
+                | RenamePane
                 | ZoomPane
                 | RotateSplit
                 | BalancePanes
@@ -862,6 +882,33 @@ mod tests {
             assert_eq!(map.resolve(chord.key, chord.mods, false, false), None);
             assert_eq!(map.resolve(chord.key, chord.mods, true, true), None);
             shortcuts.restore(action).unwrap();
+        }
+    }
+
+    #[test]
+    fn rename_shortcuts_are_opt_in_and_respect_the_keyboard_target() {
+        let mut shortcuts = Shortcuts::default();
+        for (action, key) in [
+            (RenameTab, "F13"),
+            (RenamePane, "F14"),
+            (RenameWindow, "F15"),
+        ] {
+            assert!(shortcuts.get(action.binding()).is_none());
+            let chord: Chord = key.parse().unwrap();
+            shortcuts.set(action, Some(chord)).unwrap();
+            let saved = serde_json::to_string(&shortcuts).unwrap();
+            let map = serde_json::from_str::<Shortcuts>(&saved)
+                .unwrap()
+                .keymap()
+                .unwrap();
+            assert_eq!(
+                map.resolve(chord.key, chord.mods, true, false),
+                Some(action)
+            );
+            let global = (action == RenameWindow).then_some(action);
+            assert_eq!(map.resolve(chord.key, chord.mods, false, false), global);
+            assert_eq!(map.resolve_in_find(chord.key, chord.mods, false), global);
+            assert_eq!(map.resolve(chord.key, chord.mods, true, true), None);
         }
     }
 
