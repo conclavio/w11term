@@ -156,6 +156,23 @@ try {
     if ($saved.proxy_jump -or $saved.host_key -cne $peer.host_key -or $saved.auth -cne 'none') {
         throw 'Discarding the pending hop changed the destination or saved a jump host'
     }
+
+    $original = [IO.File]::ReadAllText($profiles)
+    Run-Palette 'Settings'
+    Click 'Edit profile New test profile'
+    foreach ($user in 'edited','copied') {
+        if ($user -eq 'copied') {
+            Click ('Duplicate saved profile' + [char]0x2026)
+            $null = Wait-Until 'duplicate profile form' { Find-Element 'Duplicate Profile' }
+        }
+        Set-Field 'User' $user
+        Click 'Test connection'
+        $expected = "SSH login succeeded for ${user}@$($peer.host) on port $($peer.port)."
+        $null = Wait-Until "the $user draft uses its unsaved login" { Find-Element $expected -Visible }
+        if ([IO.File]::ReadAllText($profiles) -cne $original) {
+            throw "Testing the $user draft modified the profile catalog"
+        }
+    }
 } finally {
     Close-FixtureApp $app
 }
