@@ -1334,7 +1334,7 @@ impl TerminalApp {
     }
 
     pub(super) fn with_diagnostics(&self, content: View, ctx: &ViewContext<Self>) -> View {
-        let width = (self.width * 0.38).clamp(270.0, 460.0);
+        let width = (self.workspace_width() * 0.38).clamp(270.0, 460.0);
         self.diagnostics_layout(content, "diagnostics", self.diagnostics_view(ctx), width)
     }
 

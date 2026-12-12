@@ -9065,7 +9065,8 @@ impl Component for TerminalApp {
         let _native = self.keyboard.scope().enter();
         self.tab_sidebar.layout(
             self.width,
-            self.appearance.read().unwrap().interaction.tab_sidebar,
+            self.tabs.active_id().is_some()
+                && self.appearance.read().unwrap().interaction.tab_sidebar,
             self.windows.borrow().focus_mode(),
         );
         if let Some(AppTab {

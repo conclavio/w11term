@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"focus_mode":"F14","select_tab_1":"F8","command_palette":"F7","toggle_tab_sidebar":"F15"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"ssh_health_width":1100,"shortcuts":{"focus_mode":"F14","select_tab_1":"F8","command_palette":"F7","toggle_tab_sidebar":"F15"}}')
 $profiles = Join-Path $State 'profiles.json'
 $config = Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json
 $profile = $config.profiles.'palette-ssh'
@@ -100,6 +100,19 @@ try {
     Run-Palette 'Show tab sidebar    F15'
     Wait-Selected $remoteRow $remoteName
     Wait-Focus $ssh
+    # An oversized saved Health panel should leave the shell its normal minimum
+    # width even when the list of tabs occupies the other side of the window.
+    Run-Palette 'SSH Health' -Enter
+    $close = Wait-Until 'both sidebars are open' { Find-Element 'Close SSH Health' $button -Visible }
+    $heading = Wait-Until 'measurable Health sidebar' { Find-Element 'SSH Health panel' -Visible }
+    $edge = (Find-Element $remoteRow $button -Visible).Current.BoundingRectangle.Right
+    $space = ($heading.Current.BoundingRectangle.Left - $edge) / $scale
+    if ($space -lt 280) { throw "Only $space logical pixels between the sidebar row and the Health heading" }
+    if ((Get-Content $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json).ssh_health_width -ne 1100) {
+        throw 'Fitting Health beside the tab list overwrote its saved width'
+    }
+    Invoke-Button $close
+    $null = Wait-Until 'SSH Health closes' { !(Find-Element 'Close SSH Health' $button) }
     foreach ($ch in 'sidebar-focus'.ToCharArray()) { Post-Key 0x102 ([uint32]$ch) }
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','12','sidebar-focus')
 } finally {

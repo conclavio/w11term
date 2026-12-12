@@ -1401,9 +1401,9 @@ impl TerminalApp {
                 .active()
                 .is_some_and(|tab| matches!(tab.page, Page::OpenRouter(_)));
         let width = if review_visible {
-            (self.width * 0.5).clamp(285.0, 850.0)
+            (self.workspace_width() * 0.5).clamp(285.0, 850.0)
         } else {
-            (self.width * 0.4).clamp(285.0, 520.0)
+            (self.workspace_width() * 0.4).clamp(285.0, 520.0)
         };
         let panel = self.packet_capture.view(
             self.profile_connection(),

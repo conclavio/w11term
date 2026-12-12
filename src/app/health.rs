@@ -1316,7 +1316,7 @@ impl TerminalApp {
                             View::empty()
                         } else {
                             health.resize.menu(
-                                self.width,
+                                self.workspace_width(),
                                 self.appearance.read().unwrap().ssh_health_width,
                                 ctx,
                             )

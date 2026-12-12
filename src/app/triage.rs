@@ -680,9 +680,9 @@ impl TerminalApp {
     pub(super) fn with_triage(&self, content: View, ctx: &ViewContext<Self>) -> View {
         let active = self.profile_connection();
         let width = if self.triage.comparison.is_some() {
-            (self.width * 0.67).clamp(265.0, 1000.0)
+            (self.workspace_width() * 0.67).clamp(265.0, 1000.0)
         } else {
-            (self.width * 0.4).clamp(265.0, 520.0)
+            (self.workspace_width() * 0.4).clamp(265.0, 520.0)
         };
         let panel = self.triage.view(active, self.export.pending.is_none(), ctx);
         self.diagnostics_layout(content, "triage", panel, width)

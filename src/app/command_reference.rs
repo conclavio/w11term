@@ -999,7 +999,7 @@ impl TerminalApp {
         content: View,
         ctx: &mut ViewContext<Self>,
     ) -> View {
-        let width = (self.width * 0.38).clamp(245.0, 430.0);
+        let width = (self.workspace_width() * 0.38).clamp(245.0, 430.0);
         let tools = self.reference_tool_target();
         let tool_sync =
             tools.and_then(|(target, session)| session.events.tool_bundle_sync(target.generation));

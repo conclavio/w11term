@@ -218,7 +218,10 @@ impl TerminalApp {
             return;
         }
         let saved = self.appearance.read().unwrap().ssh_health_width;
-        if let Some(next) = self.health.resize.update(epoch, action, self.width, saved)
+        if let Some(next) = self
+            .health
+            .resize
+            .update(epoch, action, self.workspace_width(), saved)
             && next != saved
         {
             let previous = self.appearance.read().unwrap().clone();
@@ -231,7 +234,7 @@ impl TerminalApp {
 
     pub(in crate::app) fn with_health(&self, content: View, ctx: &ViewContext<Self>) -> View {
         let saved = self.appearance.read().unwrap().ssh_health_width;
-        let width = self.health.resize.effective(self.width, saved);
+        let width = self.health.resize.effective(self.workspace_width(), saved);
         self.sidebar_layout(
             content,
             "ssh-health",

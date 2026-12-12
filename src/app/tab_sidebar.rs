@@ -19,6 +19,14 @@ pub(super) fn command_label(enabled: bool, width: f64, focus_mode: bool) -> &'st
     }
 }
 
+impl TerminalApp {
+    /// DIPs shared by the terminal and its right-hand tools. The title strip,
+    /// window overlays and native sizing still use the whole client width.
+    pub(super) fn workspace_width(&self) -> f64 {
+        (self.width - self.tab_sidebar.width()).max(0.0)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub(super) left: Rc<Cell<f32>>,

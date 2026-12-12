@@ -3744,7 +3744,7 @@ impl TerminalApp {
         });
         let shell_ready =
             connection.is_some() && self.drawer_shell_eligible(tab, tab.files.generation);
-        let layout = DrawerLayout::for_window(self.width, self.window_height);
+        let layout = DrawerLayout::for_window(self.workspace_width(), self.window_height);
         tab.files.publish_search_focus(tab.session.pane_id, context);
         Grid::new()
             .columns([GridLength::Star(1.0), GridLength::Pixel(layout.width)])
