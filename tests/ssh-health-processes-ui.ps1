@@ -247,7 +247,7 @@ function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
     Invoke-Button (Get-NativeMenuAction $record 'Record for 115 seconds' -VisibleItem)
     $null = Wait-Until 'the live memory recording has started' {
         (Find-Element 'Process memory recording progress' ([System.Windows.Automation.ControlType]::ProgressBar)) -and
-            ((Get-Content -LiteralPath $trace -ErrorAction SilentlyContinue) -contains 'full')
+            (@(Read-LiveLogTrace $trace) -contains 'full')
     }
     Click-ProcessView 'Cancel process memory recording'
     $null = Wait-Until 'a canceled memory recording has no result to save' {
@@ -257,7 +257,7 @@ function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
     [IO.File]::WriteAllText($trace, '')
     Invoke-Button (Get-NativeMenuAction $record 'Record for 5 seconds' -VisibleItem)
     $null = Wait-Until 'the first memory reading uses the selected process' {
-        (Get-Content -LiteralPath $trace -ErrorAction SilentlyContinue) -contains 'full'
+        @(Read-LiveLogTrace $trace) -contains 'full'
     }
     [IO.File]::WriteAllText($mode, 'resident')
     $marker = 'source-shell-live-during-memory-recording'
@@ -456,7 +456,11 @@ function Test-ControlMemorySnapshots([uint64]$RemotePane, [uint64]$Generation, [
         $stdout = $record.StandardOutput.ReadToEndAsync()
         $stderr = $record.StandardError.ReadToEndAsync()
         $null = Wait-Until 'first process memory sample' {
-            [IO.File]::ReadAllText($trace).Contains('full')
+            if ($record.HasExited -and $stdout.IsCompleted -and $stderr.IsCompleted) {
+                throw "Memory recorder exited before the sample check (exit $($record.ExitCode)) $($stdout.GetAwaiter().GetResult()) $($stderr.GetAwaiter().GetResult())"
+            }
+            # Allow the SSH fixture to append while we poll, and wait for a complete row.
+            @(Read-LiveLogTrace $trace) -contains 'full'
         }
         [IO.File]::WriteAllText($mode, 'resident')
         $busy = & $Cli --pid $app.Id ssh-health-record --pane $RemotePane --seconds 5 | ConvertFrom-Json
