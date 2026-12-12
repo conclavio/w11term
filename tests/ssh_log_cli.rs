@@ -782,6 +782,102 @@ fn searches_archived_log_sides_with_context_and_no_originals() {
 }
 
 #[test]
+fn follows_an_exact_comparison_key_back_to_its_unmasked_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    write_snapshot(&path.join("old.txt"), "", "request 8 failed\n");
+    write_snapshot(
+        &path.join("current.txt"),
+        "5 earlier live lines dropped\n",
+        concat!(
+            "2026-10-01T08:00:00Z request 11 failed\n",
+            "Request 12 failed\n",
+            "request 13 failed later\n",
+            "request 14 failed\r\n",
+            "request other failed\n",
+            "\n",
+        ),
+    );
+    report(run(
+        path,
+        &[
+            "old.txt",
+            "current.txt",
+            "--archive",
+            "--group-regex",
+            "[0-9]+",
+            "--output-file",
+            "pair.w11log",
+        ],
+    ));
+    let comparison = report(run(path, &["pair.w11log", "--category", "frequency"]));
+    let row = &comparison["rows"][0];
+    let message = row["message"].as_str().unwrap();
+    assert_eq!(message, "request * failed");
+    let search = |flags: &[&str]| report(run_verb(path, "search-ssh-log", flags))["result"].clone();
+    let saved = search(&[
+        "pair.w11log",
+        "--side",
+        "after",
+        "--exact-message",
+        "--context",
+        "1",
+        "--original-timestamps",
+        message,
+    ]);
+    assert_eq!(saved["match_count"], row["after_count"]);
+    assert_eq!(saved["exact_message"]["grouping_regex"], "[0-9]+");
+    assert_eq!(
+        saved["matches"],
+        json!([
+            {"line":6, "text":"2026-10-01T08:00:00Z request 11 failed"},
+            {"line":9, "text":"request 14 failed"}
+        ])
+    );
+    assert_eq!(saved["context"][0]["lines"][1]["text"], "Request 12 failed");
+    let next = search(&[
+        "current.txt",
+        "--exact-message",
+        "--group-regex",
+        "[0-9]+",
+        "--after-line",
+        "6",
+        message,
+    ]);
+    assert_eq!(next["matches"][0]["line"], 9);
+    assert_eq!(next["match_count"], 1);
+    let raw = search(&[
+        "pair.w11log",
+        "--side",
+        "after",
+        "--clear-grouping",
+        "--exact-message",
+        "request 11 failed",
+    ]);
+    assert_eq!(raw["matches"][0]["line"], 6);
+    assert_eq!(raw["archive"]["grouping_regex"], "[0-9]+");
+    assert!(raw["exact_message"]["grouping_regex"].is_null());
+    let custom = search(&[
+        "pair.w11log",
+        "--side",
+        "after",
+        "--group-regex",
+        "[a-z0-9]+",
+        "--exact-message",
+        "* * *",
+    ]);
+    assert_eq!(custom["match_count"], 3);
+    assert_eq!(
+        search(&["current.txt", "--exact-message", ""])["matches"][0]["line"],
+        11
+    );
+    assert_eq!(
+        search(&["pair.w11log", "--side", "after", message])["match_count"],
+        0
+    );
+}
+
+#[test]
 fn archived_search_stops_before_attached_watch_evidence() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
@@ -1015,6 +1111,33 @@ fn saved_log_search_rejects_invalid_input_before_reporting_results() {
     );
     for (args, error) in [
         (&["snap.txt", "--regex", "["][..], "Invalid log search"),
+        (
+            &["snap.txt", "--exact-message", "--regex", "log"],
+            "case-sensitive",
+        ),
+        (
+            &["snap.txt", "--exact-message", "--match-case", "log"],
+            "case-sensitive",
+        ),
+        (
+            &["snap.txt", "--group-regex", "x", "log"],
+            "require --exact-message",
+        ),
+        (
+            &["snap.txt", "--exact-message", "--group-regex", "[", "log"],
+            "Invalid grouping regex",
+        ),
+        (
+            &[
+                "snap.txt",
+                "--clear-grouping",
+                "--exact-message",
+                "--group-regex",
+                "a",
+                "log",
+            ],
+            "Choose --group-regex",
+        ),
         (&["snap.txt", "--context", "0", "log"], "positive integer"),
         (
             &["snap.txt", "--context", "21", "log"],
