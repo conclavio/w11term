@@ -9,8 +9,8 @@ use w11term::{control::PaneTransfer, tabs::DetachedPane};
 use windows::Win32::{
     Foundation::HWND,
     UI::WindowsAndMessaging::{
-        GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowTextW, IsIconic, IsWindow, SW_RESTORE,
-        SetForegroundWindow, ShowWindow,
+        GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowTextW, IsIconic, IsWindow,
+        IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow,
     },
 };
 
@@ -636,23 +636,25 @@ impl TerminalApp {
                 }
             }
         }
-        // Let the first bound render and the initiating button's focus work
-        // finish before activating a child. Background CLI launches have no source.
+        // Background CLI launches never receive an activation request.
         if self.native_bound
-            && let Some(source) = self.child_foreground_source
+            && let Some(request) = self.child_activation.take()
+            && let Some(child) = self.keyboard.hwnd()
+            && !unsafe { IsIconic(child) }.as_bool()
         {
-            match child_focus(already_bound, registered_hwnd(source), foreground_root()) {
-                ChildFocus::Cancel => self.child_foreground_source = None,
-                ChildFocus::Defer => {}
-                ChildFocus::Activate => {
-                    self.child_foreground_source = None;
-                    if let Some(hwnd) = self.keyboard.hwnd()
-                        && !unsafe { IsIconic(hwnd) }.as_bool()
-                    {
-                        foreground(hwnd);
+            let source = registered_hwnd(request.source);
+            self.child_activation = request.advance(
+                already_bound,
+                source,
+                child,
+                foreground_root(),
+                last_input_time(),
+                || unsafe {
+                    if IsWindowVisible(child).as_bool() {
+                        let _ = SetForegroundWindow(child);
                     }
-                }
-            }
+                },
+            );
         }
         if let Some(offer) = self.outgoing.clone() {
             match offer.phase.get().on_tick(offer.started.elapsed()) {
@@ -663,7 +665,7 @@ impl TerminalApp {
             }
         }
         if self.native_bound
-            && self.child_foreground_source.is_none()
+            && self.child_activation.is_none()
             && self.outgoing.is_none()
             && self.incoming.is_none()
             && self.running_interrupt_pending.is_none()
@@ -1813,20 +1815,69 @@ fn activate_on_ready(
         && (existing || foreground_source.is_some_and(|source| Some(source) == current_foreground))
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum ChildFocus {
-    Cancel,
-    Defer,
-    Activate,
+fn last_input_time() -> Option<u32> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut input = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetLastInputInfo(&mut input) }
+        .as_bool()
+        .then_some(input.dwTime)
 }
 
-fn child_focus(already_bound: bool, source: Option<HWND>, foreground: Option<HWND>) -> ChildFocus {
-    if !activate_on_ready(false, true, source, foreground) {
-        ChildFocus::Cancel
-    } else if already_bound {
-        ChildFocus::Activate
-    } else {
-        ChildFocus::Defer
+pub(super) struct ChildActivation {
+    source: u64,
+    retry_if_idle_since: Option<u32>,
+}
+
+impl ChildActivation {
+    pub(super) fn new(source: u64) -> Self {
+        Self {
+            source,
+            retry_if_idle_since: None,
+        }
+    }
+
+    fn advance(
+        self,
+        already_bound: bool,
+        source: Option<HWND>,
+        child: HWND,
+        current: Option<HWND>,
+        last_input: Option<u32>,
+        activate: impl FnOnce(),
+    ) -> Option<Self> {
+        let source = source?;
+        // Let the first bound render finish. If WinUI activated the child
+        // during layout, only verify that handoff on the following tick.
+        if !already_bound && current == Some(child) {
+            return self.verify(last_input);
+        }
+        if current != Some(source) {
+            return None;
+        }
+        if !already_bound {
+            return Some(self);
+        }
+        // A pending XAML focus change can return focus to the source even
+        // after SetForegroundWindow succeeds. Allow one follow-up attempt
+        // only if the user has not interacted with the desktop since then.
+        if let Some(stamp) = self.retry_if_idle_since {
+            if last_input == Some(stamp) {
+                activate();
+            }
+            return None;
+        }
+        activate();
+        self.verify(last_input)
+    }
+
+    fn verify(self, last_input: Option<u32>) -> Option<Self> {
+        Some(Self {
+            retry_if_idle_since: Some(last_input?),
+            ..self
+        })
     }
 }
 
@@ -1871,13 +1922,85 @@ mod tests {
     fn child_focus_waits_for_the_bound_window_and_rechecks_the_initiator() {
         let source = Some(HWND(std::ptr::without_provenance_mut(1)));
         let other = Some(HWND(std::ptr::without_provenance_mut(2)));
-        assert_eq!(child_focus(false, source, source), ChildFocus::Defer);
-        assert_eq!(child_focus(true, source, source), ChildFocus::Activate);
+        let child = HWND(std::ptr::without_provenance_mut(3));
+        let unexpected = || panic!("unexpected activation");
+        let request = ChildActivation::new(1)
+            .advance(false, source, child, source, Some(1), unexpected)
+            .unwrap();
+        let mut activated = false;
+        let check = request
+            .advance(true, source, child, source, Some(2), || activated = true)
+            .unwrap();
+        assert!(activated);
+        assert!(
+            check
+                .advance(true, source, child, Some(child), Some(2), unexpected)
+                .is_none()
+        );
         for bound in [false, true] {
-            assert_eq!(child_focus(bound, source, other), ChildFocus::Cancel);
-            assert_eq!(child_focus(bound, source, None), ChildFocus::Cancel);
-            assert_eq!(child_focus(bound, None, source), ChildFocus::Cancel);
+            for (owner, current) in [
+                (source, other),
+                (source, None),
+                (None, source),
+                (None, None),
+            ] {
+                assert!(
+                    ChildActivation::new(1)
+                        .advance(bound, owner, child, current, Some(1), unexpected)
+                        .is_none()
+                );
+            }
         }
+    }
+
+    #[test]
+    fn child_focus_retries_once_only_for_the_idle_source() {
+        let source = Some(HWND(std::ptr::without_provenance_mut(1)));
+        let child = HWND(std::ptr::without_provenance_mut(2));
+        let other = Some(HWND(std::ptr::without_provenance_mut(3)));
+        for (current, input, retry) in [
+            (source, Some(10), true),
+            (source, Some(11), false),
+            (source, None, false),
+            (other, Some(10), false),
+            (None, Some(10), false),
+            (Some(child), Some(10), false),
+        ] {
+            let mut attempts = 0;
+            let check = ChildActivation::new(1)
+                .advance(true, source, child, source, Some(10), || attempts += 1)
+                .unwrap();
+            assert_eq!(attempts, 1);
+            assert!(
+                check
+                    .advance(true, source, child, current, input, || attempts += 1)
+                    .is_none()
+            );
+            assert_eq!(attempts, if retry { 2 } else { 1 });
+        }
+        assert!(
+            ChildActivation::new(1)
+                .advance(true, source, child, source, None, || {})
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn child_focus_can_settle_after_early_activation_during_binding() {
+        let source = Some(HWND(std::ptr::without_provenance_mut(1)));
+        let child = HWND(std::ptr::without_provenance_mut(2));
+        let mut activated = false;
+        let check = ChildActivation::new(1)
+            .advance(false, source, child, Some(child), Some(10), || {
+                panic!("already active")
+            })
+            .unwrap();
+        assert!(
+            check
+                .advance(true, source, child, source, Some(10), || activated = true)
+                .is_none()
+        );
+        assert!(activated);
     }
 
     #[test]

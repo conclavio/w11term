@@ -1534,7 +1534,7 @@ pub struct TerminalApp {
     window_launch: w11term::options::Options,
     opening: Option<Rc<crate::workspace_window::Opening>>,
     child_open_reply: Option<(Rc<tab_windows::WindowControlReply>, serde_json::Value)>,
-    child_foreground_source: Option<u64>,
+    child_activation: Option<tab_windows::ChildActivation>,
     reopening_tab_window: Option<Rc<workspace_view::ClosedTabWindow>>,
     incoming: Option<Rc<tab_windows::Transfer>>,
     outgoing: Option<Rc<tab_windows::Transfer>>,
@@ -5942,7 +5942,9 @@ impl Component for TerminalApp {
             window_launch: options.clone(),
             opening: opening.clone(),
             child_open_reply: None,
-            child_foreground_source: child.and_then(|child| child.foreground_source),
+            child_activation: child
+                .and_then(|child| child.foreground_source)
+                .map(tab_windows::ChildActivation::new),
             reopening_tab_window: None,
             incoming: input.transfer.clone(),
             outgoing: None,
