@@ -50,6 +50,7 @@ pub enum Action {
     ToggleTabSidebar,
     NarrowTabSidebar,
     WidenTabSidebar,
+    FitTabSidebar,
     ResetTabSidebarWidth,
     AlwaysOnTop,
     PanePicker,
@@ -308,6 +309,13 @@ pub const BINDINGS: &[Binding] = &[
         WidenTabSidebar,
         "widen_tab_sidebar",
         "Widen tab sidebar",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FitTabSidebar,
+        "fit_tab_sidebar",
+        "Fit tab sidebar to titles",
         0,
         Mods::NONE,
     ),
@@ -827,6 +835,7 @@ mod tests {
             (ToggleTabSidebar, "F15", 0x7e),
             (NarrowTabSidebar, "F16", 0x7f),
             (WidenTabSidebar, "F17", 0x80),
+            (FitTabSidebar, "F19", 0x82),
             (ResetTabSidebarWidth, "F18", 0x81),
         ] {
             assert!(shortcuts.get(action.binding()).is_none());

@@ -4,6 +4,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/cursor-cell.ps1')
 . (Join-Path $PSScriptRoot 'support/tab-context.ps1')
 $keymap.interaction = @{tabSidebar=$true; restoreWindowOnTabSwitch=$false}
+$keymap.shortcuts.fit_tab_sidebar = 'F19'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 
 function Click-Sidebar([string]$Label) {
@@ -51,6 +52,17 @@ try {
     $other = (Control @('open','--profile','Palette PowerShell','--activate')).pane
     Wait-Focus $other
     Click-Sidebar 'Show 2 panes in tab 1'
+    $longName = 'Production database maintenance console'
+    $null = Control @('rename-pane','--pane',"$remote",'--name',$longName)
+    $before = (Wait-SidebarPane $remote $longName '').Current.BoundingRectangle.Width
+    Press-Key 0x82 # F19 fits the disclosed pane, keeping the other tab active.
+    $null = Wait-Until 'long background pane name contributes to fit' {
+        $row = Find-Element "Sidebar pane $remote $([char]0xb7) $longName" $button -Visible
+        $row -and $row.Current.BoundingRectangle.Width -gt ($before + 20 * $scale)
+    }
+    Wait-Focus $other
+    $null = Control @('rename-pane','--pane',"$remote",'--name','Production')
+    $null = Wait-SidebarPane $remote 'Production' ''
     $console = Wait-SidebarPane $localPane 'Palette PowerShell' 'Last focused'
     Wait-Focus $other
     Show-CursorWindow

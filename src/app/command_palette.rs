@@ -1404,7 +1404,11 @@ impl TerminalApp {
             .filter(|b| b.action != KeyAction::CommandPalette)
         {
             let shortcut = Shortcut::from(binding.action);
-            if matches!(shortcut, Shortcut::TabSidebarWidth(_)) && !self.tab_sidebar.visible() {
+            if matches!(
+                shortcut,
+                Shortcut::TabSidebarWidth(_) | Shortcut::FitTabSidebar
+            ) && !self.tab_sidebar.visible()
+            {
                 continue;
             }
             if binding.action == KeyAction::TestConnection && self.active_profile_editor().is_none()
@@ -1424,7 +1428,9 @@ impl TerminalApp {
                 None => {
                     // Pane commands absent from the native menu require a different layout or source.
                     let enabled = match shortcut {
-                        Shortcut::NewTab | Shortcut::FindWorkspace => true,
+                        Shortcut::NewTab | Shortcut::FindWorkspace | Shortcut::FitTabSidebar => {
+                            true
+                        }
                         Shortcut::FindUnsavedDrafts
                         | Shortcut::FindPaneActivity
                         | Shortcut::FindWaitingPanes

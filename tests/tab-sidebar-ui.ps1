@@ -139,6 +139,25 @@ try {
     Press-Key 0x81 # F18 resets the width
     Wait-SidebarWidth 0
     Wait-Focus $ssh
+    $target = @('rename-tab','--window',"$($narrowGrid.window_id)",'--tab',"$($narrowGrid.tab_id)")
+    $title = 'production-database-west.conclav.dev'
+    $null = Control ($target + @('--name',$title))
+    $longRow = "Sidebar tab 1 $([char]0xb7) $title"
+    $null = Wait-Until 'long tab title before fitting' { Find-Element $longRow $button -Visible }
+    Run-Palette 'Fit tab sidebar to titles' -Enter
+    $fit = Wait-Until 'fit measures the full tab title' {
+        $item = Find-Element $longRow $button -Visible
+        $width = (Get-Content $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json).tab_sidebar_width
+        if ($item -and $width -gt 240 -and $item.Current.BoundingRectangle.Width -gt ($defaultWidth + 10 * $scale)) { $width }
+    }
+    $null = Control ($target + @('--reset'))
+    Wait-Selected $remoteRow $remoteName
+    if ((Get-Content $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json).tab_sidebar_width -ne $fit) {
+        throw 'A title change resized the sidebar without another fit command'
+    }
+    Press-Key 0x81
+    Wait-SidebarWidth 0
+    Wait-Focus $ssh
     Invoke-Button (Find-Element 'Collapse tab sidebar' $button -Visible)
     $null = Wait-Until 'collapse button hides the sidebar' { !(Find-Element $remoteRow $button) }
     Run-Palette 'Show tab sidebar    F15'

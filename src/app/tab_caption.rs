@@ -82,10 +82,14 @@ fn compact_prefix(header: &str, title: &str, activity: &Activity) -> Option<Stri
     Some(format!("{markers}{badge} "))
 }
 
-fn fits(font: &TextFormat, width: u32, text: &str) -> bool {
+fn text_width(font: &TextFormat, text: &str) -> Option<f32> {
     TextLayout::new(text, font, 100_000.0, 100.0)
-        .map(|layout| layout.metrics().width_including_trailing_whitespace <= width as f32)
-        .unwrap_or(true)
+        .ok()
+        .map(|layout| layout.metrics().width_including_trailing_whitespace)
+}
+
+fn fits(font: &TextFormat, width: u32, text: &str) -> bool {
+    text_width(font, text).is_none_or(|measured| measured <= width as f32)
 }
 
 impl Captions {
@@ -135,6 +139,30 @@ impl Captions {
             alternative: None,
             numbered: None,
         };
+    }
+
+    /// Measure only on request, using the same font and text scale as the
+    /// visible captions. Each row already knows its budget after controls.
+    pub(super) fn sidebar_width(
+        &self,
+        current: u16,
+        panes: impl Iterator<Item = String>,
+        pane_inset: u16,
+    ) -> Option<u16> {
+        let font = self.font.as_ref()?;
+        let needed = |text: &str, inset: u16| {
+            let measured = text_width(font, text)?.ceil() as u16;
+            Some(inset.saturating_add(measured))
+        };
+        let mut widest = 0;
+        for entry in &self.slots {
+            let inset = current.saturating_sub(entry.width as u16);
+            widest = widest.max(needed(&entry.header, inset)?);
+        }
+        for name in panes {
+            widest = widest.max(needed(&name, pane_inset)?);
+        }
+        (widest > 0).then_some(widest)
     }
 
     pub(super) fn labels(&mut self, mode: TabNumbers) -> Vec<(String, Option<usize>)> {
@@ -440,6 +468,30 @@ mod tests {
         let shared = Shared::among(a, [b].into_iter()).unwrap();
         assert_eq!(shared.caption("", a, |_| true).as_deref(), Some("…👩‍💻…"));
         assert_eq!(shared.caption("", b, |_| true).as_deref(), Some("…👩‍🎨…"));
+    }
+
+    #[test]
+    fn fit_measures_the_original_text_with_each_rows_actual_controls_and_scale() {
+        let mut captions = Captions::default();
+        let title = "admin@western-database-server.conclav.dev";
+        let measure = |captions: &mut Captions, scale, budget| {
+            captions.prepare(1, scale);
+            captions.measure(0, title.into(), title, budget, None);
+            assert_ne!(captions.slots[0].visible, title);
+            captions.sidebar_width(240, std::iter::empty(), 84).unwrap()
+        };
+        let regular = measure(&mut captions, 1.0, 174);
+        let split = measure(&mut captions, 1.0, 144);
+        assert!(regular > 240);
+        assert_eq!(split, regular + 30);
+        let long_pane = format!("{title} — long pane name");
+        assert!(
+            captions
+                .sidebar_width(240, std::iter::once(long_pane), 84)
+                .unwrap()
+                > split
+        );
+        assert!(measure(&mut captions, 1.5, 144) > split);
     }
 
     #[test]

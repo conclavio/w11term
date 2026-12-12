@@ -186,6 +186,8 @@ Use **Show tab sidebar** or **Hide tab sidebar** in the command palette, or clic
 
 Drag the right edge of the tab sidebar to resize it. Release the divider to save the width for future windows. While the sidebar is visible, use **Widen tab sidebar** or **Narrow tab sidebar** in the command palette. Each step is 48 logical pixels. **Reset tab sidebar width** restores the default of 240. You can assign shortcuts to all three actions under **Settings → Keyboard**. The saved width ranges from 192 to 480 logical pixels. A smaller window temporarily limits the width to leave at least 800 for the workspace.
 
+Choose **Fit tab sidebar to titles** to size the list to the full tab captions and expanded pane names, including those on background tabs. The command measures the current text once. Later title changes leave the saved width alone. Assign `fit_tab_sidebar` in **Settings → Keyboard** for a shortcut.
+
 Long tab titles shorten in the middle so you can still see the host ending or port. When that would make different titles look identical, w11term tries to show the part that differs, such as `…prod-db-01…` and `…prod-db-02…`. Hover over a tab for the full title. **Find tab**, screen readers, and the CLI keep the full name.
 
 When a program status and title cannot fit together, the tab strip and sidebar use a short status mark to leave room for the host. `?` means input is needed, `!` means an error, `Ⅱ` means paused, `▶` means running and `✓` means done. Running tasks with a percentage keep their number. Hover over the tab for the full status and title.

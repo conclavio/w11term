@@ -9,6 +9,9 @@ const DEFAULT_WIDTH: u16 = 240;
 const MIN_WIDTH: u16 = 192;
 const MAX_WIDTH: u16 = 480;
 const STEP: u16 = 48;
+const ROW_INSET: u16 = 66;
+const DISCLOSURE: u16 = 30;
+const PANE_INDENT: u16 = 18;
 const MIN_CONTENT: f64 = 800.0;
 const RENAME_PANE: &str = "Rename pane…";
 
@@ -71,6 +74,42 @@ pub(super) fn command_label(enabled: bool, width: f64, focus_mode: bool) -> &'st
 }
 
 impl TerminalApp {
+    pub(super) fn fit_tab_sidebar(&mut self) {
+        if !self.tab_sidebar.visible() {
+            return;
+        }
+        let desired = {
+            let expanded = self.tab_sidebar.expanded.borrow();
+            let unread = self.unread_counts().panes;
+            let names = self.tabs.entries().iter().filter_map(|entry| {
+                if !expanded.contains(&entry.group_id()) {
+                    return None;
+                }
+                let Page::Terminal(live) = &entry.value.page else {
+                    return None;
+                };
+                let title = pane_title(live, &entry.value.label);
+                let count = unread
+                    .get(&live.session.pane_id)
+                    .copied()
+                    .unwrap_or_default();
+                Some(unread_label(title, count))
+            });
+            self.tab_sidebar.captions.borrow().sidebar_width(
+                self.tab_sidebar.width() as u16,
+                names,
+                ROW_INSET + PANE_INDENT,
+            )
+        };
+        if let Some(desired) = desired {
+            // Store the preferred size, even if this particular window can
+            // only show a narrower list. Future title changes never resize it.
+            self.tab_sidebar.divider.cancel();
+            let width = desired.clamp(MIN_WIDTH, MAX_WIDTH);
+            self.save_tab_sidebar_width((width != DEFAULT_WIDTH).then_some(width));
+        }
+    }
+
     pub(super) fn adjust_tab_sidebar(&mut self, action: TabSidebarWidth) {
         let saved = self.appearance.read().unwrap().tab_sidebar_width;
         if let Some(width) = self.tab_sidebar.adjusted_width(action, self.width, saved) {
@@ -325,7 +364,9 @@ impl<'a> Rows<'a> {
             index,
             header.to_owned(),
             title,
-            (self.state.width() as u32).saturating_sub(if panes.is_empty() { 66 } else { 96 }),
+            (self.state.width() as u32).saturating_sub(u32::from(
+                ROW_INSET + if panes.is_empty() { 0 } else { DISCLOSURE },
+            )),
             activity,
         );
         self.entries.push(Row {
@@ -391,7 +432,7 @@ impl<'a> Rows<'a> {
             let verb = if expanded { "Hide" } else { "Show" };
             let name = format!("{verb} {} panes in tab {}", row.panes.len(), index + 1);
             let disclosure = title_tools::button(&name)
-                .width(30.0)
+                .width(f64::from(DISCLOSURE))
                 .grid_column(1)
                 .vertical_alignment(VerticalAlignment::Center)
                 .on_click(ctx.callback(move |_| Message::ExpandSidebarTab(group, !expanded)))
@@ -544,16 +585,11 @@ impl State {
         let selected = tabs.active_id() == Some(leaf);
         let focused = tabs.group_focus(group) == Some(leaf);
         let zoomed = target.zoomed(tabs);
-        let title = w11term::diagnostic_text::approval_text_preview(
-            live.pane_name
-                .as_ref()
-                .map_or(label.as_str(), |name| name.as_str()),
-            128,
-        );
+        let title = pane_title(live, label);
         let name = format!("Sidebar pane {pane} · {title}");
         let detail = tab_title::pane_destination(live, &title, false);
         let mut button = row_button(&name, selected)
-            .margin(Thickness::new(18.0, 0.0, 0.0, 0.0))
+            .margin(Thickness::new(f64::from(PANE_INDENT), 0.0, 0.0, 0.0))
             .min_height(34.0)
             .on_click(ctx.callback(move |_| Message::SidebarPane(target, PaneAction::Select)));
         let mut tip = name;
@@ -621,6 +657,13 @@ impl State {
                 .button_context_menu(menu),
         ))
     }
+}
+
+fn pane_title(live: &LiveTab, label: &str) -> String {
+    w11term::diagnostic_text::approval_text_preview(
+        live.pane_name.as_ref().map_or(label, |name| name.as_str()),
+        128,
+    )
 }
 
 fn pane_status(
