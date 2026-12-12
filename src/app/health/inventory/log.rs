@@ -351,15 +351,13 @@ pub(super) struct Document {
 
 impl Document {
     pub(super) fn new(snapshot: Snapshot) -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT_SEARCH_ID: AtomicU64 = AtomicU64::new(1);
         let disk_page = snapshot.index().map(|snapshot| snapshot.initial.clone());
         let first = disk_page.as_ref().map_or_else(
             || snapshot.len().saturating_sub(PAGE_LINES),
             |page| page.first,
         );
         Self {
-            search_id: NEXT_SEARCH_ID.fetch_add(1, Ordering::Relaxed),
+            search_id: log_text::next_view_id(),
             snapshot,
             visit: Arc::new(()),
             query: Query::default(),
@@ -1153,6 +1151,7 @@ impl Document {
                     self.snapshot.first + self.snapshot.len()
                 ),
                 "ssh-log-range",
+                crate::input::HEALTH_LOG_LINE_TAG,
                 &self.line_input,
                 self.search.is_none() && self.page_request.is_none(),
                 ctx.callback(move |text| edit_line(Action::LineInput(text))),
@@ -1164,6 +1163,7 @@ impl Document {
         body.push(KeyedView::new(
             "log-time",
             log_text::time_navigation(
+                crate::input::HEALTH_LOG_TIME_TAG,
                 &self.time_input,
                 self.search.is_none() && self.page_request.is_none(),
                 ctx.callback(move |text| edit_time(Action::TimeInput(text))),
@@ -1279,12 +1279,13 @@ impl crate::app::health::Panel {
 }
 
 impl TerminalApp {
-    pub(in crate::app) fn submit_health_log_search(
+    pub(in crate::app) fn submit_health_log(
         &mut self,
         id: u64,
-        previous: bool,
+        navigation: crate::input::LogNavigation,
         ctx: &ComponentContext<Self>,
     ) {
+        use crate::input::LogNavigation;
         let Some(document) = self
             .health
             .searchable_log()
@@ -1292,10 +1293,14 @@ impl TerminalApp {
         else {
             return;
         };
-        let action = if document.selected().is_some() {
-            Action::Match(!previous)
-        } else {
-            Action::Find { previous }
+        let action = match navigation {
+            LogNavigation::Find { previous } if document.selected().is_some() => {
+                Action::Match(!previous)
+            }
+            LogNavigation::Find { previous } => Action::Find { previous },
+            LogNavigation::Line if !document.line_input.trim().is_empty() => Action::GoToLine,
+            LogNavigation::Time if !document.time_input.trim().is_empty() => Action::GoToTime,
+            _ => return,
         };
         self.health_inventory_action(super::Action::Document(document.visit(), action), ctx);
     }

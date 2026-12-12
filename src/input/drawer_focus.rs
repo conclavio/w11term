@@ -90,20 +90,26 @@ fn object(get: impl FnOnce(*mut Raw) -> HRESULT) -> Result<Option<IInspectable>>
     Ok((!raw.is_null()).then(|| unsafe { IInspectable::from_raw(raw) }))
 }
 
-fn ownership(
+enum Change<T> {
+    Enter(T),
+    Leave,
+    Unrelated,
+}
+
+fn ownership<T: Copy>(
     args: &FocusArgs,
-    tag: &HSTRING,
+    tags: &[(HSTRING, T)],
     properties: &AgileReference<AutomationProperties>,
     tree: &AgileReference<VisualTreeHelper>,
-) -> Result<Option<bool>> {
+) -> Result<Change<T>> {
     let mut cancelled = false;
     unsafe { (args.vtable().cancel)(args.as_raw(), &mut cancelled) }.ok()?;
     if cancelled {
-        return Ok(None);
+        return Ok(Change::Unrelated);
     }
     let properties = properties.resolve()?;
     let tree = tree.resolve()?;
-    let inside = |get: GetObject| -> Result<bool> {
+    let inside = |get: GetObject| -> Result<Option<T>> {
         let mut element = object(|out| unsafe { get(args.as_raw(), out) })?;
         while let Some(current) = element {
             let mut id = HSTRING::new();
@@ -115,22 +121,22 @@ fn ownership(
                 )
             }
             .ok()?;
-            if id == *tag {
-                return Ok(true);
+            if let Some((_, field)) = tags.iter().find(|(tag, _)| *tag == id) {
+                return Ok(Some(*field));
             }
             element = object(|out| unsafe {
                 (tree.vtable().get_parent)(tree.as_raw(), current.as_raw(), out)
             })?;
         }
-        Ok(false)
+        Ok(None)
     };
-    if inside(args.vtable().new)? {
-        Ok(Some(true))
-    } else if inside(args.vtable().old)? {
-        Ok(Some(false))
+    if let Some(field) = inside(args.vtable().new)? {
+        Ok(Change::Enter(field))
+    } else if inside(args.vtable().old)?.is_some() {
+        Ok(Change::Leave)
     } else {
         // A different pane or island changed focus.
-        Ok(None)
+        Ok(Change::Unrelated)
     }
 }
 
@@ -141,16 +147,28 @@ pub(super) struct Watch {
 
 impl Watch {
     pub(super) fn new(tag: String, update: impl Fn(bool) + Send + 'static) -> Result<Self> {
+        Self::fields([(tag, ())], move |field| update(field.is_some()))
+    }
+
+    pub(super) fn fields<T: Copy + Send + 'static>(
+        tags: impl IntoIterator<Item = (String, T)>,
+        update: impl Fn(Option<T>) + Send + 'static,
+    ) -> Result<Self> {
         let manager = factory::<FocusManager, FocusManager>()?;
         let properties =
             AgileReference::new(&factory::<AutomationProperties, AutomationProperties>()?)?;
         let tree = AgileReference::new(&factory::<VisualTreeHelper, VisualTreeHelper>()?)?;
-        let tag = HSTRING::from(tag);
+        let tags: Vec<_> = tags
+            .into_iter()
+            .map(|(tag, field)| (HSTRING::from(tag), field))
+            .collect();
         let handler = EventHandler::<FocusArgs>::new(move |_, args| {
-            if let Some(args) = args.as_ref()
-                && let Ok(Some(focused)) = ownership(args, &tag, &properties, &tree)
-            {
-                update(focused);
+            if let Some(args) = args.as_ref() {
+                match ownership(args, &tags, &properties, &tree) {
+                    Ok(Change::Enter(field)) => update(Some(field)),
+                    Ok(Change::Leave) => update(None),
+                    Ok(Change::Unrelated) | Err(_) => {}
+                }
             }
             Ok(())
         });

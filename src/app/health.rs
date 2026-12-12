@@ -197,6 +197,11 @@ impl Panel {
         if let Some(id) = self.log_search_id() {
             return Some(crate::input::SearchField::HealthLog(id));
         }
+        if let Some(saved::ViewState::LogComparison(log_comparison::State::Ready(browser))) =
+            &self.saved
+        {
+            return Some(crate::input::SearchField::LogComparison(browser.view_id));
+        }
         self.has_inventory_filter(app)
             .then_some(crate::input::SearchField::HealthInventory)
     }
@@ -208,12 +213,6 @@ impl Panel {
                 history_comparison::State::Ready(_)
             ))
         ) || matches!(&self.saved, Some(saved::ViewState::DockerUsage(state)) if state.has_filter())
-            || matches!(
-                &self.saved,
-                Some(saved::ViewState::LogComparison(
-                    log_comparison::State::Ready(_)
-                ))
-            )
             || matches!(
                 &self.saved,
                 Some(saved::ViewState::Handles(

@@ -1,4 +1,4 @@
-function Submit-LogSearch([string]$Label) {
+function Submit-LogField([string]$Label) {
     $scroll = @{ scroll = $null }
     $null = Wait-Until "keyboard focus in '$Label'" {
         $field = Find-Element $Label ([System.Windows.Automation.ControlType]::Edit)

@@ -7811,8 +7811,11 @@ impl Component for TerminalApp {
                 Shortcut::SubmitSessionSearch(id, listing, query) => {
                     self.submit_session_search(id, listing, query)
                 }
-                Shortcut::SubmitHealthLogSearch(id, previous) => {
-                    self.submit_health_log_search(id, previous, context)
+                Shortcut::SubmitHealthLog(id, navigation) => {
+                    self.submit_health_log(id, navigation, context)
+                }
+                Shortcut::SubmitLogComparison(id, grouping) => {
+                    self.submit_log_comparison(id, grouping, context)
                 }
                 Shortcut::SubmitFileSearch(pane, generation, serial) => self.file_action(
                     FileAction::Search(pane, generation, file_drawer::find::Action::Run(serial)),

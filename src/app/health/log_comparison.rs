@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::log_text::Query;
+use crate::app::log_text::{self, Query};
 use anyhow::Context;
 use std::path::PathBuf;
 use w11term::{
@@ -318,6 +318,7 @@ pub enum EntryTarget {
 }
 
 pub struct Browser {
+    pub(super) view_id: u64,
     visit: Arc<()>,
     model: Arc<Comparison>,
     page: Page,
@@ -349,6 +350,7 @@ impl Browser {
     }
 
     pub(super) fn renew_visit(&mut self) {
+        self.view_id = log_text::next_view_id();
         self.visit = Arc::new(());
     }
 
@@ -382,6 +384,7 @@ impl Browser {
         let page = Page::load(selection, &model, None, 0, cancel)?;
         let grouping_draft = model.grouping.clone().unwrap_or_default();
         Ok(Box::new(Self {
+            view_id: log_text::next_view_id(),
             visit,
             model,
             page,
@@ -440,6 +443,7 @@ impl Browser {
                     .children((
                         TextBox::new()
                             .automation_name("Grouping regex")
+                            .automation_id(crate::input::LOG_COMPARISON_GROUPING_TAG)
                             .placeholder_text("Regex to mask")
                             .is_enabled(idle)
                             .text(&self.grouping_draft)
@@ -490,7 +494,7 @@ impl Browser {
                 .children((
                     TextBox::new()
                         .automation_name("Filter log messages")
-                        .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
+                        .automation_id(crate::input::LOG_COMPARISON_FILTER_TAG)
                         .placeholder_text("Filter messages")
                         .is_enabled(idle)
                         .text(&self.draft.text)
@@ -1206,6 +1210,29 @@ fn capture_card(
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn submit_log_comparison(
+        &mut self,
+        id: u64,
+        grouping: bool,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.health.open
+            && let Some(saved::ViewState::LogComparison(State::Ready(browser))) =
+                &mut self.health.saved
+            && browser.view_id == id
+            && (!grouping || browser.grouping_open)
+        {
+            browser.navigate(
+                if grouping {
+                    Change::ApplyGrouping
+                } else {
+                    Change::ApplyFilter
+                },
+                ctx,
+            );
+        }
+    }
+
     pub(in crate::app) fn compare_saved_health_logs(
         &mut self,
         paths: [PathBuf; 2],

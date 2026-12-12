@@ -120,7 +120,7 @@ struct State {
     drawer_pane: Option<u64>,
     drawer_focused: bool,
     search_field: Option<SearchField>,
-    search_field_focused: bool,
+    focused_field: Option<FocusedField>,
     // A native button or search field can disappear before key-up or WM_CHAR.
     native_keys: HashSet<KeySlot>,
     native_late_char: Option<KeySlot>,
@@ -223,7 +223,8 @@ pub enum Shortcut {
     CaretPresentationChanged,
     DrawerFocusChanged,
     SubmitSessionSearch(u64, u64, u64),
-    SubmitHealthLogSearch(u64, bool), // document, previous
+    SubmitHealthLog(u64, LogNavigation),
+    SubmitLogComparison(u64, bool), // comparison, grouping
     SubmitFileSearch(u64, u64, u64),
     CloseFileSearch(u64, u64, u64),
     NextTab,
@@ -328,10 +329,26 @@ pub enum Shortcut {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogNavigation {
+    Find { previous: bool },
+    Line,
+    Time,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FocusedField {
+    Primary,
+    Line,
+    Time,
+    Grouping,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchField {
     Sessions(u64, u64, u64), // tab, listing revision, query revision
     Files(u64, u64, u64),    // pane, connection generation, search serial
     HealthLog(u64),
+    LogComparison(u64),
     HealthInventory,
     TriageComparison,
 }
@@ -341,6 +358,7 @@ enum SearchFieldOwner {
     Sessions(u64),
     Files(u64),
     HealthLog(u64),
+    LogComparison(u64),
     HealthInventory,
     TriageComparison,
 }
@@ -351,28 +369,44 @@ impl SearchField {
             Self::Sessions(tab, ..) => SearchFieldOwner::Sessions(tab),
             Self::Files(pane, ..) => SearchFieldOwner::Files(pane),
             Self::HealthLog(id) => SearchFieldOwner::HealthLog(id),
+            Self::LogComparison(id) => SearchFieldOwner::LogComparison(id),
             Self::HealthInventory => SearchFieldOwner::HealthInventory,
             Self::TriageComparison => SearchFieldOwner::TriageComparison,
         }
     }
 
-    fn shortcut(self, vk: u32, mods: KeyModifiers) -> Option<Shortcut> {
-        if let Self::HealthLog(id) = self {
-            return (vk == 0x0d && (mods - KeyModifiers::SHIFT).is_empty()).then_some(
-                Shortcut::SubmitHealthLogSearch(id, mods.contains(KeyModifiers::SHIFT)),
-            );
+    fn shortcut(self, focused: FocusedField, vk: u32, mods: KeyModifiers) -> Option<Shortcut> {
+        use FocusedField::*;
+        if let (Self::HealthLog(id), Primary, 0x0d) = (self, focused, vk) {
+            return (mods - KeyModifiers::SHIFT)
+                .is_empty()
+                .then_some(Shortcut::SubmitHealthLog(
+                    id,
+                    LogNavigation::Find {
+                        previous: mods.contains(KeyModifiers::SHIFT),
+                    },
+                ));
         }
         if !mods.is_empty() {
             return None;
         }
-        match (self, vk) {
-            (Self::Sessions(tab, listing, query), 0x0d) => {
+        match (self, focused, vk) {
+            (Self::HealthLog(id), Line, 0x0d) => {
+                Some(Shortcut::SubmitHealthLog(id, LogNavigation::Line))
+            }
+            (Self::HealthLog(id), Time, 0x0d) => {
+                Some(Shortcut::SubmitHealthLog(id, LogNavigation::Time))
+            }
+            (Self::LogComparison(id), Primary | Grouping, 0x0d) => {
+                Some(Shortcut::SubmitLogComparison(id, focused == Grouping))
+            }
+            (Self::Sessions(tab, listing, query), Primary, 0x0d) => {
                 Some(Shortcut::SubmitSessionSearch(tab, listing, query))
             }
-            (Self::Files(pane, generation, search), 0x0d) => {
+            (Self::Files(pane, generation, search), Primary, 0x0d) => {
                 Some(Shortcut::SubmitFileSearch(pane, generation, search))
             }
-            (Self::Files(pane, generation, search), 0x1b) => {
+            (Self::Files(pane, generation, search), Primary, 0x1b) => {
                 Some(Shortcut::CloseFileSearch(pane, generation, search))
             }
             _ => None,
@@ -382,6 +416,10 @@ impl SearchField {
 
 pub const HEALTH_INVENTORY_FILTER_TAG: &str = "w11term-health-inventory-filter";
 pub const HEALTH_LOG_QUERY_TAG: &str = "w11term-health-log-query";
+pub const HEALTH_LOG_LINE_TAG: &str = "w11term-health-log-line";
+pub const HEALTH_LOG_TIME_TAG: &str = "w11term-health-log-time";
+pub const LOG_COMPARISON_FILTER_TAG: &str = "w11term-log-comparison-filter";
+pub const LOG_COMPARISON_GROUPING_TAG: &str = "w11term-log-comparison-grouping";
 pub const TRIAGE_COMPARISON_FILTER_TAG: &str = "w11term-triage-comparison-filter";
 
 pub fn file_search_tag(pane: u64) -> String {
@@ -766,7 +804,7 @@ impl KeyboardBridge {
             let changed = state.search_field.map(SearchField::owner) != owner;
             state.search_field = query;
             if changed {
-                state.search_field_focused = false;
+                state.focused_field = None;
             }
             changed
         });
@@ -776,14 +814,26 @@ impl KeyboardBridge {
         self.search_field_watch.borrow_mut().take();
         if let (Some(owner), Some(hwnd)) = (owner, hwnd) {
             let hwnd = hwnd.0 as usize;
-            let tag = match owner {
+            let primary = match owner {
                 SearchFieldOwner::Sessions(tab) => self.session_search_tag(tab),
                 SearchFieldOwner::Files(pane) => file_search_tag(pane),
                 SearchFieldOwner::HealthLog(_) => HEALTH_LOG_QUERY_TAG.into(),
+                SearchFieldOwner::LogComparison(_) => LOG_COMPARISON_FILTER_TAG.into(),
                 SearchFieldOwner::HealthInventory => HEALTH_INVENTORY_FILTER_TAG.into(),
                 SearchFieldOwner::TriageComparison => TRIAGE_COMPARISON_FILTER_TAG.into(),
             };
-            match drawer_focus::Watch::new(tag, move |focused| {
+            let mut tags = vec![(primary, FocusedField::Primary)];
+            match owner {
+                SearchFieldOwner::HealthLog(_) => tags.extend([
+                    (HEALTH_LOG_LINE_TAG.into(), FocusedField::Line),
+                    (HEALTH_LOG_TIME_TAG.into(), FocusedField::Time),
+                ]),
+                SearchFieldOwner::LogComparison(_) => {
+                    tags.push((LOG_COMPARISON_GROUPING_TAG.into(), FocusedField::Grouping))
+                }
+                _ => {}
+            }
+            match drawer_focus::Watch::fields(tags, move |focused| {
                 if let Some(scope) = WindowScope::for_window(HWND(hwnd as *mut _)) {
                     let _guard = scope.enter();
                     with_input(|state| {
@@ -791,7 +841,7 @@ impl KeyboardBridge {
                             && let Some(state) = state.as_mut()
                             && state.search_field.map(SearchField::owner) == Some(owner)
                         {
-                            state.search_field_focused = focused;
+                            state.focused_field = focused;
                         }
                     });
                 }
@@ -1441,7 +1491,7 @@ impl State {
             drawer_pane: None,
             drawer_focused: false,
             search_field: None,
-            search_field_focused: false,
+            focused_field: None,
             native_keys: HashSet::new(),
             native_late_char: None,
             game_mode: false,
@@ -1495,7 +1545,7 @@ impl State {
     }
 
     fn search_field_owns_keys(&self) -> bool {
-        matches!(self.search_field, Some(SearchField::Sessions(..))) || self.search_field_focused
+        matches!(self.search_field, Some(SearchField::Sessions(..))) || self.focused_field.is_some()
     }
 
     fn terminal_focused(&self) -> bool {
@@ -1538,7 +1588,7 @@ impl State {
         // The Win32 canvas can take focus without a WinUI focus event.
         let left_search = !focused
             && matches!(self.search_field, Some(SearchField::Files(..)))
-            && std::mem::take(&mut self.search_field_focused);
+            && self.focused_field.take().is_some();
         if self.drawer_focused == focused && !left_search {
             return false;
         }
@@ -2046,10 +2096,12 @@ impl State {
         if matches!(message.message, WM_KEYUP | WM_SYSKEYUP) && self.swallowed.remove(&slot) {
             return true;
         }
-        if self.search_field_focused
+        if let Some(focused) = self.focused_field
             && !self.search
             && message.message == WM_KEYDOWN
-            && let Some(shortcut) = self.search_field.and_then(|field| field.shortcut(vk, mods))
+            && let Some(shortcut) = self
+                .search_field
+                .and_then(|field| field.shortcut(focused, vk, mods))
             && !ime::native_composing(message.hwnd)
         {
             self.local_held.insert(slot, false);
@@ -3803,14 +3855,14 @@ mod tests {
         assert!(!state.handle(&key(WM_KEYDOWN, 0x0d, 0x1c, false)));
         assert!(!state.handle(&key(WM_KEYUP, 0x0d, 0x1c, false)));
         assert!(actions.borrow().is_empty());
-        state.search_field_focused = true;
+        state.focused_field = Some(FocusedField::Primary);
         assert!(!state.handle(&key(WM_KEYDOWN, 0x58, 0x2d, false)));
         assert!(!state.handle(&key(WM_CHAR, 'x' as usize, 0x2d, false)));
         assert!(!state.handle(&key(WM_KEYUP, 0x58, 0x2d, false)));
         assert!(state.handle(&key(WM_KEYDOWN, 0x0d, 0x1c, false)));
         // The application can attach and retarget its terminal before this key's repeat/release.
         state.search_field = None;
-        state.search_field_focused = false;
+        state.focused_field = None;
         assert!(state.handle(&key(WM_KEYDOWN, 0x0d, 0x1c, true)));
         assert!(state.handle(&key(WM_CHAR, 0x0d, 0x1c, false)));
         assert!(state.handle(&key(WM_KEYUP, 0x0d, 0x1c, false)));
@@ -3828,18 +3880,50 @@ mod tests {
     }
 
     #[test]
+    fn log_navigation_fields_only_submit_their_own_unmodified_enter() {
+        use FocusedField::*;
+        let log = SearchField::HealthLog(3);
+        let comparison = SearchField::LogComparison(8);
+        for (view, field, expected) in [
+            (log, Line, Shortcut::SubmitHealthLog(3, LogNavigation::Line)),
+            (log, Time, Shortcut::SubmitHealthLog(3, LogNavigation::Time)),
+            (comparison, Primary, Shortcut::SubmitLogComparison(8, false)),
+            (comparison, Grouping, Shortcut::SubmitLogComparison(8, true)),
+        ] {
+            assert_eq!(
+                view.shortcut(field, 0x0d, KeyModifiers::NONE),
+                Some(expected)
+            );
+            assert_eq!(view.shortcut(field, 0x0d, KeyModifiers::SHIFT), None);
+            assert_eq!(view.shortcut(field, 0x0d, KeyModifiers::CTRL), None);
+            assert_eq!(view.shortcut(field, 0x1b, KeyModifiers::NONE), None);
+        }
+        assert_eq!(log.shortcut(Grouping, 0x0d, KeyModifiers::NONE), None);
+        assert_eq!(comparison.shortcut(Line, 0x0d, KeyModifiers::NONE), None);
+    }
+
+    #[test]
     fn log_enter_is_scoped_to_the_focused_document_and_held_keys_are_local() {
         let _window = WindowScope::default().enter();
         window::activated(true);
         let field = SearchField::HealthLog(42);
         assert_eq!(
-            field.shortcut(0x0d, KeyModifiers::SHIFT),
-            Some(Shortcut::SubmitHealthLogSearch(42, true))
+            field.shortcut(FocusedField::Primary, 0x0d, KeyModifiers::SHIFT),
+            Some(Shortcut::SubmitHealthLog(
+                42,
+                LogNavigation::Find { previous: true }
+            ))
         );
-        assert_eq!(field.shortcut(0x0d, KeyModifiers::CTRL), None);
-        assert_eq!(field.shortcut(0x1b, KeyModifiers::NONE), None);
         assert_eq!(
-            SearchField::HealthInventory.shortcut(0x0d, KeyModifiers::NONE),
+            field.shortcut(FocusedField::Primary, 0x0d, KeyModifiers::CTRL),
+            None
+        );
+        assert_eq!(
+            field.shortcut(FocusedField::Primary, 0x1b, KeyModifiers::NONE),
+            None
+        );
+        assert_eq!(
+            SearchField::HealthInventory.shortcut(FocusedField::Primary, 0x0d, KeyModifiers::NONE),
             None
         );
         let pane = Session::start(Source::Demo);
@@ -3852,7 +3936,7 @@ mod tests {
                 frames: pane.frames.clone(),
             }),
             search_field: Some(field),
-            search_field_focused: true,
+            focused_field: Some(FocusedField::Primary),
             ..State::new(move |s| observed.borrow_mut().push(s))
         };
         let enter = |message, repeat: bool| MSG {
@@ -3862,14 +3946,17 @@ mod tests {
             ..Default::default()
         };
         assert!(state.handle(&enter(WM_KEYDOWN, false)));
-        state.search_field_focused = false;
+        state.focused_field = None;
         state.search_field = None;
         assert!(state.handle(&enter(WM_KEYDOWN, true)));
         assert!(state.handle(&enter(WM_CHAR, false)));
         assert!(state.handle(&enter(WM_KEYUP, false)));
         assert_eq!(
             &*actions.borrow(),
-            &[Shortcut::SubmitHealthLogSearch(42, false)]
+            &[Shortcut::SubmitHealthLog(
+                42,
+                LogNavigation::Find { previous: false }
+            )]
         );
         assert!(terminal.try_recv().is_err());
     }
@@ -3900,13 +3987,13 @@ mod tests {
         // A focused native row button still handles Enter.
         assert!(!state.handle(&key(WM_KEYDOWN, 0x0d, 0x1c, false)));
         assert!(!state.handle(&key(WM_KEYUP, 0x0d, 0x1c, false)));
-        state.search_field_focused = true;
+        state.focused_field = Some(FocusedField::Primary);
         assert!(state.handle(&key(WM_KEYDOWN, 0x0d, 0x1c, false)));
         assert!(state.handle(&key(WM_KEYDOWN, 0x0d, 0x1c, true)));
         assert!(state.handle(&key(WM_KEYUP, 0x0d, 0x1c, false)));
         assert!(state.handle(&key(WM_KEYDOWN, 0x1b, 0x01, false)));
         assert!(state.set_drawer_focus(false));
-        assert!(!state.search_field_focused);
+        assert!(state.focused_field.is_none());
         assert!(matches!(terminal.try_recv().unwrap(), Command::Focus(true)));
         state.search_field = None;
         assert!(state.handle(&key(WM_KEYDOWN, 0x1b, 0x01, true)));

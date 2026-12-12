@@ -18,6 +18,12 @@ const INFO: Color = Color::rgb(131, 211, 181);
 
 pub(super) const LINE_CONTEXT: usize = 2;
 
+pub(super) fn next_view_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 pub(super) fn visible_text(text: &str) -> String {
     text.chars()
         .map(|ch| {
@@ -59,6 +65,7 @@ pub(super) fn original_line_index(
 pub(super) fn line_navigation(
     summary: &str,
     summary_id: &str,
+    input_id: &str,
     input: &str,
     enabled: bool,
     on_input: Callback<String>,
@@ -80,6 +87,7 @@ pub(super) fn line_navigation(
                 .children((
                     TextBox::new()
                         .automation_name("Log line number")
+                        .automation_id(input_id)
                         .placeholder_text("Line")
                         .width(82.0)
                         .min_width(0.0)
@@ -145,6 +153,7 @@ fn entry_reference(
 }
 
 pub(super) fn time_navigation(
+    input_id: &str,
     input: &str,
     enabled: bool,
     on_input: Callback<String>,
@@ -156,6 +165,7 @@ pub(super) fn time_navigation(
         .children((
             TextBox::new()
                 .automation_name("Log timestamp")
+                .automation_id(input_id)
                 .placeholder_text("YYYY-MM-DD HH:MM")
                 .min_width(0.0)
                 .is_enabled(enabled)

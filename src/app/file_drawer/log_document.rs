@@ -889,6 +889,7 @@ impl Document {
                                 log_text::line_navigation(
                                     &summary,
                                     "sftp-log-range",
+                                    "sftp-log-line",
                                     &self.line_input,
                                     ready && snapshot.stats.lines != 0,
                                     context.callback(move |text| dispatch(Action::LineInput(text))),
@@ -898,6 +899,7 @@ impl Document {
                             KeyedView::new(
                                 "time-navigation",
                                 log_text::time_navigation(
+                                    "sftp-log-time",
                                     &self.time_input,
                                     ready && snapshot.stats.lines != 0,
                                     context.callback(move |text| dispatch(Action::TimeInput(text))),

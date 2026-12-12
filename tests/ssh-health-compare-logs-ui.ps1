@@ -153,7 +153,7 @@ try {
             (Find-Element "Before 0${dot}After 7${dot}Change +7")
     }
     Set-MessageFilter 'new message'
-    Click-Comparison 'Apply message filter'
+    Submit-LogField 'Filter log messages'
     $null = Wait-Until 'the current filter keeps the count-change ranking' {
         (Find-Element "Messages 1${dash}20 of 24") -and (Find-Element 'new message 23')
     }
@@ -509,7 +509,7 @@ try {
     Set-NativeExpansion 'Message grouping' $true
     $groupPattern = '[0-9]+'
     Set-GroupingRegex $groupPattern
-    Click-Comparison 'Apply message grouping'
+    Submit-LogField 'Grouping regex'
     $null = Wait-Until 'different request IDs group into a frequency change' {
         (Find-Element $groupedCounts) -and (Find-Element 'request * failed') -and
             (Find-Element "Frequency changed${dot}Before 2${dot}After 3${dot}Change +1")

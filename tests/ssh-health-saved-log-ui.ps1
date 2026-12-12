@@ -171,7 +171,7 @@ try {
     }
     $field = Wait-Until 'saved log search field' { Find-Element 'Find in ssh log snapshot' }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('archived event')
-    Submit-LogSearch 'Find in ssh log snapshot'
+    Submit-LogField 'Find in ssh log snapshot'
     $null = Wait-Until 'search reaches both ends of the capture' { Find-Element "Match 1 of 2${dot}line 1" }
     $null = Press-FocusedKey 13
     $null = Wait-Until 'search jumps from the first page to the last match' {
@@ -402,7 +402,7 @@ try {
     }
     $line = Wait-Until 'the retained log line field' { Find-Element 'Log line number' }
     $line.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('1042')
-    Click-Snapshot 'Go to line'
+    Submit-LogField 'Log line number'
     $null = Wait-Until 'the jump accounts for the 1,000 earlier lines' {
         (Find-Element 'Showing line 1042') -and
             (Read-DisplayedHealthLog $window) -like '*1042  retained record 1042*'
@@ -457,7 +457,7 @@ try {
     }
     $value = [System.Windows.Automation.ValuePattern]::Pattern
     (Find-Element 'Log timestamp').GetCurrentPattern($value).SetValue('2026-11-01 01:30:00 -08:00')
-    Click-Snapshot 'Go to time'
+    Submit-LogField 'Log timestamp'
     $null = Wait-Until 'the viewer jumps to the second occurrence of the local hour' {
         (Find-Element 'Showing line 2001') -and (Read-DisplayedHealthLog $window) -like '*2001  *second occurrence*'
     }
