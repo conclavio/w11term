@@ -25,6 +25,7 @@ pub enum CommandAction {
     Run,
     EditProfile,
     Browse,
+    FocusMatch(u64),
     CopyProfileAddress,
 }
 
@@ -384,10 +385,17 @@ enum Mode {
 
 impl Mode {
     fn supports_action(self, action: CommandAction) -> bool {
-        action == CommandAction::Run
-            || matches!(self, Self::Commands(Search::Profiles(_)))
-            || (action == CommandAction::Browse
-                && matches!(self, Self::Commands(Search::Windows | Search::Tabs)))
+        match action {
+            CommandAction::Run => true,
+            CommandAction::Browse => matches!(
+                self,
+                Self::Commands(Search::Windows | Search::Tabs | Search::Profiles(_))
+            ),
+            CommandAction::FocusMatch(_) => self == Self::Commands(Search::Tabs),
+            CommandAction::EditProfile | CommandAction::CopyProfileAddress => {
+                matches!(self, Self::Commands(Search::Profiles(_)))
+            }
+        }
     }
 
     fn has_commands(self) -> bool {
@@ -1933,6 +1941,22 @@ impl TerminalApp {
             return;
         }
         let commands = self.picker_command_rows(picker.mode, &picker.query);
+        if let CommandAction::FocusMatch(pane) = action {
+            let command_palette::CommandId::FocusTab(window, group) = id else {
+                return;
+            };
+            // Recheck both the highlighted tab and the winning pane. A new
+            // folder report can change the match without changing the tab ID.
+            if picker.commands.split_offer(picker.selected) == Some((&id, pane))
+                && commands.preview_pane(&id) == Some(pane)
+            {
+                self.focus_matching_pane(window, group, pane, ctx);
+            } else {
+                self.refresh_open_commands();
+                self.focus_picker_input(0, ctx);
+            }
+            return;
+        }
         if let Some(row) = commands.rows.iter().find(|row| row.id == id && row.enabled) {
             if action == CommandAction::CopyProfileAddress {
                 if picker
@@ -2352,6 +2376,20 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn accept_tab_match(&mut self, ctx: &ComponentContext<Self>) {
+        let Some(picker) = &self.picker else { return };
+        if !matches!(picker.mode, Mode::Commands(Search::Tabs | Search::Windows)) {
+            return;
+        }
+        let action = picker
+            .commands
+            .split_offer(picker.selected)
+            .map_or(CommandAction::Run, |(_, pane)| {
+                CommandAction::FocusMatch(pane)
+            });
+        self.accept_picker(action, ctx);
+    }
+
     pub(super) fn accept_picker(&mut self, action: CommandAction, ctx: &ComponentContext<Self>) {
         if self
             .picker
@@ -2507,14 +2545,35 @@ impl TerminalApp {
             self.focus_picker_input(0, ctx);
             return;
         }
-        if let PlacementTarget::Sibling(PaneDestination { window, .. }) = target {
-            self.close_picker(ctx);
-            self.request_window_result(window, SearchTarget::Pane(pane));
-            return;
+        match target {
+            PlacementTarget::Sibling(PaneDestination { window, group, .. }) => {
+                self.focus_matching_pane(window, group, pane, ctx);
+            }
+            PlacementTarget::Local(id) => self.focus_picker_leaf(id, ctx),
         }
-        let PlacementTarget::Local(id) = target else {
-            return;
-        };
+    }
+
+    fn focus_matching_pane(
+        &mut self,
+        window: u64,
+        group: TabId,
+        pane: u64,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if window != self.registry.window_id() {
+            self.close_picker(ctx);
+            self.request_window_result(window, SearchTarget::Pane { group, pane });
+        } else if let Some(id) = self.tab_for_pane(pane)
+            && self.tabs.group_id(id) == Some(group)
+        {
+            self.focus_picker_leaf(id, ctx);
+        } else {
+            self.refresh_open_commands();
+            self.focus_picker_input(0, ctx);
+        }
+    }
+
+    fn focus_picker_leaf(&mut self, id: TabId, ctx: &ComponentContext<Self>) {
         self.tabs.select(id);
         if matches!(self.tabs.get(id), Some(AppTab { page: Page::Terminal(live), .. }) if live.find.open)
         {

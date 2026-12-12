@@ -208,6 +208,12 @@ mod tests {
     fn tab_search_allows_browsing_but_never_dispatches_a_profile_edit() {
         let tabs = Mode::Commands(Search::Tabs);
         assert!(tabs.supports_action(CommandAction::Browse));
+        assert!(tabs.supports_action(CommandAction::FocusMatch(43)));
+        assert!(!Mode::Commands(Search::Windows).supports_action(CommandAction::FocusMatch(43)));
+        assert!(
+            !Mode::Commands(Search::Profiles(ProfileDestination::Tab))
+                .supports_action(CommandAction::FocusMatch(43))
+        );
         assert!(tabs.supports_action(CommandAction::Run));
         assert!(!tabs.supports_action(CommandAction::EditProfile));
         assert!(!Mode::Focus.supports_action(CommandAction::Browse));

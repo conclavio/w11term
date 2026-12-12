@@ -283,6 +283,7 @@ pub enum Shortcut {
     PickerMove(isize),
     PickerPage(isize),
     PickerAccept,
+    PickerAcceptMatch,
     PickerEditProfile,
     PickerBrowse,
     PickerCopyProfileAddress,
@@ -1752,6 +1753,9 @@ impl State {
                     (PickerStage::Profiles, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerEditProfile
                     }
+                    (PickerStage::WindowsOrTabs, 0x0d) if modifiers() == KeyModifiers::CTRL => {
+                        Shortcut::PickerAcceptMatch
+                    }
                     (PickerStage::Profiles | PickerStage::WindowsOrTabs, 0x73)
                         if modifiers().is_empty() =>
                     {
@@ -2923,6 +2927,11 @@ mod tests {
                 Shortcut::PickerCopyMatch
             ]
         );
+    }
+
+    #[test]
+    fn tab_search_ctrl_enter_focuses_the_match_once_without_changing_enter() {
+        assert_picker_ctrl_enter(PickerStage::WindowsOrTabs, Shortcut::PickerAcceptMatch);
     }
 
     #[test]

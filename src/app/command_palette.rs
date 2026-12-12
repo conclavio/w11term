@@ -387,6 +387,15 @@ impl CommandResults {
         Some(self.tab_panes.get(&(*window, *group))?.preview)
     }
 
+    pub(super) fn split_offer(&self, index: usize) -> Option<(&CommandId, u64)> {
+        let row = self.rows.get(index)?;
+        let CommandId::FocusTab(window, group) = &row.id else {
+            return None;
+        };
+        let panes = self.tab_panes.get(&(*window, *group))?;
+        (row.enabled && panes.changes_focus).then_some((&row.id, panes.preview))
+    }
+
     fn window(
         mut rows: Vec<Row>,
         query: &str,
@@ -626,6 +635,7 @@ pub(super) struct SearchTab {
 struct TabPanes {
     preview: u64,
     count: usize,
+    changes_focus: bool,
 }
 
 type TabConnection<'a> = (u64, [&'a str; 3], Option<String>);
@@ -743,6 +753,7 @@ fn search_tabs(
                     TabPanes {
                         preview,
                         count: panes.len(),
+                        changes_focus: tab.focused != Some(preview),
                     },
                 );
             }
@@ -1876,7 +1887,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "'cockpit matches a literal substring. 'tools' matches a whole word.",
                 r"^cockpit matches the start of a title. ^tab\ 2$ matches the second tab.",
                 "!logs excludes a term. tools | build matches either term.",
-                "Use ssh:here or Window 2 to narrow the search. F4 shows a tab’s panes. Esc returns.",
+                "Use ssh:here or Window 2 to narrow the search. F4 previews panes. Ctrl+Enter focuses the match.",
             ],
         ),
         Search::Windows => (
@@ -2320,7 +2331,7 @@ pub(super) fn view(
     } else {
         View::empty()
     };
-    let copy_address = if mode.is_profiles() {
+    let selection_action = if mode.is_profiles() {
         let row = rows.get(selected);
         let address = row.and_then(|row| row.profile_address(&app.catalog));
         let offered = row.map(|r| r.id.clone());
@@ -2333,6 +2344,17 @@ pub(super) fn view(
                 })
             }),
         )
+    } else if let Some((tab, pane)) = commands.split_offer(selected) {
+        let tab = tab.clone();
+        title_tools::button("Focus matching pane")
+            .grid_column(2)
+            .height(32.0)
+            .width(32.0)
+            .on_click(ctx.callback(move |_| {
+                Message::PaletteChoose(tab.clone(), pane_picker::CommandAction::FocusMatch(pane))
+            }))
+            .content(FontIcon::new().glyph("\u{e72a}"))
+            .tooltip_with(title_tools::below("Focus matching pane · Ctrl+Enter"))
     } else {
         View::empty()
     };
@@ -2365,7 +2387,7 @@ pub(super) fn view(
                 .automation_name(search_label)
                 .on_text_changed(ctx.callback(Message::PickerQuery)),
             help_button,
-            copy_address,
+            selection_action,
             Button::new()
                 .grid_column(3)
                 .style(ButtonStyle::Subtle)
@@ -2987,6 +3009,10 @@ mod tests {
         ]);
         let search = |q: &str| search_tabs(q, 1, None, windows.clone(), &connections, false);
         let id = CommandId::FocusTab(2, 8);
+        assert_eq!(search("Cockpit").split_offer(0), None);
+        assert_eq!(search("/srv/").split_offer(0), None);
+        assert_eq!(search("/var/log").split_offer(0), Some((&id, 80)));
+        assert_eq!(search("logs").split_offer(1), None);
         for (query, preview) in [
             ("", 81),
             ("Cockpit", 81),
@@ -3073,6 +3099,8 @@ mod tests {
         ]);
         let search = |q| search_tabs(q, 1, None, windows.clone(), &connections, true);
         let id = CommandId::FocusTab(2, 2);
+        assert_eq!(search("Build").split_offer(0), Some((&id, 2)));
+        assert_eq!(search("/srv/logs").split_offer(0), Some((&id, 3)));
         assert_eq!(search("Build").preview_pane(&id), Some(2));
         assert_eq!(search("/srv/logs").preview_pane(&id), Some(3));
         let rows = |q| search(q).rows;
