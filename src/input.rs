@@ -270,6 +270,7 @@ pub enum Shortcut {
     PickerSearchHelp,
     PickerPinAction,
     PickerReopenSeparately,
+    PickerForgetClosedItem,
     PickerCancel,
     PickerHistoryOption(HistoryPickerOption),
     PickerSaveHistory,
@@ -1732,6 +1733,11 @@ impl State {
                     (PickerStage::ClosedHistory, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerReopenSeparately
                     }
+                    (PickerStage::ClosedHistory, 0x2e)
+                        if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
+                    {
+                        Shortcut::PickerForgetClosedItem
+                    }
                     (
                         PickerStage::Palette
                         | PickerStage::Profiles
@@ -2740,7 +2746,7 @@ mod tests {
     }
 
     #[test]
-    fn closed_history_ctrl_enter_reopens_separately_and_suppresses_held_enter() {
+    fn removing_one_history_entry_leaves_plain_delete_and_other_searches_alone() {
         let _keys = preserve_keyboard_state();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
@@ -2748,31 +2754,38 @@ mod tests {
             picker: Some(PickerStage::ClosedHistory),
             ..State::new(move |s| seen.borrow_mut().push(s))
         };
-        let enter = |msg, repeat| find_key(msg, 0x0d, 0x1c, repeat);
+        let delete = |msg, repeat| find_key(msg, 0x2e, 0x53, repeat);
         let mut keys = [0; 256];
-        keys[VK_CONTROL.0 as usize] = 0x80;
         unsafe { SetKeyboardState(&keys).unwrap() };
-        assert!(state.handle(&enter(WM_KEYDOWN, false)));
-        state.picker = None;
-        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
-        assert!(state.handle(&enter(WM_KEYDOWN, true)));
-        assert!(state.handle(&enter(WM_KEYUP, false)));
-        state.picker = Some(PickerStage::ClosedHistory);
-        assert!(state.handle(&enter(WM_KEYDOWN, false)));
-        assert!(state.handle(&enter(WM_KEYUP, false)));
-        assert_eq!(
-            *actions.borrow(),
-            [Shortcut::PickerReopenSeparately, Shortcut::PickerAccept]
-        );
+        assert!(!state.handle(&delete(WM_KEYDOWN, false)));
+        assert!(!state.handle(&delete(WM_KEYUP, false)));
+        keys[VK_CONTROL.0 as usize] = 0x80;
+        keys[VK_SHIFT.0 as usize] = 0x80;
+        unsafe { SetKeyboardState(&keys).unwrap() };
+        assert!(state.handle(&delete(WM_KEYDOWN, false)));
+        assert!(state.handle(&delete(WM_KEYDOWN, true)));
+        assert!(state.handle(&delete(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::Profiles);
+        assert!(!state.handle(&delete(WM_KEYDOWN, false)));
+        assert_eq!(*actions.borrow(), [Shortcut::PickerForgetClosedItem]);
+    }
+
+    #[test]
+    fn closed_history_ctrl_enter_reopens_separately_and_suppresses_held_enter() {
+        assert_picker_ctrl_enter(PickerStage::ClosedHistory, Shortcut::PickerReopenSeparately);
     }
 
     #[test]
     fn profile_finder_ctrl_enter_edits_once_and_plain_enter_still_launches() {
+        assert_picker_ctrl_enter(PickerStage::Profiles, Shortcut::PickerEditProfile);
+    }
+
+    fn assert_picker_ctrl_enter(stage: PickerStage, expected: Shortcut) {
         let _keys = preserve_keyboard_state();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
         let mut state = State {
-            picker: Some(PickerStage::Profiles),
+            picker: Some(stage),
             ..State::new(move |s| seen.borrow_mut().push(s))
         };
         let enter = |msg, repeat| find_key(msg, 0x0d, 0x1c, repeat);
@@ -2784,13 +2797,10 @@ mod tests {
         unsafe { SetKeyboardState(&[0; 256]).unwrap() };
         assert!(state.handle(&enter(WM_KEYDOWN, true)));
         assert!(state.handle(&enter(WM_KEYUP, false)));
-        state.picker = Some(PickerStage::Profiles);
+        state.picker = Some(stage);
         assert!(state.handle(&enter(WM_KEYDOWN, false)));
         assert!(state.handle(&enter(WM_KEYUP, false)));
-        assert_eq!(
-            *actions.borrow(),
-            [Shortcut::PickerEditProfile, Shortcut::PickerAccept]
-        );
+        assert_eq!(*actions.borrow(), [expected, Shortcut::PickerAccept]);
     }
 
     #[test]

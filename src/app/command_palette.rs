@@ -2447,7 +2447,7 @@ pub(super) fn view(
     } else {
         View::empty()
     };
-    let reopen_separately =
+    let recovery_actions =
         if matches!(mode, Search::ClosedTabs | Search::ClosedPanes) && !rows.is_empty() {
             let item = app
                 .picker
@@ -2458,13 +2458,29 @@ pub(super) fn view(
             } else {
                 "Reopen in new window"
             };
-            Button::new()
+            let reopen = Button::new()
                 .automation_name(label)
                 .is_enabled(item.is_some())
                 .on_click(ctx.callback(move |_| {
                     item.map_or(Message::ControlIdle, Message::PickerReopenSeparately)
                 }))
-                .content(format!("{label}  Ctrl+Enter"))
+                .content(format!("{label}  Ctrl+Enter"));
+            let forget = title_tools::button("Remove from history")
+                .is_enabled(item.is_some())
+                .on_click(ctx.callback(move |_| {
+                    item.map_or(Message::ControlIdle, Message::PickerForgetClosedItem)
+                }))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e74d}")
+                        .tooltip_with(title_tools::below(
+                            "Remove from history · Ctrl+Shift+Delete",
+                        )),
+                );
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children((reopen, forget))
         } else {
             View::empty()
         };
@@ -2499,7 +2515,7 @@ pub(super) fn view(
             history_controls,
             fuzzy_search_control,
             StackPanel::new().spacing(4.0).keyed_children(results),
-            reopen_separately,
+            recovery_actions,
             pin,
             history_actions,
             running_controls,
