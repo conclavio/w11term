@@ -3834,6 +3834,9 @@ impl server::Handler for Peer {
                 c,
                 b"src/trace.rs:11:1\r\n\x1b]7;file://127.0.0.1/shell%20directory\x1b\\".as_slice(),
             )?;
+            if self.root.join("shell directory/src/chart.PNG").is_file() {
+                s.data(c, b"src/chart.PNG\r\n".as_slice())?;
+            }
         }
         Ok(())
     }

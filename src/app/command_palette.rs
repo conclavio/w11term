@@ -1288,7 +1288,7 @@ impl TerminalApp {
         let frame = live.map(|tab| tab.session.frames.load());
         let document_origin = self.sftp_document_origin();
         for (view, label) in [
-            (DocumentView::Text, "Preview SFTP file…"),
+            (DocumentView::File, "Preview SFTP file…"),
             (DocumentView::Log, "Open SFTP log…"),
         ] {
             rows.push(Row {

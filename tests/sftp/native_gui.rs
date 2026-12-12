@@ -8265,6 +8265,9 @@ async fn native_sftp_file_hint_previews_the_reported_path() {
     let parent = remote.path().join("shell directory/src");
     fs::create_dir_all(&parent).unwrap();
     let path = parent.join("trace.rs");
+    image::RgbaImage::from_pixel(80, 40, image::Rgba([45, 145, 210, 255]))
+        .save_with_format(parent.join("chart.PNG"), image::ImageFormat::Png)
+        .unwrap();
     let source = format!(
         "{}fn at_diagnostic() {{}}\nfn later() {{}}",
         "// before\n".repeat(10)
@@ -8275,6 +8278,10 @@ async fn native_sftp_file_hint_previews_the_reported_path() {
     let state = tempfile::tempdir().unwrap();
     drive_mixed_gui("sftp-file-hint-ui.ps1", &ssh, state.path());
     let wire = fs::read_to_string(trace).unwrap();
+    assert_eq!(
+        wire.matches("OPEN /shell directory/src/chart.PNG").count(),
+        2
+    );
     assert_eq!(
         wire.matches("OPEN /shell directory/src/trace.rs").count(),
         1

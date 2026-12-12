@@ -1,4 +1,5 @@
 use super::*;
+use file_drawer::DocumentView;
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -82,6 +83,9 @@ struct PendingExplore {
 impl HintBackend {
     fn reveal_instruction(&self, target: &Target) -> &'static str {
         match self.resolve(target) {
+            Some(Reveal::Sftp(_, Some(file))) if DocumentView::File.is_image(&file) => {
+                " · R reveal in SFTP · P preview image · L open log"
+            }
             Some(Reveal::Sftp(_, Some(_))) => " · R reveal in SFTP · P preview text · L open log",
             Some(Reveal::Sftp(_, None)) => " · R reveal in SFTP",
             Some(Reveal::Explorer(_)) => " · R reveal in File Explorer",
@@ -384,11 +388,12 @@ impl TerminalApp {
                     let generation = h.frame.connection_generation;
                     let (key, action) = match (vk, name) {
                         (0x50 | 0x4c, Some(file)) => {
-                            let kind = if vk == 0x50 {
-                                file_drawer::PreviewKind::Text(hint.diagnostic_line)
+                            let view = if vk == 0x50 {
+                                DocumentView::File
                             } else {
-                                file_drawer::PreviewKind::Log(hint.diagnostic_line)
+                                DocumentView::Log
                             };
+                            let kind = view.preview(&file, hint.diagnostic_line);
                             (
                                 vk as u8 as char,
                                 FileAction::RevealPreview(pane, generation, dir, file, kind),
@@ -508,6 +513,10 @@ mod tests {
             ""
         );
         assert_eq!(HintBackend::Ssh(None).reveal_instruction(&file), "");
+        assert!(
+            ssh.reveal_instruction(&Target::Path("build/map.PNG".into()))
+                .contains("P preview image")
+        );
         let local = HintBackend::Local(Some(PathBuf::from(r"C:\logs")));
         assert_eq!(
             local.reveal_instruction(&file),

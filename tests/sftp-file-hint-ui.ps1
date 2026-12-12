@@ -5,18 +5,34 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"keyboard_hints":"F8"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"keyboard_hints":"F8","command_palette":"F7"}}')
 $profiles = Join-Path $State 'profiles.json'
 $button = [System.Windows.Automation.ControlType]::Button
 $textPattern = [System.Windows.Automation.TextPattern]::Pattern
 
-function Select-Diagnostic {
+function Select-FileHint([uint32]$Key, [string]$Expected) {
     Press-Key 0x77 # F8
     $null = Wait-Until 'keyboard hints' { (Get-NativeTextLabels) -like 'Type a hint label*' }
-    Press-Key 0x41 # label a
-    $null = Wait-Until 'preview and log actions on the reported path' {
-        (Get-NativeTextLabels) -like 'Enter copy*R reveal in SFTP*P preview text*L open log at line 11*src/trace.rs'
+    Press-Key $Key
+    $null = Wait-Until "file actions for $Expected" {
+        (Get-NativeTextLabels) -like $Expected
     }
+}
+
+function Close-FileDrawer {
+    Invoke-Button (Wait-Until 'close the source folder' { Find-Element 'Close files' $button })
+    $null = Wait-Until 'return to the SSH pane' { !(Find-Element 'Close files' $button) }
+}
+
+function Check-Chart {
+    $null = Wait-Until 'show the remote chart with its original dimensions' {
+        $image = Find-Element 'Image preview of chart.PNG' ([System.Windows.Automation.ControlType]::Image) -Visible
+        $image -and $image.Current.AutomationId -eq 'sftp-preview-image' -and
+            $image.Current.BoundingRectangle.Width -gt 0 -and (Find-Element ('80 ' + [char]0xd7 + ' 40 pixels'))
+    }
+    Invoke-Button (Find-Element 'Close preview' $button)
+    $null = Wait-Until 'close chart' { !(Find-Element 'Close preview' $button) }
+    Close-FileDrawer
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
@@ -27,10 +43,10 @@ try {
     $null = Control @('wait-for-text','--pane',"$($pane.id)",'--timeout','15','src/trace.rs')
     $null = Wait-Until 'measured viewport with the diagnostic' {
         $grid = Control @('get-text','--pane',"$($pane.id)")
-        ($grid.cols -ne 80 -or $grid.rows -ne 24) -and $grid.text.Contains('src/trace.rs')
+        ($grid.cols -ne 80 -or $grid.rows -ne 24) -and $grid.text.Contains('src/chart.PNG')
     }
     $pane = (Control @('list')).sessions[0]
-    Select-Diagnostic
+    Select-FileHint 0x41 'Enter copy*R reveal in SFTP*P preview text*L open log at line 11*src/trace.rs'
     Press-Key 0x50 # P
     $null = Wait-Until 'highlight line eleven with surrounding source' {
         (Find-Element 'Source line 11') -and
@@ -48,6 +64,20 @@ try {
     $null = Wait-Until 'return to the same source line' { Find-Element 'Source line 11' }
     Invoke-Button (Find-Element 'Close preview' $button)
     $null = Wait-Until 'leave the source visible in its SFTP folder' { Find-Element 'trace.rs' $button }
+    Close-FileDrawer
+    Select-FileHint 0x42 'Enter copy*P preview image*src/chart.PNG'
+    Press-Key 0x50 # P
+    Check-Chart
+    Run-PaletteAfterDialog ('Preview SFTP file' + [char]0x2026)
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $line = Wait-Until 'line number for a plain text file' { Find-Element 'Open at line' }
+    $line.GetCurrentPattern($value).SetValue('0')
+    (Find-Element 'Remote file path').GetCurrentPattern($value).SetValue('src/chart.PNG')
+    Invoke-Button (Wait-Until 'image preview ignores a hidden line error' {
+        $open = Find-Element 'Preview image' $button
+        if ($open -and $open.Current.IsEnabled -and !(Find-Element 'Open at line')) { $open }
+    })
+    Check-Chart
     $current = (Control @('list')).sessions | Where-Object id -eq $pane.id
     if (!$current.active -or $current.connection_generation -ne $pane.connection_generation) {
         throw 'Preview replaced the selected SSH connection'

@@ -118,14 +118,26 @@ fn focus_file_input(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentView {
-    Text,
+    File,
     Log,
 }
 
 impl DocumentView {
-    fn preview(self, line: Option<NonZeroUsize>) -> PreviewKind {
+    pub(super) fn is_image(self, path: &str) -> bool {
+        self == Self::File && image_preview_name(path)
+    }
+
+    fn parse_line(self, path: &str, text: &str) -> Result<Option<NonZeroUsize>> {
+        if self.is_image(path) {
+            return Ok(None);
+        }
+        document_line_number(text)
+    }
+
+    pub(super) fn preview(self, path: &str, line: Option<NonZeroUsize>) -> PreviewKind {
         match self {
-            Self::Text => PreviewKind::Text(line),
+            Self::File if self.is_image(path) => PreviewKind::Image,
+            Self::File => PreviewKind::Text(line),
             Self::Log => PreviewKind::Log(line),
         }
     }
@@ -614,9 +626,11 @@ impl EntryDialog {
     fn destination(&self) -> Result<String> {
         let parent = || self.parent.as_deref().context("Missing remote directory");
         match &self.action {
-            EditAction::OpenFile { base, line, .. } => {
+            EditAction::OpenFile {
+                view, base, line, ..
+            } => {
                 let path = document_path(&self.name, base.as_deref())?;
-                document_line_number(line)?;
+                view.parse_line(&path, line)?;
                 Ok(path)
             }
             EditAction::GoToFolder { .. } => {
@@ -2033,7 +2047,10 @@ impl FileDrawer {
         let (title, label, confirm) = match dialog.action {
             EditAction::GoToFolder { .. } => ("Go to folder", "Remote folder path", "Open"),
             EditAction::OpenFile { view, .. } => match view {
-                DocumentView::Text => ("Preview SFTP file", "Remote file path", "Preview file"),
+                DocumentView::File if view.is_image(&dialog.name) => {
+                    ("Preview SFTP file", "Remote file path", "Preview image")
+                }
+                DocumentView::File => ("Preview SFTP file", "Remote file path", "Preview file"),
                 DocumentView::Log => ("Open SFTP log", "Remote log path", "Open log"),
             },
             EditAction::RestoreCopy(_) => (
@@ -2087,7 +2104,7 @@ impl FileDrawer {
                 || {
                     match view {
                         DocumentView::Log => "Enter an absolute path, such as /var/log/syslog.",
-                        DocumentView::Text => "Enter an absolute path, such as /etc/hosts.",
+                        DocumentView::File => "Enter an absolute path, such as /etc/hosts.",
                     }
                     .to_owned()
                 },
@@ -2102,30 +2119,32 @@ impl FileDrawer {
                         .text_wrapping(TextWrapping::Wrap),
                 ),
             );
-            fields.push(KeyedView::new(
-                "document-line",
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(10.0)
-                    .children((
-                        TextBlock::new()
-                            .text("Line number")
-                            .vertical_alignment(VerticalAlignment::Center),
-                        TextBox::new()
-                            .width(164.0)
-                            .automation_name("Open at line")
-                            .placeholder_text(match view {
-                                DocumentView::Log => "Newest page",
-                                DocumentView::Text => "Full file",
-                            })
-                            .text(line)
-                            .on_text_changed(context.callback(move |text| {
-                                Message::Files(FileAction::EditFileLine(
-                                    pane, generation, serial, text,
-                                ))
-                            })),
-                    )),
-            ));
+            if !view.is_image(&dialog.name) {
+                fields.push(KeyedView::new(
+                    "document-line",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(10.0)
+                        .children((
+                            TextBlock::new()
+                                .text("Line number")
+                                .vertical_alignment(VerticalAlignment::Center),
+                            TextBox::new()
+                                .width(164.0)
+                                .automation_name("Open at line")
+                                .placeholder_text(match view {
+                                    DocumentView::Log => "Newest page",
+                                    DocumentView::File => "Full file",
+                                })
+                                .text(line)
+                                .on_text_changed(context.callback(move |text| {
+                                    Message::Files(FileAction::EditFileLine(
+                                        pane, generation, serial, text,
+                                    ))
+                                })),
+                        )),
+                ));
+            }
         }
         if let EditAction::RenameSearch(_, hit) = &dialog.action {
             fields.insert(
@@ -3218,12 +3237,15 @@ impl FileDrawer {
             folder.into(),
             match view {
                 DocumentView::Log => format!("log {path}"),
-                DocumentView::Text => format!("preview {path}"),
+                DocumentView::File => format!("preview {path}"),
             },
             None,
             context,
         )?;
-        self.reveal = Some(RevealTarget::Preview(name.to_owned(), view.preview(line)));
+        self.reveal = Some(RevealTarget::Preview(
+            name.to_owned(),
+            view.preview(name, line),
+        ));
         Ok(())
     }
 
@@ -5089,7 +5111,7 @@ impl TerminalApp {
                                     session,
                                     &path,
                                     view,
-                                    document_line_number(&line)?,
+                                    view.parse_line(&path, &line)?,
                                     context,
                                 );
                             }
@@ -6437,8 +6459,27 @@ mod tests {
     }
 
     #[test]
+    fn file_preview_ignores_hidden_line_numbers_only_for_supported_images() {
+        let file = DocumentView::File;
+        let line = NonZeroUsize::new(5);
+        for name in ["chart.PNG", "/tmp/二.jpg", "a b.Jpeg", "/tmp/test.GIF"] {
+            assert_eq!(file.preview(name, line), PreviewKind::Image);
+            assert_eq!(file.parse_line(name, "0").unwrap(), None);
+            assert_eq!(
+                DocumentView::Log.preview(name, line),
+                PreviewKind::Log(line)
+            );
+            assert!(DocumentView::Log.parse_line(name, "0").is_err());
+        }
+        for name in ["chart.PNG.txt", "/tmp.jpg/log", "image.svg", "foo"] {
+            assert_eq!(file.preview(name, line), PreviewKind::Text(line));
+            assert!(file.parse_line(name, "0").is_err());
+        }
+    }
+
+    #[test]
     fn open_document_from_terminal_can_cancel_and_rejects_a_changed_listing() {
-        for view in [DocumentView::Text, DocumentView::Log] {
+        for view in [DocumentView::File, DocumentView::Log] {
             let mut drawer = FileDrawer::default();
             let start = |drawer: &mut FileDrawer| {
                 drawer.show_entry_dialog(
