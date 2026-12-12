@@ -152,6 +152,8 @@ Type an abbreviation such as `fltnrth` for **Fleet North**, or combine it with a
 
 Click the pencil beside a result or press **Ctrl+Enter** on the highlighted profile to edit it without opening a session. The finder returns to any unsaved SSH or local profile draft already open in this window. If the SSH address changed on disk while the finder was open, review the refreshed result and choose again.
 
+In **Settings → Keyboard**, assign shortcuts to **Find profile…**, **Open profile in new window…**, **Find profile to split right…** or **Find profile to split below…**. All four start unassigned. The split shortcuts work from a terminal pane. The tab and window shortcuts also work from Settings and other utility tabs.
+
 Choose **+ → Open profile in new window…** or use the same command in the palette to start a fresh SSH login or local shell in another window. The new window uses the profile’s saved placement when available. Both windows appear in **Find window…**, and the source window keeps its tabs and sessions.
 
 To reorder the selected tab, drag it or use **Move tab left** or **Move tab right** in **More** or the command palette. Both actions can be assigned shortcuts under **Settings → Keyboard**. Moving a tab keeps the same pane focused. Numbered tab shortcuts follow the new order. Closing a tab closes its panes, and closing the last tab closes the window. Each visible pane renders independently. Background sessions continue receiving output.

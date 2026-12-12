@@ -455,7 +455,11 @@ fn menu_rows(items: Vec<MenuItem>, profiles: bool, rows: &mut Vec<Row>) {
                 {
                     continue;
                 }
-                let id = if profiles {
+                let id = if profiles && key == "find-profile".into() {
+                    CommandId::Shortcut(Shortcut::FindProfile)
+                } else if profiles && key == "window-profile".into() {
+                    CommandId::Shortcut(Shortcut::OpenProfileInNewWindow)
+                } else if profiles {
                     CommandId::Profile(label.clone())
                 } else {
                     menu_shortcut(tab_menu_message(label.clone()))
@@ -468,8 +472,6 @@ fn menu_rows(items: Vec<MenuItem>, profiles: bool, rows: &mut Vec<Row>) {
                     CommandId::Profile(_)
                         if key != "new-profile".into()
                             && key != "quick-connect".into()
-                            && key != "find-profile".into()
-                            && key != "window-profile".into()
                             && key != "lab".into() =>
                     {
                         (format!("New tab with {label}"), String::new())
@@ -2646,8 +2648,34 @@ mod tests {
         assert_eq!(commands[0].label, WINDOW_PROFILE_LABEL);
         assert_eq!(
             commands[0].id,
-            CommandId::Profile(WINDOW_PROFILE_LABEL.into())
+            CommandId::Shortcut(Shortcut::OpenProfileInNewWindow)
         );
+    }
+
+    #[test]
+    fn profile_finder_shortcuts_keep_profile_names_and_menu_actions_distinct() {
+        let mut rows = Vec::new();
+        let ssh = format!("{FIND_PROFILE_LABEL}    ops@example:22");
+        let find = format!("{FIND_PROFILE_LABEL}    F13");
+        assert_eq!(profile_menu_shortcut(&ssh), None);
+        assert_eq!(profile_menu_shortcut(&find), Some(Shortcut::FindProfile));
+        assert_eq!(
+            profile_menu_shortcut(&format!("{WINDOW_PROFILE_LABEL}    Ctrl+Shift+G")),
+            Some(Shortcut::OpenProfileInNewWindow)
+        );
+        menu_rows(
+            vec![
+                MenuItem::item("find-profile", find),
+                MenuItem::item("profile:find", &ssh),
+            ],
+            true,
+            &mut rows,
+        );
+        assert_eq!(rows[0].id, CommandId::Shortcut(Shortcut::FindProfile));
+        assert_eq!(rows[0].label, FIND_PROFILE_LABEL);
+        assert_eq!(rows[0].chord, "F13");
+        assert_eq!(rows[1].id, CommandId::Profile(ssh));
+        assert!(rows[1].chord.is_empty());
     }
 
     #[test]

@@ -43,6 +43,10 @@ pub enum Action {
     FindTab,
     FindWindow,
     FindWorkspace,
+    FindProfile,
+    OpenProfileInNewWindow,
+    FindProfileSplitRight,
+    FindProfileSplitBelow,
     FindClosedTab,
     FindCommandHistory,
     Find,
@@ -209,6 +213,28 @@ pub const BINDINGS: &[Binding] = &[
         0,
         Mods::NONE,
     ),
+    Binding::new(FindProfile, "find_profile", "Find profile…", 0, Mods::NONE),
+    Binding::new(
+        OpenProfileInNewWindow,
+        "open_profile_in_new_window",
+        "Open profile in new window…",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FindProfileSplitRight,
+        "find_profile_split_right",
+        "Find profile to split right…",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FindProfileSplitBelow,
+        "find_profile_split_below",
+        "Find profile to split below…",
+        0,
+        Mods::NONE,
+    ),
     Binding::new(
         FindClosedTab,
         "find_closed_tab",
@@ -349,6 +375,8 @@ impl Action {
                 | SwapPaneDown
                 | SplitRight
                 | SplitBelow
+                | FindProfileSplitRight
+                | FindProfileSplitBelow
                 | SplitRightInCurrentDirectory
                 | SplitBelowInCurrentDirectory
                 | NewTabInCurrentDirectory
@@ -698,6 +726,27 @@ mod tests {
                 Some(FindAllPanes)
             );
         }
+    }
+
+    #[test]
+    fn profile_finders_are_opt_in_and_only_splits_require_a_terminal() {
+        let json = r#"{"find_profile":"F13","find_profile_split_below":"F16","find_profile_split_right":"F15","open_profile_in_new_window":"F14"}"#;
+        let shortcuts: Shortcuts = serde_json::from_str(json).unwrap();
+        let map = shortcuts.keymap().unwrap();
+        for (action, key, global) in [
+            (FindProfile, 0x7c, true),
+            (OpenProfileInNewWindow, 0x7d, true),
+            (FindProfileSplitRight, 0x7e, false),
+            (FindProfileSplitBelow, 0x7f, false),
+        ] {
+            assert_eq!(Shortcuts::default().get(action.binding()), None);
+            assert_eq!(map.resolve(key, Mods::NONE, true, false), Some(action));
+            assert_eq!(
+                map.resolve(key, Mods::NONE, false, false),
+                global.then_some(action)
+            );
+        }
+        assert_eq!(serde_json::to_string(&shortcuts).unwrap(), json);
     }
 
     #[test]

@@ -1127,17 +1127,15 @@ impl TerminalApp {
         self.start_picker(Mode::Commands(command_palette::Search::CommandHistory), ctx);
     }
 
-    pub(super) fn open_profile_search(&mut self, axis: Option<Axis>, ctx: &ComponentContext<Self>) {
-        let destination = match axis {
-            None => command_palette::ProfileDestination::Tab,
-            Some(axis) => {
-                let Some(origin) = self.move_source() else {
-                    return;
-                };
-                command_palette::ProfileDestination::Split { axis, origin }
-            }
-        };
-        self.start_profile_search(destination, ctx);
+    pub(super) fn open_split_profile_search(&mut self, axis: Axis, ctx: &ComponentContext<Self>) {
+        if let Some(origin) = self.move_source() {
+            self.start_profile_search(
+                command_palette::ProfileDestination::Split { axis, origin },
+                ctx,
+            );
+        } else if self.picker.is_none() {
+            self.keyboard.set_picker(None);
+        }
     }
 
     pub(super) fn start_profile_search(
@@ -1145,14 +1143,10 @@ impl TerminalApp {
         destination: command_palette::ProfileDestination,
         ctx: &ComponentContext<Self>,
     ) {
-        if self.picker.is_some() {
-            return;
-        }
         self.start_picker(
             Mode::Commands(command_palette::Search::Profiles(destination)),
             ctx,
         );
-        self.restore_picker_focus_after_menu(ctx);
     }
 
     pub(super) fn open_bookmark_search(

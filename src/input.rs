@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc;
 use w11term::{
     interaction::{Interaction, TabSwitcherMode},
-    pane_layout::Direction,
+    pane_layout::{Axis, Direction},
     session::Command,
     shortcuts::{Action, KeyMap, Shortcuts},
     terminal::{FrameStore, KeyDetails, KeypadKey},
@@ -256,6 +256,9 @@ pub enum Shortcut {
     FindTab,
     FindWindow,
     FindWorkspace,
+    FindProfile,
+    OpenProfileInNewWindow,
+    FindProfileSplit(Axis),
     FindClosedTab,
     FindCommandHistory,
     FindAllPanes,
@@ -1995,6 +1998,9 @@ impl State {
                             | Shortcut::FindTab
                             | Shortcut::FindWindow
                             | Shortcut::FindWorkspace
+                            | Shortcut::FindProfile
+                            | Shortcut::OpenProfileInNewWindow
+                            | Shortcut::FindProfileSplit(_)
                             | Shortcut::FindClosedTab
                             | Shortcut::FindCommandHistory
                             | Shortcut::FindAllPanes
@@ -2003,6 +2009,9 @@ impl State {
                         self.picker = Some(match shortcut {
                             Shortcut::FindCommandHistory => PickerStage::CommandHistory,
                             Shortcut::FindClosedTab => PickerStage::ClosedTabs,
+                            Shortcut::FindProfile
+                            | Shortcut::OpenProfileInNewWindow
+                            | Shortcut::FindProfileSplit(_) => PickerStage::Profiles,
                             Shortcut::CommandPalette => PickerStage::Palette,
                             Shortcut::PanePicker | Shortcut::MovePaneToExistingTab => {
                                 PickerStage::PaneSearch
@@ -2369,6 +2378,10 @@ impl From<Action> for Shortcut {
             Action::FindTab => Self::FindTab,
             Action::FindWindow => Self::FindWindow,
             Action::FindWorkspace => Self::FindWorkspace,
+            Action::FindProfile => Self::FindProfile,
+            Action::OpenProfileInNewWindow => Self::OpenProfileInNewWindow,
+            Action::FindProfileSplitRight => Self::FindProfileSplit(Axis::Columns),
+            Action::FindProfileSplitBelow => Self::FindProfileSplit(Axis::Rows),
             Action::FindClosedTab => Self::FindClosedTab,
             Action::FindCommandHistory => Self::FindCommandHistory,
             Action::Find => Self::Find,
@@ -2680,6 +2693,45 @@ mod tests {
         let mut original = RestoreKeys([0; 256]);
         unsafe { GetKeyboardState(&mut original.0).unwrap() };
         original
+    }
+
+    #[test]
+    fn profile_shortcuts_route_enter_to_the_finder_before_the_editor_mounts() {
+        let _scope = WindowScope::default().enter();
+        let _keys = preserve_keyboard_state();
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let pane = Session::start(Source::Demo);
+        for action in [
+            Action::FindProfile,
+            Action::OpenProfileInNewWindow,
+            Action::FindProfileSplitRight,
+            Action::FindProfileSplitBelow,
+        ] {
+            let mut bindings = Shortcuts::default();
+            bindings.set(action, Some("F2".parse().unwrap())).unwrap();
+            let (sender, mut input) = mpsc::unbounded_channel();
+            let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+            let seen = actions.clone();
+            let mut state = State {
+                target: Some(Target {
+                    sender,
+                    frames: pane.frames.clone(),
+                }),
+                keymap: bindings.keymap().unwrap(),
+                ..State::new(move |s| seen.borrow_mut().push(s))
+            };
+            assert!(state.handle(&find_key(WM_KEYDOWN, 0x71, 0x3c, false)));
+            assert!(state.handle(&find_key(WM_KEYDOWN, 0x71, 0x3c, true)));
+            assert!(state.handle(&find_key(WM_KEYUP, 0x71, 0x3c, false)));
+            assert!(state.picker == Some(PickerStage::Profiles));
+            assert!(state.handle(&find_key(WM_KEYDOWN, 0x0d, 0x1c, false)));
+            assert!(state.handle(&find_key(WM_KEYUP, 0x0d, 0x1c, false)));
+            assert_eq!(
+                *actions.borrow(),
+                [Shortcut::from(action), Shortcut::PickerAccept]
+            );
+            assert!(input.try_recv().is_err());
+        }
     }
 
     #[test]

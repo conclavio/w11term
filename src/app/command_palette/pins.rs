@@ -26,6 +26,19 @@ impl Row {
         let action = match &self.id {
             CommandId::Menu(label) => return Some((Kind::Menu, label)),
             CommandId::Profile(label) => return Some((Kind::Profile, label)),
+            // Keep pins saved before the profile finders became remappable.
+            CommandId::Shortcut(Shortcut::FindProfile) => {
+                return Some((Kind::Profile, FIND_PROFILE_LABEL));
+            }
+            CommandId::Shortcut(Shortcut::OpenProfileInNewWindow) => {
+                return Some((Kind::Profile, WINDOW_PROFILE_LABEL));
+            }
+            CommandId::Shortcut(Shortcut::FindProfileSplit(Axis::Columns)) => {
+                return Some((Kind::Menu, SPLIT_RIGHT_PROFILE_LABEL));
+            }
+            CommandId::Shortcut(Shortcut::FindProfileSplit(Axis::Rows)) => {
+                return Some((Kind::Menu, SPLIT_BELOW_PROFILE_LABEL));
+            }
             CommandId::UnavailablePin(entry) => return Some(entry.identity()),
             CommandId::Shortcut(shortcut)
             | CommandId::PaneFind(_, shortcut)
@@ -219,6 +232,41 @@ mod tests {
                 label: "Rename pane…".into(),
             }],
             error: None,
+        }
+    }
+
+    #[test]
+    fn saved_profile_finder_pins_resolve_after_remapping() {
+        for (shortcut, kind, label) in [
+            (Shortcut::FindProfile, Kind::Profile, FIND_PROFILE_LABEL),
+            (
+                Shortcut::OpenProfileInNewWindow,
+                Kind::Profile,
+                WINDOW_PROFILE_LABEL,
+            ),
+            (
+                Shortcut::FindProfileSplit(Axis::Columns),
+                Kind::Menu,
+                SPLIT_RIGHT_PROFILE_LABEL,
+            ),
+            (
+                Shortcut::FindProfileSplit(Axis::Rows),
+                Kind::Menu,
+                SPLIT_BELOW_PROFILE_LABEL,
+            ),
+        ] {
+            let row = Row {
+                id: CommandId::Shortcut(shortcut),
+                label: label.into(),
+                chord: "F13".into(),
+                enabled: true,
+            };
+            let entry = Entry {
+                kind,
+                key: label.into(),
+                label: label.into(),
+            };
+            assert_eq!(unique_match(&[row], &entry), Some(0));
         }
     }
 

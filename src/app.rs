@@ -1189,8 +1189,12 @@ fn tab_menu_message(label: String) -> Message {
         "Cancel command notification" => Message::Attention(attention::Action::WatchCommand(false)),
         "Split right" => Message::SplitPane(Axis::Columns, None),
         "Split below" => Message::SplitPane(Axis::Rows, None),
-        command_palette::SPLIT_RIGHT_PROFILE_LABEL => Message::FindSplitProfile(Axis::Columns),
-        command_palette::SPLIT_BELOW_PROFILE_LABEL => Message::FindSplitProfile(Axis::Rows),
+        command_palette::SPLIT_RIGHT_PROFILE_LABEL => {
+            Message::Shortcut(Shortcut::FindProfileSplit(Axis::Columns))
+        }
+        command_palette::SPLIT_BELOW_PROFILE_LABEL => {
+            Message::Shortcut(Shortcut::FindProfileSplit(Axis::Rows))
+        }
         "Split right in current directory" => {
             Message::Shortcut(Shortcut::SplitRightInCurrentDirectory)
         }
@@ -1596,7 +1600,6 @@ pub enum Message {
     HintRevealed(Arc<()>, Result<(), String>),
     AccessibleSelection(crate::accessibility::SelectionRequest),
     SplitPane(Axis, Option<String>),
-    FindSplitProfile(Axis),
     OpenInDirectory(directory_split::Destination, directory_split::Origin),
     SplitOnSshConnection(Axis, directory_split::SharedSshOrigin),
     OpenExplorer(directory_split::Origin),
@@ -1881,6 +1884,20 @@ fn source_label(source: &Source) -> String {
 
 fn profile_label(name: &str, ssh: &SshOptions) -> String {
     format!("{name}    {}@{}:{}", ssh.user, ssh.host, ssh.port)
+}
+
+// The native + flyout returns the full label. Saved SSH profiles also use
+// four spaces before their address, so only strip a real shortcut suffix.
+fn profile_menu_shortcut(label: &str) -> Option<Shortcut> {
+    let command = label
+        .rsplit_once("    ")
+        .filter(|(_, suffix)| suffix.parse::<w11term::shortcuts::Chord>().is_ok())
+        .map_or(label, |(command, _)| command);
+    match command {
+        command_palette::FIND_PROFILE_LABEL => Some(Shortcut::FindProfile),
+        command_palette::WINDOW_PROFILE_LABEL => Some(Shortcut::OpenProfileInNewWindow),
+        _ => None,
+    }
 }
 
 impl TerminalApp {
@@ -4422,6 +4439,7 @@ impl TerminalApp {
                     shortcut @ (Shortcut::PanePicker
                     | Shortcut::FindTab
                     | Shortcut::FindWindow
+                    | Shortcut::FindProfileSplit(_)
                     | Shortcut::FindClosedTab
                     | Shortcut::FindCommandHistory
                     | Shortcut::FindAllPanes
@@ -4709,8 +4727,16 @@ impl TerminalApp {
 
     fn profile_items(&self) -> Vec<MenuItem> {
         let mut menu = vec![
-            MenuItem::item("find-profile", command_palette::FIND_PROFILE_LABEL),
-            MenuItem::item("window-profile", command_palette::WINDOW_PROFILE_LABEL),
+            self.binding_menu(
+                "find-profile",
+                command_palette::FIND_PROFILE_LABEL,
+                KeyAction::FindProfile,
+            ),
+            self.binding_menu(
+                "window-profile",
+                command_palette::WINDOW_PROFILE_LABEL,
+                KeyAction::OpenProfileInNewWindow,
+            ),
             MenuItem::separator("profile-search-end"),
         ];
         let profile_item = |name: &String| {
@@ -5077,14 +5103,16 @@ impl TerminalApp {
         [
             self.binding_menu("split-right", "Split right", KeyAction::SplitRight),
             self.binding_menu("split-below", "Split below", KeyAction::SplitBelow),
-            command_menu_item(
+            self.binding_menu_enabled(
                 "find-profile-split-right",
                 command_palette::SPLIT_RIGHT_PROFILE_LABEL,
+                KeyAction::FindProfileSplitRight,
                 can_choose,
             ),
-            command_menu_item(
+            self.binding_menu_enabled(
                 "find-profile-split-below",
                 command_palette::SPLIT_BELOW_PROFILE_LABEL,
+                KeyAction::FindProfileSplitBelow,
                 can_choose,
             ),
         ]
@@ -7401,7 +7429,6 @@ impl Component for TerminalApp {
                 }
             }
             Message::SplitPane(axis, profile) => self.split_pane(axis, profile, context),
-            Message::FindSplitProfile(axis) => self.open_profile_search(Some(axis), context),
             Message::OpenInDirectory(destination, origin) => {
                 self.open_in_directory(destination, origin, context)
             }
@@ -7479,6 +7506,13 @@ impl Component for TerminalApp {
                 Shortcut::FindTab => self.open_tab_search(context),
                 Shortcut::FindWindow => self.open_window_picker(context),
                 Shortcut::FindWorkspace => self.open_workspace_search(context),
+                Shortcut::FindProfile => {
+                    self.start_profile_search(command_palette::ProfileDestination::Tab, context)
+                }
+                Shortcut::OpenProfileInNewWindow => {
+                    self.start_profile_search(command_palette::ProfileDestination::Window, context)
+                }
+                Shortcut::FindProfileSplit(axis) => self.open_split_profile_search(axis, context),
                 Shortcut::FindClosedTab => self.open_closed_tab_search(context),
                 Shortcut::FindCommandHistory => self.open_window_command_history(context),
                 Shortcut::FindAllPanes => self.open_text_picker(context),
@@ -7681,10 +7715,8 @@ impl Component for TerminalApp {
                 }
             },
             Message::ProfileMenu(label) => {
-                if label == command_palette::FIND_PROFILE_LABEL {
-                    self.open_profile_search(None, context);
-                } else if label == command_palette::WINDOW_PROFILE_LABEL {
-                    self.start_profile_search(command_palette::ProfileDestination::Window, context);
+                if let Some(shortcut) = profile_menu_shortcut(&label) {
+                    self.open_picker_from_menu(shortcut, context);
                 } else if label == NEW_PROFILE {
                     self.utility(false, context);
                 } else if label == quick_connect::LABEL {
