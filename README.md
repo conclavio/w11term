@@ -146,6 +146,8 @@ In **Find pane** or **Move pane**, search by a folder reported by an SSH, PowerS
 
 Start a **Find pane** or **Move pane** search with `ssh:here` to show only panes sharing the current SSH login, including those in other tabs and windows. A second login to the same host stays separate. Try `ssh:here logs` or `ssh:here Window 2`. The list updates as shells join or leave the connection. To search for the literal text instead, use `'ssh:here`.
 
+Use `is:watched` to list panes waiting for a matching line, output, silence or command completion. The picker shows each one-shot watch and updates as watches fire or are canceled. Try `is:watched quiet`, `is:watched Tab 2` or `ssh:here is:watched`. To search for the literal text, use `'is:watched`.
+
 Choose **More → Find in all panes…** to search terminal text across tabs and splits in every window in the same w11term instance. Type a word or phrase to see each matching pane, its match count and an excerpt from the first match. Results in other windows show their window number. The search includes retained scrollback and words split across soft wraps. In an alternate-screen application it searches the current screen. Use Up and Down to choose a pane. Enter brings its window forward and opens its Find bar at the displayed match, where you can step through the other occurrences. Escape returns to your original pane and scroll position. You can assign **Find in all panes** a shortcut under **Settings → Keyboard**.
 
 Press **F3** or **Shift+F3** to preview the next or previous match in the highlighted pane. The excerpt and position update without scrolling the terminal. Navigation wraps at either end. Press **Enter** to open that exact occurrence.

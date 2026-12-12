@@ -35,7 +35,7 @@ pub(crate) use inbox::display_field;
 pub use inbox::{Inbox, InboxWake, NoticeTarget, SshLoginResult};
 pub use kitty_notification::{NotificationChoice, NotificationResponse};
 pub use output_watch::MatchWatch;
-pub use output_watch::{OutputTrigger, OutputWatch};
+pub use output_watch::{OutputTrigger, OutputWatch, PaneWatches};
 pub use running_output::RunningOutputResult;
 pub(crate) use ssh_attempt::{AttemptGuard, RetryWait, SshConnectionSnapshot};
 pub use ssh_attempt::{
@@ -397,7 +397,7 @@ impl State {
         if previous != self.watch_state()
             && let Some((_, _, inbox)) = &self.inbox
         {
-            inbox.refresh();
+            inbox.watches_changed();
         }
     }
 }
@@ -1037,7 +1037,11 @@ impl Events {
                 .send(Err("shell connection changed before command completion"));
         }
         state.command_watch = generation.map(CommandWatch::new);
-        state.refresh_watch(previous);
+        if (previous.is_some() || generation.is_some())
+            && let Some((_, _, inbox)) = &state.inbox
+        {
+            inbox.watches_changed();
+        }
     }
 
     pub(crate) fn reset_command_watch(&self) {
@@ -1225,6 +1229,7 @@ impl Events {
             Some(ManualCommandWatch::CurrentOrNext) => true,
             None => false,
         };
+        state.refresh_watch(previous);
         if manual || automatic {
             let data = if automatic {
                 serde_json::json!({"exit_code":exit_code,"duration_ms":elapsed.as_millis() as u64})
@@ -1232,8 +1237,6 @@ impl Events {
                 serde_json::json!({"exit_code":exit_code})
             };
             self.append(state, "command-finished", data, command);
-        } else {
-            state.refresh_watch(previous);
         }
     }
 

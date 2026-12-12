@@ -6325,6 +6325,10 @@ impl Component for TerminalApp {
                 self.update_windows_text_size(scale, context);
             }
             let wake = self.inbox.acknowledge_wake();
+            if wake.watches_changed {
+                self.publish_pane_search_entries();
+                self.refresh_window_pane_search(context);
+            }
             if wake.flash_taskbar
                 && let Some(hwnd) = self.keyboard.hwnd()
             {

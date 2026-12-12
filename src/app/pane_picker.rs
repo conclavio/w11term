@@ -3,6 +3,7 @@ use command_palette::{CommandResults, Search};
 use file_drawer::find::saved::PickerEntries as SftpSearchEntries;
 use file_drawer::folder_picker::{Folders as SftpFolders, Scope as SftpFolderScope};
 use tab_windows::{PaneDestination, SearchScope, SearchTarget};
+use w11term::events::{OutputTrigger, PaneWatches};
 use w11term::terminal::{BookmarkEntry, BookmarkScreen, FrameStore, Snapshot};
 mod open_panes;
 mod open_tabs;
@@ -193,6 +194,7 @@ fn preview_summary(frame: &Snapshot) -> String {
 #[derive(Clone, PartialEq, Eq)]
 struct Choice {
     read_only: bool,
+    watches: PaneWatches,
     pane: u64,
     group: TabId,
     pane_name: Option<String>,
@@ -211,6 +213,22 @@ struct Choice {
 }
 
 impl Choice {
+    fn watch_labels(&self) -> impl Iterator<Item = &str> {
+        [
+            self.watches.matching_line.then_some("Matching line"),
+            self.watches.command.then_some("Command finish"),
+            self.watches.output.map(|output| match output {
+                OutputTrigger::NextOutput => "Next output",
+                OutputTrigger::QuietSeconds(10) => "Quiet 10s",
+                OutputTrigger::QuietSeconds(60) => "Quiet 1m",
+                OutputTrigger::QuietSeconds(300) => "Quiet 5m",
+                OutputTrigger::QuietSeconds(_) => "Quiet",
+            }),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     fn name_fields(&self) -> [&str; 6] {
         [
             &self.title,
@@ -256,6 +274,7 @@ impl Choice {
         if self.read_only {
             fields.push("Read-only");
         }
+        fields.extend(self.watch_labels());
         for text in self
             .directory
             .iter()
@@ -433,6 +452,7 @@ impl Mode {
 }
 
 struct PaneQuery {
+    watched: bool,
     positions: command_palette::query::Positions,
     needle: String,
     terms: Option<command_palette::query::Query>,
@@ -455,6 +475,17 @@ pub(super) fn current_login_terms(text: &str) -> Option<&str> {
 }
 
 impl PaneQuery {
+    fn watch_terms(mode: Mode, text: &str) -> Option<&str> {
+        if !matches!(mode, Mode::Focus | Mode::Destination { .. }) {
+            return None;
+        }
+        let text = text.trim_start();
+        let (first, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        first
+            .eq_ignore_ascii_case("is:watched")
+            .then(|| rest.trim_start())
+    }
+
     fn on_current_login(mode: Mode, text: &str) -> Option<&str> {
         if !matches!(
             mode,
@@ -467,6 +498,8 @@ impl PaneQuery {
 
     fn new(mode: Mode, text: &str) -> Option<Self> {
         use command_palette::query::{Positions, Query, SearchLevel};
+        let watches = Self::watch_terms(mode, text);
+        let text = watches.unwrap_or(text);
         let (positions, needle, terms) = match mode {
             Mode::Focus | Mode::Destination { .. } => {
                 let (positions, needle, terms) = Query::by_position(text, SearchLevel::Pane)?;
@@ -485,6 +518,7 @@ impl PaneQuery {
             _ => (Positions::default(), text.trim().to_lowercase(), None),
         };
         Some(Self {
+            watched: watches.is_some(),
             positions,
             needle,
             terms,
@@ -691,6 +725,9 @@ impl Picker {
         let mut matches: Vec<_> = choices
             .into_iter()
             .filter_map(|mut choice| {
+                if query.watched && choice.watches == PaneWatches::default() {
+                    return None;
+                }
                 if query
                     .positions
                     .tab
@@ -711,6 +748,12 @@ impl Picker {
                         let fields = names
                             .into_iter()
                             .map(|name| (name, name != choice.destination))
+                            .chain(
+                                choice
+                                    .watch_labels()
+                                    .filter(|_| query.watched)
+                                    .map(|label| (label, false)),
+                            )
                             .chain([
                                 (choice.destination.as_str(), false),
                                 (tab_number.as_str(), false),
@@ -909,13 +952,13 @@ impl Picker {
             (
                 "destination pane",
                 "Destination pane search syntax",
-                "Start with ssh:here for this login. Window 2 Tab 3 Pane 1 selects an exact destination.",
+                "Start with ssh:here for this login or is:watched for active alerts. Try Window 2 Tab 3 Pane 1.",
             )
         } else {
             (
                 "pane",
                 "Pane search syntax",
-                "Start with ssh:here for this SSH login. Window 2 Tab 3 Pane 1 filters by position.",
+                "Start with ssh:here for this login or is:watched for active alerts. Try Window 2 Tab 3 Pane 1.",
             )
         };
         let help_button = command_palette::search_help_button(
@@ -1160,6 +1203,11 @@ impl TerminalApp {
                         choices.push(SearchPane {
                             choice: Choice {
                                 read_only: live.read_only.get(),
+                                watches: if roster.is_none() {
+                                    live.session.events.pane_watches()
+                                } else {
+                                    PaneWatches::default()
+                                },
                                 pane_name: live.pane_name.as_ref().map(|n| n.as_str().to_owned()),
                                 tab_title: self.tabs.title_for(leaf).map(|t| t.as_str().to_owned()),
                                 pane: pane_id,
@@ -2664,6 +2712,7 @@ impl TerminalApp {
         if self.picker.as_ref().is_some_and(|picker| {
             picker.open_panes.is_some()
                 || PaneQuery::on_current_login(picker.mode, &picker.query).is_some()
+                || PaneQuery::watch_terms(picker.mode, &picker.query).is_some()
                 || picker
                     .matches
                     .iter()
@@ -2854,6 +2903,7 @@ mod tests {
     pub(super) fn row(pane: u64, title: &str, label: &str, destination: &str) -> Choice {
         Choice {
             read_only: false,
+            watches: PaneWatches::default(),
             pane,
             group: pane,
             pane_name: None,
@@ -2912,6 +2962,39 @@ mod tests {
         }
         assert_eq!(scope(Mode::HostRoster(1), "ssh:here"), None);
         assert_eq!(scope(Mode::Text, "ssh:here"), None);
+    }
+
+    #[test]
+    fn watched_pane_filter_uses_real_watches_and_keeps_position_and_profile_terms() {
+        let plain = row(1, "is:watched", "test", "admin@ops");
+        let mut ssh = row(2, "Logs", "west", "root@ops");
+        ssh.tab_number = 2;
+        ssh.watches = PaneWatches {
+            output: Some(OutputTrigger::QuietSeconds(60)),
+            command: true,
+            matching_line: true,
+        };
+        let mut local = row(3, "Windows PowerShell", "local", "powershell");
+        local.watches.output = Some(OutputTrigger::NextOutput);
+        let ids = |query| {
+            Picker::filter(
+                vec![plain.clone(), ssh.clone(), local.clone()],
+                &PaneQuery::new(Mode::Focus, query).unwrap(),
+            )
+            .iter()
+            .map(|choice| choice.pane)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(" IS:WATCHED  "), [2, 3]);
+        assert_eq!(ids("is:watched Tab 2 west"), [2]);
+        assert_eq!(ids("is:watched quiet"), [2]);
+        assert_eq!(ids("is:watched output"), [3]);
+        assert_eq!(ids("'is:watched"), [1]);
+        assert!(PaneQuery::watch_terms(Mode::HostRoster(1), "is:watched").is_none());
+        assert!(PaneQuery::watch_terms(Mode::Focus, "is:watched-more").is_none());
+        for label in ["Matching line", "Command finish", "Quiet 1m"] {
+            assert!(ssh.caption().contains(label));
+        }
     }
 
     #[test]

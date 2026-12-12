@@ -10,6 +10,14 @@ pub enum OutputTrigger {
     QuietSeconds(u32),
 }
 
+/// Snapshot for the pane picker. Automatic policies and query text stay out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaneWatches {
+    pub output: Option<OutputTrigger>,
+    pub matching_line: bool,
+    pub command: bool,
+}
+
 /// A menu can stay open across an automatic reconnect or another watch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutputWatch {
@@ -52,6 +60,19 @@ impl MatchWatch {
 }
 
 impl Events {
+    pub fn pane_watches(&self) -> PaneWatches {
+        self.state
+            .lock()
+            .unwrap()
+            .command_watch
+            .as_ref()
+            .map_or_else(PaneWatches::default, |shell| PaneWatches {
+                output: shell.output.trigger(),
+                matching_line: shell.find.armed(),
+                command: shell.armed.is_some(),
+            })
+    }
+
     pub fn match_watch(&self) -> Option<MatchWatch> {
         self.state
             .lock()
@@ -70,7 +91,7 @@ impl Events {
         watch.revision += 1;
         let changed = *watch;
         if let Some((_, _, inbox)) = &state.inbox {
-            inbox.refresh();
+            inbox.watches_changed();
         }
         Some(changed)
     }
@@ -88,6 +109,9 @@ impl Events {
             return;
         }
         shell.find.revision += 1;
+        if let Some((_, _, inbox)) = &state.inbox {
+            inbox.watches_changed();
+        }
         Self::append_locked(
             &mut state,
             "pane-match",
@@ -127,7 +151,7 @@ impl Events {
         };
         shell.output.change(trigger);
         if let Some((_, _, inbox)) = &state.inbox {
-            inbox.refresh();
+            inbox.watches_changed();
         }
     }
 
@@ -159,6 +183,9 @@ impl Events {
         };
         shell.output.change(None);
         shell.quiet_deadline = None;
+        if let Some((_, _, inbox)) = &state.inbox {
+            inbox.watches_changed();
+        }
         self.append(state, kind, data, None);
     }
 }
@@ -176,6 +203,32 @@ mod tests {
         let inbox = Inbox::new(|| {});
         events.connect_inbox(42, "test", &inbox);
         (events, inbox)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn picker_snapshots_combine_watches_and_signal_changes_without_polling() {
+        let (events, inbox) = make();
+        inbox.acknowledge_wake();
+        events.set_command_watch(true);
+        events.toggle_match_watch(events.match_watch().unwrap());
+        events.set_output_watch(events.output_watch().unwrap(), Some(NextOutput));
+        assert!(inbox.acknowledge_wake().watches_changed);
+        assert!(!inbox.acknowledge_wake().watches_changed);
+        assert_eq!(
+            events.pane_watches(),
+            PaneWatches {
+                output: Some(NextOutput),
+                command: true,
+                matching_line: true,
+            }
+        );
+        events.check_output_watch(true);
+        assert!(inbox.acknowledge_wake().watches_changed);
+        assert_eq!(events.pane_watches().output, None);
+        assert!(events.pane_watches().matching_line);
+        events.command_stream(Some(2));
+        assert!(inbox.acknowledge_wake().watches_changed);
+        assert_eq!(events.pane_watches(), PaneWatches::default());
     }
 
     #[tokio::test(start_paused = true)]

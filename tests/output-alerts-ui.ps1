@@ -66,7 +66,19 @@ try {
     Wait-Focus $local
     Write-RemoteLine 'unrelated'
     $null = Wait-Until 'older results and edits ignored' { Find-Element 'Attention inbox, 0 unread' $button }
+    Open-PickerQuery 'is:watched'
+    $null = Wait-Until 'SSH watch listed without PowerShell or the query' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0].Contains('palette-ssh') -and
+            $rows[0].Contains('Matching line') -and $rows[0] -notmatch 'private-marker'
+    }
     Write-RemoteLine 'private-marker-one'
+    $null = Wait-Until 'one-shot watch removed from the open picker' {
+        @(Get-PickerRows).Count -eq 0 -and (Find-Element 'No matching panes')
+    }
+    Press-Key 27
+    $null = Wait-Until 'picker dismissed' { !(Find-Element 'Find pane' $edit) }
+    Wait-Focus $local
     Write-RemoteLine 'private-marker-two'
     $filler = "notification-fixture:" + ("later`r`n" * 160) + "tail-finished`r`n"
     $wire = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($filler))
