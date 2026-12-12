@@ -1439,7 +1439,7 @@ mod tests {
             revision: files.listing_revision,
         };
         let (preview, _) = files
-            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text)
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
             .unwrap();
         files.finish_preview(preview, Ok(json!({"text":ORIGINAL})));
         files.start_editor(preview, None);

@@ -336,6 +336,16 @@ pub struct FileTextMatch {
 }
 
 impl FileTextMatch {
+    /// Locate a one-based diagnostic in the same text used for a file preview.
+    pub fn at_line(original: &str, line: std::num::NonZeroUsize) -> Option<Self> {
+        let (line_start, _) = file_lines(original).nth(line.get() - 1)?;
+        Some(Self {
+            line: line.get(),
+            line_start,
+            match_start: 0,
+        })
+    }
+
     pub fn excerpt(&self, original: &str) -> Option<String> {
         let line = original.get(self.line_start..)?.lines().next()?;
         line.get(..self.match_start)?;
@@ -426,18 +436,23 @@ fn unavailable(error: &anyhow::Error) -> bool {
     )
 }
 
+fn file_lines(original: &str) -> impl Iterator<Item = (usize, &str)> {
+    let text = original.strip_prefix('\u{feff}').unwrap_or(original);
+    let mut offset = original.len() - text.len();
+    text.split_inclusive('\n').map(move |raw| {
+        let line_start = offset;
+        offset += raw.len();
+        (line_start, raw.lines().next().unwrap_or_default())
+    })
+}
+
 fn matching_file_lines<'a>(
     original: &'a str,
     pattern: &'a regex::Regex,
 ) -> impl Iterator<Item = (FileTextMatch, &'a str)> + 'a {
-    let text = original.strip_prefix('\u{feff}').unwrap_or(original);
-    let mut offset = original.len() - text.len();
-    text.split_inclusive('\n')
+    file_lines(original)
         .enumerate()
-        .filter_map(move |(index, raw)| {
-            let line_start = offset;
-            offset += raw.len();
-            let line = raw.lines().next()?;
+        .filter_map(move |(index, (line_start, line))| {
             let matched = pattern.find(line)?;
             Some((
                 FileTextMatch {

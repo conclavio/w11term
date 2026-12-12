@@ -383,19 +383,17 @@ impl TerminalApp {
                     let pane = tab.session.pane_id;
                     let generation = h.frame.connection_generation;
                     let (key, action) = match (vk, name) {
-                        (0x50, Some(file)) => {
-                            ('P', FileAction::RevealText(pane, generation, dir, file))
+                        (0x50 | 0x4c, Some(file)) => {
+                            let kind = if vk == 0x50 {
+                                file_drawer::PreviewKind::Text(hint.diagnostic_line)
+                            } else {
+                                file_drawer::PreviewKind::Log(hint.diagnostic_line)
+                            };
+                            (
+                                vk as u8 as char,
+                                FileAction::RevealPreview(pane, generation, dir, file, kind),
+                            )
                         }
-                        (0x4c, Some(file)) => (
-                            'L',
-                            FileAction::RevealLog(
-                                pane,
-                                generation,
-                                dir,
-                                file,
-                                hint.diagnostic_line,
-                            ),
-                        ),
                         (0x52, name) => ('R', FileAction::Reveal(pane, generation, dir, name)),
                         _ => return,
                     };

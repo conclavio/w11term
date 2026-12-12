@@ -3870,11 +3870,12 @@ impl TerminalApp {
                     .or_else(|| browser.timers.as_ref()?.configuration_location(visit, path))
             });
         if let Some((directory, name)) = location {
-            let action = FileAction::RevealText(
+            let action = FileAction::RevealPreview(
                 source.pane,
                 source.generation,
                 directory.into(),
                 name.into(),
+                crate::app::file_drawer::PreviewKind::Text(None),
             );
             self.close_health();
             self.file_action(action, ctx);
@@ -3923,7 +3924,13 @@ impl TerminalApp {
             return;
         };
         let action = if let Some(file) = file {
-            FileAction::RevealText(source.pane, source.generation, directory, file)
+            FileAction::RevealPreview(
+                source.pane,
+                source.generation,
+                directory,
+                file,
+                crate::app::file_drawer::PreviewKind::Text(None),
+            )
         } else {
             FileAction::Reveal(source.pane, source.generation, directory, None)
         };

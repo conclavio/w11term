@@ -14,12 +14,25 @@ const TAIL_POLL_MS: u32 = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewKind {
-    Text,
+    Text(Option<std::num::NonZeroUsize>),
     Image,
     Tail,
     Log(Option<std::num::NonZeroUsize>),
     Properties,
     Checksum(u64),
+}
+
+impl PreviewKind {
+    fn is_text(self) -> bool {
+        matches!(self, Self::Text(_))
+    }
+
+    fn source_line(self) -> Option<std::num::NonZeroUsize> {
+        match self {
+            Self::Text(line) => line,
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -477,7 +490,7 @@ impl EntryPreview {
     }
 
     fn editable(&self) -> bool {
-        self.kind == PreviewKind::Text
+        self.kind.is_text()
             && self.comparison.is_none()
             && matches!(self.content, Contents::Ready(_))
     }
@@ -519,13 +532,10 @@ impl EntryPreview {
         }
         let revision = files.listing_revision;
         let picking = files.picking.is_some();
-        let window_reference = window_reference.filter(|_| self.kind == PreviewKind::Text);
+        let window_reference = window_reference.filter(|_| self.kind.is_text());
         self.view
             .get_or_init(window_reference, || {
-                let text_compare = self
-                    .comparison
-                    .as_ref()
-                    .filter(|_| self.kind == PreviewKind::Text);
+                let text_compare = self.comparison.as_ref().filter(|_| self.kind.is_text());
                 let matches = self
                     .text_match
                     .as_ref()
@@ -536,7 +546,7 @@ impl EntryPreview {
                     Contents::Ready(_) if let Some(markdown) = formatted => markdown.view(),
                     Contents::Loading => TextBlock::new()
                         .text(match self.kind {
-                            PreviewKind::Text => "Loading preview…",
+                            PreviewKind::Text(_) => "Loading preview…",
                             PreviewKind::Image => "Loading image preview…",
                             PreviewKind::Tail => "Reading the end of the file…",
                             PreviewKind::Log(_) => {
@@ -548,7 +558,7 @@ impl EntryPreview {
                         .into(),
                     Contents::Error(error) => {
                         let (id, message) = match self.kind {
-                            PreviewKind::Text => {
+                            PreviewKind::Text(_) => {
                                 ("sftp-preview-error", "Could not preview this file.")
                             }
                             PreviewKind::Image => {
@@ -579,7 +589,9 @@ impl EntryPreview {
                     Contents::Ready(text) => {
                         let match_view = matches.filter(|_| !self.full_text).and_then(|hits| {
                             let hit = hits.lines[hits.selected];
-                            let title = if hits.lines.len() == 1 {
+                            let title = if let Some(line) = self.kind.source_line() {
+                                format!("Source line {line}")
+                            } else if hits.lines.len() == 1 {
                                 format!("Match on line {}", hit.line)
                             } else {
                                 format!(
@@ -659,7 +671,7 @@ impl EntryPreview {
                     ));
                 }
                 fields.push(KeyedView::new(body_key, body));
-                if matches!(self.kind, PreviewKind::Text | PreviewKind::Checksum(_))
+                if matches!(self.kind, PreviewKind::Text(_) | PreviewKind::Checksum(_))
                     && matches!(self.content, Contents::Ready(_))
                 {
                     fields.push(KeyedView::new(
@@ -827,6 +839,8 @@ impl EntryPreview {
                             }))
                             .content(if full {
                                 "Show full file"
+                            } else if self.kind.source_line().is_some() {
+                                "Back to source line"
                             } else {
                                 "Back to match"
                             }),
@@ -838,7 +852,13 @@ impl EntryPreview {
                         KeyedView::new(
                             "match-missing",
                             TextBlock::new()
-                                .text("The current file no longer matches the search.")
+                                .text(if let Some(line) = self.kind.source_line() {
+                                    format!(
+                                        "Line {line} is outside this file. Showing the full file."
+                                    )
+                                } else {
+                                    "The current file no longer matches the search.".to_owned()
+                                })
                                 .text_wrapping(TextWrapping::Wrap),
                         ),
                     );
@@ -1016,7 +1036,7 @@ impl EntryPreview {
                 ContentDialog::new()
                     .title(self.target.name())
                     .close_button_text(match self.kind {
-                        PreviewKind::Text | PreviewKind::Image => "Close preview",
+                        PreviewKind::Text(_) | PreviewKind::Image => "Close preview",
                         PreviewKind::Tail => "Close tail",
                         PreviewKind::Log(_) => unreachable!("log documents have their own dialog"),
                         PreviewKind::Properties => "Close properties",
@@ -1152,7 +1172,7 @@ impl EntryPreview {
 
     fn full_text_view(&self, text: &str) -> View {
         let (name, id) = match self.kind {
-            PreviewKind::Text | PreviewKind::Image => ("File contents", "sftp-preview-text"),
+            PreviewKind::Text(_) | PreviewKind::Image => ("File contents", "sftp-preview-text"),
             PreviewKind::Tail => ("File tail", "sftp-file-tail"),
             PreviewKind::Log(_) => unreachable!("log documents have their own renderer"),
             PreviewKind::Properties => ("File properties", "sftp-properties-text"),
@@ -1166,7 +1186,7 @@ impl EntryPreview {
                 .is_text_selection_enabled(true)
                 .text(text),
         )];
-        if self.kind == PreviewKind::Text && text.is_empty() {
+        if self.kind.is_text() && text.is_empty() {
             fields.push(KeyedView::new("empty", TextBlock::new().text("Empty file")));
         } else if self.kind == PreviewKind::Tail && text.is_empty() {
             fields.push(KeyedView::new(
@@ -1251,7 +1271,7 @@ impl FileDrawer {
                 log = Some(document);
                 operation
             }
-            PreviewKind::Text | PreviewKind::Image | PreviewKind::Tail => {
+            PreviewKind::Text(_) | PreviewKind::Image | PreviewKind::Tail => {
                 ensure!(target.is_regular_file(), "Select a regular file to preview");
                 match kind {
                     PreviewKind::Image => Operation::PreviewImage { path },
@@ -1277,8 +1297,8 @@ impl FileDrawer {
         };
         self.end_filter_edit();
         self.dialog_serial = self.dialog_serial.wrapping_add(1);
-        let markdown = (kind == PreviewKind::Text && markdown::file_name(target.name()))
-            .then(markdown::Preview::default);
+        let markdown =
+            (kind.is_text() && markdown::file_name(target.name())).then(markdown::Preview::default);
         self.preview = Some(EntryPreview {
             serial: self.dialog_serial,
             target,
@@ -1481,7 +1501,7 @@ impl FileDrawer {
         }
         let preview = self.preview.as_mut().unwrap();
         let content = reply.and_then(|mut value| match preview.kind {
-            PreviewKind::Text => match value.get_mut("text").map(Value::take) {
+            PreviewKind::Text(_) => match value.get_mut("text").map(Value::take) {
                 Some(Value::String(text)) => Ok(Contents::Ready(text)),
                 _ => Err("Missing text in the SFTP preview reply".into()),
             },
@@ -1555,7 +1575,14 @@ impl FileDrawer {
         }
         preview.content = match content {
             Ok(content) => {
-                if preview.kind == PreviewKind::Text
+                if let Some(line) = preview.kind.source_line()
+                    && let Contents::Ready(text) = &content
+                {
+                    preview.text_match = Some(MatchPreview {
+                        lines: FileTextMatch::at_line(text, line).into_iter().collect(),
+                        selected: 0,
+                    });
+                } else if preview.kind.is_text()
                     && let Contents::Ready(text) = &content
                     && let FileTarget::Search(_, hit) = &preview.target
                     && hit.content_match.is_some()
@@ -1896,8 +1923,11 @@ impl FileDrawer {
 
     fn comparable_preview(&self, serial: u64) -> Option<(&EntryPreview, &str)> {
         let (preview, text) = self.ready_preview(serial)?;
-        matches!(preview.kind, PreviewKind::Text | PreviewKind::Checksum(_))
-            .then_some((preview, text))
+        matches!(
+            preview.kind,
+            PreviewKind::Text(_) | PreviewKind::Checksum(_)
+        )
+        .then_some((preview, text))
     }
 
     pub(super) fn can_compare_local(&self, serial: u64) -> bool {
@@ -2037,7 +2067,7 @@ impl FileDrawer {
         reference: ComparisonReference,
         context: &ComponentContext<TerminalApp>,
     ) -> Result<()> {
-        let (serial, operation) = self.begin_preview(target, PreviewKind::Text)?;
+        let (serial, operation) = self.begin_preview(target, PreviewKind::Text(None))?;
         if let Err(error) = self.job(
             pane,
             session,
@@ -2182,7 +2212,7 @@ impl FileDrawer {
         let Ok(remote_path) = self.checked_target_path(&preview.target) else {
             return;
         };
-        let remote = (preview.kind == PreviewKind::Text).then(|| Arc::from(content));
+        let remote = preview.kind.is_text().then(|| Arc::from(content));
         let files = ComparisonFiles::Local {
             name: path
                 .file_name()
@@ -2361,7 +2391,7 @@ impl FileDrawer {
             && let Some(preview) = self
                 .preview
                 .as_mut()
-                .filter(|preview| preview.serial == serial && preview.kind == PreviewKind::Text)
+                .filter(|preview| preview.serial == serial && preview.kind.is_text())
             && preview.comparison.take().is_some()
         {
             preview.status = None;
@@ -2465,10 +2495,37 @@ mod tests {
     }
 
     #[test]
+    fn source_lines_share_search_offsets_and_preserve_the_entire_editable_document() {
+        let text = "\u{feff}雪\r\n\r\n  fn later() {}\n";
+        let line = |n| FileTextMatch::at_line(text, std::num::NonZeroUsize::new(n).unwrap());
+        assert_eq!(line(1).unwrap().excerpt(text).unwrap(), "雪");
+        assert_eq!(line(2).unwrap().excerpt(text).unwrap(), "");
+        assert_eq!(line(3).unwrap().excerpt(text).unwrap(), "  fn later() {}");
+        assert!(line(4).is_none());
+        assert!(line(usize::MAX).is_none());
+
+        for (number, found) in [(3, true), (4, false)] {
+            let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+            let kind = PreviewKind::Text(std::num::NonZeroUsize::new(number));
+            let (serial, _) = files
+                .begin_preview(FileTarget::Listed(entry), kind)
+                .unwrap();
+            files.finish_preview(serial, Ok(json!({"text": text})));
+            let preview = files.preview.as_ref().unwrap();
+            let hits = &preview.text_match.as_ref().unwrap().lines;
+            assert_eq!(hits.first().copied(), line(number));
+            assert_eq!(preview.dotfile_text().is_none(), found);
+            files.show_full_preview(serial, true);
+            assert_eq!(files.preview.as_ref().unwrap().full_text, found);
+            assert_eq!(files.take_preview_for_edit(serial).unwrap().1, text);
+        }
+    }
+
+    #[test]
     fn line_navigation_stays_in_bounds_and_only_moves_the_current_context() {
         let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
         let (serial, _) = files
-            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text)
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
             .unwrap();
         let text = "hit\r\n\r\nother\nhit hit\n";
         let filter = w11term::sftp::FilenameFilter {
@@ -2583,7 +2640,7 @@ mod tests {
     fn returning_from_text_comparison_keeps_the_preview_and_discards_old_worker_replies() {
         let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
         let (serial, _) = files
-            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text)
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
             .unwrap();
         files.finish_preview(serial, Ok(json!({"text":"remote text\n"})));
         assert!(files.can_compare_local(serial));
@@ -2624,7 +2681,7 @@ mod tests {
     fn pinned_reference_outlives_navigation_and_is_cleared_by_reconnect() {
         let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
         let (serial, _) = files
-            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text)
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
             .unwrap();
         files.finish_preview(serial, Ok(json!({"text":"before\r\n"})));
         files.set_reference(serial + 1);
@@ -2735,7 +2792,7 @@ mod tests {
     fn preview_keeps_exact_text_and_existing_listing_selection() {
         let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
         let (serial, request) = files
-            .begin_preview(FileTarget::Listed(entry.clone()), PreviewKind::Text)
+            .begin_preview(FileTarget::Listed(entry.clone()), PreviewKind::Text(None))
             .unwrap();
         assert!(
             matches!(request, Operation::PreviewText { path } if path == "/srv/雪/résumé 100% [pilot].txt")
@@ -2768,7 +2825,7 @@ mod tests {
             let (mut files, entry) = selected(kind);
             assert!(
                 files
-                    .begin_preview(FileTarget::Listed(entry), PreviewKind::Text)
+                    .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
                     .is_err()
             );
             assert!(!files.entry_dialog_open());
@@ -2777,14 +2834,14 @@ mod tests {
         files.listing_revision += 1;
         assert!(
             files
-                .begin_preview(FileTarget::Listed(entry.clone()), PreviewKind::Text)
+                .begin_preview(FileTarget::Listed(entry.clone()), PreviewKind::Text(None))
                 .is_err()
         );
         files.listing_revision = entry.revision;
         files.selected = None;
         assert!(
             files
-                .begin_preview(FileTarget::Listed(entry), PreviewKind::Text)
+                .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
                 .is_err()
         );
     }
@@ -2793,13 +2850,13 @@ mod tests {
     fn discarded_reads_cannot_reopen_or_replace_another_preview() {
         let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
         let (first, _) = files
-            .begin_preview(FileTarget::Listed(entry.clone()), PreviewKind::Text)
+            .begin_preview(FileTarget::Listed(entry.clone()), PreviewKind::Text(None))
             .unwrap();
         let cancellation = files.preview.as_ref().unwrap().cancel.clone();
         files.close_preview(first);
         assert!(cancellation.is_cancelled());
         let (second, _) = files
-            .begin_preview(FileTarget::Listed(entry.clone()), PreviewKind::Text)
+            .begin_preview(FileTarget::Listed(entry.clone()), PreviewKind::Text(None))
             .unwrap();
         files.close_preview(first);
         files.finish_preview(first, Ok(json!({"text":"wrong file"})));
@@ -2818,7 +2875,7 @@ mod tests {
 
         let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
         let (serial, _) = files
-            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text)
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
             .unwrap();
         let cancellation = files.preview.as_ref().unwrap().cancel.clone();
         files.observe_connection(3);
@@ -2954,7 +3011,7 @@ mod tests {
         files.close_preview(details);
         assert!(cancel.is_cancelled());
         let (text, _) = files
-            .begin_preview(FileTarget::Listed(entry.clone()), PreviewKind::Text)
+            .begin_preview(FileTarget::Listed(entry.clone()), PreviewKind::Text(None))
             .unwrap();
         files.finish_preview(details, Ok(json!({"attrs":{"size":0}})));
         files.close_preview(details);
