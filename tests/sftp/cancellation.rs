@@ -322,13 +322,32 @@ async fn folder_download_timeout_removes_staging_and_publication_refuses_a_racin
             fs::create_dir(&local).unwrap();
             fs::write(local.join("mine.txt"), b"existing").unwrap();
             fs::remove_file(&hold).unwrap();
-            assert!(
-                result.await.unwrap().is_err(),
-                "download replaced a concurrent destination"
-            );
+            let error = result
+                .await
+                .unwrap()
+                .expect_err("download replaced a concurrent destination");
             assert_eq!(fs::read(local.join("mine.txt")).unwrap(), b"existing");
             assert_eq!(fs::read_dir(&local).unwrap().count(), 1);
-            assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 1);
+            // The timeout above discards an incomplete copy. When a complete
+            // download loses the rename race, the error identifies its recovery path.
+            let recovered: Vec<_> = fs::read_dir(parent.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path != &local)
+                .collect();
+            assert_eq!(recovered.len(), 1, "{error}");
+            let stage = recovered[0].canonicalize().unwrap();
+            assert!(
+                error.contains(&format!(
+                    "Completed download kept at {}: local destination already exists",
+                    stage.display()
+                )),
+                "{error}"
+            );
+            assert_eq!(
+                fs::read(stage.join("data.bin")).unwrap(),
+                vec![42; CHUNK * 3]
+            );
         }
     }
     server.abort();
