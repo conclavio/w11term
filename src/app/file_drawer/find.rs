@@ -1144,7 +1144,7 @@ impl Panel {
                     entry_actions.push(preview(
                         "full-log",
                         "Open full log",
-                        PreviewKind::Log(None),
+                        PreviewKind::Log(LogStart::Page(None)),
                     ));
                     entry_actions.push(preview("tail", "Tail text file", PreviewKind::Tail));
                     if let Some(id) = files.reference_id() {

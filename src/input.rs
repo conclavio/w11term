@@ -41,7 +41,8 @@ pub enum PickerStage {
     Profiles,
     WindowsOrTabs,
     SearchSyntax,
-    PinnableSearch,
+    RecentSftpFiles,
+    RecentSftpLogs,
     Commands,
     ClosedHistory,
     CommandHistory,
@@ -324,6 +325,7 @@ pub enum Shortcut {
     PickerCopyPaneAddress,
     PickerSearchHelp,
     PickerPinAction,
+    PickerFollowLog,
     PickerReopenSeparately,
     PickerForgetClosedItem,
     PickerCancel,
@@ -1913,7 +1915,8 @@ impl State {
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
-                        | PickerStage::PinnableSearch
+                        | PickerStage::RecentSftpFiles
+                        | PickerStage::RecentSftpLogs
                         | PickerStage::PaneSearch
                         | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
@@ -1921,11 +1924,15 @@ impl State {
                         | PickerStage::FuzzyCommands,
                         0x70,
                     ) if modifiers().is_empty() => Shortcut::PickerSearchHelp,
-                    (PickerStage::Palette | PickerStage::PinnableSearch, 0x0d)
-                        if modifiers() == KeyModifiers::CTRL =>
-                    {
-                        Shortcut::PickerPinAction
+                    (PickerStage::RecentSftpLogs, 0x0d) if modifiers() == KeyModifiers::SHIFT => {
+                        Shortcut::PickerFollowLog
                     }
+                    (
+                        PickerStage::Palette
+                        | PickerStage::RecentSftpFiles
+                        | PickerStage::RecentSftpLogs,
+                        0x0d,
+                    ) if modifiers() == KeyModifiers::CTRL => Shortcut::PickerPinAction,
                     (PickerStage::Profiles, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerEditProfile
                     }
@@ -1975,7 +1982,8 @@ impl State {
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
-                        | PickerStage::PinnableSearch
+                        | PickerStage::RecentSftpFiles
+                        | PickerStage::RecentSftpLogs
                         | PickerStage::Commands
                         | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
@@ -1994,7 +2002,8 @@ impl State {
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
-                        | PickerStage::PinnableSearch
+                        | PickerStage::RecentSftpFiles
+                        | PickerStage::RecentSftpLogs
                         | PickerStage::Commands
                         | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
@@ -2009,7 +2018,8 @@ impl State {
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
-                        | PickerStage::PinnableSearch
+                        | PickerStage::RecentSftpFiles
+                        | PickerStage::RecentSftpLogs
                         | PickerStage::Commands
                         | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
@@ -2024,7 +2034,8 @@ impl State {
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
-                        | PickerStage::PinnableSearch
+                        | PickerStage::RecentSftpFiles
+                        | PickerStage::RecentSftpLogs
                         | PickerStage::Commands
                         | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
@@ -3236,7 +3247,22 @@ mod tests {
 
     #[test]
     fn file_picker_ctrl_enter_pins_once_and_plain_enter_still_opens() {
-        assert_picker_ctrl_enter(PickerStage::PinnableSearch, Shortcut::PickerPinAction);
+        assert_picker_ctrl_enter(PickerStage::RecentSftpFiles, Shortcut::PickerPinAction);
+        assert_picker_ctrl_enter(PickerStage::RecentSftpLogs, Shortcut::PickerPinAction);
+    }
+
+    #[test]
+    fn shift_enter_starts_follow_once_only_in_the_recent_log_picker() {
+        assert_picker_modified_enter(
+            PickerStage::RecentSftpLogs,
+            VK_SHIFT.0,
+            Shortcut::PickerFollowLog,
+        );
+        assert_picker_modified_enter(
+            PickerStage::RecentSftpFiles,
+            VK_SHIFT.0,
+            Shortcut::PickerAccept,
+        );
     }
 
     #[test]
@@ -3245,6 +3271,10 @@ mod tests {
     }
 
     fn assert_picker_ctrl_enter(stage: PickerStage, expected: Shortcut) {
+        assert_picker_modified_enter(stage, VK_CONTROL.0, expected);
+    }
+
+    fn assert_picker_modified_enter(stage: PickerStage, modifier: u16, expected: Shortcut) {
         let _keys = preserve_keyboard_state();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
@@ -3254,7 +3284,7 @@ mod tests {
         };
         let enter = |msg, repeat| find_key(msg, 0x0d, 0x1c, repeat);
         let mut keys = [0; 256];
-        keys[VK_CONTROL.0 as usize] = 0x80;
+        keys[modifier as usize] = 0x80;
         unsafe { SetKeyboardState(&keys).unwrap() };
         assert!(state.handle(&enter(WM_KEYDOWN, false)));
         assert!(state.handle(&enter(WM_KEYDOWN, true)));

@@ -25,6 +25,7 @@ pub(super) const FIND_TEXT_LABEL: &str = "Find in all panes…";
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CommandAction {
     Run,
+    FollowLog,
     EditProfile,
     MatchingProfiles,
     Browse,
@@ -437,6 +438,10 @@ impl Mode {
     fn supports_action(self, action: CommandAction) -> bool {
         match action {
             CommandAction::Run => true,
+            CommandAction::FollowLog => matches!(
+                self,
+                Self::Commands(Search::SftpFolders(_, SftpFolderScope::RecentLogs))
+            ),
             CommandAction::MatchingProfiles => self == Self::Commands(Search::RecentAddresses),
             CommandAction::Browse => matches!(
                 self,
@@ -2273,7 +2278,7 @@ impl TerminalApp {
                     .history_frame(*pane)
                     .is_some_and(|frame| frame.has_command(*link))
             {
-                self.run_palette_command(id, ctx);
+                self.run_palette_command(id, action, ctx);
             } else {
                 self.search_window_history(None, ctx);
             }
@@ -2351,7 +2356,7 @@ impl TerminalApp {
             if picker.mode == Mode::Commands(command_palette::Search::Window) {
                 self.recent_palette_actions.record(row);
             }
-            self.run_palette_command(id, ctx);
+            self.run_palette_command(id, action, ctx);
         } else if let Some(picker) = &mut self.picker {
             picker.commands = commands;
             picker.move_by(0);
@@ -2604,10 +2609,12 @@ impl TerminalApp {
         self.sync_picker_preview(ctx);
         self.keyboard.set_picker(Some(match mode {
             Mode::Commands(command_palette::Search::Window) => PickerStage::Palette,
-            Mode::Commands(Search::SftpFolders(
-                _,
-                SftpFolderScope::RecentFiles | SftpFolderScope::RecentLogs,
-            )) => PickerStage::PinnableSearch,
+            Mode::Commands(Search::SftpFolders(_, SftpFolderScope::RecentFiles)) => {
+                PickerStage::RecentSftpFiles
+            }
+            Mode::Commands(Search::SftpFolders(_, SftpFolderScope::RecentLogs)) => {
+                PickerStage::RecentSftpLogs
+            }
             Mode::Focus | Mode::Destination { .. } | Mode::HostRoster(_) => PickerStage::PaneSearch,
             Mode::Commands(Search::ClosedTabs | Search::ClosedPanes) => PickerStage::ClosedHistory,
             Mode::Commands(Search::Profiles(_) | Search::RecentAddresses) => PickerStage::Profiles,

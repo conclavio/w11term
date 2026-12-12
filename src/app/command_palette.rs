@@ -1781,7 +1781,12 @@ impl TerminalApp {
             .collect()
     }
 
-    pub(super) fn run_palette_command(&mut self, id: CommandId, ctx: &ComponentContext<Self>) {
+    pub(super) fn run_palette_command(
+        &mut self,
+        id: CommandId,
+        action: pane_picker::CommandAction,
+        ctx: &ComponentContext<Self>,
+    ) {
         let manual_lookup = match &id {
             CommandId::OpenSavedManual(_) => self.take_saved_manual_lookup(),
             _ => None,
@@ -2028,6 +2033,11 @@ impl TerminalApp {
                     origin.connection,
                     source,
                     path,
+                    if action == pane_picker::CommandAction::FollowLog {
+                        file_drawer::LogStart::Follow
+                    } else {
+                        file_drawer::LogStart::Page(None)
+                    },
                 ))
             }
             CommandId::FindSftpFolder(_, None) | CommandId::OpenSftpFolder(..) => return,
@@ -2378,7 +2388,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "srvlg matches server.log by letters in the filename.",
                 "^/var/log/ limits the folder. .log$ matches a filename ending in .log.",
                 "!archive excludes a term. error | access matches either term.",
-                "Enter opens the newest page. Ctrl+Enter pins or unpins a path on a saved profile.",
+                "Enter opens the newest page. Shift+Enter follows it. Ctrl+Enter toggles a pin.",
             ],
         ),
         Search::SftpFolders(_, scope @ (SftpFolderScope::Bookmarks | SftpFolderScope::Visited)) => {
@@ -3357,13 +3367,30 @@ pub(super) fn view(
     } else if let Some(picker) = &app.picker
         && let Some(row) = rows.get(selected)
         && let CommandId::OpenSftpFolder(_, source, _) = &row.id
-        && let Some(label) = source.pin_action()
     {
-        Button::new()
-            .horizontal_alignment(HorizontalAlignment::Left)
-            .automation_name(label)
-            .on_click(picker.file_pin_callback(ctx, row.id.clone()))
-            .content(format!("{label}  Ctrl+Enter"))
+        let pin = source.pin_action().map_or_else(View::empty, |label| {
+            Button::new()
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .style(ButtonStyle::Subtle)
+                .automation_name(label)
+                .on_click(picker.file_pin_callback(ctx, row.id.clone()))
+                .content(format!("{label}  Ctrl+Enter"))
+        });
+        if source.scope() == SftpFolderScope::RecentLogs {
+            let id = row.id.clone();
+            let follow = Button::new()
+                .automation_name("Open and follow log")
+                .on_click(ctx.callback(move |_| {
+                    Message::PaletteChoose(id.clone(), pane_picker::CommandAction::FollowLog)
+                }))
+                .content("Follow  Shift+Enter");
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(6.0)
+                .children((follow, pin))
+        } else {
+            pin
+        }
     } else {
         View::empty()
     };

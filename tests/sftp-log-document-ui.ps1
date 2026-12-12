@@ -546,6 +546,7 @@ try {
     }
     Press-Key 13
     Wait-Log 'freshly appended entry'
+    $null = Wait-Until 'plain Enter still opens a paused snapshot' { Find-Element 'Follow log' $button }
     Click 'Close log'
     $null = Wait-Until 'return to the current remote folder' { Find-Element $direct $button }
     $current = (Control @('list')).sessions | Where-Object id -eq $pane.id

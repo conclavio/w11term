@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn only_the_current_rule_can_pause_and_the_result_is_navigable() -> Result<()> {
-        let (mut doc, _) = Document::open("server.log".into(), None);
+        let (mut doc, _) = Document::open("server.log".into(), LogStart::Page(None));
         doc.following = true;
         doc.working = false;
         doc.query.text = "^ready$".into();
@@ -194,7 +194,7 @@ mod tests {
 
     #[test]
     fn invalid_or_stale_actions_do_not_arm_a_rule() {
-        let (mut doc, _) = Document::open("server.log".into(), None);
+        let (mut doc, _) = Document::open("server.log".into(), LogStart::Page(None));
         doc.query.regex = true;
         doc.query.text = "(".into();
         let ticket = doc.pause.ticket.clone();

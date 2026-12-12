@@ -21,7 +21,7 @@ pub enum PreviewKind {
     Text(Option<std::num::NonZeroUsize>),
     Image,
     Tail,
-    Log(Option<std::num::NonZeroUsize>),
+    Log(LogStart),
     Properties,
     Checksum(u64),
 }
@@ -816,7 +816,7 @@ impl EntryPreview {
                                                 pane,
                                                 generation,
                                                 target.clone(),
-                                                PreviewKind::Log(None),
+                                                PreviewKind::Log(LogStart::Page(None)),
                                             ))
                                         }
                                     }))
@@ -1162,9 +1162,9 @@ impl FileDrawer {
         let path = self.checked_target_path(&target)?;
         let mut log = None;
         let operation = match kind {
-            PreviewKind::Log(line) => {
+            PreviewKind::Log(start) => {
                 ensure!(target.is_regular_file(), "Select a regular file");
-                let (document, operation) = log_document::Document::open(path, line);
+                let (document, operation) = log_document::Document::open(path, start);
                 log = Some(document);
                 operation
             }

@@ -8036,6 +8036,9 @@ impl Component for TerminalApp {
                     self.accept_picker(pane_picker::CommandAction::Run, context)
                 }
                 Shortcut::PickerAcceptMatch => self.accept_tab_match(context),
+                Shortcut::PickerFollowLog => {
+                    self.accept_picker(pane_picker::CommandAction::FollowLog, context)
+                }
                 Shortcut::PickerEditProfile => {
                     self.accept_picker(pane_picker::CommandAction::EditProfile, context)
                 }

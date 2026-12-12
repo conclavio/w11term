@@ -92,7 +92,7 @@ pub(super) struct Document {
     output: Option<LogOutput>,
     follow_capture_cancel: Option<TransferCancel>,
     page: Option<Arc<Page>>,
-    opening_line: Option<NonZeroUsize>,
+    opening: LogStart,
     history: History,
     line_input: String,
     time_input: String,
@@ -131,7 +131,7 @@ impl Document {
         self.page.as_ref().map(|_| self.path.as_str())
     }
 
-    pub(super) fn open(path: String, opening_line: Option<NonZeroUsize>) -> (Self, Operation) {
+    pub(super) fn open(path: String, opening: LogStart) -> (Self, Operation) {
         let output = LogOutput::default();
         let operation = Operation::CaptureLog {
             path: path.clone(),
@@ -145,9 +145,9 @@ impl Document {
                 follow_capture_cancel: None,
                 snapshot: None,
                 page: None,
-                opening_line,
+                opening,
                 history: History::default(),
-                line_input: opening_line.map(|n| n.to_string()).unwrap_or_default(),
+                line_input: opening.line().map(|n| n.to_string()).unwrap_or_default(),
                 time_input: String::new(),
                 selected_line: None,
                 query: Query::default(),
@@ -254,7 +254,7 @@ impl Document {
             self.view.take();
         }
         let previous = self.snapshot.clone();
-        let opening_line = self.opening_line;
+        let opening_line = if initial { self.opening.line() } else { None };
         let rule = self.pause.rule.clone();
         request.spawn(
             move |cancel| {
@@ -354,7 +354,7 @@ impl Document {
         }
         if initial || self.following {
             // Only the first snapshot honors the hint. Future appends and rotations follow the end.
-            let requested = self.opening_line.take();
+            let requested = if initial { self.opening.line() } else { None };
             match &loaded.page {
                 Ok(page) => {
                     self.page = Some(page.clone());
@@ -388,7 +388,15 @@ impl Document {
                 POLL_MS
             };
             match crate::ui_timer::RetryTimer::with_next_delay(POLL_MS, poll) {
-                Ok(timer) => self.timer = Some(timer),
+                Ok(timer) => {
+                    self.timer = Some(timer);
+                    // The initial page is already the latest. Start with the
+                    // normal delta poll, without a second full capture.
+                    if self.opening == LogStart::Follow && self.page.is_some() {
+                        self.following = true;
+                        self.scroll_pending = true;
+                    }
+                }
                 Err(error) => {
                     self.set_notice(Some(format!("Live log checks are unavailable. {error}")))
                 }
@@ -1621,7 +1629,7 @@ mod tests {
 
     #[test]
     fn picker_reserves_the_export_without_replacing_the_open_log_dialog() -> Result<()> {
-        let (mut document, _) = Document::open("/srv/server.log".into(), None);
+        let (mut document, _) = Document::open("/srv/server.log".into(), LogStart::Page(None));
         document.snapshot = Some(log_snapshot(&TransferCancel::default())?);
         document.working = false;
         document.export_status = Some("Saved previous report".into());
@@ -1650,7 +1658,7 @@ mod tests {
     #[test]
     fn pausing_and_closing_follow_cancel_the_pending_capture() -> Result<()> {
         let path = "/srv/server.log";
-        let (mut document, initial) = Document::open(path.into(), None);
+        let (mut document, initial) = Document::open(path.into(), LogStart::Page(None));
         assert!(matches!(
             initial,
             Operation::CaptureLog {

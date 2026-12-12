@@ -122,6 +122,21 @@ pub enum DocumentView {
     Log,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogStart {
+    Page(Option<NonZeroUsize>),
+    Follow,
+}
+
+impl LogStart {
+    fn line(self) -> Option<NonZeroUsize> {
+        match self {
+            Self::Page(line) => line,
+            Self::Follow => None,
+        }
+    }
+}
+
 impl DocumentView {
     pub(super) fn is_image(self, path: &str) -> bool {
         self == Self::File && image_preview_name(path)
@@ -138,7 +153,7 @@ impl DocumentView {
         match self {
             Self::File if self.is_image(path) => PreviewKind::Image,
             Self::File => PreviewKind::Text(line),
-            Self::Log => PreviewKind::Log(line),
+            Self::Log => PreviewKind::Log(LogStart::Page(line)),
         }
     }
 }
@@ -150,7 +165,7 @@ pub enum FileAction {
     ShowTransfer(u64),
     ShowSavedDownload(u64, SavedDownload),
     Bookmarks(u64, u64, bookmarks::Action),
-    OpenSftpFolder(u64, u64, FolderSource, String),
+    OpenSftpFolder(u64, u64, FolderSource, String, LogStart),
     OpenFilePath(u64, u64, DocumentView),
     OpenSavedSftpCopies(u64, u64),
     RunSavedSftpSearch(u64, u64, find::saved::Choice),
@@ -4256,7 +4271,7 @@ impl TerminalApp {
                     )?;
                 }
                 Bookmarks(..) => {}
-                OpenSftpFolder(_, generation, source, path)
+                OpenSftpFolder(_, generation, source, path, start)
                     if may_open_dialog
                         && generation == files.generation
                         && files.can_reveal_path() =>
@@ -4275,7 +4290,7 @@ impl TerminalApp {
                                 "The pinned location changed. Reopen the file picker."
                             );
                             let kind = match expected {
-                                w11term::profiles::SftpFilePin::Log => PreviewKind::Log(None),
+                                w11term::profiles::SftpFilePin::Log => PreviewKind::Log(start),
                                 w11term::profiles::SftpFilePin::Image => PreviewKind::Image,
                                 w11term::profiles::SftpFilePin::Text { line } => {
                                     PreviewKind::Text(line)
@@ -4299,7 +4314,7 @@ impl TerminalApp {
                                 pane,
                                 session,
                                 &path,
-                                PreviewKind::Log(None),
+                                PreviewKind::Log(start),
                                 context,
                             );
                         }
@@ -6018,7 +6033,7 @@ mod tests {
     fn only_cancellable_bulk_reads_use_the_transfer_timeout() {
         let cancel = TransferCancel::default();
         let path = "/var/log/server.log".to_owned();
-        let (_, full_log) = log_document::Document::open(path.clone(), None);
+        let (_, full_log) = log_document::Document::open(path.clone(), LogStart::Page(None));
         let whole_file = Operation::Sha256 {
             path: path.clone(),
             max_bytes: None,
@@ -6633,7 +6648,7 @@ mod tests {
             assert_eq!(file.parse_line(name, "0").unwrap(), None);
             assert_eq!(
                 DocumentView::Log.preview(name, line),
-                PreviewKind::Log(line)
+                PreviewKind::Log(LogStart::Page(line))
             );
             assert!(DocumentView::Log.parse_line(name, "0").is_err());
         }

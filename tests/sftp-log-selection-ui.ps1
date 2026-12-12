@@ -104,11 +104,18 @@ try {
     Run-Palette $recent -Enter
     $null = Wait-PickerEditor 'Search recent SFTP logs' 'log in a new SSH session'
     $null = Wait-Until 'pinned log without session history' { Find-Element 'Unpin log' $button }
-    Press-Key 13
+    Invoke-Button (Wait-Until 'start following the selected pinned log' { Find-Element 'Open and follow log' $button })
     $null = Wait-Until 'the pin opens the live log viewer at the newest page' {
         $doc = Find-Element 'Log lines'
-        $doc -and (Read-NativeDocumentText $doc).Contains('rotated log end')
+        $doc -and (Read-NativeDocumentText $doc).Contains('rotated log end') -and
+            (Find-Element 'Pause follow' $button)
     }
+    [IO.File]::AppendAllText($log, "event after following began`n")
+    $null = Wait-Until 'the appended event arrives without any second action' {
+        (Read-NativeDocumentText (Find-Element 'Log lines')).Contains('event after following began')
+    }
+    Invoke-Button (Find-Element 'Pause follow' $button)
+    $null = Wait-Until 'manual pause still works after following on open' { Find-Element 'Follow log' $button }
     Invoke-Button (Find-Element 'Close log' $button)
     $null = Wait-Until 'back to the refreshed folder' { Find-Element 'trace.rs' $button }
     Invoke-Button (Find-Element 'Close files' $button)
