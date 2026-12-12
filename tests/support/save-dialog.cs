@@ -156,6 +156,14 @@ public static class FixtureDialog {
     }
 
     public static bool SetCommonDialogFilename(IntPtr dialog, string path) {
+        return SetCommonDialogFilename(dialog, path, false);
+    }
+
+    public static bool ConfirmComparisonFilename(IntPtr dialog, string path) {
+        return SetCommonDialogFilename(dialog, path, true);
+    }
+
+    private static bool SetCommonDialogFilename(IntPtr dialog, string path, bool verifyLater) {
         // The Explorer-style save dialog exposes its File name editor as an
         // Edit child of the filename ComboBox with control ID 1001 on the Edit.
         // Its text can change as the dialog initializes or after partial input.
@@ -165,7 +173,8 @@ public static class FixtureDialog {
             if (GetDlgCtrlID(hwnd) != fileNameEdit ||
                 !IsControl(hwnd, "Edit") || !IsControl(GetParent(hwnd), "ComboBox")) return true;
             string current = EditText(hwnd);
-            changed = current != null && (current == path || TypeFilename(dialog, hwnd, path));
+            if (current == path) changed = true;
+            else if (current != null) changed = TypeFilename(dialog, hwnd, path) && !verifyLater;
             return false;
         }, IntPtr.Zero);
         return changed;
@@ -200,22 +209,40 @@ public static class FixtureDialog {
             IntPtr current;
             if (SendMessageTimeout(hwnd, 0x0147, IntPtr.Zero, IntPtr.Zero, 2, 1000, out current) == IntPtr.Zero)
                 return false; // CB_GETCURSEL
-            if (current == index) {
+            IntPtr dropped;
+            if (SendMessageTimeout(hwnd, 0x0157, IntPtr.Zero, IntPtr.Zero, 2, 1000, out dropped) == IntPtr.Zero)
+                return false; // CB_GETDROPPEDSTATE
+            if (current == index && dropped == IntPtr.Zero) {
                 selected = EditText(hwnd) == label;
                 return false;
             }
             if (current != IntPtr.Zero && current != (IntPtr)1) return false;
+            // Commit through the open list. A highlighted combo row alone
+            // does not prove the Shell received the end-of-selection event.
             IntPtr result;
-            int key = index == (IntPtr)1 ? 0x28 : 0x26; // VK_DOWN or VK_UP
-            if (SendMessageTimeout(dialog, 0x0028, hwnd, (IntPtr)1, 2, 1000, out result) == IntPtr.Zero ||
-                SendMessageTimeout(hwnd, 0x0100, (IntPtr)key, (IntPtr)1, 2, 1000, out result) == IntPtr.Zero)
-                return false;
-            SendMessageTimeout(hwnd, 0x0101, (IntPtr)key, (IntPtr)unchecked((int)0xC0000001), 2, 1000, out result);
+            if (dropped == IntPtr.Zero &&
+                (SendMessageTimeout(dialog, 0x0028, hwnd, (IntPtr)1, 2, 1000, out result) == IntPtr.Zero ||
+                 SendMessageTimeout(hwnd, 0x014F, (IntPtr)1, IntPtr.Zero, 2, 1000, out result) == IntPtr.Zero))
+                return false; // WM_NEXTDLGCTL, CB_SHOWDROPDOWN
+            if (SendMessageTimeout(hwnd, 0x0157, IntPtr.Zero, IntPtr.Zero, 2, 1000, out dropped) == IntPtr.Zero ||
+                dropped == IntPtr.Zero) return false;
+            if (current != index) {
+                int key = index == (IntPtr)1 ? 0x23 : 0x24; // VK_END or VK_HOME
+                ComboKey(hwnd, key);
+            } else {
+                ComboKey(hwnd, 0x0D); // VK_RETURN, only inside the open combo
+            }
             // Return to the caller's bounded wait. Only a subsequent probe can
             // confirm the new type after the Shell processes its notifications.
             return false;
         }, IntPtr.Zero);
         return selected;
+    }
+
+    private static void ComboKey(IntPtr hwnd, int key) {
+        IntPtr result;
+        if (SendMessageTimeout(hwnd, 0x0100, (IntPtr)key, (IntPtr)1, 2, 1000, out result) != IntPtr.Zero)
+            SendMessageTimeout(hwnd, 0x0101, (IntPtr)key, (IntPtr)unchecked((int)0xC0000001), 2, 1000, out result);
     }
 
     public static bool ClickButton(IntPtr dialog, int id) {

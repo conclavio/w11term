@@ -173,13 +173,13 @@ function Wait-OwnedDialog([string]$Title) {
 function Save-ComparisonDialog([string]$Title, [string]$Destination, [string]$Format) {
     $dialog = Wait-OwnedDialog $Title
     $name = [IO.Path]::GetFileName($Destination)
-    # Explorer can update the suggested extension after the format combo
-    # changes. Let the dialog process that update before confirming Save.
+    # Complete filename editing before choosing the format. Leaving the editor
+    # can apply a filename suggestion and change the Shell's current filter.
     $ready = @{ previous = $false }
     $null = Wait-Until "confirm '$Format' and save '$name' in '$Title'" {
         if ((Find-OwnedDialog $Title) -ne $dialog) { return $false }
-        $current = (!$Format -or [FixtureDialog]::SelectFileType($dialog, $Format)) -and
-            [FixtureDialog]::SetCommonDialogFilename($dialog, $Destination)
+        $current = [FixtureDialog]::ConfirmComparisonFilename($dialog, $Destination) -and
+            (!$Format -or [FixtureDialog]::SelectFileType($dialog, $Format))
         $confirmed = $current -and $ready.previous
         $ready.previous = $current
         # Recheck the type and name if the Save button is not ready yet.
