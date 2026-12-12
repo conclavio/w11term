@@ -2126,7 +2126,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::RecentAddresses => (
             "Recent SSH addresses",
             [
-                "F4 finds open panes. Ctrl+Shift+C copies the SSH address.",
+                "F3 finds saved profiles. F4 finds open panes. Ctrl+Shift+C copies the address.",
                 "Search by saved profile name, username, host or port. The default port is 22.",
                 "prdn matches production by letters in order. !test excludes a term.",
                 "^ops matches the start of a field. :2222$ matches the SSH port.",
@@ -2510,7 +2510,7 @@ pub(super) fn view(
     } else {
         mode.placeholder()
     };
-    let split_all_details = matches!(
+    let split_details = matches!(
         mode,
         Search::Windows
             | Search::Workspaces
@@ -2631,6 +2631,11 @@ pub(super) fn view(
         .as_ref()
         .and_then(pane_picker::Picker::tab_window);
     let tab_hint = scoped_window.map(|id| format!("Search tabs in Window {id}"));
+    let back_to_recent = mode.is_profiles()
+        && app
+            .picker
+            .as_ref()
+            .is_some_and(pane_picker::Picker::returns_to_recent_addresses);
     let login_hint = profile_login.map(|login| {
         format!(
             "Profiles for {}",
@@ -2682,6 +2687,7 @@ pub(super) fn view(
                         "Cancel command interrupt"
                     }
                     Search::RunningCommands => "Close running command search",
+                    Search::Profiles(_) if back_to_recent => "Back to recent SSH addresses",
                     Search::Profiles(_) => "Close profile search",
                     Search::Bookmarks(..) => "Close bookmark search",
                     Search::SftpFolders(_, SftpFolderScope::Bookmarks) => {
@@ -2707,7 +2713,13 @@ pub(super) fn view(
                     _ => "Close command palette",
                 })
                 .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerCancel)))
-                .content(TextBlock::new().text(if scoped_window.is_some() { "←" } else { "×" })),
+                .content(
+                    TextBlock::new().text(if scoped_window.is_some() || back_to_recent {
+                        "←"
+                    } else {
+                        "×"
+                    }),
+                ),
         ));
     let pattern = match mode {
         Search::Window | Search::SavedCommands(_) => Some(query::Query::new(query)),
@@ -2820,8 +2832,6 @@ pub(super) fn view(
                     query.highlights(&row.label, &row.chord)
                 }
             });
-        let split_details =
-            split_all_details || (mode == Search::RecentAddresses && !row.chord.is_empty());
         let button = Button::new()
             .automation_name(&caption)
             .is_enabled(row.enabled)
@@ -2834,8 +2844,45 @@ pub(super) fn view(
             })
             .on_click(ctx.callback(move |_| {
                 Message::PaletteChoose(id.clone(), pane_picker::CommandAction::Run)
-            }))
-            .content(
+            }));
+        let button = if mode == Search::RecentAddresses && !row.chord.is_empty() {
+            let target = row.id.clone();
+            let profiles = Button::new()
+                .grid_column(1)
+                .style(ButtonStyle::Subtle)
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .horizontal_content_alignment(HorizontalAlignment::Stretch)
+                .automation_name(format!("Find saved profiles for {}", row.label))
+                .is_enabled(row.enabled)
+                .on_click(ctx.callback(move |_| {
+                    Message::PaletteChoose(
+                        target.clone(),
+                        pane_picker::CommandAction::MatchingProfiles,
+                    )
+                }))
+                .content(highlight::caption(
+                    &row.chord,
+                    chord_highlights,
+                    0,
+                    trimming,
+                ))
+                .tooltip_with(title_tools::below(format!(
+                    "Find saved profiles · F3\n{}",
+                    row.chord
+                )));
+            Grid::new()
+                .columns([GridLength::Star(3.0), GridLength::Star(2.0)])
+                .children((
+                    button.content(highlight::caption(
+                        &row.label,
+                        label_highlights,
+                        0,
+                        trimming,
+                    )),
+                    profiles,
+                ))
+        } else {
+            button.content(
                 Grid::new()
                     .columns(if split_details {
                         [GridLength::Star(3.0), GridLength::Star(2.0)]
@@ -2855,7 +2902,8 @@ pub(super) fn view(
                             },
                         ),
                     )),
-            );
+            )
+        };
         let profile_target = match &row.id {
             CommandId::LaunchProfile(_, name, endpoint) => Some((
                 name.as_str(),

@@ -48,7 +48,11 @@ impl TerminalApp {
         true
     }
 
-    fn load_navigation_rows(&mut self, selected: Option<CommandId>, ctx: &ComponentContext<Self>) {
+    pub(super) fn load_navigation_rows(
+        &mut self,
+        selected: Option<CommandId>,
+        ctx: &ComponentContext<Self>,
+    ) {
         let Some(picker) = &self.picker else { return };
         let commands = self.picker_command_rows(picker.mode, &picker.query);
         let picker = self.picker.as_mut().unwrap();

@@ -107,6 +107,23 @@ try {
         (Read-ClipboardFixture) -ceq $endpoint
     }
     $null = Wait-PickerEditor $search 'refocused after copy'
+    Press-Key 0x72 # F3 opens saved profiles for the selected historical login.
+    $field = Wait-PickerEditor $matchingSearch 'profiles for the history entry rather than the underlying draft'
+    $field.GetCurrentPattern($value).SetValue('plttssh')
+    $null = Wait-Until 'the saved alias is selectable' { Find-Element $profileRow $button -Visible }
+    Press-Key 0x73
+    $null = Wait-PickerEditor 'Find pane' 'browse panes from the matching profile'
+    Press-Key 27
+    $field = Wait-PickerEditor $matchingSearch 'restore the nested profile filter'
+    if ($field.GetCurrentPattern($value).Current.Value -cne 'plttssh') { throw 'Lost the nested profile filter' }
+    Press-Key 27
+    $field = Wait-PickerEditor $search 'restore the original history filter'
+    if ($field.GetCurrentPattern($value).Current.Value -cne $filter) { throw 'Lost the original history filter' }
+    Invoke-Button (Wait-Until 'click the saved profile label' { Find-Element "Find saved profiles for $recent" $button -Visible })
+    $null = Wait-PickerEditor $matchingSearch 'matching profile link'
+    Invoke-Button (Wait-Until 'back to recent addresses' { Find-Element 'Back to recent SSH addresses' $button -Visible })
+    $field = Wait-PickerEditor $search 'history after using both mouse controls'
+    if ($field.GetCurrentPattern($value).Current.Value -cne $filter) { throw 'Back lost the history filter' }
     Press-Key 0x73
     $null = Wait-PickerEditor 'Find pane' 'F4 finds the existing SSH session'
     $null = Wait-Until 'one matching pane from the profile' {

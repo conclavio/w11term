@@ -7878,6 +7878,9 @@ impl Component for TerminalApp {
                 Shortcut::PickerBrowse => {
                     self.accept_picker(pane_picker::CommandAction::Browse, context)
                 }
+                Shortcut::PickerMatchingProfiles => {
+                    self.accept_picker(pane_picker::CommandAction::MatchingProfiles, context)
+                }
                 Shortcut::PickerCopyProfileAddress => {
                     self.accept_picker(pane_picker::CommandAction::CopyProfileAddress, context)
                 }

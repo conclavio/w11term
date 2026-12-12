@@ -1099,7 +1099,7 @@ Choose **Find recent SSH address…** from the command palette or **Recent addre
 
 Select the open pane count or press **F4** to browse live panes for that SSH login across windows. **Esc** restores your search. **Ctrl+Shift+C** copies the selected `user@host:port`. **Ctrl+Enter** opens a new profile with that username, host and port. You can choose authentication and test the connection before saving.
 
-When a saved SSH profile has the same username, host and port, its name appears alongside the recent address. Search by that name or combine it with a port. If several profiles match, the finder shows the matching name and a count of the others. Reviewing the address uses Quick Connect defaults. Use **Find profile…** to connect with the saved authentication and route.
+When a saved SSH profile has the same username, host and port, its name appears alongside the recent address. Search by that name or combine it with a port. If several profiles match, the finder shows the matching name and a count of the others. Select the profile name or press **F3** to browse those saved profiles. **Enter** there uses the saved authentication and route. **Esc** returns to the same history search. Selecting the address itself still opens Quick Connect with its defaults.
 
 If the same SSH username, host and port are already open, choose the count beside **Quick connect** (for example, **2 open**) to preview those panes across windows. Search by tab name, profile or folder and press **Enter** to switch to the existing pane. **Escape** returns to the address field. Browsing leaves your draft and recent addresses intact. **Connect** still starts a new login.
 

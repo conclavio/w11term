@@ -25,6 +25,7 @@ pub(super) const FIND_TEXT_LABEL: &str = "Find in all panes…";
 pub enum CommandAction {
     Run,
     EditProfile,
+    MatchingProfiles,
     Browse,
     FocusMatch(u64),
     CopyProfileAddress,
@@ -389,6 +390,7 @@ impl Mode {
     fn supports_action(self, action: CommandAction) -> bool {
         match action {
             CommandAction::Run => true,
+            CommandAction::MatchingProfiles => self == Self::Commands(Search::RecentAddresses),
             CommandAction::Browse => matches!(
                 self,
                 Self::Commands(
@@ -500,6 +502,7 @@ pub(super) struct Picker {
     open_panes: Option<open_panes::Scope>,
     open_tabs: Option<open_tabs::Scope>,
     profile_login: Option<profile_query::Login>,
+    recent_return: Option<recent_addresses::Return>,
     reviewed_drafts: Vec<(TabId, close_review::Draft)>,
     recent_addresses: Result<Vec<recent_addresses::Entry>, &'static str>,
     commands: CommandResults,
@@ -2072,6 +2075,10 @@ impl TerminalApp {
             return;
         }
         if let Some(row) = commands.rows.iter().find(|row| row.id == id && row.enabled) {
+            if action == CommandAction::MatchingProfiles {
+                self.browse_recent_profiles(id, ctx);
+                return;
+            }
             if action == CommandAction::CopyProfileAddress {
                 if picker
                     .commands
@@ -2342,6 +2349,7 @@ impl TerminalApp {
             open_panes,
             open_tabs: None,
             profile_login: None,
+            recent_return: None,
             reviewed_drafts: Vec::new(),
             recent_addresses: Ok(Vec::new()),
             commands,
@@ -2793,7 +2801,10 @@ impl TerminalApp {
         }
         if self.cancel_running_interrupt_review() {
             self.focus_picker_input(0, ctx);
-        } else if !self.return_from_pane_search(ctx) && !self.return_from_tab_search(ctx) {
+        } else if !self.return_from_pane_search(ctx)
+            && !self.return_from_tab_search(ctx)
+            && !self.return_from_recent_profiles(ctx)
+        {
             self.close_picker(ctx);
             // Restore the address field only after an explicit dismissal.
             // Accepting a result can hand keyboard input to another window.

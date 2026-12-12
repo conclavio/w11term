@@ -293,6 +293,7 @@ pub enum Shortcut {
     PickerAcceptMatch,
     PickerEditProfile,
     PickerBrowse,
+    PickerMatchingProfiles,
     PickerCopyProfileAddress,
     PickerCopyTabAddress,
     PickerCopyPaneAddress,
@@ -1778,6 +1779,9 @@ impl State {
                     {
                         Shortcut::PickerBrowse
                     }
+                    (PickerStage::Profiles, 0x72) if modifiers().is_empty() => {
+                        Shortcut::PickerMatchingProfiles
+                    }
                     (PickerStage::TextSearch, 0x43)
                         if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
                     {
@@ -2947,6 +2951,21 @@ mod tests {
     #[test]
     fn closed_history_ctrl_enter_reopens_separately_and_suppresses_held_enter() {
         assert_picker_ctrl_enter(PickerStage::ClosedHistory, Shortcut::PickerReopenSeparately);
+    }
+
+    #[test]
+    fn f3_on_a_recent_address_is_a_single_local_profile_lookup() {
+        let _keys = preserve_keyboard_state();
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State::new(move |s| seen.borrow_mut().push(s));
+        state.picker = Some(PickerStage::Profiles);
+        let f3 = |msg, repeat| find_key(msg, 0x72, 0x3d, repeat);
+        assert!(state.handle(&f3(WM_KEYDOWN, false)));
+        assert!(state.handle(&f3(WM_KEYDOWN, true)));
+        assert!(state.handle(&f3(WM_KEYUP, false)));
+        assert_eq!(actions.take(), [Shortcut::PickerMatchingProfiles]);
     }
 
     #[test]

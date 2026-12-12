@@ -4,6 +4,12 @@ use w11term::{diagnostic_text::approval_text, quick_connect_history::Store};
 
 const MODE: Mode = Mode::Commands(Search::RecentAddresses);
 
+pub(super) struct Return {
+    selected: CommandId,
+    query: String,
+    help: bool,
+}
+
 // Only the endpoint and matching names belong in the picker. In particular,
 // a profile sharing the login does not supply authentication or a jump route.
 pub(super) struct Entry {
@@ -53,6 +59,42 @@ fn snapshot(addresses: impl IntoIterator<Item = String>, catalog: Option<&Profil
 }
 
 impl TerminalApp {
+    pub(super) fn browse_recent_profiles(&mut self, id: CommandId, ctx: &ComponentContext<Self>) {
+        let CommandId::ReviewRecentAddress(original, _) = &id else {
+            return;
+        };
+        let Some(login) = profile_query::Login::parse(original) else {
+            return;
+        };
+        let Some(picker) = self.picker.as_mut().filter(|picker| picker.mode == MODE) else {
+            return;
+        };
+        picker.recent_return = Some(Return {
+            selected: id,
+            query: std::mem::take(&mut picker.query),
+            help: std::mem::take(&mut picker.palette_search_help),
+        });
+        picker.profile_login = Some(login);
+        picker.mode = Mode::Commands(Search::Profiles(command_palette::ProfileDestination::Tab));
+        self.load_navigation_rows(None, ctx);
+    }
+
+    pub(super) fn return_from_recent_profiles(&mut self, ctx: &ComponentContext<Self>) -> bool {
+        let Some(picker) = self.picker.as_mut() else {
+            return false;
+        };
+        let Some(previous) = picker.recent_return.take() else {
+            return false;
+        };
+        picker.profile_login = None;
+        picker.mode = MODE;
+        picker.query = previous.query;
+        picker.palette_search_help = previous.help;
+        self.reload_recent_addresses();
+        self.load_navigation_rows(Some(previous.selected), ctx);
+        true
+    }
+
     pub(in crate::app) fn open_recent_address_search(&mut self, ctx: &ComponentContext<Self>) {
         if self.picker.is_some() {
             return;
@@ -87,6 +129,10 @@ impl TerminalApp {
 }
 
 impl Picker {
+    pub(in crate::app) fn returns_to_recent_addresses(&self) -> bool {
+        self.recent_return.is_some()
+    }
+
     pub(in crate::app) fn recent_address_error(&self) -> Option<&'static str> {
         self.recent_addresses.as_ref().err().copied()
     }
@@ -146,6 +192,18 @@ pub(super) fn rows(addresses: &[Entry], query: &str) -> Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_history_results_can_open_an_address_profile_scope() {
+        let action = CommandAction::MatchingProfiles;
+        assert!(MODE.supports_action(action));
+        assert!(
+            !Mode::Commands(Search::Profiles(command_palette::ProfileDestination::Tab))
+                .supports_action(action)
+        );
+        assert!(!Mode::Commands(Search::Window).supports_action(action));
+        assert!(!Mode::Focus.supports_action(action));
+    }
 
     #[test]
     fn recent_address_search_keeps_the_original_uri_and_matches_login_host_and_port() {
