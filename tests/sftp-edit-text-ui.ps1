@@ -139,7 +139,17 @@ try {
     $null = Wait-Until 'tab close includes the hidden SSH draft' { Find-Element 'Discard and close' $button }
     Click 'Cancel'
     Wait-Focus $localPane
-    Run-PaletteAfterDialog 'Settings'
+    Run-PaletteAfterDialog 'Close tab    Ctrl+Shift+W'
+    Click 'Resume draft'
+    Wait-Focus $remote
+    $null = Wait-Draft $saved 'resuming the hidden SSH draft from tab close'
+    Check-File $file $originalBytes
+    Click 'Close editor'
+    Run-PaletteAfterDialog 'SFTP files'
+    $null = Wait-Until 'drawer closed after resuming' { !(Find-Element 'Resume draft' $button) }
+    $null = Control @('focus-pane','--pane',"$localPane")
+    Wait-Focus $localPane
+    Run-Palette 'Settings'
     $tab = [System.Windows.Automation.ControlType]::TabItem
     $null = Wait-Until 'a second target with no draft' { Find-Element 'Settings' $tab }
     $anchor = (Control @('open','--profile','Palette PowerShell','--activate')).pane

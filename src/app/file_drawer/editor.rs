@@ -753,6 +753,23 @@ impl FileDrawer {
         }
     }
 
+    // Explicit navigation from another tab may reopen a closed drawer. The
+    // ordinary drawer callback above must still be inert once it is hidden.
+    fn resume_from_window(&mut self, serial: u64) -> bool {
+        if self.awaiting_native_result()
+            || !self
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.serial == serial)
+        {
+            return false;
+        }
+        self.open = true;
+        self.resume_editor(serial);
+        self.cached.get_mut().take();
+        true
+    }
+
     pub(super) fn wants_deployment_record(&self, serial: u64) -> bool {
         self.editor
             .as_ref()
@@ -1338,6 +1355,50 @@ impl FileDrawer {
     }
 }
 
+impl TerminalApp {
+    pub(in crate::app) fn resume_sftp_draft(
+        &mut self,
+        id: TabId,
+        serial: u64,
+        context: &ComponentContext<Self>,
+    ) {
+        if !self.can_open_window_dialog()
+            || self.outgoing.as_ref().is_some_and(|transfer| {
+                self.tabs
+                    .group_id(id)
+                    .is_some_and(|group| transfer.includes_group(group))
+            })
+        {
+            return;
+        }
+        let Some(AppTab {
+            page: crate::app::Page::Terminal(tab),
+            ..
+        }) = self.tabs.get_mut(id)
+        else {
+            return;
+        };
+        if !matches!(tab.source, Source::Ssh(_))
+            || tab.session.frames.load().prompt.is_some()
+            || tab.session.prompts.current().is_some()
+            || !tab.files.resume_from_window(serial)
+        {
+            self.window_error = Some(
+                "The draft changed or the SSH pane is busy. Check Files to resume editing.".into(),
+            );
+            return;
+        }
+        self.command_reference.close();
+        self.health.close(&mut self.diagnostic_control);
+        self.set_diagnostics_drawer(None);
+        self.tabs.select(id);
+        self.initial_grid.set(None);
+        crate::input::clear_grid();
+        self.sync_selection(context);
+        self.activate(context);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1539,6 +1600,25 @@ mod tests {
         assert_eq!(editor.draft.contents(), ORIGINAL);
         assert!(editor.work_pending.is_none());
         Ok(())
+    }
+
+    #[test]
+    fn explicit_resume_reopens_a_hidden_draft_once_and_preserves_its_connection() {
+        let (mut files, serial) = opened();
+        files.editor_action(serial, Action::Text("local edit".into()));
+        files.close();
+        assert!(!files.resume_from_window(serial + 1));
+        files.resume_editor(serial);
+        assert!(!files.open);
+        assert!(files.resume_from_window(serial));
+        assert!(files.open && files.entry_dialog_open());
+        let resumed = files.editor.as_ref().unwrap();
+        assert_eq!(resumed.generation, 7);
+        assert_eq!(resumed.draft.visible(), "local edit");
+        assert_ne!(resumed.serial, serial);
+        files.close();
+        assert!(!files.resume_from_window(serial));
+        assert!(!files.open);
     }
 
     #[test]
