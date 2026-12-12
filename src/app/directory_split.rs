@@ -5,7 +5,8 @@ use std::{
     time::{Duration, Instant},
 };
 use w11term::{
-    options::PlayerOptions, sftp::FilenameMatch, ssh::ConnectionShare, workspace::SshStartup,
+    control::SshShellDirectory, options::PlayerOptions, sftp::FilenameMatch, ssh::ConnectionShare,
+    workspace::SshStartup,
 };
 
 pub(super) const OPEN_EXPLORER: &str = "Open current folder in File Explorer";
@@ -19,6 +20,12 @@ pub(super) const SHARED_ACTIONS: [KeyAction; 3] = [
 pub struct SharedSshOrigin {
     pane: u64,
     generation: u64,
+}
+
+enum SshLaunch {
+    // A request bound to a specific login must never fall back to a new one.
+    OnConnection(Option<String>),
+    InDirectory(String),
 }
 
 pub(super) fn shared_destination(shortcut: Shortcut) -> Option<Destination> {
@@ -344,13 +351,18 @@ impl TerminalApp {
         let Some(id) = self.move_source() else {
             return;
         };
-        match self.shared_ssh_child(id, target) {
+        match self.shared_ssh_child(id, target, None) {
             Ok(child) => self.insert_child(id, child, destination, ctx),
             Err(error) => self.window_error = Some(error.to_string()),
         }
     }
 
-    fn shared_ssh_child(&self, id: TabId, target: SharedSshOrigin) -> anyhow::Result<AppTab> {
+    fn shared_ssh_child(
+        &self,
+        id: TabId,
+        target: SharedSshOrigin,
+        directory: Option<SshShellDirectory>,
+    ) -> anyhow::Result<AppTab> {
         let Some(AppTab {
             label,
             page: Page::Terminal(tab),
@@ -365,7 +377,27 @@ impl TerminalApp {
             origin == target,
             "The SSH connection changed. Choose the action again."
         );
-        self.ssh_child(label, tab, connection, None)
+        let directory = match directory {
+            None => None,
+            Some(SshShellDirectory::Path(path)) => Some(path),
+            Some(SshShellDirectory::Current) => {
+                let frame = tab.session.frames.load();
+                anyhow::ensure!(
+                    frame.connection_generation == target.generation,
+                    "No directory report for this SSH connection yet."
+                );
+                Some(
+                    file_drawer::shell_directory(
+                        frame.reported_directory.as_deref(),
+                        &connection.options().host,
+                    )
+                    .context(
+                        "The source shell has not reported a valid directory for this SSH host.",
+                    )?,
+                )
+            }
+        };
+        self.ssh_child(label, tab, connection, SshLaunch::OnConnection(directory))
             .context("Could not create the SSH shell.")
     }
 
@@ -373,6 +405,7 @@ impl TerminalApp {
         &mut self,
         pane: u64,
         generation: u64,
+        directory: Option<SshShellDirectory>,
         axis: Option<Axis>,
         activate: bool,
         ctx: &ComponentContext<Self>,
@@ -380,7 +413,14 @@ impl TerminalApp {
         let id = self
             .tab_for_pane(pane)
             .with_context(|| format!("unknown terminal pane {pane}"))?;
-        let child = self.shared_ssh_child(id, SharedSshOrigin { pane, generation })?;
+        let child = self.shared_ssh_child(id, SharedSshOrigin { pane, generation }, directory)?;
+        let directory = match &child.page {
+            Page::Terminal(tab) => tab
+                .startup
+                .as_ref()
+                .map(|startup| startup.directory.clone()),
+            _ => None,
+        };
         let new_pane = child.pane_id().expect("new terminal has a pane ID");
         let (tab_id, active) = match axis {
             Some(axis) => (
@@ -389,7 +429,7 @@ impl TerminalApp {
             ),
             None => self.insert_control_tab(child, activate, None, ctx),
         };
-        Ok(serde_json::json!({
+        let mut result = serde_json::json!({
             "source_pane": pane,
             "source_connection_generation": generation,
             "pane": new_pane,
@@ -397,7 +437,11 @@ impl TerminalApp {
             "window_id": self.registry.window_id(),
             "axis": axis,
             "active": active,
-        }))
+        });
+        if let Some(directory) = directory {
+            result["directory"] = directory.into();
+        }
+        Ok(result)
     }
 
     pub(super) fn directory_split_origin(&self) -> Option<Origin> {
@@ -603,7 +647,7 @@ impl TerminalApp {
         let Directory::Ssh(directory) = current.directory else {
             return None;
         };
-        self.ssh_child(label, tab, connection, Some(directory))
+        self.ssh_child(label, tab, connection, SshLaunch::InDirectory(directory))
     }
 
     fn ssh_child(
@@ -611,7 +655,7 @@ impl TerminalApp {
         label: &str,
         tab: &LiveTab,
         connection: ConnectionShare,
-        directory: Option<String>,
+        launch: SshLaunch,
     ) -> Option<AppTab> {
         let Source::Ssh(pane) = &tab.source else {
             return None;
@@ -633,15 +677,28 @@ impl TerminalApp {
             })
             .cloned();
         let preferences = self.appearance.read().unwrap().pane_preferences();
-        let (session, startup) = if let Some(directory) = directory {
+        let required = matches!(launch, SshLaunch::OnConnection(_));
+        let (session, startup) = if let SshLaunch::InDirectory(directory)
+        | SshLaunch::OnConnection(Some(directory)) = launch
+        {
             let startup = SshStartup::new(&options, directory, String::new()).ok()?;
-            let session = Session::start_ssh_with_startup(
-                options.clone(),
-                TerminalSize::default(),
-                preferences,
-                startup.clone(),
-                Some(connection),
-            );
+            let session = if required {
+                Session::start_ssh_on_connection_with_startup(
+                    options.clone(),
+                    tab.session.frames.load().size,
+                    preferences,
+                    startup.clone(),
+                    connection,
+                )
+            } else {
+                Session::start_ssh_with_startup(
+                    options.clone(),
+                    TerminalSize::default(),
+                    preferences,
+                    startup.clone(),
+                    Some(connection),
+                )
+            };
             (session, Some(Box::new(startup)))
         } else {
             let session = Session::start_ssh_on_connection(

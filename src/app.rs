@@ -7059,6 +7059,7 @@ impl Component for TerminalApp {
             Message::Control(w11term::control::UiRequest::OpenSshShell {
                 pane,
                 connection_generation,
+                directory,
                 axis,
                 activate,
                 reply,
@@ -7067,6 +7068,7 @@ impl Component for TerminalApp {
                     let result = self.control_open_ssh_shell(
                         pane,
                         connection_generation,
+                        directory,
                         axis,
                         activate,
                         context,

@@ -1884,6 +1884,50 @@ mod tests {
     }
 
     #[test]
+    fn ssh_shell_directories_are_literal_or_resolved_in_the_gui() {
+        let base = [
+            "open-ssh-shell",
+            "--pane",
+            "8",
+            "--connection-generation",
+            "7",
+        ];
+        let parse_opts =
+            |options: &[&str]| parse(base.iter().chain(options).copied().map(str::to_owned));
+        let path = "/srv/Pilot's $project #雪 ";
+        for (args, expected) in [
+            (vec!["--directory", path, "--axis", "rows"], path),
+            (vec!["--current-directory"], "current"),
+        ] {
+            let request = parse_opts(&args).unwrap().1;
+            let json = serde_json::to_value(request).unwrap();
+            assert_eq!(json["directory"], expected);
+            let decoded: Request = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), json);
+        }
+        for args in [
+            vec!["--directory"],
+            vec!["--directory", "current"],
+            vec!["--directory", "relative"],
+            vec!["--directory", "/bad\npath"],
+            vec!["--directory", "/one", "--directory", "/two"],
+            vec!["--current-directory", "--current-directory"],
+            vec!["--current-directory", "--directory", "/tmp"],
+            vec!["--directory", "/", "--current-directory"],
+        ] {
+            assert!(parse_opts(&args).is_err(), "{args:?}");
+        }
+        for value in ["", ".", "relative", "/bad\rpath", "/bad\0path"] {
+            let raw = serde_json::json!({"verb":"open-ssh-shell", "pane":8,
+                "connection_generation":7, "directory":value});
+            assert!(serde_json::from_value::<Request>(raw).is_err(), "{value:?}");
+        }
+        assert!(
+            parse(["open", "--profile", "a", "--current-directory"].map(str::to_owned)).is_err()
+        );
+    }
+
+    #[test]
     fn splits_an_explicit_pane_with_a_saved_profile() {
         let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
         let (pid, request) = parse(

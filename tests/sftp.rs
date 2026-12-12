@@ -308,6 +308,13 @@ impl server::Handler for Peer {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         #[cfg(feature = "ui-smoke")]
+        if self.root.join("refuse-session-open").is_file() {
+            reply
+                .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
         if self.root.join("withhold-session-open").is_file() {
             // Keep the SSH connection responsive while leaving the request unanswered.
             self.withheld_session_open = Some(reply);
