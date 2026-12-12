@@ -88,8 +88,13 @@ function Set-WatchComparisonOption([string]$Name, [bool]$Enabled) {
 
 function Wait-WatchComparisonHosts([string]$Stage, [int]$Total, [string[]]$Titles) {
     $countLabel = "Showing $($Titles.Count) of $Total hosts"
-    $scan = @{ panel = $null; seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal) }
-    $null = Wait-Until $Stage {
+    $scan = @{
+        panel = $null
+        seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        direction = 1
+        position = 'not measured'
+    }
+    $probe = {
         try {
             $count = Find-Element $countLabel $text
             if (!$count) { return }
@@ -103,17 +108,29 @@ function Wait-WatchComparisonHosts([string]$Stage, [int]$Total, [string[]]$Title
                 if ($scan.panel) { $scan.panel.SetScrollPercent(-1, 0) }
                 return $true
             }
-            if (!$scan.panel) {
+            if (!$scan.panel -or !$scan.panel.Current.VerticallyScrollable) {
                 $scan.panel = Find-NativeVerticalScroll $count
-                if ($scan.panel) { $scan.panel.SetScrollPercent(-1, 0) }
-            } elseif ($scan.panel.Current.VerticalScrollPercent -lt 100) {
-                $scan.panel.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount,
-                    [System.Windows.Automation.ScrollAmount]::SmallIncrement)
+                if (!$scan.panel) { return }
             }
+            # Start near the filter. Overlap viewports and reverse at each end
+            # so a row realized after we passed its position gets another look.
+            $current = $scan.panel.Current
+            $scan.position = $current.VerticalScrollPercent
+            if ($scan.position -ge 100) { $scan.direction = -1 }
+            if ($scan.position -le 0) { $scan.direction = 1 }
+            $step = $scan.direction * $current.VerticalViewSize / 2.0
+            $next = [Math]::Min(100.0, [Math]::Max(0.0, $scan.position + $step))
+            $scan.panel.SetScrollPercent(-1, $next)
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
             $scan.panel = $null
         }
+    }
+    try {
+        $null = Wait-Until $Stage $probe
+    } catch {
+        $missing = @($Titles | Where-Object { !$scan.seen.Contains($_) })
+        throw "$_ Expected '$countLabel'. Did not see $($missing -join ', '). Last scroll position was $($scan.position)."
     }
 }
 
