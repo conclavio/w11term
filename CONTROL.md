@@ -2590,6 +2590,20 @@ if ($diff.after.entry) {
 }
 ```
 
+#### Compare elapsed time between matching log entries
+
+The `--first-difference` report also includes `step_timing`. It measures gaps between consecutive matching entries up to the first difference, even when both logs have the same message counts and order. Each gap uses the timestamps in its own log, so the two runs can start on different dates. This also works with snapshots that have no recorded capture start time.
+
+Step 1 runs from matched pair 1 to pair 2. A filter selects the entries before numbering the steps. The reported gaps include any time spent between the selected entries. An interval between two log lines does not establish the duration of a particular function.
+
+- `comparable_steps` counts steps with four recognized timestamps and no backward clock movement within either log. `missing_timestamps` and `reversed_timestamps` count excluded steps, with missing timestamps taking precedence. The scan never bridges an excluded interval.
+- `largest_delay` and `largest_speedup` give the greatest positive and negative changes, or `null` when none qualify. Ties keep the earliest step. Each has a one-based `step`, normalized `from_message` and `to_message`, and `before` and `after` objects with original `from_line`, `to_line` and `elapsed_ms`. Each interval is truncated to whole milliseconds. The signed `delta_ms` is After minus Before.
+
+```powershell
+$diff = w11term-cli compare-ssh-logs baseline.txt incident.txt --first-difference | ConvertFrom-Json
+$diff.step_timing.largest_delay
+```
+
 #### SSH log comparison JSON
 
 Generate the same report without a running window using `w11term-cli compare-ssh-logs BEFORE AFTER` or `w11term-cli compare-ssh-logs ARCHIVE`. Output goes to stdout by default. `--output-file PATH` saves a new file atomically and prints a JSON receipt. Exit code `1` reports errors on stderr.

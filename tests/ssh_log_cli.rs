@@ -850,6 +850,113 @@ fn first_difference_detects_reordered_duplicates_with_unchanged_counts() {
 }
 
 #[test]
+fn ordered_log_timing_compares_repeated_steps_across_clock_offsets_and_filters() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write_snapshot(
+        &root.join("a"),
+        "80 earlier live lines dropped\n",
+        concat!(
+            "2026-11-01T01:59:59.900-07:00 start\n",
+            "2026-11-01T01:00:00.100-08:00 retry 1\n",
+            "unrelated\n",
+            "2026-11-01T01:00:00.300-08:00 retry 2\n",
+            "2026-11-01T01:00:00.600-08:00 ready\n",
+        ),
+    );
+    write_snapshot(
+        &root.join("b"),
+        "",
+        concat!(
+            "2025-01-02T10:00:00Z start\n",
+            "2025-01-02T10:00:00.2Z retry 7\n",
+            "2025-01-02T10:00:01.2Z retry 8\n",
+            "2025-01-02T10:00:01.3Z ready\n",
+        ),
+    );
+    report(run(
+        root,
+        &[
+            "a",
+            "b",
+            "--archive",
+            "--group-regex",
+            "[0-9]+",
+            "--output-file",
+            "pair.w11log",
+        ],
+    ));
+    let mut args = vec![
+        "pair.w11log",
+        "--first-difference",
+        "--filter",
+        "^(start|retry|ready)",
+        "--regex",
+    ];
+    let diff = report(run(root, &args));
+    assert_eq!(diff["equal"], true);
+    assert_eq!(diff["matched_pairs"], 4);
+    let timing = &diff["step_timing"];
+    assert_eq!(timing["comparable_steps"], 3);
+    assert_eq!(timing["missing_timestamps"], 0);
+    assert_eq!(timing["reversed_timestamps"], 0);
+    assert_eq!(
+        timing["largest_delay"],
+        json!({
+            "step": 2, "from_message": "retry *", "to_message": "retry *",
+            "before": {"from_line":82,"to_line":84,"elapsed_ms":200},
+            "after": {"from_line":2,"to_line":3,"elapsed_ms":1000},
+            "delta_ms":800
+        })
+    );
+    assert_eq!(timing["largest_speedup"]["delta_ms"], -200);
+    assert_eq!(timing["largest_speedup"]["step"], 3);
+    args.push("--swap");
+    let swapped = report(run(root, &args));
+    let reversed = &swapped["step_timing"];
+    assert_eq!(
+        reversed["largest_speedup"]["before"],
+        timing["largest_delay"]["after"]
+    );
+    assert_eq!(reversed["largest_speedup"]["delta_ms"], -800);
+    assert_eq!(reversed["largest_delay"]["delta_ms"], 200);
+}
+
+#[test]
+fn ordered_timing_does_not_bridge_uncertain_steps_or_compare_beyond_divergence() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write_snapshot(
+        &root.join("a"),
+        "",
+        concat!(
+            "2026-02-01T00:00:00Z start\nno clock\n",
+            "2026-02-01T00:01:00.000001Z a\n2026-02-01T00:01:00Z b\n",
+            "2026-02-01T00:01:01Z c\n2026-02-01T00:01:02Z d\n2026-02-01T00:01:03Z stop",
+        ),
+    );
+    write_snapshot(
+        &root.join("b"),
+        "",
+        concat!(
+            "2026-02-01T00:00:00Z start\n2026-02-01T00:00:00Z no clock\n",
+            "2026-02-01T00:00:00Z a\n2026-02-01T00:00:00Z b\n",
+            "2026-02-01T00:00:02Z c\n2026-02-01T00:00:04Z d\n2026-02-01T23:59:59Z diverged",
+        ),
+    );
+    let diff = report(run(root, &["a", "b", "--first-difference"]));
+    assert_eq!(diff["matched_pairs"], 6);
+    assert_eq!(diff["before"]["entry"]["message"], "stop");
+    let timing = &diff["step_timing"];
+    assert_eq!(timing["comparable_steps"], 2);
+    assert_eq!(timing["missing_timestamps"], 2);
+    assert_eq!(timing["reversed_timestamps"], 1);
+    assert_eq!(timing["largest_delay"]["step"], 4);
+    assert_eq!(timing["largest_delay"]["delta_ms"], 1000);
+    assert!(timing["largest_speedup"].is_null());
+}
+
+#[test]
 fn first_difference_reads_only_saved_members_and_preserves_roles_under_swap() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

@@ -1768,6 +1768,8 @@ If the counts match but events happened in a different order, run `w11term-cli c
 
 In the Windows comparison viewer, expand **First difference in log order**. Choose the document icon beside either message to inspect the original line. **Return to SSH log comparison** keeps the result open. The scan uses the applied filter and grouping across all retained entries, independent of the count category and sort order.
 
+To find a slow retry even when the messages match, run `w11term-cli compare-ssh-logs baseline.txt incident.txt --first-difference`. The [step timing report](CONTROL.md#compare-elapsed-time-between-matching-log-entries) shows where the time between consecutive messages increased or decreased most. It compares only the matching part of the two runs.
+
 Open a match with `w11term --open-health-log-comparison pair.w11log --side after --line 42`. Use the side and original line number from the search result. **Return to SSH log comparison** takes you back to the pair.
 
 To see the individual requests behind a grouped row, use `w11term-cli search-ssh-log pair.w11log --side after --exact-message 'request * failed'`. The search applies the saved grouping rule to each entry and returns the original request IDs.

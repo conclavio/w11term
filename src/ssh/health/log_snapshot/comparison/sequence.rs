@@ -1,6 +1,7 @@
 //! Scan normalized messages in capture order, including duplicate occurrences.
 use super::*;
 use crate::ssh::health::log_snapshot::archive::{Grouping, PackInput, Side};
+use chrono::{DateTime, FixedOffset};
 use std::io::{Read, Take};
 
 #[derive(Serialize)]
@@ -9,8 +10,87 @@ pub struct FirstDifference {
     pub equal: bool,
     pub before: SequenceSide,
     pub after: SequenceSide,
+    pub step_timing: StepTiming,
     pub grouping_regex: Option<String>,
     filter: Option<Filter>,
+}
+
+/// Durations between consecutive matching pairs, up to the first divergence.
+/// The clocks of the two machines are never compared to one another.
+#[derive(Default, Serialize)]
+pub struct StepTiming {
+    pub comparable_steps: usize,
+    pub missing_timestamps: usize,
+    pub reversed_timestamps: usize,
+    pub largest_delay: Option<StepChange>,
+    pub largest_speedup: Option<StepChange>,
+}
+
+#[derive(Serialize)]
+pub struct StepChange {
+    pub step: usize,
+    pub from_message: String,
+    pub to_message: String,
+    pub before: StepSpan,
+    pub after: StepSpan,
+    pub delta_ms: i64,
+}
+
+#[derive(Serialize)]
+pub struct StepSpan {
+    pub from_line: usize,
+    pub to_line: usize,
+    pub elapsed_ms: i64,
+}
+
+struct Pair {
+    message: String,
+    lines: [usize; 2],
+    times: [Option<DateTime<FixedOffset>>; 2],
+}
+
+impl StepTiming {
+    fn record(&mut self, step: usize, from: &Pair, to: &Pair) {
+        let ([Some(a), Some(b)], [Some(c), Some(d)]) = (from.times, to.times) else {
+            self.missing_timestamps += 1;
+            return;
+        };
+        if c < a || d < b {
+            self.reversed_timestamps += 1;
+            return;
+        }
+        self.comparable_steps += 1;
+        let before_ms = (c - a).num_milliseconds();
+        let after_ms = (d - b).num_milliseconds();
+        let delta_ms = after_ms - before_ms;
+        let best = if delta_ms > 0 {
+            &mut self.largest_delay
+        } else if delta_ms < 0 {
+            &mut self.largest_speedup
+        } else {
+            return;
+        };
+        // Keep the earliest occurrence on a tie, including repeated steps.
+        if best
+            .as_ref()
+            .is_some_and(|old| old.delta_ms.abs() >= delta_ms.abs())
+        {
+            return;
+        }
+        let span = |side: usize, elapsed_ms| StepSpan {
+            from_line: from.lines[side],
+            to_line: to.lines[side],
+            elapsed_ms,
+        };
+        *best = Some(StepChange {
+            step,
+            from_message: from.message.clone(),
+            to_message: to.message.clone(),
+            before: span(0, before_ms),
+            after: span(1, after_ms),
+            delta_ms,
+        });
+    }
 }
 
 #[derive(Serialize)]
@@ -42,6 +122,7 @@ struct Reader {
     number: usize,
     line: Vec<u8>,
     key: String,
+    time: Option<DateTime<FixedOffset>>,
     side: SequenceSide,
 }
 
@@ -66,6 +147,7 @@ impl Reader {
             number: header.dropped,
             line: Vec::new(),
             key: String::new(),
+            time: None,
             side: SequenceSide {
                 file_name: name,
                 archive_side: role,
@@ -108,12 +190,13 @@ impl Reader {
                 self.number
             );
             let decoded = String::from_utf8_lossy(&self.line);
-            let (key, _) = message_key(&decoded, grouping);
+            let (key, time) = message_key(&decoded, grouping);
             if filter.is_some_and(|filter| !filter.is_match(&key)) {
                 continue;
             }
             self.key.clear();
             self.key.push_str(&key);
+            self.time = time;
             return Ok(true);
         }
         ensure!(
@@ -206,6 +289,8 @@ impl FirstDifference {
         }
         let [mut before, mut after] = readers;
         let mut matched_pairs = 0;
+        let mut previous: Option<Pair> = None;
+        let mut step_timing = StepTiming::default();
         loop {
             let left = before
                 .advance(grouping.as_ref(), filter.as_ref(), cancel)
@@ -217,6 +302,7 @@ impl FirstDifference {
                 return Ok(Self {
                     equal: !left && !right,
                     matched_pairs,
+                    step_timing,
                     before: before.finish(left),
                     after: after.finish(right),
                     grouping_regex: pattern.map(str::to_owned),
@@ -227,6 +313,16 @@ impl FirstDifference {
                     }),
                 });
             }
+            let current = Pair {
+                message: std::mem::take(&mut before.key),
+                lines: [before.number, after.number],
+                times: [before.time, after.time],
+            };
+            if let Some(last) = previous {
+                step_timing.record(matched_pairs, &last, &current);
+                before.key = last.message; // Reuse the buffer on the next read.
+            }
+            previous = Some(current);
             before.side.previous_line = Some(before.number);
             after.side.previous_line = Some(after.number);
             matched_pairs += 1;

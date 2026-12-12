@@ -26,7 +26,9 @@ pub use check::{CheckReport, Limits};
 pub use json::JsonRows;
 pub use live::{CaptureRequest, CaptureSource, CaptureWatches};
 pub(crate) use live::{save_journal_archive, save_live_archive};
-pub use sequence::{FirstDifference, SequenceEntry, SequenceSide};
+pub use sequence::{
+    FirstDifference, SequenceEntry, SequenceSide, StepChange, StepSpan, StepTiming,
+};
 
 const SORT_BYTES: usize = 8 * 1024 * 1024;
 const SORT_GROUPS: usize = 32_768;

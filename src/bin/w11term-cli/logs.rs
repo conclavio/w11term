@@ -31,7 +31,7 @@ pub(super) const HELP: &str = concat!(
     "[--filter TEXT [--regex] [--match-case]] ",
     "[--group-regex PATTERN | --clear-grouping] [--swap] [--output-file PATH]\n",
     "Writes JSON. With --output-file, writes a JSON receipt to stdout.\n",
-    "Use --first-difference to find the first mismatched pair in file order. Supports filters, grouping and --swap.\n",
+    "Use --first-difference to compare elapsed steps and find the first mismatch in file order. Supports filters, grouping and --swap.\n",
     "Use --archive --output-file PATH to save a reopenable .w11log bundle. ",
     "Archive export accepts grouping and swap options."
 );
