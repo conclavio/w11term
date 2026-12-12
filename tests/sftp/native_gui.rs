@@ -7866,6 +7866,21 @@ async fn check_ssh_directory_action(destination: &str, iterm2: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks native window close with a hidden SFTP draft in a pinned tab"]
+async fn native_sftp_draft_survives_window_close_until_explicit_discard() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let folder = remote.path().join("shell directory");
+    fs::create_dir(&folder).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("sftp-draft-close-ui.ps1", &ssh, state.path());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "creates and edits UTF-8 text from the SFTP drawer and preserves conflicting drafts"]
 async fn native_sftp_editor_saves_explicitly_and_recovers_a_conflicting_draft() {
     let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {

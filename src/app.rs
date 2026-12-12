@@ -1800,6 +1800,7 @@ pub enum Message {
     Discovery(session_browser::Action),
     FrameReady(TabId, u64),
     JumpToCommandContext(TabId, w11term::terminal::ScrollbackTarget),
+    RequestWindowClose,
     CloseWindow,
     Select(Option<usize>, u64, bool),
     CloseTab(String),
@@ -5775,11 +5776,10 @@ impl Component for TerminalApp {
             });
         })
         .expect("installing terminal input adapter");
-        if input.preserves_desktop_focus() {
-            // WinUI can close a window shown without activation through its window API.
-            let sender = context.sender();
-            keyboard.on_close_request(move || sender.send(Message::CloseWindow));
-        }
+        // Route WM_CLOSE through the owning component so primary and child
+        // windows can review unsaved work before WinUI destroys their panes.
+        let close_sender = context.sender();
+        keyboard.on_close_request(move || close_sender.send(Message::RequestWindowClose));
         let _native = keyboard.scope().enter();
         let store = ProfileStore::new(options.profiles_path.clone())
             .expect("resolving profile configuration path");
@@ -7599,12 +7599,8 @@ impl Component for TerminalApp {
                     self.watch_frames(context);
                 }
             }
-            Message::CloseWindow => {
-                if let Some(name) = &self.window_profile {
-                    let _ = self.windows.borrow_mut().remember(name);
-                }
-                let _ = context.window().request_close();
-            }
+            Message::RequestWindowClose => self.close_user_window(context),
+            Message::CloseWindow => self.close_window_now(context),
             Message::PaneFocus(id) => self.focus_pane(id, context),
             Message::JumpToCommandContext(id, target) => {
                 if self.tabs.visible(id)
