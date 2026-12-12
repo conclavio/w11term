@@ -447,7 +447,10 @@ try {
         }
     } catch {
         $status = @(Get-NativeTextLabels) -match '^(Saved|Could not save) syscall comparison'
-        $outputs = @(Get-ChildItem -LiteralPath $State -Filter 'comparison structured report*' -Name)
+        $outputs = @(Get-ChildItem -LiteralPath $State -Filter 'comparison structured report*' -File | ForEach-Object {
+            $kind = if ([IO.File]::ReadAllText($_.FullName).TrimStart().StartsWith('{')) { 'JSON' } else { 'text' }
+            "$($_.Name) ($kind)"
+        })
         throw "$_ Export status=[$status] Matching files=[$outputs]"
     }
     $structured = [IO.File]::ReadAllText("$jsonBase.json") | ConvertFrom-Json

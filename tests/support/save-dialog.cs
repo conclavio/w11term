@@ -189,22 +189,30 @@ public static class FixtureDialog {
         bool selected = false;
         EnumChildWindows(dialog, (hwnd, _) => {
             if (!IsControl(hwnd, "ComboBox")) return true;
+            // Only the two-format comparison picker is eligible. In particular,
+            // never interpret a failed lookup on the filename combo as a match.
+            IntPtr count;
+            if (SendMessageTimeout(hwnd, 0x0146, IntPtr.Zero, IntPtr.Zero, 2, 1000, out count) == IntPtr.Zero ||
+                count != (IntPtr)2) return true; // CB_GETCOUNT
             IntPtr index;
             if (SendMessageTimeout(hwnd, 0x0158, (IntPtr)(-1), new StringBuilder(label), 2, 1000, out index) == IntPtr.Zero ||
-                index == (IntPtr)(-1)) return true; // CB_FINDSTRINGEXACT
+                (index != IntPtr.Zero && index != (IntPtr)1)) return true; // CB_FINDSTRINGEXACT
             IntPtr current;
             if (SendMessageTimeout(hwnd, 0x0147, IntPtr.Zero, IntPtr.Zero, 2, 1000, out current) == IntPtr.Zero)
                 return false; // CB_GETCURSEL
-            if (current != index) {
-                IntPtr result;
-                int key = index.ToInt32() > current.ToInt32() ? 0x28 : 0x26; // VK_DOWN or VK_UP
-                // Navigate the native two-format combo so it delivers the usual Shell notifications.
-                SendMessageTimeout(dialog, 0x0028, hwnd, (IntPtr)1, 2, 1000, out result); // WM_NEXTDLGCTL
-                if (SendMessageTimeout(hwnd, 0x0100, (IntPtr)key, (IntPtr)1, 2, 1000, out result) == IntPtr.Zero ||
-                    SendMessageTimeout(hwnd, 0x0147, IntPtr.Zero, IntPtr.Zero, 2, 1000, out current) == IntPtr.Zero)
-                    return false;
+            if (current == index) {
+                selected = EditText(hwnd) == label;
+                return false;
             }
-            selected = current == index;
+            if (current != IntPtr.Zero && current != (IntPtr)1) return false;
+            IntPtr result;
+            int key = index == (IntPtr)1 ? 0x28 : 0x26; // VK_DOWN or VK_UP
+            if (SendMessageTimeout(dialog, 0x0028, hwnd, (IntPtr)1, 2, 1000, out result) == IntPtr.Zero ||
+                SendMessageTimeout(hwnd, 0x0100, (IntPtr)key, (IntPtr)1, 2, 1000, out result) == IntPtr.Zero)
+                return false;
+            SendMessageTimeout(hwnd, 0x0101, (IntPtr)key, (IntPtr)unchecked((int)0xC0000001), 2, 1000, out result);
+            // Return to the caller's bounded wait. Only a subsequent probe can
+            // confirm the new type after the Shell processes its notifications.
             return false;
         }, IntPtr.Zero);
         return selected;
