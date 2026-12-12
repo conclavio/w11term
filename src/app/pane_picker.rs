@@ -22,6 +22,7 @@ pub(super) const FIND_TEXT_LABEL: &str = "Find in all panes…";
 pub enum CommandAction {
     Run,
     EditProfile,
+    CopyProfileAddress,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1721,7 +1722,7 @@ impl TerminalApp {
         // A profile, pane, selection, or remote connection can change while the palette is open.
         if matches!(picker.mode, Mode::Commands(search) if search.is_profiles()) {
             self.refresh_profiles();
-        } else if action == CommandAction::EditProfile {
+        } else if action != CommandAction::Run {
             return;
         }
         let Some(picker) = &self.picker else { return };
@@ -1739,6 +1740,19 @@ impl TerminalApp {
         }
         let commands = self.picker_command_rows(picker.mode, &picker.query);
         if let Some(row) = commands.rows.iter().find(|row| row.id == id && row.enabled) {
+            if action == CommandAction::CopyProfileAddress {
+                if picker
+                    .commands
+                    .rows
+                    .get(picker.selected)
+                    .is_some_and(|r| r.id == id)
+                    && let Some(address) = row.profile_address(&self.catalog)
+                {
+                    self.write_ssh_address(address);
+                }
+                self.focus_picker_input(0, ctx);
+                return;
+            }
             if action == CommandAction::EditProfile {
                 // Match the exact offered destination against the refreshed catalog
                 // before opening the editor, just as we do for a normal launch.
@@ -2102,7 +2116,7 @@ impl TerminalApp {
     }
 
     pub(super) fn accept_picker(&mut self, action: CommandAction, ctx: &ComponentContext<Self>) {
-        if action == CommandAction::EditProfile
+        if action != CommandAction::Run
             && !matches!(
                 self.picker.as_ref().map(|p| p.mode),
                 Some(Mode::Commands(Search::Profiles(_)))

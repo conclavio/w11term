@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'profile-address.txt'
 $appearance = Get-Content -LiteralPath $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json
 $appearance.shortcuts | Add-Member NoteProperty 'find_profile' 'F13'
 $appearance.shortcuts | Add-Member NoteProperty 'open_profile_in_new_window' 'F14'
@@ -80,6 +81,19 @@ try {
     $field = Wait-PickerEditor 'Search profiles' 'the new-tab shortcut'
     $field.GetCurrentPattern($value).SetValue('fleet north')
     $null = Wait-Until 'the currently offered SSH endpoint' { Find-Element $north $button -Visible }
+    $copy = 'Copy selected profile address'
+    Invoke-Button (Wait-Until 'copy the selected SSH profile address' {
+        $entry = Find-Element $copy $button -Visible
+        if ($entry -and $entry.Current.IsEnabled) { $entry }
+    })
+    $null = Wait-Until 'copy writes only the endpoint and keeps the filter focused' {
+        $field = Find-Element 'Search profiles' $edit
+        $field -and $field.Current.HasKeyboardFocus -and
+            $field.GetCurrentPattern($value).Current.Value -ceq 'fleet north' -and
+            [IO.File]::Exists($env:W11TERM_TEST_COPY_FILE) -and
+            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq "test@127.0.0.1:$port"
+    }
+    if (@((Control @('list')).sessions).Count -ne 1) { throw 'Copying an address opened a pane' }
     $catalog.profiles.'Fleet North'.port = $newPort
     [IO.File]::WriteAllText($profiles, ($catalog | ConvertTo-Json -Depth 40))
     Press-Key 13
@@ -90,11 +104,21 @@ try {
     Wait-Focus $origin
     if (@((Control @('list')).sessions).Count -ne 1) { throw 'A stale profile row opened a pane' }
     [IO.File]::WriteAllBytes($profiles, $original)
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'unchanged')
+    Invoke-Button (Wait-Until 'copy a stale result' { Find-Element $copy $button -Visible })
+    $null = Wait-Until 'a stale copy refreshes the address and keeps the search open' {
+        (Find-Element $north $button -Visible) -and (Find-Element 'Search profiles' $edit).Current.HasKeyboardFocus
+    }
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'unchanged') { throw 'A stale result changed the clipboard' }
+    [IO.File]::WriteAllText($profiles, ($catalog | ConvertTo-Json -Depth 40))
     Edit-SearchResult 'Fleet North'
     $null = Wait-Until 'a stale edit refreshes the endpoint and keeps the finder open' {
-        (Find-Element $north $button -Visible) -and (Find-Element 'Search profiles' $edit -Visible) -and
+        (Find-Element "Fleet North${dot}test@127.0.0.1:$newPort" $button -Visible) -and (Find-Element 'Search profiles' $edit -Visible) -and
             !(Find-Element 'Profile name' $edit)
     }
+    [IO.File]::WriteAllBytes($profiles, $original)
+    Press-Key 13
+    $null = Wait-Until 'restore the original profile after the stale edit' { Find-Element $north $button -Visible }
     Select-Search ('^fleet FLTNRTH test@127.0.0.1:{0}$ !south' -f $port) $north
     $remote = Wait-Until 'the matching SSH profile opens in a new pane' {
         ((Control @('list')).sessions | Where-Object { $_.label -ceq 'Fleet North' -and $_.active }).id
@@ -107,7 +131,9 @@ try {
     $field.GetCurrentPattern($value).SetValue($query)
     Press-Key 0x70
     $null = Wait-Until 'profile syntax help retains the current fuzzy result' {
-        (Find-Element 'Profile search syntax') -and (Find-Element "Palette PowerShell${dot}Local" $button -Visible)
+        $entry = Find-Element $copy $button -Visible
+        $entry -and !$entry.Current.IsEnabled -and
+            (Find-Element 'Profile search syntax') -and (Find-Element "Palette PowerShell${dot}Local" $button -Visible)
     }
     Press-Key 0x70
     $null = Wait-Until 'F1 closes the profile syntax guide while retaining the query' {

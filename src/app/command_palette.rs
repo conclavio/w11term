@@ -401,6 +401,14 @@ impl CommandResults {
 }
 
 impl Row {
+    pub(super) fn profile_address(&self, catalog: &Profiles) -> Option<&str> {
+        let CommandId::LaunchProfile(_, name, Some(address)) = &self.id else {
+            return None;
+        };
+        let current = live_profile::quick_connect_address(catalog.profiles.get(name)?)?;
+        (self.enabled && current == *address).then_some(address)
+    }
+
     fn saved_command_name(&self) -> Option<&str> {
         match &self.id {
             CommandId::SavedCommand(_, entry) | CommandId::GroupSavedCommand(_, entry) => {
@@ -1747,7 +1755,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::Profiles(_) => (
             "Profile search syntax",
             [
-                "fltnrth matches Fleet North by letters in order.",
+                "Ctrl+Shift+C copies the selected SSH address. Ctrl+Enter edits a profile.",
                 "'fleet matches a literal substring. 'north' matches a whole word.",
                 "^fleet matches the start of a name. :2222$ matches the end of an SSH address.",
                 "!staging excludes a term. north | west matches either term.",
@@ -2186,8 +2194,36 @@ pub(super) fn view(
     } else {
         View::empty()
     };
+    let copy_address = if mode.is_profiles() {
+        let row = rows.get(selected);
+        let address = row.and_then(|row| row.profile_address(&app.catalog));
+        let hint = address.map_or_else(
+            || "Select an SSH profile to copy its address".to_owned(),
+            |address| format!("Copy SSH address · Ctrl+Shift+C\n{address}"),
+        );
+        let offered = row.map(|r| r.id.clone());
+        title_tools::button("Copy selected profile address")
+            .grid_column(2)
+            .height(32.0)
+            .width(32.0)
+            .is_enabled(address.is_some())
+            .on_click(ctx.callback(move |_| {
+                offered.clone().map_or(Message::ControlIdle, |id| {
+                    Message::PaletteChoose(id, pane_picker::CommandAction::CopyProfileAddress)
+                })
+            }))
+            .content(FontIcon::new().glyph("\u{e8c8}"))
+            .tooltip_with(title_tools::below(hint))
+    } else {
+        View::empty()
+    };
     let search = Grid::new()
-        .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+        .columns([
+            GridLength::STAR,
+            GridLength::Auto,
+            GridLength::Auto,
+            GridLength::Auto,
+        ])
         .children((
             TextBox::new()
                 .element_ref(input)
@@ -2202,8 +2238,9 @@ pub(super) fn view(
                 .automation_name(search_label)
                 .on_text_changed(ctx.callback(Message::PickerQuery)),
             help_button,
+            copy_address,
             Button::new()
-                .grid_column(2)
+                .grid_column(3)
                 .style(ButtonStyle::Subtle)
                 .automation_name(match mode {
                     Search::Tabs => "Close tab search",
