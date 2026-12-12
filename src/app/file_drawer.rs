@@ -4269,12 +4269,13 @@ impl TerminalApp {
                             let (current, peer) = transfer_profile(generation)
                                 .context("The SSH connection has changed")?;
                             ensure!(current == profile, "The active SSH profile changed");
-                            let pins = self.store.sftp_file_pins(&profile, &peer)?;
+                            let pins = self.store.sftp_pins(&profile, &peer, expected.list())?;
                             ensure!(
                                 pins.get(&path) == Some(&expected),
                                 "The pinned location changed. Reopen the file picker."
                             );
                             let kind = match expected {
+                                w11term::profiles::SftpFilePin::Log => PreviewKind::Log(None),
                                 w11term::profiles::SftpFilePin::Image => PreviewKind::Image,
                                 w11term::profiles::SftpFilePin::Text { line } => {
                                     PreviewKind::Text(line)
@@ -4289,7 +4290,7 @@ impl TerminalApp {
                                 .context("The file is no longer in this connection's history")?;
                             return files.browse_document(pane, session, &path, kind, context);
                         }
-                        FolderSource::RecentLog => {
+                        FolderSource::RecentLog(_) => {
                             ensure!(
                                 files.history.recent_logs().any(|recent| recent == path),
                                 "The log is no longer in this connection's history"

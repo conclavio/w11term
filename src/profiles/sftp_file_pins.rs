@@ -9,8 +9,24 @@ use std::{
 };
 
 pub(super) const FIELD: &str = "sftp_file_pins";
+pub(super) const LOG_FIELD: &str = "sftp_log_pins";
 const LIMIT: usize = 64;
 type Pins = BTreeMap<String, SftpFilePin>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SftpPinList {
+    Files,
+    Logs,
+}
+
+impl SftpPinList {
+    fn field(self) -> &'static str {
+        match self {
+            Self::Files => FIELD,
+            Self::Logs => LOG_FIELD,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "view", rename_all = "snake_case", deny_unknown_fields)]
@@ -20,6 +36,16 @@ pub enum SftpFilePin {
         line: Option<NonZeroUsize>,
     },
     Image,
+    Log,
+}
+
+impl SftpFilePin {
+    pub fn list(self) -> SftpPinList {
+        match self {
+            Self::Image | Self::Text { .. } => SftpPinList::Files,
+            Self::Log => SftpPinList::Logs,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -43,8 +69,8 @@ fn check_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-fn read(entry: &Value) -> Result<Vec<Group>> {
-    let Some(value) = entry.get(FIELD) else {
+fn read(entry: &Value, list: SftpPinList) -> Result<Vec<Group>> {
+    let Some(value) = entry.get(list.field()) else {
         return Ok(Vec::new());
     };
     let groups = Vec::<Group>::deserialize(value).context("Reading pinned SFTP files")?;
@@ -55,7 +81,11 @@ fn read(entry: &Value) -> Result<Vec<Group>> {
             "Duplicate endpoint in pinned SFTP files"
         );
         ensure!(group.files.len() <= LIMIT, "Too many pinned SFTP files");
-        for path in group.files.keys() {
+        for (path, pin) in &group.files {
+            ensure!(
+                pin.list() == list,
+                "Incorrect viewer in the saved SFTP pins"
+            );
             check_path(path)?;
         }
     }
@@ -63,10 +93,10 @@ fn read(entry: &Value) -> Result<Vec<Group>> {
 }
 
 impl ProfileStore {
-    pub fn sftp_file_pins(&self, profile: &str, peer: &BookmarkPeer) -> Result<Pins> {
+    pub fn sftp_pins(&self, profile: &str, peer: &BookmarkPeer, list: SftpPinList) -> Result<Pins> {
         let (_, snapshot) = self.inspect(profile)?;
         peer.check_profile(&snapshot.options)?;
-        Ok(read(&snapshot.raw)?
+        Ok(read(&snapshot.raw, list)?
             .into_iter()
             .find(|g| &g.peer == peer)
             .map(|g| g.files)
@@ -89,7 +119,7 @@ impl ProfileStore {
                 .context("The SSH profile is no longer available")?;
             peer.check_profile(options)?;
             let entry = profiles.get_mut(profile).context("Missing SSH profile")?;
-            let mut groups = read(entry)?;
+            let mut groups = read(entry, pin.list())?;
             let index = groups
                 .iter()
                 .position(|g| &g.peer == peer)
@@ -121,9 +151,9 @@ impl ProfileStore {
                 .as_object_mut()
                 .context("The SSH profile must be an object")?;
             if groups.is_empty() {
-                fields.remove(FIELD);
+                fields.remove(pin.list().field());
             } else {
-                fields.insert(FIELD.into(), serde_json::to_value(groups)?);
+                fields.insert(pin.list().field().into(), serde_json::to_value(groups)?);
             }
             Ok(CatalogEdit::default())
         })?;
@@ -161,15 +191,30 @@ mod tests {
             line: NonZeroUsize::new(7),
         };
         store.set_sftp_file_pin("work", &key, file, pin, true)?;
+        store.set_sftp_file_pin("work", &key, file, SftpFilePin::Log, true)?;
         let store = ProfileStore::new(path.clone())?;
-        assert_eq!(store.sftp_file_pins("work", &key)?[file], pin);
-        assert!(store.sftp_file_pins("work", &other)?.is_empty());
-        assert!(store.sftp_file_pins("other", &key)?.is_empty());
+        assert_eq!(
+            store.sftp_pins("work", &key, SftpPinList::Files)?[file],
+            pin
+        );
+        assert_eq!(
+            store.sftp_pins("work", &key, SftpPinList::Logs)?[file],
+            SftpFilePin::Log
+        );
+        for list in [SftpPinList::Files, SftpPinList::Logs] {
+            assert!(store.sftp_pins("work", &other, list)?.is_empty());
+            assert!(store.sftp_pins("other", &key, list)?.is_empty());
+        }
         let (_, before) = store.inspect("work")?;
         store.edit("work", "renamed", &before.options, &before.options)?;
         let (_, renamed) = store.inspect("renamed")?;
         store.duplicate(&renamed, "copy", &renamed.options)?;
-        assert!(store.sftp_file_pins("copy", &key)?.is_empty());
+        assert!(
+            store
+                .sftp_pins("copy", &key, SftpPinList::Files)?
+                .is_empty()
+        );
+        assert!(store.sftp_pins("copy", &key, SftpPinList::Logs)?.is_empty());
         assert!(
             store
                 .set_sftp_file_pin("renamed", &key, file, pin, true)
@@ -180,12 +225,30 @@ mod tests {
                 .set_sftp_file_pin("renamed", &key, file, SftpFilePin::Image, false)
                 .is_err()
         );
-        assert_eq!(store.sftp_file_pins("renamed", &key)?[file], pin);
+        assert_eq!(
+            store.sftp_pins("renamed", &key, SftpPinList::Files)?[file],
+            pin
+        );
         store.set_sftp_file_pin("renamed", &key, file, pin, false)?;
+        assert_eq!(
+            store.sftp_pins("renamed", &key, SftpPinList::Logs)?[file],
+            SftpFilePin::Log
+        );
+        store.set_sftp_file_pin("renamed", &key, file, SftpFilePin::Log, false)?;
         let doc: Value = serde_json::from_slice(&std::fs::read(path)?)?;
         assert!(doc["profiles"]["renamed"].get(FIELD).is_none());
+        assert!(doc["profiles"]["renamed"].get(LOG_FIELD).is_none());
         assert_eq!(doc["profiles"]["renamed"]["extra"], 9);
         Ok(())
+    }
+
+    #[test]
+    fn log_pins_cannot_change_viewer_or_shadow_a_file_pin() {
+        let value = json!({"sftp_log_pins":[{"peer":peer("SHA256:one"), "files":{
+            "/app/log":{"view":"text","line":3}
+        }}]});
+        assert!(read(&value, SftpPinList::Logs).is_err());
+        assert!(read(&value, SftpPinList::Files).unwrap().is_empty());
     }
 
     #[test]

@@ -8223,7 +8223,7 @@ async fn native_mixed_ssh_and_powershell() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "reviews a selected SSH diagnostic and opens an edited line in the native SFTP viewer"]
 async fn native_sftp_log_selection_reviews_the_path_and_line_before_reading() {
-    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_connections(false, 2).await else {
         unreachable!()
     };
     let src = remote.path().join("shell directory/src");
@@ -8237,6 +8237,11 @@ async fn native_sftp_log_selection_reviews_the_path_and_line_before_reading() {
     fs::write(&listings, []).unwrap();
     fs::write(&input, []).unwrap();
     let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("log-fixture"),
+        src.join("trace.rs").to_str().unwrap(),
+    )
+    .unwrap();
     drive_mixed_gui("sftp-log-selection-ui.ps1", &ssh, state.path());
     let wire = fs::read_to_string(listings).unwrap();
     let dirs: Vec<_> = wire
@@ -8244,15 +8249,14 @@ async fn native_sftp_log_selection_reviews_the_path_and_line_before_reading() {
         .filter_map(|line| line.strip_prefix("OPENDIR "))
         .collect();
     assert_eq!(
-        dirs,
-        ["/shell directory/src", "/shell directory/src"],
-        "only the confirmed file preview and log should open a folder"
+        dirs, ["/shell directory/src"; 3],
+        "only the confirmed preview, log and pinned log should open a folder"
     );
     assert!(
         fs::read(input).unwrap().is_empty(),
         "dialog input reached the remote shell"
     );
-    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    assert_eq!(channels.load(Ordering::Relaxed), 4);
     server.abort();
 }
 

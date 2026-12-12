@@ -1,6 +1,6 @@
 use super::*;
 use command_palette::{CommandId, Row, query::Query};
-use w11term::profiles::SftpFilePin;
+use w11term::profiles::{SftpFilePin, SftpPinList};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Scope {
@@ -29,8 +29,9 @@ impl Scope {
                         && tab.files.history.recent_files().next().is_some())
             }
             Self::RecentLogs => {
-                tab.files.generation == generation
-                    && tab.files.history.recent_logs().next().is_some()
+                tab.profile_name.is_some()
+                    || (tab.files.generation == generation
+                        && tab.files.history.recent_logs().next().is_some())
             }
             Self::Visited => {
                 tab.files.generation == generation && tab.files.history.visited().next().is_some()
@@ -45,7 +46,7 @@ pub enum FolderSource {
     Visited,
     RecentFile(Option<String>),
     PinnedFile(String, SftpFilePin),
-    RecentLog,
+    RecentLog(Option<String>),
 }
 
 impl FolderSource {
@@ -53,14 +54,16 @@ impl FolderSource {
         match self {
             Self::Bookmark(_) => Scope::Bookmarks,
             Self::Visited => Scope::Visited,
+            Self::RecentLog(_) | Self::PinnedFile(_, SftpFilePin::Log) => Scope::RecentLogs,
             Self::RecentFile(_) | Self::PinnedFile(..) => Scope::RecentFiles,
-            Self::RecentLog => Scope::RecentLogs,
         }
     }
 
     pub(in crate::app) fn pin_action(&self) -> Option<&'static str> {
         match self {
             Self::RecentFile(Some(_)) => Some("Pin file to profile"),
+            Self::RecentLog(Some(_)) => Some("Pin log to profile"),
+            Self::PinnedFile(_, SftpFilePin::Log) => Some("Unpin log"),
             Self::PinnedFile(..) => Some("Unpin file"),
             _ => None,
         }
@@ -91,10 +94,11 @@ impl Folders {
         }
     }
 
-    fn recent_files(
+    fn recent(
+        list: SftpPinList,
         profile: Option<String>,
         pins: std::collections::BTreeMap<String, SftpFilePin>,
-        history: Option<&FolderHistory>,
+        history: Vec<&str>,
     ) -> Self {
         let mut paths = Vec::new();
         if let Some(name) = &profile {
@@ -104,14 +108,16 @@ impl Folders {
                 }),
             );
         }
-        if let Some(history) = history {
-            paths.extend(
-                history
-                    .recent_files()
-                    .filter(|path| !pins.contains_key(*path))
-                    .map(|path| (path.to_owned(), FolderSource::RecentFile(profile.clone()))),
-            );
-        }
+        let source = match list {
+            SftpPinList::Files => FolderSource::RecentFile(profile),
+            SftpPinList::Logs => FolderSource::RecentLog(profile),
+        };
+        paths.extend(
+            history
+                .into_iter()
+                .filter(|path| !pins.contains_key(*path))
+                .map(|path| (path.to_owned(), source.clone())),
+        );
         Self { paths }
     }
 
@@ -186,34 +192,48 @@ impl TerminalApp {
             .filter(|(tab, current)| *current == origin && scope.available(tab, origin.connection))
             .context("The SSH connection or SFTP path list has changed")?;
         let (source, paths) = match scope {
-            Scope::RecentFiles => {
+            Scope::RecentFiles | Scope::RecentLogs => {
                 let history =
                     (tab.files.generation == origin.connection).then_some(&tab.files.history);
+                let (list, recent): (_, Vec<_>) = if scope == Scope::RecentFiles {
+                    (
+                        SftpPinList::Files,
+                        history
+                            .into_iter()
+                            .flat_map(FolderHistory::recent_files)
+                            .collect(),
+                    )
+                } else {
+                    (
+                        SftpPinList::Logs,
+                        history
+                            .into_iter()
+                            .flat_map(FolderHistory::recent_logs)
+                            .collect(),
+                    )
+                };
                 if let Some(profile) = &tab.profile_name {
                     let connection = tab
                         .session
                         .ssh_connection_at(origin.connection)
                         .context("The SSH connection has changed")?;
-                    match self
-                        .store
-                        .sftp_file_pins(profile, &BookmarkPeer::from_connection(&connection))
-                    {
+                    match self.store.sftp_pins(
+                        profile,
+                        &BookmarkPeer::from_connection(&connection),
+                        list,
+                    ) {
                         Ok(pins) => {
-                            return Ok(Folders::recent_files(Some(profile.clone()), pins, history));
+                            return Ok(Folders::recent(list, Some(profile.clone()), pins, recent));
                         }
-                        Err(error) if history.is_none_or(|h| h.recent_files().next().is_none()) => {
+                        Err(error) if recent.is_empty() => {
                             return Err(error);
                         }
                         // A missing or changed profile must not disable the in-memory history.
                         Err(_) => {}
                     }
                 }
-                return Ok(Folders::recent_files(None, Default::default(), history));
+                return Ok(Folders::recent(list, None, Default::default(), recent));
             }
-            Scope::RecentLogs => (
-                FolderSource::RecentLog,
-                tab.files.history.recent_logs().map(str::to_owned).collect(),
-            ),
             Scope::Visited => (
                 FolderSource::Visited,
                 tab.files.history.visited().map(str::to_owned).collect(),
@@ -257,6 +277,13 @@ impl TerminalApp {
                 };
                 (profile, pin, true)
             }
+            FolderSource::RecentLog(Some(profile)) if tab.files.generation == origin.connection => {
+                ensure!(
+                    tab.files.history.recent_logs().any(|recent| recent == path),
+                    "The log is no longer in this connection's history"
+                );
+                (profile, SftpFilePin::Log, true)
+            }
             FolderSource::PinnedFile(profile, pin) => (profile, *pin, false),
             _ => bail!("Choose a file from a saved SSH profile"),
         };
@@ -275,7 +302,7 @@ impl TerminalApp {
             pin,
             save,
         )?;
-        self.sftp_picker_folders(origin, Scope::RecentFiles)
+        self.sftp_picker_folders(origin, source.scope())
     }
 }
 
@@ -297,7 +324,12 @@ mod tests {
             line: NonZeroUsize::new(12),
         };
         let pins = [("/app/log".into(), pin)].into();
-        let list = Folders::recent_files(Some("test".into()), pins, Some(&history));
+        let list = Folders::recent(
+            SftpPinList::Files,
+            Some("test".into()),
+            pins,
+            history.recent_files().collect(),
+        );
         let rows = list.search_rows(origin, "");
         assert_eq!(rows.len(), 2);
         assert_eq!(
@@ -325,14 +357,15 @@ mod tests {
             group: 4,
             connection: 5,
         };
-        let list = Folders::new(
-            FolderSource::RecentLog,
+        let list = Folders::recent(
+            SftpPinList::Logs,
+            None,
+            Default::default(),
             [
                 "/var/log/server.log",
                 "/apps/staging/server.log",
                 "/apps/live/server.log",
             ]
-            .map(str::to_owned)
             .to_vec(),
         );
         assert_eq!(list.search_rows(origin, "")[0].label, "/var/log/server.log");
@@ -342,7 +375,7 @@ mod tests {
             rows[0].id,
             CommandId::OpenSftpFolder(
                 origin,
-                FolderSource::RecentLog,
+                FolderSource::RecentLog(None),
                 "/apps/live/server.log".into()
             )
         );

@@ -223,6 +223,9 @@ impl Search {
                 "No pinned or recent files. Preview a file to add it here."
             }
             Self::SftpFolders(_, SftpFolderScope::RecentFiles) => "No matching recent SFTP files",
+            Self::SftpFolders(_, SftpFolderScope::RecentLogs) if query.trim().is_empty() => {
+                "No pinned or recent logs. Open a log to add it here."
+            }
             Self::SftpFolders(_, SftpFolderScope::RecentLogs) => "No matching recent SFTP logs",
             Self::SavedSftpSearches(_) if query.trim().is_empty() => {
                 "No saved searches for this SSH connection"
@@ -2371,11 +2374,11 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::SftpFolders(_, SftpFolderScope::RecentLogs) => (
             "Recent SFTP log search syntax",
             [
-                "Search the last 32 logs opened in this pane on the current SSH connection.",
+                "Search pinned logs and the last 32 logs opened on this SSH connection.",
                 "srvlg matches server.log by letters in the filename.",
                 "^/var/log/ limits the folder. .log$ matches a filename ending in .log.",
                 "!archive excludes a term. error | access matches either term.",
-                "Enter reads the current file over SFTP and opens the newest page.",
+                "Enter opens the newest page. Ctrl+Enter pins or unpins a path on a saved profile.",
             ],
         ),
         Search::SftpFolders(_, scope @ (SftpFolderScope::Bookmarks | SftpFolderScope::Visited)) => {
@@ -2579,7 +2582,10 @@ pub(super) fn page_layout<'a>(
         mode,
         Search::ClosedTabs
             | Search::ClosedPanes
-            | Search::SftpFolders(_, SftpFolderScope::RecentFiles)
+            | Search::SftpFolders(
+                _,
+                SftpFolderScope::RecentFiles | SftpFolderScope::RecentLogs
+            )
     ) && !results.rows.is_empty()
     {
         196.0

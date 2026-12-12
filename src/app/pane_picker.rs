@@ -2158,7 +2158,10 @@ impl TerminalApp {
         let Some(picker) = self.picker.as_ref() else {
             return;
         };
-        let Mode::Commands(Search::SftpFolders(origin, SftpFolderScope::RecentFiles)) = picker.mode
+        let Mode::Commands(Search::SftpFolders(
+            origin,
+            scope @ (SftpFolderScope::RecentFiles | SftpFolderScope::RecentLogs),
+        )) = picker.mode
         else {
             return;
         };
@@ -2169,6 +2172,7 @@ impl TerminalApp {
             return;
         };
         if *current != origin
+            || source.scope() != scope
             || !row.enabled
             || source.pin_action().is_none()
             || offer
@@ -2203,7 +2207,10 @@ impl TerminalApp {
             && self.picker.as_ref().is_some_and(|picker| {
                 matches!(
                     picker.mode,
-                    Mode::Commands(Search::SftpFolders(_, SftpFolderScope::RecentFiles))
+                    Mode::Commands(Search::SftpFolders(
+                        _,
+                        SftpFolderScope::RecentFiles | SftpFolderScope::RecentLogs
+                    ))
                 )
             })
         {
@@ -2597,9 +2604,10 @@ impl TerminalApp {
         self.sync_picker_preview(ctx);
         self.keyboard.set_picker(Some(match mode {
             Mode::Commands(command_palette::Search::Window) => PickerStage::Palette,
-            Mode::Commands(Search::SftpFolders(_, SftpFolderScope::RecentFiles)) => {
-                PickerStage::PinnableSearch
-            }
+            Mode::Commands(Search::SftpFolders(
+                _,
+                SftpFolderScope::RecentFiles | SftpFolderScope::RecentLogs,
+            )) => PickerStage::PinnableSearch,
             Mode::Focus | Mode::Destination { .. } | Mode::HostRoster(_) => PickerStage::PaneSearch,
             Mode::Commands(Search::ClosedTabs | Search::ClosedPanes) => PickerStage::ClosedHistory,
             Mode::Commands(Search::Profiles(_) | Search::RecentAddresses) => PickerStage::Profiles,

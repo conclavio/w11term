@@ -21,7 +21,7 @@ mod group_file;
 pub use group_file::{decode_group_file, encode_group_file, read_group_file, remap_group_profiles};
 mod receipt;
 mod sftp_file_pins;
-pub use sftp_file_pins::SftpFilePin;
+pub use sftp_file_pins::{SftpFilePin, SftpPinList};
 mod sftp_searches;
 pub use sftp_searches::SavedSftpSearch;
 mod tools;
@@ -1089,6 +1089,7 @@ impl ProfileStore {
                 // A different profile starts with its own remote places.
                 object.remove(bookmarks::FIELD);
                 object.remove(sftp_file_pins::FIELD);
+                object.remove(sftp_file_pins::LOG_FIELD);
                 object.remove(sftp_searches::FIELD);
             }
             if original != Some(name)

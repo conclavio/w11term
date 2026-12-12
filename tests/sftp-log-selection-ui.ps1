@@ -88,6 +88,38 @@ try {
     }
     Invoke-Button (Find-Element 'Close log' $button)
     $null = Wait-Until 'return to the same folder' { Find-Element 'trace.rs' $button }
+    Invoke-Button (Find-Element 'Close files' $button)
+    $null = Wait-Until 'close the drawer before pinning a log' { !(Find-Element 'Close files' $button) }
+    $recent = 'Find recent SFTP log' + [char]0x2026
+    Run-Palette $recent -Enter
+    $null = Wait-PickerEditor 'Search recent SFTP logs' 'log in the first session'
+    Invoke-Button (Wait-Until 'pin the recent log to the SSH profile' { Find-Element 'Pin log to profile' $button })
+    $null = Wait-Until 'log pin is available' { Find-Element 'Unpin log' $button }
+    Press-Key 27
+    $null = Wait-Until 'close log picker' { !(Find-Element 'Search recent SFTP logs') }
+    $log = [IO.File]::ReadAllText((Join-Path $State 'log-fixture'))
+    [IO.File]::WriteAllText($log, ("live heartbeat`n" * 10000) + "rotated log end`n")
+    $second = (Control @('open','--profile','palette-ssh','--activate')).pane
+    $null = Control @('wait-for-text','--pane',"$second",'--timeout','15',$diagnostic)
+    Run-Palette $recent -Enter
+    $null = Wait-PickerEditor 'Search recent SFTP logs' 'log in a new SSH session'
+    $null = Wait-Until 'pinned log without session history' { Find-Element 'Unpin log' $button }
+    Press-Key 13
+    $null = Wait-Until 'the pin opens the live log viewer at the newest page' {
+        $doc = Find-Element 'Log lines'
+        $doc -and (Read-NativeDocumentText $doc).Contains('rotated log end')
+    }
+    Invoke-Button (Find-Element 'Close log' $button)
+    $null = Wait-Until 'back to the refreshed folder' { Find-Element 'trace.rs' $button }
+    Invoke-Button (Find-Element 'Close files' $button)
+    $null = Wait-Until 'close files after opening the pin' { !(Find-Element 'Close files' $button) }
+    Run-Palette $recent -Enter
+    $null = Wait-PickerEditor 'Search recent SFTP logs' 'remove a log pin'
+    Invoke-Button (Wait-Until 'remove the log pin without opening the log' { Find-Element 'Unpin log' $button })
+    $null = Wait-Until 'retain the recent log and remove the profile pin' {
+        (Find-Element 'Pin log to profile' $button) -and ![IO.File]::ReadAllText($profiles).Contains('sftp_log_pins')
+    }
+    Press-Key 27
 } finally {
     Close-FixtureApp $app
 }
