@@ -176,6 +176,7 @@ async fn follow_project(
     let mut tick = tokio::time::interval(PROJECT_POLL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut ready_since = None;
+    let mut last_startup_batch = None;
     let mut startup = Some(StartupBacklog::default());
     let mut previous = LogFollowState::Starting;
     let mut batch = Vec::new();
@@ -191,6 +192,9 @@ async fn follow_project(
         }
         let ended = sources.iter().all(|source| source.stream.is_none());
         if let Some(backlog) = &mut startup {
+            if !batch.is_empty() {
+                last_startup_batch = Some(Instant::now());
+            }
             for entry in batch.drain(..) {
                 backlog.push(entry);
             }
@@ -201,12 +205,19 @@ async fn follow_project(
                 {
                     continue;
                 }
-                // Exec success can precede the first tail. Wait briefly for quiet containers.
+                // Exec success can precede the first tail. A tail split over
+                // SSH packets can also straddle two source publications.
+                // Give the next publish time to reach a project poll before
+                // permanently switching from timestamp order to append order.
                 let elapsed = ready_since.get_or_insert_with(Instant::now).elapsed();
                 let awaiting_lines = sources
                     .iter()
                     .any(|source| source.stream.is_some() && source.seen == 0);
-                if elapsed < PUBLISH_INTERVAL || (awaiting_lines && elapsed < STARTUP_DATA_WAIT) {
+                let settling = last_startup_batch
+                    .is_some_and(|last| last.elapsed() < PUBLISH_INTERVAL + PROJECT_POLL);
+                if elapsed < STARTUP_DATA_WAIT
+                    && (elapsed < PUBLISH_INTERVAL || awaiting_lines || settling)
+                {
                     continue;
                 }
             }
@@ -247,8 +258,81 @@ mod tests {
     use super::*;
 
     #[tokio::test(start_paused = true)]
+    async fn startup_merges_split_backlogs_before_switching_to_live_order() {
+        let (older, _, mut older_output) = Output::channel();
+        let (newer, _, mut newer_output) = Output::channel();
+        newer_output
+            .tail
+            .push("2026-07-01T00:00:03Z newest".into(), false);
+        newer_output.publish(Some(LogFollowState::Ended));
+        older_output
+            .tail
+            .push("2026-07-01T00:00:01Z first".into(), false);
+        older_output.publish(Some(LogFollowState::Following));
+        let (mut follow, cancel, output) = Output::channel();
+        let start = Instant::now();
+        let worker = tokio::spawn(follow_project(
+            vec![Source::new("newer", newer), Source::new("older", older)],
+            cancel,
+            output,
+        ));
+        // The first packet was visible at the first poll. A second source
+        // publication can land just after the next 200 ms boundary.
+        tokio::time::sleep(PUBLISH_INTERVAL + PROJECT_POLL / 2).await;
+        assert!(follow.poll().is_none(), "published a partial startup tail");
+        older_output
+            .tail
+            .push("2026-07-01T00:00:02Z second".into(), false);
+        older_output.publish(None);
+        follow.updates.changed().await.unwrap();
+        let startup = follow.updates.borrow().snapshot.clone().unwrap();
+        assert_eq!(
+            startup.lines.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
+            [
+                "2026-07-01T00:00:01Z [older] first",
+                "2026-07-01T00:00:02Z [older] second",
+                "2026-07-01T00:00:03Z [newer] newest",
+            ]
+        );
+        assert!(start.elapsed() <= STARTUP_DATA_WAIT + PROJECT_POLL);
+        drop(follow);
+        worker.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_tail_cannot_keep_extending_the_startup_deadline() {
+        let (stream, _, mut source) = Output::channel();
+        source.publish(Some(LogFollowState::Following));
+        let (mut follow, cancel, output) = Output::channel();
+        let worker = tokio::spawn(follow_project(
+            vec![Source::new("busy", stream)],
+            cancel,
+            output,
+        ));
+        let start = Instant::now();
+        loop {
+            source.tail.push("busy".into(), false);
+            source.publish(None);
+            tokio::time::sleep(PROJECT_POLL / 2).await;
+            assert!(start.elapsed() <= STARTUP_DATA_WAIT + PROJECT_POLL);
+            if let Some(update) = follow.poll() {
+                assert!(start.elapsed() >= STARTUP_DATA_WAIT);
+                assert_eq!(update.state, LogFollowState::Following);
+                assert!(update.snapshot.is_some());
+                break;
+            }
+        }
+        drop(follow);
+        worker.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn startup_gives_quiet_channels_time_to_contribute_without_waiting_indefinitely() {
-        for sends_initial_lines in [true, false] {
+        for delay in [
+            Some(PROJECT_POLL),
+            Some(PUBLISH_INTERVAL + PROJECT_POLL),
+            None,
+        ] {
             let (newer, _, mut newer_output) = Output::channel();
             let (older, _, mut older_output) = Output::channel();
             newer_output
@@ -264,13 +348,13 @@ mod tests {
                 cancel,
                 output,
             ));
-            tokio::time::sleep(PUBLISH_INTERVAL + PROJECT_POLL).await;
+            tokio::time::sleep(delay.unwrap_or(PUBLISH_INTERVAL + PROJECT_POLL)).await;
             assert!(
                 follow.poll().is_none(),
                 "exec success is not an initial backlog"
             );
 
-            if sends_initial_lines {
+            if delay.is_some() {
                 older_output
                     .tail
                     .push("2026-07-01T00:00:00Z older".into(), false);
@@ -280,8 +364,11 @@ mod tests {
             let update = follow.updates.borrow().clone();
             assert_eq!(update.state, LogFollowState::Following);
             let snapshot = update.snapshot.unwrap();
-            if sends_initial_lines {
-                assert!(start.elapsed() < STARTUP_DATA_WAIT);
+            assert!(start.elapsed() <= STARTUP_DATA_WAIT + PROJECT_POLL);
+            if let Some(delay) = delay {
+                if delay == PROJECT_POLL {
+                    assert!(start.elapsed() < STARTUP_DATA_WAIT);
+                }
                 assert_eq!(
                     snapshot.lines.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
                     [
@@ -291,7 +378,6 @@ mod tests {
                 );
             } else {
                 assert!(start.elapsed() >= STARTUP_DATA_WAIT);
-                assert!(start.elapsed() <= STARTUP_DATA_WAIT + PROJECT_POLL);
                 assert_eq!(snapshot.lines.len(), 1);
             }
             drop(follow);
