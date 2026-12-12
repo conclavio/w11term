@@ -1083,6 +1083,8 @@ Choose **New Profile…** in Quick Connect to copy the address, authentication f
 
 From an SSH pane, run **Copy SSH address** in the command palette to copy its original `user@host:port` for Quick Connect. The command copies only the destination, even if you renamed the tab or changed the saved profile. Authentication, jump hosts and startup settings stay out of the clipboard.
 
+For troubleshooting, choose **Copy verified SSH route** in the command palette after a successful test or from a connected SSH pane. The plain-text report identifies its source and lists the destination and each jump host, including usernames, host-key aliases, public fingerprints, authentication methods and negotiated algorithms. Test reports also include setup timings. Check those details before sharing. The report excludes passwords, private keys, file paths and terminal output.
+
 You can also paste `ssh -p 6792 -i "C:\Keys\game key" play@conclav.io` into **SSH destination** and select **Review SSH command**. Quick Connect reads the destination and the `-p`, `-l`, `-i` and `-o IdentityFile=path` options into the editable form. Quoted paths are literal. Review the result and choose **Connect** to start the native SSH session. Other options and remote commands are rejected. [OpenSSH command reference](https://man.openbsd.org/ssh)
 
 To open a Unix shell in a specific folder, enter an absolute path such as `/srv/my project` in **Remote starting directory**. Find it in Quick Connect or under **Connection settings** when creating or editing an SSH profile (`remote_starting_directory` in JSON). Paths are literal, including spaces. Leave it blank for the server's default shell startup.

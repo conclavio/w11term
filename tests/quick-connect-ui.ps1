@@ -280,6 +280,16 @@ try {
     $null = Wait-Until 'the login report identifies the verified host' {
         Find-Element "Host key   $($peer.host_key)"
     }
+    Run-Palette 'Copy verified SSH route' -Enter
+    $report = Wait-Until 'copy the successful test and its setup timings' {
+        $text = Read-ClipboardFixture
+        if ($text -and $text.StartsWith('Verified SSH route (connection test)') -and
+            $text.Contains("Destination   $endpoint") -and $text.Contains("Host key   $($peer.host_key)") -and
+            $text.Contains('SSH setup   ') -and $text.Contains('Authentication   None')) { $text }
+    }
+    if ($report.Contains($startingDirectory) -or $report.Contains($identityFile)) {
+        throw 'The SSH report included private paths from the draft'
+    }
     Press-Key 0x77
     $null = Wait-Until 'leave the login report' { !(Find-Element 'SSH destination' $edit) }
     Press-Key 0x78
@@ -300,6 +310,11 @@ try {
     $nameField.GetCurrentPattern($value).SetValue('verified draft')
     $null = Wait-Until 'naming the copy preserves the verified login' {
         (Find-Element ("New " + [char]0xb7 + " verified draft") $tab) -and (Find-Element $success)
+    }
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before profile copy')
+    Run-Palette 'Copy verified SSH route'
+    $null = Wait-Until 'the profile copy has the same route and original timings' {
+        (Read-ClipboardFixture) -ceq $report
     }
     Set-NativeExpansion 'Connection settings' $true
     if ((Find-Element 'Host fingerprint' $edit).GetCurrentPattern($value).Current.Value) {
