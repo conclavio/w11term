@@ -1,5 +1,5 @@
 use super::*;
-use bulk_tab_close::{Offer, Scope};
+use bulk_tab_close::{Offer, Offers, Scope};
 
 use tab_title::RENAME_TAB as RENAME;
 const PIN: &str = "Pin tab";
@@ -42,27 +42,19 @@ impl Bindings {
 struct Binding {
     // WinUI can deliver a click after the strip has changed.
     // Keep the targets that went with the displayed menu.
-    offers: Rc<[Option<Offer>; 2]>,
+    offers: Rc<Offers>,
     callback: Callback<String>,
 }
 
 impl Binding {
-    fn new(group: TabId, offers: [Option<Offer>; 2], context: &ViewContext<TerminalApp>) -> Self {
+    fn new(group: TabId, offers: Offers, context: &ViewContext<TerminalApp>) -> Self {
         let offers = Rc::new(offers);
         let actions = Rc::clone(&offers);
         let callback = context.callback(move |label: String| {
-            Scope::ALL
-                .into_iter()
-                .zip(actions.iter())
-                .find(|(scope, _)| scope.label() == label)
-                .map_or_else(
-                    || Message::TabHeaderMenu(group, label),
-                    |(_, offer)| {
-                        offer
-                            .clone()
-                            .map_or(Message::ControlIdle, Message::CloseTabs)
-                    },
-                )
+            Scope::from_label(&label).map_or_else(
+                || Message::TabHeaderMenu(group, label),
+                |scope| scope.action(&actions),
+            )
         });
         Self { offers, callback }
     }

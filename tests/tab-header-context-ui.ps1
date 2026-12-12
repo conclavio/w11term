@@ -93,6 +93,12 @@ try {
 
     $right = (Control @('open','--profile','Right shell','--activate')).pane
     Wait-Focus $right
+    Invoke-Button (Open-Context 'Keep shell' 'Close tabs to the left')
+    $null = Wait-Until 'the background boundary keeps the pinned shell and everything on its right' {
+        $sessions = @((Control @('list')).sessions)
+        $sessions.Count -eq 3 -and $anchor -in $sessions.id -and $saved -in $sessions.id -and $right -in $sessions.id
+    }
+    Wait-Focus $right
     Invoke-Button (Open-Context 'Keep shell' 'Close other tabs')
     $null = Wait-Until 'Close other tabs preserves the clicked anchor and the separate pin' {
         $sessions = @((Control @('list')).sessions)

@@ -1434,8 +1434,7 @@ enum UiWork {
 
 struct CaretMenuBinding {
     broadcast: Option<pane_broadcast::Action>,
-    close_other_tabs: Option<bulk_tab_close::Offer>,
-    close_tabs_right: Option<bulk_tab_close::Offer>,
+    close_offers: bulk_tab_close::Offers,
     recordings: recordings::Choices,
     previous: Option<previous_pane::Target>,
     forward: Option<local_forwards::Origin>,
@@ -4527,12 +4526,10 @@ impl TerminalApp {
         let forward = self.forward_origin();
         let shared_ssh = self.shared_ssh_origin();
         let broadcast = self.broadcast_offer();
-        let close_other_tabs = self.bulk_close_offer(bulk_tab_close::Scope::Other);
-        let close_tabs_right = self.bulk_close_offer(bulk_tab_close::Scope::Right);
+        let close_offers = self.active_close_offers();
         if let Some(binding) = cached.as_ref()
             && binding.broadcast == broadcast
-            && binding.close_other_tabs == close_other_tabs
-            && binding.close_tabs_right == close_tabs_right
+            && binding.close_offers == close_offers
             && binding.previous == previous
             && binding.forward == forward
             && binding.pane == pane
@@ -4556,8 +4553,7 @@ impl TerminalApp {
         let split_target = directory_split.clone();
         let offered = arrangement.clone();
         let offered_broadcast = broadcast.clone();
-        let offered_close_other = close_other_tabs.clone();
-        let offered_close_right = close_tabs_right.clone();
+        let offered_close = close_offers.clone();
         let on_click = context.callback(move |label: String| match label.as_str() {
             command_reference::SELECTION => {
                 Message::CommandReference(command_reference::Action::Selection(paste))
@@ -4591,12 +4587,9 @@ impl TerminalApp {
                 .map_or(Message::ControlIdle, |group| {
                     Message::SetTabColor(group, color)
                 }),
-            label if let Some(scope) = bulk_tab_close::Scope::from_label(label) => match scope {
-                bulk_tab_close::Scope::Other => &offered_close_other,
-                bulk_tab_close::Scope::Right => &offered_close_right,
+            label if let Some(scope) = bulk_tab_close::Scope::from_label(label) => {
+                scope.action(&offered_close)
             }
-            .clone()
-            .map_or(Message::ControlIdle, Message::CloseTabs),
             label if let Some(pinned) = tab_pin_command(label) => {
                 group.map_or(Message::ControlIdle, |id| Message::SetTabPinned(id, pinned))
             }
@@ -4675,8 +4668,7 @@ impl TerminalApp {
         });
         *cached = Some(CaretMenuBinding {
             broadcast,
-            close_other_tabs,
-            close_tabs_right,
+            close_offers,
             recordings,
             previous,
             closed_group,
@@ -5021,6 +5013,10 @@ impl TerminalApp {
         previous: Option<previous_pane::Target>,
         recordings: recordings::Choices,
     ) -> Vec<MenuItem> {
+        let close_offers = self.active_close_offers();
+        let close_item = |key: &'static str, scope: bulk_tab_close::Scope| {
+            command_menu_item(key, scope.label(), scope.offered(&close_offers).is_some())
+        };
         let always_on_top = self.windows.borrow().always_on_top();
         let always_on_top_label = if always_on_top == Some(true) {
             "Always on top: On"
@@ -5094,18 +5090,9 @@ impl TerminalApp {
                 self.tabs.active_group_id(),
                 DuplicateTabDestination::Window,
             ),
-            command_menu_item(
-                "close-other-tabs",
-                bulk_tab_close::Scope::Other.label(),
-                self.bulk_close_offer(bulk_tab_close::Scope::Other)
-                    .is_some(),
-            ),
-            command_menu_item(
-                "close-tabs-right",
-                bulk_tab_close::Scope::Right.label(),
-                self.bulk_close_offer(bulk_tab_close::Scope::Right)
-                    .is_some(),
-            ),
+            close_item("close-other-tabs", bulk_tab_close::Scope::Other),
+            close_item("close-tabs-left", bulk_tab_close::Scope::Left),
+            close_item("close-tabs-right", bulk_tab_close::Scope::Right),
             self.binding_menu_enabled(
                 "reopen_closed_tab",
                 KeyAction::ReopenClosedTab.binding().label,

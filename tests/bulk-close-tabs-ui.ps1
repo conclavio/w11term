@@ -116,6 +116,13 @@ try {
     if ($live.Count -ne 2 -or !($live | Where-Object { $_.id -eq $ssh -and $_.connection_generation -eq $original.connection_generation })) {
         throw 'Closing the profile disturbed a live session'
     }
+    $last = New-LocalPane $reopened
+    Run-Palette 'Close tabs to the left'
+    $null = Wait-Until 'close left preserved the selected shell and the pin' {
+        $panes = @(Sessions)
+        $panes.Count -eq 2 -and ($panes | Where-Object { $_.id -eq $last -and $_.active }) -and
+            ($panes | Where-Object { $_.id -eq $ssh -and $_.connection_generation -eq $original.connection_generation })
+    }
 } finally {
     Close-FixtureApp $app
 }
