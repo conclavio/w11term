@@ -490,7 +490,7 @@ pub(super) struct Picker {
     matches: Vec<Choice>,
     open_panes: Option<open_panes::Scope>,
     open_tabs: Option<open_tabs::Scope>,
-    reviewed_drafts: Vec<(TabId, u64)>,
+    reviewed_drafts: Vec<(TabId, close_review::Draft)>,
     commands: CommandResults,
     palette_pin: std::cell::OnceCell<Callback<()>>,
     pub(super) palette_search_help: bool,
@@ -1300,7 +1300,7 @@ impl TerminalApp {
 
     pub(super) fn find_reviewed_drafts(
         &mut self,
-        drafts: &[(TabId, u64)],
+        drafts: &[(TabId, close_review::Draft)],
         ctx: &ComponentContext<Self>,
     ) {
         self.close_picker(ctx);

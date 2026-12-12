@@ -1804,6 +1804,7 @@ pub enum Message {
     CloseWindow,
     Select(Option<usize>, u64, bool),
     CloseTab(String),
+    CancelConnectionForm(TabId),
     Reorder(Vec<String>, Option<TabId>, u64),
     SyncSelection(u64),
     Shortcut(Shortcut),
@@ -7748,6 +7749,20 @@ impl Component for TerminalApp {
             Message::CloseTab(id) => {
                 if let Ok(id) = id.parse() {
                     self.close_user_tab(id, context);
+                }
+            }
+            Message::CancelConnectionForm(id) => {
+                // Cancel is an explicit discard. An old callback must never close
+                // a terminal that has since replaced the form after connecting.
+                if self.tabs.active_id() == Some(id)
+                    && self.close_review.is_none()
+                    && !self.active_tab_is_pinned()
+                    && matches!(
+                        self.tabs.active().map(|t| &t.page),
+                        Some(Page::QuickConnect(_))
+                    )
+                {
+                    self.close_tab(id, context);
                 }
             }
             Message::Reorder(order, selected, epoch) => {

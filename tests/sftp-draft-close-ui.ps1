@@ -86,7 +86,7 @@ try {
     foreach ($cancel in $true, $false) {
         $null = Request-FixtureClose
         Invoke-Button (Wait-Until 'choose which draft to resume' { Find-Element 'Find drafts' $button -Visible })
-        $field = Wait-PickerEditor 'Search unsaved SFTP drafts' 'review the closing editors'
+        $field = Wait-PickerEditor 'Search unsaved drafts' 'review the closing editors'
         $null = Wait-Until 'both pending files' { (Find-Element $firstRow $button) -and (Find-Element $secondRow $button) }
         if ($cancel) {
             Press-Key 27
@@ -103,6 +103,25 @@ try {
     Invoke-Button (Wait-Until 'stash second file again' { Find-Element 'Close editor' $button })
     Run-PaletteAfterDialog 'SFTP files'
     $null = Wait-Until 'second drawer closed again' { !(Find-Element 'Resume draft' $button) }
+    Run-Palette ('Quick connect' + [char]0x2026)
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $address = Wait-Until 'new Quick Connect form' { Find-Element 'SSH destination' $edit }
+    $partial = 'ssh -J unfinished@'
+    $address.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($partial)
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $null = Request-FixtureClose
+    Invoke-Button (Wait-Until 'find pending forms and files' { Find-Element 'Find drafts' $button -Visible })
+    $field = Wait-PickerEditor 'Search unsaved drafts' 'reviewing files and Quick Connect'
+    $null = Wait-Until 'both files survive alongside the draft form' { (Find-Element $firstRow $button) -and (Find-Element $secondRow $button) }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Quick Connect')
+    Invoke-PaletteResult ('Resume Quick Connect' + $sep + 'tab 5') -Enter
+    $address = Wait-Until 'recovered Quick Connect form' { Find-Element 'SSH destination' $edit }
+    if ($address.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $partial) {
+        throw 'Mixed close review lost the unfinished command'
+    }
+    Invoke-Button (Wait-Until 'explicitly cancel Quick Connect' { Find-Element 'Cancel' $button })
+    $null = Wait-Until 'explicit Cancel dismissed Quick Connect' { !(Find-Element 'SSH destination' $edit) }
     Invoke-Button (Request-FixtureClose)
     if (!$app.WaitForExit(10000)) { throw 'Confirmed window close did not exit' }
     if ($app.ExitCode -ne 0) { throw "Confirmed window close exited with code [$($app.ExitCode)]" }
