@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 use w11term::options::LocalForwardPreset;
 
 const TITLE: &str = "Saved local forwards";
@@ -20,8 +21,37 @@ pub enum Edit {
     Clear(u64),
     Add((u16, u16)),
     Remove((u16, u16)),
-    StartOnConnect((u16, u16), bool),
+    StartOnConnect((u16, u16), Arc<BTreeSet<u16>>, bool),
     Name((u16, u16), String),
+}
+
+// Several manual presets may share a loopback port. Only one destination
+// can listen there at login. Share the displayed choices across those rows.
+fn automatic_ports(presets: &[LocalForwardPreset]) -> BTreeMap<u16, Arc<BTreeSet<u16>>> {
+    let mut ports = BTreeMap::new();
+    for saved in presets.iter().filter(|p| p.start_on_connect) {
+        let (local, remote) = saved.ports();
+        let active: &mut Arc<BTreeSet<_>> = ports.entry(local).or_default();
+        Arc::make_mut(active).insert(remote);
+    }
+    ports
+}
+
+fn start_label(remote: u16, active: &BTreeSet<u16>) -> String {
+    if active.contains(&remote) && active.len() > 1 {
+        return "Start on connect (Windows port conflict)".into();
+    }
+    if active.contains(&remote) || active.is_empty() {
+        return "Start on connect".into();
+    }
+    if active.len() == 1 {
+        format!(
+            "Start on connect instead of remote {}",
+            active.first().unwrap()
+        )
+    } else {
+        format!("Replace {} automatic destinations on connect", active.len())
+    }
 }
 
 impl Editor {
@@ -110,13 +140,28 @@ impl Editor {
                 presets.retain(|saved| saved.ports() != ports);
                 return count != presets.len();
             }
-            Edit::StartOnConnect(ports, enabled) => {
-                let mut changed = false;
-                for saved in presets.iter_mut().filter(|saved| saved.ports() == ports) {
-                    changed |= saved.start_on_connect != enabled;
-                    saved.start_on_connect = enabled;
+            Edit::StartOnConnect((local, remote), shown, enabled) => {
+                // A delayed checkbox event must not replace a newer choice or
+                // change imported settings just because a row was rendered.
+                let current: BTreeSet<_> = presets
+                    .iter()
+                    .filter(|p| p.local_port.get() == local && p.start_on_connect)
+                    .map(|p| p.remote_port.get())
+                    .collect();
+                if shown.contains(&remote) == enabled
+                    || current != *shown
+                    || !presets.iter().any(|p| p.ports() == (local, remote))
+                {
+                    return false;
                 }
-                return changed;
+                for saved in presets.iter_mut().filter(|p| p.local_port.get() == local) {
+                    if saved.remote_port.get() == remote {
+                        saved.start_on_connect = enabled;
+                    } else if enabled {
+                        saved.start_on_connect = false;
+                    }
+                }
+                return true;
             }
             Edit::Name(ports, name) => {
                 let name = (!name.is_empty()).then_some(name);
@@ -140,15 +185,15 @@ impl Editor {
         context: &ViewContext<TerminalApp>,
     ) -> View {
         let mut seen = std::collections::HashSet::new();
+        let automatic = automatic_ports(presets);
         let rows = presets
             .iter()
             .filter(|preset| seen.insert(preset.ports()))
             .map(|preset| {
                 let label = local_forwards::preset_label(preset);
                 let ports = preset.ports();
-                let enabled = presets
-                    .iter()
-                    .any(|saved| saved.ports() == ports && saved.start_on_connect);
+                let active = automatic.get(&ports.0).cloned().unwrap_or_default();
+                let action = start_label(ports.1, &active);
                 KeyedView::new(
                     label.clone(),
                     Grid::new()
@@ -167,15 +212,19 @@ impl Editor {
                                         Message::ProfileForward(id, Edit::Name(ports, name))
                                     })),
                                 CheckBox::new()
-                                    .automation_name(format!("Start on connect: {label}"))
-                                    .is_checked(enabled)
+                                    .automation_name(format!("{action}: {label}"))
+                                    .is_checked(active.contains(&ports.1))
                                     .on_is_checked_changed(context.callback(move |checked| {
                                         Message::ProfileForward(
                                             id,
-                                            Edit::StartOnConnect(ports, checked),
+                                            Edit::StartOnConnect(ports, active.clone(), checked),
                                         )
                                     }))
-                                    .content("Start on connect"),
+                                    .content(
+                                        TextBlock::new()
+                                            .text(action)
+                                            .text_wrapping(TextWrapping::Wrap),
+                                    ),
                             )),
                             Button::new()
                                 .grid_column(1)
@@ -247,5 +296,94 @@ impl Editor {
                     )),
                 ),
             ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn preset(local: u16, remote: u16, auto: bool) -> LocalForwardPreset {
+        LocalForwardPreset {
+            local_port: local.try_into().unwrap(),
+            remote_port: remote.try_into().unwrap(),
+            start_on_connect: auto,
+            name: Some(format!("Service {remote}")),
+        }
+    }
+
+    #[test]
+    fn switching_ports_preserves_manual_presets_and_rejects_an_outdated_choice() {
+        let mut editor = Editor::default();
+        let mut saved = vec![
+            preset(9000, 80, true),
+            preset(9000, 81, false),
+            preset(9001, 80, true),
+        ];
+        let active = automatic_ports(&saved)[&9000].clone();
+        assert_eq!(start_label(80, &active), "Start on connect");
+        assert_eq!(
+            start_label(81, &active),
+            "Start on connect instead of remote 80"
+        );
+        assert!(!editor.update(
+            &mut saved,
+            Edit::StartOnConnect((9000, 82), active.clone(), true)
+        ));
+        assert!(editor.update(
+            &mut saved,
+            Edit::StartOnConnect((9000, 81), active.clone(), true)
+        ));
+        assert_eq!(
+            saved,
+            [
+                preset(9000, 80, false),
+                preset(9000, 81, true),
+                preset(9001, 80, true)
+            ]
+        );
+        assert!(!editor.update(&mut saved, Edit::StartOnConnect((9000, 80), active, false)));
+        let active = automatic_ports(&saved)[&9000].clone();
+        assert!(editor.update(&mut saved, Edit::StartOnConnect((9000, 81), active, false)));
+        assert_eq!(
+            saved,
+            [
+                preset(9000, 80, false),
+                preset(9000, 81, false),
+                preset(9001, 80, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn existing_conflicts_are_preserved_until_explicitly_resolved() {
+        let mut editor = Editor::default();
+        let mut saved = vec![
+            preset(7000, 80, true),
+            preset(7000, 81, true),
+            preset(7000, 82, false),
+        ];
+        let original = saved.clone();
+        let active = automatic_ports(&saved)[&7000].clone();
+        assert!(start_label(80, &active).contains("conflict"));
+        assert!(start_label(82, &active).contains("Replace 2"));
+        assert!(!editor.update(
+            &mut saved,
+            Edit::StartOnConnect((7000, 80), active.clone(), true)
+        ));
+        assert_eq!(saved, original);
+        assert!(editor.update(
+            &mut saved,
+            Edit::StartOnConnect((7000, 81), active.clone(), false)
+        ));
+        assert!(!editor.update(&mut saved, Edit::StartOnConnect((7000, 82), active, true)));
+        assert_eq!(
+            saved,
+            [
+                preset(7000, 80, true),
+                preset(7000, 81, false),
+                preset(7000, 82, false)
+            ]
+        );
     }
 }
