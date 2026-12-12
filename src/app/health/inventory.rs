@@ -2880,6 +2880,7 @@ impl TerminalApp {
                 if matches!(
                     &action,
                     log::Action::Found(..)
+                        | log::Action::Filtered(..)
                         | log::Action::MatchResultsReady(..)
                         | log::Action::PageReady(..)
                 ) && let Some(document) = self
@@ -4008,7 +4009,7 @@ impl TerminalApp {
             return;
         };
         if let Some(log) = &mut browser.log {
-            log.poll_follow();
+            log.poll_follow(ctx);
         }
         if let Some(activity) = &mut browser.docker_activity {
             activity.poll_follow();

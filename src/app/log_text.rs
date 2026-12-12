@@ -186,12 +186,20 @@ pub(super) fn view(
     lines: impl IntoIterator<Item = impl AsRef<str>>,
     matched_line: Option<usize>,
 ) -> RichTextBlock {
+    numbered_view(name, id, (first..).zip(lines), matched_line)
+}
+
+pub(super) fn numbered_view(
+    name: &str,
+    id: &str,
+    lines: impl IntoIterator<Item = (usize, impl AsRef<str>)>,
+    matched_line: Option<usize>,
+) -> RichTextBlock {
     let mut text = Vec::new();
-    for (offset, line) in lines.into_iter().enumerate() {
+    for (offset, (number, line)) in lines.into_iter().enumerate() {
         if offset != 0 {
             text.push(RichTextInline::LineBreak);
         }
-        let number = first + offset;
         let matched = matched_line == Some(number);
         text.push(RichTextInline::Run(RichTextRun {
             text: format!("{:>7}  ", number + 1),

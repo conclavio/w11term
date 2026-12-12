@@ -80,11 +80,14 @@ try {
     $null = Wait-Until 'the canceled dialog closes' { !(Find-OwnedDialog $title) }
     if ([IO.File]::Exists((Join-Path $State $suggestion))) { throw 'Cancel wrote a snapshot' }
 
+    Set-RangeField 'Find in container logs' 'arrived'
+    Click-Log 'Show only matching live lines'
+    $null = Wait-Until 'the filtered view starts empty' { Find-Element 'No matching lines in the live log' }
     $dialog = Open-Save
     [IO.File]::AppendAllText($liveOutput, "arrived after the dialog opened$([char]10)")
     $null = Wait-Until 'the viewer keeps following during save' {
         $view = Read-DisplayedHealthLog $window
-        $view -and $view.Contains('arrived after the dialog opened')
+        $view -and $view.Contains('arrived after the dialog opened') -and !$view.Contains('retained event 68')
     }
     $docker = Save-To $dialog (Join-Path $State 'docker-snapshot.txt')
     foreach ($expected in "SSH $endpoint", 'Docker logs for web', "Container ID $containerId",
@@ -94,6 +97,7 @@ try {
     }
     if ($docker.Contains('arrived after the dialog opened')) { throw 'The saved snapshot changed after opening the dialog' }
 
+    Click-Log 'Show all live lines'
     Set-RangeField 'Log line number' '3'
     Click-Log 'Go to line'
     $null = Wait-Until 'jumping to an in-memory line returns to the start of the live buffer' {

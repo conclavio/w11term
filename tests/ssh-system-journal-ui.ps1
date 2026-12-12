@@ -121,6 +121,22 @@ try {
     Confirm-Shell $remote '/system-journal-shell-active/'
     [IO.File]::AppendAllText($warningOutput, "new warning on follow`n")
     Wait-Journal 'new warning on follow'
+    Set-Field 'Find in system journal' 'NEW WARNING'
+    Click-Journal 'Show only matching live lines'
+    Wait-Journal 'new warning on follow' 'initial warning on follow'
+    [IO.File]::AppendAllText($warningOutput, "unrelated log entry`nnew warning with filter`n")
+    $null = Wait-Until 'live filter preserves the two source line numbers across a gap' {
+        $shown = Read-DisplayedHealthLog $window
+        $shown -like '*2  new warning on follow*4  new warning with filter*' -and
+            !$shown.Contains('unrelated log entry') -and (Find-Element '2 matching live lines')
+    }
+    Confirm-Shell $remote '/filtered-journal-shell-active/'
+    Click-Journal 'Show all live lines'
+    Wait-Journal 'unrelated log entry'
+    Click-Journal 'Show only matching live lines'
+    Wait-Journal 'new warning with filter' 'unrelated log entry'
+    Set-Field 'Find in system journal' 'error'
+    Wait-Journal 'initial warning on follow'
 
     Select-NativeComboItem 'Journal severity' 'Errors and above' -Close
     Wait-LiveLogClose $followTrace $warning
