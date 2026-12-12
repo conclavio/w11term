@@ -684,6 +684,36 @@ impl server::Handler for Peer {
             && !command.starts_with("exec env LC_ALL=C docker events ")
         {
             let docker = command.contains("docker container logs ");
+            if self.root.join("wait-for-log").is_file() {
+                trace_live_log(&self.root, &format!("follow {c} {command}"))?;
+                let journal = "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=0 --follow --system";
+                if command == format!("{journal} --priority=warning") {
+                    s.channel_success(c)?;
+                    s.data(
+                        c,
+                        b"Starting\n2026-07-01T00:05:04+0000 app: deployed 42\napp: deployed 43\n"
+                            .to_vec(),
+                    )?;
+                } else if command == journal {
+                    s.channel_success(c)?;
+                } else if command
+                    == format!(
+                        "exec env LC_ALL=C docker container logs --timestamps --tail=0 --follow -- {}",
+                        "a".repeat(64)
+                    )
+                {
+                    s.channel_success(c)?;
+                    s.extended_data(
+                        c,
+                        1,
+                        b"ready CLI diagnostic\n2026-07-01T00:05:06.000000003Z Ready container\n"
+                            .to_vec(),
+                    )?;
+                } else {
+                    s.channel_failure(c)?;
+                }
+                return Ok(());
+            }
             let invocation = command
                 .strip_prefix(
                     "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow",

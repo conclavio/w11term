@@ -1,13 +1,16 @@
 //! Freeze one bounded tail at ingestion. The viewer polls at 5 Hz and can
 //! miss an entire window of short lines between two paints.
 use super::super::log_snapshot::text::{Query, TimestampFormat};
-use super::{LogFollow, LogFollowSnapshot, Tail};
+use super::{FollowMode, LogFollow, LogFollowSnapshot, Output, Tail, Target};
+use anyhow::{Context, Result, bail};
 use std::sync::{Arc, OnceLock};
+use tokio::sync::Notify;
 
 pub(super) struct Rule {
     pattern: regex::Regex,
     timestamps: TimestampFormat,
     hit: OnceLock<(LogFollowSnapshot, usize)>,
+    ready: Notify,
 }
 
 impl Rule {
@@ -17,6 +20,7 @@ impl Rule {
             && let Some(hit) = self.pattern.find(&self.timestamps.for_line(line))
         {
             let _ = self.hit.set((tail.snapshot(), hit.start()));
+            self.ready.notify_one();
         }
     }
 }
@@ -29,12 +33,17 @@ impl LogFollow {
         timestamps: TimestampFormat,
     ) -> anyhow::Result<()> {
         let pattern = query.compile()?;
+        self.arm(pattern, timestamps);
+        Ok(())
+    }
+
+    fn arm(&mut self, pattern: regex::Regex, timestamps: TimestampFormat) {
         self.pause.send_replace(Some(Arc::new(Rule {
             pattern,
             timestamps,
             hit: OnceLock::new(),
+            ready: Notify::new(),
         })));
-        Ok(())
     }
 
     pub fn pause_armed(&self) -> bool {
@@ -51,6 +60,47 @@ impl LogFollow {
         let hit = self.pause.borrow().as_ref()?.hit.get()?.clone();
         self.cancel_pause();
         Some(hit)
+    }
+}
+
+impl Target {
+    pub(crate) async fn wait_for_new_log_entry(
+        self,
+        command: String,
+        docker: bool,
+        pattern: regex::Regex,
+        timestamps: TimestampFormat,
+        timeout: std::time::Duration,
+    ) -> Result<(LogFollowSnapshot, usize)> {
+        let (mut follow, cancel, mut output) = Output::channel();
+        // Arm before opening the channel so the first packet is eligible.
+        // Dropping the request cancels run_follow even if the CLI disconnects.
+        follow.arm(pattern, timestamps);
+        let rule = follow.pause.borrow().clone().expect("just armed");
+        let worker = crate::ssh::NETWORK.spawn(async move {
+            self.run_follow(
+                "SSH log wait",
+                command,
+                FollowMode::NewEntries { docker },
+                cancel,
+                &mut output,
+                None,
+            )
+            .await
+        });
+        let finished = tokio::select! {
+            biased;
+            _ = rule.ready.notified() => None,
+            result = worker => Some(result.context("The SSH log wait worker stopped")?),
+            _ = tokio::time::sleep(timeout) => bail!("Timed out waiting for a new matching SSH log entry"),
+        };
+        if let Some(hit) = follow.take_pause() {
+            return Ok(hit);
+        }
+        if let Some(result) = finished {
+            result?;
+        }
+        bail!("SSH log stream ended before a new matching entry arrived")
     }
 }
 

@@ -8779,6 +8779,25 @@ async fn native_ssh_health_oom_increase_opens_its_kernel_journal() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "waits on new SSH journal and Docker entries without moving PowerShell focus"]
+async fn native_cli_waits_for_new_ssh_logs_and_cancels_each_tool_channel() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for name in ["live-log-trace", "wait-for-log", "pty-trace"] {
+        fs::write(root.join(name), []).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("wait-ssh-log-ui.ps1", &ssh, state.path());
+    let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(pty.lines().count(), 1);
+    assert_follow_channels(root, pty.trim(), 3);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "browses, filters, follows, and exports the system and kernel journals"]
 async fn native_ssh_system_journal_reads_and_follows_without_the_service_list() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {

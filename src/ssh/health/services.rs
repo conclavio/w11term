@@ -245,6 +245,14 @@ impl<'a> Journal<'a> {
         }
     }
 
+    pub(super) fn new_entries_command(self) -> Result<String> {
+        ensure!(
+            self.filter().boot.is_none(),
+            "Waiting for new journal entries cannot select a boot"
+        );
+        self.query("exec env ", "--lines=0 --follow")
+    }
+
     fn command(self, follow: bool) -> Result<String> {
         ensure!(
             !follow || self.filter().boot.is_none(),

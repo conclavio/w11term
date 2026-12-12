@@ -161,7 +161,28 @@ enum Destination {
     Container(ContainerId),
 }
 
+impl Destination {
+    fn journal(&self) -> Journal<'_> {
+        match self {
+            Self::Host(scope, filter) => scope.journal(filter),
+            Self::Service(unit, filter) => Journal::Service(unit, filter),
+            Self::Invocation(unit, id, filter) => Journal::Invocation(unit, id, filter),
+            Self::Timer(unit, filter) => Journal::Timer(unit, filter),
+            Self::Container(_) => unreachable!(),
+        }
+    }
+}
+
 impl Source {
+    /// Only validated source selectors reach the SSH request. Never include
+    /// the caller's match expression. Exclude the default recent backlog.
+    pub(crate) fn new_entries_command(&self) -> Result<(String, bool)> {
+        match self.destination()? {
+            Destination::Container(id) => Ok((id.new_entries_command(), true)),
+            other => Ok((other.journal().new_entries_command()?, false)),
+        }
+    }
+
     fn destination(&self) -> Result<Destination> {
         let boot_id =
             |boot: &Option<String>| boot.as_deref().map(JournalBootId::parse_input).transpose();
@@ -388,15 +409,7 @@ impl Snapshot {
                 }
             }
             destination => {
-                let journal = match &destination {
-                    Destination::Host(scope, filter) => scope.journal(filter),
-                    Destination::Service(unit, filter) => Journal::Service(unit, filter),
-                    Destination::Invocation(unit, id, filter) => {
-                        Journal::Invocation(unit, id, filter)
-                    }
-                    Destination::Timer(unit, filter) => Journal::Timer(unit, filter),
-                    Destination::Container(_) => unreachable!(),
-                };
+                let journal = destination.journal();
                 if let Some(range) = range {
                     let body = target.journal_range_blocking(journal, range, &mut cancel)?;
                     (Body::Range(body), 0, false)

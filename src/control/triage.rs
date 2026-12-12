@@ -125,6 +125,47 @@ fn timer_value(timer: &SystemdTimer, state: Option<&str>) -> Value {
     })
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaitForSshLog {
+    pub pane: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_generation: Option<NonZeroU64>,
+    pub source: health_log::Source,
+    pub pattern: String,
+    #[serde(default)]
+    pub regex: bool,
+    #[serde(default)]
+    pub match_case: bool,
+    #[serde(default)]
+    pub original_timestamps: bool,
+    #[serde(default = "super::default_wait_timeout")]
+    pub timeout_seconds: u64,
+}
+
+impl WaitForSshLog {
+    fn prepare(&self) -> Result<((String, bool), regex::Regex)> {
+        ensure!(self.pane != 0, "Provide a positive pane ID");
+        ensure!(
+            (1..=3600).contains(&self.timeout_seconds),
+            "Log wait timeout must be 1..=3600 seconds"
+        );
+        let query = crate::ssh::health::log_snapshot::text::Query {
+            text: self.pattern.clone(),
+            regex: self.regex,
+            match_case: self.match_case,
+        };
+        Ok((
+            self.source.new_entries_command()?,
+            query.compile().context("Invalid log search")?,
+        ))
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        self.prepare().map(drop)
+    }
+}
+
 async fn save_ssh_health_log(
     pane: u64,
     target: HealthTarget,
@@ -724,6 +765,38 @@ impl Registry {
             },
             "unit_file": details.unit_file,
             "drop_ins": details.drop_in_paths,
+        }))
+    }
+
+    pub(super) async fn wait_for_ssh_log(&self, request: WaitForSshLog) -> Result<Value> {
+        use crate::ssh::health::log_snapshot::text::TimestampFormat;
+        let ((command, docker), pattern) = request.prepare()?;
+        let target = self
+            .ssh_health_target(request.pane, request.connection_generation)
+            .await?;
+        let generation = target.connection_generation();
+        let timestamps = if request.original_timestamps {
+            TimestampFormat::Server
+        } else {
+            TimestampFormat::Windows
+        };
+        let (capture, byte) = target
+            .wait_for_new_log_entry(
+                command,
+                docker,
+                pattern,
+                timestamps,
+                Duration::from_secs(request.timeout_seconds),
+            )
+            .await?;
+        let line = capture
+            .lines
+            .last()
+            .context("Missing matching SSH log line")?;
+        Ok(json!({
+            "pane": request.pane, "connection_generation": generation, "source": request.source,
+            "line_number": capture.first + capture.lines.len(), "line": timestamps.for_line(line),
+            "match_start_byte": byte, "original_timestamps": request.original_timestamps,
         }))
     }
 

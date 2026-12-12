@@ -122,13 +122,21 @@ impl ContainerId {
     }
 
     fn logs_command(&self, follow: bool) -> String {
+        self.logs_with_tail(follow, CONTAINER_LOG_LINES)
+    }
+
+    pub(super) fn new_entries_command(&self) -> String {
+        self.logs_with_tail(true, 0)
+    }
+
+    fn logs_with_tail(&self, follow: bool, lines: usize) -> String {
         let (exec, follow) = if follow {
             ("exec env ", " --follow")
         } else {
             ("", "")
         };
         format!(
-            "{exec}LC_ALL=C docker container logs --timestamps --tail={CONTAINER_LOG_LINES}{follow} -- {}",
+            "{exec}LC_ALL=C docker container logs --timestamps --tail={lines}{follow} -- {}",
             self.full()
         )
     }

@@ -57,6 +57,7 @@ pub struct LogFollow {
 #[derive(Clone, Copy)]
 enum FollowMode {
     Text { combined: bool },
+    NewEntries { docker: bool },
     JsonLines,
 }
 
@@ -178,7 +179,8 @@ async fn stream(
     // Project streams show timestamped Docker stderr as log data. Untimestamped
     // CLI diagnostics are reported through that container's follow status.
     let mut stderr = LineBuffer {
-        require_timestamp: shared_rate.is_some(),
+        require_timestamp: shared_rate.is_some()
+            || matches!(mode, FollowMode::NewEntries { docker: true }),
         ..LineBuffer::default()
     };
     let mut diagnostic = Vec::new();
@@ -205,7 +207,10 @@ async fn stream(
                 rate.consume(shared_rate, data.len())?;
                 diagnostic
                     .extend_from_slice(&data[..data.len().min(MAX_DIAGNOSTIC - diagnostic.len())]);
-                if matches!(mode, FollowMode::Text { combined: true }) {
+                if matches!(
+                    mode,
+                    FollowMode::Text { combined: true } | FollowMode::NewEntries { docker: true }
+                ) {
                     stderr.input(&data, &mut output.tail);
                 }
             }

@@ -58,7 +58,7 @@ pub use sftp_folder_comparison::{
 };
 pub use sftp_transfers::{SftpCancelState, SftpTransferStatus};
 pub use ssh_groups::{SshGroupHealthLaunch, SshGroupHealthLaunchSource};
-pub use triage::{LinuxTriageBatchReceipt, RetainedGroupRollout};
+pub use triage::{LinuxTriageBatchReceipt, RetainedGroupRollout, WaitForSshLog};
 
 pub const VERSION: u32 = 1;
 pub const MAX_BYTES: usize = 1024 * 1024;
@@ -278,6 +278,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_file: Option<PathBuf>,
     },
+    WaitForSshLog(WaitForSshLog),
     SshHealthLog {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2179,6 +2180,7 @@ impl Registry {
                 self.ssh_health_history(pane, connection_generation, output_file)
                     .await
             }
+            Request::WaitForSshLog(wait) => self.wait_for_ssh_log(wait).await,
             Request::SshHealthLog {
                 pane,
                 connection_generation,
@@ -3630,6 +3632,7 @@ async fn serve(
                         | Request::SshGroupHealthSnapshot { .. }
                         | Request::SshHealthHistory { .. }
                         | Request::SshHealthLog { .. }
+                        | Request::WaitForSshLog(_)
                         | Request::SshHealthOomLog { .. }
                         | Request::SshHealthServiceRuns { .. }
                         | Request::SshHealthTimers { .. }
@@ -4140,6 +4143,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             Request::WaitForText {
                 timeout_seconds, ..
             }
+            | Request::WaitForSshLog(WaitForSshLog {
+                timeout_seconds, ..
+            })
             | Request::WaitCommand {
                 timeout_seconds, ..
             }
