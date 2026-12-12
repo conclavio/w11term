@@ -485,6 +485,27 @@ function Test-ProfileInNewWindow {
         throw 'New-window input reached the original SSH channel'
     }
 
+    # The profile finder can switch to a particular existing login, even
+    # though this picker normally launches an additional window.
+    $field = Open-ProfileWindowPicker $origin
+    $window = $origin
+    $field.GetCurrentPattern($value).SetValue('window-ssh')
+    $null = Wait-Until 'the profile count includes the sibling login' {
+        Find-Here $origin 'Find 2 open panes for window-ssh'
+    }
+    Press-Key 0x73
+    $paneField = Wait-PickerEditor 'Find pane' 'existing SSH windows for this exact profile'
+    $paneField.GetCurrentPattern($value).SetValue("Window $($remote.window_id)")
+    $null = Wait-Until 'only the new SSH login matches the window filter' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like "*window-ssh*Window $($remote.window_id)*"
+    }
+    Expect-Focus $origin $ssh.id 'Previewing another login keeps the source in front'
+    Press-Key 13
+    Expect-Focus $remoteWindow $remote.id 'Enter activates the selected existing SSH window'
+    if ([TabFixtureWindows]::OwnedBy($app.Id).Count -ne 3) { throw 'Pane search launched a fourth window' }
+    Expect-Text $remote.id 'fresh-window/'
+
     Use-Window $origin
     Expect-Focus $origin $ssh.id 'Each new-window launch keeps the source selection'
     $original = (Control @('list')).sessions | Where-Object id -eq $ssh.id

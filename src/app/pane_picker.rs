@@ -4,6 +4,7 @@ use file_drawer::find::saved::PickerEntries as SftpSearchEntries;
 use file_drawer::folder_picker::{Folders as SftpFolders, Scope as SftpFolderScope};
 use tab_windows::{PaneDestination, SearchScope, SearchTarget};
 use w11term::terminal::{BookmarkEntry, BookmarkScreen, FrameStore, Snapshot};
+mod profile_panes;
 mod running_commands;
 mod running_interrupt;
 pub(in crate::app) use running_interrupt::Action as RunningInterruptAction;
@@ -22,6 +23,7 @@ pub(super) const FIND_TEXT_LABEL: &str = "Find in all panes…";
 pub enum CommandAction {
     Run,
     EditProfile,
+    ProfilePanes,
     CopyProfileAddress,
 }
 
@@ -194,6 +196,7 @@ struct Choice {
     title: String,
     label: String,
     profile: Option<String>,
+    ssh: bool,
     destination: String,
     copyable_ssh: bool,
     directory: Option<String>,
@@ -396,6 +399,7 @@ impl Mode {
                 Some(SearchScope::Tabs)
             }
             Self::Focus | Self::Destination { .. } => Some(SearchScope::Panes),
+            Self::Commands(Search::Profiles(_)) => Some(SearchScope::Panes),
             _ => None,
         }
     }
@@ -467,6 +471,7 @@ pub(super) struct Picker {
     input: ElementRef<TextBox>,
     default_side: ElementRef<Button>,
     matches: Vec<Choice>,
+    profile_panes: Option<profile_panes::Scope>,
     commands: CommandResults,
     palette_pin: std::cell::OnceCell<Callback<()>>,
     pub(super) palette_search_help: bool,
@@ -883,6 +888,7 @@ impl Picker {
                     })
             }),
         );
+        let profile = self.profile_panes.as_ref();
         let search = Grid::new()
             .columns([
                 GridLength::STAR,
@@ -894,12 +900,14 @@ impl Picker {
                 TextBox::new()
                     .element_ref(&self.input)
                     .text(&self.query)
-                    .placeholder_text(if moving {
-                        "Find a destination by name, title, folder, profile or user@host"
+                    .placeholder_text(if let Some(scope) = profile {
+                        format!("Search open panes for {}", scope.name)
+                    } else if moving {
+                        "Find a destination by name, title, folder, profile or user@host".into()
                     } else if roster {
-                        "Search shown SSH hosts by pane name, title, profile or user@host"
+                        "Search shown SSH hosts by pane name, title, profile or user@host".into()
                     } else {
-                        "Search by pane name, title, folder, profile or user@host"
+                        "Search by pane name, title, folder, profile or user@host".into()
                     })
                     .automation_name(if moving {
                         "Find destination pane"
@@ -914,9 +922,13 @@ impl Picker {
                 Button::new()
                     .grid_column(3)
                     .style(ButtonStyle::Subtle)
-                    .automation_name("Close pane picker")
+                    .automation_name(if profile.is_some() {
+                        "Back to profile search"
+                    } else {
+                        "Close pane picker"
+                    })
                     .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerCancel)))
-                    .content(TextBlock::new().text("×")),
+                    .content(TextBlock::new().text(if profile.is_some() { "←" } else { "×" })),
             ));
         let mut children = Vec::new();
         for (i, row) in self.matches.iter().enumerate().skip(first).take(page_size) {
@@ -950,6 +962,8 @@ impl Picker {
                     "Open a terminal in another tab or window to move this pane."
                 } else if roster {
                     "No matching SSH hosts in this roster"
+                } else if profile.is_some() {
+                    "No matching open panes for this profile. Press Escape to return."
                 } else if PaneQuery::on_current_login(self.mode, &self.query).is_some() {
                     "No matching panes on the current SSH connection"
                 } else {
@@ -1110,6 +1124,7 @@ impl TerminalApp {
                                 destination,
                                 directory: None,
                                 profile: live.profile_name.clone(),
+                                ssh: matches!(live.source, Source::Ssh(_)),
                                 tab_number: tab + 1,
                                 pane_number: pane + 1,
                                 window: None,
@@ -1300,7 +1315,7 @@ impl TerminalApp {
             return;
         };
         let timer = self.watch_picker_login(picker.mode, &picker.query, ctx);
-        let matches = self.picker_choices(picker.mode, &picker.query);
+        let matches = self.filtered_pane_choices(picker, &picker.query);
         let picker = self.picker.as_mut().unwrap();
         picker._login_timer = timer;
         picker.replace_matches(matches);
@@ -1912,6 +1927,12 @@ impl TerminalApp {
                 self.focus_picker_input(0, ctx);
                 return;
             }
+            if action == CommandAction::ProfilePanes {
+                if let command_palette::CommandId::LaunchProfile(destination, name, endpoint) = id {
+                    self.show_profile_panes(destination, name, endpoint, ctx);
+                }
+                return;
+            }
             if action == CommandAction::EditProfile {
                 // Match the exact offered destination against the refreshed catalog
                 // before opening the editor, just as we do for a normal launch.
@@ -2131,6 +2152,7 @@ impl TerminalApp {
             default_side: ElementRef::new(),
             query: String::new(),
             matches,
+            profile_panes: None,
             commands,
             palette_pin: std::cell::OnceCell::new(),
             palette_search_help: false,
@@ -2222,7 +2244,7 @@ impl TerminalApp {
             self.refresh_running_command_output(false);
             return;
         }
-        let matches = self.picker_choices(picker.mode, &query);
+        let matches = self.filtered_pane_choices(picker, &query);
         if let Some(picker) = &mut self.picker {
             picker._login_timer = timer;
             picker.query = query;
@@ -2401,7 +2423,8 @@ impl TerminalApp {
     pub(super) fn choose_picker_pane(&mut self, pane: u64, ctx: &ComponentContext<Self>) {
         // Background panes can reconnect or change folders while the picker is open.
         if self.picker.as_ref().is_some_and(|picker| {
-            PaneQuery::on_current_login(picker.mode, &picker.query).is_some()
+            picker.profile_panes.is_some()
+                || PaneQuery::on_current_login(picker.mode, &picker.query).is_some()
                 || picker
                     .matches
                     .iter()
@@ -2556,6 +2579,7 @@ mod tests {
             title: title.into(),
             label: label.into(),
             profile: Some(label.into()),
+            ssh: destination.contains('@'),
             destination: destination.into(),
             copyable_ssh: false,
             directory: None,
@@ -2565,6 +2589,26 @@ mod tests {
             window_name: None,
         }
     }
+    #[test]
+    fn profile_pane_identity_ignores_titles_and_requires_the_original_ssh_endpoint() {
+        let mut pane = row(3, "Fleet", "Fleet !dev | prod", "ops@host:22");
+        assert_eq!(
+            pane.profile_key(),
+            Some(("Fleet !dev | prod", Some("ops@host:22")))
+        );
+        pane.title = "Different name".into();
+        pane.window = Some(23);
+        assert_ne!(pane.profile_key(), Some(("Fleet", Some("ops@host:22"))));
+        assert_ne!(
+            pane.profile_key(),
+            Some(("Fleet !dev | prod", Some("ops@host:2222")))
+        );
+        pane.ssh = false;
+        assert_eq!(pane.profile_key(), Some(("Fleet !dev | prod", None)));
+        pane.profile = None;
+        assert_eq!(pane.profile_key(), None);
+    }
+
     #[test]
     fn current_ssh_login_is_an_explicit_leading_pane_search_scope() {
         let scope = PaneQuery::on_current_login;

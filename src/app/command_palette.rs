@@ -1793,7 +1793,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::Profiles(_) => (
             "Profile search syntax",
             [
-                "Ctrl+Shift+C copies the selected SSH address. Ctrl+Enter edits a profile.",
+                "F4 finds open panes. Ctrl+Shift+C copies the SSH address. Ctrl+Enter edits.",
                 "'fleet matches a literal substring. 'north' matches a whole word.",
                 "^fleet matches the start of a name. :2222$ matches the end of an SSH address.",
                 "!staging excludes a term. north | west matches either term.",
@@ -2371,6 +2371,7 @@ pub(super) fn view(
         ));
     }
     let recent_end = pinned_count + recent_count;
+    let open_panes = mode.is_profiles().then(|| app.profile_pane_counts());
     for (index, row) in rows.iter().enumerate().skip(first).take(page) {
         if recent_end > 0 && (index == first || index == pinned_count || index == recent_end) {
             let section = if index < pinned_count {
@@ -2472,10 +2473,29 @@ pub(super) fn view(
                         ),
                     )),
             );
-        let result = if let CommandId::LaunchProfile(_, name, _) = &row.id {
+        let result = if let CommandId::LaunchProfile(_, name, endpoint) = &row.id {
+            let panes = open_panes
+                .as_ref()
+                .and_then(|counts| counts.get(&(name.clone(), endpoint.clone())));
+            let open = if let Some(count) = panes {
+                let id = row.id.clone();
+                let unit = if *count == 1 { "pane" } else { "panes" };
+                Button::new()
+                    .grid_column(1)
+                    .height(32.0)
+                    .style(ButtonStyle::Subtle)
+                    .automation_name(format!("Find {count} open {unit} for {name}"))
+                    .on_click(ctx.callback(move |_| {
+                        Message::PaletteChoose(id.clone(), pane_picker::CommandAction::ProfilePanes)
+                    }))
+                    .content(format!("{count} open"))
+                    .tooltip_with(title_tools::below("Find open panes for this profile · F4"))
+            } else {
+                View::empty()
+            };
             let edit = row.id.clone();
             let pencil = title_tools::button(&format!("Edit {name} from profile search"))
-                .grid_column(1)
+                .grid_column(2)
                 .height(32.0)
                 .width(32.0)
                 .is_enabled(row.enabled)
@@ -2490,9 +2510,9 @@ pub(super) fn view(
                         )),
                 );
             Grid::new()
-                .columns([GridLength::STAR, GridLength::Auto])
+                .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .column_spacing(4.0)
-                .children((button, pencil))
+                .children((button, open, pencil))
         } else {
             button
         };
