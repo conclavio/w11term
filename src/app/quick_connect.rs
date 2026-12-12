@@ -495,6 +495,7 @@ pub(super) fn view(
         fields.push(KeyedView::new(
             "identity",
             identity_picker::field(
+                TextBox::new(),
                 Target::Endpoint(id, Kind::PrivateKey),
                 &draft.identity,
                 can_browse,
@@ -507,6 +508,7 @@ pub(super) fn view(
         fields.push(KeyedView::new(
             "certificate",
             identity_picker::field(
+                TextBox::new(),
                 Target::Endpoint(id, kind),
                 &draft.certificate,
                 can_browse,
@@ -520,6 +522,7 @@ pub(super) fn view(
         fields.push(KeyedView::new(
             "agent-key",
             agent_key_picker::field(
+                None,
                 "SSH agent key fingerprint",
                 &draft.agent_fingerprint,
                 &draft.agent_pipe,
@@ -532,6 +535,7 @@ pub(super) fn view(
         fields.push(KeyedView::new(
             "agent-certificate-pin",
             agent_key_picker::optional_pin(
+                TextBox::new(),
                 "Agent key fingerprint (optional)",
                 &draft.agent_fingerprint,
                 context.callback(move |value| {

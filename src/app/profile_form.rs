@@ -25,32 +25,62 @@ impl Section {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Setting {
-    Connection(Field),
-    Terminal(Field),
-    Bell,
+#[derive(Debug)]
+struct Invalid {
+    field: Field,
+    message: String,
 }
 
-impl Setting {
-    fn section(self) -> Section {
+impl Field {
+    fn section(self) -> Option<Section> {
         match self {
-            Self::Connection(_) => Section::Connection,
-            Self::Terminal(_) => Section::Terminal,
-            Self::Bell => Section::Game,
+            Self::Name
+            | Self::Host
+            | Self::User
+            | Self::Port
+            | Self::Identity
+            | Self::Certificate
+            | Self::AgentFingerprint => None,
+            Self::ScrollbackLines | Self::FontSize | Self::CustomTerminal => {
+                Some(Section::Terminal)
+            }
+            Self::Bell => Some(Section::Game),
+            Self::KeepaliveInterval
+            | Self::KeepaliveMax
+            | Self::ConnectTimeout
+            | Self::RemoteStartingDirectory
+            | Self::ReconnectWindow
+            | Self::AgentPipe
+            | Self::Fingerprint
+            | Self::HostKeyAlias
+            | Self::GroupPrompt => Some(Section::Connection),
         }
+    }
+
+    // Keep shared address and authentication errors readable in Quick Connect
+    // and jump editors, without making the profile editor match error text.
+    pub(super) fn invalid(self, reason: impl std::fmt::Display) -> anyhow::Error {
+        anyhow::Error::msg(Invalid {
+            field: self,
+            message: format!("{reason:#}"),
+        })
     }
 }
 
-impl std::fmt::Display for Setting {
+impl std::fmt::Display for Invalid {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.section().label())
+        if let Some(section) = self.field.section()
+            && self.field != Field::RemoteStartingDirectory
+        {
+            write!(f, "{}: ", section.label())?;
+        }
+        f.write_str(&self.message)
     }
 }
 
 #[derive(Clone)]
 pub(super) struct Problem {
-    setting: Setting,
+    field: Field,
     input: ElementRef<TextBox>,
     token: Arc<()>,
 }
@@ -70,11 +100,13 @@ impl ProfileDraft {
     ) {
         self.error = Some(format!("{error:#}"));
         self.problem = None;
-        if let Some(&setting) = error.downcast_ref::<Setting>() {
-            let opening = self.expanded.insert(setting.section());
+        if let Some(&Invalid { field, .. }) = error.downcast_ref::<Invalid>() {
+            let opening = field
+                .section()
+                .is_some_and(|section| self.expanded.insert(section));
             let token = Arc::new(());
             self.problem = Some(Problem {
-                setting,
+                field,
                 input: ElementRef::new(),
                 token: token.clone(),
             });
@@ -98,7 +130,7 @@ impl ProfileDraft {
         if self
             .problem
             .as_ref()
-            .is_some_and(|p| p.setting.section() == section)
+            .is_some_and(|p| p.field.section() == Some(section))
         {
             self.problem = None;
         }
@@ -112,7 +144,8 @@ impl ProfileDraft {
         context: &ComponentContext<TerminalApp>,
     ) {
         let Some(problem) = self.problem.as_ref().filter(|p| {
-            Arc::ptr_eq(&p.token, &token) && self.expanded.contains(&p.setting.section())
+            Arc::ptr_eq(&p.token, &token)
+                && p.field.section().is_none_or(|s| self.expanded.contains(&s))
         }) else {
             return;
         };
@@ -140,10 +173,17 @@ impl ProfileDraft {
         }
     }
 
-    fn input_for(&self, setting: Setting) -> TextBox {
+    fn problem_input(&self, field: Field) -> Option<&ElementRef<TextBox>> {
+        self.problem
+            .as_ref()
+            .filter(|p| p.field == field)
+            .map(|p| &p.input)
+    }
+
+    fn input_for(&self, field: Field) -> TextBox {
         let input = TextBox::new();
-        if let Some(problem) = self.problem.as_ref().filter(|p| p.setting == setting) {
-            input.element_ref(&problem.input)
+        if let Some(reference) = self.problem_input(field) {
+            input.element_ref(reference)
         } else {
             input
         }
@@ -324,7 +364,7 @@ impl Form<'_> {
                 .text(label)
                 .text_wrapping(TextWrapping::Wrap),
             self.draft
-                .input_for(Setting::Connection(field))
+                .input_for(field)
                 .text(text)
                 .placeholder_text(placeholder)
                 .automation_name(label)
@@ -425,6 +465,7 @@ impl Form<'_> {
             fields.push(KeyedView::new(
                 "identity",
                 identity_picker::field(
+                    draft.input_for(Field::Identity),
                     Target::Endpoint(id, Kind::PrivateKey),
                     &draft.identity,
                     can_browse,
@@ -437,6 +478,7 @@ impl Form<'_> {
             fields.push(KeyedView::new(
                 "certificate",
                 identity_picker::field(
+                    draft.input_for(Field::Certificate),
                     Target::Endpoint(id, kind),
                     &draft.certificate,
                     can_browse,
@@ -449,6 +491,7 @@ impl Form<'_> {
             fields.push(KeyedView::new(
                 "agent-key",
                 agent_key_picker::field(
+                    draft.problem_input(Field::AgentFingerprint).cloned(),
                     "SSH agent key fingerprint",
                     &draft.agent_fingerprint,
                     &draft.agent_pipe,
@@ -460,6 +503,7 @@ impl Form<'_> {
             fields.push(KeyedView::new(
                 "agent-pin",
                 agent_key_picker::optional_pin(
+                    draft.input_for(Field::AgentFingerprint),
                     "Agent key fingerprint (optional)",
                     &draft.agent_fingerprint,
                     context
@@ -535,7 +579,8 @@ impl Form<'_> {
             "fingerprint",
             StackPanel::new().spacing(5.0).children((
                 TextBlock::new().text("Host fingerprint (optional)"),
-                TextBox::new()
+                draft
+                    .input_for(Field::Fingerprint)
                     .text(&draft.fingerprint)
                     .placeholder_text("SHA256:… — otherwise use OpenSSH known_hosts")
                     .automation_name("Host fingerprint")
@@ -557,7 +602,7 @@ impl Form<'_> {
                     .content("Reconnect after a network interruption"),
                 TextBlock::new().text("SSH retry window (seconds)"),
                 draft
-                    .input_for(Setting::Connection(Field::ReconnectWindow))
+                    .input_for(Field::ReconnectWindow)
                     .automation_name("SSH retry window (seconds)")
                     .is_enabled(draft.player.reconnect)
                     .text(&draft.reconnect_window)
@@ -583,7 +628,7 @@ impl Form<'_> {
             fields.push(KeyedView::new(
                 "pipe",
                 agent_key_picker::pipe_input(
-                    draft.input_for(Setting::Connection(Field::AgentPipe)),
+                    draft.input_for(Field::AgentPipe),
                     "SSH agent pipe (optional)",
                     &draft.agent_pipe,
                     context.callback(move |value| Message::Edit(id, Field::AgentPipe, value)),
@@ -599,7 +644,7 @@ impl Form<'_> {
             KeyedView::new(
                 "history",
                 scrollback_editor(
-                    draft.input_for(Setting::Terminal(Field::ScrollbackLines)),
+                    draft.input_for(Field::ScrollbackLines),
                     &draft.scrollback_lines,
                     context.callback(move |v| Message::Edit(id, Field::ScrollbackLines, v)),
                 ),
@@ -611,7 +656,7 @@ impl Form<'_> {
             KeyedView::new(
                 "size",
                 profile_font_size_editor(
-                    draft.input_for(Setting::Terminal(Field::FontSize)),
+                    draft.input_for(Field::FontSize),
                     &draft.font_size,
                     context.callback(move |v| Message::Edit(id, Field::FontSize, v)),
                 ),
@@ -640,7 +685,7 @@ impl Form<'_> {
             fields.push(KeyedView::new(
                 "custom",
                 draft
-                    .input_for(Setting::Terminal(Field::CustomTerminal))
+                    .input_for(Field::CustomTerminal)
                     .text(&draft.custom_terminal)
                     .placeholder_text("Terminfo name on the remote host")
                     .automation_name("Custom SSH terminal type")
@@ -737,10 +782,10 @@ impl Form<'_> {
         fields.push(KeyedView::new(
             "bell",
             draft
-                .input_for(Setting::Bell)
+                .input_for(Field::Bell)
                 .automation_name("Bell sound name")
                 .text(&draft.player.bell)
-                .on_text_changed(context.callback(move |v| Message::DraftBell(id, v))),
+                .on_text_changed(context.callback(move |v| Message::Edit(id, Field::Bell, v))),
         ));
         StackPanel::new().spacing(8.0).keyed_children(fields)
     }
@@ -872,17 +917,12 @@ mod tests {
 
     #[test]
     fn invalid_settings_point_to_the_field_in_the_correct_section() {
-        use Setting::{Bell, Connection, Terminal};
         let base = ProfileDraft {
             host: "host.test".into(),
             user: "ops".into(),
             ..Default::default()
         };
         base.ssh_options().unwrap();
-        let check = |draft: &ProfileDraft, setting: Setting| {
-            let error = draft.ssh_options().unwrap_err();
-            assert_eq!(error.downcast_ref::<Setting>(), Some(&setting), "{error:#}");
-        };
         for (field, value) in [
             (Field::RemoteStartingDirectory, "relative"),
             (Field::ConnectTimeout, "0"),
@@ -895,22 +935,62 @@ mod tests {
             (Field::ScrollbackLines, "-1"),
             (Field::FontSize, "bad"),
             (Field::CustomTerminal, ""),
+            (Field::Bell, "bad/name"),
         ] {
             let mut draft = base.clone();
             draft.player.reconnect = true;
             draft.terminal_preset = 2;
             draft.custom_terminal = "xterm".into();
-            let setting = match field {
-                Field::ScrollbackLines | Field::FontSize | Field::CustomTerminal => Terminal(field),
-                _ => Connection(field),
+            let section = match field {
+                Field::ScrollbackLines | Field::FontSize | Field::CustomTerminal => {
+                    Section::Terminal
+                }
+                Field::Bell => Section::Game,
+                _ => Section::Connection,
             };
             draft.edit(field, value.into());
-            check(&draft, setting);
+            let error = draft.ssh_options().unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<Invalid>().map(|e| e.field),
+                Some(field),
+                "{error:#}"
+            );
+            assert_eq!(field.section(), Some(section));
+            assert_eq!(
+                error.to_string().matches(section.label()).count(),
+                1,
+                "{error:#}"
+            );
         }
-        let mut draft = base;
-        draft.player.bell = "bad/name".into();
-        check(&draft, Bell);
-        assert_eq!(Bell.section(), Section::Game);
+    }
+
+    #[test]
+    fn essential_errors_keep_shared_prompts_and_target_only_the_active_login_method() {
+        for (field, value, auth) in [
+            (Field::Host, "", 0),
+            (Field::Host, "*.example", 0),
+            (Field::User, "", 0),
+            (Field::User, "not valid", 0),
+            (Field::Port, "65536", 0),
+            (Field::Identity, "", PRIVATE_KEY_AUTH),
+            (Field::Certificate, "", AGENT_CERTIFICATE_AUTH),
+            (Field::AgentFingerprint, "broken", AGENT_CERTIFICATE_AUTH),
+            (Field::AgentFingerprint, "broken", SPECIFIC_AGENT_KEY_AUTH),
+        ] {
+            let mut draft = ProfileDraft {
+                host: "host.test".into(),
+                user: "ops".into(),
+                certificate: "user-cert.pub".into(),
+                authentication: auth,
+                ..Default::default()
+            };
+            draft.edit(field, value.into());
+            let error = draft.ssh_options().unwrap_err();
+            let invalid = error.downcast_ref::<Invalid>().unwrap();
+            assert_eq!(invalid.field, field, "{error:#}");
+            assert_eq!(field.section(), None);
+            assert_eq!(error.to_string(), invalid.message);
+        }
     }
 
     #[test]

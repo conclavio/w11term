@@ -708,6 +708,8 @@ impl ProfileDraft {
             Field::Fingerprint => &mut self.fingerprint,
             Field::HostKeyAlias => &mut self.host_key_alias,
             Field::GroupPrompt => &mut self.group_prompt,
+            Field::Bell if text.len() <= 128 => &mut self.player.bell,
+            Field::Bell => return,
         };
         let changed = *target != text;
         *target = text;
@@ -731,7 +733,6 @@ impl ProfileDraft {
     }
 
     fn ssh_options(&self) -> anyhow::Result<SshOptions> {
-        use profile_form::Setting::{Bell, Connection, Terminal};
         if let Some(reason) = self.save_blocker() {
             anyhow::bail!("{reason}");
         }
@@ -746,46 +747,46 @@ impl ProfileDraft {
         let mut player = self.player.clone();
         match self.reconnect_window.trim().parse() {
             Ok(seconds) => player.reconnect_window_seconds = seconds,
-            Err(error) if player.reconnect => {
-                return Err(error)
-                    .context("Enter a positive SSH retry window in whole seconds")
-                    .context(Connection(Field::ReconnectWindow));
+            Err(_) if player.reconnect => {
+                return Err(Field::ReconnectWindow
+                    .invalid("Enter a positive SSH retry window in whole seconds"));
             }
             Err(_) => {}
         }
         let host_key_alias = self.host_key_alias();
         if let Some(alias) = &host_key_alias {
             w11term::options::validate_host_key_alias(alias)
-                .context(Connection(Field::HostKeyAlias))?;
+                .map_err(|e| Field::HostKeyAlias.invalid(e))?;
         }
         if !w11term::assets::name(&player.bell) {
-            return Err(anyhow::anyhow!("Enter a bell sound name, system or off")).context(Bell);
+            return Err(Field::Bell.invalid("Enter a bell sound name, system or off"));
         }
         let options = SshOptions {
             host,
             terminal_type: self
                 .terminal_type()
-                .context(Terminal(Field::CustomTerminal))?,
+                .map_err(|e| Field::CustomTerminal.invalid(e))?,
             color_scheme: self.color_scheme,
-            font_size: profile_font_size(&self.font_size).context(Terminal(Field::FontSize))?,
+            font_size: profile_font_size(&self.font_size)
+                .map_err(|e| Field::FontSize.invalid(e))?,
             tab_color: self.tab_color,
             scrollback_lines: self
                 .scrollback_lines
                 .parse()
-                .context(Terminal(Field::ScrollbackLines))?,
+                .map_err(|e| Field::ScrollbackLines.invalid(e))?,
             user,
             port,
             connect_timeout_seconds: parse_ssh_connect_timeout(&self.connect_timeout)
-                .context(Connection(Field::ConnectTimeout))?,
+                .map_err(|e| Field::ConnectTimeout.invalid(e.to_string()))?,
             remote_starting_directory: self.remote_starting_directory.clone(),
             keepalive: SshKeepalive {
                 interval_seconds: parse_keepalive_interval(&self.keepalive_interval)
-                    .context(Connection(Field::KeepaliveInterval))?,
+                    .map_err(|e| Field::KeepaliveInterval.invalid(e.to_string()))?,
                 max_unanswered: parse_keepalive_max(&self.keepalive_max)
-                    .context(Connection(Field::KeepaliveMax))?,
+                    .map_err(|e| Field::KeepaliveMax.invalid(e.to_string()))?,
             },
             agent_pipe: ssh_agent_pipe(&authentication, &self.agent_pipe)
-                .context(Connection(Field::AgentPipe))?,
+                .map_err(|e| Field::AgentPipe.invalid(e))?,
             authentication,
             host_key: (!self.fingerprint.trim().is_empty()).then(|| self.fingerprint.trim().into()),
             host_key_alias,
@@ -805,12 +806,12 @@ impl ProfileDraft {
             group_prompt: (!self.group_prompt.trim().is_empty())
                 .then(|| self.group_prompt.clone().try_into())
                 .transpose()
-                .context(Connection(Field::GroupPrompt))?,
+                .map_err(|e| Field::GroupPrompt.invalid(e))?,
             durable: self.durable,
         };
         options
             .profile_startup()
-            .context(Connection(Field::RemoteStartingDirectory))?;
+            .map_err(|e| Field::RemoteStartingDirectory.invalid(e))?;
         Ok(options)
     }
 
@@ -927,20 +928,19 @@ fn ssh_agent_pipe(
 fn parse_ssh_address(host: &str, user: &str, port: &str) -> anyhow::Result<(String, String, u16)> {
     let host = host.trim().trim_matches(['[', ']']);
     let user = user.trim();
-    anyhow::ensure!(
-        !host.is_empty() && !user.is_empty(),
-        "Enter a host and user"
-    );
-    anyhow::ensure!(
-        !host.chars().any(|c| c.is_whitespace() || c.is_control())
-            && !user.chars().any(|c| c.is_whitespace() || c.is_control()),
-        "Host and user cannot contain spaces or control characters"
-    );
-    w11term::options::validate_ssh_host(host)?;
+    for (field, text) in [(Field::Host, host), (Field::User, user)] {
+        if text.is_empty() {
+            return Err(field.invalid("Enter a host and user"));
+        }
+        if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(field.invalid("Host and user cannot contain spaces or control characters"));
+        }
+    }
+    w11term::options::validate_ssh_host(host).map_err(|e| Field::Host.invalid(e))?;
     let port = port
         .trim()
         .parse::<std::num::NonZeroU16>()
-        .map_err(|_| anyhow::anyhow!("Port must be between 1 and 65535"))?
+        .map_err(|_| Field::Port.invalid("Port must be between 1 and 65535"))?
         .get();
     Ok((host.into(), user.into(), port))
 }
@@ -1019,7 +1019,9 @@ fn ssh_authentication(
         PRIVATE_KEY_AUTH => {
             let identity = identity.trim();
             let certificate = certificate.trim();
-            anyhow::ensure!(!identity.is_empty(), "Enter the private key file path");
+            if identity.is_empty() {
+                return Err(Field::Identity.invalid("Enter the private key file path"));
+            }
             Authentication::identity(
                 identity,
                 (!certificate.is_empty()).then(|| certificate.into()),
@@ -1034,20 +1036,22 @@ fn ssh_authentication(
                 .context("Choose Windows vault password in a saved SSH profile")?,
         },
         SPECIFIC_AGENT_KEY_AUTH => Authentication::AgentKey {
-            agent_fingerprint: agent_fingerprint.parse()?,
+            agent_fingerprint: agent_fingerprint
+                .parse()
+                .map_err(|e| Field::AgentFingerprint.invalid(e))?,
         },
         AGENT_CERTIFICATE_AUTH => {
             let certificate = certificate.trim();
             let fingerprint = agent_fingerprint.trim();
-            anyhow::ensure!(
-                !certificate.is_empty(),
-                "Enter the SSH user certificate file path"
-            );
+            if certificate.is_empty() {
+                return Err(Field::Certificate.invalid("Enter the SSH user certificate file path"));
+            }
             Authentication::agent_certificate(
                 certificate,
                 (!fingerprint.is_empty())
                     .then(|| fingerprint.parse())
-                    .transpose()?,
+                    .transpose()
+                    .map_err(|e| Field::AgentFingerprint.invalid(e))?,
             )
         }
         _ => Authentication::Agent,
@@ -1416,6 +1420,7 @@ pub enum Field {
     Fingerprint,
     HostKeyAlias,
     GroupPrompt,
+    Bell,
 }
 
 enum UiWork {
@@ -1763,7 +1768,6 @@ pub enum Message {
     DividerEnd(u64, Vec<bool>),
     DeviceAction(bool),
     DeviceDone(TabId, bool, Result<String, String>),
-    DraftBell(TabId, String),
     RestoreWindow,
     TogglePlayer(String),
     ControlIdle,
@@ -4376,7 +4380,9 @@ impl TerminalApp {
         let draft = draft.clone();
         let result = (|| -> anyhow::Result<ProfileSnapshot> {
             let name = draft.name.trim();
-            anyhow::ensure!(!name.is_empty(), "Enter a profile name");
+            if name.is_empty() {
+                return Err(Field::Name.invalid("Enter a profile name"));
+            }
             let options = draft.ssh_options()?;
             match &draft.origin {
                 DraftOrigin::New => self.store.add(name, &options)?,
@@ -6533,20 +6539,6 @@ impl Component for TerminalApp {
                         self.keyboard.set_selection(request.span.is_some());
                         tab.surface.invalidator.invalidate();
                     }
-                }
-            }
-            Message::DraftBell(id, value) => {
-                if let Some(AppTab {
-                    page: Page::NewProfile(draft),
-                    ..
-                }) = self.tabs.get_mut(id)
-                    && value.len() <= 128
-                {
-                    if draft.player.bell != value {
-                        draft.saved = false;
-                        draft.clear_feedback();
-                    }
-                    draft.player.bell = value;
                 }
             }
             Message::DeviceAction(remove) => {

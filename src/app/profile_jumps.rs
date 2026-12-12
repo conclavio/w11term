@@ -244,6 +244,7 @@ impl Draft {
         }
         if self.authentication == PRIVATE_KEY_AUTH {
             fields.push(identity_picker::field(
+                TextBox::new(),
                 Target::Jump {
                     tab: id,
                     edit,
@@ -259,6 +260,7 @@ impl Draft {
         }
         if let Some(kind) = Kind::certificate(self.authentication) {
             fields.push(identity_picker::field(
+                TextBox::new(),
                 Target::Jump {
                     tab: id,
                     edit,
@@ -274,6 +276,7 @@ impl Draft {
         }
         if self.authentication == SPECIFIC_AGENT_KEY_AUTH {
             fields.push(agent_key_picker::field(
+                None,
                 "Jump host agent key fingerprint",
                 &self.agent_fingerprint,
                 &self.agent_pipe,
