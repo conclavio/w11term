@@ -34,7 +34,11 @@ async fn native_move_background_tab_from_context_menu() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "finds and activates a background tab in a minimized sibling HWND"]
 async fn native_find_tab_across_windows() {
-    run("Search", b"ssh-probe/searched-window/").await;
+    run(
+        "Search",
+        b"ssh-probe/\x1b]7;file:///srv/Window%20Search\x07folder-ready/searched-window/",
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

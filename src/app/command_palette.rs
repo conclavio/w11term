@@ -601,7 +601,8 @@ pub(super) struct SearchTab {
     pub(super) title: String,
 }
 
-type TabConnections<'a> = BTreeMap<(u64, TabId), Vec<[&'a str; 3]>>;
+type TabConnection<'a> = ([&'a str; 3], Option<String>);
+type TabConnections<'a> = BTreeMap<(u64, TabId), Vec<TabConnection<'a>>>;
 
 fn search_tabs(
     query: &str,
@@ -645,10 +646,26 @@ fn search_tabs(
                 // supply the profile and host of a nonexistent connection.
                 let Some((rank, details)) = panes
                     .iter()
-                    .filter_map(|&[pane, profile, address]| {
-                        let details = [(pane, true), (profile, true), (address, false)];
-                        let rank = pattern.rank_text_fields(fields.into_iter().chain(details))?;
-                        Some((rank, details))
+                    .filter_map(|(connection, folder)| {
+                        let [pane, profile, address] = *connection;
+                        let folder = folder.as_deref().unwrap_or_default();
+                        let (rank, show_folder) = pattern.rank_with_detail(
+                            fields.into_iter().chain([
+                                (pane, true),
+                                (profile, true),
+                                (address, false),
+                            ]),
+                            folder,
+                        )?;
+                        Some((
+                            rank,
+                            [
+                                pane,
+                                profile,
+                                address,
+                                if show_folder { folder } else { "" },
+                            ],
+                        ))
                     })
                     .min_by_key(|(rank, _)| *rank)
                 else {
@@ -656,7 +673,7 @@ fn search_tabs(
                 };
                 if direct != Some(rank) {
                     let mut parts = vec![tab.title.as_str()];
-                    for (text, _) in details {
+                    for text in details {
                         if !text.is_empty() && !parts.contains(&text) {
                             parts.push(text);
                         }
@@ -802,7 +819,7 @@ impl TerminalApp {
                     connections
                         .entry((window, group))
                         .or_default()
-                        .push(details);
+                        .push((details, pane.reported_folder()));
                 }
             }
         }
@@ -1768,7 +1785,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::Tabs => (
             "Tab search syntax",
             [
-                "Search titles, pane names, profiles or user@host:port. Try ckpttls for Cockpit tools.",
+                "Search titles, names, profiles, folders or user@host:port. Try ckpttls for Cockpit tools.",
                 "'cockpit matches a literal substring. 'tools' matches a whole word.",
                 r"^cockpit matches the start of a title. ^tab\ 2$ matches the second tab.",
                 "!logs excludes a term. tools | build matches either term.",
@@ -2236,6 +2253,7 @@ pub(super) fn view(
                         ProfileDestination::Tab | ProfileDestination::Split { .. },
                     ) => "Search by profile name or SSH address",
                     Search::Workspaces => "Name, tab, pane, profile or SSH host",
+                    Search::Tabs => "Search tabs by title, pane, folder, profile or SSH host",
                     _ => search_label,
                 })
                 .automation_name(search_label)
@@ -2744,12 +2762,24 @@ mod tests {
             (
                 (2, 8),
                 vec![
-                    ["Logs", "Fleet", "ops@conclav.io:22"],
-                    ["Shell", "Sandbox", "ops@conclav.dev:2222"],
+                    (
+                        ["Logs", "Fleet", "ops@conclav.io:22"],
+                        Some("/var/log/app".into()),
+                    ),
+                    (
+                        ["Shell", "Sandbox", "ops@conclav.dev:2222"],
+                        Some("/srv/Team Projects".into()),
+                    ),
                 ],
             ),
-            ((1, 9), vec![["Other", "Fleet", "ops@wrong.host:22"]]),
-            ((2, 9), vec![["", "Servers", "ops@[2001:db8::1]:22"]]),
+            (
+                (1, 9),
+                vec![(["Other", "Fleet", "ops@wrong.host:22"], None)],
+            ),
+            (
+                (2, 9),
+                vec![(["", "Servers", "ops@[2001:db8::1]:22"], None)],
+            ),
         ]);
         let rows = |q: &str| search_tabs(q, 1, None, windows.clone(), &connections);
         let found = rows("Window 2 west ckpt sndbx ^ops@conclav.dev :2222$");
@@ -2761,6 +2791,21 @@ mod tests {
         );
         assert_eq!(found[0].chord, "Window 2 · West · Tab 1");
         assert!(rows("Fleet conclav.dev").is_empty());
+        assert!(rows("Fleet /srv/").is_empty());
+        assert!(rows("ops@conclav.dev /var/log").is_empty());
+        let excluded = rows("Fleet !/var/log");
+        assert_eq!(excluded.len(), 1);
+        assert_eq!(excluded[0].label, "Fleet notes");
+        assert_eq!(rows("Sandbox !/var/log")[0].id, CommandId::FocusTab(2, 8));
+        assert!(rows("srvtmpj").is_empty());
+        let folders = rows(r"Window 2 sndbx ^/srv/ Team\ Projects$");
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].id, CommandId::FocusTab(2, 8));
+        assert_eq!(
+            folders[0].label,
+            "Cockpit · Shell · Sandbox · ops@conclav.dev:2222 · /srv/Team Projects"
+        );
+        assert_eq!(rows("/").len(), 1, "one tab even with two matching splits");
         assert!(rows("logs !conclav.io").is_empty());
         assert!(rows("wrong.host").is_empty());
         assert_eq!(

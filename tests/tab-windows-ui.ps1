@@ -2994,10 +2994,18 @@ try {
 
         $target = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'window-ssh'
         $address = "$($target.user)@$($target.host):$($target.port)"
+        $report = [Text.Encoding]::UTF8.GetBytes("$([char]27)]7;file:///srv/Window%20Search$([char]7)folder-ready/")
+        $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','--base64',[Convert]::ToBase64String($report))
+        Expect-Text $ssh.id 'folder-ready/'
         $byHost = "Cockpit tools $join window-ssh $join $address    Window $newOwner $join Tab 1"
         Open-TabSearch $origin "Window $newOwner window-ssh $address" $byHost
+        Press-Key 27
+        $null = Wait-Until 'connection-only lookup closes without a folder in the label' { !(Find-Here $origin 'Search tabs') }
+        $byFolder = "Cockpit tools $join window-ssh $join $address $join /srv/Window Search    Window $newOwner $join Tab 1"
+        Open-TabSearch $origin "Window $newOwner $address ^/srv/ Search$" $byFolder
+        if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Directory search restored the other window before Enter' }
         Press-Key 13
-        Expect-Focus $destination $ssh.id 'Enter restores the renamed background split by its SSH profile and address'
+        Expect-Focus $destination $ssh.id 'Enter restores the renamed background split by SSH address and directory'
         if ([TabFixtureWindows]::IsIconic($destination)) { throw 'Destination still minimized after search' }
         Type-In $destination 'searched-window/'
         Expect-Text $ssh.id 'searched-window/'

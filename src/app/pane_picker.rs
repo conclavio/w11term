@@ -318,6 +318,10 @@ impl SearchPane {
         )
     }
 
+    pub(super) fn reported_folder(&self) -> Option<String> {
+        self.directory(&self.source.frames.load())
+    }
+
     pub(super) fn pane(&self) -> u64 {
         self.choice.pane
     }
