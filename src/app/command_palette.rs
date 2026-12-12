@@ -364,6 +364,8 @@ pub(super) struct Row {
 #[derive(Default)]
 pub(super) struct CommandResults {
     pub(super) rows: Vec<Row>,
+    // Keep the best matching split separate from the stable tab command ID.
+    tab_panes: BTreeMap<(u64, TabId), TabPanes>,
     pinned_count: usize,
     recent_count: usize,
 }
@@ -378,6 +380,13 @@ impl From<Vec<Row>> for CommandResults {
 }
 
 impl CommandResults {
+    pub(super) fn preview_pane(&self, id: &CommandId) -> Option<u64> {
+        let CommandId::FocusTab(window, group) = id else {
+            return None;
+        };
+        Some(self.tab_panes.get(&(*window, *group))?.preview)
+    }
+
     fn window(
         mut rows: Vec<Row>,
         query: &str,
@@ -406,6 +415,7 @@ impl CommandResults {
             rows,
             pinned_count,
             recent_count,
+            ..Self::default()
         }
     }
 }
@@ -608,11 +618,17 @@ pub(super) fn profile_search_rows(
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct SearchTab {
     pub(super) group: TabId,
+    focused: Option<u64>,
     pub(super) title: String,
     draft: Option<String>,
 }
 
-type TabConnection<'a> = ([&'a str; 3], Option<String>);
+struct TabPanes {
+    preview: u64,
+    count: usize,
+}
+
+type TabConnection<'a> = (u64, [&'a str; 3], Option<String>);
 type TabConnections<'a> = BTreeMap<(u64, TabId), Vec<TabConnection<'a>>>;
 
 fn search_tabs(
@@ -622,10 +638,11 @@ fn search_tabs(
     windows: impl IntoIterator<Item = tab_windows::WindowEntries<SearchTab>>,
     connections: &TabConnections<'_>,
     require_connection: bool,
-) -> Vec<Row> {
+) -> CommandResults {
     let Some((window_filter, query, pattern)) = query::Query::within_window(query) else {
-        return Vec::new();
+        return CommandResults::default();
     };
+    let mut tab_panes = BTreeMap::new();
     let mut matches = Vec::new();
     for tab_windows::WindowEntries {
         window,
@@ -661,14 +678,15 @@ fn search_tabs(
                     .chain(tab.draft.as_deref().map(|address| (address, false))),
             );
             let mut label = tab.title.clone();
+            let mut preview = tab.focused;
             let rank = if let Some(panes) = panes
                 && (pattern.has_exclusions() || direct.is_none_or(|rank| rank.0 > 0))
             {
                 // Keep all terms on one pane. Two halves of a split must never
                 // supply the profile and host of a nonexistent connection.
-                let Some((rank, details)) = panes
+                let Some((rank, matched, details)) = panes
                     .iter()
-                    .filter_map(|(connection, folder)| {
+                    .filter_map(|(id, connection, folder)| {
                         let [pane, profile, address] = *connection;
                         let folder = folder.as_deref().unwrap_or_default();
                         let (rank, show_folder) = pattern.rank_with_detail(
@@ -681,6 +699,7 @@ fn search_tabs(
                         )?;
                         Some((
                             rank,
+                            *id,
                             [
                                 pane,
                                 profile,
@@ -689,10 +708,11 @@ fn search_tabs(
                             ],
                         ))
                     })
-                    .min_by_key(|(rank, _)| *rank)
+                    .min_by_key(|(rank, id, _)| (*rank, Some(*id) != tab.focused))
                 else {
                     continue;
                 };
+                preview = Some(matched);
                 if direct != Some(rank) {
                     let mut parts = vec![tab.title.as_str()];
                     for text in details {
@@ -711,6 +731,21 @@ fn search_tabs(
             } else {
                 continue;
             };
+            if let Some(panes) = panes
+                && let Some(first) = panes.first()
+            {
+                // ssh:here may exclude the most recently focused pane.
+                let preview = preview
+                    .filter(|id| panes.iter().any(|pane| pane.0 == *id))
+                    .unwrap_or(first.0);
+                tab_panes.insert(
+                    (window, tab.group),
+                    TabPanes {
+                        preview,
+                        count: panes.len(),
+                    },
+                );
+            }
             matches.push((
                 (
                     rank,
@@ -738,7 +773,11 @@ fn search_tabs(
         }
     }
     matches.sort_by_key(|(rank, _)| *rank);
-    matches.into_iter().map(|(_, row)| row).collect()
+    CommandResults {
+        rows: matches.into_iter().map(|(_, row)| row).collect(),
+        tab_panes,
+        ..CommandResults::default()
+    }
 }
 
 impl TerminalApp {
@@ -811,6 +850,7 @@ impl TerminalApp {
             .into_iter()
             .map(|tab| SearchTab {
                 group: tab.group_id(),
+                focused: tab.value.pane_id(),
                 title: self.tab_label(tab.id, follow_titles).into_owned(),
                 draft: tab_title::draft_destination(&tab.value),
             })
@@ -821,7 +861,7 @@ impl TerminalApp {
         &self,
         query: &str,
         members: Option<&std::collections::BTreeSet<u64>>,
-    ) -> Vec<Row> {
+    ) -> CommandResults {
         let follow_titles = self
             .appearance
             .read()
@@ -838,29 +878,32 @@ impl TerminalApp {
             name: self.window_name.clone(),
             entries: self.tab_search_entries(follow_titles).into(),
         };
-        // Reuse the pane picker's snapshots only while filtering. Publishing
-        // the title bar does not have to collect addresses on every redraw.
+        // Derive the count and preview from the same snapshots as the visible
+        // results. An empty query needs no folder lookups.
         let mut connections = TabConnections::new();
-        let (local_panes, siblings);
-        if members.is_some() || !query.trim().is_empty() {
-            local_panes = self.pane_search_entries();
-            siblings = self.sibling_pane_search_entries();
-            for (window, panes) in std::iter::once((source, local_panes.as_slice()))
-                .chain(siblings.iter().map(|w| (w.window, w.entries.as_ref())))
-            {
-                if scope.is_some_and(|id| id != window) {
+        let filtering = !query.trim().is_empty();
+        let local_panes = self.pane_search_entries();
+        let siblings = self.sibling_pane_search_entries();
+        for (window, panes) in std::iter::once((source, local_panes.as_slice()))
+            .chain(siblings.iter().map(|w| (w.window, w.entries.as_ref())))
+        {
+            if scope.is_some_and(|id| id != window) {
+                continue;
+            }
+            for pane in panes {
+                if members.is_some_and(|ids| !ids.contains(&pane.pane())) {
                     continue;
                 }
-                for pane in panes {
-                    if members.is_some_and(|ids| !ids.contains(&pane.pane())) {
-                        continue;
-                    }
-                    let (group, details) = pane.tab_connection();
-                    connections
-                        .entry((window, group))
-                        .or_default()
-                        .push((details, pane.reported_folder()));
-                }
+                let (group, details) = pane.tab_connection();
+                connections.entry((window, group)).or_default().push((
+                    pane.pane(),
+                    details,
+                    if filtering {
+                        pane.reported_folder()
+                    } else {
+                        None
+                    },
+                ));
             }
         }
         search_tabs(
@@ -2406,7 +2449,6 @@ pub(super) fn view(
     }
     let recent_end = pinned_count + recent_count;
     let open_panes = mode.is_profiles().then(|| app.profile_pane_counts());
-    let tab_counts = (mode == Search::Tabs).then(|| app.tab_pane_counts(query));
     for (index, row) in rows.iter().enumerate().skip(first).take(page) {
         if recent_end > 0 && (index == first || index == pinned_count || index == recent_end) {
             let section = if index < pinned_count {
@@ -2549,11 +2591,11 @@ pub(super) fn view(
                 .column_spacing(4.0)
                 .children((button, open, pencil))
         } else if let Some((count, noun, hint)) = match &row.id {
-            CommandId::FocusTab(window, group) => tab_counts
-                .as_ref()
-                .and_then(|counts| counts.get(&(*window, *group)))
-                .filter(|&&count| count > 1)
-                .map(|&count| (count, "panes", "Find panes in this tab · F4")),
+            CommandId::FocusTab(window, group) => commands
+                .tab_panes
+                .get(&(*window, *group))
+                .filter(|panes| panes.count > 1)
+                .map(|panes| (panes.count, "panes", "Find panes in this tab · F4")),
             CommandId::FocusWindow(window) => app.window_tabs(*window).map(|(count, _)| {
                 (
                     count,
@@ -2794,10 +2836,11 @@ mod tests {
     #[test]
     fn tab_search_disambiguates_duplicate_titles_and_exact_window_numbers() {
         let search_tabs = |q, source, active, windows| {
-            search_tabs(q, source, active, windows, &TabConnections::new(), false)
+            search_tabs(q, source, active, windows, &TabConnections::new(), false).rows
         };
         let tab = |group, title: &str| SearchTab {
             group,
+            focused: None,
             title: title.into(),
             draft: None,
         };
@@ -2860,6 +2903,7 @@ mod tests {
             name: None,
             entries: [SearchTab {
                 group: 7,
+                focused: None,
                 title: "New · Build farm".into(),
                 draft: Some("ops@build.example:2200".into()),
             }]
@@ -2874,6 +2918,7 @@ mod tests {
                 &TabConnections::new(),
                 connected,
             )
+            .rows
         };
         let rows = find("Window 2 farm ops@build :2200$", false);
         assert_eq!(rows.len(), 1);
@@ -2896,16 +2941,19 @@ mod tests {
             entries: [
                 SearchTab {
                     group: 8,
+                    focused: Some(81),
                     title: "Cockpit".into(),
                     draft: None,
                 },
                 SearchTab {
                     group: 9,
+                    focused: Some(91),
                     title: "Tools".into(),
                     draft: None,
                 },
                 SearchTab {
                     group: 10,
+                    focused: None,
                     title: "Fleet notes".into(),
                     draft: None,
                 },
@@ -2917,10 +2965,12 @@ mod tests {
                 (2, 8),
                 vec![
                     (
+                        80,
                         ["Logs", "Fleet", "ops@conclav.io:22"],
                         Some("/var/log/app".into()),
                     ),
                     (
+                        81,
                         ["Shell", "Sandbox", "ops@conclav.dev:2222"],
                         Some("/srv/Team Projects".into()),
                     ),
@@ -2928,14 +2978,34 @@ mod tests {
             ),
             (
                 (1, 9),
-                vec![(["Other", "Fleet", "ops@wrong.host:22"], None)],
+                vec![(19, ["Other", "Fleet", "ops@wrong.host:22"], None)],
             ),
             (
                 (2, 9),
-                vec![(["", "Servers", "ops@[2001:db8::1]:22"], None)],
+                vec![(91, ["", "Servers", "ops@[2001:db8::1]:22"], None)],
             ),
         ]);
-        let rows = |q: &str| search_tabs(q, 1, None, windows.clone(), &connections, false);
+        let search = |q: &str| search_tabs(q, 1, None, windows.clone(), &connections, false);
+        let id = CommandId::FocusTab(2, 8);
+        for (query, preview) in [
+            ("", 81),
+            ("Cockpit", 81),
+            ("West !logs", 81),
+            ("^logs$", 80),
+            ("^fleet$", 80),
+            ("West :2222$", 81),
+            ("Cockpit /var/log", 80),
+            ("Window 2 /srv/", 81),
+        ] {
+            let results = search(query);
+            assert_eq!(results.preview_pane(&id), Some(preview), "{query}");
+            assert_eq!(results.tab_panes[&(2, 8)].count, 2);
+        }
+        assert_eq!(
+            search("Cockpit").preview_pane(&CommandId::FocusTab(1, 8)),
+            None
+        );
+        let rows = |q: &str| search(q).rows;
         let found = rows("Window 2 west ckpt sndbx ^ops@conclav.dev :2222$");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, CommandId::FocusTab(2, 8));
@@ -2981,22 +3051,31 @@ mod tests {
             entries: [1, 2, 3]
                 .map(|group| SearchTab {
                     group,
+                    focused: Some(99),
                     title: "Build".into(),
                     draft: None,
                 })
                 .into(),
         }];
         let connections = TabConnections::from([
-            ((1, 1), vec![(["", "Fleet", "ops@build:22"], None)]),
+            ((1, 1), vec![(1, ["", "Fleet", "ops@build:22"], None)]),
             (
                 (2, 2),
                 vec![
-                    (["", "Fleet", "ops@build:22"], None),
-                    (["Logs", "Fleet", "ops@build:22"], Some("/srv/logs".into())),
+                    (2, ["", "Fleet", "ops@build:22"], None),
+                    (
+                        3,
+                        ["Logs", "Fleet", "ops@build:22"],
+                        Some("/srv/logs".into()),
+                    ),
                 ],
             ),
         ]);
-        let rows = |q| search_tabs(q, 1, None, windows.clone(), &connections, true);
+        let search = |q| search_tabs(q, 1, None, windows.clone(), &connections, true);
+        let id = CommandId::FocusTab(2, 2);
+        assert_eq!(search("Build").preview_pane(&id), Some(2));
+        assert_eq!(search("/srv/logs").preview_pane(&id), Some(3));
+        let rows = |q| search(q).rows;
         for q in ["", "Window 2", "^build$", r"^tab\ 2$", "fleet /srv/"] {
             let found = rows(q);
             assert_eq!(found.len(), 1);
@@ -3015,11 +3094,13 @@ mod tests {
             entries: [
                 SearchTab {
                     group: 8,
+                    focused: None,
                     title: "Build logs".into(),
                     draft: None,
                 },
                 SearchTab {
                     group: 9,
+                    focused: None,
                     title: "Last blg".into(),
                     draft: None,
                 },
@@ -3027,7 +3108,7 @@ mod tests {
             .into(),
         }];
 
-        let rows = search_tabs("blg", 1, Some(8), windows, &TabConnections::new(), false);
+        let rows = search_tabs("blg", 1, Some(8), windows, &TabConnections::new(), false).rows;
         assert_eq!(
             rows.iter().map(|row| &row.id).collect::<Vec<_>>(),
             [&CommandId::FocusTab(1, 9), &CommandId::FocusTab(1, 8)]
