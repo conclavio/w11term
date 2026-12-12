@@ -290,6 +290,30 @@ try {
     if ([IO.File]::Exists($recentHistory) -or [IO.File]::ReadAllText($profiles) -cne $before -or @((Sessions)).Count -ne 1) {
         throw 'Testing wrote recent addresses, saved a profile or started a terminal'
     }
+    Click $newProfile
+    $nameField = Wait-Until 'the profile copy keeps the successful, expanded report' {
+        $field = Find-Element 'Profile name' $edit
+        if ($field -and (Find-Element $success) -and
+            (Get-NativeExpander 'Verified SSH route').Current.ExpandCollapseState -eq 'Expanded' -and
+            (Find-Element "Host key   $($peer.host_key)")) { $field }
+    }
+    $nameField.GetCurrentPattern($value).SetValue('verified draft')
+    $null = Wait-Until 'naming the copy preserves the verified login' {
+        (Find-Element ("New " + [char]0xb7 + " verified draft") $tab) -and (Find-Element $success)
+    }
+    Set-NativeExpansion 'Connection settings' $true
+    if ((Find-Element 'Host fingerprint' $edit).GetCurrentPattern($value).Current.Value) {
+        throw 'The test silently pinned a host key in the profile'
+    }
+    (Find-Element 'User' $edit).GetCurrentPattern($value).SetValue('changed')
+    $null = Wait-Until 'editing the profile clears its own test' {
+        !(Find-Element $success) -and !(Get-NativeExpander 'Verified SSH route')
+    }
+    Click 'Cancel'
+    $null = Wait-Until 'the original Quick Connect report survived editing the copy' {
+        (Find-Element 'SSH destination' $edit) -and (Find-Element $success) -and
+            (Get-NativeExpander 'Verified SSH route').Current.ExpandCollapseState -eq 'Expanded'
+    }
     (Directory).SetValue('/edited')
     $null = Wait-Until 'edits remove stale verification details' {
         !(Find-Element $success) -and !(Find-Element 'Verified SSH route')
