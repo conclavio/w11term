@@ -54,6 +54,27 @@ try {
             (Find-Element 'fn at_diagnostic() {}').Current.AutomationId -eq 'sftp-preview-match-line' -and
             (Find-Element 'fn later() {}') -and (Find-Element 'Show full file' $button)
     }
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $find = Wait-Until 'find in captured text' { Find-Element 'Find in preview' }
+    $find.GetCurrentPattern($value).SetValue('FN ')
+    $null = Wait-Until 'literal case-insensitive preview search' {
+        (Get-NativeTextLabels) -like 'Match 1 of 2*Line 11'
+    }
+    $find.SetFocus()
+    $null = Wait-Until 'preview query has focus' { $find.Current.HasKeyboardFocus }
+    $null = Press-FocusedKey 13
+    $null = Wait-Until 'Enter selects the second match' {
+        ((Get-NativeTextLabels) -like 'Match 2 of 2*Line 12') -and
+            (Find-Element 'fn later() {}').Current.AutomationId -eq 'sftp-preview-match-line'
+    }
+    $find.GetCurrentPattern($value).SetValue(':2')
+    $null = Wait-Until 'jump to a specific line' { Find-Element 'Source line 2' }
+    $find.GetCurrentPattern($value).SetValue('not-present')
+    $null = Wait-Until 'explicit missing match' { Find-Element 'No matching lines' }
+    $find.GetCurrentPattern($value).SetValue('')
+    $null = Wait-Until 'clearing restores the original diagnostic' {
+        (Find-Element 'Source line 11') -and (Find-Element 'Show full file' $button)
+    }
     Invoke-Button (Find-Element 'Show full file' $button)
     $null = Wait-Until 'preview the source and offer editing' {
         $field = Find-Element 'File contents'
@@ -70,7 +91,6 @@ try {
     Press-Key 0x50 # P
     Check-Chart
     Run-PaletteAfterDialog ('Preview SFTP file' + [char]0x2026)
-    $value = [System.Windows.Automation.ValuePattern]::Pattern
     $line = Wait-Until 'line number for a plain text file' { Find-Element 'Open at line' }
     $line.GetCurrentPattern($value).SetValue('0')
     (Find-Element 'Remote file path').GetCurrentPattern($value).SetValue('src/chart.PNG')

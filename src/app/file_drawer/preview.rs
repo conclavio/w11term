@@ -12,6 +12,9 @@ use w11term::sftp::{FileTail, FileTextMatch, PermissionReview};
 
 const TAIL_POLL_MS: u32 = 1000;
 
+mod local_find;
+use local_find::PreviewFind;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewKind {
     Text(Option<std::num::NonZeroUsize>),
@@ -66,6 +69,7 @@ pub(super) struct EntryPreview {
     kind: PreviewKind,
     content: Contents,
     text_match: Option<MatchPreview>,
+    find: Option<PreviewFind>,
     markdown: Option<markdown::Preview>,
     full_text: bool,
     checksum_available: bool,
@@ -505,8 +509,7 @@ impl EntryPreview {
         if !self.editable()
             || (!self.full_text
                 && self
-                    .text_match
-                    .as_ref()
+                    .current_matches()
                     .is_some_and(|hits| !hits.lines.is_empty()))
         {
             return None;
@@ -537,8 +540,7 @@ impl EntryPreview {
             .get_or_init(window_reference, || {
                 let text_compare = self.comparison.as_ref().filter(|_| self.kind.is_text());
                 let matches = self
-                    .text_match
-                    .as_ref()
+                    .current_matches()
                     .filter(|hits| text_compare.is_none() && !hits.lines.is_empty());
                 let markdown = self.markdown.as_ref().filter(|_| self.editable());
                 let formatted = markdown.filter(|markdown| markdown.shown);
@@ -589,7 +591,7 @@ impl EntryPreview {
                     Contents::Ready(text) => {
                         let match_view = matches.filter(|_| !self.full_text).and_then(|hits| {
                             let hit = hits.lines[hits.selected];
-                            let title = if let Some(line) = self.kind.source_line() {
+                            let title = if let Some(line) = self.current_line() {
                                 format!("Source line {line}")
                             } else if hits.lines.len() == 1 {
                                 format!("Match on line {}", hit.line)
@@ -636,6 +638,9 @@ impl EntryPreview {
                     "document".to_owned()
                 };
                 let mut fields = Vec::new();
+                if self.searchable() {
+                    fields.push(KeyedView::new("find", self.find_bar(pane, generation, context)));
+                }
                 if let Some(markdown) = markdown {
                     let toggle = |label: &str, formatted, selected| {
                         Button::new()
@@ -801,33 +806,7 @@ impl EntryPreview {
                             )),
                     ));
                 }
-                if let Some(hits) = matches.filter(|_| formatted.is_none()) {
-                    if !self.full_text && hits.lines.len() > 1 {
-                        let nav_button = |label, forward, enabled| {
-                            Button::new()
-                                .is_enabled(enabled)
-                                .on_click(context.callback(move |_| {
-                                    Message::Files(FileAction::MovePreviewMatch(
-                                        pane, generation, serial, forward,
-                                    ))
-                                }))
-                                .content(label)
-                        };
-                        fields.push(KeyedView::new(
-                            "match-navigation",
-                            StackPanel::new()
-                                .orientation(Orientation::Horizontal)
-                                .spacing(8.0)
-                                .children((
-                                    nav_button("Previous match", false, hits.selected > 0),
-                                    nav_button(
-                                        "Next match",
-                                        true,
-                                        hits.selected + 1 < hits.lines.len(),
-                                    ),
-                                )),
-                        ));
-                    }
+                if matches.is_some() && formatted.is_none() {
                     let full = !self.full_text;
                     fields.push(KeyedView::new(
                         "toggle-match",
@@ -839,20 +818,22 @@ impl EntryPreview {
                             }))
                             .content(if full {
                                 "Show full file"
-                            } else if self.kind.source_line().is_some() {
+                            } else if self.current_line().is_some() {
                                 "Back to source line"
                             } else {
                                 "Back to match"
                             }),
                     ));
-                } else if formatted.is_none() && text_compare.is_none() && self.text_match.is_some()
+                } else if formatted.is_none() && text_compare.is_none() && self.current_matches().is_some()
                 {
                     fields.insert(
-                        0,
+                        1,
                         KeyedView::new(
                             "match-missing",
                             TextBlock::new()
-                                .text(if let Some(line) = self.kind.source_line() {
+                                .text(if let Some(notice) = self.find.as_ref().and_then(|find| find.notice.as_ref()) {
+                                    notice.clone()
+                                } else if let Some(line) = self.current_line() {
                                     format!(
                                         "Line {line} is outside this file. Showing the full file."
                                     )
@@ -1244,17 +1225,14 @@ impl FileDrawer {
         }
         let target = preview.target.clone();
         let mut preview = self.preview.take()?;
+        let line = preview
+            .current_matches()
+            .and_then(|hits| hits.lines.get(hits.selected))
+            .and_then(|hit| NonZeroUsize::new(hit.line));
         let Contents::Ready(text) = std::mem::replace(&mut preview.content, Contents::Loading)
         else {
             unreachable!()
         };
-        // Use only locations resolved against these bytes. An out-of-range
-        // diagnostic or a search that no longer matches has no selected hit.
-        let line = preview
-            .text_match
-            .as_ref()
-            .and_then(|hits| hits.lines.get(hits.selected))
-            .and_then(|hit| NonZeroUsize::new(hit.line));
         Some((target, text, line))
     }
     pub(super) fn begin_preview(
@@ -1315,6 +1293,7 @@ impl FileDrawer {
             kind,
             content: Contents::Loading,
             text_match: None,
+            find: None,
             markdown,
             full_text: false,
             checksum_available: false,
@@ -1887,8 +1866,7 @@ impl FileDrawer {
     pub(super) fn show_full_preview(&mut self, serial: u64, full: bool) {
         if let Some(preview) = self.preview.as_mut().filter(|p| p.serial == serial)
             && preview
-                .text_match
-                .as_ref()
+                .current_matches()
                 .is_some_and(|hits| !hits.lines.is_empty())
             && preview.full_text != full
         {
@@ -1901,11 +1879,11 @@ impl FileDrawer {
         let Some(preview) = self
             .preview
             .as_mut()
-            .filter(|p| p.serial == serial && !p.full_text)
+            .filter(|p| p.serial == serial && !p.full_text && p.searchable())
         else {
             return;
         };
-        if let Some(hits) = &mut preview.text_match
+        if let Some(hits) = preview.current_matches_mut()
             && let Some(selected) = hits
                 .selected
                 .checked_add_signed(if forward { 1 } else { -1 })
@@ -2531,6 +2509,51 @@ mod tests {
             assert_eq!(original, text);
             assert_eq!(source_line, NonZeroUsize::new(number).filter(|_| found));
         }
+    }
+
+    #[test]
+    fn finding_in_captured_text_restores_the_original_line_and_full_view() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, _) = files
+            .begin_preview(
+                FileTarget::Listed(entry),
+                PreviewKind::Text(NonZeroUsize::new(2)),
+            )
+            .unwrap();
+        let text = "\u{feff}Écho [a] :443\r\nunrelated\nécho [a] again\n";
+        files.finish_preview(serial, Ok(json!({"text":text})));
+        files.show_full_preview(serial, true);
+        let location = |files: &FileDrawer| {
+            let hits = files.preview.as_ref().unwrap().current_matches().unwrap();
+            hits.lines.get(hits.selected).map(|hit| hit.line)
+        };
+        files.find_in_preview(serial.wrapping_add(1), "unrelated".into());
+        assert!(files.preview.as_ref().unwrap().find.is_none());
+        files.find_in_preview(serial, "écho [a]".into());
+        assert_eq!(location(&files), Some(1));
+        files.move_preview_match(serial, true);
+        assert_eq!(location(&files), Some(3));
+        files.find_in_preview(serial, "::443".into());
+        assert_eq!(location(&files), Some(1));
+        for query in [
+            ":0",
+            ":4",
+            ":18446744073709551616",
+            "absent",
+            &"a".repeat(257),
+        ] {
+            files.find_in_preview(serial, query.into());
+            assert_eq!(location(&files), None, "{query}");
+        }
+        files.find_in_preview(serial, String::new());
+        assert_eq!(location(&files), Some(2));
+        assert!(files.preview.as_ref().unwrap().full_text);
+        files.find_in_preview(serial, ":3".into());
+        assert_eq!(location(&files), Some(3));
+        assert!(!files.preview.as_ref().unwrap().full_text);
+        let (_, original, line) = files.take_preview_for_edit(serial).unwrap();
+        assert_eq!(original, text);
+        assert_eq!(line, NonZeroUsize::new(3));
     }
 
     #[test]

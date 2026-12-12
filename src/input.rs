@@ -236,6 +236,7 @@ pub enum Shortcut {
     SubmitSessionSearch(u64, u64, u64),
     SubmitHealthLog(u64, LogNavigation),
     SubmitFileLog(u64, u64, u64, LogNavigation), // pane, generation, preview, action
+    StepFilePreview(u64, u64, u64, bool),        // pane, generation, preview, forward
     SubmitLogComparison(u64, bool),              // comparison, grouping
     SubmitFileSearch(u64, u64, u64),
     CloseFileSearch(u64, u64, u64),
@@ -369,6 +370,7 @@ pub enum SearchField {
     Sessions(u64, u64, u64), // tab, listing revision, query revision
     Files(u64, u64, u64),    // pane, connection generation, search serial
     FileLog(u64, u64, u64),  // pane, connection generation, preview serial
+    FilePreview(u64, u64, u64),
     HealthLog(u64),
     LogComparison(u64),
     HealthInventory,
@@ -380,6 +382,7 @@ enum SearchFieldOwner {
     Sessions(u64),
     Files(u64),
     FileLog(u64, u64, u64),
+    FilePreview(u64, u64, u64),
     HealthLog(u64),
     LogComparison(u64),
     HealthInventory,
@@ -391,6 +394,9 @@ impl SearchField {
         match self {
             Self::Sessions(tab, ..) => SearchFieldOwner::Sessions(tab),
             Self::Files(pane, ..) => SearchFieldOwner::Files(pane),
+            Self::FilePreview(pane, generation, preview) => {
+                SearchFieldOwner::FilePreview(pane, generation, preview)
+            }
             Self::FileLog(pane, generation, preview) => {
                 SearchFieldOwner::FileLog(pane, generation, preview)
             }
@@ -414,6 +420,14 @@ impl SearchField {
             };
             match self {
                 Self::HealthLog(id) => return Some(Shortcut::SubmitHealthLog(id, navigation?)),
+                Self::FilePreview(pane, generation, preview) => {
+                    let LogNavigation::Find { previous } = navigation? else {
+                        return None;
+                    };
+                    return Some(Shortcut::StepFilePreview(
+                        pane, generation, preview, !previous,
+                    ));
+                }
                 Self::FileLog(pane, generation, preview) => {
                     return Some(Shortcut::SubmitFileLog(
                         pane,
@@ -451,6 +465,7 @@ pub const HEALTH_LOG_QUERY_TAG: &str = "w11term-health-log-query";
 pub const HEALTH_LOG_LINE_TAG: &str = "w11term-health-log-line";
 pub const HEALTH_LOG_TIME_TAG: &str = "w11term-health-log-time";
 pub const FILE_LOG_QUERY_TAG: &str = "sftp-log-query";
+pub const FILE_PREVIEW_QUERY_TAG: &str = "sftp-preview-query";
 pub const FILE_LOG_LINE_TAG: &str = "sftp-log-line";
 pub const FILE_LOG_TIME_TAG: &str = "sftp-log-time";
 pub const LOG_COMPARISON_FILTER_TAG: &str = "w11term-log-comparison-filter";
@@ -853,6 +868,7 @@ impl KeyboardBridge {
                 SearchFieldOwner::Sessions(tab) => self.session_search_tag(tab),
                 SearchFieldOwner::Files(pane) => file_search_tag(pane),
                 SearchFieldOwner::FileLog(..) => FILE_LOG_QUERY_TAG.into(),
+                SearchFieldOwner::FilePreview(..) => FILE_PREVIEW_QUERY_TAG.into(),
                 SearchFieldOwner::HealthLog(_) => HEALTH_LOG_QUERY_TAG.into(),
                 SearchFieldOwner::LogComparison(_) => LOG_COMPARISON_FILTER_TAG.into(),
                 SearchFieldOwner::HealthInventory => HEALTH_INVENTORY_FILTER_TAG.into(),
@@ -1793,10 +1809,13 @@ impl State {
                 _ => {}
             }
         }
-        // The SFTP preview is a native dialog. Route only its tagged log
+        // The SFTP preview is a native dialog. Route only its tagged search
         // fields through the existing local key and composition guards.
-        let file_log = matches!(self.search_field, Some(SearchField::FileLog(..)));
-        if self.modal && !file_log {
+        let file_preview = matches!(
+            self.search_field,
+            Some(SearchField::FileLog(..) | SearchField::FilePreview(..))
+        );
+        if self.modal && !file_preview {
             return false;
         }
         if let Some(&repeat_owned) = self.local_held.get(&slot) {
@@ -2167,7 +2186,7 @@ impl State {
         if matches!(message.message, WM_KEYUP | WM_SYSKEYUP) && self.swallowed.remove(&slot) {
             return true;
         }
-        if !file_log && !self.search && self.submit_focused_field(message, slot, vk, mods) {
+        if !file_preview && !self.search && self.submit_focused_field(message, slot, vk, mods) {
             return true;
         }
         if matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
@@ -4058,7 +4077,7 @@ mod tests {
     }
 
     #[test]
-    fn only_focused_sftp_log_fields_submit_enter_in_native_dialogs() {
+    fn only_focused_sftp_preview_fields_submit_enter_in_native_dialogs() {
         let _window = WindowScope::default().enter();
         window::activated(true);
         let pane = Session::start(Source::Demo);
@@ -4082,6 +4101,24 @@ mod tests {
             ..Default::default()
         };
         assert!(!state.handle(&enter(WM_KEYDOWN, false)));
+        let text = SearchField::FilePreview(17, 3, 8);
+        assert_eq!(
+            text.shortcut(FocusedField::Primary, 0x0d, KeyModifiers::SHIFT),
+            Some(Shortcut::StepFilePreview(17, 3, 8, false))
+        );
+        assert_eq!(
+            text.shortcut(FocusedField::Line, 0x0d, KeyModifiers::NONE),
+            None
+        );
+        state.search_field = Some(text);
+        assert!(state.handle(&enter(WM_KEYDOWN, false)));
+        assert!(state.handle(&enter(WM_CHAR, false)));
+        assert!(state.handle(&enter(WM_KEYUP, false)));
+        assert_eq!(
+            &*actions.borrow(),
+            &[Shortcut::StepFilePreview(17, 3, 8, true)]
+        );
+        actions.borrow_mut().clear();
         let preview = SearchField::FileLog(17, 3, 9);
         assert_eq!(
             preview.shortcut(FocusedField::Primary, 0x0d, KeyModifiers::SHIFT),

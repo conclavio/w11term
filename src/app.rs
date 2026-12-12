@@ -7951,6 +7951,10 @@ impl Component for TerminalApp {
                 Shortcut::SubmitHealthLog(id, navigation) => {
                     self.submit_health_log(id, navigation, context)
                 }
+                Shortcut::StepFilePreview(pane, generation, serial, forward) => self.file_action(
+                    FileAction::MovePreviewMatch(pane, generation, serial, forward),
+                    context,
+                ),
                 Shortcut::SubmitFileLog(pane, generation, serial, navigation) => self.file_action(
                     FileAction::Log(
                         pane,
