@@ -1,6 +1,9 @@
 use super::*;
 use std::{borrow::Cow, collections::BTreeSet};
-use w11term::tabs::TabTitle;
+use w11term::{
+    diagnostic_text::{approval_text_preview, ssh_endpoint},
+    tabs::{Tab, TabTitle},
+};
 
 pub(super) const RENAME_PANE: &str = "Rename focused pane…";
 pub(super) const RENAME_WINDOW: &str = "Rename window…";
@@ -179,6 +182,76 @@ pub(super) fn followed_headers<T>(
 
 pub(super) fn switcher_leaf<T>(headers: &[&w11term::tabs::Tab<T>], group: TabId) -> Option<TabId> {
     Some(headers.iter().find(|tab| tab.group_id() == group)?.id)
+}
+
+/// Show the destination the pane was launched with, even after the profile
+/// changes on disk. Never use the application's title to infer its identity.
+fn pane_destination(live: &LiveTab, title: &str, split: bool) -> Option<String> {
+    let endpoint = match &live.source {
+        Source::Ssh(ssh) => ssh_endpoint(&ssh.user, &ssh.host, ssh.port),
+        Source::Local(_) => source_label(&live.source),
+        Source::Demo if split => LAB.into(),
+        _ if split => "Replay".into(),
+        _ => return None,
+    };
+    let profile = live
+        .profile_name
+        .as_deref()
+        .filter(|name| *name != endpoint && (split || *name != title));
+    if !split && endpoint == title && profile.is_none() {
+        return None;
+    }
+    let destination = approval_text_preview(&endpoint, 320);
+    Some(match profile {
+        Some(name) => format!("{} · {destination}", approval_text_preview(name, 64)),
+        None => destination,
+    })
+}
+
+pub(super) fn append_connections(
+    tooltip: &mut String,
+    tabs: &Tabs<AppTab>,
+    header: &Tab<AppTab>,
+    title: &str,
+) {
+    use std::fmt::Write as _;
+    use w11term::pane_layout::Layout;
+    const LIMIT: usize = 4;
+    let Page::Terminal(focused) = &header.value.page else {
+        return;
+    };
+    let Some(layout @ Layout::Split { .. }) = tabs.group_layout(header.group_id()) else {
+        if let Some(detail) = pane_destination(focused, title, false) {
+            let _ = write!(tooltip, "\n{detail}");
+        }
+        return;
+    };
+    // The header holds this tab's last focused leaf, even in a background
+    // or zoomed tab. Keep it visible ahead of the remaining layout order.
+    let leaves = layout.leaves();
+    for id in std::iter::once(header.id)
+        .chain(leaves.iter().copied().filter(|&id| id != header.id))
+        .take(LIMIT)
+    {
+        if let Some(AppTab {
+            page: Page::Terminal(pane),
+            ..
+        }) = tabs.get(id)
+            && let Some(detail) = pane_destination(pane, title, true)
+        {
+            let prefix = if id == header.id {
+                "Focused pane"
+            } else {
+                "Pane"
+            };
+            let _ = write!(tooltip, "\n{prefix} {} · {detail}", pane.session.pane_id);
+        }
+    }
+    if leaves.len() > LIMIT {
+        let rest = leaves.len() - LIMIT;
+        let noun = if rest == 1 { "pane" } else { "panes" };
+        let _ = write!(tooltip, "\n+ {rest} more {noun}");
+    }
 }
 
 impl TerminalApp {
@@ -389,6 +462,101 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture_pane(profile: &str, source: Source) -> AppTab {
+        // Attach fixture metadata to an inert demo session without launching
+        // a shell or connecting to any of the displayed addresses.
+        let mut tab =
+            live_tab(profile.into(), Source::Demo, false).with_profile(Some(profile.into()));
+        let Page::Terminal(pane) = &mut tab.page else {
+            unreachable!()
+        };
+        pane.source = source;
+        tab
+    }
+
+    fn ssh_fixture(host: &str) -> Source {
+        Source::Ssh(
+            serde_json::from_value(serde_json::json!({
+                "host":host, "user":"play", "port":6792,
+                "auth":"identity", "identity":"private-key-filename"
+            }))
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn tab_hover_keeps_the_real_destination_under_a_custom_title_and_progress() {
+        let mut tabs = Tabs::default();
+        tabs.insert(fixture_pane("Game", ssh_fixture("2001:db8::1")));
+        let mut text = "20% · Building\n2 unread alerts".to_owned();
+        append_connections(&mut text, &tabs, tabs.headers()[0], "Building");
+        assert_eq!(
+            text,
+            "20% · Building\n2 unread alerts\nGame · play@[2001:db8::1]:6792"
+        );
+        let mut text = String::from("Game");
+        append_connections(&mut text, &tabs, tabs.headers()[0], "Game");
+        assert_eq!(text, "Game\nplay@[2001:db8::1]:6792");
+    }
+
+    #[test]
+    fn tab_hover_follows_focus_in_a_background_zoomed_tab_without_exposing_shell_arguments() {
+        let mut tabs = Tabs::default();
+        let left = tabs.insert(fixture_pane("Build", ssh_fixture("build.example")));
+        let shell = Source::Local(LocalOptions {
+            executable: r"C:\Tools\pwsh.exe".into(),
+            args: vec!["-NoLogo".into(), "sensitive-argument".into()],
+            cwd: None,
+            powershell_integration: false,
+            scrollback_lines: Default::default(),
+            color_scheme: Default::default(),
+            font_size: None,
+            tab_color: Default::default(),
+        });
+        let right = tabs
+            .split(left, fixture_pane("PowerShell", shell), Axis::Columns)
+            .unwrap();
+        let ssh_id = tabs.get(left).unwrap().pane_id().unwrap();
+        let local_id = tabs.get(right).unwrap().pane_id().unwrap();
+        let summary = |tabs: &Tabs<AppTab>| {
+            let mut text = String::from("Workspace");
+            append_connections(&mut text, tabs, tabs.headers()[0], "Workspace");
+            text
+        };
+        let ssh = format!("{ssh_id} · Build · play@build.example:6792");
+        let local = format!("{local_id} · PowerShell · pwsh.exe");
+        assert_eq!(
+            summary(&tabs),
+            format!("Workspace\nFocused pane {local}\nPane {ssh}")
+        );
+        tabs.select(left);
+        assert!(tabs.toggle_zoom());
+        tabs.insert(fixture_pane("Other", ssh_fixture("other.example")));
+        assert_eq!(
+            summary(&tabs),
+            format!("Workspace\nFocused pane {ssh}\nPane {local}")
+        );
+    }
+
+    #[test]
+    fn tab_hover_bounds_a_large_layout_and_escapes_display_controls() {
+        let mut tabs = Tabs::default();
+        let mut last = tabs.insert(fixture_pane("First\nline", ssh_fixture("first.example")));
+        for host in ["second", "third", "fourth", "fifth", "last"] {
+            last = tabs
+                .split(last, fixture_pane(host, ssh_fixture(host)), Axis::Rows)
+                .unwrap();
+        }
+        let mut text = "Operations".to_string();
+        append_connections(&mut text, &tabs, tabs.headers()[0], "Operations");
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 6);
+        assert!(lines[1].ends_with("play@last:6792"));
+        assert!(lines[2].contains("First\\nline"));
+        assert!(lines[4].ends_with("play@third:6792"));
+        assert_eq!(lines[5], "+ 2 more panes");
+    }
 
     #[test]
     fn application_tab_title_obeys_opt_in_and_custom_name_precedence() {
