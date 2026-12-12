@@ -8107,6 +8107,9 @@ impl Component for TerminalApp {
                 }
                 Shortcut::TabSidebarWidth(action) => self.adjust_tab_sidebar(action),
                 Shortcut::FitTabSidebar => self.fit_tab_sidebar(),
+                Shortcut::ExpandSidebarTabs(expand) => {
+                    self.tab_sidebar.expand_all(&self.tabs, expand)
+                }
                 Shortcut::ToggleTabSidebar => {
                     let enabled = self.appearance.read().unwrap().interaction.tab_sidebar;
                     self.update(

@@ -5,6 +5,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/tab-context.ps1')
 $keymap.interaction = @{tabSidebar=$true; restoreWindowOnTabSwitch=$false}
 $keymap.shortcuts.fit_tab_sidebar = 'F19'
+$keymap.shortcuts.expand_sidebar_tabs = 'F20'
+$keymap.shortcuts.collapse_sidebar_tabs = 'F21'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 
 function Click-Sidebar([string]$Label) {
@@ -74,6 +76,28 @@ try {
     $null = Control @('focus-pane','--pane',"$other")
     Wait-Focus $other
     $null = Wait-SidebarPane $localPane 'Palette PowerShell' 'Last focused, zoomed'
+    $bottom = (Control @('split-pane','--pane',"$other",'--profile','Palette PowerShell','--axis','rows')).pane
+    Wait-Text $bottom 'PS '
+    Wait-Focus $other
+    Invoke-NativeMenuAction 'Tab sidebar options' 'Expand all split tabs'
+    $null = Wait-SidebarPane $bottom 'Palette PowerShell' ''
+    $null = Wait-SidebarPane $localPane 'Palette PowerShell' 'Last focused, zoomed'
+    Press-Key 0x84 # F21
+    $null = Wait-Until 'both split tabs are collapsed' {
+        (Find-Element 'Show 2 panes in tab 1' $button) -and (Find-Element 'Show 2 panes in tab 2' $button)
+    }
+    Press-Key 0x83 # F20
+    $null = Wait-SidebarPane $remote 'Production' ''
+    $null = Wait-SidebarPane $bottom 'Palette PowerShell' ''
+    Run-Palette 'Collapse all split tabs    F21' -Enter
+    $null = Wait-Until 'the palette collapses both tabs' {
+        (Find-Element 'Show 2 panes in tab 1' $button) -and (Find-Element 'Show 2 panes in tab 2' $button)
+    }
+    Wait-Focus $other
+    $layout = Control @('get-tab-layout','--pane',"$localPane")
+    if (!$layout.zoomed -or $layout.focused_pane -ne $localPane) { throw 'Disclosure changed background zoom or focus' }
+    $null = Control @('close-pane','--pane',"$bottom")
+    Click-Sidebar 'Show 2 panes in tab 1'
     $row = Wait-SidebarPane $remote 'Production' ''
     Rename-SidebarPane $row.Current.Name 'Production' ''
     $row = Wait-SidebarPane $remote 'palette-ssh' ''

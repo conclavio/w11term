@@ -14,6 +14,14 @@ const DISCLOSURE: u16 = 30;
 const PANE_INDENT: u16 = 18;
 const MIN_CONTENT: f64 = 800.0;
 const RENAME_PANE: &str = "Rename pane…";
+const OPTIONS: [KeyAction; 6] = [
+    KeyAction::ExpandSidebarTabs,
+    KeyAction::CollapseSidebarTabs,
+    KeyAction::FitTabSidebar,
+    KeyAction::WidenTabSidebar,
+    KeyAction::NarrowTabSidebar,
+    KeyAction::ResetTabSidebarWidth,
+];
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Target {
@@ -74,6 +82,20 @@ pub(super) fn command_label(enabled: bool, width: f64, focus_mode: bool) -> &'st
 }
 
 impl TerminalApp {
+    pub(super) fn sidebar_option_enabled(&self, shortcut: Shortcut, saved: Option<u16>) -> bool {
+        match shortcut {
+            Shortcut::ExpandSidebarTabs(expand) => {
+                self.tab_sidebar.can_expand_all(&self.tabs, expand)
+            }
+            Shortcut::TabSidebarWidth(action) => self
+                .tab_sidebar
+                .adjusted_width(action, self.width, saved)
+                .is_some(),
+            Shortcut::FitTabSidebar => self.tab_sidebar.visible(),
+            _ => false,
+        }
+    }
+
     pub(super) fn fit_tab_sidebar(&mut self) {
         if !self.tab_sidebar.visible() {
             return;
@@ -175,6 +197,7 @@ impl TerminalApp {
 pub(super) struct State {
     pub(super) left: Rc<Cell<f32>>,
     divider: sidebar_resize::Divider,
+    options: std::cell::OnceCell<Callback<String>>,
     captions: RefCell<tab_caption::Captions>,
     expanded: RefCell<BTreeSet<TabId>>,
     pane_menus: RefCell<BTreeMap<Target, Callback<String>>>,
@@ -262,6 +285,78 @@ impl State {
 
     fn split<T>(tabs: &Tabs<T>, group: TabId) -> bool {
         matches!(tabs.group_layout(group), Some(Layout::Split { .. }))
+    }
+
+    fn can_expand_all<T>(&self, tabs: &Tabs<T>, expand: bool) -> bool {
+        let expanded = self.expanded.borrow();
+        self.visible()
+            && tabs
+                .split_group_ids()
+                .any(|id| expanded.contains(&id) != expand)
+    }
+
+    pub(super) fn expand_all<T>(&self, tabs: &Tabs<T>, expand: bool) {
+        if !self.visible() {
+            return;
+        }
+        let mut expanded = self.expanded.borrow_mut();
+        expanded.clear();
+        if expand {
+            expanded.extend(tabs.split_group_ids());
+        }
+    }
+
+    fn options_menu(
+        &self,
+        app: &TerminalApp,
+        count: usize,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let saved = app.appearance.read().unwrap().tab_sidebar_width;
+        let mut items = Vec::new();
+        for action in OPTIONS {
+            if action == KeyAction::FitTabSidebar {
+                items.push(MenuItem::separator("width"));
+            }
+            let binding = action.binding();
+            items.push(command_menu_item(
+                binding.id,
+                binding.label,
+                app.sidebar_option_enabled(action.into(), saved),
+            ));
+        }
+        // Keep the native menu attached across terminal activity updates.
+        let callback = self.options.get_or_init(|| {
+            ctx.callback(|label: String| {
+                OPTIONS
+                    .into_iter()
+                    .find(|action| action.binding().label == label)
+                    .map_or(Message::ControlIdle, |action| {
+                        Message::Shortcut(action.into())
+                    })
+            })
+        });
+        let label = "Tab sidebar options";
+        Button::new()
+            .automation_name(label)
+            .automation_help_text(format!("{count} tabs"))
+            .style(ButtonStyle::Subtle)
+            .padding(Thickness::new(8.0, 0.0, 6.0, 0.0))
+            .height(36.0)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .content(
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((
+                        TextBlock::new()
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .text(format!("Tabs · {count}")),
+                        FontIcon::new().glyph("\u{e70d}"),
+                    ))
+                    .tooltip_with(title_tools::below(label)),
+            )
+            .menu(Menu::new(items, callback.clone()))
     }
 
     pub(super) fn set_expanded<T>(&self, tabs: &Tabs<T>, group: TabId, expand: bool) {
@@ -469,10 +564,7 @@ impl<'a> Rows<'a> {
             .margin(Thickness::new(0.0, 6.0, 0.0, 0.0))
             .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .children((
-                TextBlock::new()
-                    .margin(8.0)
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .text(format!("Tabs · {count}")),
+                self.state.options_menu(app, count, ctx),
                 title_tools::button("Find a tab in the sidebar")
                     .grid_column(1)
                     .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::FindTab)))
@@ -785,6 +877,39 @@ mod tests {
             "Show tab sidebar outside focus mode"
         );
         assert_eq!(command_label(true, 800.0, true), "Hide tab sidebar");
+    }
+
+    #[test]
+    fn all_split_tabs_ignore_singletons_and_preserve_focus_zoom_and_later_splits() {
+        let state = State::default();
+        let mut tabs = Tabs::default();
+        let first = tabs.insert(());
+        let left = tabs.active_group_id().unwrap();
+        let child = tabs.split(first, (), Axis::Rows).unwrap();
+        tabs.set_zoom(child, true);
+        let second = tabs.insert(());
+        let right = tabs.active_group_id().unwrap();
+        tabs.split(second, (), Axis::Columns).unwrap();
+        let other = tabs.insert(());
+        state.expand_all(&tabs, true);
+        assert!(state.expanded.borrow().is_empty());
+        state.layout(1240.0, true, false, None);
+        assert!(state.can_expand_all(&tabs, true));
+        assert!(!state.can_expand_all(&tabs, false));
+        state.set_expanded(&tabs, left, true);
+        assert!(state.can_expand_all(&tabs, true) && state.can_expand_all(&tabs, false));
+        state.expand_all(&tabs, true);
+        assert_eq!(*state.expanded.borrow(), BTreeSet::from([left, right]));
+        assert!(!state.can_expand_all(&tabs, true));
+        assert!(state.can_expand_all(&tabs, false));
+        state.expand_all(&tabs, false);
+        assert!(state.expanded.borrow().is_empty());
+        assert_eq!(tabs.active_id(), Some(other));
+        assert!(tabs.group_zoomed(left));
+        assert_eq!(tabs.group_focus(left), Some(child));
+        state.expand_all(&tabs, true);
+        tabs.split(other, (), Axis::Rows).unwrap();
+        assert!(state.can_expand_all(&tabs, true));
     }
 
     #[test]

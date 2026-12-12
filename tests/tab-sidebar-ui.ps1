@@ -139,6 +139,11 @@ try {
     Press-Key 0x81 # F18 resets the width
     Wait-SidebarWidth 0
     Wait-Focus $ssh
+    Invoke-NativeMenuAction 'Tab sidebar options' 'Widen tab sidebar'
+    Wait-SidebarWidth 288
+    Invoke-NativeMenuAction 'Tab sidebar options' 'Reset tab sidebar width'
+    Wait-SidebarWidth 0
+    Wait-Focus $ssh
     $target = @('rename-tab','--window',"$($narrowGrid.window_id)",'--tab',"$($narrowGrid.tab_id)")
     $title = 'production-database-west.conclav.dev'
     $null = Control ($target + @('--name',$title))

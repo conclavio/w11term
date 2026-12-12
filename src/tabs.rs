@@ -241,6 +241,12 @@ impl<T> Tabs<T> {
     pub fn entries(&self) -> &[Tab<T>] {
         &self.entries
     }
+    /// Split roots in strip order, even when one leaf is zoomed.
+    pub fn split_group_ids(&self) -> impl Iterator<Item = TabId> + '_ {
+        self.groups
+            .iter()
+            .filter_map(|group| matches!(group.layout, Layout::Split { .. }).then_some(group.id))
+    }
     /// The focused entry supplies each tab header's current label and content.
     pub fn headers(&self) -> Vec<&Tab<T>> {
         self.groups

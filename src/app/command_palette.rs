@@ -1406,7 +1406,9 @@ impl TerminalApp {
             let shortcut = Shortcut::from(binding.action);
             if matches!(
                 shortcut,
-                Shortcut::TabSidebarWidth(_) | Shortcut::FitTabSidebar
+                Shortcut::TabSidebarWidth(_)
+                    | Shortcut::FitTabSidebar
+                    | Shortcut::ExpandSidebarTabs(_)
             ) && !self.tab_sidebar.visible()
             {
                 continue;
@@ -1428,9 +1430,7 @@ impl TerminalApp {
                 None => {
                     // Pane commands absent from the native menu require a different layout or source.
                     let enabled = match shortcut {
-                        Shortcut::NewTab | Shortcut::FindWorkspace | Shortcut::FitTabSidebar => {
-                            true
-                        }
+                        Shortcut::NewTab | Shortcut::FindWorkspace => true,
                         Shortcut::FindUnsavedDrafts
                         | Shortcut::FindPaneActivity
                         | Shortcut::FindWaitingPanes
@@ -1470,11 +1470,11 @@ impl TerminalApp {
                     .into();
                     row.enabled = true;
                 }
-                Shortcut::TabSidebarWidth(action) => {
-                    row.enabled = self
-                        .tab_sidebar
-                        .adjusted_width(action, self.width, appearance.tab_sidebar_width)
-                        .is_some();
+                Shortcut::TabSidebarWidth(_)
+                | Shortcut::FitTabSidebar
+                | Shortcut::ExpandSidebarTabs(_) => {
+                    row.enabled =
+                        self.sidebar_option_enabled(shortcut, appearance.tab_sidebar_width);
                 }
                 Shortcut::TestConnection(_) => {
                     row.id =
