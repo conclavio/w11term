@@ -164,6 +164,7 @@ impl<'a> Rows<'a> {
         self,
         app: &TerminalApp,
         windows: &[MenuItem; 2],
+        unread_panes: &BTreeMap<u64, usize>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let active = app.tabs.active_group_id();
@@ -222,9 +223,9 @@ impl<'a> Rows<'a> {
             ));
             if expanded {
                 for (position, &leaf) in row.panes.iter().enumerate() {
-                    if let Some(pane) = self
-                        .state
-                        .pane_row(self.tabs, group, leaf, index, position, ctx)
+                    if let Some(pane) =
+                        self.state
+                            .pane_row(self.tabs, leaf, index, position, unread_panes, ctx)
                     {
                         rows.push(pane);
                     }
@@ -324,12 +325,13 @@ impl State {
     fn pane_row(
         &self,
         tabs: &Tabs<AppTab>,
-        group: TabId,
         leaf: TabId,
         index: usize,
         position: usize,
+        unread_panes: &BTreeMap<u64, usize>,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<KeyedView> {
+        let group = tabs.group_id(leaf)?;
         let AppTab {
             label,
             page: Page::Terminal(live),
@@ -338,6 +340,7 @@ impl State {
             return None;
         };
         let pane = live.session.pane_id;
+        let unread = unread_panes.get(&pane).copied().unwrap_or_default();
         let selected = tabs.active_id() == Some(leaf);
         let focused = tabs.group_focus(group) == Some(leaf);
         let zoomed = focused && tabs.group_zoomed(group);
@@ -354,11 +357,8 @@ impl State {
             .min_height(34.0)
             .on_click(ctx.callback(move |_| Message::SelectSidebarPane(group, leaf, pane)));
         let mut tip = name;
-        if focused {
-            let mut status = if selected { "Selected" } else { "Last focused" }.to_owned();
-            if zoomed {
-                status.push_str(", zoomed");
-            }
+        let status = pane_status(selected, focused, zoomed, unread);
+        if !status.is_empty() {
             tip.push_str(&format!(" · {status}"));
             button = button.automation_item_status(status);
         }
@@ -380,15 +380,47 @@ impl State {
         Some(KeyedView::new(
             format!("pane-{leaf}"),
             button
-                .content(row_content(prefix, title, detail))
+                .content(row_content(prefix, unread_label(title, unread), detail))
                 .tooltip_with(title_tools::below(tip)),
         ))
     }
 }
 
+fn pane_status(selected: bool, focused: bool, zoomed: bool, unread: usize) -> String {
+    let mut status = Vec::new();
+    if selected {
+        status.push("Selected".to_owned());
+    } else if focused {
+        status.push("Last focused".to_owned());
+    }
+    if zoomed {
+        status.push("zoomed".to_owned());
+    }
+    if unread > 0 {
+        let noun = if unread == 1 { "alert" } else { "alerts" };
+        status.push(format!("{unread} unread {noun}"));
+    }
+    status.join(", ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pane_alerts_preserve_focus_and_zoom_and_only_abbreviate_the_visual_count() {
+        assert_eq!(pane_status(false, false, false, 0), "");
+        assert_eq!(pane_status(false, false, false, 1), "1 unread alert");
+        assert_eq!(
+            pane_status(false, true, true, 2),
+            "Last focused, zoomed, 2 unread alerts"
+        );
+        assert_eq!(
+            pane_status(true, true, false, 37),
+            "Selected, 37 unread alerts"
+        );
+        assert_eq!(unread_label("Server".into(), 37), "• 9+  Server");
+    }
 
     #[test]
     fn sidebar_targets_only_current_leaves_of_expanded_split_groups() {

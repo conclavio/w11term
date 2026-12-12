@@ -2670,6 +2670,35 @@ async fn native_output_alerts_are_one_shot_and_never_steal_focus() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "tracks unread notices across two SSH panes, zoom and a move to a PowerShell tab"]
+async fn native_sidebar_alerts_stay_with_the_originating_pane() {
+    let (Source::Ssh(ssh), remote, shells, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    let traces = remote.path().join("split-inputs");
+    fs::create_dir(&traces).unwrap();
+    fs::write(remote.path().join("notification-fixture"), []).unwrap();
+    drive_mixed_gui("tab-sidebar-alerts-ui.ps1", &ssh, state.path());
+    assert_eq!(shells.load(Ordering::Relaxed), 2);
+    // These are the only packets sent by the fixture. Merely browsing the
+    // sidebar must never activate or dismiss any remote notification.
+    let mut requests = fs::read_dir(traces)
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect::<Vec<_>>();
+    requests.sort();
+    assert_eq!(
+        requests,
+        [
+            "notification-fixture:\x1b]99;i=one:a=report;Alpha\x1b\\\x1b]99;i=two:a=report;Beta\x1b\\",
+            "notification-fixture:\x1b]99;i=one:a=report;Gamma\x1b\\",
+        ]
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "activates Kitty notification buttons in a native inbox with two loopback SSH panes"]
 async fn native_kitty_notifications_use_the_originating_ssh_pane() {
     let (Source::Ssh(ssh), remote, shells, server) = fixture_server(false).await else {

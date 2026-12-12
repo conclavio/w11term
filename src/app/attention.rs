@@ -20,14 +20,24 @@ fn notice_tab(
     }
 }
 
-fn unread_tabs(
+#[derive(Default)]
+pub(super) struct UnreadCounts {
+    pub(super) tabs: BTreeMap<TabId, usize>,
+    pub(super) panes: BTreeMap<u64, usize>,
+}
+
+fn unread_counts(
     targets: impl IntoIterator<Item = NoticeTarget>,
     group_for_pane: impl Fn(u64) -> Option<TabId>,
-) -> BTreeMap<TabId, usize> {
-    let mut counts = BTreeMap::new();
+) -> UnreadCounts {
+    let mut counts = UnreadCounts::default();
     for target in targets {
-        if let Some(tab) = notice_tab(target, &group_for_pane) {
-            *counts.entry(tab).or_default() += 1;
+        if let Some(tab) = notice_tab(target, |pane| {
+            let group = group_for_pane(pane)?;
+            *counts.panes.entry(pane).or_default() += 1;
+            Some(group)
+        }) {
+            *counts.tabs.entry(tab).or_default() += 1;
         }
     }
     counts
@@ -132,8 +142,8 @@ impl TerminalApp {
             .map(|entry| entry.group_id())
     }
 
-    pub(super) fn unread_tab_counts(&self) -> BTreeMap<TabId, usize> {
-        unread_tabs(self.inbox.unread_targets(), |pane| {
+    pub(super) fn unread_counts(&self) -> UnreadCounts {
+        unread_counts(self.inbox.unread_targets(), |pane| {
             self.notice_pane_group(pane)
         })
     }
@@ -1142,17 +1152,15 @@ mod tests {
                 line_id: 13,
             },
         ];
-        assert_eq!(
-            unread_tabs(targets, |pane| (pane <= 2).then_some(20)),
-            BTreeMap::from([(20, 2), (40, 1)])
-        );
-        assert_eq!(
-            unread_tabs(targets, |pane| match pane {
-                1 => Some(30),
-                2 => Some(20),
-                _ => None,
-            }),
-            BTreeMap::from([(20, 1), (30, 1), (40, 1)])
-        );
+        let counts = unread_counts(targets, |pane| (pane <= 2).then_some(20));
+        assert_eq!(counts.tabs, BTreeMap::from([(20, 2), (40, 1)]));
+        assert_eq!(counts.panes, BTreeMap::from([(1, 1), (2, 1)]));
+        let moved = unread_counts(targets, |pane| match pane {
+            1 => Some(30),
+            2 => Some(20),
+            _ => None,
+        });
+        assert_eq!(moved.tabs, BTreeMap::from([(20, 1), (30, 1), (40, 1)]));
+        assert_eq!(moved.panes, counts.panes);
     }
 }

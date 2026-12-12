@@ -1124,12 +1124,15 @@ fn tab_header_content(
     } else {
         (header, name)
     };
-    let header = match unread {
+    (unread_label(header, unread), name)
+}
+
+fn unread_label(header: String, unread: usize) -> String {
+    match unread {
         0 => header,
         1..=9 => format!("• {unread}  {header}"),
         _ => format!("• 9+  {header}"),
-    };
-    (header, name)
+    }
 }
 
 fn scrollback_editor(input: TextBox, value: &str, on_change: Callback<String>) -> View {
@@ -4796,7 +4799,7 @@ impl TerminalApp {
         active_title: &str,
     ) -> (View, Option<View>) {
         self.publish_tab_search_entries(application_titles);
-        let unread_tabs = self.unread_tab_counts();
+        let unread_counts = self.unread_counts();
         let mut progress = BTreeMap::new();
         let mut programs: BTreeMap<u64, (u64, Arc<wezterm_term::ProgramStatus>)> = BTreeMap::new();
         for entry in self.tabs.entries() {
@@ -4919,7 +4922,7 @@ impl TerminalApp {
                     None => label.clone(),
                 };
                 let color = self.effective_tab_color(group, &tab.value.page);
-                let unread = unread_tabs.get(&group).copied().unwrap_or_default();
+                let unread = unread_counts.tabs.get(&group).copied().unwrap_or_default();
                 let (header, name) = tab_header_content(label, pinned, color, unread);
                 if let Some(rows) = &mut sidebar {
                     rows.add(tab, &title, &header, &name, unread);
@@ -4948,7 +4951,8 @@ impl TerminalApp {
             .collect::<Vec<_>>();
         let labels = captions.labels(numbers);
         drop(captions);
-        let sidebar = sidebar.map(|rows| rows.view(self, &window_items, context));
+        let sidebar =
+            sidebar.map(|rows| rows.view(self, &window_items, &unread_counts.panes, context));
         let tab_strip = TabView::new()
             .height(44.0)
             .width(layout.tab_width)

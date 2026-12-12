@@ -975,7 +975,7 @@ The remote account needs SSH exec channels, stock SSHFS 3, `fusermount3` 3.15 or
 
 The **Inbox** button beside the tab menu shows how many bells and terminal notifications are unread across this window. The inbox keeps the newest 128 alerts, including alerts from background tabs and splits. Select a message to mark it read and focus its source pane. **Mark all read** acknowledges the remaining messages, and **Clear inbox** empties the list. Both leave the per-pane control event journals available to scripts.
 
-Tabs also show an unread count. A split tab combines alerts from its panes, and the count follows a pane when you move it. Hover over the tab for the exact count when its marker shows **9+**. Select an alert in the Inbox to acknowledge it.
+Tabs also show an unread count. A split tab combines alerts from its panes, and the count follows a pane when you move it. Expand the tab in the sidebar to see which panes have unread alerts. Hover over the tab or pane for the exact count when its marker shows **9+**. Focusing a pane leaves its alerts unread. Select an alert in the Inbox to acknowledge it.
 
 Choose **Focus next unread source** or **Focus previous unread source** in the command palette to cycle through panes and SSH groups with unread alerts in this window. They follow tab and split order, wrap around and skip closed sources. Each pane appears once, even with several alerts. Focusing leaves alerts unread and sends no notification action to the server. Use **Mark current source read** to acknowledge alerts for just the focused pane or SSH group. Other splits keep their unread alerts and the inbox retains the messages. All three shortcuts start unassigned in **Settings → Keyboard**.
 
