@@ -438,7 +438,7 @@ Choose **Panes → New tab in current directory** to start another shell in the 
 
 From a connected direct SSH pane, choose **Panes → Open on this SSH connection** to open a new tab or split right or below. You can also run **New tab on this SSH connection** from the command palette. Each shell has its own input, output and scrollback and starts in the account's default directory. No working directory report or second login is needed. Closing the original pane leaves the other shells running.
 
-Scripts can use [`w11term-cli open-ssh-shell`](CONTROL.md#panes-and-terminal-input) with the source pane ID and connection generation to open a tab or split in the background.
+Scripts can use [`w11term-cli open-ssh-shell`](CONTROL.md#panes-and-terminal-input) with the source pane ID and connection generation to open a tab or split in the background. Use `--current-directory` to follow the source shell's reported folder or `--directory "/srv/Team Projects"` to start in a specific remote folder on that login.
 
 If the server refuses the extra channel or the connection drops, the new pane reports the failure. Choose **Restart exited pane** to explicitly start a fresh login.
 

@@ -996,6 +996,7 @@ mod tests {
             UiRequest::OpenSshShell {
                 pane: 5,
                 connection_generation: 3,
+                directory: Some(crate::control::SshShellDirectory::Current),
                 axis: None,
                 activate: false,
                 reply,

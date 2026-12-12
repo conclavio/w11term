@@ -174,6 +174,49 @@ pub struct WatchJournalComparison {
     pub output_file: PathBuf,
 }
 
+/// A literal remote path or the selected pane's last valid directory report.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum SshShellDirectory {
+    Current,
+    Path(String),
+}
+
+impl SshShellDirectory {
+    pub fn absolute(path: String) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            path.starts_with('/'),
+            "Expected an absolute remote directory"
+        );
+        anyhow::ensure!(
+            !path.chars().any(char::is_control),
+            "Remote directory cannot contain control characters"
+        );
+        Ok(Self::Path(path))
+    }
+}
+
+impl TryFrom<String> for SshShellDirectory {
+    type Error = anyhow::Error;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value == "current" {
+            Ok(Self::Current)
+        } else {
+            Self::absolute(value)
+        }
+    }
+}
+
+impl From<SshShellDirectory> for String {
+    fn from(value: SshShellDirectory) -> Self {
+        match value {
+            SshShellDirectory::Current => "current".into(),
+            SshShellDirectory::Path(path) => path,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "verb", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Request {
@@ -525,6 +568,8 @@ pub enum Request {
     OpenSshShell {
         pane: u64,
         connection_generation: std::num::NonZeroU64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<SshShellDirectory>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         axis: Option<Axis>,
         #[serde(default)]
@@ -1174,6 +1219,7 @@ pub enum UiRequest {
     OpenSshShell {
         pane: u64,
         connection_generation: u64,
+        directory: Option<SshShellDirectory>,
         axis: Option<Axis>,
         activate: bool,
         reply: oneshot::Sender<Result<Value, String>>,
@@ -1605,6 +1651,7 @@ impl Registry {
             Request::OpenSshShell {
                 pane,
                 connection_generation,
+                directory,
                 axis,
                 activate,
             } => {
@@ -1614,6 +1661,7 @@ impl Registry {
                     UiRequest::OpenSshShell {
                         pane,
                         connection_generation: connection_generation.get(),
+                        directory,
                         axis,
                         activate,
                         reply,

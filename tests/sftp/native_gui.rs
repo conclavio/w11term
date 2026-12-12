@@ -4854,6 +4854,44 @@ async fn native_inspector_tracks_other_panes_on_the_same_ssh_transport() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens directory-bound SSH shells on one login with a zoomed PowerShell neighbor"]
+async fn native_control_ssh_shell_directories_require_the_same_login() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, channels, server) =
+        fixture_counting_accepts(false, 3, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    let inputs = remote.path().join("split-inputs");
+    fs::create_dir(&inputs).unwrap();
+    let trace = remote.path().join("workspace-exec.bin");
+    fs::write(&trace, []).unwrap();
+    fs::write(
+        state.path().join("refuse"),
+        remote.path().join("refuse-session-open").to_str().unwrap(),
+    )
+    .unwrap();
+    drive_mixed_gui("ssh-channel-directory-cli.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1, "no fallback login");
+    assert_eq!(
+        channels.load(Ordering::Relaxed),
+        4,
+        "source, two shells and refusal"
+    );
+    let expected: String = ["/srv/Pilot's $project #雪", "/srv/Pilot's Work"]
+        .into_iter()
+        .map(|dir| {
+            w11term::workspace::SshStartup::new(&ssh, dir.into(), String::new())
+                .unwrap()
+                .exec_request()
+        })
+        .collect();
+    assert_eq!(fs::read_to_string(trace).unwrap(), expected);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens SSH tabs and splits through the CLI on a specific live login without stealing selection"]
 async fn native_control_opens_ssh_shells_on_the_selected_login_in_background() {
     let accepted = Arc::new(AtomicUsize::new(0));
