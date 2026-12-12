@@ -12,6 +12,7 @@ use w11term::{
     sftp::TransferCancel,
     ssh::health::{
         log_snapshot::{
+            archive::{Member, Side},
             search::{FileCoverage, SnapshotScan, TimeWindow},
             text::{Query, TimestampFormat, log_line},
             timeline_report::{ContextBlock, MAX_CONTEXT_LINES, MAX_HITS, MAX_SOURCES},
@@ -29,9 +30,10 @@ pub(crate) use timeline::{
 
 pub(crate) const VERB: &str = "search-ssh-log";
 pub(crate) const HELP: &str = concat!(
-    "w11term-cli search-ssh-log SNAPSHOT [--regex] [--match-case] [--original-timestamps] ",
+    "w11term-cli search-ssh-log FILE [--side before|after] [--regex] [--match-case] [--original-timestamps] ",
     "[--from TIME] [--before TIME] [--after-line N] [--limit N] [--context N] [--] TEXT\n",
     "Searches a saved SSH log offline and returns JSON with original line numbers. ",
+    "For a .w11log comparison, choose --side before or --side after to search an embedded log. ",
     "The result limit defaults to 50 and accepts 1 through 200. ",
     "Use --context with 1 through 20 lines on each side of a match. ",
     "--from is inclusive, --before is exclusive, and an omitted offset uses Windows local time."
@@ -49,6 +51,7 @@ const DEFAULT_LIMIT: usize = 50;
 
 struct Options {
     query: Query,
+    side: Option<Side>,
     timestamps: TimestampFormat,
     window: TimeWindow,
     after_line: usize,
@@ -66,6 +69,7 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
         "Provide text to find, using -- before text starting with --"
     );
     let mut options = Options {
+        side: None,
         query: Query {
             text: text.to_owned(),
             ..Query::default()
@@ -91,6 +95,13 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
                 .with_context(|| format!("{flag} requires a positive integer"))
         };
         match flag.as_str() {
+            "--side" if verb == VERB => {
+                options.side = Some(match flags.next().map(String::as_str) {
+                    Some("before") => Side::Before,
+                    Some("after") => Side::After,
+                    _ => bail!("--side requires before or after"),
+                });
+            }
             "--regex" => options.query.regex = true,
             "--match-case" => options.query.match_case = true,
             "--original-timestamps" => options.timestamps = TimestampFormat::Server,
@@ -155,6 +166,8 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
 
 #[derive(Serialize)]
 struct SearchReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archive: Option<Member>,
     #[serde(flatten)]
     coverage: FileCoverage,
     match_count: usize,
@@ -297,7 +310,17 @@ impl<'a> BatchOutput<'a> {
 }
 
 fn search_file(path: &Path, options: &Options, pattern: &regex::Regex) -> Result<SearchReport> {
-    let mut scan = SnapshotScan::open(path, options.window, false, &TransferCancel::default())?;
+    let cancel = TransferCancel::default();
+    let (mut scan, archive) = match options.side {
+        Some(side) => {
+            let (scan, member) = SnapshotScan::open_archive(path, side, options.window, &cancel)?;
+            (scan, Some(member))
+        }
+        None => (
+            SnapshotScan::open(path, options.window, false, &cancel)?,
+            None,
+        ),
+    };
     let mut match_count = 0;
     let mut matches = Vec::with_capacity(options.limit);
     while let Some(entry) = scan.next_entry()? {
@@ -328,6 +351,7 @@ fn search_file(path: &Path, options: &Options, pattern: &regex::Regex) -> Result
         None
     };
     Ok(SearchReport {
+        archive,
         coverage: scan.into_coverage(),
         match_count,
         next_after_line,

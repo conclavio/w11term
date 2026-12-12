@@ -1,5 +1,5 @@
 use super::{
-    Header,
+    Header, archive,
     context::excerpt_text,
     file::open_snapshot_file,
     text::{LINE_LIMIT, TimestampFormat, leading_timestamp, log_line, read_line},
@@ -11,7 +11,7 @@ use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
-    io::{BufRead, BufReader, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Take},
     ops::RangeInclusive,
     path::Path,
 };
@@ -73,9 +73,20 @@ pub(super) struct TimeCoverage {
 }
 
 struct SnapshotInput {
-    reader: BufReader<File>,
+    reader: Take<BufReader<File>>,
     body_offset: u64,
+    body_bytes: u64,
     cancel: TransferCancel,
+}
+
+impl SnapshotInput {
+    fn rewind(&mut self) -> Result<()> {
+        self.reader
+            .get_mut()
+            .seek(SeekFrom::Start(self.body_offset))?;
+        self.reader.set_limit(self.body_bytes);
+        Ok(())
+    }
 }
 
 pub struct SnapshotScan {
@@ -104,6 +115,18 @@ impl SnapshotScan {
         Self::from_snapshot(file, header, window, timestamp_required, cancel)
     }
 
+    pub fn open_archive(
+        path: &Path,
+        side: archive::Side,
+        window: TimeWindow,
+        cancel: &TransferCancel,
+    ) -> Result<(Self, archive::Member)> {
+        ensure!(!cancel.is_cancelled(), "SSH log search canceled");
+        let input = archive::open_member(path, side)?;
+        let scan = Self::from_region(input.file, input.header, input.body, window, false, cancel)?;
+        Ok((scan, input.member))
+    }
+
     fn from_snapshot(
         file: File,
         header: Header,
@@ -111,12 +134,29 @@ impl SnapshotScan {
         timestamp_required: bool,
         cancel: &TransferCancel,
     ) -> Result<Self> {
+        let body = header.body_offset..file.metadata()?.len();
+        Self::from_region(file, header, body, window, timestamp_required, cancel)
+    }
+
+    fn from_region(
+        file: File,
+        header: Header,
+        body: std::ops::Range<u64>,
+        window: TimeWindow,
+        timestamp_required: bool,
+        cancel: &TransferCancel,
+    ) -> Result<Self> {
         let mut reader = BufReader::with_capacity(LINE_LIMIT, file);
-        reader.seek(SeekFrom::Start(header.body_offset))?;
+        reader.seek(SeekFrom::Start(body.start))?;
+        let body_bytes = body
+            .end
+            .checked_sub(body.start)
+            .context("Invalid SSH log length")?;
         Ok(Self {
             input: SnapshotInput {
-                reader,
-                body_offset: header.body_offset,
+                reader: reader.take(body_bytes),
+                body_offset: body.start,
+                body_bytes,
                 cancel: cancel.clone(),
             },
             bytes: Vec::new(),
@@ -223,12 +263,8 @@ fn read_context(
     if anchors.is_empty() {
         return Ok(Vec::new());
     }
-    let SnapshotInput {
-        reader,
-        body_offset,
-        cancel,
-    } = input;
-    reader.seek(SeekFrom::Start(*body_offset))?;
+    input.rewind()?;
+    let SnapshotInput { reader, cancel, .. } = input;
     let mut context = Vec::new();
     let mut bytes = Vec::new();
     let mut consumed = coverage.dropped_lines;

@@ -372,6 +372,55 @@ pub fn snapshot_headers(path: &Path) -> Result<[(String, Header); 2]> {
     read_snapshot_headers(&mut input, manifest.sources)
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Before,
+    After,
+}
+
+#[derive(Serialize)]
+pub struct Member {
+    pub side: Side,
+    pub file_name: String,
+    pub grouping_regex: Option<String>,
+}
+
+pub(super) struct MemberInput {
+    pub file: File,
+    pub header: Header,
+    pub body: std::ops::Range<u64>,
+    pub member: Member,
+}
+
+/// Locate a single log by its stored role, independent of its display name.
+pub(super) fn open_member(path: &Path, side: Side) -> Result<MemberInput> {
+    let file = open_read_only(path).context("Opening the SSH log comparison file")?;
+    let (mut input, manifest) = read_manifest(file)?;
+    let [before, after] = manifest.sources;
+    let mut start = input.stream_position()?;
+    let source = match side {
+        Side::Before => before,
+        Side::After => {
+            start += before.bytes;
+            input.seek(SeekFrom::Start(start))?;
+            after
+        }
+    };
+    let header = Header::read(&mut (&mut input).take(source.bytes))
+        .context("Reading the selected SSH log header")?;
+    Ok(MemberInput {
+        file: input.into_inner(),
+        body: start + header.body_offset..start + source.bytes,
+        header,
+        member: Member {
+            side,
+            file_name: source.name,
+            grouping_regex: manifest.grouping,
+        },
+    })
+}
+
 fn read_snapshot_headers(
     input: &mut BufReader<File>,
     [before, after]: [Source; 2],

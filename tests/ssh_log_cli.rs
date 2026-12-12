@@ -714,6 +714,106 @@ fn correlates_a_continued_timeline_entry_across_all_sources() {
 }
 
 #[test]
+fn searches_archived_log_sides_with_context_and_no_originals() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let bundle = path.join("pair.w11log");
+    {
+        let sources = tempfile::tempdir().unwrap();
+        let [before, after] = ["old", "new"].map(|name| sources.path().join(name));
+        write_snapshot(
+            &before,
+            "80 earlier live lines dropped\n",
+            "fail 1\nretry\nfail 2",
+        );
+        write_snapshot(&after, "", "fail 3\nafter only");
+        archive::write(
+            &mut File::create(&bundle).unwrap(),
+            [before, after].map(|file| ("journal.txt".into(), File::open(file).unwrap())),
+            Some("[0-9]+"),
+        )
+        .unwrap();
+    }
+    let search = |args: &[&str]| {
+        let command = [&["pair.w11log"][..], args].concat();
+        report(run_verb(path, "search-ssh-log", &command))["result"].clone()
+    };
+    let first = search(&["--side", "before", "--limit", "1", "fail"]);
+    assert_eq!(
+        first["archive"],
+        json!({"side":"before","file_name":"journal.txt","grouping_regex":"[0-9]+"})
+    );
+    assert_eq!(first["match_count"], 2);
+    assert_eq!(first["next_after_line"], 81);
+    assert_eq!(first["retained_lines"], 3);
+    let last = search(&[
+        "--after-line",
+        "81",
+        "--side",
+        "before",
+        "--context",
+        "2",
+        "--regex",
+        "fail [0-9]$",
+    ]);
+    assert_eq!(last["matches"], json!([{"line":83,"text":"fail 2"}]));
+    assert_eq!(last["context"][0]["lines"][2]["text"], "fail 2");
+    let after = search(&["--side", "after", "--context", "1", "fail"]);
+    assert_eq!(after["archive"]["side"], "after");
+    assert_eq!(after["retained_lines"], 2);
+    assert_eq!(after["matches"], json!([{"line":1,"text":"fail 3"}]));
+    assert_eq!(after["context"][0]["lines"][1]["text"], "after only");
+    assert_eq!(fs::read_dir(path).unwrap().count(), 1);
+
+    let mut truncated = fs::read(bundle).unwrap();
+    truncated.pop();
+    fs::write(path.join("short.w11log"), truncated).unwrap();
+    write_snapshot(&path.join("file.txt"), "", "fail\n");
+    for args in [
+        vec!["pair.w11log", "--side", "unknown", "fail"],
+        vec!["pair.w11log", "--side", "before", "--side", "after", "fail"],
+        vec!["short.w11log", "--side", "before", "fail"],
+        vec!["file.txt", "--side", "after", "fail"],
+    ] {
+        let output = run_verb(path, "search-ssh-log", &args);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
+fn archived_search_stops_before_attached_watch_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let header = "w11term SSH log snapshot\nSSH dev@example:22\nSystem journal\nRecent entries\nOriginal log timestamps\n\n";
+    let watch = r#"{"event":"attached watch"}"#;
+    let body = "last event";
+    let manifest = json!({
+        "version": 3,
+        "sources": [{"name":"empty.txt","bytes":header.len()},
+                    {"name":"events.txt","bytes":header.len()+body.len()}],
+        "watch_bytes": [watch.len(), 0],
+    });
+    fs::write(
+        path.join("pair.w11log"),
+        format!("w11term SSH log comparison\n{manifest}\n{header}{header}{body}{watch}"),
+    )
+    .unwrap();
+    let search = |side| {
+        report(run_verb(
+            path,
+            "search-ssh-log",
+            &["pair.w11log", "--side", side, "--context", "5", "event"],
+        ))["result"]
+            .clone()
+    };
+    assert_eq!(search("before")["retained_lines"], 0);
+    let after = search("after");
+    assert_eq!(after["matches"], json!([{"line":1,"text":body}]));
+    assert_eq!(after["context"][0]["lines"][0]["text"], body);
+}
+
+#[test]
 fn searches_a_saved_log_offline_and_pages_by_original_line() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

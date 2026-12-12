@@ -17,7 +17,6 @@ use serde::Serialize;
 use std::{
     collections::BinaryHeap,
     fs::File,
-    io::{Seek, SeekFrom},
     num::NonZeroUsize,
     ops::RangeInclusive,
     path::{Path, PathBuf},
@@ -234,12 +233,10 @@ pub(in crate::ssh::health::log_snapshot) fn verify_source<'a>(
 
     if let Some(expected) = digest {
         ensure!(
-            read_snapshot_digest(scan.input.reader.get_ref(), cancel)? == expected,
+            read_snapshot_digest(scan.input.reader.get_ref().get_ref(), cancel)? == expected,
             "The chosen snapshot does not match the bookmarked timeline fingerprint"
         );
-        scan.input
-            .reader
-            .seek(SeekFrom::Start(scan.input.body_offset))?;
+        scan.input.rewind()?;
         while scan.next_entry()?.is_some() {}
     } else {
         verify_search_hits(&mut scan, hits)?;
@@ -263,7 +260,7 @@ pub(in crate::ssh::health::log_snapshot) fn verify_source<'a>(
             &scan.coverage.endpoint,
             &scan.coverage.source,
         ),
-        file: scan.input.reader.into_inner(),
+        file: scan.input.reader.into_inner().into_inner(),
         retained: dropped.saturating_add(1)..=last,
         digest,
     })
