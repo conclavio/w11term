@@ -281,6 +281,7 @@ struct Comparison {
     result: Option<Result<ComparisonOutput, String>>,
     cancel: TransferCancel,
     saving: bool,
+    refreshing: bool,
 }
 
 pub struct ComparedText {
@@ -318,6 +319,15 @@ impl Drop for Comparison {
 }
 
 impl Comparison {
+    fn captured_reference(&self) -> Option<&Arc<str>> {
+        match (&self.files, &self.result) {
+            (ComparisonFiles::Remote { .. }, Some(Ok(ComparisonOutput::Text(text)))) => {
+                Some(&text.before)
+            }
+            _ => None,
+        }
+    }
+
     fn summary(&self, remote: &str) -> String {
         let ComparisonFiles::Local { name, .. } = &self.files else {
             return String::new();
@@ -527,7 +537,7 @@ impl EntryPreview {
     fn comparing(&self) -> bool {
         self.comparison
             .as_ref()
-            .is_some_and(|task| task.result.is_none())
+            .is_some_and(|task| task.result.is_none() || task.refreshing)
     }
 
     fn dotfile_text(&self) -> Option<&str> {
@@ -745,12 +755,24 @@ impl EntryPreview {
                     ));
                 }
                 if let Some(comparison) = text_compare {
+                    let id = comparison.id;
+                    let refresh = if comparison.captured_reference().is_some() {
+                        Button::new()
+                            .is_enabled(!picking && !comparison.saving && !comparison.refreshing)
+                            .on_click(context.callback(move |_| {
+                                Message::Files(FileAction::RefreshComparison(
+                                    pane, generation, serial, id,
+                                ))
+                            }))
+                            .content("Compare again")
+                    } else {
+                        View::empty()
+                    };
                     let export: View =
                         if matches!(comparison.result, Some(Ok(ComparisonOutput::Text(_)))) {
-                            let id = comparison.id;
                             let save = |label, kind| {
                                 Button::new()
-                                    .is_enabled(!picking && !comparison.saving)
+                                    .is_enabled(!picking && !comparison.saving && !comparison.refreshing)
                                     .on_click(context.callback(move |_| {
                                         Message::Files(FileAction::PreviewComparisonExport(
                                             pane,
@@ -780,15 +802,20 @@ impl EntryPreview {
                     fields.push(KeyedView::new(
                         "comparison-actions",
                         StackPanel::new().spacing(6.0).children((
-                            Button::new()
-                                .horizontal_alignment(HorizontalAlignment::Left)
-                                .is_enabled(!picking)
-                                .on_click(context.callback(move |_| {
-                                    Message::Files(FileAction::DismissComparison(
-                                        pane, generation, serial,
-                                    ))
-                                }))
-                                .content("Return to preview"),
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(6.0)
+                                .children((
+                                    refresh,
+                                    Button::new()
+                                        .is_enabled(!picking)
+                                        .on_click(context.callback(move |_| {
+                                            Message::Files(FileAction::DismissComparison(
+                                                pane, generation, serial,
+                                            ))
+                                        }))
+                                        .content("Return to preview"),
+                                )),
                             export,
                         )),
                     ));
@@ -1393,6 +1420,13 @@ impl FileDrawer {
         }
     }
 
+    fn preview_text(mut reply: Value) -> Result<String, String> {
+        match reply.get_mut("text").map(Value::take) {
+            Some(Value::String(text)) => Ok(text),
+            _ => Err("Missing text in the SFTP preview reply".into()),
+        }
+    }
+
     pub(super) fn finish_preview(&mut self, serial: u64, reply: Result<Value, String>) {
         let Some(current) = self.preview.as_ref().filter(|p| p.serial == serial) else {
             return;
@@ -1406,11 +1440,8 @@ impl FileDrawer {
             return;
         }
         let preview = self.preview.as_mut().unwrap();
-        let content = reply.and_then(|mut value| match preview.kind {
-            PreviewKind::Text(_) => match value.get_mut("text").map(Value::take) {
-                Some(Value::String(text)) => Ok(Contents::Ready(text)),
-                _ => Err("Missing text in the SFTP preview reply".into()),
-            },
+        let content = reply.and_then(|value| match preview.kind {
+            PreviewKind::Text(_) => Self::preview_text(value).map(Contents::Ready),
             PreviewKind::Image => ImagePreview::from_reply(&value).map(Contents::Image),
             PreviewKind::Log(_) => unreachable!("log snapshots use update_log"),
             PreviewKind::Tail => serde_json::from_value(value)
@@ -1479,6 +1510,11 @@ impl FileDrawer {
             tail.reveal_end();
             return;
         }
+        self.apply_preview_content(content);
+    }
+
+    fn apply_preview_content(&mut self, content: Result<Contents, String>) {
+        let preview = self.preview.as_mut().unwrap();
         preview.content = match content {
             Ok(content) => {
                 if let Some(line) = preview.kind.source_line()
@@ -2162,18 +2198,37 @@ impl FileDrawer {
         context: &ComponentContext<TerminalApp>,
         read: impl FnOnce(&TransferCancel) -> Result<ComparisonOutput> + Send + 'static,
     ) {
-        let generation = self.generation;
         let preview = self.preview.as_mut().unwrap();
         let cancel = TransferCancel::default();
         preview.comparison = Some(Comparison {
             id,
             files,
             result: None,
-            cancel: cancel.clone(),
+            cancel,
             saving: false,
+            refreshing: false,
         });
         preview.status = None;
         preview.view.take();
+        self.run_comparison(pane, serial, id, context, read);
+    }
+
+    pub(super) fn comparison_cancel(&self) -> Option<TransferCancel> {
+        Some(self.preview.as_ref()?.comparison.as_ref()?.cancel.clone())
+    }
+
+    fn run_comparison(
+        &self,
+        pane: u64,
+        serial: u64,
+        id: u64,
+        context: &ComponentContext<TerminalApp>,
+        read: impl FnOnce(&TransferCancel) -> Result<ComparisonOutput> + Send + 'static,
+    ) {
+        let generation = self.generation;
+        let Some(cancel) = self.comparison_cancel() else {
+            return;
+        };
         context.spawn_background_with_rejection(
             move |_| {
                 Message::Files(FileAction::ComparisonReady(
@@ -2194,6 +2249,62 @@ impl FileDrawer {
         );
     }
 
+    pub(super) fn begin_comparison_refresh(
+        &mut self,
+        serial: u64,
+        id: u64,
+    ) -> Option<(u64, Operation)> {
+        if self.picking.is_some() || self.pending.is_some() || self.generation == 0 {
+            return None;
+        }
+        let (preview, _) = self.ready_preview(serial)?;
+        let comparison = preview.comparison.as_ref()?;
+        if !preview.kind.is_text()
+            || !preview.target.is_regular_file()
+            || comparison.id != id
+            || comparison.saving
+            || comparison.refreshing
+        {
+            return None;
+        }
+        comparison.captured_reference()?;
+        let path = self.checked_target_path(&preview.target).ok()?;
+        let preview = self.preview.as_mut()?;
+        let comparison = preview.comparison.as_mut()?;
+        self.dialog_serial = self.dialog_serial.wrapping_add(1);
+        comparison.id = self.dialog_serial;
+        comparison.refreshing = true;
+        preview.status = Some("Reading the current file again…".into());
+        preview.view.take();
+        Some((comparison.id, Operation::PreviewText { path }))
+    }
+
+    pub(super) fn compare_refreshed_text(
+        &mut self,
+        pane: u64,
+        serial: u64,
+        attempt: u64,
+        reply: Result<Value, String>,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        let Some(before) = self
+            .ready_preview(serial)
+            .and_then(|(preview, _)| preview.comparison.as_ref())
+            .filter(|task| task.id == attempt && task.refreshing)
+            .and_then(Comparison::captured_reference)
+            .cloned()
+        else {
+            return;
+        };
+        match reply.and_then(Self::preview_text) {
+            Ok(after) => self.run_comparison(pane, serial, attempt, context, move |cancel| {
+                ensure!(!cancel.is_cancelled(), "Text comparison cancelled");
+                Ok(ComparisonOutput::Text(ComparedText::new(before, after)))
+            }),
+            Err(error) => self.finish_comparison(serial, attempt, Err(error)),
+        }
+    }
+
     pub(super) fn finish_comparison(
         &mut self,
         serial: u64,
@@ -2204,10 +2315,37 @@ impl FileDrawer {
             && let Some(preview) = self.preview.as_mut()
             && let Some(comparison) = &mut preview.comparison
             && comparison.id == id
-            && comparison.result.is_none()
         {
-            comparison.result = Some(result);
-            preview.view.take();
+            if comparison.refreshing {
+                comparison.refreshing = false;
+                match result {
+                    Ok(ComparisonOutput::Text(text)) => {
+                        let content = Contents::Ready(text.after.clone());
+                        comparison.result = Some(Ok(ComparisonOutput::Text(text)));
+                        preview.status = None;
+                        preview.find = None;
+                        preview.text_match = None;
+                        preview.full_text = false;
+                        preview.markdown = preview
+                            .markdown
+                            .take()
+                            .map(|_| markdown::Preview::default());
+                        self.apply_preview_content(Ok(content));
+                    }
+                    other => {
+                        let error = other
+                            .err()
+                            .unwrap_or_else(|| "Expected a text comparison.".into());
+                        preview.status = Some(format!(
+                            "Showing the previous comparison. Could not refresh the current file. {error}"
+                        ));
+                        preview.view.take();
+                    }
+                }
+            } else if comparison.result.is_none() {
+                comparison.result = Some(result);
+                preview.view.take();
+            }
         }
     }
 
@@ -2229,11 +2367,9 @@ impl FileDrawer {
         else {
             return;
         };
-        let Some(comparison) = preview
-            .comparison
-            .as_mut()
-            .filter(|comparison| comparison.id == id && !comparison.saving)
-        else {
+        let Some(comparison) = preview.comparison.as_mut().filter(|comparison| {
+            comparison.id == id && !comparison.saving && !comparison.refreshing
+        }) else {
             return;
         };
         let Some(Ok(ComparisonOutput::Text(text))) = &comparison.result else {
@@ -2314,6 +2450,12 @@ impl FileDrawer {
                 .filter(|preview| preview.serial == serial && preview.kind.is_text())
             && preview.comparison.take().is_some()
         {
+            if matches!(
+                self.pending.as_ref().map(|p| &p.step),
+                Some(Step::RefreshComparison(..))
+            ) {
+                self.pending.take();
+            }
             preview.status = None;
             preview.view.take();
         }
@@ -2418,6 +2560,7 @@ impl FileDrawer {
                     Step::Preview(_)
                         | Step::Log(_)
                         | Step::CompareReference(..)
+                        | Step::RefreshComparison(..)
                         | Step::OpenLinkTarget(_)
                 )
             ) {
@@ -2685,6 +2828,7 @@ mod tests {
             result: None,
             cancel: cancel.clone(),
             saving: false,
+            refreshing: false,
         });
 
         files.finish_comparison(
@@ -2722,6 +2866,7 @@ mod tests {
             result: None,
             cancel: TransferCancel::default(),
             saving: false,
+            refreshing: false,
         };
         let old = task(20);
         let cancel = old.cancel.clone();
@@ -2731,6 +2876,7 @@ mod tests {
         assert!(cancel.is_cancelled());
         assert!(files.preview.as_ref().unwrap().editable());
         files.preview.as_mut().unwrap().comparison = Some(task(21));
+        assert!(files.begin_comparison_refresh(serial, 21).is_none());
         files.finish_comparison(serial, 20, Err("old reply".into()));
         assert!(files.preview.as_ref().unwrap().comparing());
         files.finish_comparison(
@@ -2742,8 +2888,75 @@ mod tests {
             ))),
         );
         assert!(!files.preview.as_ref().unwrap().comparing());
+        assert!(files.begin_comparison_refresh(serial, 21).is_none());
         files.dismiss_comparison(serial);
         assert_eq!(files.ready_preview(serial).unwrap().1, "remote text\n");
+    }
+
+    #[test]
+    fn refreshing_a_reference_updates_the_preview_only_for_the_active_successful_attempt() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
+            .unwrap();
+        files.finish_preview(serial, Ok(json!({"text":"old"})));
+        let before: Arc<str> = Arc::from("captured");
+        let output =
+            |after: &str| ComparisonOutput::Text(ComparedText::new(before.clone(), after.into()));
+        files.preview.as_mut().unwrap().comparison = Some(Comparison {
+            id: 12,
+            files: ComparisonFiles::Remote {
+                reference: "source".into(),
+                current: "target".into(),
+            },
+            result: Some(Ok(output("old"))),
+            cancel: TransferCancel::default(),
+            saving: true,
+            refreshing: false,
+        });
+        assert!(files.begin_comparison_refresh(serial, 12).is_none());
+        files
+            .preview
+            .as_mut()
+            .unwrap()
+            .comparison
+            .as_mut()
+            .unwrap()
+            .saving = false;
+        assert!(files.begin_comparison_refresh(serial, 11).is_none());
+        let (failed, operation) = files.begin_comparison_refresh(serial, 12).unwrap();
+        assert!(
+            matches!(operation, Operation::PreviewText { path } if path == "/srv/雪/résumé 100% [pilot].txt")
+        );
+        assert!(!files.can_compare_local(serial));
+        assert!(files.begin_comparison_refresh(serial, failed).is_none());
+        files.finish_comparison(serial, failed, Err("unreadable".into()));
+        let (preview, current) = files.ready_preview(serial).unwrap();
+        assert_eq!(current, "old");
+        assert!(preview.status.as_ref().unwrap().contains("unreadable"));
+        let (second, _) = files.begin_comparison_refresh(serial, failed).unwrap();
+        files.finish_comparison(serial, failed, Ok(output("stale")));
+        assert_eq!(files.ready_preview(serial).unwrap().1, "old");
+        files.finish_comparison(serial, second, Ok(output("updated")));
+        let (preview, current) = files.ready_preview(serial).unwrap();
+        assert_eq!(current, "updated");
+        assert!(preview.status.is_none());
+        assert!(Arc::ptr_eq(
+            preview
+                .comparison
+                .as_ref()
+                .unwrap()
+                .captured_reference()
+                .unwrap(),
+            &before
+        ));
+        let (last, _) = files.begin_comparison_refresh(serial, second).unwrap();
+        let cancel = files.comparison_cancel().unwrap();
+        files.dismiss_comparison(serial);
+        assert!(cancel.is_cancelled());
+        files.finish_comparison(serial, last, Ok(output("late")));
+        assert_eq!(files.ready_preview(serial).unwrap().1, "updated");
+        assert!(files.ready_preview(serial).unwrap().0.editable());
     }
 
     #[test]

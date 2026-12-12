@@ -247,6 +247,7 @@ pub enum FileAction {
         Result<preview::ComparisonOutput, String>,
     ),
     DismissComparison(u64, u64, u64),
+    RefreshComparison(u64, u64, u64, u64),
     PreviewComparisonExport(u64, u64, u64, preview::ExportAction),
     TextReference(u64, u64, preview::ReferenceAction),
     UseDotfilePreview(u64, u64, u64),
@@ -868,6 +869,7 @@ enum Step {
     Preview(u64),
     Log(u64),
     CompareReference(u64, preview::ComparisonReference),
+    RefreshComparison(u64, u64),
     OpenLinkTarget(u64),
     FolderReport(u64),
     RevealCompared(u64, u64),
@@ -3371,6 +3373,7 @@ impl FileDrawer {
             Step::Preview(_) | Step::CompareReference(..) | Step::OpenLinkTarget(_) => {
                 self.preview.as_ref().map(|p| p.cancel.clone())
             }
+            Step::RefreshComparison(..) => self.comparison_cancel(),
             Step::RenamePreflight(batch) => batch.preflight_cancel(),
             Step::Search(..) => self.search.as_ref().and_then(|p| p.cancel.clone()),
             Step::FolderReport(_) | Step::RevealCompared(..) => self
@@ -3561,6 +3564,9 @@ impl FileDrawer {
                 if may_open_dialog {
                     self.compare_requested_reference(id, serial, reference, context);
                 }
+            }
+            (Step::RefreshComparison(serial, attempt), reply) => {
+                self.compare_refreshed_text(id, serial, attempt, reply, context);
             }
             (Step::FolderReport(serial), reply) => self.finish_folder_report(serial, reply),
             (Step::RevealCompared(serial, revision), reply) => {
@@ -4140,6 +4146,7 @@ impl TerminalApp {
             | VerifyChecksum(id, ..)
             | ComparisonReady(id, ..)
             | DismissComparison(id, ..)
+            | RefreshComparison(id, ..)
             | PreviewComparisonExport(id, ..)
             | TextReference(id, ..)
             | UseDotfilePreview(id, ..)
@@ -5128,6 +5135,23 @@ impl TerminalApp {
                             }
                             preview::ExportAction::Save(..) => {}
                         }
+                    }
+                }
+                RefreshComparison(_, generation, serial, id) => {
+                    if may_open_dialog
+                        && generation == files.generation
+                        && session.ssh_connection_at(generation).is_some()
+                        && let Some((attempt, operation)) =
+                            files.begin_comparison_refresh(serial, id)
+                        && let Err(error) = files.job(
+                            pane,
+                            session,
+                            operation,
+                            Step::RefreshComparison(serial, attempt),
+                            context,
+                        )
+                    {
+                        files.finish_comparison(serial, attempt, Err(format!("{error:#}")));
                     }
                 }
                 DismissComparison(_, generation, serial) => {

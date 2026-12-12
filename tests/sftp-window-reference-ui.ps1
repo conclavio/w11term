@@ -129,6 +129,24 @@ try {
             (Text-In 'Text differences' 'different configuration path') -and
             (Text-In 'Text differences' 'pinned on first host')
     }
+    [IO.File]::WriteAllBytes($alternate, [byte[]]@(255, 254))
+    Click 'Compare again'
+    $null = Wait-Until 'an unreadable target retains the previous comparison' {
+        ((Get-NativeTextLabels) -like 'Showing the previous comparison.*') -and
+            (Text-In 'Text differences' 'different configuration path')
+    }
+    [IO.File]::WriteAllText($alternate, 'deployed second version')
+    Click 'Compare again'
+    $null = Wait-Until 'refresh only the current file and clear the error after retry' {
+        (Text-In 'Text differences' 'deployed second version') -and
+            (Text-In 'Text differences' 'pinned on first host') -and
+            !(Text-In 'Text differences' 'different configuration path') -and
+            !((Get-NativeTextLabels) -like 'Showing the previous comparison.*')
+    }
+    Click 'Return to preview'
+    $null = Wait-Until 'the preview follows the successful comparison' {
+        Text-In 'File contents' 'deployed second version'
+    }
     Click 'Close preview'
     Wait-PinnedReference
     Click 'Close files'
