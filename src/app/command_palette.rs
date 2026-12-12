@@ -1390,8 +1390,10 @@ impl TerminalApp {
                     row.id =
                         CommandId::Shortcut(Shortcut::TestConnection(self.active_profile_editor()));
                     row.enabled = self.can_open_window_dialog()
-                        && matches!(self.tabs.active().map(|tab| &tab.page),
-                            Some(Page::NewProfile(draft)) if draft.save_blocker().is_none());
+                        && self
+                            .tabs
+                            .active()
+                            .is_some_and(|tab| tab.page.can_test_connection());
                 }
                 Shortcut::MovePaneToNewWindow => {
                     row.id = CommandId::MovePaneToNewWindow(pane);

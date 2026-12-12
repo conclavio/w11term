@@ -6443,13 +6443,18 @@ async fn native_osc52_scope_admits_only_the_selected_foreground_pane() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens an SSH URI, saves it explicitly with its directory, and checks the launch CLI"]
 async fn native_quick_connect_verifies_the_host_without_saving_a_profile() {
-    let (Source::Ssh(ssh), remote, opens, server) = fixture_connections(false, 3).await else {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, opens, server) =
+        fixture_counting_accepts(false, 4, accepted.clone()).await
+    else {
         unreachable!()
     };
     let state = tempfile::tempdir().unwrap();
     let trace = remote.path().join("workspace-exec.bin");
     fs::write(&trace, []).unwrap();
     drive_mixed_gui("quick-connect-ui.ps1", &ssh, state.path());
+    // The in-place authentication test makes a fourth SSH connection, with no shell.
+    assert_eq!(accepted.load(Ordering::Relaxed), 4);
     assert_eq!(opens.load(Ordering::Relaxed), 3);
     let expected =
         w11term::workspace::SshStartup::new(&ssh, "/srv/Pilot's Work".into(), String::new())

@@ -6,7 +6,6 @@ mod paste;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Section {
-    TestRoute,
     Connection,
     Terminal,
     Device,
@@ -16,7 +15,6 @@ pub enum Section {
 impl Section {
     fn label(self) -> &'static str {
         match self {
-            Self::TestRoute => "Verified SSH route",
             Self::Connection => "Connection settings",
             Self::Terminal => "Terminal and appearance",
             Self::Device => "Device key",
@@ -326,7 +324,7 @@ impl ProfileDraft {
     }
 
     fn busy_reason(&self) -> Option<&str> {
-        if let Some(test) = &self.testing {
+        if let Some(test) = &self.test.running {
             Some(&test.status)
         } else if self.jump_editor.editing() {
             Some("Apply the pending edit in SSH jump hosts or discard it here.")
@@ -475,11 +473,11 @@ impl TerminalApp {
                         .spacing(10.0)
                         .children((
                             Button::new()
-                                .is_enabled(!draft.generating && draft.testing.is_none())
+                                .is_enabled(!draft.generating && draft.test.running.is_none())
                                 .on_click(context.callback(move |_| Message::DuplicateProfile(id)))
                                 .content("Duplicate saved profile…"),
                             Button::new()
-                                .is_enabled(!draft.generating && draft.testing.is_none())
+                                .is_enabled(!draft.generating && draft.test.running.is_none())
                                 .on_click(context.callback(move |_| Message::DeleteProfile(id)))
                                 .content("Delete profile…"),
                         )),
@@ -667,20 +665,8 @@ impl Form<'_> {
                 ),
             ));
         }
-        if let Some(Ok(test)) = &draft.tested {
-            fields.push(KeyedView::new(
-                "test-route",
-                self.section(
-                    Section::TestRoute,
-                    StackPanel::new().spacing(8.0).children((
-                        TextBlock::new()
-                            .text(&test.timings)
-                            .is_text_selection_enabled(true)
-                            .text_wrapping(TextWrapping::Wrap),
-                        inspector::ssh_route_details(&test.route),
-                    )),
-                ),
-            ));
+        if let Some(route) = draft.test.route_view(id, context) {
+            fields.push(KeyedView::new("test-route", route));
         }
         StackPanel::new().spacing(10.0).keyed_children(fields)
     }
@@ -953,7 +939,7 @@ impl Form<'_> {
             let reason = label
                 .text(reason)
                 .vertical_alignment(VerticalAlignment::Center);
-            let action = if draft.testing.is_some() {
+            let action = if draft.test.running.is_some() {
                 Some(
                     Button::new()
                         .grid_column(1)
@@ -1004,21 +990,8 @@ impl Form<'_> {
         if draft.has_pasted_destination() {
             return self.review_destination();
         }
-        let test_error = draft.tested.as_ref().and_then(|test| test.as_ref().err());
-        if let Some(error) = draft.error.as_ref().or(test_error) {
-            return ScrollViewer::new()
-                .max_height(96.0)
-                .content(label.text(error).foreground(Color::rgb(255, 160, 150)));
-        }
-        if let Some(Ok(test)) = &draft.tested {
-            let peer = &test.route.destination;
-            return label
-                .text(format!(
-                    "SSH login succeeded for {}@{} on port {}.",
-                    peer.user, peer.host, peer.port
-                ))
-                .foreground(Color::rgb(130, 220, 160))
-                .into();
+        if let Some(feedback) = draft.test.feedback(draft.error.as_deref()) {
+            return feedback;
         }
         if draft.saved {
             return label

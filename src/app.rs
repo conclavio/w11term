@@ -597,8 +597,7 @@ struct ProfileDraft {
     origin: DraftOrigin,
     expanded: std::collections::BTreeSet<profile_form::Section>,
     reveal: Option<profile_form::FieldTarget>,
-    testing: Option<Box<profile_test::Running>>,
-    tested: Option<Result<profile_test::Verified, String>>,
+    test: profile_test::State,
     folder_revoke: folder_revoke::Editor,
     vault_forget: Box<vault_forget::Editor>,
     confirm_delete: bool,
@@ -648,8 +647,7 @@ impl Default for ProfileDraft {
             origin: DraftOrigin::New,
             expanded: Default::default(),
             reveal: None,
-            testing: None,
-            tested: None,
+            test: Default::default(),
             folder_revoke: Default::default(),
             vault_forget: Default::default(),
             confirm_delete: false,
@@ -1658,6 +1656,7 @@ pub enum Message {
     FillProfileDestination(TabId, String),
     ProfileTestChanged(TabId),
     TestConnection(TabId),
+    TestRouteExpanded(TabId, bool),
     RevealProfileField(TabId, Arc<()>, profile_form::Reveal),
     CancelTest(TabId),
     TestFinished(TabId, Arc<()>, Result<profile_test::Verified, String>),
@@ -2075,10 +2074,8 @@ impl TerminalApp {
         ));
     }
     fn active_profile_editor(&self) -> Option<TabId> {
-        match &self.tabs.active()?.page {
-            Page::NewProfile(_) => self.tabs.active_id(),
-            _ => None,
-        }
+        self.tabs.active()?.page.connection_test()?;
+        self.tabs.active_id()
     }
     fn can_open_window_dialog(&self) -> bool {
         self.offline_copies.is_none()
@@ -2094,9 +2091,9 @@ impl TerminalApp {
                         && tab.session.frames.load().prompt.is_none()
                         && tab.session.prompts.current().is_none()
                 }
-                Some(Page::NewProfile(draft)) => !draft
-                    .testing
-                    .as_ref()
+                Some(page) => !page
+                    .connection_test()
+                    .and_then(|state| state.running.as_ref())
                     .is_some_and(|test| test.prompt.is_some()),
                 _ => true,
             }
@@ -2246,14 +2243,16 @@ impl TerminalApp {
         prompt_id: u64,
     ) -> Option<(&w11term::prompts::Prompts, &mut Login)> {
         let (prompts, login) = match &mut self.tabs.get_mut(id)?.page {
-            Page::Terminal(tab) if tab.prompt_id == Some(prompt_id) => {
+            Page::Terminal(tab) => {
+                if tab.prompt_id != Some(prompt_id) {
+                    return None;
+                }
                 (&tab.session.prompts, &mut tab.login)
             }
-            Page::NewProfile(draft) => {
-                let test = draft.testing.as_mut()?;
+            page => {
+                let test = page.connection_test_mut()?.running.as_mut()?;
                 (&test.prompts, &mut test.login)
             }
-            _ => return None,
         };
         (prompts.current()?.id == prompt_id).then_some((prompts, login))
     }
@@ -7833,9 +7832,7 @@ impl Component for TerminalApp {
                 Shortcut::NewProfile => self.open_blank_profile(false, context),
                 Shortcut::TestConnection(editor) => {
                     if let Some(id) = editor
-                        && self.active_profile_editor() == Some(id)
                         && self.picker.is_none()
-                        && self.can_open_window_dialog()
                     {
                         self.start_profile_test(id, context);
                     }
@@ -8650,6 +8647,16 @@ impl Component for TerminalApp {
                 }
             }
             Message::TestConnection(id) => self.start_profile_test(id, context),
+            Message::TestRouteExpanded(id, expanded) => {
+                if let Some(test) = self
+                    .tabs
+                    .get_mut(id)
+                    .and_then(|tab| tab.page.connection_test_mut())
+                    && matches!(test.result, Some(Ok(_)))
+                {
+                    test.expanded = expanded;
+                }
+            }
             Message::RevealProfileField(id, token, attempt) => {
                 if self.tabs.active_id() == Some(id)
                     && let Some(Page::NewProfile(draft)) = self.tabs.active().map(|tab| &tab.page)
@@ -8658,20 +8665,31 @@ impl Component for TerminalApp {
                 }
             }
             Message::CancelTest(id) => {
-                if let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|t| &mut t.page) {
-                    draft.testing = None;
+                if let Some(state) = self
+                    .tabs
+                    .get_mut(id)
+                    .and_then(|t| t.page.connection_test_mut())
+                {
+                    state.running = None;
                 }
             }
             Message::TestFinished(id, token, result) => {
-                if let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|t| &mut t.page) {
-                    draft.finish_test(&token, result);
+                if let Some(state) = self
+                    .tabs
+                    .get_mut(id)
+                    .and_then(|t| t.page.connection_test_mut())
+                {
+                    state.finish(&token, result);
                     self.refresh_open_commands();
                 }
             }
             Message::ProfileTestChanged(id) => {
                 let active = self.tabs.active_id() == Some(id);
-                if let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|t| &mut t.page)
-                    && let Some(test) = &mut draft.testing
+                if let Some(state) = self
+                    .tabs
+                    .get_mut(id)
+                    .and_then(|t| t.page.connection_test_mut())
+                    && let Some(test) = &mut state.running
                 {
                     test.sync();
                     if active && test.prompt.is_some() && self.close_review.take().is_some() {
@@ -9208,8 +9226,8 @@ impl Component for TerminalApp {
             ));
         }
         if let Some(id) = self.tabs.active_id()
-            && let Some(Page::NewProfile(draft)) = self.tabs.get(id).map(|tab| &tab.page)
-            && let Some(test) = &draft.testing
+            && let Some(state) = self.tabs.get(id).and_then(|tab| tab.page.connection_test())
+            && let Some(test) = &state.running
             && let Some(prompt) = &test.prompt
         {
             views.push(KeyedView::new(

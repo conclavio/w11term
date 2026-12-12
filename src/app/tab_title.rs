@@ -266,9 +266,9 @@ pub(super) fn draft_destination(tab: &AppTab) -> Option<DraftDestination> {
     let ((host, user, port), label) = match &tab.page {
         Page::NewProfile(draft) => (
             parse_ssh_address(&draft.host, &draft.user, &draft.port).ok()?,
-            draft.tab_status(),
+            draft.test.tab_status(),
         ),
-        Page::QuickConnect(draft) => (draft.address()?, "Draft"),
+        Page::QuickConnect(draft) => (draft.address()?, draft.test.tab_status()),
         _ => return None,
     };
     if user.contains(':') {

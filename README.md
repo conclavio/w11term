@@ -1057,7 +1057,7 @@ Each time you choose **+ → New Profile…**, you get a fresh tab. You can work
 
 Choose **Test connection** beside **Authentication** to try the current SSH settings before saving a new profile, an edit or a duplicate. The test uses the values in the form, even if the profile has no name yet. It checks the jump hosts, verifies the destination and signs in, then disconnects without requesting a shell, running setup tasks or starting forwards. The footer shows the current step and the address of the jump host or destination, then the result. **Cancel test** or edit the connection to stop the attempt. Accepting a new host key still writes to `known_hosts`. For a Windows vault password, testing prompts for the password and leaves the vault unchanged.
 
-From anywhere in the SSH profile editor, choose **Test connection** in the command palette or assign it a shortcut under **Settings → Keyboard**. It starts unassigned. The shortcut only applies to the active SSH profile form, so the same keys still work in a shell.
+From anywhere in the SSH profile editor or Quick Connect, choose **Test connection** in the command palette or assign it a shortcut under **Settings → Keyboard**. It starts unassigned. The shortcut only applies to those forms, so the same keys still work in a shell.
 
 After a successful test, expand **Verified SSH route** under Authentication to inspect the destination and each jump host. The total setup time is broken down by TCP connection (including DNS) or tunnel, key exchange and authentication. Times include any waits for you to answer prompts. If a step fails, the footer names the step and host, shows the time spent on that step and gives the error.
 
@@ -1076,6 +1076,8 @@ From the profile editor, **Duplicate saved profile…** opens a copy of the last
 To connect once, open **+ → New Profile…**, enter the SSH details and choose **Connect without saving**. The profile name can stay blank. The connection uses the usual authentication and host-key checks, and relative key paths still resolve beside the current `profiles.json`.
 
 For a shorter route, choose **+ → Quick connect…** or search for it in the command palette. Paste an explicit address such as `play@conclav.io:6792`, `ssh://play@conclav.io:6792`, or `user@[2001:db8::1]:2222`, choose authentication, and select **Connect**. Quick Connect uses the existing host-key and authentication prompts. It leaves the profile catalog untouched.
+
+In Quick Connect, choose **Test connection** beside **Authentication** to check sign-in before starting a shell. You can cancel the test, switch tabs while it runs, or expand **Verified SSH route** after success to check the host key and timings. A test leaves recent addresses and saved profiles unchanged. Accepting a new host key still saves it in `known_hosts`. Editing the connection cancels the test and clears its result. **Connect** starts a fresh login.
 
 Choose **New Profile…** in Quick Connect to copy the address, authentication fields and remote starting directory into a separate draft. You can add jump hosts, test sign-in or save for later. Opening the draft keeps Quick Connect intact and leaves recent addresses unchanged. Switch back to the Quick Connect tab or cancel the profile to resume editing the SSH address.
 
