@@ -621,7 +621,23 @@ function Test-ProfileInNewWindow {
         throw 'Browsing Quick Connect matches started a new SSH login'
     }
     Expect-Text $remote.id 'fresh-window/'
+    # Switching to the SSH match leaves the populated Quick Connect form
+    # open in the PowerShell window. Only that window should ask to discard it.
+    $window = $localWindow
     Close-FixtureWindow $localWindow
+    $button = [System.Windows.Automation.ControlType]::Button
+    Invoke-Button (Wait-Until 'the PowerShell window protects its Quick Connect form' {
+        $discard = Find-Element 'Discard and close' $button -Visible
+        if ($discard -and $discard.Current.IsEnabled -and
+            (Find-Element 'Closing this window will discard 1 Quick Connect form, including any in pinned tabs.' -Visible)) {
+            $discard
+        }
+    })
+    $null = Wait-Until 'only the selected SSH window survives discarding the form' {
+        $handles = [TabFixtureWindows]::OwnedBy($app.Id)
+        $handles.Count -eq 1 -and $handles[0] -eq $remoteWindow
+    }
+    Expect-Text $remote.id 'fresh-window/'
     Close-FixtureWindow $remoteWindow
 }
 
