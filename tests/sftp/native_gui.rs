@@ -1778,15 +1778,19 @@ async fn native_live_pane_scheme_preserves_remote_colors_input_and_profile() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "creates an SSH profile and discards a pending jump edit in the native editor"]
 async fn native_profile_setup_keeps_authentication_and_save_feedback_in_reach() {
-    let (Source::Ssh(ssh), remote, shells, server) = fixture_connections(false, 4).await else {
+    let (Source::Ssh(ssh), remote, shells, server) = fixture_connections(false, 6).await else {
         unreachable!()
     };
     let authenticated = remote.path().join("authenticated-users");
     fs::write(&authenticated, []).unwrap();
     let state = tempfile::tempdir().unwrap();
     drive_mixed_gui("profile-setup-ui.ps1", &ssh, state.path());
-    // One successful test and the real connection, but only the latter gets a shell.
-    assert_eq!(fs::read_to_string(authenticated).unwrap(), "test\ntest\n");
+    // New profile, real connection, unsaved edit and unsaved copy. Only the real
+    // connection gets a shell, and each draft uses its own username.
+    assert_eq!(
+        fs::read_to_string(authenticated).unwrap(),
+        "test\ntest\nedited\ncopied\n"
+    );
     assert_eq!(shells.load(Ordering::Relaxed), 1);
     server.abort();
 }

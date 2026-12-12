@@ -145,11 +145,11 @@ impl TerminalApp {
                         .spacing(10.0)
                         .children((
                             Button::new()
-                                .is_enabled(!draft.generating)
+                                .is_enabled(!draft.generating && draft.testing.is_none())
                                 .on_click(context.callback(move |_| Message::DuplicateProfile(id)))
                                 .content("Duplicate saved profile…"),
                             Button::new()
-                                .is_enabled(!draft.generating)
+                                .is_enabled(!draft.generating && draft.testing.is_none())
                                 .on_click(context.callback(move |_| Message::DeleteProfile(id)))
                                 .content("Delete profile…"),
                         )),
@@ -233,16 +233,12 @@ impl Form<'_> {
                             .selected_index(draft.authentication)
                             .horizontal_alignment(HorizontalAlignment::Stretch)
                             .on_selection_changed(context.callback(move |v| Message::Auth(id, v))),
-                        if matches!(draft.origin, DraftOrigin::New) {
-                            Button::new()
-                                .grid_column(1)
-                                .vertical_alignment(VerticalAlignment::Center)
-                                .is_enabled(draft.save_blocker().is_none())
-                                .on_click(context.callback(move |_| Message::TestConnection(id)))
-                                .content("Test connection")
-                        } else {
-                            View::empty()
-                        },
+                        Button::new()
+                            .grid_column(1)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .is_enabled(draft.save_blocker().is_none())
+                            .on_click(context.callback(move |_| Message::TestConnection(id)))
+                            .content("Test connection"),
                     )),
             )),
         )];

@@ -70,9 +70,12 @@ impl TerminalApp {
         let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|tab| &mut tab.page) else {
             return;
         };
-        if !matches!(draft.origin, DraftOrigin::New) || draft.save_blocker().is_some() {
+        if draft.save_blocker().is_some() {
             return;
         }
+        draft.confirm_delete = false;
+        draft.vault_forget.cancel_confirmation();
+        draft.folder_revoke.cancel_confirmation();
         draft.clear_feedback();
         let prepared = draft.prepared_connection(self.store.path());
         let options = match prepared {
