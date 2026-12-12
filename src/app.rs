@@ -4642,6 +4642,7 @@ impl TerminalApp {
                         tooltip.push_str(&status);
                         item = item.automation_item_status(status);
                     }
+                    tab_title::append_connections(&mut tooltip, &self.tabs, tab, title.as_ref());
                     KeyedView::new(
                         group.to_string(),
                         item.tooltip_with(Tooltip::rich(
