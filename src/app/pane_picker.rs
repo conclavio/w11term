@@ -2268,8 +2268,8 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn open_picker(&mut self, ctx: &ComponentContext<Self>) {
-        self.start_picker(Mode::Focus, ctx);
+    pub(super) fn open_picker(&mut self, query: &str, ctx: &ComponentContext<Self>) {
+        self.start_picker_from(Mode::Focus, None, None, query, ctx);
     }
 
     pub(super) fn open_roster_picker(&mut self, group: TabId, ctx: &ComponentContext<Self>) {
@@ -2380,7 +2380,7 @@ impl TerminalApp {
     }
 
     fn start_picker(&mut self, mode: Mode, ctx: &ComponentContext<Self>) {
-        self.start_picker_from(mode, None, None, ctx);
+        self.start_picker_from(mode, None, None, "", ctx);
     }
 
     pub(super) fn browse_quick_connect_panes(
@@ -2389,7 +2389,7 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         let scope = open_panes::Scope::quick_connect(address);
-        self.start_picker_from(Mode::Focus, None, Some(scope), ctx);
+        self.start_picker_from(Mode::Focus, None, Some(scope), "", ctx);
     }
 
     fn start_picker_from(
@@ -2397,6 +2397,7 @@ impl TerminalApp {
         mode: Mode,
         previous: Option<WindowHistoryReturn>,
         open_panes: Option<open_panes::Scope>,
+        pane_query: &str,
         ctx: &ComponentContext<Self>,
     ) {
         self.close_copy_mode();
@@ -2435,7 +2436,7 @@ impl TerminalApp {
         } else if mode == Mode::Text {
             (vec![], CommandResults::default())
         } else {
-            let matches = self.filtered_pane_choices(mode, "", open_panes.as_ref());
+            let matches = self.filtered_pane_choices(mode, pane_query, open_panes.as_ref());
             (matches, CommandResults::default())
         };
         let active = self.tabs.active().and_then(AppTab::pane_id);
@@ -2470,7 +2471,7 @@ impl TerminalApp {
             launch,
             input: ElementRef::new(),
             default_side: ElementRef::new(),
-            query: String::new(),
+            query: pane_query.to_owned(),
             matches,
             open_panes,
             open_tabs: None,

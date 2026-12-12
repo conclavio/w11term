@@ -7924,7 +7924,9 @@ impl Component for TerminalApp {
                     context,
                 ),
                 Shortcut::CommandPalette => self.open_command_palette(context),
-                Shortcut::PanePicker => self.open_picker(context),
+                Shortcut::PanePicker => self.open_picker("", context),
+                Shortcut::FindPaneActivity => self.open_picker("has:status ", context),
+                Shortcut::FindWaitingPanes => self.open_picker("is:waiting ", context),
                 Shortcut::FindTab => self.open_tab_search(context),
                 Shortcut::RenameWindow => {
                     self.edit_tab_title(tab_title::Action::ShowWindow, context)

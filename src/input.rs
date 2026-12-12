@@ -275,6 +275,8 @@ pub enum Shortcut {
     FindClose,
     CommandPalette,
     PanePicker,
+    FindPaneActivity,
+    FindWaitingPanes,
     FindTab,
     RenameTab,
     RenamePane,
@@ -2229,6 +2231,8 @@ impl State {
                         shortcut,
                         Shortcut::CommandPalette
                             | Shortcut::PanePicker
+                            | Shortcut::FindPaneActivity
+                            | Shortcut::FindWaitingPanes
                             | Shortcut::FindTab
                             | Shortcut::FindWindow
                             | Shortcut::FindWorkspace
@@ -2255,9 +2259,10 @@ impl State {
                             | Shortcut::OpenProfileInNewWindow
                             | Shortcut::FindProfileSplit(_) => PickerStage::Profiles,
                             Shortcut::CommandPalette => PickerStage::Palette,
-                            Shortcut::PanePicker | Shortcut::MovePaneToExistingTab => {
-                                PickerStage::PaneSearch
-                            }
+                            Shortcut::PanePicker
+                            | Shortcut::FindPaneActivity
+                            | Shortcut::FindWaitingPanes
+                            | Shortcut::MovePaneToExistingTab => PickerStage::PaneSearch,
                             Shortcut::FindTab | Shortcut::FindWindow => PickerStage::WindowsOrTabs,
                             Shortcut::FindWorkspace | Shortcut::FindUnsavedDrafts => {
                                 PickerStage::SearchSyntax
@@ -2626,6 +2631,8 @@ impl From<Action> for Shortcut {
             Action::ToggleTabSidebar => Self::ToggleTabSidebar,
             Action::AlwaysOnTop => Self::AlwaysOnTop,
             Action::PanePicker => Self::PanePicker,
+            Action::FindPaneActivity => Self::FindPaneActivity,
+            Action::FindWaitingPanes => Self::FindWaitingPanes,
             Action::FindTab => Self::FindTab,
             Action::RenameTab => Self::RenameTab,
             Action::RenamePane => Self::RenamePane,
@@ -2983,7 +2990,7 @@ mod tests {
     }
 
     #[test]
-    fn profile_and_draft_shortcuts_open_once_and_only_finders_capture_enter() {
+    fn profile_and_search_shortcuts_open_once_and_only_finders_capture_enter() {
         let _scope = WindowScope::default().enter();
         let _keys = preserve_keyboard_state();
         unsafe { SetKeyboardState(&[0; 256]).unwrap() };
@@ -2992,6 +2999,8 @@ mod tests {
             Action::QuickConnect,
             Action::NewProfile,
             Action::FindUnsavedDrafts,
+            Action::FindPaneActivity,
+            Action::FindWaitingPanes,
             Action::FindRecentAddress,
             Action::FindMatchingProfiles,
             Action::FindProfile,
@@ -3021,10 +3030,10 @@ mod tests {
                 assert!(input.try_recv().is_err());
                 continue;
             }
-            let stage = if action == Action::FindUnsavedDrafts {
-                PickerStage::SearchSyntax
-            } else {
-                PickerStage::Profiles
+            let stage = match action {
+                Action::FindUnsavedDrafts => PickerStage::SearchSyntax,
+                Action::FindPaneActivity | Action::FindWaitingPanes => PickerStage::PaneSearch,
+                _ => PickerStage::Profiles,
             };
             assert!(state.picker == Some(stage));
             assert!(state.handle(&find_key(WM_KEYDOWN, 0x0d, 0x1c, false)));

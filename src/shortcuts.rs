@@ -48,6 +48,8 @@ pub enum Action {
     ToggleTabSidebar,
     AlwaysOnTop,
     PanePicker,
+    FindPaneActivity,
+    FindWaitingPanes,
     RenameTab,
     RenamePane,
     RenameWindow,
@@ -278,6 +280,20 @@ pub const BINDINGS: &[Binding] = &[
     ),
     Binding::new(AlwaysOnTop, "always_on_top", "Always on top", 0, Mods::NONE),
     Binding::new(PanePicker, "pane_picker", "Find pane", 0x50, CTRL_SHIFT),
+    Binding::new(
+        FindPaneActivity,
+        "find_pane_activity",
+        "Show pane activity",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FindWaitingPanes,
+        "find_waiting_panes",
+        "Find panes waiting for input",
+        0,
+        Mods::NONE,
+    ),
     Binding::new(RenameTab, "rename_tab", "Rename tab…", 0, Mods::NONE),
     Binding::new(
         RenamePane,
@@ -940,6 +956,8 @@ mod tests {
             (ReopenClosedTab, r#"{"reopen_closed_tab":"F8"}"#),
             (FindClosedTab, r#"{"find_closed_tab":"F8"}"#),
             (FindUnsavedDrafts, r#"{"find_unsaved_drafts":"F8"}"#),
+            (FindPaneActivity, r#"{"find_pane_activity":"F8"}"#),
+            (FindWaitingPanes, r#"{"find_waiting_panes":"F8"}"#),
             (FindRecentAddress, r#"{"find_recent_ssh_address":"F8"}"#),
             (
                 FindMatchingProfiles,

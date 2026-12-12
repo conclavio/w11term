@@ -253,6 +253,7 @@ impl TerminalApp {
             Mode::Commands(command_palette::Search::CommandHistory),
             Some(saved),
             None,
+            "",
             ctx,
         );
     }

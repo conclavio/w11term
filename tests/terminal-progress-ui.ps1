@@ -10,6 +10,8 @@ $dot = [char]0xb7
 $tabType = [System.Windows.Automation.ControlType]::TabItem
 $button = [System.Windows.Automation.ControlType]::Button
 $settings = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
+$settings.shortcuts | Add-Member -NotePropertyName find_pane_activity -NotePropertyValue 'F13'
+$settings.shortcuts | Add-Member -NotePropertyName find_waiting_panes -NotePropertyValue 'F14'
 $settings | Add-Member -NotePropertyName interaction -NotePropertyValue @{tabSidebar=$true; restoreWindowOnTabSwitch=$false}
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($settings | ConvertTo-Json))
 
@@ -73,6 +75,16 @@ try {
     Set-SshProgress $right '4;68' "Paused 68% $dot palette-ssh"
     Wait-Activity $left '42%'
     Wait-Activity $right 'Last focused, Paused 68%'
+    Run-Palette 'Show pane activity    F13' -Enter
+    $field = Wait-PickerEditor 'Find pane' 'show pane activity'
+    $null = Wait-Until 'editable status filter lists both SSH splits but excludes idle PowerShell' {
+        $rows = @(Get-PickerRows)
+        $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value.Trim() -ceq 'has:status' -and
+            $rows.Count -eq 2 -and $rows[0].Contains('42%') -and $rows[1].Contains('Paused 68%')
+    }
+    Press-Key 27
+    $null = Wait-Until 'activity search returns to PowerShell' { !(Find-Element 'Find pane' ([System.Windows.Automation.ControlType]::Edit)) }
+    Wait-Focus $local
     Set-SshProgress $left '2' "Error 42% $dot palette-ssh"
     Wait-Activity $left 'Error 42%'
     Wait-Activity $right 'Last focused, Paused 68%'
@@ -104,6 +116,22 @@ try {
     }
     Wait-Activity $left '24%'
     Wait-Activity $right 'Last focused, Needs approval'
+    Press-Key 27
+    $null = Wait-Until 'close the typed search' { !(Find-Element 'Find pane' ([System.Windows.Automation.ControlType]::Edit)) }
+    Press-Key 0x7d # F14 opens a fresh search for waiting panes.
+    $field = Wait-PickerEditor 'Find pane' 'waiting shortcut'
+    $null = Wait-Until 'shortcut selects only the blocked split' {
+        $rows = @(Get-PickerRows)
+        $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value.Trim() -ceq 'is:waiting' -and
+            $rows.Count -eq 1 -and $rows[0].Contains('Needs approval')
+    }
+    Press-Key 13
+    Wait-Focus $right
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Press-Key 0x7d
+    $null = Wait-PickerEditor 'Find pane' 'reopen the waiting search'
+    $null = Wait-Until 'one waiting result before the prompt' { @(Get-PickerRows).Count -eq 1 }
     Set-SshReport $left '7501;state=done' "Needs approval $dot palette-ssh"
     Wait-Activity $left 'Done'
     Set-SshReport $right '133;A' "Done $dot palette-ssh"

@@ -1421,6 +1421,8 @@ impl TerminalApp {
                     let enabled = match shortcut {
                         Shortcut::NewTab | Shortcut::FindWorkspace => true,
                         Shortcut::FindUnsavedDrafts
+                        | Shortcut::FindPaneActivity
+                        | Shortcut::FindWaitingPanes
                         | Shortcut::FindRecentAddress
                         | Shortcut::FindMatchingProfiles => self.can_open_window_dialog(),
                         Shortcut::FindClosedPane => !self.closed_panes.is_empty(),
