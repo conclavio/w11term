@@ -1,10 +1,11 @@
 use super::*;
-use w11term::events::{OutputTrigger, OutputWatch};
+use w11term::events::{MatchWatch, OutputTrigger, OutputWatch};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Offer {
     pane: u64,
     watch: OutputWatch,
+    matching: Option<MatchWatch>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +14,13 @@ pub struct Choice {
     pub label: &'static str,
     trigger: Option<OutputTrigger>,
 }
+
+pub(in crate::app) const CANCEL_MATCH_LABEL: &str = "Cancel matching line notification";
+const CANCEL_MATCH: Choice = Choice {
+    key: "cancel-match",
+    label: CANCEL_MATCH_LABEL,
+    trigger: None,
+};
 
 const CHOICES: [Choice; 5] = [
     Choice {
@@ -43,7 +51,10 @@ const CHOICES: [Choice; 5] = [
 ];
 
 pub(in crate::app) fn choice(label: &str) -> Option<Choice> {
-    CHOICES.into_iter().find(|choice| choice.label == label)
+    CHOICES
+        .into_iter()
+        .chain([CANCEL_MATCH])
+        .find(|choice| choice.label == label)
 }
 
 pub(in crate::app) fn message(offer: Option<Offer>, choice: Choice) -> Message {
@@ -60,6 +71,11 @@ impl TerminalApp {
         Some(Offer {
             pane: live.session.pane_id,
             watch: live.session.events.output_watch()?,
+            matching: live
+                .session
+                .events
+                .match_watch()
+                .filter(|watch| watch.armed()),
         })
     }
 
@@ -68,34 +84,47 @@ impl TerminalApp {
             return MenuItem::disabled("output-alerts", "Output notifications");
         };
         let selected = offer.watch.trigger();
-        let label = match selected {
+        let mut label = match selected {
             None => "Output notifications".to_owned(),
             Some(OutputTrigger::NextOutput) => "Output notifications · Next output".to_owned(),
             Some(OutputTrigger::QuietSeconds(seconds)) => {
                 format!("Output notifications · {seconds}s quiet")
             }
         };
-        MenuItem::submenu(
-            "output-alerts",
-            label,
-            CHOICES
-                .into_iter()
-                .map(|item| command_menu_item(item.key, item.label, item.trigger != selected))
-                .collect::<Vec<_>>(),
-        )
+        let mut items = CHOICES
+            .into_iter()
+            .map(|item| command_menu_item(item.key, item.label, item.trigger != selected))
+            .collect::<Vec<_>>();
+        if offer.matching.is_some() {
+            label.push_str(" · Matching line");
+            items.push(command_menu_item(
+                CANCEL_MATCH.key,
+                CANCEL_MATCH.label,
+                true,
+            ));
+        }
+        MenuItem::submenu("output-alerts", label, items)
     }
 
     pub(super) fn watch_output(&self, offer: Offer, choice: Choice) {
-        if self.output_offer() == Some(offer)
-            && let Some(AppTab {
-                page: Page::Terminal(live),
-                ..
-            }) = self.tabs.active()
-        {
-            let _ = live
-                .session
-                .input
-                .send(Command::WatchOutput(offer.watch, choice.trigger));
+        let Some(AppTab {
+            page: Page::Terminal(live),
+            ..
+        }) = self.tabs.active()
+        else {
+            return;
+        };
+        if live.session.pane_id != offer.pane {
+            return;
         }
+        // Each operation is validated against its own generation and revision
+        // by the session worker. The other watch may fire while the menu is open.
+        let command = if choice == CANCEL_MATCH {
+            let Some(watch) = offer.matching else { return };
+            Command::WatchFind(watch)
+        } else {
+            Command::WatchOutput(offer.watch, choice.trigger)
+        };
+        let _ = live.session.input.send(command);
     }
 }

@@ -2453,7 +2453,7 @@ impl TerminalApp {
         let watch = tab.session.events.match_watch();
         let armed = watch.is_some_and(|watch| watch.armed());
         let watch_name = if armed {
-            "Cancel matching line notification"
+            attention::output::CANCEL_MATCH_LABEL
         } else {
             "Notify on next matching line"
         };

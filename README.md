@@ -2062,7 +2062,7 @@ Choose **Panes → Output notifications** to watch a connected SSH or local shel
 
 The alert appears in the **Attention inbox** and leaves your active pane selected. Choosing another output watch replaces the current one. **Cancel output notification** or a disconnect clears it. Output watches are independent of command completion watches. Durable viewers and replays are excluded.
 
-To watch a busy log for a specific message, open **Find** (Ctrl+Shift+F), enter text or a regex and click the bell **Notify on next matching line**. Close Find or change your search without changing the watch. The first completed line with newly printed matching text alerts you once. Color changes and soft wraps are fine. Lines over 64 KiB and empty matches are skipped. Reopen Find and click the bell again to cancel. This watch is independent of the output timer and ends on disconnect.
+To watch a busy log for a specific message, open **Find** (Ctrl+Shift+F), enter text or a regex and click the bell **Notify on next matching line**. Close Find or change your search without changing the watch. The first completed line with newly printed matching text alerts you once. Color changes and soft wraps are fine. Lines over 64 KiB and empty matches are skipped. To cancel, click the bell again or choose **Cancel matching line notification** from the command palette or **Panes → Output notifications**. This watch is independent of the output timer and ends on disconnect.
 
 Choose **Matching terminal line** in the inbox to return to the matching row, even if the log has scrolled past it. If the row is already visible, was rewritten or discarded, or belongs to a previous connection, the pane keeps its current view. The inbox stores no search or log text for this alert.
 

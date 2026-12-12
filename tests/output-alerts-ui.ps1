@@ -59,6 +59,20 @@ try {
         if ($bell -and $bell.Current.IsEnabled) { $bell }
     })
     $null = Wait-Until 'armed Find watch' { Find-Element 'Cancel matching line notification' $button }
+    Invoke-Button (Find-Element 'Close find (Escape)' $button)
+    $null = Wait-Until 'closed Find before palette' { !(Find-Element 'Find in scrollback' $edit) }
+    Run-Palette 'Notify after 5 minutes without output'
+    Run-Palette 'Cancel matching line notification'
+    Write-RemoteLine 'private-marker-cancelled'
+    Run-Palette 'Cancel output notification'
+    Run-Palette 'Find in scrollback    Ctrl+Shift+F'
+    $field = Wait-Until 'reopened Find' { Find-Element 'Find in scrollback' $edit }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('PRIVATE-marker')
+    Invoke-Button (Wait-Until 'rearm from Find after palette cancellation' {
+        $bell = Find-Element 'Notify on next matching line' $button
+        if ($bell -and $bell.Current.IsEnabled) { $bell }
+    })
+    $null = Wait-Until 'armed Find watch again' { Find-Element 'Cancel matching line notification' $button }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('unrelated')
     Invoke-Button (Find-Element 'Close find (Escape)' $button)
     $null = Wait-Until 'closed Find' { !(Find-Element 'Find in scrollback' $edit) }
