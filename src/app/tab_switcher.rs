@@ -1,7 +1,17 @@
 //! The switch order stays fixed while the trigger is held. Resolve the
 //! current pane and strip position by group each time we draw a visible row.
 use super::*;
+use crate::input::SwitchJump;
 use std::ops::Range;
+
+impl TerminalApp {
+    pub(super) fn jump_switcher(&mut self, jump: SwitchJump) {
+        let capacity = Layout::for_window(self).capacity;
+        if let Some(switcher) = &mut self.switcher {
+            switcher.jump(jump, capacity);
+        }
+    }
+}
 
 pub(super) struct TabSwitcher {
     groups: Vec<TabId>,
@@ -33,6 +43,16 @@ impl TabSwitcher {
         self.index = (self.index as isize + delta).rem_euclid(self.groups.len() as isize) as usize;
     }
 
+    fn jump(&mut self, jump: SwitchJump, capacity: usize) {
+        let last = self.groups.len() - 1;
+        self.index = match jump {
+            SwitchJump::First => 0,
+            SwitchJump::Last => last,
+            SwitchJump::PageUp => self.index.saturating_sub(capacity),
+            SwitchJump::PageDown => (self.index + capacity).min(last),
+        };
+    }
+
     /// Drop closed groups. Losing the selected group cancels the switch
     /// instead of sending a modifier release to whichever tab took its place.
     pub(super) fn reconcile<T>(&mut self, tabs: &Tabs<T>) -> bool {
@@ -57,12 +77,7 @@ impl TabSwitcher {
         application_titles: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let scale = app
-            .text_size
-            .as_ref()
-            .and_then(text_size::Monitor::current)
-            .unwrap_or(1.0);
-        let layout = Layout::new(app.window_height, scale);
+        let layout = Layout::for_window(app);
         let headers = app.tabs.headers();
         let rows = self.visible(layout.capacity).filter_map(|index| {
             let group = self.groups[index];
@@ -108,7 +123,7 @@ impl TabSwitcher {
                 .columns([GridLength::Auto, GridLength::STAR])
                 .children((
                     TextBlock::new()
-                        .min_width(38.0 * scale)
+                        .min_width(38.0 * layout.scale)
                         .vertical_alignment(VerticalAlignment::Center)
                         .text((position + 1).to_string()),
                     StackPanel::new()
@@ -156,12 +171,22 @@ impl TabSwitcher {
 }
 
 struct Layout {
+    scale: f64,
     capacity: usize,
     row_height: f64,
     details: bool,
 }
 
 impl Layout {
+    fn for_window(app: &TerminalApp) -> Self {
+        let scale = app
+            .text_size
+            .as_ref()
+            .and_then(text_size::Monitor::current)
+            .unwrap_or(1.0);
+        Self::new(app.window_height, scale)
+    }
+
     fn new(window_height: f64, scale: f64) -> Self {
         // Dimensions are already in DIPs. Account separately for Windows
         // accessibility text scaling, including the single-line heading.
@@ -175,6 +200,7 @@ impl Layout {
         };
         let capacity = (available / (row_height + 2.0)).clamp(1.0, 8.0) as usize;
         Self {
+            scale,
             capacity,
             row_height,
             details,
@@ -205,6 +231,28 @@ mod tests {
         }
         assert!(Layout::new(500.0, 1.0).details);
         assert!(!Layout::new(300.0, 1.5).details);
+    }
+
+    #[test]
+    fn jumps_follow_the_live_page_size_and_stop_at_the_ends_of_recent_order() {
+        let mut switcher = TabSwitcher {
+            groups: (1..=16).rev().collect(),
+            index: 1,
+        };
+        for (jump, capacity, selected) in [
+            (SwitchJump::PageDown, 8, 7),
+            (SwitchJump::PageDown, 3, 4),
+            (SwitchJump::PageDown, 8, 1),
+            (SwitchJump::PageDown, 8, 1),
+            (SwitchJump::PageUp, 2, 3),
+            (SwitchJump::First, 5, 16),
+            (SwitchJump::PageUp, 5, 16),
+            (SwitchJump::Last, 5, 1),
+        ] {
+            switcher.jump(jump, capacity);
+            assert_eq!(switcher.selected(), selected);
+            assert!(switcher.visible(capacity).contains(&switcher.index));
+        }
     }
 
     #[test]

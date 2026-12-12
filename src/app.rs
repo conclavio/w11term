@@ -7822,6 +7822,7 @@ impl Component for TerminalApp {
                 }
                 Shortcut::CommitTab => self.finish_switcher(true, context),
                 Shortcut::CancelTab => self.finish_switcher(false, context),
+                Shortcut::SwitchJump(jump) => self.jump_switcher(jump),
                 Shortcut::NewTab => self.open(
                     self.default_label.clone(),
                     self.default_profile
