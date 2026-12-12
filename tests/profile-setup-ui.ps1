@@ -358,12 +358,43 @@ try {
     Click 'Discard jump edit'
     Wait-Actions $true
     if (Find-Element 'Show jump edit' $button) { throw 'Jump shortcut survived cancellation' }
+    Set-NativeExpansion 'Saved local forwards' $true
+    Wait-Actions $true
+    Set-Field 'Saved forward Windows port' '15432'
+    Set-NativeExpansion 'Saved local forwards' $false
+    Wait-Actions $false
+    $null = Wait-Until 'collapsed forward explains the missing remote port' {
+        (Find-Element 'Enter a remote port from 1 to 65535 for this forward.' -Visible) -and
+            (Find-Element 'Clear ports' $button -Visible) -and
+            !(Find-Element 'Test connection' $button).Current.IsEnabled
+    }
+    Click 'Show forward'
+    Wait-ProblemField 'Saved local forwards' 'Saved forward remote port'
+    Set-Field 'Saved forward remote port' '5432'
+    Set-NativeExpansion 'Saved local forwards' $false
+    $null = Wait-Until 'complete pair still needs confirmation' {
+        Find-Element 'Choose Add saved forward to keep this port pair.' -Visible
+    }
+    Wait-Actions $false
+    Run-Palette 'Close tab    Ctrl+Shift+W'
+    Click 'Resume draft'
+    Wait-ProblemField 'Saved local forwards' 'Saved forward Windows port'
+    foreach ($port in @(@('Windows','15432'),@('remote','5432'))) {
+        $field = Find-Element "Saved forward $($port[0]) port" $edit
+        if ($field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $port[1]) {
+            throw 'Returning to an unfinished forward changed a port'
+        }
+    }
+    Click 'Clear ports'
+    Wait-Actions $true
+    if (Find-Element 'Show forward' $button) { throw 'Forward shortcut survived clearing the inputs' }
     Click 'Save and connect'
     $pane = Wait-Until 'saved SSH pane' {
         ((Control @('list')).sessions | Where-Object label -eq 'New test profile').id
     }
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15','workspace-command-started')
     $saved = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'New test profile'
+    if ($saved.local_forwards) { throw 'Clearing the port fields left a saved forward' }
     if ($saved.remote_starting_directory -cne "/srv/Pilot's Work") {
         throw 'Save and connect lost the remote starting directory'
     }

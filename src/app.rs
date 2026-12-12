@@ -1652,7 +1652,7 @@ pub enum Message {
     LocalForward(local_forwards::Action),
     ProfileForward(TabId, profile_forwards::Edit),
     ProfileJump(TabId, profile_jumps::Edit),
-    RevealJumpEdit(TabId, u64, profile_form::Reveal),
+    RevealProfileEdit(TabId, profile_form::PendingEdit, profile_form::Reveal),
     FindJumpProfile(TabId),
     ProfileSection(TabId, profile_form::Section, bool),
     FillProfileDestination(TabId, String),
@@ -8679,7 +8679,7 @@ impl Component for TerminalApp {
                     );
                 }
             }
-            Message::RevealJumpEdit(id, edit, stage) => {
+            Message::RevealProfileEdit(id, edit, stage) => {
                 if self.tabs.active_id() == Some(id)
                     && self.picker.is_none()
                     && self.identity_picker.is_none()
@@ -8687,7 +8687,7 @@ impl Component for TerminalApp {
                     && let Some(Page::NewProfile(draft)) =
                         self.tabs.get_mut(id).map(|tab| &mut tab.page)
                 {
-                    draft.jump_editor.reveal(id, edit, stage, context);
+                    draft.reveal_edit(id, edit, stage, context);
                 }
             }
             Message::ProfileJump(id, action) => {

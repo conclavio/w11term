@@ -91,7 +91,79 @@ pub enum Reveal {
     Scroll,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PendingEdit {
+    Jump(u64),
+    Forward(u64),
+}
+
+pub(super) enum EditTarget<'a> {
+    Field(&'a ElementRef<TextBox>),
+    Review(&'a ElementRef<Button>),
+}
+
 impl ProfileDraft {
+    pub(super) fn pending_edit(&self) -> Option<PendingEdit> {
+        self.jump_editor
+            .pending_edit()
+            .map(PendingEdit::Jump)
+            .or_else(|| self.forward_editor.pending_edit().map(PendingEdit::Forward))
+    }
+
+    pub(super) fn reveal_edit(
+        &mut self,
+        id: TabId,
+        edit: PendingEdit,
+        stage: Reveal,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        if self.pending_edit() != Some(edit) {
+            return;
+        }
+        let (expanded, target) = match edit {
+            PendingEdit::Jump(_) => {
+                let Some(target) = self.jump_editor.target() else {
+                    return;
+                };
+                target
+            }
+            PendingEdit::Forward(_) => self.forward_editor.target(),
+        };
+        if matches!(stage, Reveal::Focus(0)) {
+            let opening = !*expanded;
+            *expanded = true;
+            context
+                .sender()
+                .send(Message::RevealProfileEdit(id, edit, Reveal::Focus(1)));
+            if opening {
+                // WinUI clips children until the expansion animation finishes.
+                context.spawn_background(move |_| {
+                    std::thread::sleep(Duration::from_millis(350));
+                    Message::RevealProfileEdit(id, edit, Reveal::Scroll)
+                });
+            }
+            return;
+        }
+        if !*expanded {
+            return;
+        }
+        if let EditTarget::Field(input) = target {
+            let _ = input.request_bring_into_view();
+            if let Reveal::Focus(attempt) = stage
+                && !input.request_focus()
+                && attempt < 4
+            {
+                context.spawn_background(move |_| {
+                    std::thread::sleep(Duration::from_millis(25));
+                    Message::RevealProfileEdit(id, edit, Reveal::Focus(attempt + 1))
+                });
+            }
+        } else if let EditTarget::Review(button) = target {
+            // Only reveal the review. Do not move keyboard focus onto Apply.
+            let _ = button.request_bring_into_view();
+        }
+    }
+
     fn target_field(&mut self, field: Field) -> Arc<()> {
         let token = Arc::new(());
         self.reveal = Some(FieldTarget {
@@ -197,7 +269,7 @@ impl ProfileDraft {
     // Only used on close. Never validate, load a credential or touch the
     // filesystem just to decide whether a half-entered value needs protection.
     pub(super) fn has_changes(&self) -> bool {
-        if self.jump_editor.editing() || self.forward_editor.has_input() || self.generating {
+        if self.pending_edit().is_some() || self.generating {
             return true;
         }
         let base = match &self.origin {
@@ -258,6 +330,8 @@ impl ProfileDraft {
             Some(&test.status)
         } else if self.jump_editor.editing() {
             Some("Apply the pending edit in SSH jump hosts or discard it here.")
+        } else if let Some(reason) = self.forward_editor.pending_reason(&self.local_forwards) {
+            Some(reason)
         } else if self.generating {
             Some("Generating a device key. You can save when it’s ready.")
         } else {
@@ -886,7 +960,11 @@ impl Form<'_> {
                         .on_click(context.callback(move |_| Message::CancelTest(id)))
                         .content("Cancel test"),
                 )
-            } else if let Some(edit) = draft.jump_editor.pending_edit() {
+            } else if let Some(edit) = draft.pending_edit() {
+                let (show, clear) = match edit {
+                    PendingEdit::Jump(_) => ("Show jump edit", "Discard jump edit"),
+                    PendingEdit::Forward(_) => ("Show forward", "Clear ports"),
+                };
                 return Grid::new()
                     .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                     .column_spacing(6.0)
@@ -896,15 +974,21 @@ impl Form<'_> {
                             .grid_column(1)
                             .style(ButtonStyle::Subtle)
                             .on_click(context.callback(move |_| {
-                                Message::RevealJumpEdit(id, edit, Reveal::Focus(0))
+                                Message::RevealProfileEdit(id, edit, Reveal::Focus(0))
                             }))
-                            .content("Show jump edit"),
+                            .content(show),
                         Button::new()
                             .grid_column(2)
-                            .on_click(context.callback(move |_| {
-                                Message::ProfileJump(id, profile_jumps::Edit::Cancel)
+                            .on_click(context.callback(move |_| match edit {
+                                PendingEdit::Jump(_) => {
+                                    Message::ProfileJump(id, profile_jumps::Edit::Cancel)
+                                }
+                                PendingEdit::Forward(revision) => Message::ProfileForward(
+                                    id,
+                                    profile_forwards::Edit::Clear(revision),
+                                ),
                             }))
-                            .content("Discard jump edit"),
+                            .content(clear),
                     ));
             } else {
                 None
@@ -998,7 +1082,11 @@ impl Form<'_> {
                 Button::new()
                     .grid_column(2)
                     .on_click(context.callback(move |_| Message::CancelConnectionForm(id)))
-                    .content(if draft.saved { "Close" } else { "Cancel" }),
+                    .content(if draft.saved && draft.pending_edit().is_none() {
+                        "Close"
+                    } else {
+                        "Cancel"
+                    }),
             ))
     }
 }
@@ -1133,6 +1221,60 @@ mod tests {
             assert_eq!(field.section(), None);
             assert_eq!(error.to_string(), invalid.message);
         }
+    }
+
+    #[test]
+    fn a_pending_forward_cannot_be_silently_omitted_from_the_connection() {
+        use profile_forwards::Edit as Ports;
+        let mut draft = ProfileDraft {
+            host: "example.com".into(),
+            user: "demo".into(),
+            ..Default::default()
+        };
+        let update = |draft: &mut ProfileDraft, action| {
+            draft
+                .forward_editor
+                .update(&mut draft.local_forwards, action)
+        };
+        update(&mut draft, Ports::Expand(true));
+        assert!(draft.ssh_options().is_ok());
+        update(&mut draft, Ports::Local("3000".into()));
+        let revision = draft.forward_editor.pending_edit().unwrap();
+        update(&mut draft, Ports::Expand(false));
+        assert!(
+            draft
+                .ssh_options()
+                .unwrap_err()
+                .to_string()
+                .contains("remote port")
+        );
+        for value in ["0", "65536", "test"] {
+            update(&mut draft, Ports::Remote(value.into()));
+            assert!(!update(&mut draft, Ports::Add((3000, 443))));
+            assert!(draft.save_blocker().unwrap().contains("remote port"));
+        }
+        update(&mut draft, Ports::Remote("443".into()));
+        update(&mut draft, Ports::Clear(revision));
+        assert!(draft.save_blocker().unwrap().contains("Add saved forward"));
+        assert!(draft.local_forwards.is_empty());
+        assert!(update(&mut draft, Ports::Add((3000, 443))));
+        let original = draft.ssh_options().unwrap();
+        assert_eq!(original.local_forwards.len(), 1);
+        assert!(!original.local_forwards[0].start_on_connect);
+        update(&mut draft, Ports::Remote("443".into()));
+        assert!(draft.save_blocker().unwrap().contains("Windows port"));
+        update(&mut draft, Ports::Local("03000".into()));
+        assert!(draft.save_blocker().unwrap().contains("already"));
+        assert!(!update(&mut draft, Ports::Add((3000, 443))));
+        let revision = draft.forward_editor.pending_edit().unwrap();
+        draft.jump_editor.update(&mut draft.proxy_jump, Edit::Add);
+        assert!(matches!(draft.pending_edit(), Some(PendingEdit::Jump(_))));
+        draft
+            .jump_editor
+            .update(&mut draft.proxy_jump, Edit::Cancel);
+        assert_eq!(draft.pending_edit(), Some(PendingEdit::Forward(revision)));
+        update(&mut draft, Ports::Clear(revision));
+        assert_eq!(draft.ssh_options().unwrap(), original);
     }
 
     #[test]

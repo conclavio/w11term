@@ -388,50 +388,14 @@ impl Editor {
         self.editing().then_some(self.edit)
     }
 
-    pub(super) fn reveal(
-        &mut self,
-        id: TabId,
-        edit: u64,
-        stage: profile_form::Reveal,
-        context: &ComponentContext<TerminalApp>,
-    ) {
-        use profile_form::Reveal;
-        if self.pending_edit() != Some(edit) {
-            return;
-        }
-        if matches!(stage, Reveal::Focus(0)) {
-            let opening = !self.expanded;
-            self.expanded = true;
-            context
-                .sender()
-                .send(Message::RevealJumpEdit(id, edit, Reveal::Focus(1)));
-            if opening {
-                // WinUI clips children until the expansion animation finishes.
-                context.spawn_background(move |_| {
-                    std::thread::sleep(Duration::from_millis(350));
-                    Message::RevealJumpEdit(id, edit, Reveal::Scroll)
-                });
-            }
-            return;
-        }
-        if !self.expanded {
-            return;
-        }
-        if let Some(draft) = &self.pending {
-            let _ = draft.address.request_bring_into_view();
-            if let Reveal::Focus(attempt) = stage
-                && !draft.address.request_focus()
-                && attempt < 4
-            {
-                context.spawn_background(move |_| {
-                    std::thread::sleep(Duration::from_millis(25));
-                    Message::RevealJumpEdit(id, edit, Reveal::Focus(attempt + 1))
-                });
-            }
-        } else if let Some(route) = &self.route {
-            // Only reveal the review. Do not move keyboard focus onto Apply.
-            let _ = route.append.request_bring_into_view();
-        }
+    pub(super) fn target(&mut self) -> Option<(&mut bool, profile_form::EditTarget<'_>)> {
+        use profile_form::EditTarget;
+        let target = if let Some(draft) = &self.pending {
+            EditTarget::Field(&draft.address)
+        } else {
+            EditTarget::Review(&self.route.as_ref()?.append)
+        };
+        Some((&mut self.expanded, target))
     }
 
     fn review(&mut self, count: usize, name: String, profile: &SshOptions) -> Result<(), String> {

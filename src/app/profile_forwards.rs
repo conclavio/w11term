@@ -6,14 +6,18 @@ const TITLE: &str = "Saved local forwards";
 #[derive(Clone, Default)]
 pub(super) struct Editor {
     expanded: bool,
+    revision: u64,
     local: String,
     remote: String,
+    local_input: ElementRef<TextBox>,
+    remote_input: ElementRef<TextBox>,
 }
 
 pub enum Edit {
     Expand(bool),
     Local(String),
     Remote(String),
+    Clear(u64),
     Add((u16, u16)),
     Remove((u16, u16)),
     StartOnConnect((u16, u16), bool),
@@ -25,28 +29,79 @@ impl Editor {
         !self.local.is_empty() || !self.remote.is_empty()
     }
 
-    fn candidate(&self) -> Option<LocalForwardPreset> {
-        Some(LocalForwardPreset {
-            local_port: local_forwards::parse_port(&self.local)?,
-            remote_port: local_forwards::parse_port(&self.remote)?,
+    pub(super) fn pending_edit(&self) -> Option<u64> {
+        self.has_input().then_some(self.revision)
+    }
+
+    fn candidate(
+        &self,
+        presets: &[LocalForwardPreset],
+    ) -> Result<LocalForwardPreset, &'static str> {
+        let preset = LocalForwardPreset {
+            local_port: local_forwards::parse_port(&self.local)
+                .ok_or("Enter a Windows port from 1 to 65535 for this forward.")?,
+            remote_port: local_forwards::parse_port(&self.remote)
+                .ok_or("Enter a remote port from 1 to 65535 for this forward.")?,
             start_on_connect: false,
             name: None,
+        };
+        if presets.iter().any(|saved| saved.ports() == preset.ports()) {
+            return Err("This port pair is already in Saved local forwards.");
+        }
+        Ok(preset)
+    }
+
+    pub(super) fn pending_reason(&self, presets: &[LocalForwardPreset]) -> Option<&'static str> {
+        self.has_input().then(|| {
+            self.candidate(presets)
+                .err()
+                .unwrap_or("Choose Add saved forward to keep this port pair.")
         })
+    }
+
+    pub(super) fn target(&mut self) -> (&mut bool, profile_form::EditTarget<'_>) {
+        let input = if local_forwards::parse_port(&self.local).is_some()
+            && local_forwards::parse_port(&self.remote).is_none()
+        {
+            &self.remote_input
+        } else {
+            &self.local_input
+        };
+        (&mut self.expanded, profile_form::EditTarget::Field(input))
+    }
+
+    fn clear(&mut self) {
+        self.local.clear();
+        self.remote.clear();
+        self.revision += 1;
     }
 
     pub(super) fn update(&mut self, presets: &mut Vec<LocalForwardPreset>, edit: Edit) -> bool {
         match edit {
             Edit::Expand(expanded) => self.expanded = expanded,
-            Edit::Local(text) => self.local = text,
-            Edit::Remote(text) => self.remote = text,
+            Edit::Local(text) => {
+                if self.local != text {
+                    self.local = text;
+                    self.revision += 1;
+                }
+            }
+            Edit::Remote(text) => {
+                if self.remote != text {
+                    self.remote = text;
+                    self.revision += 1;
+                }
+            }
+            Edit::Clear(revision) => {
+                if self.pending_edit() == Some(revision) {
+                    self.clear();
+                }
+            }
             Edit::Add(ports) => {
-                if let Some(preset) = self.candidate()
+                if let Ok(preset) = self.candidate(presets)
                     && preset.ports() == ports
-                    && !presets.iter().any(|saved| saved.ports() == ports)
                 {
                     presets.push(preset);
-                    self.local.clear();
-                    self.remote.clear();
+                    self.clear();
                     return true;
                 }
             }
@@ -135,10 +190,7 @@ impl Editor {
             })
             .collect::<Vec<_>>();
         let count = rows.len();
-        let candidate = self
-            .candidate()
-            .map(|preset| preset.ports())
-            .filter(|&ports| !presets.iter().any(|saved| saved.ports() == ports));
+        let candidate = self.candidate(presets).ok().map(|preset| preset.ports());
         let fields =
             Grid::new()
                 .columns([GridLength::STAR, GridLength::STAR])
@@ -147,6 +199,7 @@ impl Editor {
                     StackPanel::new().spacing(4.0).children((
                         TextBlock::new().text("Windows loopback port"),
                         TextBox::new()
+                            .element_ref(&self.local_input)
                             .automation_name("Saved forward Windows port")
                             .text(&self.local)
                             .on_text_changed(context.callback(move |text| {
@@ -156,6 +209,7 @@ impl Editor {
                     StackPanel::new().grid_column(1).spacing(4.0).children((
                         TextBlock::new().text("Remote loopback port"),
                         TextBox::new()
+                            .element_ref(&self.remote_input)
                             .automation_name("Saved forward remote port")
                             .text(&self.remote)
                             .on_text_changed(context.callback(move |text| {
