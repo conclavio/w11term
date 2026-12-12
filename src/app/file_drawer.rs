@@ -33,7 +33,7 @@ pub(super) mod folder_report;
 mod history;
 mod link_target;
 mod listing;
-mod log_document;
+pub(super) mod log_document;
 mod markdown;
 mod options;
 mod preview;
@@ -5352,6 +5352,7 @@ impl TerminalApp {
             );
         }
         if let Some((generation, serial, kind, capture)) = log_export {
+            let wake = self.ui_wake.clone();
             self.begin_text_export(
                 text_export::Subject::SftpLog {
                     pane,
@@ -5359,7 +5360,17 @@ impl TerminalApp {
                     serial,
                     kind,
                 },
-                move |file| capture.write(file),
+                move |file| {
+                    // Progress is optional. Completion always uses the export task.
+                    let _ = wake.try_send(UiWork::SftpLogWriting(
+                        pane,
+                        generation,
+                        serial,
+                        kind,
+                        capture.ticket.clone(),
+                    ));
+                    capture.write(file)
+                },
                 context,
             );
         }

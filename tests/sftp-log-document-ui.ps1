@@ -73,6 +73,14 @@ function Go-ToLine([string]$Number) {
     Click 'Go to line'
 }
 
+function Find-LogExportStatus {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $root.FindFirst(
+        [System.Windows.Automation.TreeScope]::Descendants,
+        [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'sftp-log-export-status'))
+}
+
 function Save-LogTo([IntPtr]$Dialog, [string]$Path, [string]$Kind, [string]$Suggested) {
     $null = Wait-Until 'choose the log export destination' {
         [FixtureDialog]::SetFilename($Dialog, $Path, $Suggested)
@@ -85,11 +93,7 @@ function Save-LogTo([IntPtr]$Dialog, [string]$Path, [string]$Kind, [string]$Sugg
     $prefix = "Saved $Kind to "
     try {
         $null = Wait-Until 'the log dialog reports the completed export' {
-            $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-            $status = $root.FindFirst(
-                [System.Windows.Automation.TreeScope]::Descendants,
-                [System.Windows.Automation.PropertyCondition]::new(
-                    [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'sftp-log-export-status'))
+            $status = Find-LogExportStatus
             if (!$status) { return }
             $notice.Text = $status.Current.Name
             $notice.Text.StartsWith($prefix, [StringComparison]::Ordinal) -and
@@ -238,13 +242,20 @@ try {
     if (!$header.Contains('Original log timestamps') -or $rows -cne "Line`tText`n1`t$winter ERROR [redacted] early marker`n") {
         throw 'The export changed the original timestamp or selected the wrong rows'
     }
+    $previousStatus = (Find-LogExportStatus).Current.Name
     Click $saveMatches
     $cancelled = Wait-OwnedDialog 'Save SSH log matches'
+    if (!$previousStatus -or (Find-LogExportStatus).Current.Name -cne $previousStatus) {
+        throw 'The log viewer changed the export status before a destination was chosen'
+    }
     $null = Wait-Until 'cancel the match report destination' { [FixtureDialog]::ClickButton($cancelled, 2) }
     $null = Wait-Until 'save is available again after cancelling' {
         $item = Find-Element $saveMatches $button
-        $item -and $item.Current.IsEnabled
+        $item -and $item.Current.IsEnabled -and !(Find-LogExportStatus)
     }
+    Click $saveMatches
+    $afterCancel = Save-LogTo (Wait-OwnedDialog 'Save SSH log matches') (Join-Path $State 'matches-after-cancel.txt') 'SSH log matches' 'ssh-log-matches.txt'
+    if ($afterCancel -cne $raw) { throw 'Cancelling and retrying changed the search report' }
     $clock = Find-Element 'Windows local timestamps' ([System.Windows.Automation.ControlType]::CheckBox)
     $clock.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     Wait-Log ((Shown-Time $winter) + ' ERROR [redacted] early marker')

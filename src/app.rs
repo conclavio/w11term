@@ -1425,6 +1425,7 @@ pub enum Field {
 
 enum UiWork {
     ProfileTestChanged(TabId),
+    SftpLogWriting(u64, u64, u64, text_export::LogSaveKind, Arc<()>),
     FolderAuthority,
     Control(w11term::control::UiRequest),
     AttentionChanged,
@@ -1547,7 +1548,7 @@ pub struct TerminalApp {
     recordings: recordings::Recordings,
     registry: Registry,
     control_rx: Arc<std::sync::Mutex<std::sync::mpsc::Receiver<UiWork>>>,
-    profile_wake: std::sync::mpsc::SyncSender<UiWork>,
+    ui_wake: std::sync::mpsc::SyncSender<UiWork>,
     control_task: Option<ComponentTask>,
     tabs: Tabs<AppTab>,
     closed_tabs: VecDeque<workspace_view::ClosedTab>,
@@ -2038,6 +2039,14 @@ impl TerminalApp {
                         Ok(UiWork::Control(request)) => return Message::Control(request),
                         Ok(UiWork::ProfileTestChanged(id)) => {
                             return Message::ProfileTestChanged(id);
+                        }
+                        Ok(UiWork::SftpLogWriting(pane, generation, serial, kind, ticket)) => {
+                            return Message::Files(FileAction::Log(
+                                pane,
+                                generation,
+                                serial,
+                                file_drawer::log_document::Action::ExportWriting(kind, ticket),
+                            ));
                         }
                         Ok(UiWork::AttentionChanged) => return Message::AttentionChanged,
                         Ok(UiWork::FolderAuthority) => return Message::FolderAuthority,
@@ -5862,7 +5871,7 @@ impl Component for TerminalApp {
             |window| window.registry.clone(),
         );
         let wake = control_sender.clone();
-        let profile_wake = control_sender.clone();
+        let ui_wake = control_sender.clone();
         let folder_messages = control_sender.clone();
         let folder_wake = Arc::new(move || {
             let _ = folder_messages.try_send(UiWork::FolderAuthority);
@@ -5933,7 +5942,7 @@ impl Component for TerminalApp {
             recordings: Default::default(),
             registry,
             control_rx: Arc::new(std::sync::Mutex::new(control_rx)),
-            profile_wake,
+            ui_wake,
             control_task: None,
             tabs,
             closed_tabs: VecDeque::new(),
@@ -6185,6 +6194,12 @@ impl Component for TerminalApp {
             &message,
             Message::Control(_)
                 | Message::ProfileTestChanged(_)
+                | Message::Files(FileAction::Log(
+                    _,
+                    _,
+                    _,
+                    file_drawer::log_document::Action::ExportWriting(..)
+                ))
                 | Message::AttentionChanged
                 | Message::FolderAuthority
                 | Message::WindowsTextSizeChanged

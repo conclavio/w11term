@@ -170,7 +170,7 @@ impl TerminalApp {
         let latest = test.latest.clone();
         let prompts = test.prompts.clone();
         draft.testing = Some(test);
-        let wake = self.profile_wake.clone();
+        let wake = self.ui_wake.clone();
         let rejected = Message::TestFinished(
             id,
             token.clone(),
