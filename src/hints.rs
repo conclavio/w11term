@@ -4,6 +4,7 @@ use crate::{
     terminal::Snapshot,
 };
 use std::{
+    num::NonZeroUsize,
     ops::Range,
     sync::{Arc, LazyLock},
 };
@@ -28,7 +29,7 @@ impl Target {
     pub fn file_path(&self) -> Option<&str> {
         match self {
             Self::Path(path) => Some(path),
-            Self::Pattern { text, .. } if self.pattern_url().is_none() => path_token(text, true),
+            Self::Pattern { text, .. } if self.pattern_url().is_none() => path_token(text),
             _ => None,
         }
     }
@@ -46,6 +47,8 @@ impl Target {
 #[derive(Debug)]
 pub struct Hint {
     pub target: Target,
+    /// One-based source location, separate from the literal filename used for copy and reveal.
+    pub diagnostic_line: Option<NonZeroUsize>,
     pub row: usize,
     pub col: usize,
     pub label: String,
@@ -58,7 +61,7 @@ struct Cell {
     occupied: bool,
 }
 
-fn diagnostic_path(token: &str) -> &str {
+fn diagnostic_path(token: &str) -> (&str, Option<NonZeroUsize>) {
     // Strip diagnostic punctuation, including rustc's path:line:column.
     let mut path = token
         .trim_start_matches(['(', '[', '{'])
@@ -66,23 +69,21 @@ fn diagnostic_path(token: &str) -> &str {
     if !matches!(path.rsplit(['/', '\\']).next(), Some("." | "..")) {
         path = path.trim_end_matches('.');
     }
+    let mut number = None;
     for _ in 0..2 {
         if let Some((base, line)) = path.rsplit_once(':')
             && !line.is_empty()
             && line.bytes().all(|b| b.is_ascii_digit())
         {
+            // In path:line:column, the second suffix removed is the line.
+            number = line.parse().ok();
             path = base;
         }
     }
-    path
+    (path, number)
 }
 
-fn path_token(token: &str, quoted: bool) -> Option<&str> {
-    let path = if quoted {
-        token
-    } else {
-        diagnostic_path(token)
-    };
+fn path_token(path: &str) -> Option<&str> {
     let rest = if path.as_bytes().get(1) == Some(&b':') && path.as_bytes()[0].is_ascii_alphabetic()
     {
         &path[2..]
@@ -180,7 +181,7 @@ fn line_targets(
         regex::Regex::new(r#""([^"]+)"|'([^']+)'|`([^`]+)`|([^\s"'`<>]+)"#).unwrap()
     });
     let mut urls: Vec<_> = text_urls(text).collect();
-    let mut add = |range: Range<usize>, target| {
+    let mut add = |range: Range<usize>, target, diagnostic_line| {
         let first = cells
             .partition_point(|c| c.start <= range.start)
             .saturating_sub(1);
@@ -191,6 +192,7 @@ fn line_targets(
         {
             hints.push(Hint {
                 target,
+                diagnostic_line,
                 row: first.row,
                 col: first.col,
                 label: String::new(),
@@ -215,6 +217,7 @@ fn line_targets(
                         name: pattern.name.clone(),
                         text: m.as_str().into(),
                     },
+                    None,
                 );
             }
         }
@@ -231,14 +234,34 @@ fn line_targets(
         {
             continue;
         }
-        if let Some(path) = path_token(token.as_str(), captures.get(4).is_none()) {
+        let (path, line) = if captures.get(4).is_some() {
+            diagnostic_path(token.as_str())
+        } else {
+            // A quoted path is literal. Only accept a location after its closing quote.
+            let after = &text[captures.get(0).unwrap().end()..];
+            let line = after.strip_prefix(':').and_then(|suffix| {
+                let digits = suffix.bytes().take_while(u8::is_ascii_digit).count();
+                let tail = &suffix[digits..];
+                if !tail.is_empty() && !tail.starts_with([':', ',', ';', ')', ']', '}', ' ', '\t'])
+                {
+                    return None;
+                }
+                suffix[..digits].parse().ok()
+            });
+            (token.as_str(), line)
+        };
+        if let Some(path) = path_token(path) {
             let start = token.start() + token.as_str().find(path).unwrap();
-            add(start..start + path.len(), Target::Path(path.to_owned()));
+            add(
+                start..start + path.len(),
+                Target::Path(path.to_owned()),
+                line,
+            );
         }
     }
     if detect_urls {
         for (range, uri) in urls.drain(..) {
-            add(range, Target::Url(uri));
+            add(range, Target::Url(uri), None);
         }
     }
 }
@@ -270,6 +293,7 @@ pub fn viewport_with_patterns(
                 {
                     hints.push(Hint {
                         target: Target::Url(uri),
+                        diagnostic_line: None,
                         row,
                         col,
                         label: String::new(),
@@ -359,6 +383,32 @@ mod tests {
         let f = screen("old/file.rs\r\n\r\n\r\nnext.rs", 16, 3);
         assert_eq!(viewport(&f, true).len(), 1);
     }
+    #[test]
+    fn diagnostic_lines_survive_wrapping_without_becoming_part_of_the_filename() {
+        let f = screen(
+            "src/foo.rs:123:8: (build/log.txt:7) \"test dir/run.log\":6:3\r\na.rs:0:2 b.rs:18446744073709551616:4 c.rs \"test/a.log\":8x",
+            18,
+            12,
+        );
+        let hints = viewport(&f, true);
+        let actual: Vec<_> = hints
+            .iter()
+            .map(|h| (h.target.text(), h.diagnostic_line.map(NonZeroUsize::get)))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                ("src/foo.rs", Some(123)),
+                ("build/log.txt", Some(7)),
+                ("test dir/run.log", Some(6)),
+                ("a.rs", None),
+                ("b.rs", None),
+                ("c.rs", None),
+                ("test/a.log", None),
+            ]
+        );
+    }
+
     #[test]
     fn osc8_owns_its_label_and_unsafe_schemes_never_become_paths_or_actions() {
         let f = screen(

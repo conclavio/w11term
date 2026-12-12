@@ -87,6 +87,7 @@ pub(super) struct Document {
     output: Option<LogOutput>,
     follow_capture_cancel: Option<TransferCancel>,
     page: Option<Arc<Page>>,
+    opening_line: Option<NonZeroUsize>,
     line_input: String,
     time_input: String,
     selected_line: Option<usize>,
@@ -120,7 +121,7 @@ impl Drop for Document {
 }
 
 impl Document {
-    pub(super) fn open(path: String) -> (Self, Operation) {
+    pub(super) fn open(path: String, opening_line: Option<NonZeroUsize>) -> (Self, Operation) {
         let output = LogOutput::default();
         let operation = Operation::CaptureLog {
             path: path.clone(),
@@ -134,7 +135,8 @@ impl Document {
                 follow_capture_cancel: None,
                 snapshot: None,
                 page: None,
-                line_input: String::new(),
+                opening_line,
+                line_input: opening_line.map(|n| n.to_string()).unwrap_or_default(),
                 time_input: String::new(),
                 selected_line: None,
                 query: Query::default(),
@@ -241,6 +243,7 @@ impl Document {
             self.view.take();
         }
         let previous = self.snapshot.clone();
+        let opening_line = self.opening_line;
         let rule = self.pause.rule.clone();
         request.spawn(
             move |cancel| {
@@ -260,8 +263,7 @@ impl Document {
                     };
                     let (stats, page, pause) = {
                         let index = index.lock().map_err(|_| anyhow!("Log index unavailable"))?;
-                        let page =
-                            report(index.page(index.last_page(), None, cancel).map(Arc::new));
+                        let page = report(opening_page(&index, opening_line, cancel).map(Arc::new));
                         let pause = rule.and_then(|rule| rule.check(&index, first_new));
                         (index.stats(), page, pause)
                     };
@@ -340,11 +342,19 @@ impl Document {
             });
         }
         if initial || self.following {
+            // Only the first snapshot honors the hint. Future appends and rotations follow the end.
+            let requested = self.opening_line.take();
             match &loaded.page {
                 Ok(page) => {
                     self.page = Some(page.clone());
-                    self.selected_line = None;
-                    self.status = None;
+                    self.selected_line = opening_target(requested, loaded.snapshot.stats.lines);
+                    self.status = requested.map(|number| {
+                        if self.selected_line.is_some() {
+                            format!("Showing line {number}")
+                        } else {
+                            format!("Line {number} is unavailable in this snapshot. Showing the end of the file.")
+                        }
+                    });
                     self.jump_pending = false;
                     self.scroll_pending = self.following;
                 }
@@ -1345,28 +1355,14 @@ impl Read {
         let index = index.lock().map_err(|_| anyhow!("Log index unavailable"))?;
         let (page, target) = match self {
             Self::Page(line) => (index.page(line, None, cancel)?, None),
-            Self::Line(line) => (
-                index.page(
-                    line.saturating_sub(log_text::LINE_CONTEXT),
-                    Some(line),
-                    cancel,
-                )?,
-                Some(line),
-            ),
+            Self::Line(line) => (line_page(&index, line, cancel)?, Some(line)),
             Self::AtTime(time, end) => {
                 let (line, _) = w11term::ssh::health::log_snapshot::time_lookup::find_entry(
                     &mut index.reader_prefix(end)?,
                     time,
                     cancel,
                 )?;
-                (
-                    index.page(
-                        line.saturating_sub(log_text::LINE_CONTEXT),
-                        Some(line),
-                        cancel,
-                    )?,
-                    Some(line),
-                )
+                (line_page(&index, line, cancel)?, Some(line))
             }
             Self::Matched(line, pattern) => (
                 index.matched_page(line, &pattern, timestamps, cancel)?,
@@ -1439,6 +1435,31 @@ fn pending_notice(change: LogChange, bytes: u64, snapshot: Option<&Snapshot>) ->
     Some(message)
 }
 
+fn line_page(index: &Index, line: usize, cancel: &TransferCancel) -> Result<Page> {
+    index.page(
+        line.saturating_sub(log_text::LINE_CONTEXT),
+        Some(line),
+        cancel,
+    )
+}
+
+fn opening_target(requested: Option<NonZeroUsize>, lines: usize) -> Option<usize> {
+    requested
+        .filter(|number| number.get() <= lines)
+        .map(|n| n.get() - 1)
+}
+
+fn opening_page(
+    index: &Index,
+    requested: Option<NonZeroUsize>,
+    cancel: &TransferCancel,
+) -> Result<Page> {
+    match opening_target(requested, index.stats().lines) {
+        Some(line) => line_page(index, line, cancel),
+        None => index.page(index.last_page(), None, cancel),
+    }
+}
+
 fn read_latest(index: &Mutex<Index>, cancel: &TransferCancel) -> Result<Arc<Page>> {
     let index = index.lock().map_err(|_| anyhow!("Log index unavailable"))?;
     Ok(Arc::new(index.page(index.last_page(), None, cancel)?))
@@ -1472,8 +1493,40 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_diagnostic_reads_the_requested_page_or_falls_back_to_the_end() -> Result<()> {
+        let cancel = TransferCancel::default();
+        let mut file = tempfile::tempfile()?;
+        for i in 1..=PAGE_LINES + 3 {
+            writeln!(file, "row {i}")?;
+        }
+        let index = Index::build(Arc::new(file), &cancel)?;
+        let selected = opening_page(&index, NonZeroUsize::new(2), &cancel)?;
+        assert_eq!(selected.first, 0);
+        assert_eq!(selected.lines[1], "row 2");
+        assert_eq!(selected.matched, None);
+        let lines = index.stats().lines;
+        assert_eq!(
+            opening_target(NonZeroUsize::new(lines), lines),
+            Some(lines - 1)
+        );
+        assert_eq!(opening_target(NonZeroUsize::new(1), 0), None);
+        for line in [
+            None,
+            NonZeroUsize::new(lines + 1),
+            NonZeroUsize::new(usize::MAX),
+        ] {
+            assert_eq!(opening_target(line, lines), None);
+            assert_eq!(
+                opening_page(&index, line, &cancel)?.first,
+                index.last_page()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn picker_reserves_the_export_without_replacing_the_open_log_dialog() -> Result<()> {
-        let (mut document, _) = Document::open("/srv/server.log".into());
+        let (mut document, _) = Document::open("/srv/server.log".into(), None);
         document.snapshot = Some(log_snapshot(&TransferCancel::default())?);
         document.working = false;
         document.export_status = Some("Saved previous report".into());
@@ -1502,7 +1555,7 @@ mod tests {
     #[test]
     fn pausing_and_closing_follow_cancel_the_pending_capture() -> Result<()> {
         let path = "/srv/server.log";
-        let (mut document, initial) = Document::open(path.into());
+        let (mut document, initial) = Document::open(path.into(), None);
         assert!(matches!(
             initial,
             Operation::CaptureLog {

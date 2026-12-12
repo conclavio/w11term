@@ -17,7 +17,7 @@ pub enum PreviewKind {
     Text,
     Image,
     Tail,
-    Log,
+    Log(Option<std::num::NonZeroUsize>),
     Properties,
     Checksum(u64),
 }
@@ -539,7 +539,9 @@ impl EntryPreview {
                             PreviewKind::Text => "Loading preview…",
                             PreviewKind::Image => "Loading image preview…",
                             PreviewKind::Tail => "Reading the end of the file…",
-                            PreviewKind::Log => unreachable!("log documents have their own dialog"),
+                            PreviewKind::Log(_) => {
+                                unreachable!("log documents have their own dialog")
+                            }
                             PreviewKind::Properties => "Loading properties…",
                             PreviewKind::Checksum(_) => "Calculating SHA-256 over SFTP…",
                         })
@@ -552,7 +554,9 @@ impl EntryPreview {
                             PreviewKind::Image => {
                                 ("sftp-image-error", "Could not preview this image.")
                             }
-                            PreviewKind::Log => unreachable!("log documents have their own dialog"),
+                            PreviewKind::Log(_) => {
+                                unreachable!("log documents have their own dialog")
+                            }
                             PreviewKind::Tail => {
                                 ("sftp-tail-error", "Could not read the file tail.")
                             }
@@ -753,7 +757,7 @@ impl EntryPreview {
                                                 pane,
                                                 generation,
                                                 target.clone(),
-                                                PreviewKind::Log,
+                                                PreviewKind::Log(None),
                                             ))
                                         }
                                     }))
@@ -1014,7 +1018,7 @@ impl EntryPreview {
                     .close_button_text(match self.kind {
                         PreviewKind::Text | PreviewKind::Image => "Close preview",
                         PreviewKind::Tail => "Close tail",
-                        PreviewKind::Log => unreachable!("log documents have their own dialog"),
+                        PreviewKind::Log(_) => unreachable!("log documents have their own dialog"),
                         PreviewKind::Properties => "Close properties",
                         PreviewKind::Checksum(_) if matches!(self.content, Contents::Loading) => {
                             "Cancel calculation"
@@ -1150,7 +1154,7 @@ impl EntryPreview {
         let (name, id) = match self.kind {
             PreviewKind::Text | PreviewKind::Image => ("File contents", "sftp-preview-text"),
             PreviewKind::Tail => ("File tail", "sftp-file-tail"),
-            PreviewKind::Log => unreachable!("log documents have their own renderer"),
+            PreviewKind::Log(_) => unreachable!("log documents have their own renderer"),
             PreviewKind::Properties => ("File properties", "sftp-properties-text"),
             PreviewKind::Checksum(_) => ("SHA-256 digest", "sftp-checksum-text"),
         };
@@ -1241,9 +1245,9 @@ impl FileDrawer {
         let path = self.checked_target_path(&target)?;
         let mut log = None;
         let operation = match kind {
-            PreviewKind::Log => {
+            PreviewKind::Log(line) => {
                 ensure!(target.is_regular_file(), "Select a regular file");
-                let (document, operation) = log_document::Document::open(path);
+                let (document, operation) = log_document::Document::open(path, line);
                 log = Some(document);
                 operation
             }
@@ -1478,7 +1482,7 @@ impl FileDrawer {
                 _ => Err("Missing text in the SFTP preview reply".into()),
             },
             PreviewKind::Image => ImagePreview::from_reply(&value).map(Contents::Image),
-            PreviewKind::Log => unreachable!("log snapshots use update_log"),
+            PreviewKind::Log(_) => unreachable!("log snapshots use update_log"),
             PreviewKind::Tail => serde_json::from_value(value)
                 .map(Contents::Tail)
                 .map_err(|error| format!("Invalid file tail reply. {error}")),

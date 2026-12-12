@@ -54,7 +54,7 @@ impl FileDrawer {
                     "open-log",
                     "Open full log…",
                     writable,
-                    preview(PreviewKind::Log),
+                    preview(PreviewKind::Log(None)),
                 ),
                 menu.item(
                     "tail",

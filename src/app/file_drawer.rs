@@ -133,7 +133,7 @@ pub enum FileAction {
     Follow(u64, u64, bool),
     Reveal(u64, u64, String, Option<String>),
     RevealText(u64, u64, String, String),
-    RevealLog(u64, u64, String, String),
+    RevealLog(u64, u64, String, String, Option<std::num::NonZeroUsize>),
     Close(u64),
     CancelTransfer(TransferId),
     Browse(u64, u64, String),
@@ -4639,9 +4639,9 @@ impl TerminalApp {
                             directory,
                             Some(RevealTarget::Preview(name, PreviewKind::Text)),
                         ),
-                        RevealLog(_, _, directory, name) if may_open_dialog => (
+                        RevealLog(_, _, directory, name, line) if may_open_dialog => (
                             directory,
-                            Some(RevealTarget::Preview(name, PreviewKind::Log)),
+                            Some(RevealTarget::Preview(name, PreviewKind::Log(line))),
                         ),
                         _ => return Ok(()),
                     };
@@ -4939,8 +4939,10 @@ impl TerminalApp {
                                     None,
                                     context,
                                 )?;
-                                files.reveal =
-                                    Some(RevealTarget::Preview(name.to_owned(), PreviewKind::Log));
+                                files.reveal = Some(RevealTarget::Preview(
+                                    name.to_owned(),
+                                    PreviewKind::Log(None),
+                                ));
                                 return Ok(());
                             }
                             EditAction::GoToFolder { .. } => {
@@ -5107,14 +5109,14 @@ impl TerminalApp {
                         && (!files.busy() || matches!(kind, PreviewKind::Checksum(_)))
                     {
                         let (serial, operation) = files.begin_preview(target, kind)?;
-                        let step = if kind == PreviewKind::Log {
+                        let step = if matches!(kind, PreviewKind::Log(_)) {
                             Step::Log(serial)
                         } else {
                             Step::Preview(serial)
                         };
                         if let Err(error) = files.job(pane, session, operation, step, context) {
                             let reply = Err(format!("{error:#}"));
-                            if kind == PreviewKind::Log {
+                            if matches!(kind, PreviewKind::Log(_)) {
                                 files.update_log(pane, serial, reply, context);
                             } else {
                                 files.finish_preview(serial, reply);
@@ -5738,7 +5740,7 @@ mod tests {
     fn only_cancellable_bulk_reads_use_the_transfer_timeout() {
         let cancel = TransferCancel::default();
         let path = "/var/log/server.log".to_owned();
-        let (_, full_log) = log_document::Document::open(path.clone());
+        let (_, full_log) = log_document::Document::open(path.clone(), None);
         let whole_file = Operation::Sha256 {
             path: path.clone(),
             max_bytes: None,

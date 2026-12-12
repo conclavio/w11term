@@ -177,15 +177,15 @@ impl Hints {
             .filter(|h| h.label.starts_with(&self.prefix))
     }
 
-    fn selected(&self) -> Option<&Target> {
-        self.selected.map(|i| &self.entries[i].target)
+    fn selected(&self) -> Option<&Hint> {
+        self.selected.map(|i| &self.entries[i])
     }
 
     pub fn instructions(&self) -> String {
         if let Some(message) = &self.message {
             return message.clone();
         }
-        match self.selected() {
+        match self.selected().map(|hint| &hint.target) {
             Some(Target::Url(uri)) => {
                 const PREVIEW_BYTES: usize = 160;
                 let end = uri.floor_char_boundary(uri.len().min(PREVIEW_BYTES));
@@ -193,6 +193,13 @@ impl Hints {
                 format!("Enter open · C copy · Esc cancel   {}{tail}", &uri[..end])
             }
             Some(target @ Target::Path(path)) => {
+                if let Some(line) = self.selected().and_then(|hint| hint.diagnostic_line)
+                    && matches!(self.backend.resolve(target), Some(Reveal::Sftp(_, Some(_))))
+                {
+                    return format!(
+                        "Enter copy · R reveal in SFTP · L open log at line {line} · Esc cancel   {path}"
+                    );
+                }
                 format!(
                     "Enter copy{} · Esc cancel   {path}",
                     self.backend.reveal_instruction(target)
@@ -325,7 +332,7 @@ impl TerminalApp {
             tab.surface.invalidator.invalidate();
             return;
         }
-        let Some(target) = h.selected() else {
+        let Some(hint) = h.selected() else {
             if (0x41..=0x5a).contains(&vk) {
                 h.prefix.push((vk as u8 as char).to_ascii_lowercase());
                 if h.entries.iter().any(|e| e.label.starts_with(&h.prefix)) {
@@ -337,6 +344,7 @@ impl TerminalApp {
             }
             return;
         };
+        let target = &hint.target;
         let mut reveal = None;
         match (vk, target) {
             (0x0d, Target::Url(uri)) => Self::open_terminal_link(uri),
@@ -379,9 +387,16 @@ impl TerminalApp {
                     let pane = tab.session.pane_id;
                     let generation = h.frame.connection_generation;
                     let (key, action) = match (vk, name) {
-                        (0x4c, Some(file)) => {
-                            ('L', FileAction::RevealLog(pane, generation, dir, file))
-                        }
+                        (0x4c, Some(file)) => (
+                            'L',
+                            FileAction::RevealLog(
+                                pane,
+                                generation,
+                                dir,
+                                file,
+                                hint.diagnostic_line,
+                            ),
+                        ),
                         (0x52, name) => ('R', FileAction::Reveal(pane, generation, dir, name)),
                         _ => return,
                     };

@@ -170,7 +170,8 @@ try {
     # The SSH fixture printed src/trace.rs:11:1 and reported a working directory via OSC 7.
     $src = Join-Path (Split-Path -Parent $disk) 'src'
     [void][IO.Directory]::CreateDirectory($src)
-    [IO.File]::WriteAllText((Join-Path $src 'trace.rs'), "hinted log marker`n", $utf8)
+    $hinted = ("earlier entry`n" * 10) + "hinted log marker`n" + ("later entry`n" * 100)
+    [IO.File]::WriteAllText((Join-Path $src 'trace.rs'), $hinted, $utf8)
     $null = Wait-Until 'the measured viewport with the fixture diagnostic' {
         $grid = Control @('get-text','--pane',"$($pane.id)")
         ($grid.cols -ne 80 -or $grid.rows -ne 24) -and $grid.text.Contains('src/trace.rs')
@@ -179,10 +180,13 @@ try {
     $null = Wait-Until 'show hint labels for the SSH pane' { (Get-NativeTextLabels) -like 'Type a hint label*' }
     Press-Key 0x41 # label a
     $null = Wait-Until 'offer the log action for the diagnostic path' {
-        (Get-NativeTextLabels) -like 'Enter copy*R reveal in SFTP*L open log*src/trace.rs'
+        (Get-NativeTextLabels) -like 'Enter copy*R reveal in SFTP*L open log at line 11*src/trace.rs'
     }
     Press-Key 0x4c # L
     Wait-Log 'hinted log marker'
+    $null = Wait-Until 'diagnostic line selected instead of the column or the last page' {
+        (Find-Element 'Showing line 11') -and (Find-Element 'Copy log entry' $button).Current.IsEnabled
+    }
     Click 'Close log'
     $null = Wait-Until 'leave the hinted file visible in its SFTP folder' { Find-Element 'trace.rs' $button }
     Click 'Close files'
