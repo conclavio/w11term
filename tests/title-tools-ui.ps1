@@ -112,6 +112,30 @@ function Wait-CompactTitle([string]$Description) {
     }
 }
 
+function Check-TabCaption([int]$Pane, [string]$Title, [string]$Ending) {
+    $session = (Control @('list')).sessions | Where-Object id -eq $Pane
+    $target = @('rename-tab','--window',"$($session.window_id)",'--tab',"$($session.tab_id)")
+    $null = Control ($target + @('--name',$Title))
+    $text = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Text)
+    $null = Wait-Until "full accessible tab name '$Title' with visible ending '$Ending'" {
+        $item = Find-Element $Title $tab -Visible
+        if (!$item) { return }
+        $child = $item.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $text)
+        if (!$child -or $child.Current.IsOffscreen) { return }
+        $label = $child.Current.Name
+        if ($Ending) {
+            $label.StartsWith('a') -and $label.Contains([char]0x2026) -and $label.EndsWith($Ending)
+        } else {
+            $label -ceq $Title
+        }
+    }
+    $saved = (Control @('list-tabs','--window',"$($session.window_id)")).tabs | Where-Object tab_id -eq $session.tab_id
+    if ($saved.title -cne $Title) { throw 'Fitting the visible header modified the underlying tab title' }
+    $null = Control ($target + @('--reset'))
+}
+
 function Set-TabWidth([string]$Name, [int]$Min, [int]$Max) {
     Select-NativeComboItem 'Tab width' $Name -Close
     $null = Wait-Until "$Name tab width applies and persists" {
@@ -180,6 +204,11 @@ try {
         $item = Title-Files
         $item -and !$item.Current.IsEnabled -and $item.GetCurrentPattern($toggle).Current.ToggleState -eq 'Off'
     }
+    Check-TabCaption $remote 'admin@west.conclav.dev' '.dev'
+    Check-TabCaption $local 'admin@west.conclav.io' '.io'
+    Check-TabCaption $remote 'admin@west.conclav.io:6792' ':6792'
+    Check-TabCaption $local 'dev' ''
+    Wait-Focus $local
     Click 'Pane layout'
     Click 'Split right    Ctrl+Alt+Shift+Right' $menu
     $split = Wait-Until 'second PowerShell pane from the layout menu' {

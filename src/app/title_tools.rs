@@ -41,6 +41,13 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    pub(super) fn caption_width(&self, tabs: usize, pinned: bool) -> u32 {
+        // WinUI's equal-width tabs scroll at their minimum width. Leave room
+        // for padding and the close button, all in device-independent pixels.
+        let item = ((self.tab_width - 16.0) / tabs.max(1) as f64).max(100.0);
+        (item - if pinned { 20.0 } else { 52.0 }) as u32
+    }
+
     // WinUI's TitleBar template uses the physical AppWindow right inset as
     // DIPs and adds a 48 DIP drag column. Reclaim the extra padding while
     // retaining a gap at the caption buttons and a separate central drag area.
