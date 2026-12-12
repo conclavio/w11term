@@ -250,13 +250,18 @@ impl TerminalApp {
             .margin(16.0)
             .rows([GridLength::STAR, GridLength::Auto])
             .row_spacing(12.0)
-            .children((
-                ScrollViewer::new().content(body),
-                StackPanel::new()
-                    .grid_row(1)
-                    .spacing(8.0)
-                    .children((form.feedback(), form.actions())),
-            ))
+            // Two consecutive profile tabs can have identical control trees.
+            // Do not carry over native scroll offsets or text undo history.
+            .keyed_children([
+                KeyedView::new(format!("profile-{id}"), ScrollViewer::new().content(body)),
+                KeyedView::new(
+                    "actions",
+                    StackPanel::new()
+                        .grid_row(1)
+                        .spacing(8.0)
+                        .children((form.feedback(), form.actions())),
+                ),
+            ])
     }
 
     fn profile_management(

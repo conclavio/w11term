@@ -196,15 +196,6 @@ impl TerminalApp {
         }
     }
 
-    fn open_quick_profile(&mut self, profile: ProfileDraft, context: &ComponentContext<Self>) {
-        self.tabs.insert(AppTab {
-            label: "New Profile".into(),
-            page: Page::NewProfile(Box::new(profile)),
-        });
-        self.sync_selection(context);
-        self.activate(context);
-    }
-
     pub(super) fn edit_quick_connect(&mut self, action: Action, context: &ComponentContext<Self>) {
         let id = match &action {
             Action::FromSelection(origin) => return self.quick_connect_selection(*origin, context),
@@ -246,7 +237,7 @@ impl TerminalApp {
                             Ok(mut profile) => {
                                 profile.apply_command_fields(command.identity, command.proxy_jump);
                                 draft.error = None;
-                                return self.open_quick_profile(profile, context);
+                                return self.open_profile_draft(profile, context);
                             }
                             Err(error) => draft.error = Some(format!("{error:#}")),
                         }
@@ -308,7 +299,7 @@ impl TerminalApp {
                 match draft.new_profile() {
                     Ok(profile) => {
                         draft.error = None;
-                        self.open_quick_profile(profile, context);
+                        self.open_profile_draft(profile, context);
                     }
                     Err(error) => draft.error = Some(format!("{error:#}")),
                 }

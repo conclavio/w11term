@@ -147,6 +147,28 @@ impl Editor {
     }
 }
 
+fn new_profile_title(draft: &ProfileDraft) -> Option<String> {
+    if !matches!(draft.origin, DraftOrigin::New) {
+        return None;
+    }
+    let name = draft.name.trim();
+    if !name.is_empty() {
+        return Some(format!("New · {}", approval_text_preview(name, 128)));
+    }
+    // Host accepts entire SSH commands for review. Never put that input, key
+    // paths or a pasted URI in a window title.
+    let host = draft.host.trim().trim_matches(['[', ']']);
+    w11term::options::validate_ssh_host(host).ok()?;
+    let label = approval_text_preview(host, 255);
+    Some(match draft.port.trim().parse::<u16>() {
+        Ok(port) if port != 0 && port != 22 && host.contains(':') => {
+            format!("New · [{label}]:{port}")
+        }
+        Ok(port) if port != 0 && port != 22 => format!("New · {label}:{port}"),
+        _ => format!("New · {label}"),
+    })
+}
+
 fn display_label<'a>(
     renamed: Option<&'a TabTitle>,
     pane_name: Option<&'a TabTitle>,
@@ -345,6 +367,11 @@ impl TerminalApp {
         let Some(tab) = self.tabs.get(entry) else {
             return Cow::Borrowed("Terminal");
         };
+        if let Page::NewProfile(draft) = &tab.page
+            && let Some(title) = new_profile_title(draft)
+        {
+            return Cow::Owned(title);
+        }
         display_label(
             self.tabs.title_for(entry),
             tab.pane_name(),
@@ -489,6 +516,33 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draft_titles_follow_the_name_or_valid_host_and_never_the_paste_preview() {
+        let mut draft = ProfileDraft::default();
+        assert_eq!(new_profile_title(&draft), None);
+        for text in [
+            "ssh -i C:\\private.key ops@host",
+            "ssh://user@host",
+            "ops@host:2222",
+            "bad\nhost",
+        ] {
+            draft.host = text.into();
+            assert_eq!(new_profile_title(&draft), None);
+        }
+        draft.host = "conclav.dev".into();
+        assert_eq!(new_profile_title(&draft).unwrap(), "New · conclav.dev");
+        draft.port = "2222".into();
+        assert_eq!(new_profile_title(&draft).unwrap(), "New · conclav.dev:2222");
+        draft.host = "[::1]".into();
+        assert_eq!(new_profile_title(&draft).unwrap(), "New · [::1]:2222");
+        draft.name = "  Build farm  ".into();
+        assert_eq!(new_profile_title(&draft).unwrap(), "New · Build farm");
+        draft.name = format!("First\n{}", "x".repeat(256));
+        let label = new_profile_title(&draft).unwrap();
+        assert!(!label.contains('\n'));
+        assert!(label.ends_with('…'));
+    }
 
     fn fixture_pane(profile: &str, source: Source) -> AppTab {
         // Attach fixture metadata to an inert demo session without launching

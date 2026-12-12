@@ -62,7 +62,7 @@ impl TerminalApp {
                 self.update(Message::PaneFocus(1), context);
                 smoke::update(Some("late-result"), None, 0);
                 smoke::end();
-                self.utility(true, context);
+                self.show_settings(context);
             }
             5 => {
                 assert!(

@@ -145,7 +145,7 @@ impl TerminalApp {
                         }
                         Err(error) => {
                             self.profile_error = Some(format!("{error:#}"));
-                            self.utility(true, context);
+                            self.show_settings(context);
                             return;
                         }
                     }
@@ -275,7 +275,7 @@ impl TerminalApp {
                     }
                 }
                 self.profile_error = None;
-                self.utility(true, context);
+                self.show_settings(context);
                 self.close_tab(id, context);
             }
             Action::Save(_) => {
@@ -325,7 +325,7 @@ impl TerminalApp {
                             }
                         }
                         self.profile_error = None;
-                        self.utility(true, context);
+                        self.show_settings(context);
                         self.close_tab(id, context);
                     }
                     Err(error) => draft.error = format!("{error:#}"),

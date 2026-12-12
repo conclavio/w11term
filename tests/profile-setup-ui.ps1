@@ -237,6 +237,26 @@ try {
     if ([IO.File]::ReadAllText($profiles) -cne $original -or @((Control @('list')).sessions).Count -ne 1) {
         throw 'Testing a connection changed the catalog or opened a terminal'
     }
+    $tabItem = [System.Windows.Automation.ControlType]::TabItem
+    $selection = [System.Windows.Automation.SelectionItemPattern]::Pattern
+    $firstTitle = "New $([char]0xb7) $($peer.host):$($peer.port)"
+    $secondTitle = "New $([char]0xb7) Build farm"
+    Invoke-Button (Get-NativeMenuAction 'New tab' ('New Profile' + [char]0x2026))
+    $null = Wait-Until "the tested draft keeps the tab title '$firstTitle'" { Find-Element $firstTitle $tabItem }
+    $null = Wait-Until 'a second new profile starts with empty fields and no test result' {
+        $field = Find-Element 'Host' $edit
+        $field -and $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq '' -and
+            !(Find-Element $success)
+    }
+    $null = Wait-Until 'a fresh form starts scrolled to the host field' { Find-Element 'Host' $edit -Visible }
+    Set-Field 'Host' 'build.example'
+    Set-Field 'Profile name' 'Build farm'
+    $null = Wait-Until 'the second tab shows the chosen name' { Find-Element $secondTitle $tabItem }
+    (Find-Element $firstTitle $tabItem).GetCurrentPattern($selection).Select()
+    $null = Wait-Until 'the first draft keeps its tested route independently' {
+        (Find-Element $success -Visible) -and
+            (Get-NativeExpander 'Verified SSH route').Current.ExpandCollapseState -eq 'Expanded'
+    }
     Click $saveOnly
     $null = Wait-Until 'a missing name takes priority over the login result' {
         Find-Element 'Enter a profile name' -Visible
