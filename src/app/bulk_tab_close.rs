@@ -3,21 +3,35 @@ use super::*;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Scope {
     Other,
+    Left,
     Right,
 }
 
+pub(super) type Offers = [Option<Offer>; Scope::ALL.len()];
+
 impl Scope {
-    pub(super) const ALL: [Self; 2] = [Self::Other, Self::Right];
+    pub(super) const ALL: [Self; 3] = [Self::Other, Self::Left, Self::Right];
 
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Other => "Close other tabs",
+            Self::Left => "Close tabs to the left",
             Self::Right => "Close tabs to the right",
         }
     }
 
     pub(super) fn from_label(label: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|scope| scope.label() == label)
+    }
+
+    pub(super) fn offered(self, offers: &Offers) -> Option<&Offer> {
+        offers.iter().flatten().find(|offer| offer.scope == self)
+    }
+
+    pub(super) fn action(self, offers: &Offers) -> Message {
+        self.offered(offers)
+            .cloned()
+            .map_or(Message::ControlIdle, Message::CloseTabs)
     }
 }
 
@@ -73,11 +87,12 @@ impl Offer {
         origin: Origin,
     ) -> Option<Self> {
         let anchor_index = strip.iter().position(|&(group, _)| group == anchor)?;
-        let start = match scope {
-            Scope::Other => 0,
-            Scope::Right => anchor_index + 1,
+        let candidates = match scope {
+            Scope::Other => strip,
+            Scope::Left => &strip[..anchor_index],
+            Scope::Right => &strip[anchor_index + 1..],
         };
-        let targets: Vec<_> = strip[start..]
+        let targets: Vec<_> = candidates
             .iter()
             .filter_map(|&(group, pinned)| (group != anchor && !pinned).then_some(group))
             .collect();
@@ -229,6 +244,12 @@ impl Review {
 }
 
 impl TerminalApp {
+    pub(super) fn active_close_offers(&self) -> Offers {
+        let strip = strip_order(&self.tabs, &self.tabs.headers());
+        let anchor = self.tabs.active_group_id();
+        Scope::ALL.map(|scope| Offer::capture_from(&strip, anchor?, scope, Origin::ActiveTab))
+    }
+
     pub(super) fn bulk_close_offer(&self, scope: Scope) -> Option<Offer> {
         Offer::capture(&self.tabs, scope)
     }
@@ -428,11 +449,35 @@ mod tests {
             [earlier, later]
         );
         assert_eq!(
+            Offer::capture(&tabs, Scope::Left).unwrap().targets,
+            [earlier]
+        );
+        assert_eq!(
             Offer::capture(&tabs, Scope::Right).unwrap().targets,
             [later]
         );
         tabs.select(later);
         assert!(Offer::capture(&tabs, Scope::Right).is_none());
+        tabs.select(earlier);
+        assert!(Offer::capture(&tabs, Scope::Left).is_none());
+    }
+
+    #[test]
+    fn close_left_rechecks_the_clicked_boundary_when_a_tab_moves_across_it() {
+        let mut tabs = Tabs::default();
+        let left = tabs.insert("left");
+        let anchor = tabs.insert("anchor");
+        let right = tabs.insert("right");
+        let strip = strip_order(&tabs, &tabs.headers());
+        let offers = Scope::ALL.map(|scope| Offer::from_header(&strip, anchor, scope));
+        let scope = Scope::from_label("Close tabs to the left").unwrap();
+        let Message::CloseTabs(offer) = scope.action(&offers) else {
+            panic!("missing left offer")
+        };
+        assert_eq!(offer.targets, [left]);
+        assert!(offer.still_matches(&tabs));
+        assert!(tabs.reorder(&[left, right, anchor]));
+        assert!(!offer.still_matches(&tabs));
     }
 
     #[test]

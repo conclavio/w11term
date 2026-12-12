@@ -520,7 +520,7 @@ Right-click a tab header to rename it, set its color, pin or unpin it, duplicate
 
 Assign **Rename tab…**, **Rename focused pane…**, or **Rename window…** under **Settings → Keyboard**. All three start unassigned. Tab and pane shortcuts apply to terminals. The window shortcut also works from utility tabs. Choose **Use default** in the rename dialog to clear a custom name.
 
-Choose **Close other tabs** or **Close tabs to the right** from the More menu or command palette to close tabs around your selection. From a tab's right-click menu, both commands use the clicked tab. All pinned tabs stay open. Focus stays on the selected tab if it survives and moves to the clicked tab if the selection closes. Closed terminal layouts enter the usual reopen history, with the rightmost eligible tab reopening first.
+Choose **Close tabs to the left**, **Close tabs to the right** or **Close other tabs** from the More menu or command palette to close tabs around your selection. From a tab's right-click menu, these commands use the clicked tab. All pinned tabs stay open. Focus stays on the selected tab if it survives and moves to the clicked tab if the selection closes. Closed terminal layouts enter the usual reopen history, with the rightmost eligible tab reopening first.
 
 If a bulk close includes a profile editor, a Quick Connect form or an unsaved SFTP draft, w11term asks before closing it. **Keep editors** preserves each affected tab and all its panes, even when the Files drawer is closed or another split is focused. Only the other targeted tabs close. **Cancel** keeps everything open. Confirming the full count discards these drafts, which cannot be reopened from terminal history.
 
