@@ -1772,6 +1772,7 @@ pub enum Message {
     WindowTick,
     WindowTargetsChanged,
     WindowSearchChanged,
+    PaneActivityChanged,
     FocusWindowResult(u64, tab_windows::SearchTarget),
     WindowFocusFailed(&'static str),
     DismissWindowError,
@@ -6312,6 +6313,7 @@ impl Component for TerminalApp {
                 | Message::PickerHover(..)
                 | Message::PickerFrame(..)
                 | Message::WindowSearchChanged
+                | Message::PaneActivityChanged
                 | Message::BookmarksRead(..)
                 | Message::SavedManualsRead(..)
                 | Message::SavedLogBookmarksRead(..)
@@ -6357,6 +6359,12 @@ impl Component for TerminalApp {
             if wake.watches_changed {
                 self.publish_pane_search_entries();
                 self.refresh_window_pane_search(context);
+            }
+            if wake.activity_changed {
+                if !wake.watches_changed {
+                    self.refresh_activity_search(context);
+                }
+                self.notify_activity_searches();
             }
             if wake.flash_taskbar
                 && let Some(hwnd) = self.keyboard.hwnd()
@@ -6555,6 +6563,7 @@ impl Component for TerminalApp {
                 self.refresh_window_pane_search(context);
             }
             Message::WindowSearchChanged => self.refresh_window_search(context),
+            Message::PaneActivityChanged => self.refresh_activity_search(context),
             Message::FocusWindowResult(source, target) => {
                 self.focus_window_result(source, target, context);
             }

@@ -937,6 +937,17 @@ impl TerminalApp {
         })
     }
 
+    // Progress can change frequently. Wake open searches without rebuilding
+    // and publishing the entire window's pane index on each percentage.
+    pub(super) fn notify_activity_searches(&self) {
+        let source = self.registry.window_id();
+        let subscribers =
+            WINDOWS.with_borrow(|windows| search_subscribers(windows, source, SearchScope::Panes));
+        for sender in subscribers {
+            sender.send(Message::PaneActivityChanged);
+        }
+    }
+
     pub(super) fn publish_pane_search_entries(&self) {
         if !self.native_bound {
             return;

@@ -99,6 +99,7 @@ enum Effect {
 #[derive(Default)]
 pub struct InboxWake {
     pub watches_changed: bool,
+    pub activity_changed: bool,
     pub flash_taskbar: bool,
     pub bells: Vec<(u64, Instant)>,
 }
@@ -108,6 +109,7 @@ struct State {
     rows: VecDeque<Notice>,
     wake_pending: bool,
     watches_changed: bool,
+    activity_changed: bool,
 }
 
 /// Window-wide, independently acknowledged view of the pane event journals.
@@ -481,6 +483,12 @@ impl Inbox {
         self.wake_ui(state);
     }
 
+    pub(super) fn activity_changed(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.activity_changed = true;
+        self.wake_ui(state);
+    }
+
     fn wake_ui(&self, mut state: MutexGuard<'_, State>) {
         if !state.wake_pending {
             state.wake_pending = true;
@@ -497,6 +505,7 @@ impl Inbox {
             return wake;
         }
         wake.watches_changed = std::mem::take(&mut state.watches_changed);
+        wake.activity_changed = std::mem::take(&mut state.activity_changed);
         for item in &mut state.rows {
             match (std::mem::take(&mut item.effect), item.target) {
                 (Effect::FlashTaskbar, _) => wake.flash_taskbar |= item.unread,

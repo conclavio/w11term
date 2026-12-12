@@ -1266,7 +1266,7 @@ impl Events {
             state.progress = progress;
             state.program_status = status;
             if let Some((_, _, inbox)) = &state.inbox {
-                inbox.refresh();
+                inbox.activity_changed();
             }
         }
     }
@@ -2116,11 +2116,15 @@ mod tests {
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert_eq!(inbox.unread_count(), 0);
         assert!(pane.since(0).events.is_empty());
-        inbox.acknowledge_wake();
+        let wake = inbox.acknowledge_wake();
+        assert!(wake.activity_changed);
+        assert!(!wake.watches_changed);
         pane.set_terminal_activity(Progress::Percentage(100), None);
+        assert!(!inbox.acknowledge_wake().activity_changed);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         pane.set_terminal_activity(Progress::None, None);
         assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert!(inbox.acknowledge_wake().activity_changed);
     }
 
     #[tokio::test]

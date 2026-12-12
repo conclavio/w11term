@@ -92,13 +92,34 @@ try {
     Set-SshProgress $right '1;77' "77% $dot palette-ssh"
     Set-SshProgress $right '0' 'palette-ssh'
     Set-SshReport $left '7501;state=working:progress=24' "24% $dot palette-ssh"
+    Open-PickerQuery 'is:waiting'
+    $null = Wait-Until 'working panes are absent from the waiting list' {
+        @(Get-PickerRows).Count -eq 0 -and (Find-Element 'No matching panes')
+    }
     Set-SshReport $right '7501;state=blocked:kind=permission:msg=Q29udGludWU/' "Needs approval $dot palette-ssh"
+    $null = Wait-Until 'new approval appears in the open picker without the remote message' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0].Contains('Needs approval') -and
+            $rows[0].Contains('Tab 1 / pane 2') -and !$rows[0].Contains('Continue?')
+    }
     Wait-Activity $left '24%'
     Wait-Activity $right 'Last focused, Needs approval'
     Set-SshReport $left '7501;state=done' "Needs approval $dot palette-ssh"
     Wait-Activity $left 'Done'
     Set-SshReport $right '133;A' "Done $dot palette-ssh"
     Wait-Activity $right 'Last focused'
+    $null = Wait-Until 'the prompt removes the waiting result without closing the picker' {
+        @(Get-PickerRows).Count -eq 0 -and (Find-Element 'No matching panes')
+    }
+    $edit = Wait-PickerEditor 'Find pane' 'status cleared'
+    $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('is:done Tab 1')
+    $null = Wait-Until 'the other pane reports completion' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0].Contains('Done') -and $rows[0].Contains('Tab 1 / pane 1')
+    }
+    Press-Key 27
+    $null = Wait-Until 'picker closed' { !(Find-Element 'Find pane' ([System.Windows.Automation.ControlType]::Edit)) }
+    Wait-Focus $local
     Set-SshProgress $left '1;99' "Done $dot palette-ssh"
     Set-SshReport $left '7501;state=clear' 'palette-ssh'
     Wait-Activity $left ''

@@ -116,9 +116,9 @@ impl Indicators<'_> {
     ) {
         if self.state.visible()
             && self.state.expanded.borrow().contains(&group)
-            && let Some(label) = taskbar::pane_activity(progress, program)
+            && let Some(activity) = taskbar::pane_activity(progress, program)
         {
-            self.activity.insert(pane, label);
+            self.activity.insert(pane, activity.label);
         }
     }
 }

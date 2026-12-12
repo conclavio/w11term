@@ -2963,6 +2963,22 @@ try {
         Expect-Focus $origin $anchor.id 'Preview leaves focus on the original PowerShell pane'
         $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','-live/')
         Wait-RemotePreview $origin 'preview-before-live/' $newOwner
+        $filter = (Wait-PickerEditor 'Find pane' 'progress search in sibling window').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $filter.SetValue("is:paused Window $newOwner")
+        $null = Wait-Until 'no progress yet in the minimized sibling' {
+            @(Get-PickerRows).Count -eq 0 -and (Find-Here $origin 'No matching panes')
+        }
+        $report = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$([char]27)]9;4;4;17$([char]7)"))
+        $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','--base64',$report)
+        $null = Wait-Until 'the sibling progress report reaches the original window' {
+            $rows = @(Get-PickerRows)
+            $rows.Count -eq 1 -and $rows[0].Contains('Paused 17%') -and $rows[0].Contains("Window $newOwner")
+        }
+        $clear = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$([char]27)]9;4;0$([char]7)"))
+        $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','--base64',$clear)
+        $null = Wait-Until 'the sibling clearing its progress removes the match' {
+            @(Get-PickerRows).Count -eq 0 -and (Find-Here $origin 'No matching panes')
+        }
         $current = Control @('get-text','--pane',"$($ssh.id)")
         if ($current.cols -ne $grid.cols -or $current.rows -ne $grid.rows -or
             ![TabFixtureWindows]::IsIconic($destination)) { throw 'Preview changed the hidden pane or its window' }

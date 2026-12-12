@@ -195,6 +195,7 @@ fn preview_summary(frame: &Snapshot) -> String {
 struct Choice {
     read_only: bool,
     watches: PaneWatches,
+    activity: Option<taskbar::Activity>,
     pane: u64,
     group: TabId,
     pane_name: Option<String>,
@@ -275,6 +276,9 @@ impl Choice {
             fields.push("Read-only");
         }
         fields.extend(self.watch_labels());
+        if let Some(activity) = &self.activity {
+            fields.push(&activity.label);
+        }
         for text in self
             .directory
             .iter()
@@ -320,6 +324,9 @@ impl PreviewSource {
 
 pub(super) struct SearchPane {
     choice: Choice,
+    // Like the frame store, this is shared for the lifetime of the pane.
+    // Only explicit status searches need to read it.
+    events: w11term::events::Events,
     source: PreviewSource,
     directory_source: Option<directory_split::DirectorySource>,
 }
@@ -373,6 +380,10 @@ impl SearchPane {
         query: &PaneQuery,
     ) -> Choice {
         let mut row = self.choice.clone();
+        if query.status.is_some() {
+            let (progress, program) = self.events.terminal_activity();
+            row.activity = taskbar::pane_activity(progress, program.as_deref());
+        }
         row.window = window;
         row.window_name = window_name.cloned();
         let frame = self.source.frames.load();
@@ -451,8 +462,44 @@ impl Mode {
     }
 }
 
+#[derive(Clone, Copy)]
+enum StatusFilter {
+    Any,
+    Kind(taskbar::ActivityKind),
+}
+
+impl StatusFilter {
+    fn parse(mode: Mode, text: &str) -> Option<(Self, &str)> {
+        use taskbar::ActivityKind::*;
+        if !matches!(mode, Mode::Focus | Mode::Destination { .. }) {
+            return None;
+        }
+        let text = text.trim_start();
+        let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        [
+            ("has:status", Self::Any),
+            ("is:waiting", Self::Kind(Waiting)),
+            ("is:working", Self::Kind(Working)),
+            ("is:paused", Self::Kind(Paused)),
+            ("is:error", Self::Kind(Error)),
+            ("is:done", Self::Kind(Done)),
+        ]
+        .into_iter()
+        .find(|(term, _)| word.eq_ignore_ascii_case(term))
+        .map(|(_, filter)| (filter, rest.trim_start()))
+    }
+
+    fn matches(self, activity: &taskbar::Activity) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Kind(kind) => activity.kind == kind,
+        }
+    }
+}
+
 struct PaneQuery {
     watched: bool,
+    status: Option<StatusFilter>,
     positions: command_palette::query::Positions,
     needle: String,
     terms: Option<command_palette::query::Query>,
@@ -496,10 +543,17 @@ impl PaneQuery {
         current_login_terms(text)
     }
 
+    fn uses_activity(mode: Mode, text: &str) -> bool {
+        let text = Self::on_current_login(mode, text).unwrap_or(text);
+        StatusFilter::parse(mode, Self::watch_terms(mode, text).unwrap_or(text)).is_some()
+    }
+
     fn new(mode: Mode, text: &str) -> Option<Self> {
         use command_palette::query::{Positions, Query, SearchLevel};
         let watches = Self::watch_terms(mode, text);
         let text = watches.unwrap_or(text);
+        let status = StatusFilter::parse(mode, text);
+        let text = status.map_or(text, |(_, rest)| rest);
         let (positions, needle, terms) = match mode {
             Mode::Focus | Mode::Destination { .. } => {
                 let (positions, needle, terms) = Query::by_position(text, SearchLevel::Pane)?;
@@ -519,6 +573,7 @@ impl PaneQuery {
         };
         Some(Self {
             watched: watches.is_some(),
+            status: status.map(|(filter, _)| filter),
             positions,
             needle,
             terms,
@@ -728,6 +783,11 @@ impl Picker {
                 if query.watched && choice.watches == PaneWatches::default() {
                     return None;
                 }
+                if let Some(filter) = query.status
+                    && !filter.matches(choice.activity.as_ref()?)
+                {
+                    return None;
+                }
                 if query
                     .positions
                     .tab
@@ -753,6 +813,12 @@ impl Picker {
                                     .watch_labels()
                                     .filter(|_| query.watched)
                                     .map(|label| (label, false)),
+                            )
+                            .chain(
+                                choice
+                                    .activity
+                                    .iter()
+                                    .map(|activity| (activity.label.as_str(), false)),
                             )
                             .chain([
                                 (choice.destination.as_str(), false),
@@ -952,13 +1018,13 @@ impl Picker {
             (
                 "destination pane",
                 "Destination pane search syntax",
-                "Start with ssh:here for this login or is:watched for active alerts. Try Window 2 Tab 3 Pane 1.",
+                "Try ssh:here for this login, is:watched for alerts, has:status for progress or is:waiting for input. Add Window 2 Tab 3 Pane 1.",
             )
         } else {
             (
                 "pane",
                 "Pane search syntax",
-                "Start with ssh:here for this login or is:watched for active alerts. Try Window 2 Tab 3 Pane 1.",
+                "Try ssh:here for this login, is:watched for alerts, has:status for progress or is:waiting for input. Add Window 2 Tab 3 Pane 1.",
             )
         };
         let help_button = command_palette::search_help_button(
@@ -1201,7 +1267,9 @@ impl TerminalApp {
                             source_label(&live.source)
                         };
                         choices.push(SearchPane {
+                            events: live.session.events.clone(),
                             choice: Choice {
+                                activity: None,
                                 read_only: live.read_only.get(),
                                 watches: if roster.is_none() {
                                     live.session.events.pane_watches()
@@ -1435,6 +1503,16 @@ impl TerminalApp {
             }
             Some(SearchScope::Panes) => self.refresh_window_pane_search(ctx),
             None => {}
+        }
+    }
+
+    pub(super) fn refresh_activity_search(&mut self, ctx: &ComponentContext<Self>) {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| PaneQuery::uses_activity(picker.mode, &picker.query))
+        {
+            self.refresh_window_pane_search(ctx);
         }
     }
 
@@ -2713,6 +2791,7 @@ impl TerminalApp {
             picker.open_panes.is_some()
                 || PaneQuery::on_current_login(picker.mode, &picker.query).is_some()
                 || PaneQuery::watch_terms(picker.mode, &picker.query).is_some()
+                || PaneQuery::uses_activity(picker.mode, &picker.query)
                 || picker
                     .matches
                     .iter()
@@ -2904,6 +2983,7 @@ mod tests {
         Choice {
             read_only: false,
             watches: PaneWatches::default(),
+            activity: None,
             pane,
             group: pane,
             pane_name: None,
@@ -2962,6 +3042,52 @@ mod tests {
         }
         assert_eq!(scope(Mode::HostRoster(1), "ssh:here"), None);
         assert_eq!(scope(Mode::Text, "ssh:here"), None);
+    }
+
+    #[test]
+    fn program_filters_use_live_state_and_preserve_search_scopes() {
+        use taskbar::ActivityKind::*;
+        let plain = row(1, "is:waiting Needs approval", "test", "admin@ops");
+        let mut choices = vec![plain];
+        for (kind, label) in [
+            (Waiting, "Needs approval"),
+            (Working, "31%"),
+            (Paused, "Paused 68%"),
+            (Error, "Error 42%"),
+            (Done, "Done"),
+        ] {
+            let mut pane = row(choices.len() as u64 + 1, "Build", "west", "ops@dev");
+            pane.tab_number = 2;
+            pane.activity = Some(taskbar::Activity {
+                kind,
+                label: label.into(),
+            });
+            choices.push(pane);
+        }
+        choices[1].watches.matching_line = true;
+        let ids = |text| {
+            Picker::filter(choices.clone(), &PaneQuery::new(Mode::Focus, text).unwrap())
+                .iter()
+                .map(|row| row.pane)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("has:status"), [2, 3, 4, 5, 6]);
+        assert_eq!(ids(" IS:WAITING Tab 2 west approval"), [2]);
+        assert_eq!(ids("is:watched is:waiting"), [2]);
+        assert_eq!(ids("has:status 31%"), [3]);
+        assert_eq!(ids("is:working"), [3]);
+        assert_eq!(ids("is:paused"), [4]);
+        assert_eq!(ids("is:error"), [5]);
+        assert_eq!(ids("is:done"), [6]);
+        assert_eq!(ids("'is:waiting"), [1]);
+        assert!(choices[1].caption().contains("Needs approval"));
+        assert!(PaneQuery::uses_activity(
+            Mode::Destination { source: 5 },
+            "ssh:here is:watched is:working"
+        ));
+        assert!(!PaneQuery::uses_activity(Mode::Focus, "is:waiting-room"));
+        assert!(!PaneQuery::uses_activity(Mode::HostRoster(1), "has:status"));
+        assert!(!PaneQuery::uses_activity(Mode::Text, "is:error"));
     }
 
     #[test]

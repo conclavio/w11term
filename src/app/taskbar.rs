@@ -64,11 +64,44 @@ pub(super) fn program_tab_header(label: &str, status: &ProgramStatus) -> String 
     with_activity(label, program_label(status))
 }
 
-pub(super) fn pane_activity(legacy: Progress, program: Option<&ProgramStatus>) -> Option<String> {
-    match program.filter(|status| prefer_program(status, legacy)) {
-        Some(status) => program_label(status),
-        None => progress_label(legacy),
-    }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ActivityKind {
+    Waiting,
+    Working,
+    Paused,
+    Error,
+    Done,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct Activity {
+    pub(super) kind: ActivityKind,
+    pub(super) label: String,
+}
+
+pub(super) fn pane_activity(legacy: Progress, program: Option<&ProgramStatus>) -> Option<Activity> {
+    let (kind, label) = match program.filter(|status| prefer_program(status, legacy)) {
+        Some(status) => {
+            let kind = match status.state {
+                ProgramState::Idle => return None,
+                ProgramState::Working => ActivityKind::Working,
+                ProgramState::Done => ActivityKind::Done,
+                ProgramState::Error => ActivityKind::Error,
+                ProgramState::Blocked => ActivityKind::Waiting,
+            };
+            (kind, program_label(status)?)
+        }
+        None => {
+            let kind = match legacy {
+                Progress::None => return None,
+                Progress::Percentage(_) | Progress::Indeterminate => ActivityKind::Working,
+                Progress::Error(_) => ActivityKind::Error,
+                Progress::Paused(_) => ActivityKind::Paused,
+            };
+            (kind, progress_label(legacy)?)
+        }
+    };
+    Some(Activity { kind, label })
 }
 
 fn program_label(status: &ProgramStatus) -> Option<String> {
@@ -199,12 +232,18 @@ mod tests {
         assert!(prefer_program(&status, Percentage(20)));
         assert!(!prefer_program(&status, Error(23)));
         assert_eq!(
-            pane_activity(Percentage(20), Some(&status)).as_deref(),
-            Some("Needs approval 31%")
+            pane_activity(Percentage(20), Some(&status)),
+            Some(Activity {
+                kind: ActivityKind::Waiting,
+                label: "Needs approval 31%".into()
+            })
         );
         assert_eq!(
-            pane_activity(Error(23), Some(&status)).as_deref(),
-            Some("Error 23%")
+            pane_activity(Error(23), Some(&status)),
+            Some(Activity {
+                kind: ActivityKind::Error,
+                label: "Error 23%".into()
+            })
         );
         assert_eq!(pane_activity(None, Option::None), Option::None);
         assert_eq!(
