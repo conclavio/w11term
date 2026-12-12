@@ -114,7 +114,11 @@ impl Review {
                     title.into(),
                     detail,
                     "Discard and close".into(),
-                    (single.drafts.len() == 1).then_some("Resume draft"),
+                    Some(if single.drafts.len() == 1 {
+                        "Resume draft"
+                    } else {
+                        "Find drafts"
+                    }),
                 )
             }
         };
@@ -218,6 +222,9 @@ impl TerminalApp {
                     (ContentDialogResult::Primary, &[(id, serial)]) => {
                         self.resume_sftp_draft(id, serial, context);
                     }
+                    (ContentDialogResult::Primary, drafts) => {
+                        self.find_reviewed_drafts(drafts, context);
+                    }
                     (ContentDialogResult::Secondary, _) => single.close(self, context),
                     _ => {}
                 }
@@ -267,6 +274,21 @@ mod tests {
         *tabs.get_mut(ssh).unwrap() = Some(9);
         tabs.insert(None);
         assert!(!window.still_matches(&tabs, |draft| *draft));
+    }
+
+    #[test]
+    fn draft_search_targets_only_the_editors_named_in_the_close_request() {
+        let mut tabs = Tabs::default();
+        let unrelated = tabs.insert(Some(8));
+        let first = tabs.insert(Some(8));
+        let second = tabs.split(first, Some(8), Axis::Columns).unwrap();
+        let local = tabs.split(second, None, Axis::Rows).unwrap();
+        let tab = Single::capture(&tabs, local, Target::Tab, |draft| *draft).unwrap();
+        assert_eq!(tab.drafts, [(first, 8), (second, 8)]);
+        *tabs.get_mut(unrelated).unwrap() = Some(9);
+        assert!(tab.still_matches(&tabs, |draft| *draft));
+        *tabs.get_mut(second).unwrap() = Some(9);
+        assert!(!tab.still_matches(&tabs, |draft| *draft));
     }
 
     #[test]

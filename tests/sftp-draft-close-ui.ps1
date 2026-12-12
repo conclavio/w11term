@@ -68,6 +68,41 @@ try {
     Invoke-Button (Wait-Until 'stash again' { Find-Element 'Close editor' $button })
     Run-PaletteAfterDialog 'SFTP files'
     $null = Wait-Until 'file drawer closed again' { !(Find-Element 'Resume draft' $button) }
+
+    # Same profile and independent editor serials. Choose the correct pane.
+    $second = (Control @('open','--profile','palette-ssh','--activate')).pane
+    Wait-Focus $second
+    Wait-Text $second 'src/trace.rs'
+    Run-Palette 'Open files here'
+    Invoke-SftpFolderAction ('New text file' + [char]0x2026)
+    (Wait-Filename).SetValue('second.txt')
+    Invoke-Button (Wait-Until 'stash second file' { Find-Element 'Close editor' $button })
+    Run-PaletteAfterDialog 'SFTP files'
+    $null = Wait-Until 'second drawer closed' { !(Find-Element 'Resume draft' $button) }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    $firstRow = "Resume SFTP draft" + $sep + 'still-editing.txt' + $sep + 'palette-ssh' + $sep + "pane $($ssh.id)"
+    $secondRow = "Resume SFTP draft" + $sep + 'second.txt' + $sep + 'palette-ssh' + $sep + "pane $second"
+    foreach ($cancel in $true, $false) {
+        $null = Request-FixtureClose
+        Invoke-Button (Wait-Until 'choose which draft to resume' { Find-Element 'Find drafts' $button -Visible })
+        $field = Wait-PickerEditor 'Search unsaved SFTP drafts' 'review the closing editors'
+        $null = Wait-Until 'both pending files' { (Find-Element $firstRow $button) -and (Find-Element $secondRow $button) }
+        if ($cancel) {
+            Press-Key 27
+            $null = Wait-Until 'draft search cancelled' { !(Find-Element $firstRow $button) }
+            Wait-Focus $local
+        } else {
+            $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('second.txt')
+            $null = Wait-Until 'filtered to the second file' { !(Find-Element $firstRow $button) }
+            Invoke-PaletteResult $secondRow -Enter
+            Wait-Focus $second
+            if ((Wait-Filename).Current.Value -cne 'second.txt') { throw 'Wrong editor after draft search' }
+        }
+    }
+    Invoke-Button (Wait-Until 'stash second file again' { Find-Element 'Close editor' $button })
+    Run-PaletteAfterDialog 'SFTP files'
+    $null = Wait-Until 'second drawer closed again' { !(Find-Element 'Resume draft' $button) }
     Invoke-Button (Request-FixtureClose)
     if (!$app.WaitForExit(10000)) { throw 'Confirmed window close did not exit' }
     if ($app.ExitCode -ne 0) { throw "Confirmed window close exited with code [$($app.ExitCode)]" }

@@ -53,6 +53,7 @@ pub(super) enum Search {
     Windows,
     Workspaces,
     ClosedTabs,
+    ReviewedDrafts,
     ClosedPanes,
     CommandHistory,
     RunningCommands,
@@ -91,6 +92,7 @@ impl Search {
                 | Self::Windows
                 | Self::Workspaces
                 | Self::ClosedTabs
+                | Self::ReviewedDrafts
                 | Self::ClosedPanes
                 | Self::CommandHistory
                 | Self::Bookmarks(..)
@@ -125,6 +127,7 @@ impl Search {
             Self::Windows => "Search windows",
             Self::Workspaces => "Search workspaces",
             Self::ClosedTabs => "Search closed tabs",
+            Self::ReviewedDrafts => "Search unsaved SFTP drafts",
             Self::ClosedPanes => "Search closed panes",
             Self::CommandHistory => "Search commands across panes",
             Self::RunningCommands => "Search running commands",
@@ -188,6 +191,7 @@ impl Search {
             Self::Workspaces => "No matching workspaces",
             Self::ClosedTabs if query.trim().is_empty() => "No recently closed tab layouts",
             Self::ClosedTabs => "No matching closed tabs",
+            Self::ReviewedDrafts => "No matching unsaved SFTP drafts",
             Self::ClosedPanes if query.trim().is_empty() => "No recently closed split panes",
             Self::ClosedPanes => "No matching closed panes",
             Self::CommandHistory if query.trim().is_empty() => {
@@ -1243,19 +1247,12 @@ impl TerminalApp {
             enabled: self.can_open_window_dialog(),
         });
         if self.can_open_window_dialog() {
-            rows.extend(self.tabs.entries().iter().filter_map(|entry| {
-                let Page::Terminal(tab) = &entry.value.page else {
-                    return None;
-                };
-                let (serial, name) = tab.files.stashed_draft()?;
-                Some(Row::sftp_draft(
-                    entry.id,
-                    serial,
-                    tab.session.pane_id,
-                    &entry.value.label,
-                    name,
-                ))
-            }));
+            rows.extend(
+                self.tabs
+                    .entries()
+                    .iter()
+                    .filter_map(|entry| entry.value.stashed_draft_row(entry.id, None)),
+            );
         }
         rows.push(Row {
             id: CommandId::OpenSavedFileComparison,
@@ -1949,6 +1946,35 @@ impl TerminalApp {
     }
 }
 
+impl AppTab {
+    fn stashed_draft_row(&self, id: TabId, expected: Option<u64>) -> Option<Row> {
+        let Page::Terminal(tab) = &self.page else {
+            return None;
+        };
+        let (serial, name) = tab.files.stashed_draft()?;
+        if expected.is_some_and(|expected| expected != serial) {
+            return None;
+        }
+        Some(Row::sftp_draft(
+            id,
+            serial,
+            tab.session.pane_id,
+            &self.label,
+            name,
+        ))
+    }
+}
+
+impl TerminalApp {
+    pub(super) fn reviewed_draft_rows(&self, drafts: &[(TabId, u64)], query: &str) -> Vec<Row> {
+        let rows = drafts
+            .iter()
+            .filter_map(|&(id, serial)| self.tabs.get(id)?.stashed_draft_row(id, Some(serial)))
+            .collect();
+        filter_commands(rows, query)
+    }
+}
+
 pub(super) fn search_help(height: f64, mode: Search) -> View {
     let (heading, tips) = match mode {
         Search::Profiles(_) => (
@@ -1989,6 +2015,16 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "^ops matches the start of a name. :2222$ matches the SSH port.",
                 "!scratch excludes a term. build | logs matches either term.",
                 "Combine a pane name with a tab title, profile or SSH address.",
+            ],
+        ),
+        Search::ReviewedDrafts => (
+            "Unsaved SFTP drafts",
+            [
+                "Only drafts affected by the close request appear here.",
+                "Search by filename, profile or pane number.",
+                "'conf matches a literal substring. !test excludes a term.",
+                "Enter resumes the selected file without saving it.",
+                "Esc returns to the current tab. All panes remain open.",
             ],
         ),
         Search::ClosedTabs => (
@@ -2359,6 +2395,7 @@ pub(super) fn view(
             | Search::Windows
             | Search::Workspaces
             | Search::ClosedTabs
+            | Search::ReviewedDrafts
             | Search::ClosedPanes
             | Search::CommandHistory
             | Search::RunningCommands
