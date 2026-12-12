@@ -508,6 +508,27 @@ function Test-ProfileInNewWindow {
 
     Use-Window $origin
     Expect-Focus $origin $ssh.id 'Each new-window launch keeps the source selection'
+    Send-Line $local.id 'Write-Output ("fresh-" + "window/")'
+    Expect-Text $local.id 'fresh-window/'
+    Press-Key 0x73
+    $field = Wait-PickerEditor 'Find in all panes' 'search outside the source SSH login'
+    $field.GetCurrentPattern($value).SetValue('fresh-window/')
+    $null = Wait-Until 'both the sibling PowerShell and SSH windows match' {
+        @(Get-PickerRows).Count -eq 2
+    }
+    Select-NativeComboItem 'Pane search scope' 'This profile' -Close
+    $null = Wait-Until 'profile search isolates the other independent SSH login' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like "Pane $($remote.id) *fresh-window/*"
+    }
+    Press-Key 13
+    Expect-Focus $remoteWindow $remote.id 'Open the exact cross-window profile match'
+    $window = $remoteWindow
+    $null = Wait-PickerEditor 'Find in scrollback' 'destination search after a profile match'
+    Press-Key 27
+    $null = Wait-Until 'close the destination search' { !(Find-Here $remoteWindow 'Find in scrollback') }
+    Use-Window $origin
+    $window = $origin
     $original = (Control @('list')).sessions | Where-Object id -eq $ssh.id
     if ($original.tab_id -ne $ssh.tab_id -or $original.window_id -ne $ssh.window_id -or
         $original.connection_generation -ne $ssh.connection_generation -or

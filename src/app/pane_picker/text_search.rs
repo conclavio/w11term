@@ -20,29 +20,52 @@ pub enum Scope {
     Window,
     Tab,
     Login,
+    Profile,
 }
 
-const SCOPES: [(Scope, &str); 4] = [
+const SCOPES: [(Scope, &str); 5] = [
     (Scope::All, "All windows"),
     (Scope::Window, "This window"),
     (Scope::Tab, "This tab"),
     (Scope::Login, "This SSH login"),
+    (Scope::Profile, "This profile"),
 ];
 
 impl Scope {
-    fn options(self, app: &TerminalApp) -> &'static [(Scope, &'static str)] {
-        if self == Self::Login
-            || matches!(app.tabs.active().map(|t| &t.page), Some(Page::Terminal(t)) if matches!(t.source, Source::Ssh(_)))
-        {
-            &SCOPES
-        } else {
-            &SCOPES[..SCOPES.len() - 1]
-        }
+    fn options(self, app: &TerminalApp) -> Vec<(Scope, &'static str)> {
+        let tab = app.tabs.active();
+        let ssh = matches!(tab.map(|t| &t.page), Some(Page::Terminal(t)) if matches!(t.source, Source::Ssh(_)));
+        self.available(ssh, tab.and_then(AppTab::profile_name).is_some())
     }
 
-    fn index(self) -> usize {
-        SCOPES.iter().position(|&(scope, _)| scope == self).unwrap()
+    fn available(self, ssh: bool, named: bool) -> Vec<(Scope, &'static str)> {
+        // Keep an unavailable scope selected until the user changes it.
+        // Removing a profile must never silently widen a search.
+        SCOPES
+            .into_iter()
+            .filter(|&(scope, _)| match scope {
+                Self::Login => ssh || self == scope,
+                Self::Profile => named || self == scope,
+                _ => true,
+            })
+            .collect()
     }
+
+    fn index(self, options: &[(Self, &str)]) -> usize {
+        options
+            .iter()
+            .position(|&(scope, _)| scope == self)
+            .unwrap()
+    }
+}
+
+fn live_profile_key(live: &LiveTab) -> Option<(&str, Option<String>)> {
+    let name = live.profile_name.as_deref()?;
+    let endpoint = match &live.source {
+        Source::Ssh(ssh) => Some(profile_query::address(ssh)),
+        _ => None,
+    };
+    Some((name, endpoint))
 }
 
 // Keep only a receiver for the original transport. A login that replaces it
@@ -52,6 +75,10 @@ enum SearchRange {
     All,
     Window,
     Tab(TabId),
+    Profile {
+        name: String,
+        endpoint: Option<String>,
+    },
     Login {
         origin: u64,
         members: watch::Receiver<Arc<SshTransport>>,
@@ -59,11 +86,20 @@ enum SearchRange {
 }
 
 impl SearchRange {
-    fn includes(&self, pane: u64, local: bool, group: TabId) -> bool {
+    fn includes(
+        &self,
+        pane: u64,
+        local: bool,
+        group: TabId,
+        profile: Option<(&str, Option<&str>)>,
+    ) -> bool {
         match self {
             Self::All => true,
             Self::Window => local,
             Self::Tab(active) => local && group == *active,
+            Self::Profile { name, endpoint } => {
+                profile == Some((name.as_str(), endpoint.as_deref()))
+            }
             Self::Login { .. } => self.login_includes(pane),
         }
     }
@@ -452,7 +488,7 @@ impl Picker {
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .is_enabled(!self.text.revealing)
             .items_source(scopes.iter().map(|&(_, label)| label))
-            .selected_index(Some(self.text.scope.index()))
+            .selected_index(Some(self.text.scope.index(&scopes)))
             .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                 index
                     .and_then(|i| scopes.get(i))
@@ -652,7 +688,7 @@ impl TerminalApp {
             return;
         };
         let scopes = picker.text.scope.options(self);
-        let next = scopes[(picker.text.scope.index() + 1) % scopes.len()].0;
+        let next = scopes[(picker.text.scope.index(&scopes) + 1) % scopes.len()].0;
         self.pane_text_action(Action::Scope(picker.text.instance, next), ctx);
     }
 
@@ -839,6 +875,23 @@ impl TerminalApp {
                         };
                         SearchRange::Tab(group)
                     }
+                    Scope::Profile => {
+                        let Some((name, endpoint)) =
+                            self.tabs.active().and_then(|tab| match &tab.page {
+                                Page::Terminal(live) => live_profile_key(live),
+                                _ => None,
+                            })
+                        else {
+                            picker.text.status =
+                                "The active pane has no profile. Choose another scope.".into();
+                            self.announce_text_selection();
+                            return;
+                        };
+                        SearchRange::Profile {
+                            name: name.to_owned(),
+                            endpoint,
+                        }
+                    }
                     Scope::Login => {
                         let Some((origin, members)) = self.tabs.active().and_then(|tab| {
                             let Page::Terminal(live) = &tab.page else {
@@ -863,7 +916,12 @@ impl TerminalApp {
                     .into_iter()
                     // Exclude unrelated panes before sending any scrollback scans.
                     .filter(|choice| {
-                        range.includes(choice.pane, choice.window.is_none(), choice.group)
+                        range.includes(
+                            choice.pane,
+                            choice.window.is_none(),
+                            choice.group,
+                            choice.profile_key(),
+                        )
                     })
                     .enumerate()
                     .filter_map(|(order, choice)| {
@@ -1175,9 +1233,16 @@ impl TerminalApp {
         local: bool,
     ) -> Option<(TabId, &LiveTab)> {
         let (id, live) = self.search_target(pane)?;
-        // A split can move to another tab while a result is on screen.
+        // Splits can move and profiles can be renamed while a result is on screen.
+        let key = live_profile_key(live);
         range
-            .includes(pane, local, self.tabs.group_id(id)?)
+            .includes(
+                pane,
+                local,
+                self.tabs.group_id(id)?,
+                key.as_ref()
+                    .map(|(name, endpoint)| (*name, endpoint.as_deref())),
+            )
             .then_some((id, live))
     }
 
@@ -1262,13 +1327,45 @@ mod tests {
         ] {
             assert_eq!(
                 [
-                    range.includes(7, true, 4),
-                    range.includes(7, true, 5),
-                    range.includes(7, false, 4),
+                    range.includes(7, true, 4, None),
+                    range.includes(7, true, 5, None),
+                    range.includes(7, false, 4, None),
                 ],
                 expected
             );
         }
+    }
+
+    #[test]
+    fn profile_scope_requires_a_matching_name_backend_and_ssh_address() {
+        let range = SearchRange::Profile {
+            name: "Prod | SSH".into(),
+            endpoint: Some("qa@host:22".into()),
+        };
+        for local in [true, false] {
+            let accepts = |key| range.includes(8, local, 7, key);
+            assert!(accepts(Some(("Prod | SSH", Some("qa@host:22")))));
+            assert!(!accepts(Some(("Prod", Some("qa@host:22")))));
+            assert!(!accepts(Some(("Prod | SSH", Some("qa@host:2222")))));
+            assert!(!accepts(Some(("Prod | SSH", None))));
+            assert!(!accepts(None));
+        }
+        let local = SearchRange::Profile {
+            name: "pwsh".into(),
+            endpoint: None,
+        };
+        assert!(local.includes(8, false, 2, Some(("pwsh", None))));
+        assert!(!local.includes(8, true, 2, Some(("pwsh", Some("qa@host:22")))));
+    }
+
+    #[test]
+    fn search_scope_order_tracks_the_active_source_and_keeps_the_selected_scope() {
+        assert_eq!(Scope::All.available(false, false), SCOPES[..3]);
+        assert_eq!(Scope::All.available(true, false), SCOPES[..4]);
+        assert_eq!(Scope::All.available(true, true), SCOPES);
+        let local = Scope::All.available(false, true);
+        assert_eq!(Scope::Profile.index(&local), 3);
+        assert_eq!(Scope::Profile.available(false, false), local);
     }
 
     #[test]
@@ -1278,15 +1375,15 @@ mod tests {
             pane_ids: [1, 2].into(),
         }));
         let range = SearchRange::Login { origin: 1, members };
-        assert!(range.includes(2, false, 5));
-        assert!(!range.includes(3, true, 5));
+        assert!(range.includes(2, false, 5, None));
+        assert!(!range.includes(3, true, 5, None));
         tx.send_modify(|login| Arc::make_mut(login).pane_ids = [1, 3].into());
-        assert!(!range.includes(2, true, 5));
+        assert!(!range.includes(2, true, 5, None));
         tx.send_modify(|login| Arc::make_mut(login).pane_ids = [2, 3].into());
-        assert!(!range.includes(2, false, 5));
+        assert!(!range.includes(2, false, 5, None));
         tx.send_modify(|login| Arc::make_mut(login).pane_ids = [1, 2].into());
         drop(tx);
-        assert!(!range.includes(2, true, 5));
+        assert!(!range.includes(2, true, 5, None));
     }
 
     #[tokio::test(start_paused = true)]

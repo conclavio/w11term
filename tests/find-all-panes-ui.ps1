@@ -222,8 +222,8 @@ try {
     (Wait-CheckBox 'Match case in all panes' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
     $null = Find-Edit 'Find in all panes'
     $null = Wait-Results 1
-    Select-NativeComboItem 'Pane search scope' 'This tab' -Close
-    $null = Wait-Until 'the case-sensitive regex still matches only the active tab' {
+    Select-NativeComboItem 'Pane search scope' 'This profile' -Close
+    $null = Wait-Until 'the case-sensitive regex still matches only the active PowerShell profile' {
         $rows = @(Get-PickerRows)
         $rows.Count -eq 1 -and $rows[0] -like "Pane $local *local-only Fleet.Target east*"
     }
