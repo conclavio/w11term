@@ -218,6 +218,29 @@ pub enum FindOption {
     Regex,
 }
 impl LiveTab {
+    fn read_find_selection(
+        &self,
+        selection: w11term::interaction::FindSelection,
+        ctx: &ComponentContext<TerminalApp>,
+        ready: impl FnOnce(Arc<w11term::interaction::FindSelection>, String) -> Message + Send + 'static,
+    ) {
+        let target = Arc::new(selection);
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        if self
+            .session
+            .input
+            .send(Command::FindSelection(target.clone(), reply))
+            .is_ok()
+        {
+            ctx.spawn_background(move |_| {
+                rx.blocking_recv()
+                    .ok()
+                    .flatten()
+                    .map_or(Message::ControlIdle, |seed| ready(target, seed))
+            });
+        }
+    }
+
     fn find_available(&self) -> bool {
         !self.device_busy
             && !self.browsing_sessions()
@@ -2200,26 +2223,27 @@ impl TerminalApp {
                 ),
             )
     }
+    fn find_selection(&self) -> Option<w11term::interaction::FindSelection> {
+        let Page::Terminal(tab) = &self.tabs.active()?.page else {
+            return None;
+        };
+        if tab.find.open || !tab.find_available() {
+            return None;
+        }
+        tab.selection
+            .borrow()
+            .as_ref()?
+            .find_target(&tab.session.frames.load())
+    }
+
     fn find(&mut self, close: bool, direction: Option<isize>, context: &ComponentContext<Self>) {
         let opening = !close
             && direction.is_none()
             && matches!(self.tabs.active(), Some(AppTab { page: Page::Terminal(tab), .. }) if !tab.find.open);
-        if opening && self.request_copy_mode_find(context) {
+        if opening && self.request_copy_mode_find(keyboard_copy::FindTarget::Pane, context) {
             return;
         }
-        let selection = if opening {
-            self.tabs.active().and_then(|entry| {
-                let Page::Terminal(tab) = &entry.page else {
-                    return None;
-                };
-                tab.selection
-                    .borrow()
-                    .as_ref()?
-                    .find_target(&tab.session.frames.load())
-            })
-        } else {
-            None
-        };
+        let selection = opening.then(|| self.find_selection()).flatten();
         self.show_find(close, direction, selection, context);
     }
 
@@ -2264,25 +2288,11 @@ impl TerminalApp {
             let _ = tab.session.input.send(Command::SearchClose);
         } else {
             if let Some(selection) = selection {
-                let target = Arc::new(selection);
-                let (reply, rx) = tokio::sync::oneshot::channel();
-                if tab
-                    .session
-                    .input
-                    .send(Command::FindSelection(target.clone(), reply))
-                    .is_ok()
-                {
-                    let epoch = tab.find.epoch;
-                    let view = self.watch_epoch;
-                    context.spawn_background(move |_| {
-                        rx.blocking_recv()
-                            .ok()
-                            .flatten()
-                            .map_or(Message::ControlIdle, |seed| {
-                                Message::FindSeed(id, epoch, view, target, seed)
-                            })
-                    });
-                }
+                let epoch = tab.find.epoch;
+                let view = self.watch_epoch;
+                tab.read_find_selection(selection, context, move |target, seed| {
+                    Message::FindSeed(id, epoch, view, target, seed)
+                });
             }
             if configure {
                 tab.find.apply(&tab.session);
@@ -5589,6 +5599,9 @@ impl Component for TerminalApp {
                 | Shortcut::FindNext
                 | Shortcut::FindPrevious
                 | Shortcut::FindClose => Message::PaneFind(paste_origin.get(), shortcut),
+                Shortcut::FindAllPanes if paste_origin.get().is_some() => {
+                    Message::PaneFind(paste_origin.get(), shortcut)
+                }
                 Shortcut::SelectAll => Message::SelectAll(paste_origin.get()),
                 Shortcut::RenamePane => tab_title::show_pane(
                     paste_origin.get().map(|origin| (origin.pane, origin.group)),
@@ -8096,6 +8109,9 @@ impl Component for TerminalApp {
                 if Find::same_origin(origin, self.paste_origin()) {
                     self.update(Message::Shortcut(shortcut), context);
                 } else {
+                    if shortcut == Shortcut::FindAllPanes && self.picker.is_none() {
+                        self.keyboard.set_picker(None);
+                    }
                     self.keyboard.set_search(matches!(self.tabs.active(), Some(AppTab { page: Page::Terminal(tab), .. }) if tab.find.open && tab.find_available()));
                 }
             }

@@ -1997,6 +1997,19 @@ impl TerminalApp {
     }
 
     pub(super) fn open_text_picker(&mut self, ctx: &ComponentContext<Self>) {
+        if self.picker.is_some()
+            || self.request_copy_mode_find(keyboard_copy::FindTarget::AllPanes, ctx)
+        {
+            return;
+        }
+        self.show_text_picker(self.find_selection(), ctx);
+    }
+
+    pub(super) fn show_text_picker(
+        &mut self,
+        selection: Option<w11term::interaction::FindSelection>,
+        ctx: &ComponentContext<Self>,
+    ) {
         if self.picker.is_some() {
             return;
         }
@@ -2015,6 +2028,8 @@ impl TerminalApp {
             // A menu can return focus to its owner after the picker mounts.
             // Retry only while the initial text has not been edited.
             self.picker.as_mut().unwrap().text.seeded = true;
+        } else if let Some(selection) = selection {
+            self.seed_text_picker_from_selection(selection, ctx);
         }
     }
 

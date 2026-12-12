@@ -81,6 +81,12 @@ impl SearchRange {
 
 pub enum Action {
     Edit(u64, String),
+    Selection(
+        u64,
+        clipboard_paste::Origin,
+        Arc<w11term::interaction::FindSelection>,
+        String,
+    ),
     Option(u64, FindOption, bool),
     Scope(u64, Scope),
     Start(u64),
@@ -288,6 +294,11 @@ impl Default for Results {
 }
 
 impl Results {
+    fn can_seed_selection(&self) -> bool {
+        // Even typing and then deleting the entire query supersedes the selection.
+        self.epoch == self.instance && !self.revealing
+    }
+
     pub(super) fn inherit_open_find(&mut self, find: &Find) -> Option<String> {
         if !find.open {
             return None;
@@ -503,6 +514,26 @@ impl Picker {
 }
 
 impl TerminalApp {
+    pub(super) fn seed_text_picker_from_selection(
+        &self,
+        selection: w11term::interaction::FindSelection,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(picker) = self.picker.as_ref().filter(|p| p.mode == Mode::Text) else {
+            return;
+        };
+        let Some(origin) = self.paste_origin() else {
+            return;
+        };
+        let Some(Page::Terminal(tab)) = self.tabs.active().map(|t| &t.page) else {
+            return;
+        };
+        let epoch = picker.text.epoch;
+        tab.read_find_selection(selection, ctx, move |target, seed| {
+            Message::PaneText(Action::Selection(epoch, origin, target, seed))
+        });
+    }
+
     pub(in crate::app) fn cycle_text_scope(&mut self, ctx: &ComponentContext<Self>) {
         let Some(picker) = self.picker.as_ref().filter(|p| p.mode == Mode::Text) else {
             return;
@@ -602,7 +633,8 @@ impl TerminalApp {
             Action::Edit(instance, _)
             | Action::Option(instance, ..)
             | Action::Scope(instance, _) => *instance == picker.text.instance,
-            Action::Start(e)
+            Action::Selection(e, ..)
+            | Action::Start(e)
             | Action::Invalid(e, _)
             | Action::Refresh(e)
             | Action::Unavailable(e)
@@ -615,6 +647,18 @@ impl TerminalApp {
             return;
         }
         match action {
+            Action::Selection(_, origin, target, seed) => {
+                if picker.text.can_seed_selection()
+                    && self.paste_origin() == Some(origin)
+                    && let Some(Page::Terminal(tab)) = self.tabs.active().map(|t| &t.page)
+                    && tab.find_available()
+                    && target.current(&tab.session.frames.load())
+                {
+                    // A terminal selection is literal, independent of the closed Find bar.
+                    self.edit_text_query(seed, ctx);
+                    self.picker.as_mut().unwrap().text.seeded = true;
+                }
+            }
             Action::Edit(_, query) => {
                 if query != picker.query {
                     self.edit_text_query(query, ctx);
@@ -1014,6 +1058,17 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_selection_cannot_replace_an_edit_a_clear_or_a_new_scope() {
+        let mut search = Results::default();
+        assert!(search.can_seed_selection());
+        search.revealing = true;
+        assert!(!search.can_seed_selection());
+        search.revealing = false;
+        search.epoch = NEXT_QUERY.fetch_add(1, Ordering::Relaxed);
+        assert!(!search.can_seed_selection());
+    }
 
     #[test]
     fn widening_find_uses_only_visible_options_and_the_latest_edit() {
