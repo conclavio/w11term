@@ -148,7 +148,7 @@ pub enum Action {
     SaveBookmarks(BookmarkSaveKind),
     CopyEntry,
     Bookmark(bookmarks::Action),
-    PauseFollow,
+    PauseFollow(Arc<()>, Option<usize>),
     PauseOnMatch(Arc<()>),
     FilterLive(Arc<()>),
     HideMatches(Arc<()>, bool),
@@ -663,6 +663,11 @@ impl Document {
     }
 
     fn show_line(&mut self, line: usize, ctx: &ComponentContext<TerminalApp>) {
+        if let Some(filter) = self.live_filter() {
+            self.paused_hit = filter
+                .focus(self.snapshot.first + line)
+                .map(|hit| Hit { line, ..hit });
+        }
         self.pause_follow();
         self.selected_line = Some(line);
         self.show_page(line.saturating_sub(log_text::LINE_CONTEXT), ctx);
@@ -708,8 +713,30 @@ impl Document {
         if !self.matches_visit(visit) {
             return;
         }
-        if matches!(action, Action::PauseFollow) {
-            self.pause_follow();
+        if let Action::PauseFollow(ticket, anchor) = action {
+            if self
+                .follow
+                .as_ref()
+                .is_some_and(|follow| Arc::ptr_eq(&ticket, &follow.query_ticket))
+            {
+                if let Some(number) = anchor {
+                    // Use the original row the user saw when they clicked,
+                    // even if a newer page was published before dispatch.
+                    match log_text::original_line_index(
+                        number.checked_add(1),
+                        self.snapshot.first,
+                        self.snapshot.len(),
+                    ) {
+                        Ok(line) => self.show_line(line, ctx),
+                        Err(_) => {
+                            self.error =
+                                Some("That line has left the live log. Still following.".into())
+                        }
+                    }
+                } else {
+                    self.pause_follow();
+                }
+            }
             return;
         }
         if let Action::Filtered(ticket, result) = action {
@@ -1005,8 +1032,15 @@ impl Document {
     }
 
     pub(super) fn follow_button(&self, available: bool, ctx: &ViewContext<TerminalApp>) -> View {
-        let (name, glyph, action) = if self.follow.is_some() {
-            ("Pause follow", "\u{e769}", Action::PauseFollow)
+        let anchor = self
+            .live_filter()
+            .and_then(live_filter::Filter::last_visible);
+        let (name, glyph, action) = if let Some(follow) = &self.follow {
+            (
+                "Pause follow",
+                "\u{e769}",
+                Action::PauseFollow(follow.query_ticket.clone(), anchor),
+            )
         } else {
             ("Follow log", "\u{e768}", Action::StartFollow)
         };
@@ -1022,7 +1056,10 @@ impl Document {
             .content(
                 FontIcon::new()
                     .glyph(glyph)
-                    .tooltip_with(title_tools::below(name)),
+                    .tooltip_with(title_tools::below(match anchor {
+                        Some(line) => format!("Pause and show line {} in context", line + 1),
+                        None => name.to_owned(),
+                    })),
             )
     }
 
@@ -1300,10 +1337,9 @@ impl Document {
                             .vertical_alignment(VerticalAlignment::Center),
                     )),
             ));
-            if filter.visible_count() != 0 {
-                body.push(self.log_page(name, last));
+            if !follow.received {
+                return body;
             }
-            return body;
         }
         if !self.can_search() {
             body.push(KeyedView::new("log-empty", caption(empty)));
@@ -1344,15 +1380,24 @@ impl Document {
         }
         let edit_line = dispatch();
         let jump = dispatch();
+        let range = if self.live_filter().is_some() {
+            format!(
+                "Retained lines {}–{}",
+                self.snapshot.first + 1,
+                self.snapshot.first + self.snapshot.len()
+            )
+        } else {
+            format!(
+                "Lines {}–{} of {}",
+                self.snapshot.first + self.first + 1,
+                self.snapshot.first + last,
+                self.snapshot.first + self.snapshot.len()
+            )
+        };
         body.push(KeyedView::new(
             "log-range",
             log_text::line_navigation(
-                &format!(
-                    "Lines {}–{} of {}",
-                    self.snapshot.first + self.first + 1,
-                    self.snapshot.first + last,
-                    self.snapshot.first + self.snapshot.len()
-                ),
+                &range,
                 "ssh-log-range",
                 crate::input::HEALTH_LOG_LINE_TAG,
                 &self.line_input,
@@ -1361,6 +1406,15 @@ impl Document {
                 ctx.callback(move |_| jump(Action::GoToLine)),
             ),
         ));
+        if let Some(filter) = self.live_filter() {
+            if let Some(error) = &self.page_error {
+                body.push(KeyedView::new("log-page-status", caption(error)));
+            }
+            if filter.visible_count() != 0 {
+                body.push(self.log_page(name, last));
+            }
+            return body;
+        }
         let edit_time = dispatch();
         let jump_time = dispatch();
         body.push(KeyedView::new(

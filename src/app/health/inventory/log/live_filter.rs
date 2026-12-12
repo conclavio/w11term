@@ -70,26 +70,44 @@ impl Filter {
         }
     }
 
-    fn newest(&self) -> Vec<(usize, Option<Hit>)> {
-        let mut hits = self.hits.iter().rev().peekable();
-        if !self.hide_matches {
-            return hits
-                .take(PAGE_LINES)
-                .map(|hit| (hit.line, Some(*hit)))
-                .collect();
+    pub(super) fn last_visible(&self) -> Option<usize> {
+        if self.hide_matches {
+            self.misses().next()
+        } else {
+            self.hits.back().map(|hit| hit.line)
         }
+    }
+
+    pub(super) fn focus(&self, absolute: usize) -> Option<Hit> {
+        let index = self
+            .hits
+            .binary_search_by_key(&absolute, |hit| hit.line)
+            .ok()?;
+        self.hits.get(index).copied()
+    }
+
+    fn misses(&self) -> impl Iterator<Item = usize> + '_ {
+        let mut hits = self.hits.iter().rev().peekable();
         // Walk gaps in the finished part of the scan. Switching modes
         // never schedules another search or stores a second row index.
         (self.first..self.next)
             .rev()
-            .filter_map(|line| {
-                if hits.next_if(|hit| hit.line == line).is_some() {
-                    None
-                } else {
-                    Some((line, None))
-                }
-            })
+            .filter(move |&line| hits.next_if(|hit| hit.line == line).is_none())
+    }
+
+    fn newest(&self) -> Vec<(usize, Option<Hit>)> {
+        if !self.hide_matches {
+            return self
+                .hits
+                .iter()
+                .rev()
+                .take(PAGE_LINES)
+                .map(|hit| (hit.line, Some(*hit)))
+                .collect();
+        }
+        self.misses()
             .take(PAGE_LINES)
+            .map(|line| (line, None))
             .collect()
     }
 
@@ -272,12 +290,17 @@ mod tests {
         assert!(filter.newest().is_empty());
         assert!(filter.append(56, vec![Hit::at_line(53), Hit::at_line(55)]));
         assert_eq!(filter.newest(), [(54, None), (52, None)]);
+        assert_eq!(filter.last_visible(), Some(54));
+        assert_eq!(filter.focus(54), None);
+        assert_eq!(filter.focus(53), Some(Hit::at_line(53)));
         filter.trim(53);
         assert_eq!(filter.visible_count(), 1);
         assert_eq!(filter.newest(), [(54, None)]);
         filter.trim(100);
         assert!(!filter.append(60, vec![Hit::at_line(57)]));
         assert!(filter.newest().is_empty());
+        assert_eq!(filter.last_visible(), None);
+        assert_eq!(filter.focus(53), None);
         assert!(filter.append(200, vec![]));
         assert_eq!(filter.visible_count(), 100);
         assert_eq!(filter.newest().len(), PAGE_LINES);
@@ -314,6 +337,9 @@ mod tests {
         filter.trim(73);
         filter.append(73 + lines.len(), hits);
         assert_eq!(filter.hits.len(), PAGE_LINES + 1);
+        let latest = filter.last_visible().unwrap();
+        assert_eq!(latest, 73 + 2 * PAGE_LINES);
+        assert!(filter.focus(latest).unwrap().byte > DISPLAY_COLUMNS);
         let rows: Vec<_> = filter.rows(&doc).collect();
         assert_eq!(rows.len(), PAGE_LINES);
         assert_eq!(rows.first().unwrap().0, 75);

@@ -97,7 +97,12 @@ try {
     }
     if ($docker.Contains('arrived after the dialog opened')) { throw 'The saved snapshot changed after opening the dialog' }
 
-    Click-Log 'Show all live lines'
+    Set-RangeField 'Log line number' '999'
+    Click-Log 'Go to line'
+    $null = Wait-Until 'invalid jumps keep filtering and identify the retained range' {
+        (Find-Element 'Enter a line number from 1 to 70.') -and
+            (Find-Element 'Pause follow' $button) -and (Find-Element 'Show all live lines' $button)
+    }
     Set-RangeField 'Log line number' '3'
     Click-Log 'Go to line'
     $null = Wait-Until 'jumping to an in-memory line returns to the start of the live buffer' {
