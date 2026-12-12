@@ -182,6 +182,8 @@ To reorder the selected tab, drag it or use **Move tab left** or **Move tab righ
 
 Choose **More → Find tab…** or search for **Find tab** in the command palette. Search by title, tab position, window name, pane name, profile, SSH address or reported folder across this w11term instance, including tabs beyond the visible strip. A query like `Window 2 ops@conclav.dev /srv/logs` finds a connection even if you renamed the tab. The profile, address and folder must match the same pane. Each tab appears once, with the folder shown when it explains the match.
 
+Start a **Find tab** query with `ssh:here` to see tabs with a pane on your current SSH connection. Separate logins to the same address stay out of the results. Try `ssh:here Window 2 /srv` to find a shared shell by window and folder. Tab numbers keep their original positions. The list updates as shells join or leave the connection.
+
 Search accepts abbreviations such as `ckpttls` for **Cockpit tools** and the command palette's operators. Press **F1** or choose **?** for syntax help. Use Up and Down to choose a match, Enter to bring its window forward and restore the tab's last focused pane, and Escape to keep your current tab. To focus a particular split, use **Find pane**. Assign a shortcut for **Find tab** under **Settings → Keyboard**.
 
 Choose **More → Rename window…** or run **Rename window** from the command palette to name the current window. The name appears in the Windows title and in cross-window search and move results. Search by its name in **Find tab…**, **Find pane…**, or **Move pane to existing tab**. The numeric **Window N** filter remains available if several windows share a name. Names last until the window closes. **Use default** clears the name.

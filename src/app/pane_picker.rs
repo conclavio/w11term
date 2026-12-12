@@ -414,17 +414,24 @@ struct PaneSearchLayout {
     page_size: usize,
 }
 
+/// Reserve only the leading, unescaped word so literal titles still work.
+pub(super) fn current_login_terms(text: &str) -> Option<&str> {
+    let text = text.trim_start();
+    let (first, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    first
+        .eq_ignore_ascii_case("ssh:here")
+        .then(|| rest.trim_start())
+}
+
 impl PaneQuery {
-    /// Reserve only the leading, unescaped word so literal titles still work.
     fn on_current_login(mode: Mode, text: &str) -> Option<&str> {
-        if !matches!(mode, Mode::Focus | Mode::Destination { .. }) {
+        if !matches!(
+            mode,
+            Mode::Focus | Mode::Destination { .. } | Mode::Commands(Search::Tabs)
+        ) {
             return None;
         }
-        let text = text.trim_start();
-        let (first, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-        first
-            .eq_ignore_ascii_case("ssh:here")
-            .then(|| rest.trim_start())
+        current_login_terms(text)
     }
 
     fn new(mode: Mode, text: &str) -> Option<Self> {
@@ -1129,40 +1136,38 @@ impl TerminalApp {
         self.local_pane_search_entries(Mode::Focus)
     }
 
-    fn live_picker_choices(
+    fn picker_login(&self) -> Option<Arc<w11term::ssh::SshTransport>> {
+        let Page::Terminal(tab) = &self.tabs.active()?.page else {
+            return None;
+        };
+        let link = tab.session.ssh_connection()?;
+        Some(link.transport_changes().borrow().clone())
+    }
+
+    fn watch_picker_login(
         &self,
         mode: Mode,
         query: &str,
         ctx: &ComponentContext<Self>,
-    ) -> (Vec<Choice>, Option<crate::ui_timer::RetryTimer>) {
-        let Some(rest) = PaneQuery::on_current_login(mode, query) else {
-            return (self.picker_choices(mode, query), None);
-        };
-        let Some(Page::Terminal(tab)) = self.tabs.active().map(|tab| &tab.page) else {
-            return (vec![], None);
+    ) -> Option<crate::ui_timer::RetryTimer> {
+        PaneQuery::on_current_login(mode, query)?;
+        let Page::Terminal(tab) = &self.tabs.active()?.page else {
+            return None;
         };
         if !matches!(tab.source, Source::Ssh(_)) {
-            return (vec![], None);
+            return None;
         }
 
         // Subscribe before sampling, including when this pane is reconnecting.
         // Hidden panes can change membership without redrawing the current pane.
         let connection = tab.session.ssh_connection_changes();
-        let mut members = tab
+        let members = tab
             .session
             .ssh_connection()
             .map(|link| link.transport_changes());
-        let choices = if let Some(watch) = &mut members {
-            let transport = watch.borrow_and_update().clone();
-            let mut choices = self.picker_choices(mode, rest);
-            choices.retain(|row| transport.pane_ids.contains(&row.pane));
-            choices
-        } else {
-            vec![]
-        };
         let sender = ctx.sender();
         const INTERVAL: u32 = 250;
-        let timer = crate::ui_timer::RetryTimer::with_next_delay(INTERVAL, move || {
+        crate::ui_timer::RetryTimer::with_next_delay(INTERVAL, move || {
             if matches!(connection.has_changed(), Ok(true))
                 || members
                     .as_ref()
@@ -1172,11 +1177,22 @@ impl TerminalApp {
             }
             INTERVAL
         })
-        .ok();
-        (choices, timer)
+        .ok()
     }
 
     fn picker_choices(&self, mode: Mode, query: &str) -> Vec<Choice> {
+        if let Some(rest) = PaneQuery::on_current_login(mode, query) {
+            let Some(login) = self.picker_login() else {
+                return vec![];
+            };
+            let mut choices = self.pane_choices_for_query(mode, rest);
+            choices.retain(|row| login.pane_ids.contains(&row.pane));
+            return choices;
+        }
+        self.pane_choices_for_query(mode, query)
+    }
+
+    fn pane_choices_for_query(&self, mode: Mode, query: &str) -> Vec<Choice> {
         let Some(query) = PaneQuery::new(mode, query) else {
             return Vec::new();
         };
@@ -1264,7 +1280,12 @@ impl TerminalApp {
             .as_ref()
             .and_then(|picker| picker.mode.window_search())
         {
-            Some(SearchScope::Tabs) => self.refresh_open_commands(),
+            Some(SearchScope::Tabs) => {
+                let picker = self.picker.as_ref().unwrap();
+                let timer = self.watch_picker_login(picker.mode, &picker.query, ctx);
+                self.picker.as_mut().unwrap()._login_timer = timer;
+                self.refresh_open_commands();
+            }
             Some(SearchScope::Panes) => self.refresh_window_pane_search(ctx),
             None => {}
         }
@@ -1278,7 +1299,8 @@ impl TerminalApp {
         else {
             return;
         };
-        let (matches, timer) = self.live_picker_choices(picker.mode, &picker.query, ctx);
+        let timer = self.watch_picker_login(picker.mode, &picker.query, ctx);
+        let matches = self.picker_choices(picker.mode, &picker.query);
         let picker = self.picker.as_mut().unwrap();
         picker._login_timer = timer;
         picker.replace_matches(matches);
@@ -1650,7 +1672,12 @@ impl TerminalApp {
             .as_ref()
             .is_some_and(|picker| picker.mode == mode && picker.fuzzy_search);
         let rows = match mode {
-            Mode::Commands(command_palette::Search::Tabs) => self.tab_search_rows(query),
+            Mode::Commands(Search::Tabs) => match current_login_terms(query) {
+                Some(rest) => self.picker_login().map_or_else(Vec::new, |login| {
+                    self.tab_search_rows(rest, Some(&login.pane_ids))
+                }),
+                None => self.tab_search_rows(query, None),
+            },
             Mode::Commands(command_palette::Search::Windows) => self.window_search_rows(query),
             Mode::Commands(command_palette::Search::ClosedTabs) => self.closed_tab_rows(query),
             Mode::Commands(command_palette::Search::ClosedPanes) => self.closed_pane_rows(query),
@@ -2157,16 +2184,18 @@ impl TerminalApp {
             self.search_window_history(None, ctx);
             return;
         }
+        let timer = self.watch_picker_login(picker.mode, &query, ctx);
         if picker.mode.has_commands() {
             let rows = self.picker_command_rows(picker.mode, &query);
             let picker = self.picker.as_mut().unwrap();
+            picker._login_timer = timer;
             picker.commands = rows;
             picker.query = query;
             picker.selected = 0;
             self.refresh_running_command_output(false);
             return;
         }
-        let (matches, timer) = self.live_picker_choices(picker.mode, &query, ctx);
+        let matches = self.picker_choices(picker.mode, &query);
         if let Some(picker) = &mut self.picker {
             picker._login_timer = timer;
             picker.query = query;
@@ -2513,6 +2542,11 @@ mod tests {
     fn current_ssh_login_is_an_explicit_leading_pane_search_scope() {
         let scope = PaneQuery::on_current_login;
         assert_eq!(scope(Mode::Focus, "  SSH:Here "), Some(""));
+        assert_eq!(
+            scope(Mode::Commands(Search::Tabs), " SSH:HERE Window 2 /srv"),
+            Some("Window 2 /srv")
+        );
+        assert_eq!(scope(Mode::Commands(Search::Windows), "ssh:here"), None);
         assert_eq!(
             scope(
                 Mode::Destination { source: 7 },
