@@ -23,7 +23,9 @@ impl Section {
 
 impl ProfileDraft {
     pub(super) fn save_blocker(&self) -> Option<&'static str> {
-        if self.jump_editor.editing() {
+        if self.testing.is_some() {
+            Some("Testing SSH login… Editing the connection cancels this test.")
+        } else if self.jump_editor.editing() {
             Some("Apply the pending edit in SSH jump hosts or discard it here.")
         } else if self.generating {
             Some("Generating a device key. You can save when it’s ready.")
@@ -221,12 +223,27 @@ impl Form<'_> {
             "method",
             StackPanel::new().spacing(5.0).children((
                 TextBlock::new().text("Authentication"),
-                ComboBox::new()
-                    .automation_name("Authentication")
-                    .items_source(SSH_AUTH_LABELS)
-                    .selected_index(draft.authentication)
-                    .horizontal_alignment(HorizontalAlignment::Stretch)
-                    .on_selection_changed(context.callback(move |v| Message::Auth(id, v))),
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(8.0)
+                    .children((
+                        ComboBox::new()
+                            .automation_name("Authentication")
+                            .items_source(SSH_AUTH_LABELS)
+                            .selected_index(draft.authentication)
+                            .horizontal_alignment(HorizontalAlignment::Stretch)
+                            .on_selection_changed(context.callback(move |v| Message::Auth(id, v))),
+                        if matches!(draft.origin, DraftOrigin::New) {
+                            Button::new()
+                                .grid_column(1)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .is_enabled(draft.save_blocker().is_none())
+                                .on_click(context.callback(move |_| Message::TestConnection(id)))
+                                .content("Test connection")
+                        } else {
+                            View::empty()
+                        },
+                    )),
             )),
         )];
         use identity_picker::{Kind, Target};
@@ -542,19 +559,30 @@ impl Form<'_> {
             let reason = label
                 .text(reason)
                 .vertical_alignment(VerticalAlignment::Center);
-            if draft.jump_editor.editing() {
+            let action = if draft.testing.is_some() {
+                Some(
+                    Button::new()
+                        .grid_column(1)
+                        .on_click(context.callback(move |_| Message::CancelTest(id)))
+                        .content("Cancel test"),
+                )
+            } else if draft.jump_editor.editing() {
+                Some(
+                    Button::new()
+                        .grid_column(1)
+                        .on_click(context.callback(move |_| {
+                            Message::ProfileJump(id, profile_jumps::Edit::Cancel)
+                        }))
+                        .content("Discard jump edit"),
+                )
+            } else {
+                None
+            };
+            if let Some(action) = action {
                 return Grid::new()
                     .columns([GridLength::STAR, GridLength::Auto])
                     .column_spacing(8.0)
-                    .children((
-                        reason,
-                        Button::new()
-                            .grid_column(1)
-                            .on_click(context.callback(move |_| {
-                                Message::ProfileJump(id, profile_jumps::Edit::Cancel)
-                            }))
-                            .content("Discard jump edit"),
-                    ));
+                    .children((reason, action));
             }
             return reason.into();
         }
@@ -563,9 +591,13 @@ impl Form<'_> {
                 .max_height(96.0)
                 .content(label.text(error).foreground(Color::rgb(255, 160, 150)));
         }
-        if draft.saved {
+        if let Some(message) = draft
+            .tested
+            .as_deref()
+            .or(draft.saved.then_some("Changes saved."))
+        {
             return label
-                .text("Changes saved.")
+                .text(message)
                 .foreground(Color::rgb(130, 220, 160))
                 .into();
         }

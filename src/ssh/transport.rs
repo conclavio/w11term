@@ -1066,6 +1066,26 @@ pub(super) async fn authenticate(
     };
     Ok(authentication)
 }
+
+/// Verify a draft route and authenticate each hop, without opening a session
+/// channel, requesting a shell, or starting profile automation.
+pub async fn test_connection(mut options: SshOptions, prompts: Prompts) -> Result<()> {
+    options.validate_route()?;
+    // A draft vault reference may never be saved. Ask for the password as
+    // usual, but don't create an orphaned Windows credential on a test run.
+    for auth in options.authentications_mut() {
+        if matches!(auth, Authentication::WindowsVault { .. }) {
+            *auth = Authentication::Password;
+        }
+    }
+    let mut credentials: Vec<_> = (0..=options.proxy_jump.len())
+        .map(|_| EndpointCredentials::default())
+        .collect();
+    let link = connect(&options, Some(&prompts), &mut credentials, None, None).await?;
+    drop(link);
+    Ok(())
+}
+
 async fn connect(
     options: &SshOptions,
     prompts: Option<&Prompts>,

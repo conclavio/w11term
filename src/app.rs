@@ -75,6 +75,7 @@ mod profile_dotfiles;
 mod profile_form;
 mod profile_forwards;
 mod profile_jumps;
+mod profile_test;
 mod profile_tools;
 mod saved_commands;
 mod settings_search;
@@ -138,6 +139,27 @@ pub use tab_windows::WindowLaunch;
 mod workspace_view;
 use pane_view::PaneSurface;
 
+#[derive(Clone, Default)]
+struct Login {
+    answers: Vec<zeroize::Zeroizing<String>>,
+    remember_ssh_key: bool,
+}
+
+impl Login {
+    fn new(prompt: Option<&w11term::prompts::Prompt>) -> Self {
+        use w11term::prompts::Question;
+        let count = match prompt.map(|p| &p.question) {
+            Some(Question::Authentication { challenges, .. }) => challenges.len(),
+            Some(Question::IdentityPassphrase { .. }) => 1,
+            _ => 0,
+        };
+        Self {
+            answers: vec![zeroize::Zeroizing::new(String::new()); count],
+            remember_ssh_key: false,
+        }
+    }
+}
+
 struct LiveTab {
     pane_name: Option<w11term::tabs::TabTitle>,
     forwards: Box<local_forwards::Routes>,
@@ -174,8 +196,7 @@ struct LiveTab {
     gesture: u64,
     find: Find,
     prompt_id: Option<u64>,
-    answers: Vec<zeroize::Zeroizing<String>>,
-    remember_ssh_key: bool,
+    login: Login,
     connection_generation: u64,
 }
 struct Find {
@@ -545,6 +566,8 @@ impl<T> DraftOrigin<T> {
 struct ProfileDraft {
     origin: DraftOrigin,
     expanded: std::collections::BTreeSet<profile_form::Section>,
+    testing: Option<Box<profile_test::Running>>,
+    tested: Option<String>,
     folder_revoke: folder_revoke::Editor,
     vault_forget: Box<vault_forget::Editor>,
     confirm_delete: bool,
@@ -592,6 +615,8 @@ impl Default for ProfileDraft {
         Self {
             origin: DraftOrigin::New,
             expanded: Default::default(),
+            testing: None,
+            tested: None,
             folder_revoke: Default::default(),
             vault_forget: Default::default(),
             confirm_delete: false,
@@ -635,6 +660,12 @@ impl Default for ProfileDraft {
 }
 
 impl ProfileDraft {
+    fn prepared_connection(&self, catalog: &Path) -> anyhow::Result<SshOptions> {
+        let mut options = self.ssh_options()?;
+        options.prepare_profile_connection(catalog)?;
+        Ok(options)
+    }
+
     fn ssh_options(&self) -> anyhow::Result<SshOptions> {
         if let Some(reason) = self.save_blocker() {
             anyhow::bail!(reason);
@@ -1278,6 +1309,7 @@ pub enum Field {
 }
 
 enum UiWork {
+    ProfilePrompt(TabId),
     FolderAuthority,
     Control(w11term::control::UiRequest),
     AttentionChanged,
@@ -1399,6 +1431,7 @@ pub struct TerminalApp {
     recordings: recordings::Recordings,
     registry: Registry,
     control_rx: Arc<std::sync::Mutex<std::sync::mpsc::Receiver<UiWork>>>,
+    profile_wake: std::sync::mpsc::SyncSender<UiWork>,
     control_task: Option<ComponentTask>,
     tabs: Tabs<AppTab>,
     closed_tabs: VecDeque<workspace_view::ClosedTab>,
@@ -1495,6 +1528,10 @@ pub enum Message {
     ProfileForward(TabId, profile_forwards::Edit),
     ProfileJump(TabId, profile_jumps::Edit),
     ProfileSection(TabId, profile_form::Section, bool),
+    ProfilePrompt(TabId),
+    TestConnection(TabId),
+    CancelTest(TabId),
+    TestFinished(TabId, Arc<()>, Result<(), String>),
     FolderAuthority,
     FolderShare(folder_shares::Action),
     FolderRevoke(TabId, u64, folder_revoke::Action),
@@ -1805,8 +1842,7 @@ fn live_tab_for_session(label: String, source: Source, session: Session) -> AppT
             gesture: 0,
             find: Find::default(),
             prompt_id: None,
-            answers: Vec::new(),
-            remember_ssh_key: false,
+            login: Login::default(),
             connection_generation: 0,
         }),
     }
@@ -1861,6 +1897,7 @@ impl TerminalApp {
                         .recv_timeout(Duration::from_millis(200))
                     {
                         Ok(UiWork::Control(request)) => return Message::Control(request),
+                        Ok(UiWork::ProfilePrompt(id)) => return Message::ProfilePrompt(id),
                         Ok(UiWork::AttentionChanged) => return Message::AttentionChanged,
                         Ok(UiWork::FolderAuthority) => return Message::FolderAuthority,
                         Ok(UiWork::TextSizeChanged) => return Message::WindowsTextSizeChanged,
@@ -1903,18 +1940,8 @@ impl TerminalApp {
         self.keyboard
             .set_game_mode(tab.session.player.read().unwrap().game_mode);
         if changed {
-            tab.answers = match frame.prompt.as_ref().map(|p| &p.question) {
-                Some(w11term::prompts::Question::Authentication { challenges, .. }) => (0
-                    ..challenges.len())
-                    .map(|_| zeroize::Zeroizing::new(String::new()))
-                    .collect(),
-                Some(w11term::prompts::Question::IdentityPassphrase { .. }) => {
-                    vec![zeroize::Zeroizing::new(String::new())]
-                }
-                _ => Vec::new(),
-            };
+            tab.login = Login::new(frame.prompt.as_ref());
             tab.prompt_id = prompt_id;
-            tab.remember_ssh_key = false;
         }
         if tab.connection_generation != frame.connection_generation {
             self.header.borrow_mut().take();
@@ -2018,10 +2045,29 @@ impl TerminalApp {
             self.keyboard.set_target(None);
         }
     }
+    fn login_for(
+        &mut self,
+        id: TabId,
+        prompt_id: u64,
+    ) -> Option<(&w11term::prompts::Prompts, &mut Login)> {
+        let (prompts, login) = match &mut self.tabs.get_mut(id)?.page {
+            Page::Terminal(tab) if tab.prompt_id == Some(prompt_id) => {
+                (&tab.session.prompts, &mut tab.login)
+            }
+            Page::NewProfile(draft) => {
+                let test = draft.testing.as_mut()?;
+                (&test.prompts, &mut test.login)
+            }
+            _ => return None,
+        };
+        (prompts.current()?.id == prompt_id).then_some((prompts, login))
+    }
+
     fn prompt_view(
         &self,
         id: TabId,
-        tab: &LiveTab,
+        login: &Login,
+        can_remember: bool,
         prompt: &w11term::prompts::Prompt,
         context: &ViewContext<Self>,
     ) -> View {
@@ -2044,7 +2090,7 @@ impl TerminalApp {
                 ];
                 for (index,challenge) in challenges.iter().enumerate(){
                     children.push(TextBlock::new().text(&challenge.label).text_wrapping(TextWrapping::Wrap).into());
-                    let value=tab.answers.get(index).map_or("",|v|v.as_str());
+                    let value=login.answers.get(index).map_or("",|v|v.as_str());
                     children.push(if challenge.echo {
                         TextBox::new().text(value).automation_name(&challenge.label).on_text_changed(context.callback(move |value|Message::PromptEdit(id,prompt_id,index,value))).into()
                     }else{
@@ -2060,7 +2106,7 @@ impl TerminalApp {
                 } else {
                     "Enter the passphrase to unlock this private key on this device."
                 };
-                let value = tab.answers.first().map_or("", |value| value.as_str());
+                let value = login.answers.first().map_or("", |value| value.as_str());
                 let field = PasswordBox::new()
                     .password(value)
                     .automation_name("Key passphrase")
@@ -2075,13 +2121,13 @@ impl TerminalApp {
                         TextBlock::new().text(identity).text_wrapping(TextWrapping::Wrap).into(),
                         TextBlock::new().text(instructions).text_wrapping(TextWrapping::Wrap).into(),
                         field.into(),
-                        CheckBox::new()
+                        if can_remember { CheckBox::new()
                             .automation_name("Keep this key unlocked for reconnects")
-                            .is_checked(tab.remember_ssh_key)
+                            .is_checked(login.remember_ssh_key)
                             .on_is_checked_changed(context.callback(move |remember| {
                                 Message::PromptRememberSshKey(id, prompt_id, remember)
                             }))
-                            .content("Keep this key unlocked for reconnects"),
+                            .content("Keep this key unlocked for reconnects") } else { View::empty() },
                     ],
                 )
             }
@@ -4136,10 +4182,7 @@ impl TerminalApp {
         if !matches!(draft.origin, DraftOrigin::New) || draft.generating {
             return;
         }
-        let prepared = draft.ssh_options().and_then(|mut options| {
-            options.prepare_profile_connection(self.store.path())?;
-            Ok(options)
-        });
+        let prepared = draft.prepared_connection(self.store.path());
         match prepared {
             Ok(options) => {
                 let source = Source::Ssh(options);
@@ -5583,6 +5626,7 @@ impl Component for TerminalApp {
             |window| window.registry.clone(),
         );
         let wake = control_sender.clone();
+        let profile_wake = control_sender.clone();
         let folder_messages = control_sender.clone();
         let folder_wake = Arc::new(move || {
             let _ = folder_messages.try_send(UiWork::FolderAuthority);
@@ -5652,6 +5696,7 @@ impl Component for TerminalApp {
             recordings: Default::default(),
             registry,
             control_rx: Arc::new(std::sync::Mutex::new(control_rx)),
+            profile_wake,
             control_task: None,
             tabs,
             closed_tabs: VecDeque::new(),
@@ -5901,6 +5946,7 @@ impl Component for TerminalApp {
         if matches!(
             &message,
             Message::Control(_)
+                | Message::ProfilePrompt(_)
                 | Message::AttentionChanged
                 | Message::FolderAuthority
                 | Message::WindowsTextSizeChanged
@@ -6252,7 +6298,7 @@ impl Component for TerminalApp {
                 {
                     if draft.player.bell != value {
                         draft.saved = false;
-                        draft.error = None;
+                        draft.clear_feedback();
                     }
                     draft.player.bell = value;
                 }
@@ -6944,52 +6990,38 @@ impl Component for TerminalApp {
             }) => self.control_resize(pane, cols, rows, reply, context),
             Message::ControlResizeDone(completion) => completion.observe(self, context),
             Message::PromptEdit(id, prompt, index, value) => {
-                if let Some(AppTab {
-                    page: Page::Terminal(tab),
-                    ..
-                }) = self.tabs.get_mut(id)
-                    && tab.prompt_id == Some(prompt)
+                if let Some((_, login)) = self.login_for(id, prompt)
                     && value.len() <= 4096
-                    && let Some(answer) = tab.answers.get_mut(index)
+                    && let Some(answer) = login.answers.get_mut(index)
                 {
                     *answer = zeroize::Zeroizing::new(value);
                 }
             }
             Message::PromptRememberSshKey(id, prompt, remember) => {
-                if let Some(AppTab {
-                    page: Page::Terminal(tab),
-                    ..
-                }) = self.tabs.get_mut(id)
-                    && tab.prompt_id == Some(prompt)
-                {
-                    tab.remember_ssh_key = remember;
+                if let Some((_, login)) = self.login_for(id, prompt) {
+                    login.remember_ssh_key = remember;
                 }
             }
             Message::PromptReply(id, prompt, result) => {
-                if let Some(AppTab {
-                    page: Page::Terminal(tab),
-                    ..
-                }) = self.tabs.get_mut(id)
-                    && tab.prompt_id == Some(prompt)
-                {
-                    let question = tab.session.prompts.current();
+                if let Some((prompts, login)) = self.login_for(id, prompt) {
+                    let question = prompts.current();
                     let answer = if result == ContentDialogResult::Primary {
                         match question.map(|p| p.question) {
                             Some(w11term::prompts::Question::HostKey { .. }) => {
                                 w11term::prompts::Answer::Trust(true)
                             }
                             Some(w11term::prompts::Question::IdentityPassphrase { .. }) => {
-                                tab.answers.pop().map_or(
+                                login.answers.pop().map_or(
                                     w11term::prompts::Answer::Cancel,
                                     |passphrase| w11term::prompts::Answer::IdentityPassphrase {
                                         passphrase,
-                                        remember: tab.remember_ssh_key,
+                                        remember: login.remember_ssh_key,
                                     },
                                 )
                             }
                             Some(w11term::prompts::Question::Authentication { .. }) => {
                                 w11term::prompts::Answer::Authentication(std::mem::take(
-                                    &mut tab.answers,
+                                    &mut login.answers,
                                 ))
                             }
                             None => w11term::prompts::Answer::Cancel,
@@ -6997,9 +7029,9 @@ impl Component for TerminalApp {
                     } else {
                         w11term::prompts::Answer::Cancel
                     };
-                    let _ = tab.session.prompts.answer(prompt, answer);
-                    tab.answers.clear();
-                    tab.remember_ssh_key = false;
+                    let _ = prompts.answer(prompt, answer);
+                    login.answers.clear();
+                    login.remember_ssh_key = false;
                 }
             }
             Message::GenerateKey(id) => {
@@ -7010,7 +7042,7 @@ impl Component for TerminalApp {
                     && !draft.generating
                 {
                     draft.generating = true;
-                    draft.error = None;
+                    draft.clear_feedback();
                     let name = draft.name.clone();
                     context.spawn_background(move |_| {
                         Message::KeyGenerated(
@@ -7095,7 +7127,7 @@ impl Component for TerminalApp {
                     }
                     if draft.player != before {
                         draft.saved = false;
-                        draft.error = None;
+                        draft.clear_feedback();
                     }
                 }
             }
@@ -8201,7 +8233,7 @@ impl Component for TerminalApp {
                     *target = text;
                     if changed {
                         draft.saved = false;
-                        draft.error = None;
+                        draft.clear_feedback();
                     }
                 }
             }
@@ -8215,7 +8247,25 @@ impl Component for TerminalApp {
                         .update(&mut draft.local_forwards, action)
                 {
                     draft.saved = false;
-                    draft.error = None;
+                    draft.clear_feedback();
+                }
+            }
+            Message::TestConnection(id) => self.start_profile_test(id, context),
+            Message::CancelTest(id) => {
+                if let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|t| &mut t.page) {
+                    draft.testing = None;
+                }
+            }
+            Message::TestFinished(id, token, result) => {
+                if let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|t| &mut t.page) {
+                    draft.finish_test(&token, result);
+                }
+            }
+            Message::ProfilePrompt(id) => {
+                if let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|t| &mut t.page)
+                    && let Some(test) = &mut draft.testing
+                {
+                    test.sync_prompt();
                 }
             }
             Message::ProfileSection(id, section, expanded) => {
@@ -8239,7 +8289,7 @@ impl Component for TerminalApp {
                     && draft.jump_editor.update(&mut draft.proxy_jump, action)
                 {
                     draft.saved = false;
-                    draft.error = None;
+                    draft.clear_feedback();
                 }
             }
             Message::Auth(id, Some(index)) => {
@@ -8251,7 +8301,7 @@ impl Component for TerminalApp {
                 {
                     if draft.authentication != index {
                         draft.saved = false;
-                        draft.error = None;
+                        draft.clear_feedback();
                     }
                     if index == WINDOWS_VAULT_AUTH {
                         draft
@@ -8267,7 +8317,7 @@ impl Component for TerminalApp {
                     Some(Page::NewProfile(draft)) if draft.color_scheme != scheme => {
                         draft.color_scheme = scheme;
                         draft.saved = false;
-                        draft.error = None;
+                        draft.clear_feedback();
                     }
                     Some(Page::LocalProfile(draft)) => draft.set_color_scheme(scheme),
                     _ => {}
@@ -8278,7 +8328,7 @@ impl Component for TerminalApp {
                     Some(Page::NewProfile(draft)) if draft.tab_color != color => {
                         draft.tab_color = color;
                         draft.saved = false;
-                        draft.error = None;
+                        draft.clear_feedback();
                     }
                     Some(Page::LocalProfile(draft)) => draft.set_tab_color(color),
                     _ => {}
@@ -8294,7 +8344,7 @@ impl Component for TerminalApp {
                 {
                     draft.terminal_preset = index;
                     draft.saved = false;
-                    draft.error = None;
+                    draft.clear_feedback();
                 }
             }
             Message::SaveProfile(id) => self.save_profile(id, context),
@@ -8747,7 +8797,17 @@ impl Component for TerminalApp {
         {
             views.push(KeyedView::new(
                 format!("prompt-{}", prompt.id),
-                self.prompt_view(id, tab, prompt, context),
+                self.prompt_view(id, &tab.login, true, prompt, context),
+            ));
+        }
+        if let Some(id) = self.tabs.active_id()
+            && let Some(Page::NewProfile(draft)) = self.tabs.get(id).map(|tab| &tab.page)
+            && let Some(test) = &draft.testing
+            && let Some(prompt) = &test.prompt
+        {
+            views.push(KeyedView::new(
+                format!("test-prompt-{}", prompt.id),
+                self.prompt_view(id, &test.login, false, prompt, context),
             ));
         }
         if let Some(AppTab {

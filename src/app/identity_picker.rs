@@ -148,6 +148,7 @@ impl TerminalApp {
                 Target::Endpoint(_, kind)
                     if kind.available(draft.authentication) && !draft.generating =>
                 {
+                    draft.clear_feedback();
                     Some(Field {
                         value: kind.field(&mut draft.identity, &mut draft.certificate),
                         error: &mut draft.error,

@@ -945,6 +945,8 @@ Choose **Settings → Keyboard** to edit shortcuts for panes, tabs, the command 
 
 Open **+ → New Profile…**, enter a profile name, host, port and user, then choose **Authentication**. Any key or certificate fields appear directly under that choice. **Save and connect** saves the profile and opens the SSH session. A duplicate name is rejected.
 
+Choose **Test connection** beside **Authentication** to try an SSH login before naming or saving a new profile. It checks the jump hosts, verifies the destination and signs in, then disconnects without requesting a shell, running setup tasks or starting forwards. The footer shows the result and lets you cancel an attempt. Editing the connection also cancels a running test. Accepting a new host key still writes to `known_hosts`. For a Windows vault password, testing prompts for the password and leaves the vault unchanged.
+
 Optional settings start collapsed. **Connection settings** includes host verification, agent pipe, timeouts, keepalives and reconnect. **Terminal and appearance** includes scrollback, colors, text size and TERM. Open **Device key** to generate a key or **Game and sound** for player preferences.
 
 The action bar stays visible while you scroll and explains any problem saving. Opening **SSH jump hosts** just to look is fine. If you start adding or editing a hop, choose **Apply jump host** in that section or **Discard jump edit** in the action bar. Discarding the pending hop leaves your other edits intact.
