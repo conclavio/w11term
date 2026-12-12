@@ -3521,6 +3521,7 @@ impl TerminalApp {
                     draft.vault_forget.cancel_confirmation();
                 }
                 Page::HostGroup(group) => group.deactivated(),
+                Page::QuickConnect(draft) => draft.deactivate(),
                 _ => {}
             }
         }
@@ -3590,6 +3591,12 @@ impl TerminalApp {
         if let Some(id) = self.tabs.active_id() {
             self.connection_ui(id);
             self.discovery_action(session_browser::Action::Focus(id, 0), context);
+            if group_changed
+                && let Some(Page::QuickConnect(draft)) =
+                    self.tabs.get_mut(id).map(|tab| &mut tab.page)
+            {
+                draft.activate(id, context);
+            }
             if let Some(AppTab {
                 page: Page::Terminal(tab),
                 ..
@@ -6162,6 +6169,9 @@ impl Component for TerminalApp {
                 | Message::RunningInterrupt(..)
                 | Message::WatchRunningCommand(..)
                 | Message::WindowHistory(..)
+                | Message::QuickConnect(
+                    quick_connect::Action::Focus(..) | quick_connect::Action::Focused(..)
+                )
                 | Message::Discovery(
                     session_browser::Action::Query(..) | session_browser::Action::Focus(..)
                 )
@@ -7690,25 +7700,7 @@ impl Component for TerminalApp {
             Message::Select(None, _, _) => {}
             Message::CloseTab(id) => {
                 if let Ok(id) = id.parse() {
-                    let leaving_profile = self.tabs.active_id() == Some(id)
-                        && matches!(
-                            self.tabs.active().map(|tab| &tab.page),
-                            Some(Page::NewProfile(_))
-                        );
                     self.close_user_tab(id, context);
-                    if leaving_profile
-                        && let Some(active) = self.tabs.active_id()
-                        && matches!(
-                            self.tabs.active().map(|tab| &tab.page),
-                            Some(Page::QuickConnect(_))
-                        )
-                    {
-                        context
-                            .sender()
-                            .send(Message::QuickConnect(quick_connect::Action::Focus(
-                                active, 0,
-                            )));
-                    }
                 }
             }
             Message::Reorder(order, selected, epoch) => {

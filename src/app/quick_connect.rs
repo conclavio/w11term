@@ -7,6 +7,15 @@ pub(super) const FROM_SELECTION: &str = "Quick connect from selected address";
 const CLEAR_RECENT: &str = "Clear recent addresses";
 const FORGET_PREFIX: &str = "Forget ";
 const MAX_ADDRESS_BYTES: usize = 2048;
+// MenuFlyout restores focus to its owner during its close animation.
+const AFTER_MENU_MS: u32 = 200;
+const AFTER_LAYOUT_MS: u32 = 40;
+
+struct PendingFocus {
+    token: Arc<()>,
+    _timer: crate::ui_timer::RetryTimer,
+    remaining: u8,
+}
 
 #[derive(Default)]
 pub(super) struct Draft {
@@ -19,12 +28,67 @@ pub(super) struct Draft {
     agent_pipe: String,
     pub(super) error: Option<String>,
     input: ElementRef<TextBox>,
+    focus: Option<PendingFocus>,
     actions: OnceCell<FormActions>,
     recent: Vec<String>,
     recent_callback: OnceCell<Callback<String>>,
 }
 
 impl Draft {
+    fn edited(&mut self) {
+        self.focus = None;
+        self.error = None;
+    }
+
+    pub(super) fn deactivate(&mut self) {
+        self.focus = None;
+    }
+
+    pub(super) fn activate(&mut self, id: TabId, context: &ComponentContext<TerminalApp>) {
+        if self.focus.is_none() {
+            self.schedule_focus(id, AFTER_LAYOUT_MS, context);
+        }
+    }
+
+    fn schedule_focus(&mut self, id: TabId, delay: u32, context: &ComponentContext<TerminalApp>) {
+        let token = Arc::new(());
+        let tick = token.clone();
+        let sender = context.sender();
+        let timer = crate::ui_timer::RetryTimer::with_next_delay(delay, move || {
+            sender.send(Message::QuickConnect(Action::Focus(id, tick.clone())));
+            AFTER_LAYOUT_MS
+        });
+        self.focus = timer.ok().map(|timer| PendingFocus {
+            token,
+            _timer: timer,
+            remaining: 5,
+        });
+        if self.focus.is_none() {
+            let _ = self.input.request_focus();
+        }
+    }
+
+    fn focus_tick(&mut self, id: TabId, token: Arc<()>, context: &ComponentContext<TerminalApp>) {
+        let Some(pending) = self
+            .focus
+            .as_mut()
+            .filter(|p| Arc::ptr_eq(&p.token, &token))
+        else {
+            return;
+        };
+        pending.remaining -= 1;
+        if pending.remaining == 0 {
+            self.focus = None;
+        }
+        let _ = self.input.request_bring_into_view();
+        let sender = context.sender();
+        let _ = self.input.request_focus_result(move |result| {
+            if result.unwrap_or(false) {
+                sender.send(Message::QuickConnect(Action::Focused(id, token.clone())));
+            }
+        });
+    }
+
     pub(super) fn address(&self) -> Option<(String, String, u16)> {
         if self.destination.len() > MAX_ADDRESS_BYTES {
             return None;
@@ -67,7 +131,8 @@ struct FormActions {
 
 pub enum Action {
     FromSelection(Option<clipboard_paste::Origin>),
-    Focus(TabId, u8),
+    Focus(TabId, Arc<()>),
+    Focused(TabId, Arc<()>),
     Address(TabId, String),
     Directory(TabId, String),
     ReviewSshCommand(TabId),
@@ -170,45 +235,17 @@ impl TerminalApp {
                     Vec::new()
                 }
             };
+            draft.schedule_focus(id, AFTER_MENU_MS, context);
         }
         self.activate(context);
-        Self::focus_after_menu(id, context);
-    }
-
-    fn focus_after_menu(id: TabId, context: &ComponentContext<Self>) {
-        // A native menu restores focus to its owner when it closes.
-        context.spawn_background(move |_| {
-            std::thread::sleep(Duration::from_millis(200));
-            Message::QuickConnect(Action::Focus(id, 0))
-        });
-    }
-
-    fn focus_quick_connect(&self, id: TabId, attempt: u8, context: &ComponentContext<Self>) {
-        if self.tabs.active_id() != Some(id) {
-            return;
-        }
-        let Some(Page::QuickConnect(draft)) = self.tabs.get(id).map(|tab| &tab.page) else {
-            return;
-        };
-        let sender = context.sender();
-        let queued = draft.input.request_focus_result(move |result| {
-            if !result.unwrap_or(false) && attempt < 4 {
-                sender.send(Message::QuickConnect(Action::Focus(id, attempt + 1)));
-            }
-        });
-        if !queued && attempt < 4 {
-            context.spawn_background(move |_| {
-                std::thread::sleep(Duration::from_millis(20));
-                Message::QuickConnect(Action::Focus(id, attempt + 1))
-            });
-        }
     }
 
     pub(super) fn edit_quick_connect(&mut self, action: Action, context: &ComponentContext<Self>) {
         let id = match &action {
             Action::FromSelection(origin) => return self.quick_connect_selection(*origin, context),
-            Action::Focus(id, attempt) => return self.focus_quick_connect(*id, *attempt, context),
-            Action::Address(id, _)
+            Action::Focus(id, _)
+            | Action::Focused(id, _)
+            | Action::Address(id, _)
             | Action::Directory(id, _)
             | Action::ReviewSshCommand(id)
             | Action::Recent(id, _)
@@ -228,13 +265,29 @@ impl TerminalApp {
             return;
         };
         match action {
+            Action::Focus(_, token) => {
+                if active && self.picker.is_none() && self.identity_picker.is_none() {
+                    draft.focus_tick(id, token, context);
+                } else {
+                    draft.deactivate();
+                }
+            }
+            Action::Focused(_, token) => {
+                if draft
+                    .focus
+                    .as_ref()
+                    .is_some_and(|p| Arc::ptr_eq(&p.token, &token))
+                {
+                    draft.focus = None;
+                }
+            }
             Action::Address(_, value) if draft.destination != value => {
                 draft.destination = value;
-                draft.error = None;
+                draft.edited();
             }
             Action::Directory(_, value) if draft.directory != value => {
                 draft.directory = value;
-                draft.error = None;
+                draft.edited();
             }
             Action::ReviewSshCommand(_) if active && SshCommand::recognizes(&draft.destination) => {
                 match SshCommand::parse(&draft.destination) {
@@ -261,7 +314,7 @@ impl TerminalApp {
                     }
                     Err(error) => draft.error = Some(format!("{error:#}")),
                 }
-                self.focus_quick_connect(id, 0, context);
+                draft.schedule_focus(id, AFTER_LAYOUT_MS, context);
             }
             Action::Recent(_, label) if active => {
                 let result = Store::user().and_then(|store| {
@@ -281,27 +334,27 @@ impl TerminalApp {
                     Ok(())
                 });
                 draft.error = result.err().map(|error| format!("{error:#}"));
-                Self::focus_after_menu(id, context);
+                draft.schedule_focus(id, AFTER_MENU_MS, context);
             }
             Action::Authentication(_, Some(index)) if draft.authentication != index => {
                 draft.authentication = index;
-                draft.error = None;
+                draft.edited();
             }
             Action::Identity(_, value) if draft.identity != value => {
                 draft.identity = value;
-                draft.error = None;
+                draft.edited();
             }
             Action::Certificate(_, value) if draft.certificate != value => {
                 draft.certificate = value;
-                draft.error = None;
+                draft.edited();
             }
             Action::AgentFingerprint(_, value) if draft.agent_fingerprint != value => {
                 draft.agent_fingerprint = value;
-                draft.error = None;
+                draft.edited();
             }
             Action::AgentPipe(_, value) if draft.agent_pipe != value => {
                 draft.agent_pipe = value;
-                draft.error = None;
+                draft.edited();
             }
             Action::NewProfile(_) if active && !SshCommand::recognizes(&draft.destination) => {
                 match draft.new_profile() {
