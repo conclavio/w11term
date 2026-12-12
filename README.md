@@ -1015,7 +1015,9 @@ You can paste `play@conclav.io:6792`, an `ssh://` URL or a command such as `ssh 
 
 Choose **Test connection** beside **Authentication** to try the current SSH settings before saving a new profile, an edit or a duplicate. The test uses the values in the form, even if the profile has no name yet. It checks the jump hosts, verifies the destination and signs in, then disconnects without requesting a shell, running setup tasks or starting forwards. The footer shows the current step and the address of the jump host or destination, then the result. **Cancel test** or edit the connection to stop the attempt. Accepting a new host key still writes to `known_hosts`. For a Windows vault password, testing prompts for the password and leaves the vault unchanged.
 
-After a successful test, expand **Verified SSH route** under Authentication to inspect the destination and each jump host. You can select and copy key fingerprints and review the authentication methods and negotiated algorithms from that login. Editing the connection or starting another test clears the previous result.
+After a successful test, expand **Verified SSH route** under Authentication to inspect the destination and each jump host. The total setup time is broken down by TCP connection (including DNS) or tunnel, key exchange and authentication. Times include any waits for you to answer prompts. If a step fails, the footer names the step and host, shows the time spent on that step and gives the error.
+
+You can select and copy key fingerprints and review the authentication methods and negotiated algorithms from that login. Editing the connection or starting another test clears the previous result.
 
 Optional settings start collapsed. **Connection settings** includes host verification, agent pipe, timeouts, keepalives and reconnect. **Terminal and appearance** includes scrollback, colors, text size and TERM. Open **Device key** to generate a key or **Game and sound** for player preferences.
 

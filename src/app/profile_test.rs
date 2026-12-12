@@ -3,7 +3,63 @@ use super::*;
 use std::sync::{Mutex, mpsc::SyncSender};
 use tokio::sync::{mpsc, oneshot};
 use w11term::prompts::{Prompt, Prompts};
-use w11term::ssh::{ConnectionProgress, Event, VerifiedSshRoute};
+use w11term::ssh::{ConnectionProgress, ConnectionStep, Event, VerifiedSshRoute};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verified {
+    pub(super) route: Arc<VerifiedSshRoute>,
+    pub(super) timings: String,
+}
+
+fn elapsed(start: Instant, end: Instant) -> String {
+    match end.saturating_duration_since(start).as_millis() {
+        0 => "<1 ms".into(),
+        ms => format!("{ms} ms"),
+    }
+}
+
+fn setup_times(steps: &[Arc<ConnectionProgress>], finished: Instant) -> String {
+    let Some(first) = steps.first() else {
+        return String::new();
+    };
+    let mut summary = format!(
+        "SSH setup   {} (includes time spent answering prompts)",
+        elapsed(first.started_at, finished)
+    );
+    for (index, step) in steps.iter().enumerate() {
+        let end = steps
+            .get(index + 1)
+            .map_or(finished, |next| next.started_at);
+        if index == 0 || steps[index - 1].jump != step.jump {
+            match step.jump {
+                Some(i) => summary.push_str(&format!("\nJump {i}   ")),
+                None => summary.push_str("\nDestination   "),
+            }
+        } else {
+            summary.push_str(" · ");
+        }
+        let label = match step.step {
+            ConnectionStep::OpeningTcp => "TCP",
+            ConnectionStep::OpeningJumpChannel => "Tunnel",
+            ConnectionStep::KeyExchange => "Key exchange",
+            ConnectionStep::Authenticating => "Authentication",
+            ConnectionStep::OpeningSessionChannel => "Session channel",
+            ConnectionStep::RequestingTerminal => "PTY",
+            ConnectionStep::PreparingRemoteProgram => "Remote program",
+        };
+        summary.push_str(&format!("{label} {}", elapsed(step.started_at, end)));
+    }
+    summary
+}
+
+fn failure(error: anyhow::Error, last: Option<&ConnectionProgress>, finished: Instant) -> String {
+    let Some(step) = last else {
+        return format!("{error:#}");
+    };
+    let (action, target) = inspector::ssh_step(step);
+    let duration = elapsed(step.started_at, finished);
+    format!("{action} · {target} · {duration} in this step\n{error:#}")
+}
 
 // One pending update per attempt. Fast jumps replace the previous step
 // without filling the window's work queue ahead of an authentication prompt.
@@ -68,11 +124,7 @@ impl ProfileDraft {
         self.testing = None;
     }
 
-    pub(super) fn finish_test(
-        &mut self,
-        token: &Arc<()>,
-        result: Result<Arc<VerifiedSshRoute>, String>,
-    ) {
+    pub(super) fn finish_test(&mut self, token: &Arc<()>, result: Result<Verified, String>) {
         if !self
             .testing
             .as_ref()
@@ -82,7 +134,7 @@ impl ProfileDraft {
         }
         self.testing = None;
         match result {
-            Ok(route) => self.tested = Some(route),
+            Ok(verified) => self.tested = Some(verified),
             Err(error) => self.error = Some(format!("Connection test failed. {error}")),
         }
     }
@@ -120,6 +172,7 @@ impl TerminalApp {
             Err("The window is busy. Try again.".into()),
         );
         context.spawn_background_with_rejection(move |_| {
+            let mut steps = Vec::new();
             let result = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -132,20 +185,38 @@ impl TerminalApp {
                         tokio::select! {
                             biased;
                             _ = &mut cancelled => anyhow::bail!("Connection test cancelled"),
-                            result = &mut login => return result,
+                            result = &mut login => {
+                                let finished = Instant::now();
+                                // The login may publish its last step and finish in the same poll.
+                                while let Ok(event) = updates.try_recv() {
+                                    if let Event::ConnectionProgress(progress) = event {
+                                        steps.push(progress);
+                                    }
+                                }
+                                return Ok((result, finished));
+                            }
                             _ = prompts.changed() => {
                                 wake.try_send(UiWork::ProfileTestChanged(id))
                                     .map_err(|_| anyhow::anyhow!("The window is busy. Try again."))?;
                             }
                             Some(event) = updates.recv() => {
                                 if let Event::ConnectionProgress(progress) = event {
+                                    steps.push(progress.clone());
                                     latest.publish(id, progress, &wake);
                                 }
                             }
                         }
                     }
                 }));
-            Message::TestFinished(id, token, result.map_err(|error| format!("{error:#}")))
+            let result = match result {
+                Ok((Ok(route), finished)) => Ok(Verified {
+                    route,
+                    timings: setup_times(&steps, finished),
+                }),
+                Ok((Err(error), finished)) => Err(failure(error, steps.last().map(AsRef::as_ref), finished)),
+                Err(error) => Err(format!("{error:#}")),
+            };
+            Message::TestFinished(id, token, result)
         }, rejected);
     }
 }
@@ -153,13 +224,56 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use w11term::ssh::ConnectionStep;
+
+    #[test]
+    fn setup_times_cover_each_hop_and_the_last_step_without_ui_updates() {
+        use ConnectionStep::*;
+        let start = Instant::now();
+        let step = |jump, step, ms| {
+            Arc::new(ConnectionProgress {
+                started_at: start + Duration::from_millis(ms),
+                step,
+                user: "ops".into(),
+                host: "build.test".into(),
+                port: 22,
+                jump,
+            })
+        };
+        let steps = [
+            step(Some(1), OpeningTcp, 0),
+            step(Some(1), KeyExchange, 8),
+            step(Some(1), Authenticating, 25),
+            step(None, OpeningJumpChannel, 30),
+            step(None, KeyExchange, 30),
+            step(None, Authenticating, 44),
+        ];
+        assert_eq!(
+            setup_times(&steps, start + Duration::from_millis(124)),
+            "SSH setup   124 ms (includes time spent answering prompts)\n\
+             Jump 1   TCP 8 ms · Key exchange 17 ms · Authentication 5 ms\n\
+             Destination   Tunnel <1 ms · Key exchange 14 ms · Authentication 80 ms"
+        );
+        let error = failure(
+            anyhow::anyhow!("access denied"),
+            Some(&steps[2]),
+            start + Duration::from_millis(32),
+        );
+        assert_eq!(
+            error,
+            "Authenticating SSH user · Jump 1   ops@build.test:22 · 7 ms in this step\naccess denied"
+        );
+        assert_eq!(
+            failure(anyhow::anyhow!("invalid route"), None, start),
+            "invalid route"
+        );
+    }
 
     #[test]
     fn progress_keeps_the_latest_step_and_only_wakes_its_own_attempt() {
         let (mut test, _cancelled) = Running::begin();
         let (wake, updates) = std::sync::mpsc::sync_channel(2);
         let mut step = ConnectionProgress {
+            started_at: Instant::now(),
             step: ConnectionStep::OpeningJumpChannel,
             user: "ops".into(),
             host: "2001:db8::1".into(),
@@ -222,6 +336,10 @@ mod tests {
             },
             jump_hosts: vec![],
         });
+        let route = Verified {
+            route,
+            timings: "SSH setup".into(),
+        };
         draft.finish_test(&old_token, Ok(route.clone()));
         assert!(draft.testing.is_some() && draft.tested.is_none());
         draft.finish_test(&token, Err("unreachable".into()));

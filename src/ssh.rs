@@ -87,6 +87,9 @@ pub enum ConnectionStep {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ConnectionProgress {
+    /// Local monotonic time at the transport, before UI delivery or coalescing.
+    #[serde(skip)]
+    pub started_at: std::time::Instant,
     pub step: ConnectionStep,
     pub host: String,
     pub port: u16,

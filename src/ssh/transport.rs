@@ -1215,6 +1215,7 @@ async fn report_connection_step(
     if let Some(output) = output {
         output
             .send(Event::ConnectionProgress(Arc::new(ConnectionProgress {
+                started_at: std::time::Instant::now(),
                 step,
                 host: endpoint.host.clone(),
                 port: endpoint.port,
