@@ -526,7 +526,9 @@ If a bulk close includes a profile editor, a Quick Connect form or an unsaved SF
 
 **Close pane** checks the selected pane for unsaved SFTP work. **Close tab** checks every pane in the tab, including hidden splits. Closing a window checks every tab in that window, including pinned tabs.
 
-With one draft, **Resume draft** cancels the close and returns directly to its editor. With several, **Find drafts** lists just the files that would be lost. Search by filename, profile or pane number. Enter resumes the selected file and Esc returns to your current tab. Both keep all panes open.
+Closing a tab or window also checks Quick Connect for entered details, even an unfinished SSH command. A blank form closes immediately. The form’s own **Cancel** button discards it directly.
+
+With one draft, **Resume draft** cancels the close and returns directly to its editor. With several, **Find drafts** lists just the files and forms that would be lost. Search by filename, profile, form, tab or pane number. Quick Connect results show the tab number and omit the address and key paths. Enter resumes the selected draft and Esc returns to your current tab. Both keep all panes open.
 
 **Cancel** keeps your current pane selected. **Discard and close** closes without saving. If an editor dialog is open, finish or close that dialog first. The CLI `close-pane` command returns an error for an unsaved SFTP draft and leaves keyboard focus alone. Drafts are held in memory and cannot survive a forced process exit.
 

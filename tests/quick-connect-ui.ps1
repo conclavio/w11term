@@ -95,10 +95,24 @@ try {
     Wait-Control
     Click 'New tab'
     Click $label $menu
+    $null = Address
+    Run-Palette 'Close tab    F10'
+    $null = Wait-Until 'empty Quick Connect closed without confirmation' { !(Find-Element 'Quick connect' $tab) }
+    Run-Palette $label
     (Address).SetValue("ssh://$endpoint/path")
     Click 'Connect'
     $null = Wait-Until 'invalid address message' { Find-Element 'Enter an SSH address without spaces, a path, query, or fragment' }
     if ([IO.File]::Exists($recentHistory)) { throw 'An invalid address entered recent history' }
+
+    Run-Palette 'Close tab    F10'
+    Click 'Resume draft'
+    $null = Wait-Until 'close review dismissed' { !(Find-Element 'Discard and close' $button) }
+    if ((Address).Current.Value -cne "ssh://$endpoint/path") { throw 'Close review lost the incomplete SSH address' }
+    Run-PaletteAfterDialog 'Close tab    F10'
+    Click 'Discard and close'
+    $null = Wait-Until 'discarded Quick Connect tab closed' { !(Find-Element 'Quick connect' $tab) }
+    Run-PaletteAfterDialog $label
+    (Address).SetValue("ssh://$endpoint/path")
 
     Press-Key 0x77 # Select the original terminal lab tab.
     $null = Wait-Until 'Quick Connect editor hidden' { !(Find-Element 'SSH destination' $edit) }

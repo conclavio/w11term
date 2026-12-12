@@ -36,6 +36,20 @@ pub(super) struct Draft {
 }
 
 impl Draft {
+    pub(super) fn has_input(&self) -> bool {
+        self.authentication != 0
+            || [
+                &self.destination,
+                &self.directory,
+                &self.identity,
+                &self.certificate,
+                &self.agent_fingerprint,
+                &self.agent_pipe,
+            ]
+            .iter()
+            .any(|field| !field.is_empty())
+    }
+
     fn edited(&mut self) {
         self.focus = None;
         self.error = None;
@@ -682,7 +696,7 @@ pub(super) fn view(
                         "Copy these details into a new SSH profile",
                     )),
                 Button::new()
-                    .on_click(context.callback(move |_| Message::CloseTab(id.to_string())))
+                    .on_click(context.callback(move |_| Message::CancelConnectionForm(id)))
                     .content("Cancel"),
                 Button::new()
                     .style(ButtonStyle::Subtle)
@@ -705,6 +719,25 @@ pub(super) fn view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_review_ignores_history_and_empty_fields_but_keeps_partial_input() {
+        let mut draft = Draft {
+            recent: vec!["ops@old.example".into()],
+            error: Some("invalid".into()),
+            ..Default::default()
+        };
+        assert!(!draft.has_input());
+        draft.destination = "ssh -J ".into();
+        assert!(draft.has_input());
+        draft.destination.clear();
+        assert!(!draft.has_input());
+        draft.authentication = 1;
+        assert!(draft.has_input());
+        draft.authentication = 0;
+        draft.directory = "/work".into();
+        assert!(draft.has_input());
+    }
 
     #[test]
     fn tab_search_publishes_only_a_complete_quick_connect_address() {

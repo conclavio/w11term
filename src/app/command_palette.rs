@@ -127,7 +127,7 @@ impl Search {
             Self::Windows => "Search windows",
             Self::Workspaces => "Search workspaces",
             Self::ClosedTabs => "Search closed tabs",
-            Self::ReviewedDrafts => "Search unsaved SFTP drafts",
+            Self::ReviewedDrafts => "Search unsaved drafts",
             Self::ClosedPanes => "Search closed panes",
             Self::CommandHistory => "Search commands across panes",
             Self::RunningCommands => "Search running commands",
@@ -191,7 +191,7 @@ impl Search {
             Self::Workspaces => "No matching workspaces",
             Self::ClosedTabs if query.trim().is_empty() => "No recently closed tab layouts",
             Self::ClosedTabs => "No matching closed tabs",
-            Self::ReviewedDrafts => "No matching unsaved SFTP drafts",
+            Self::ReviewedDrafts => "No matching unsaved drafts",
             Self::ClosedPanes if query.trim().is_empty() => "No recently closed split panes",
             Self::ClosedPanes => "No matching closed panes",
             Self::CommandHistory if query.trim().is_empty() => {
@@ -252,7 +252,7 @@ pub enum CommandId {
     OpenSftpFolder(clipboard_paste::Origin, FolderSource, String),
     FindSavedSftpCopies(Option<clipboard_paste::Origin>),
     RecoverOfflineSftpCopies,
-    ResumeSftpDraft(TabId, u64),
+    ResumeDraft(TabId, close_review::Draft),
     OpenSavedFileComparison,
     OpenSavedFolderComparison,
     OpenDeploymentEvidence,
@@ -482,7 +482,7 @@ impl Row {
         };
         let profile = approval_text_preview(profile, 64);
         Self {
-            id: CommandId::ResumeSftpDraft(tab, serial),
+            id: CommandId::ResumeDraft(tab, close_review::Draft::Sftp(serial)),
             label: format!("Resume SFTP draft · {file} · {profile} · pane {pane}"),
             chord: String::new(),
             enabled: true,
@@ -1853,8 +1853,8 @@ impl TerminalApp {
             CommandId::RecoverOfflineSftpCopies => {
                 Message::OfflineSftpCopies(file_drawer::recent_copies::Action::Show)
             }
-            CommandId::ResumeSftpDraft(tab, serial) => {
-                return self.resume_sftp_draft(tab, serial, ctx);
+            CommandId::ResumeDraft(tab, draft) => {
+                return self.resume_draft(tab, draft, ctx);
             }
             CommandId::OpenSavedFileComparison => {
                 Message::SavedFileComparison(file_drawer::comparison_archive::Action::Open)
@@ -1966,10 +1966,30 @@ impl AppTab {
 }
 
 impl TerminalApp {
-    pub(super) fn reviewed_draft_rows(&self, drafts: &[(TabId, u64)], query: &str) -> Vec<Row> {
+    pub(super) fn reviewed_draft_rows(
+        &self,
+        drafts: &[(TabId, close_review::Draft)],
+        query: &str,
+    ) -> Vec<Row> {
+        let headers = self.tabs.headers();
         let rows = drafts
             .iter()
-            .filter_map(|&(id, serial)| self.tabs.get(id)?.stashed_draft_row(id, Some(serial)))
+            .filter_map(|&(id, draft)| {
+                let tab = self.tabs.get(id)?;
+                match draft {
+                    close_review::Draft::Sftp(serial) => tab.stashed_draft_row(id, Some(serial)),
+                    close_review::Draft::QuickConnect if tab.at_risk_draft() == Some(draft) => {
+                        let index = headers.iter().position(|entry| entry.id == id)? + 1;
+                        Some(Row {
+                            id: CommandId::ResumeDraft(id, draft),
+                            label: format!("Resume Quick Connect · tab {index}"),
+                            chord: String::new(),
+                            enabled: true,
+                        })
+                    }
+                    _ => None,
+                }
+            })
             .collect();
         filter_commands(rows, query)
     }
@@ -2018,12 +2038,12 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
             ],
         ),
         Search::ReviewedDrafts => (
-            "Unsaved SFTP drafts",
+            "Unsaved drafts",
             [
                 "Only drafts affected by the close request appear here.",
-                "Search by filename, profile or pane number.",
+                "Search by filename, profile, form, tab or pane number.",
                 "'conf matches a literal substring. !test excludes a term.",
-                "Enter resumes the selected file without saving it.",
+                "Enter resumes the selected draft without saving it.",
                 "Esc returns to the current tab. All panes remain open.",
             ],
         ),
@@ -3635,9 +3655,18 @@ mod tests {
         assert_eq!(recent.promote(&mut rows), 0);
         assert_eq!(PinnedActions::default().selected_state(&rows[1]), None);
         for (query, target) in [
-            ("conclav.dev", CommandId::ResumeSftpDraft(1, 12)),
-            ("pane 34", CommandId::ResumeSftpDraft(2, 13)),
-            ("untitled", CommandId::ResumeSftpDraft(3, 14)),
+            (
+                "conclav.dev",
+                CommandId::ResumeDraft(1, close_review::Draft::Sftp(12)),
+            ),
+            (
+                "pane 34",
+                CommandId::ResumeDraft(2, close_review::Draft::Sftp(13)),
+            ),
+            (
+                "untitled",
+                CommandId::ResumeDraft(3, close_review::Draft::Sftp(14)),
+            ),
         ] {
             assert_eq!(filter_commands(choices(), query)[0].id, target);
         }

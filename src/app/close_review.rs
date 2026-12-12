@@ -13,32 +13,40 @@ enum Target {
     Window,
 }
 
+// Never keep addresses, key paths or editor contents in a close request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Draft {
+    Sftp(u64),
+    QuickConnect,
+}
+
 // Snapshot the exact loss boundary. Closing a pane never needs permission
 // to discard drafts held by its neighbors, even when the tab is zoomed.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Single {
+pub struct Single<D = Draft> {
     target: Target,
     entry: TabId,
     group: TabId,
     panes: Vec<TabId>,
-    drafts: Vec<(TabId, u64)>,
+    drafts: Vec<(TabId, D)>,
 }
 
 impl AppTab {
-    pub(super) fn at_risk_draft(&self) -> Option<u64> {
+    pub(super) fn at_risk_draft(&self) -> Option<Draft> {
         match &self.page {
-            Page::Terminal(live) => live.files.at_risk_draft(),
+            Page::Terminal(live) => live.files.at_risk_draft().map(Draft::Sftp),
+            Page::QuickConnect(draft) if draft.has_input() => Some(Draft::QuickConnect),
             _ => None,
         }
     }
 }
 
-impl Single {
+impl<D: PartialEq> Single<D> {
     fn capture<T>(
         tabs: &Tabs<T>,
         entry: TabId,
         target: Target,
-        draft: fn(&T) -> Option<u64>,
+        draft: fn(&T) -> Option<D>,
     ) -> Option<Self> {
         let group = tabs.group_id(entry)?;
         let layout = tabs.group_layout(group)?;
@@ -66,7 +74,7 @@ impl Single {
         })
     }
 
-    fn still_matches<T>(&self, tabs: &Tabs<T>, draft: fn(&T) -> Option<u64>) -> bool {
+    fn still_matches<T>(&self, tabs: &Tabs<T>, draft: fn(&T) -> Option<D>) -> bool {
         Self::capture(tabs, self.entry, self.target, draft).as_ref() == Some(self)
     }
 
@@ -97,7 +105,20 @@ impl Review {
                     Target::Tab => "Close this tab?",
                     Target::Window => "Close this window?",
                 };
-                let drafts = count_label(single.drafts.len(), "unsaved SFTP draft");
+                let quick = single
+                    .drafts
+                    .iter()
+                    .filter(|(_, draft)| *draft == Draft::QuickConnect)
+                    .count();
+                let drafts = [
+                    (single.drafts.len() - quick, "unsaved SFTP draft"),
+                    (quick, "Quick Connect form"),
+                ]
+                .into_iter()
+                .filter(|(count, _)| *count > 0)
+                .map(|(count, noun)| count_label(count, noun))
+                .collect::<Vec<_>>()
+                .join(" and ");
                 let detail = if single.target == Target::Window {
                     format!(
                         "Closing this window will discard {drafts}, including any in pinned tabs."
@@ -143,6 +164,32 @@ impl Review {
 }
 
 impl TerminalApp {
+    pub(super) fn resume_draft(
+        &mut self,
+        id: TabId,
+        draft: Draft,
+        context: &ComponentContext<Self>,
+    ) {
+        match draft {
+            Draft::Sftp(serial) => self.resume_sftp_draft(id, serial, context),
+            Draft::QuickConnect => {
+                if self.can_open_window_dialog()
+                    && self.tabs.get(id).and_then(AppTab::at_risk_draft) == Some(draft)
+                    && let Some(group) = self.tabs.group_id(id)
+                {
+                    self.select_switched_group(group, context);
+                    // Resuming the already selected tab skips the group-change
+                    // focus path, and the dismissing dialog still owns input.
+                    if let Some(Page::QuickConnect(form)) =
+                        self.tabs.get_mut(id).map(|t| &mut t.page)
+                    {
+                        form.activate(id, context);
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn close_user_window(&mut self, context: &ComponentContext<Self>) {
         if let Some(id) = self.tabs.active_id() {
             self.request_single_close(id, Target::Window, context);
@@ -219,8 +266,8 @@ impl TerminalApp {
             }
             Review::Single(single) if single.still_matches(&self.tabs, AppTab::at_risk_draft) => {
                 match (result, single.drafts.as_slice()) {
-                    (ContentDialogResult::Primary, &[(id, serial)]) => {
-                        self.resume_sftp_draft(id, serial, context);
+                    (ContentDialogResult::Primary, &[(id, draft)]) => {
+                        self.resume_draft(id, draft, context);
                     }
                     (ContentDialogResult::Primary, drafts) => {
                         self.find_reviewed_drafts(drafts, context);
