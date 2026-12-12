@@ -121,6 +121,19 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn differs_from(&self, base: &Self) -> bool {
+        self.composer.is_some()
+            || self.bundle != base.bundle
+            || self.home != base.home
+            || self.fingerprint != base.fingerprint
+            || self.zdotdir != base.zdotdir
+            || self.fish_config_dir != base.fish_config_dir
+            || self.shell != base.shell
+            || self.approved != base.approved
+            || self.pin_version != base.pin_version
+            || self.snapshot_version != base.snapshot_version
+    }
+
     pub(super) fn new(approved: Option<Box<DotfileSync>>) -> Self {
         let Some(settings) = &approved else {
             return Self::default();
@@ -778,5 +791,21 @@ impl TerminalApp {
                 draft.saved = false;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+
+    #[test]
+    fn protect_unapproved_dotfile_fields_but_ignore_the_expander() {
+        let mut draft = ProfileDraft::default();
+        draft.dotfiles.expanded = true;
+        assert!(!draft.has_changes());
+        draft.dotfiles.home = "/srv/user".into();
+        assert!(draft.has_changes());
+        draft.dotfiles.home.clear();
+        assert!(!draft.has_changes());
     }
 }

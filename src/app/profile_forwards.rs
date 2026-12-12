@@ -21,6 +21,10 @@ pub enum Edit {
 }
 
 impl Editor {
+    pub(super) fn has_input(&self) -> bool {
+        !self.local.is_empty() || !self.remote.is_empty()
+    }
+
     fn candidate(&self) -> Option<LocalForwardPreset> {
         Some(LocalForwardPreset {
             local_port: local_forwards::parse_port(&self.local)?,

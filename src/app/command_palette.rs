@@ -1978,16 +1978,36 @@ impl TerminalApp {
                 let tab = self.tabs.get(id)?;
                 match draft {
                     close_review::Draft::Sftp(serial) => tab.stashed_draft_row(id, Some(serial)),
-                    close_review::Draft::QuickConnect if tab.at_risk_draft() == Some(draft) => {
+                    _ => {
+                        // Keep connection fields and launch arguments out of
+                        // search. Revalidate changes when the row is invoked.
+                        let (kind, name) = match (draft, &tab.page) {
+                            (close_review::Draft::QuickConnect, Page::QuickConnect(_)) => {
+                                ("Quick Connect", "")
+                            }
+                            (close_review::Draft::SshProfile, Page::NewProfile(form)) => {
+                                ("SSH profile", form.name.as_str())
+                            }
+                            (close_review::Draft::LocalProfile, Page::LocalProfile(form)) => {
+                                ("local profile", form.name())
+                            }
+                            _ => return None,
+                        };
                         let index = headers.iter().position(|entry| entry.id == id)? + 1;
+                        let mut label = format!("Resume {kind}");
+                        if !name.trim().is_empty() {
+                            label.push_str(" · ");
+                            label.push_str(&w11term::diagnostic_text::approval_text_preview(
+                                name, 64,
+                            ));
+                        }
                         Some(Row {
                             id: CommandId::ResumeDraft(id, draft),
-                            label: format!("Resume Quick Connect · tab {index}"),
+                            label: format!("{label} · tab {index}"),
                             chord: String::new(),
                             enabled: true,
                         })
                     }
-                    _ => None,
                 }
             })
             .collect();

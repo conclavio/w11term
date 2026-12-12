@@ -44,6 +44,33 @@ impl Default for Draft {
 }
 
 impl Draft {
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(super) fn has_changes(&self) -> bool {
+        let baseline = match &self.origin {
+            DraftOrigin::New => Self::default(),
+            DraftOrigin::Copy(_) => return true,
+            DraftOrigin::Edit(base) => Self::from_options(base.name.clone(), &base.options),
+        };
+        !self.same_fields(&baseline)
+    }
+
+    fn same_fields(&self, other: &Self) -> bool {
+        // Compare the editable text directly. Parsing would drop incomplete
+        // values and normalize whitespace in paths and command arguments.
+        self.name == other.name
+            && self.executable == other.executable
+            && self.args == other.args
+            && self.cwd == other.cwd
+            && self.color_scheme == other.color_scheme
+            && self.font_size == other.font_size
+            && self.tab_color == other.tab_color
+            && self.scrollback_lines == other.scrollback_lines
+            && self.powershell_integration == other.powershell_integration
+    }
+
     fn from_options(name: String, options: &LocalOptions) -> Self {
         Self {
             name,
@@ -526,6 +553,29 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_local_profiles_distinguishes_reverted_fields_from_invalid_or_incomplete_edits() {
+        let mut draft = Draft {
+            error: "old validation feedback".into(),
+            ..Default::default()
+        };
+        assert!(!draft.has_changes());
+        draft.args.push(String::new());
+        assert!(draft.has_changes());
+        draft.args.clear();
+        assert!(!draft.has_changes());
+        draft.executable = "powershell.exe".into();
+        let saved = Draft::from_options(String::new(), &draft.options().unwrap());
+        assert!(draft.same_fields(&saved));
+        draft.scrollback_lines.clear();
+        assert!(!draft.same_fields(&saved));
+        draft.scrollback_lines = saved.scrollback_lines.clone();
+        draft.powershell_integration = true;
+        assert!(!draft.same_fields(&saved));
+        draft.powershell_integration = false;
+        assert!(draft.same_fields(&saved));
+    }
 
     #[test]
     fn local_scheme_edits_round_trip_without_changing_the_launch() {

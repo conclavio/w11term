@@ -339,6 +339,18 @@ try {
         (Find-Element 'Apply the pending edit in SSH jump hosts or discard it here.' -Visible) -and
             (Find-Element 'Discard jump edit' $button -Visible)
     }
+    Run-Palette 'Close tab    Ctrl+Shift+W'
+    Click 'Resume draft'
+    $null = Wait-Until 'resume the pending hop without saving it' {
+        !(Find-Element 'Discard and close' $button) -and (Find-Element 'Discard jump edit' $button)
+    }
+    Set-NativeExpansion 'SSH jump hosts' $true
+    $null = Wait-Until 'unsaved jump address survived tab close' {
+        $field = Find-Element 'Jump host address' $edit
+        $field -and $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'unfinished.example'
+    }
+    Set-NativeExpansion 'SSH jump hosts' $false
+    if ([IO.File]::ReadAllText($profiles) -cne $original) { throw 'Resuming the jump host changed the profile file' }
     Click 'Discard jump edit'
     Wait-Actions $true
     Click 'Save and connect'
@@ -405,6 +417,11 @@ try {
         if ($stored.user -cne 'corrected' -or $stored.port -ne $listener.LocalEndpoint.Port -or
             @((Control @('list')).sessions).Count -ne $sessions -or $listener.Pending()) {
             throw 'Saving offline lost the form values, created a pane or contacted the server'
+        }
+        $null = Wait-Until 'saved profile title' { Find-Element 'Edit Offline profile' $tabItem }
+        Run-Palette 'Close tab    Ctrl+Shift+W'
+        $null = Wait-Until 'a saved SSH profile closes without another prompt' {
+            !(Find-Element 'Edit Offline profile' $tabItem) -and !(Find-Element 'Discard and close' $button)
         }
     } finally { $listener.Stop() }
 } finally {
