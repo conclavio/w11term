@@ -34,7 +34,9 @@ try {
         $one -and $two -and $one.Current.BoundingRectangle.Top -lt $two.Current.BoundingRectangle.Top
     }
     $field.GetCurrentPattern($value).SetValue('missing-profile')
-    $null = Wait-Until 'no matches' { Find-Element 'No matching closed panes' }
+    $null = Wait-Until 'no matches or separate action' {
+        (Find-Element 'No matching closed panes') -and !(Find-Element 'Reopen in new tab' $button)
+    }
     Press-Key 27
     $null = Wait-Until 'Escape keeps both history entries' { !(Find-Element 'Search closed panes' $edit) }
     Wait-Focus $top
@@ -68,6 +70,44 @@ try {
             $row.tab_id -eq ($rows | Where-Object id -eq $top).tab_id -and $row.label -eq 'Palette PowerShell') { $row }
     }
     Wait-Text $fresh.id 'PS '
+    $null = Control @('close-pane','--pane',"$($fresh.id)")
+    Wait-Focus $top
+    Press-Key 0x72
+    $null = Wait-PickerEditor 'Search closed panes' 'a split that could be restored in place'
+    Invoke-Button (Wait-Until 'reopen in a new tab even with a valid neighbor' {
+        $item = Find-Element 'Reopen in new tab' $button
+        if ($item -and $item.Current.IsEnabled -and (Find-Element $newer $button)) { $item }
+    })
+    $separate = Wait-Until 'reopened shell is in its own tab' {
+        $rows = @(Sessions)
+        $row = $rows | Where-Object active
+        $survivor = $rows | Where-Object id -eq $top
+        if ($rows.Count -eq 4 -and $survivor -and $row.label -ceq 'Palette PowerShell' -and
+            $row.id -ne $fresh.id -and $row.tab_id -notin @($survivor.tab_id,$restored.tab_id)) { $row }
+    }
+    Wait-Text $separate.id 'PS '
+
+    # Change the original split after closing its right side. Enter must
+    # follow the fallback shown by the picker without splitting the replacement.
+    $null = Control @('close-pane','--pane',"$($local.id)")
+    $changed = (Control @('split-pane','--pane',"$($restored.id)",'--profile','Palette PowerShell','--axis','rows')).pane
+    Wait-Text $changed 'PS '
+    Wait-Focus $separate.id
+    Press-Key 0x72
+    $null = Wait-PickerEditor 'Search closed panes' 'invalidated split location'
+    $null = Wait-Until 'the result warns that Enter will open a new tab' {
+        Find-Element "Palette PowerShell    New tab $dot Operations $dot Right" $button
+    }
+    Press-Key 13
+    $fallback = Wait-Until 'the replacement split remains intact' {
+        $rows = @(Sessions)
+        $row = $rows | Where-Object active
+        if ($rows.Count -eq 5 -and $row.label -ceq 'Palette PowerShell' -and
+            ($rows | Where-Object id -eq $changed).tab_id -eq $restored.tab_id -and
+            @($rows | Where-Object tab_id -eq $restored.tab_id).Count -eq 2 -and
+            @($rows.tab_id | Select-Object -Unique).Count -eq 4) { $row }
+    }
+    Wait-Text $fallback.id 'PS '
     Press-Key 0x72
     $null = Wait-Until 'no consumed pane remains in history' { Find-Element 'No recently closed split panes' }
 } finally {

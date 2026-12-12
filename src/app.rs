@@ -1630,7 +1630,7 @@ pub enum Message {
     MoveAllTerminalTabs(u64),
     DuplicateTabLayout(TabId, DuplicateTabDestination),
     ReopenClosedTab(Option<TabId>),
-    PickerReopenTabInWindow(TabId),
+    PickerReopenSeparately(pane_picker::ClosedItem),
     ClosedTabWindowFinished(TabId, Arc<()>, bool),
     ReopenClosedPane(Option<TabId>),
     MoveTab(TabId, Direction),
@@ -6151,8 +6151,8 @@ impl Component for TerminalApp {
                 }
             }
             Message::ReopenClosedTab(None) => {}
-            Message::PickerReopenTabInWindow(group) => {
-                self.choose_closed_tab_window(group, context);
+            Message::PickerReopenSeparately(item) => {
+                self.reopen_separately(item, context);
             }
             Message::ClosedTabWindowFinished(group, token, opened) => {
                 self.finish_closed_tab_window(group, &token, opened);
@@ -6163,7 +6163,7 @@ impl Component for TerminalApp {
                     .back()
                     .is_some_and(|closed| closed.id == id)
                 {
-                    self.reopen_closed_pane(id, context);
+                    self.reopen_closed_pane(id, false, context);
                 }
             }
             Message::ReopenClosedPane(None) => {}
@@ -7560,10 +7560,10 @@ impl Component for TerminalApp {
                 }
                 Shortcut::PickerSearchHelp => self.toggle_palette_search_help(context),
                 Shortcut::PickerPinAction => self.toggle_palette_pin(None, context),
-                Shortcut::PickerReopenTabInWindow => {
-                    if let Some(group) = self.picker.as_ref().and_then(|p| p.selected_closed_tab())
+                Shortcut::PickerReopenSeparately => {
+                    if let Some(item) = self.picker.as_ref().and_then(|p| p.selected_closed_item())
                     {
-                        self.choose_closed_tab_window(group, context);
+                        self.reopen_separately(item, context);
                     }
                 }
                 Shortcut::PickerCancel => {

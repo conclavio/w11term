@@ -703,7 +703,11 @@ impl TerminalApp {
                     Row {
                         id: CommandId::ReopenPaneFromHistory(pane.id),
                         label: pane.name().to_owned(),
-                        chord: pane.detail(),
+                        chord: if pane.can_restore_split(&self.tabs) {
+                            pane.detail()
+                        } else {
+                            format!("New tab · {}", pane.detail())
+                        },
                         enabled: true,
                     },
                 ))
@@ -1433,7 +1437,7 @@ impl TerminalApp {
             }
             CommandId::ReopenClosedTab(group) => Message::ReopenClosedTab(group),
             CommandId::ReopenTabFromHistory(group) => return self.reopen_closed_tab(group, ctx),
-            CommandId::ReopenPaneFromHistory(id) => return self.reopen_closed_pane(id, ctx),
+            CommandId::ReopenPaneFromHistory(id) => return self.reopen_closed_pane(id, false, ctx),
             CommandId::ReopenClosedPane(id) => Message::ReopenClosedPane(id),
             CommandId::FocusPreviousPane(target) => previous_pane::message(target),
             CommandId::PaneColorScheme(pane, scheme) => Message::PaneColorScheme(pane, scheme),
@@ -1968,7 +1972,7 @@ pub(super) fn page_layout<'a>(
         running.map_or(332.0, pane_picker::Picker::running_controls_height)
     } else if mode.fuzzy_search_label().is_some() {
         192.0
-    } else if mode == Search::ClosedTabs && !results.rows.is_empty() {
+    } else if matches!(mode, Search::ClosedTabs | Search::ClosedPanes) && !results.rows.is_empty() {
         196.0
     } else if mode == Search::Window {
         234.0
@@ -2443,21 +2447,27 @@ pub(super) fn view(
     } else {
         View::empty()
     };
-    let reopen_window = if mode == Search::ClosedTabs && !rows.is_empty() {
-        let group = app
-            .picker
-            .as_ref()
-            .and_then(pane_picker::Picker::selected_closed_tab);
-        Button::new()
-            .automation_name("Reopen in new window")
-            .is_enabled(group.is_some())
-            .on_click(ctx.callback(move |_| {
-                group.map_or(Message::ControlIdle, Message::PickerReopenTabInWindow)
-            }))
-            .content("Reopen in new window  Ctrl+Enter")
-    } else {
-        View::empty()
-    };
+    let reopen_separately =
+        if matches!(mode, Search::ClosedTabs | Search::ClosedPanes) && !rows.is_empty() {
+            let item = app
+                .picker
+                .as_ref()
+                .and_then(pane_picker::Picker::selected_closed_item);
+            let label = if mode == Search::ClosedPanes {
+                "Reopen in new tab"
+            } else {
+                "Reopen in new window"
+            };
+            Button::new()
+                .automation_name(label)
+                .is_enabled(item.is_some())
+                .on_click(ctx.callback(move |_| {
+                    item.map_or(Message::ControlIdle, Message::PickerReopenSeparately)
+                }))
+                .content(format!("{label}  Ctrl+Enter"))
+        } else {
+            View::empty()
+        };
     let pin = if mode == Search::Window {
         let state = rows
             .get(selected)
@@ -2489,7 +2499,7 @@ pub(super) fn view(
             history_controls,
             fuzzy_search_control,
             StackPanel::new().spacing(4.0).keyed_children(results),
-            reopen_window,
+            reopen_separately,
             pin,
             history_actions,
             running_controls,
