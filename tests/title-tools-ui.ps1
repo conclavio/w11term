@@ -92,6 +92,16 @@ function Wait-FilesToggle([string]$Expected) {
     }
 }
 
+function Wait-CaptionGap {
+    $null = Wait-Until 'a small clear gap between the toolbar and the system buttons' {
+        $inbox = Find-Element 'Attention inbox, 0 unread' $button -Visible
+        $minimize = Find-Element 'Minimize' $button -Visible
+        if (!$inbox -or !$minimize) { return }
+        $gap = ($minimize.Current.BoundingRectangle.Left - $inbox.Current.BoundingRectangle.Right) / $scale
+        $gap -ge 8 -and $gap -le 24
+    }
+}
+
 function Wait-CompactTitle([string]$Description) {
     $null = Wait-Until $Description {
         (Find-Element 'New tab' $button -Visible) -and
@@ -136,6 +146,7 @@ try {
     $bounds = $root.Current.BoundingRectangle
     $resize = $root.GetCurrentPattern([System.Windows.Automation.TransformPattern]::Pattern)
     $scale = [FixtureMessages]::GetDpiForWindow($window) / 96.0
+    Wait-CaptionGap
     $compactWidth = [Math]::Round(680 * $scale)
     $wideSsh = Control @('inspect','--pane',"$remote")
     $resize.Resize($compactWidth, $bounds.Height)
@@ -198,6 +209,7 @@ try {
 
     $resize.Resize($compactWidth, $bounds.Height)
     Wait-CompactTitle 'Terminal tools and Attention remain visible in the compact title bar'
+    Wait-CaptionGap
     $localFiles = Get-NativeMenuAction 'Terminal tools' 'Show SFTP files' -AllowDisabled
     if ($localFiles.Current.IsEnabled) { throw 'The compact menu offered SFTP for PowerShell' }
     Click 'Find in scrollback    Ctrl+Shift+F' $menu
@@ -248,6 +260,11 @@ try {
     $null = Wait-Until 'Settings opened from More' {
         (Find-Element 'Settings' $tab) -and (Find-Element 'Profiles')
     }
+    $null = Wait-Until 'wide SSH tab label alongside PowerShell and Settings' {
+        $sshTab = Find-Element 'palette-ssh' $tab -Visible
+        $sshTab -and $sshTab.Current.BoundingRectangle.Width -ge 138 * $scale
+    }
+    Wait-CaptionGap
 } catch {
     $observed = if ($window) { [System.Windows.Automation.AutomationElement]::FromHandle($window) }
     $geometry = if ($observed) { $observed.Current.BoundingRectangle }
