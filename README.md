@@ -1059,7 +1059,7 @@ Optional settings start collapsed. **Connection settings** includes host verific
 
 The action bar stays visible while you scroll. When you test, connect or save, the editor explains what needs correcting and takes you to the field, even if you scrolled past it. It also opens **Connection settings**, **Terminal and appearance** or **Game and sound** when the field is inside a collapsed section.
 
-Opening **SSH jump hosts** just to look is fine. If you start adding or editing a hop, choose **Apply jump host** in that section or **Discard jump edit** in the action bar. Discarding the pending hop leaves your other edits intact.
+Opening **SSH jump hosts** just to look is fine. For a pending edit, choose **Show jump edit** in the action bar to return to the address field or review a copied route, even when the section is collapsed. Resuming a profile draft also reveals the pending edit. Choose **Apply jump host** to keep a manual edit or **Append jump hosts** to accept a route. **Discard jump edit** leaves your other edits intact.
 
 **Settings → Profiles → Edit…** or **More → Edit current profile…** opens an existing profile with its saved values. **Save changes** updates it without opening or disconnecting a session. **Save and connect** opens the updated connection. Connection changes apply to new sessions. Sound and game options update open tabs. Edits preserve unrelated fields and unchanged relative key paths, refuse name collisions, and report a conflict if the profile changed on disk while the editor was open. Saving atomically replaces the file. Only key paths are stored in the configuration.
 
