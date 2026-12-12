@@ -1778,6 +1778,8 @@ The OpenSSH profile importer recognizes loopback port pairs such as `LocalForwar
 
 To manage these pairs directly, open **Settings → Profiles → Edit… → Saved local forwards**. Enter the Windows and remote loopback ports and choose **Add saved forward**, or remove an existing pair. Give a pair an optional name such as **Dev dashboard** to identify it in the preset picker, active forwards, and CLI replies. Enable **Start on connect** on the pairs you want to open automatically. Save the profile and open a new session to use the updated list.
 
+If you leave a port pair unfinished, the profile action bar explains which port needs attention, flags a duplicate, or reminds you to add the pair. **Show forward** returns to the fields even when the section is collapsed. **Clear ports** discards just the two input fields. Add or clear the pair before testing, saving or connecting.
+
 An automatic listener starts after SSH authentication and is restored after reconnect, including in background tabs. **Stop** closes it for the current connection. If the Windows port is already in use, **Active port forwards** shows the error and the other saved pairs can still start. You can free the port and start that pair manually, or let it try again on the next connection.
 
 Scripts can start a loopback forward with `w11term-cli start-local-forward`, list active listeners, and stop a listener by ID. The start reply includes the Windows address, including any port assigned by Windows. To use a saved pair, pass its `--name` to `start-local-forward` or `wait-local-forward`. [Local forward control commands](CONTROL.md#manage-ssh-local-port-forwards)

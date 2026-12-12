@@ -165,8 +165,16 @@ for ($launch = 1; $launch -le 2; $launch++) {
             $windowsPort.SetValue("$importedPort")
             $null = Wait-Until 'the existing pair still cannot be added' {
                 $add = Find-Element 'Add saved forward' $button
-                $add -and !$add.Current.IsEnabled -and $windowsPort.Current.Value -ceq "$importedPort"
+                $add -and !$add.Current.IsEnabled -and $windowsPort.Current.Value -ceq "$importedPort" -and
+                    (Find-Element 'This port pair is already in Saved local forwards.' $text) -and
+                    !(Find-Element 'Save profile changes' $button).Current.IsEnabled
             }
+            Click 'Clear ports'
+            $null = Wait-Until 'clearing a duplicate leaves the imported pair available' {
+                (Find-Element $removeImported $button) -and (Find-Element 'Save profile changes' $button).Current.IsEnabled -and
+                    $windowsPort.Current.Value -ceq '' -and (Field 'Saved forward remote port').Current.Value -ceq ''
+            }
+            (Field 'Saved forward remote port').SetValue("$remotePort")
             $windowsPort.SetValue("$manualPort")
             Click 'Add saved forward'
             $localPort = $manualPort
