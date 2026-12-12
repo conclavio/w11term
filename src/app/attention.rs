@@ -2,6 +2,7 @@ use super::{host_groups::FailedLogin, *};
 use std::{fmt::Write as _, io::Write as _};
 use w11term::events::{NoticeTarget, NotificationChoice, SshAttemptOutcome, SshLoginResult};
 
+mod filter;
 mod group_output;
 
 pub(super) const LONG_COMMANDS: &str = "Notify for long commands";
@@ -94,7 +95,10 @@ pub enum Action {
         offered: Arc<[FailedLogin]>,
         reconnect: bool,
     },
-    MarkRead(InboxScope),
+    Filter(InboxScope, String),
+    UnreadOnly(InboxScope, bool),
+    ResetFilters(InboxScope),
+    MarkRead(InboxScope, Arc<std::collections::BTreeSet<u64>>),
     Clear,
 }
 
@@ -106,6 +110,7 @@ pub enum LoginReportAction {
 pub(super) struct AttentionState {
     scope: InboxScope,
     page: AttentionPage,
+    filter: filter::Filter,
 }
 
 enum AttentionPage {
@@ -179,6 +184,7 @@ impl TerminalApp {
                 let state = AttentionState {
                     scope,
                     page: AttentionPage::Inbox,
+                    filter: Default::default(),
                 };
                 let existing = self
                     .tabs
@@ -368,15 +374,38 @@ impl TerminalApp {
                     return;
                 }
             }
-            Action::MarkRead(scope) => {
+            Action::Filter(scope, query) => {
+                if let Some(filter) = self.inbox_filter_mut(scope) {
+                    filter.query = query;
+                }
+                return;
+            }
+            Action::UnreadOnly(scope, enabled) => {
+                if let Some(filter) = self.inbox_filter_mut(scope) {
+                    filter.unread_only = enabled;
+                }
+                return;
+            }
+            Action::ResetFilters(scope) => {
+                if let Some(filter) = self.inbox_filter_mut(scope) {
+                    *filter = Default::default();
+                }
+                return;
+            }
+            Action::MarkRead(scope, displayed) => {
                 if self.active_inbox_scope() == Some(scope) {
-                    self.inbox
-                        .mark_read_matching(|target| self.inbox_includes(scope, target));
+                    self.inbox.mark_notices_read(|row| {
+                        displayed.contains(&row.arrival_id())
+                            && self.inbox_includes(scope, row.target)
+                    });
                 }
                 return;
             }
             Action::Clear => {
-                if self.active_inbox_scope() == Some(InboxScope::Window) {
+                if self
+                    .inbox_filter_mut(InboxScope::Window)
+                    .is_some_and(|filter| !filter.active())
+                {
                     self.inbox.clear();
                 }
                 return;
@@ -429,9 +458,31 @@ impl TerminalApp {
         let scope = state.scope;
         let mut rows = self.inbox.rows();
         rows.retain(|row| self.inbox_includes(scope, row.target));
+        let total = rows.len();
+        let filtered = state.filter.active();
+        if filtered {
+            let query = command_palette::query::Query::names_and_details(&state.filter.query);
+            rows.retain(|row| {
+                (!state.filter.unread_only || row.unread)
+                    && (query.is_empty()
+                        || filter::matches(
+                            &query,
+                            row.target,
+                            self.alert_source(row.target, &row.source),
+                            &row.message,
+                        ))
+            });
+        }
+        let displayed: Arc<std::collections::BTreeSet<_>> = Arc::new(
+            rows.iter()
+                .filter(|row| row.unread)
+                .map(|row| row.arrival_id())
+                .collect(),
+        );
         let content = if rows.is_empty() {
             TextBlock::new()
                 .text(match scope {
+                    _ if filtered && total > 0 => "No matching alerts",
                     InboxScope::Window => "No bells or notifications",
                     InboxScope::Tab(_) => "No alerts for this tab",
                 })
@@ -493,10 +544,7 @@ impl TerminalApp {
                                 }
                                 NoticeTarget::Pane { .. } | NoticeTarget::SftpTransfer { .. } => unreachable!(),
                             };
-                            let source = self
-                                .tabs
-                                .get(tab)
-                                .map_or(row.source.as_ref(), |tab| tab.label.as_str());
+                            let source = self.alert_source(target, &row.source);
                             let label = format!("{status} · {source}{detail} · {}", row.message);
                             let visit = Button::new()
                                     .automation_name(label.clone())
@@ -643,10 +691,18 @@ impl TerminalApp {
             InboxScope::Window => (
                 View::empty(),
                 "Mark all read",
-                Button::new()
-                    .is_enabled(!rows.is_empty())
-                    .on_click(ctx.callback(|_| Message::Attention(Action::Clear)))
-                    .content("Clear inbox"),
+                if filtered {
+                    Button::new()
+                        .on_click(
+                            ctx.callback(move |_| Message::Attention(Action::ResetFilters(scope))),
+                        )
+                        .content("Reset filters")
+                } else {
+                    Button::new()
+                        .is_enabled(!rows.is_empty())
+                        .on_click(ctx.callback(|_| Message::Attention(Action::Clear)))
+                        .content("Clear inbox")
+                },
             ),
             InboxScope::Tab(group) => {
                 let follow_titles = self
@@ -676,26 +732,43 @@ impl TerminalApp {
         Grid::new()
             .margin(16.0)
             .row_spacing(12.0)
-            .rows([GridLength::Auto, GridLength::Auto, GridLength::STAR])
+            .rows([
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::STAR,
+            ])
             .children((
                 StackPanel::new().spacing(4.0).children((
                     TextBlock::new().text("Attention inbox").font_size(24.0),
                     scope_label,
                 )),
+                state.filter.controls(scope, ctx),
                 StackPanel::new()
-                    .grid_row(1)
+                    .grid_row(2)
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)
                     .children((
                         Button::new()
-                            .is_enabled(rows.iter().any(|row| row.unread))
-                            .on_click(
-                                ctx.callback(move |_| Message::Attention(Action::MarkRead(scope))),
-                            )
-                            .content(mark_read),
+                            .is_enabled(!displayed.is_empty())
+                            .on_click(ctx.callback(move |_| {
+                                Message::Attention(Action::MarkRead(scope, displayed.clone()))
+                            }))
+                            .content(if filtered {
+                                "Mark matches read"
+                            } else {
+                                mark_read
+                            }),
                         scope_action,
+                        TextBlock::new()
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .text(if filtered {
+                                format!("{} of {total} alerts", rows.len())
+                            } else {
+                                String::new()
+                            }),
                     )),
-                Border::new().grid_row(2).content(content),
+                Border::new().grid_row(3).content(content),
             ))
     }
 

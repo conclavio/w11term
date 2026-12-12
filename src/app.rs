@@ -6214,6 +6214,7 @@ impl Component for TerminalApp {
                     keyboard_settings::Edit::Text(..) | keyboard_settings::Edit::Filter(..)
                 )
                 | Message::FilterProfiles(_)
+                | Message::Attention(attention::Action::Filter(..))
                 | Message::FilterSettings(..)
                 | Message::Patterns(
                     pattern_settings::Edit::Name(_) | pattern_settings::Edit::Expression(_)

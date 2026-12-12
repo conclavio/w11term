@@ -72,6 +72,13 @@ pub struct Notice {
     pub saved_download: Option<SavedDownload>,
 }
 
+impl Notice {
+    /// Unique to this arrival, even when a later alert reuses its target.
+    pub fn arrival_id(&self) -> u64 {
+        self.arrival
+    }
+}
+
 #[derive(Default)]
 struct NoticeDetails {
     command: Option<CommandLink>,
@@ -632,8 +639,13 @@ impl Inbox {
 
     /// The predicate runs while the inbox is locked.
     pub fn mark_read_matching(&self, mut includes: impl FnMut(NoticeTarget) -> bool) {
+        self.mark_notices_read(|row| includes(row.target));
+    }
+
+    /// The predicate runs while the inbox is locked.
+    pub fn mark_notices_read(&self, mut includes: impl FnMut(&Notice) -> bool) {
         for row in &mut self.state.lock().unwrap().rows {
-            if row.unread && includes(row.target) {
+            if row.unread && includes(row) {
                 row.unread = false;
             }
         }
@@ -650,6 +662,19 @@ impl Inbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marking_filtered_alerts_skips_later_arrivals_for_the_same_target() {
+        let inbox = Inbox::new(|| {});
+        inbox.group_finished(4, 2, "Fleet", 2, 0, 0);
+        inbox.group_health_watch_needs_attention(4, 2, "Fleet", "East");
+        let displayed = inbox.rows()[0].arrival_id();
+        inbox.group_health_watch_needs_attention(4, 2, "Fleet", "West");
+        inbox.mark_notices_read(|row| row.arrival_id() == displayed);
+        let rows = inbox.rows();
+        assert_eq!(rows[0].target, rows[1].target);
+        assert!(rows[0].unread && !rows[1].unread && rows[2].unread);
+    }
 
     #[test]
     fn a_canary_and_full_completion_for_the_same_run_are_read_independently() {

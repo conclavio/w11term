@@ -150,6 +150,31 @@ try {
             (Find-Element $rightUnread $button -Visible)
     }
 
+    $field = Wait-Until 'inbox filter' { Find-Element 'Filter alerts' ([System.Windows.Automation.ControlType]::Edit) -Visible }
+    $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $value.SetValue('plttssh rdy !right')
+    $null = Wait-Until 'source, fuzzy message and exclusion keep only the left alert' {
+        (Find-Element $leftRead $button -Visible) -and !(Find-Element $rightUnread $button) -and
+            !(Find-Element 'Clear inbox' $button) -and !(Find-Element 'Mark all read' $button)
+    }
+    (Wait-CheckBox 'Unread only' 'Off').Toggle()
+    $null = Wait-Until 'read alert drops out of the unread filter' { Find-Element 'No matching alerts' $text -Visible }
+    Send-Output $left (Notice 'i=left-next' 'Left ready again')
+    $incoming = @('Unread','palette-ssh',"Pane $left",'Left ready again') -join $dot
+    $null = Wait-Until 'new matching alert appears without losing filters' {
+        (Find-Element $incoming $button -Visible) -and !(Find-Element $rightUnread $button) -and !(Find-Element $leftRead $button)
+    }
+    Invoke-Button (Find-Element 'Mark matches read' $button -Visible)
+    Wait-TabAlerts 'Palette PowerShell' ''
+    Wait-TabAlerts 'palette-ssh' '1 unread alert'
+    $null = Wait-Until 'only the displayed message was marked read' { Find-Element 'No matching alerts' $text -Visible }
+    Invoke-Button (Find-Element 'Reset filters' $button -Visible)
+    $null = Wait-Until 'reset restores read and unread alerts and the inbox actions' {
+        (Find-Element $leftRead $button -Visible) -and (Find-Element $rightUnread $button -Visible) -and
+            (Find-Element 'Clear inbox' $button -Visible) -and $value.Current.Value -ceq ''
+    }
+    $null = Wait-CheckBox 'Unread only' 'Off'
+
     Invoke-Button (Open-Context 'Palette PowerShell' 'Show tab alerts')
     $null = Wait-Until 'the PowerShell tab scope reopens' { Find-Element $scopeTitle $text -Visible }
     $null = Control @('move-pane','--pane',"$left",'--target-pane',"$right",'--direction','left')
