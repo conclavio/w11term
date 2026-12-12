@@ -166,6 +166,22 @@ function Wait-OwnedDialog([string]$Title) {
         throw "$_ Expected owner $window. Visible windows: $visible"
     }
 }
+function Save-ComparisonDialog([string]$Title, [string]$Destination, [string]$Format) {
+    $dialog = Wait-OwnedDialog $Title
+    $name = [IO.Path]::GetFileName($Destination)
+    # Explorer can update the suggested extension after the format combo
+    # changes. Let the dialog process that update before confirming Save.
+    $ready = @{ previous = $false }
+    $null = Wait-Until "confirm '$Format' and '$name' in '$Title'" {
+        $current = (!$Format -or [FixtureDialog]::SelectFileType($dialog, $Format)) -and
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $Destination)
+        $confirmed = $current -and $ready.previous
+        $ready.previous = $current
+        $confirmed
+    }
+    $null = Wait-Until "save '$name' in '$Title'" { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until "'$Title' closes after saving '$name'" { !(Find-OwnedDialog $Title) }
+}
 function Enter-OpenDialogPath([IntPtr]$Dialog, [ValidateNotNullOrEmpty()][string]$Path) {
     $null = Wait-Until "enter '$([IO.Path]::GetFileName($Path))' in the open dialog" {
         [FixtureDialog]::SetCommonDialogFilename($Dialog, $Path) -or
