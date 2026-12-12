@@ -298,6 +298,17 @@ impl PartialEq for SearchPane {
 }
 
 impl SearchPane {
+    pub(super) fn tab_connection(&self) -> (TabId, [&str; 3]) {
+        (
+            self.choice.group,
+            [
+                self.choice.pane_name.as_deref().unwrap_or_default(),
+                self.choice.profile.as_deref().unwrap_or_default(),
+                &self.choice.destination,
+            ],
+        )
+    }
+
     pub(super) fn pane(&self) -> u64 {
         self.choice.pane
     }
@@ -997,6 +1008,8 @@ impl TerminalApp {
                                 continue;
                             };
                             address.clone()
+                        } else if let Source::Ssh(ssh) = &live.source {
+                            profile_query::address(ssh)
                         } else {
                             source_label(&live.source)
                         };

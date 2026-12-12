@@ -2984,9 +2984,12 @@ try {
         Expect-Focus $origin $anchor.id 'Escape leaves the source tab and window focused'
         if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Escape restored the destination' }
 
-        Open-TabSearch $origin $splitQuery $splitResult
+        $target = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'window-ssh'
+        $address = "$($target.user)@$($target.host):$($target.port)"
+        $byHost = "Cockpit tools $join window-ssh $join $address    Window $newOwner $join Tab 1"
+        Open-TabSearch $origin "Window $newOwner window-ssh $address" $byHost
         Press-Key 13
-        Expect-Focus $destination $ssh.id 'Enter restores the other HWND and selects its background split'
+        Expect-Focus $destination $ssh.id 'Enter restores the renamed background split by its SSH profile and address'
         if ([TabFixtureWindows]::IsIconic($destination)) { throw 'Destination still minimized after search' }
         Type-In $destination 'searched-window/'
         Expect-Text $ssh.id 'searched-window/'

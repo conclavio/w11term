@@ -589,11 +589,14 @@ pub(super) struct SearchTab {
     pub(super) title: String,
 }
 
+type TabConnections<'a> = BTreeMap<(u64, TabId), Vec<[&'a str; 3]>>;
+
 fn search_tabs(
     query: &str,
     source: u64,
     active: Option<TabId>,
     windows: impl IntoIterator<Item = tab_windows::WindowEntries<SearchTab>>,
+    connections: &TabConnections<'_>,
 ) -> Vec<Row> {
     let Some((window_filter, query, pattern)) = query::Query::within_window(query) else {
         return Vec::new();
@@ -612,16 +615,46 @@ fn search_tabs(
         let window_label =
             (sibling || name.is_some()).then(|| tab_windows::window_label(window, name.as_ref()));
         let name = name.as_ref().map_or("", |name| name.as_str());
-        let folded_name = name.to_lowercase();
         for (index, tab) in entries.iter().enumerate() {
             let position = format!("Tab {}", index + 1);
             let title = tab.title.to_lowercase();
             let position_query = position.to_lowercase();
-            let Some(rank) = pattern.rank_fields([
-                (&tab.title, &title, true),
-                (name, &folded_name, true),
-                (&position, &position_query, false),
-            ]) else {
+            let fields = [
+                (tab.title.as_str(), true),
+                (name, true),
+                (position.as_str(), false),
+            ];
+            let direct = pattern.rank_text_fields(fields.into_iter());
+            let mut label = tab.title.clone();
+            let rank = if let Some(panes) = connections.get(&(window, tab.group))
+                && (pattern.has_exclusions() || direct.is_none_or(|rank| rank.0 > 0))
+            {
+                // Keep all terms on one pane. Two halves of a split must never
+                // supply the profile and host of a nonexistent connection.
+                let Some((rank, details)) = panes
+                    .iter()
+                    .filter_map(|&[pane, profile, address]| {
+                        let details = [(pane, true), (profile, true), (address, false)];
+                        let rank = pattern.rank_text_fields(fields.into_iter().chain(details))?;
+                        Some((rank, details))
+                    })
+                    .min_by_key(|(rank, _)| *rank)
+                else {
+                    continue;
+                };
+                if direct != Some(rank) {
+                    let mut parts = vec![tab.title.as_str()];
+                    for (text, _) in details {
+                        if !text.is_empty() && !parts.contains(&text) {
+                            parts.push(text);
+                        }
+                    }
+                    label = parts.join(" · ");
+                }
+                rank
+            } else if let Some(rank) = direct {
+                rank
+            } else {
                 continue;
             };
             matches.push((
@@ -629,12 +662,13 @@ fn search_tabs(
                     rank,
                     title != query,
                     position_query != query,
+                    label != tab.title,
                     !title.starts_with(&query),
                     sibling,
                 ),
                 Row {
                     id: CommandId::FocusTab(window, tab.group),
-                    label: tab.title.clone(),
+                    label,
                     chord: match (
                         window_label.as_deref(),
                         !sibling && Some(tab.group) == active,
@@ -741,11 +775,31 @@ impl TerminalApp {
             name: self.window_name.clone(),
             entries: self.tab_search_entries(follow_titles).into(),
         };
+        // Reuse the pane picker's snapshots only while filtering. Publishing
+        // the title bar does not have to collect addresses on every redraw.
+        let mut connections = TabConnections::new();
+        let (local_panes, siblings);
+        if !query.trim().is_empty() {
+            local_panes = self.pane_search_entries();
+            siblings = self.sibling_pane_search_entries();
+            for (window, panes) in std::iter::once((source, local_panes.as_slice()))
+                .chain(siblings.iter().map(|w| (w.window, w.entries.as_ref())))
+            {
+                for pane in panes {
+                    let (group, details) = pane.tab_connection();
+                    connections
+                        .entry((window, group))
+                        .or_default()
+                        .push(details);
+                }
+            }
+        }
         search_tabs(
             query,
             source,
             self.tabs.active_group_id(),
             std::iter::once(local).chain(self.sibling_tab_search_entries()),
+            &connections,
         )
     }
 
@@ -1695,7 +1749,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::Tabs => (
             "Tab search syntax",
             [
-                "ckpttls matches Cockpit tools by letters in order.",
+                "Search titles, pane names, profiles or user@host:port. Try ckpttls for Cockpit tools.",
                 "'cockpit matches a literal substring. 'tools' matches a whole word.",
                 r"^cockpit matches the start of a title. ^tab\ 2$ matches the second tab.",
                 "!logs excludes a term. tools | build matches either term.",
@@ -2558,6 +2612,9 @@ mod tests {
 
     #[test]
     fn tab_search_disambiguates_duplicate_titles_and_exact_window_numbers() {
+        let search_tabs = |q, source, active, windows| {
+            search_tabs(q, source, active, windows, &TabConnections::new())
+        };
         let tab = |group, title: &str| SearchTab {
             group,
             title: title.into(),
@@ -2615,6 +2672,61 @@ mod tests {
     }
 
     #[test]
+    fn tab_search_uses_one_connection_per_match_and_keeps_the_tab_target() {
+        let windows = [tab_windows::WindowEntries {
+            window: 2,
+            name: Some("West".to_owned().try_into().unwrap()),
+            entries: [
+                SearchTab {
+                    group: 8,
+                    title: "Cockpit".into(),
+                },
+                SearchTab {
+                    group: 9,
+                    title: "Tools".into(),
+                },
+                SearchTab {
+                    group: 10,
+                    title: "Fleet notes".into(),
+                },
+            ]
+            .into(),
+        }];
+        let connections = TabConnections::from([
+            (
+                (2, 8),
+                vec![
+                    ["Logs", "Fleet", "ops@conclav.io:22"],
+                    ["Shell", "Sandbox", "ops@conclav.dev:2222"],
+                ],
+            ),
+            ((1, 9), vec![["Other", "Fleet", "ops@wrong.host:22"]]),
+            ((2, 9), vec![["", "Servers", "ops@[2001:db8::1]:22"]]),
+        ]);
+        let rows = |q: &str| search_tabs(q, 1, None, windows.clone(), &connections);
+        let found = rows("Window 2 west ckpt sndbx ^ops@conclav.dev :2222$");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, CommandId::FocusTab(2, 8));
+        assert_eq!(
+            found[0].label,
+            "Cockpit · Shell · Sandbox · ops@conclav.dev:2222"
+        );
+        assert_eq!(found[0].chord, "Window 2 · West · Tab 1");
+        assert!(rows("Fleet conclav.dev").is_empty());
+        assert!(rows("logs !conclav.io").is_empty());
+        assert!(rows("wrong.host").is_empty());
+        assert_eq!(
+            rows("ops@[2001:db8::1]:22")[0].id,
+            CommandId::FocusTab(2, 9)
+        );
+        assert!(rows("cnclvdv").is_empty());
+        assert_eq!(rows("conclav.").len(), 1);
+        assert_eq!(rows("fleet")[0].label, "Fleet notes");
+        assert_eq!(rows("cockpit")[0].label, "Cockpit");
+        assert_eq!(rows("Window 2")[0].label, "Cockpit");
+    }
+
+    #[test]
     fn tab_search_ranks_literal_matches_ahead_of_abbreviations() {
         let windows = [tab_windows::WindowEntries {
             window: 1,
@@ -2632,7 +2744,7 @@ mod tests {
             .into(),
         }];
 
-        let rows = search_tabs("blg", 1, Some(8), windows);
+        let rows = search_tabs("blg", 1, Some(8), windows, &TabConnections::new());
         assert_eq!(
             rows.iter().map(|row| &row.id).collect::<Vec<_>>(),
             [&CommandId::FocusTab(1, 9), &CommandId::FocusTab(1, 8)]
