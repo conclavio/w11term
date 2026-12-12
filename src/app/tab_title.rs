@@ -5,11 +5,11 @@ use w11term::{
     tabs::{Tab, TabTitle},
 };
 
+pub(super) const RENAME_TAB: &str = "Rename tab…";
 pub(super) const RENAME_PANE: &str = "Rename focused pane…";
 pub(super) const RENAME_WINDOW: &str = "Rename window…";
 
 pub enum Action {
-    Show,
     ShowWindow,
     ShowGroup(TabId),
     ShowPane(u64, TabId),
@@ -400,11 +400,6 @@ impl TerminalApp {
     pub(super) fn edit_tab_title(&mut self, action: Action, context: &ComponentContext<Self>) {
         match action {
             Action::ShowWindow => self.show_title_editor(Target::Window),
-            Action::Show => {
-                if let Some(group) = self.tabs.active_group_id() {
-                    self.show_title_editor(Target::Group(group));
-                }
-            }
             Action::ShowGroup(group) => self.show_title_editor(Target::Group(group)),
             Action::ShowPane(pane, group) => self.show_title_editor(Target::Pane { pane, group }),
             Action::SaveProfile(origin) => self.show_title_editor(Target::Profile(origin)),

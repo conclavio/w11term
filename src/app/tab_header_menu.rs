@@ -1,7 +1,7 @@
 use super::*;
 use bulk_tab_close::{Offer, Scope};
 
-const RENAME: &str = "Rename tab…";
+use tab_title::RENAME_TAB as RENAME;
 const PIN: &str = "Pin tab";
 const UNPIN: &str = "Unpin tab";
 const SHOW_ALERTS: &str = "Show tab alerts";
@@ -79,7 +79,7 @@ impl TerminalApp {
         let mut items = Vec::new();
         if matches!(page, Page::Terminal(_)) {
             items.extend([
-                MenuItem::item("rename", RENAME),
+                self.binding_menu("rename", RENAME, KeyAction::RenameTab),
                 self.duplicate_tab_item_for(Some(group), DuplicateTabDestination::Tab),
                 self.duplicate_tab_item_for(Some(group), DuplicateTabDestination::Window),
                 tab_colors::menu(true, self.tabs.group_color(group)),

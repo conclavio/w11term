@@ -912,9 +912,6 @@ impl TerminalApp {
             {
                 row.id = CommandId::Recording(recordings.target(label));
             }
-            if matches!(&row.id, CommandId::Menu(label) if label == tab_title::RENAME_PANE) {
-                row.id = CommandId::RenamePane(rename_target);
-            }
             if matches!(&row.id, CommandId::Menu(label) if label == live_profile::SAVE) {
                 row.id = CommandId::SaveLiveProfile(self.saveable_ssh_origin());
             }
@@ -1220,6 +1217,7 @@ impl TerminalApp {
                 Shortcut::CopyCurrentDirectory => {
                     row.id = CommandId::CopyCurrentDirectory(directory_split.clone());
                 }
+                Shortcut::RenamePane => row.id = CommandId::RenamePane(rename_target),
                 Shortcut::ClearScrollback => {
                     row.id = CommandId::ClearScrollback(pane);
                 }
@@ -1232,6 +1230,7 @@ impl TerminalApp {
                 }
                 Shortcut::DuplicateTabLayout
                 | Shortcut::DuplicateTabLayoutInNewWindow
+                | Shortcut::RenameTab
                 | Shortcut::MoveTabLeft
                 | Shortcut::MoveTabRight => {
                     // A click queued on this row must keep its original tab even

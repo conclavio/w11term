@@ -1172,8 +1172,9 @@ fn tab_menu_message(label: String) -> Message {
         sftp_transfers::LABEL => Message::SftpTransfers(sftp_transfers::Action::Open),
         host_groups::LABEL => Message::HostGroup(host_groups::Action::Open),
         host_groups::NEW_TAB_LABEL => Message::HostGroup(host_groups::Action::NewTab),
-        "Rename tab…" => Message::TabTitle(tab_title::Action::Show),
-        tab_title::RENAME_WINDOW => Message::TabTitle(tab_title::Action::ShowWindow),
+        tab_title::RENAME_TAB => Message::Shortcut(Shortcut::RenameTab),
+        tab_title::RENAME_PANE => Message::Shortcut(Shortcut::RenamePane),
+        tab_title::RENAME_WINDOW => Message::Shortcut(Shortcut::RenameWindow),
         "Duplicate tab layout" => Message::Shortcut(Shortcut::DuplicateTabLayout),
         "Duplicate tab layout in new window" => {
             Message::Shortcut(Shortcut::DuplicateTabLayoutInNewWindow)
@@ -1273,6 +1274,9 @@ fn tab_menu_message(label: String) -> Message {
 
 fn bind_tab_action(message: Message, group: Option<TabId>) -> Message {
     match message {
+        Message::Shortcut(Shortcut::RenameTab) => group.map_or(Message::ControlIdle, |id| {
+            Message::TabTitle(tab_title::Action::ShowGroup(id))
+        }),
         Message::MoveTabToExistingWindow(None, window) => group
             .map_or(Message::ControlIdle, |id| {
                 Message::MoveTabToExistingWindow(Some(id), window)
@@ -4452,7 +4456,6 @@ impl TerminalApp {
                 .map_or(Message::ControlIdle, |id| {
                     Message::SetTitleFiles(id, label == title_tools::SHOW_FILES)
                 }),
-            tab_title::RENAME_PANE => tab_title::show_pane(pane.zip(group)),
             live_profile::SAVE => live_profile::open(paste),
             directory_split::OPEN_EXPLORER => {
                 directory_split::explorer_message(split_target.as_ref())
@@ -4518,6 +4521,7 @@ impl TerminalApp {
                     Message::MovePaneToNewWindow(pane)
                 }
                 Message::Shortcut(Shortcut::FocusPreviousPane) => previous_pane::message(previous),
+                Message::Shortcut(Shortcut::RenamePane) => tab_title::show_pane(pane.zip(group)),
                 Message::Shortcut(Shortcut::SwapPane(direction)) => offered.message(direction),
                 Message::Shortcut(Shortcut::RotateSplit) => offered.rotate(),
                 Message::Shortcut(Shortcut::BalancePanes) => offered.balance(),
@@ -4923,9 +4927,18 @@ impl TerminalApp {
                 KeyAction::CommandPalette,
             ),
             self.pane_menu(can_restart, arrangement, directory, previous.is_some()),
-            MenuItem::item("rename-window", tab_title::RENAME_WINDOW),
+            self.binding_menu(
+                "rename-window",
+                tab_title::RENAME_WINDOW,
+                KeyAction::RenameWindow,
+            ),
             self.existing_window_menu(true),
-            command_menu_item("rename-tab", "Rename tab…", self.move_source().is_some()),
+            self.binding_menu_enabled(
+                "rename-tab",
+                tab_title::RENAME_TAB,
+                KeyAction::RenameTab,
+                self.move_source().is_some(),
+            ),
             tab_colors::menu(
                 self.active_terminal_group().is_some(),
                 self.tabs
@@ -5248,9 +5261,10 @@ impl TerminalApp {
     }
 
     fn rename_pane_item(&self) -> MenuItem {
-        command_menu_item(
+        self.binding_menu_enabled(
             "rename-pane",
             tab_title::RENAME_PANE,
+            KeyAction::RenamePane,
             self.move_source().is_some(),
         )
     }
@@ -5567,6 +5581,9 @@ impl Component for TerminalApp {
                 | Shortcut::FindPrevious
                 | Shortcut::FindClose => Message::PaneFind(paste_origin.get(), shortcut),
                 Shortcut::SelectAll => Message::SelectAll(paste_origin.get()),
+                Shortcut::RenamePane => tab_title::show_pane(
+                    paste_origin.get().map(|origin| (origin.pane, origin.group)),
+                ),
                 Shortcut::Paste | Shortcut::PasteRaw => {
                     Message::Clipboard(clipboard_paste::Action::Start(
                         paste_origin.get(),
@@ -7621,6 +7638,9 @@ impl Component for TerminalApp {
                 Shortcut::CommandPalette => self.open_command_palette(context),
                 Shortcut::PanePicker => self.open_picker(context),
                 Shortcut::FindTab => self.open_tab_search(context),
+                Shortcut::RenameWindow => {
+                    self.edit_tab_title(tab_title::Action::ShowWindow, context)
+                }
                 Shortcut::FindWindow => self.open_window_picker(context),
                 Shortcut::FindWorkspace => self.open_workspace_search(context),
                 Shortcut::FindProfile => {
@@ -7721,6 +7741,7 @@ impl Component for TerminalApp {
                 | Shortcut::NewTabInCurrentDirectory
                 | Shortcut::NewTabOnSshConnection
                 | Shortcut::SplitOnSshConnection(_)
+                | Shortcut::RenamePane
                 | Shortcut::CopyCurrentDirectory => {}
                 Shortcut::SplitBelow => self.split_pane(Axis::Rows, None, context),
                 Shortcut::FocusPane(direction) => {
@@ -7816,6 +7837,7 @@ impl Component for TerminalApp {
                 ),
                 Shortcut::DuplicateTabLayout
                 | Shortcut::DuplicateTabLayoutInNewWindow
+                | Shortcut::RenameTab
                 | Shortcut::MoveTabLeft
                 | Shortcut::MoveTabRight => {
                     self.update(
@@ -9982,6 +10004,30 @@ mod profile_ui_tests {
             command_palette::CommandId::SwapPanes(pending),
             command_palette::CommandId::SwapPanes(fresh)
         );
+    }
+
+    #[test]
+    fn rename_actions_keep_the_offered_tab_and_pane_with_custom_chords() {
+        assert!(matches!(
+            bind_tab_action(tab_menu_message("Rename tab…    F13".into()), Some(41)),
+            Message::TabTitle(tab_title::Action::ShowGroup(41))
+        ));
+        assert!(matches!(
+            bind_tab_action(Message::Shortcut(KeyAction::RenameTab.into()), None),
+            Message::ControlIdle
+        ));
+        assert!(matches!(
+            tab_menu_message("Rename focused pane…    F14".into()),
+            Message::Shortcut(Shortcut::RenamePane)
+        ));
+        assert!(matches!(
+            tab_title::show_pane(Some((3, 41))),
+            Message::TabTitle(tab_title::Action::ShowPane(3, 41))
+        ));
+        assert!(matches!(
+            tab_menu_message("Rename window…    F15".into()),
+            Message::Shortcut(Shortcut::RenameWindow)
+        ));
     }
 
     #[test]

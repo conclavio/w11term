@@ -25,6 +25,14 @@ impl Row {
         }
         let action = match &self.id {
             CommandId::Menu(label) => return Some((Kind::Menu, label)),
+            // Preserve pins and history saved before rename actions had bindings.
+            CommandId::TabAction(Shortcut::RenameTab, _)
+            | CommandId::Shortcut(Shortcut::RenameTab) => {
+                return Some((Kind::Menu, tab_title::RENAME_TAB));
+            }
+            CommandId::Shortcut(Shortcut::RenameWindow) => {
+                return Some((Kind::Menu, tab_title::RENAME_WINDOW));
+            }
             CommandId::Profile(label) => return Some((Kind::Profile, label)),
             // Keep pins saved before the profile finders became remappable.
             CommandId::Shortcut(Shortcut::FindProfile) => {
@@ -242,6 +250,31 @@ mod tests {
             }],
             error: None,
         }
+    }
+
+    #[test]
+    fn rename_actions_still_match_their_original_pins() {
+        for (id, key) in [
+            (
+                CommandId::TabAction(Shortcut::RenameTab, Some(8)),
+                "Rename tab…",
+            ),
+            (
+                CommandId::Shortcut(Shortcut::RenameWindow),
+                "Rename window…",
+            ),
+        ] {
+            let row = Row {
+                id,
+                chord: "F13".into(),
+                ..settings()
+            };
+            assert_eq!(row.pin_identity(), Some((Kind::Menu, key)));
+        }
+        assert_eq!(
+            rename(5).pin_identity(),
+            Some((Kind::Action, "rename_pane"))
+        );
     }
 
     #[test]
