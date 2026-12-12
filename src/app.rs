@@ -6237,7 +6237,11 @@ impl Component for TerminalApp {
                 attention::flash_background_window(hwnd);
             }
             self.ring_visual_bells(wake.bells, context);
-            self.refresh_open_commands();
+            // Profile test prompts change the searchable draft label. Refresh
+            // those rows after syncing the prompt below.
+            if !matches!(message, Message::ProfileTestChanged(_)) {
+                self.refresh_open_commands();
+            }
             self.watch_control(context);
         }
         let message = match message {
@@ -8580,6 +8584,7 @@ impl Component for TerminalApp {
             Message::TestFinished(id, token, result) => {
                 if let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|t| &mut t.page) {
                     draft.finish_test(&token, result);
+                    self.refresh_open_commands();
                 }
             }
             Message::ProfileTestChanged(id) => {
@@ -8588,6 +8593,7 @@ impl Component for TerminalApp {
                 {
                     test.sync();
                 }
+                self.refresh_open_commands();
             }
             Message::FillProfileDestination(id, reviewed) => {
                 if self.tabs.active_id() == Some(id)

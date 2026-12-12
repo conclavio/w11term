@@ -629,7 +629,7 @@ pub(super) struct SearchTab {
     pub(super) group: TabId,
     focused: Option<u64>,
     pub(super) title: String,
-    draft: Option<String>,
+    draft: Option<tab_title::DraftDestination>,
 }
 
 struct TabPanes {
@@ -682,11 +682,11 @@ fn search_tabs(
                 (name, true),
                 (position.as_str(), false),
             ];
-            let direct = pattern.rank_text_fields(
-                fields
-                    .into_iter()
-                    .chain(tab.draft.as_deref().map(|address| (address, false))),
-            );
+            let draft_fields = tab
+                .draft
+                .iter()
+                .flat_map(|draft| [(draft.address.as_str(), false), (draft.label, false)]);
+            let direct = pattern.rank_text_fields(fields.into_iter().chain(draft_fields));
             let mut label = tab.title.clone();
             let mut preview = tab.focused;
             let rank = if let Some(panes) = panes
@@ -734,8 +734,8 @@ fn search_tabs(
                 }
                 rank
             } else if let Some(rank) = direct {
-                if let Some(address) = &tab.draft {
-                    label = format!("{} · Draft · {address}", tab.title);
+                if let Some(draft) = &tab.draft {
+                    label = format!("{} · {draft}", tab.title);
                 }
                 rank
             } else {
@@ -2927,7 +2927,10 @@ mod tests {
                 group: 7,
                 focused: None,
                 title: "New · Build farm".into(),
-                draft: Some("ops@build.example:2200".into()),
+                draft: Some(tab_title::DraftDestination {
+                    address: "ops@build.example:2200".into(),
+                    label: "Draft · Test failed",
+                }),
             }]
             .into(),
         }];
@@ -2947,8 +2950,12 @@ mod tests {
         assert_eq!(rows[0].id, CommandId::FocusTab(2, 7));
         assert_eq!(
             rows[0].label,
-            "New · Build farm · Draft · ops@build.example:2200"
+            "New · Build farm · Draft · Test failed · ops@build.example:2200"
         );
+        assert_eq!(find("draft failed ^ops@build", false).len(), 1);
+        assert!(find("farm !failed", false).is_empty());
+        assert!(find("farm passed", false).is_empty());
+        assert!(find("test failed", true).is_empty());
         assert!(find("farm !ops@build", false).is_empty());
         assert!(find("Window 1 farm", false).is_empty());
         assert!(find("ops@build", true).is_empty());

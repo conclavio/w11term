@@ -247,26 +247,41 @@ fn append_folder(tooltip: &mut String, pane: &LiveTab) {
     }
 }
 
-/// Only the address belongs in cross-window search. Never publish free-form
-/// command input, key paths or text from the authentication controls.
-pub(super) fn draft_destination(tab: &AppTab) -> Option<String> {
-    let (host, user, port) = match &tab.page {
-        Page::NewProfile(draft) => parse_ssh_address(&draft.host, &draft.user, &draft.port).ok()?,
-        Page::QuickConnect(draft) => draft.address()?,
+/// Publish only the validated destination and a fixed label. Free-form commands,
+/// key paths, SSH prompts and errors stay in the editor.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct DraftDestination {
+    pub(super) address: String,
+    pub(super) label: &'static str,
+}
+
+impl std::fmt::Display for DraftDestination {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} · {}", self.label, self.address)
+    }
+}
+
+pub(super) fn draft_destination(tab: &AppTab) -> Option<DraftDestination> {
+    let ((host, user, port), label) = match &tab.page {
+        Page::NewProfile(draft) => (
+            parse_ssh_address(&draft.host, &draft.user, &draft.port).ok()?,
+            draft.tab_status(),
+        ),
+        Page::QuickConnect(draft) => (draft.address()?, "Draft"),
         _ => return None,
     };
     if user.contains(':') {
         return None;
     }
-    Some(approval_text_preview(
-        &ssh_endpoint(&user, &host, port),
-        320,
-    ))
+    Some(DraftDestination {
+        address: approval_text_preview(&ssh_endpoint(&user, &host, port), 320),
+        label,
+    })
 }
 
 pub(super) fn switcher_detail(tab: &AppTab, title: &str) -> Option<String> {
     let Page::Terminal(pane) = &tab.page else {
-        return draft_destination(tab).map(|endpoint| format!("Draft · {endpoint}"));
+        return draft_destination(tab).map(|draft| draft.to_string());
     };
     let folder = folder_preview(pane).filter(|path| path != title);
     match (pane_destination(pane, title, false), folder) {
