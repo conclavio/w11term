@@ -9,6 +9,7 @@ const LABEL: &str = "Forget saved password…";
 #[derive(Clone)]
 enum Phase {
     Idle,
+    Choosing,
     Confirm(SavedVaultPassword),
     Pending,
 }
@@ -32,7 +33,7 @@ impl Default for Editor {
 
 impl Editor {
     pub(super) fn cancel_confirmation(&mut self) {
-        if matches!(self.phase, Phase::Confirm(_)) {
+        if matches!(self.phase, Phase::Choosing | Phase::Confirm(_)) {
             *self = Self::default();
         }
     }
@@ -48,6 +49,7 @@ fn label(password: &SavedVaultPassword) -> String {
 }
 
 pub enum Action {
+    Choose(bool),
     Ask(SavedVaultPassword),
     Cancel,
     Forget,
@@ -88,43 +90,55 @@ pub(super) fn view(
                 .children((cancel, confirm)),
         ));
     }
-    let targets = base.saved_vault_passwords();
-    if targets.is_empty() {
-        return View::empty();
+    if matches!(editor.phase, Phase::Pending) {
+        return TextBlock::new()
+            .text("Forgetting the saved Windows password…")
+            .into();
     }
-    let choices: Vec<_> = targets
-        .into_iter()
-        .map(|target| (label(&target), target))
-        .collect();
-    let items = choices
-        .iter()
-        .enumerate()
-        .map(|(index, (label, _))| MenuItem::item(format!("vault-target-{index}"), label));
-    let button = Button::new()
-        .automation_name(LABEL)
-        .horizontal_alignment(HorizontalAlignment::Left)
-        .is_enabled(matches!(editor.phase, Phase::Idle))
-        .content(LABEL)
-        .menu(Menu::new(
-            items.collect::<Vec<_>>(),
-            ctx.callback(move |label: String| {
-                choices
-                    .iter()
-                    .find(|(candidate, _)| *candidate == label)
-                    .map_or(Message::ControlIdle, |(_, target)| {
-                        Message::ForgetVaultPassword(
-                            id,
-                            ticket.clone(),
-                            Action::Ask(target.clone()),
-                        )
-                    })
-            }),
-        ));
-    let text = if matches!(editor.phase, Phase::Pending) {
-        "Forgetting the saved Windows password…"
-    } else {
-        &editor.feedback
+    let targets = base.saved_vault_passwords();
+    let review = |target: SavedVaultPassword, name: &str| {
+        let ticket = ticket.clone();
+        Button::new()
+            .automation_name(name)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .on_click(ctx.callback(move |_| {
+                Message::ForgetVaultPassword(id, ticket.clone(), Action::Ask(target.clone()))
+            }))
+            .content(
+                TextBlock::new()
+                    .text(name)
+                    .text_wrapping(TextWrapping::Wrap),
+            )
     };
+    let button = match targets.as_slice() {
+        [] => return View::empty(),
+        [only] => review(only.clone(), LABEL),
+        _ => {
+            // Keep the endpoint bound to the action. Display labels are for review only.
+            let choices = targets
+                .into_iter()
+                .enumerate()
+                .map(|(index, target)| {
+                    let name = label(&target);
+                    KeyedView::new(index, review(target, &name))
+                })
+                .collect::<Vec<_>>();
+            Expander::new()
+                .automation_name(LABEL)
+                .is_expanded(matches!(editor.phase, Phase::Choosing))
+                .on_is_expanded_changed(ctx.callback(move |open| {
+                    Message::ForgetVaultPassword(id, ticket.clone(), Action::Choose(open))
+                }))
+                .slots([
+                    SlotView::new(ExpanderSlot::Header, TextBlock::new().text(LABEL)),
+                    SlotView::new(
+                        ExpanderSlot::Content,
+                        StackPanel::new().spacing(6.0).keyed_children(choices),
+                    ),
+                ])
+        }
+    };
+    let text = &editor.feedback;
     if text.is_empty() {
         button
     } else {
@@ -163,8 +177,14 @@ impl TerminalApp {
             return;
         }
         match action {
+            Action::Choose(true) if matches!(editor.phase, Phase::Idle) => {
+                editor.phase = Phase::Choosing;
+            }
+            Action::Choose(false) if matches!(editor.phase, Phase::Choosing) => {
+                editor.cancel_confirmation();
+            }
             Action::Ask(target)
-                if matches!(editor.phase, Phase::Idle)
+                if matches!(editor.phase, Phase::Idle | Phase::Choosing)
                     && base.saved_vault_passwords().contains(&target) =>
             {
                 editor.phase = Phase::Confirm(target);
