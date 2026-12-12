@@ -758,7 +758,9 @@ When a window reference is pinned, **Compare with window reference…** is also 
 
 After a deployment, choose **Compare again** in a pane or window reference diff. Only the current file is read again. The reference stays as captured. **Return to preview** shows the last successfully read version. If a refresh fails, the previous comparison stays visible with an explanation.
 
-In a file preview diff, a saved comparison, or a folder report’s **Compare text** view, choose **Show context**. The arrows move between changed lines. Each step shows the original line number and up to two lines on either side from the corresponding snapshot. **All changes** returns to the list. Neither action rereads a file.
+File preview diffs, saved comparisons, and the **Compare text** view in folder reports show up to 256 changed lines per page. Use the arrows beside the range to move one page, or **First** and **Last** to jump to either end.
+
+**Show context** starts at the first change on the current page. Step through changes across page boundaries to see the original line number and up to two neighboring lines on each side from the corresponding snapshot. **All changes** returns to the page containing that change. Navigation never rereads either file.
 
 Choose **Save full differences…** in a text-preview comparison to save the complete changes between the captured files. The report identifies both sides and includes lines that the preview clips or omits. You can use it for a Windows file, a pane reference, or a reference from another SSH host.
 

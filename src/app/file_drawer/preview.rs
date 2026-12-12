@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{log_text::TimestampFormat, text_diff::Difference};
+use crate::app::{log_text::TimestampFormat, text_diff::FileChanges};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::borrow::Cow;
 use std::cell::{Ref, RefCell};
@@ -278,19 +278,19 @@ struct Comparison {
     cancel: TransferCancel,
     saving: bool,
     refreshing: bool,
-    context_index: Option<usize>,
+    position: ChangePosition,
 }
 
 pub struct ComparedText {
     before: Arc<str>,
     after: String,
-    difference: Difference,
+    difference: FileChanges,
 }
 
 impl ComparedText {
     fn new(before: Arc<str>, after: String) -> Arc<Self> {
         Arc::new(Self {
-            difference: Difference::compare_files(&before, &after),
+            difference: FileChanges::compare(&before, &after),
             before,
             after,
         })
@@ -377,7 +377,7 @@ impl Comparison {
             Some(Err(error)) => {
                 summary(&format!("Could not compare the selected file. {error}")).into()
             }
-            Some(Ok(ComparisonOutput::Text(text))) if text.difference.changes.is_empty() => {
+            Some(Ok(ComparisonOutput::Text(text))) if text.difference.is_empty() => {
                 summary(identical).into()
             }
             Some(Ok(ComparisonOutput::Text(comparison))) => {
@@ -390,14 +390,10 @@ impl Comparison {
                     wrap: false,
                 }
                 .changes(
-                    self.context_index,
+                    self.position,
                     move |to| {
-                        Message::Files(FileAction::ChangeContext(
-                            pane,
-                            generation,
-                            serial,
-                            id,
-                            Some(to),
+                        Message::Files(FileAction::NavigateComparison(
+                            pane, generation, serial, id, to,
                         ))
                     },
                     context,
@@ -2143,7 +2139,7 @@ impl FileDrawer {
             cancel,
             saving: false,
             refreshing: false,
-            context_index: None,
+            position: ChangePosition::FIRST,
         });
         preview.status = None;
         preview.view.take();
@@ -2186,7 +2182,7 @@ impl FileDrawer {
         );
     }
 
-    pub(super) fn show_change_context(&mut self, serial: u64, id: u64, index: Option<usize>) {
+    pub(super) fn navigate_comparison(&mut self, serial: u64, id: u64, position: ChangePosition) {
         if self.picking.is_none()
             && self.comparable_preview(serial).is_some()
             && let Some(preview) = &mut self.preview
@@ -2195,9 +2191,9 @@ impl FileDrawer {
             && !comparison.saving
             && !comparison.refreshing
             && let Some(text) = comparison.compared_text()
-            && index.is_none_or(|position| position < text.difference.changes.len())
+            && position.valid(text.difference.len())
         {
-            comparison.context_index = index;
+            comparison.position = position;
             preview.view.take();
         }
     }
@@ -2275,7 +2271,7 @@ impl FileDrawer {
                     Ok(ComparisonOutput::Text(text)) => {
                         let content = Contents::Ready(text.after.clone());
                         comparison.result = Some(Ok(ComparisonOutput::Text(text)));
-                        comparison.context_index = None;
+                        comparison.position = ChangePosition::FIRST;
                         preview.status = None;
                         preview.find = None;
                         preview.text_match = None;
@@ -2783,7 +2779,7 @@ mod tests {
             cancel: cancel.clone(),
             saving: false,
             refreshing: false,
-            context_index: None,
+            position: ChangePosition::FIRST,
         });
 
         files.finish_comparison(
@@ -2822,7 +2818,7 @@ mod tests {
             cancel: TransferCancel::default(),
             saving: false,
             refreshing: false,
-            context_index: None,
+            position: ChangePosition::FIRST,
         };
         let old = task(20);
         let cancel = old.cancel.clone();
@@ -2869,7 +2865,7 @@ mod tests {
             cancel: TransferCancel::default(),
             saving: true,
             refreshing: false,
-            context_index: None,
+            position: ChangePosition::FIRST,
         });
         assert!(files.begin_comparison_refresh(serial, 12).is_none());
         files
@@ -2881,13 +2877,21 @@ mod tests {
             .unwrap()
             .saving = false;
         assert!(files.begin_comparison_refresh(serial, 11).is_none());
-        let context_line =
-            |files: &FileDrawer| files.preview.as_ref()?.comparison.as_ref()?.context_index;
-        files.show_change_context(serial, 11, Some(1));
-        files.show_change_context(serial, 12, Some(2));
-        assert_eq!(context_line(&files), None);
-        files.show_change_context(serial, 12, Some(1));
-        assert_eq!(context_line(&files), Some(1));
+        let position = |files: &FileDrawer| {
+            files
+                .preview
+                .as_ref()
+                .unwrap()
+                .comparison
+                .as_ref()
+                .unwrap()
+                .position
+        };
+        files.navigate_comparison(serial, 11, ChangePosition::Context(1));
+        files.navigate_comparison(serial, 12, ChangePosition::Context(2));
+        assert_eq!(position(&files), ChangePosition::FIRST);
+        files.navigate_comparison(serial, 12, ChangePosition::Context(1));
+        assert_eq!(position(&files), ChangePosition::Context(1));
         let (failed, operation) = files.begin_comparison_refresh(serial, 12).unwrap();
         assert!(
             matches!(operation, Operation::PreviewText { path } if path == "/srv/雪/résumé 100% [pilot].txt")
@@ -2895,7 +2899,7 @@ mod tests {
         assert!(!files.can_compare_local(serial));
         assert!(files.begin_comparison_refresh(serial, failed).is_none());
         files.finish_comparison(serial, failed, Err("unreadable".into()));
-        assert_eq!(context_line(&files), Some(1));
+        assert_eq!(position(&files), ChangePosition::Context(1));
         let (preview, current) = files.ready_preview(serial).unwrap();
         assert_eq!(current, "old");
         assert!(preview.status.as_ref().unwrap().contains("unreadable"));
@@ -2903,7 +2907,7 @@ mod tests {
         files.finish_comparison(serial, failed, Ok(output("stale")));
         assert_eq!(files.ready_preview(serial).unwrap().1, "old");
         files.finish_comparison(serial, second, Ok(output("updated")));
-        assert_eq!(context_line(&files), None);
+        assert_eq!(position(&files), ChangePosition::FIRST);
         let (preview, current) = files.ready_preview(serial).unwrap();
         assert_eq!(current, "updated");
         assert!(preview.status.is_none());

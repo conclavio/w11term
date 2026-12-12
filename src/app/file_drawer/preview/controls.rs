@@ -29,17 +29,13 @@ impl Comparison {
         };
         let toggle = if self
             .compared_text()
-            .is_some_and(|text| !text.difference.changes.is_empty())
+            .is_some_and(|text| !text.difference.is_empty())
         {
-            let (label, index) = if self.context_index.is_some() {
-                ("All changes", None)
-            } else {
-                ("Show context", Some(0))
-            };
+            let (label, target) = self.position.toggle();
             button(
                 label,
                 enabled,
-                FileAction::ChangeContext(pane, generation, serial, id, index),
+                FileAction::NavigateComparison(pane, generation, serial, id, target),
             )
         } else {
             View::empty()

@@ -4,6 +4,8 @@ use std::{
     io::{self, Write},
 };
 
+mod file_changes;
+pub(super) use file_changes::{ChangePosition, FileChanges};
 mod merge;
 pub(super) use merge::{MergePlan, Side, plan_file_merge};
 

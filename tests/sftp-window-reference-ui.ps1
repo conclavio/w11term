@@ -159,6 +159,32 @@ try {
     if (Text-In 'Text differences' 'captured past the preview limit') {
         throw 'The fixture did not exceed the preview line limit'
     }
+    $dash = [char]0x2013
+    $dot = [char]0xb7
+    $null = Wait-Until 'show the first page without a backwards action' {
+        (Find-Element "Changes 1$($dash)256 of 523") -and
+            !(Find-Element 'Previous change page' $button).Current.IsEnabled -and
+            !(Text-In 'Text differences' 'additional setting 520')
+    }
+    Click 'Next change page'
+    $null = Wait-Until 'reach a changed line beyond the first 256' {
+        (Find-Element "Changes 257$($dash)512 of 523") -and
+            (Text-In 'Text differences' "+ Current line 257 $dot additional setting 254 [LF]")
+    }
+    Click 'Show context'
+    $null = Wait-Until 'context starts at the current page' {
+        Find-Element "257 of 523 $dot + Current line 257"
+    }
+    Click 'Previous change'
+    $null = Wait-Until 'step across a page boundary' { Find-Element "256 of 523 $dot + Current line 256" }
+    Click 'All changes'
+    $null = Wait-Until 'return to the page containing the selected change' { Find-Element "Changes 1$($dash)256 of 523" }
+    Click 'Last change page'
+    $null = Wait-Until 'reach the final setting and stop at the page boundary' {
+        (Find-Element "Changes 513$($dash)523 of 523") -and
+            (Text-In 'Text differences' "+ Current line 523 $dot additional setting 520 [LF]") -and
+            !(Find-Element 'Next change page' $button).Current.IsEnabled
+    }
     $afterBytes = [IO.File]::ReadAllBytes($afterFile)
     $wireAtExport = [IO.File]::ReadAllText($afterWire)
     [IO.File]::WriteAllText($afterFile, 'changed on the second host')
@@ -237,20 +263,28 @@ try {
     $dot = [char]0xb7
     Click 'Show context'
     $null = Wait-Until 'the offline reference includes its unchanged header' {
-        (Find-Element "1 of 3 $dot Removed line 2") -and
+        (Find-Element "1 of 523 $dot Removed line 2") -and
             (Text-In 'Text differences' "1 $dot header [CRLF]") -and
             (Text-In 'Text differences' "$mark 2 $dot pinned on first host [CRLF]") -and
             !(Find-Element 'Previous change' $button).Current.IsEnabled
     }
     Click 'Next change'
     $null = Wait-Until 'navigate to the other archived snapshot' {
-        (Find-Element "2 of 3 $dot Added line 2") -and
+        (Find-Element "2 of 523 $dot Added line 2") -and
             (Text-In 'Text differences' "$mark 2 $dot live on second host [LF]") -and
             !(Text-In 'Text differences' 'pinned on first host')
     }
     Click ('Save full differences' + [char]0x2026)
     Save-Comparison 'Save SFTP comparison as text' $offlineReport
     Click 'All changes'
+    Wait-WindowDifference
+    Click 'Last change page'
+    $null = Wait-Until 'recover the last page offline' {
+        Text-In 'Text differences' "Added line 523 $dot additional setting 520 [LF]"
+    }
+    Click 'Previous change page'
+    $null = Wait-Until 'recover a middle page offline' { Find-Element "Changes 257$($dash)512 of 523" }
+    Click 'First change page'
     Wait-WindowDifference
     Click 'Close comparison'
     $null = Wait-Until 'the offline comparison closed' { !(Find-Element 'Close comparison' $button) }

@@ -5753,10 +5753,13 @@ async fn native_sftp_window_reference_compares_two_ssh_panes() {
         .join("shell directory")
         .join("config.txt");
     let after_file = after_root.path().join("shell directory").join("config.txt");
-    let current = format!(
+    let mut current = format!(
         "header\r\nlive on second host\n{}captured past the preview limit\n",
         "x".repeat(2300)
     );
+    for i in 1..=520 {
+        current.push_str(&format!("additional setting {i}\n"));
+    }
     for (path, contents) in [
         (&before_file, "header\r\npinned on first host\r\n"),
         (&after_file, current.as_str()),

@@ -6,7 +6,7 @@ use w11term::sftp::{ComparedFolderText, ComparisonArchive};
 #[derive(Clone)]
 pub enum Action {
     Prepared(Arc<()>, Result<Arc<Review>, String>),
-    Context(Arc<()>, Option<usize>),
+    Navigate(Arc<()>, ChangePosition),
     Export(Arc<()>, Format),
     Exported(Arc<()>, Result<Option<PathBuf>, String>),
 }
@@ -16,7 +16,7 @@ pub(super) struct Preview {
     pub(super) cancel: TransferCancel,
     relative: String,
     result: Option<Result<Arc<Review>, String>>,
-    context_index: Option<usize>,
+    position: ChangePosition,
     saving: bool,
     status: Option<String>,
 }
@@ -28,7 +28,7 @@ impl Preview {
             cancel: TransferCancel::default(),
             relative: relative.into(),
             result: None,
-            context_index: None,
+            position: ChangePosition::FIRST,
             saving: false,
             status: None,
         }
@@ -86,11 +86,11 @@ impl Preview {
                 StackPanel::new().spacing(6.0).children((
                     review.contents(
                         "The live file snapshots are identical.",
-                        self.context_index,
-                        move |index| {
-                            message(super::Action::Text(Action::Context(
+                        self.position,
+                        move |position| {
+                            message(super::Action::Text(Action::Navigate(
                                 view_ticket.clone(),
-                                index,
+                                position,
                             )))
                         },
                         context,
@@ -247,13 +247,13 @@ impl FileDrawer {
             Action::Prepared(ticket, result) if Arc::ptr_eq(&preview.ticket, &ticket) => {
                 preview.finish(result);
             }
-            Action::Context(ticket, index)
+            Action::Navigate(ticket, position)
                 if Arc::ptr_eq(&preview.ticket, &ticket) && !preview.saving =>
             {
                 if let Some(Ok(review)) = &preview.result
-                    && review.accepts(index)
+                    && review.accepts(position)
                 {
-                    preview.context_index = index;
+                    preview.position = position;
                 }
             }
             Action::Export(ticket, format)
