@@ -1989,7 +1989,7 @@ impl TerminalApp {
         if let Some(picker) = self.picker.as_ref().filter(|picker| {
             Arc::ptr_eq(&picker.launch, launch)
                 && picker.placement().is_none()
-                && picker.query.is_empty()
+                && (picker.query.is_empty() || picker.text.seeded)
                 && !picker.text.revealing
         }) {
             let _ = picker.input.request_focus();
@@ -1997,14 +1997,25 @@ impl TerminalApp {
     }
 
     pub(super) fn open_text_picker(&mut self, ctx: &ComponentContext<Self>) {
+        if self.picker.is_some() {
+            return;
+        }
         if matches!(self.tabs.active().map(|t| &t.page), Some(Page::Terminal(live)) if live.device_busy || live.session.prompts.current().is_some())
         {
-            if self.picker.is_none() {
-                self.keyboard.set_picker(None);
-            }
+            self.keyboard.set_picker(None);
             return;
         }
         self.start_picker(Mode::Text, ctx);
+        if let Some(picker) = &mut self.picker
+            && let Some(Page::Terminal(live)) = self.tabs.active().map(|tab| &tab.page)
+            && live.find_available()
+            && let Some(query) = picker.text.inherit_open_find(&live.find)
+        {
+            self.edit_text_query(query, ctx);
+            // A menu can return focus to its owner after the picker mounts.
+            // Retry only while the initial text has not been edited.
+            self.picker.as_mut().unwrap().text.seeded = true;
+        }
     }
 
     pub(super) fn open_move_picker(&mut self, ctx: &ComponentContext<Self>) {
