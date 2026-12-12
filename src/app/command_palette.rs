@@ -1306,6 +1306,14 @@ impl TerminalApp {
                 enabled: document_origin.is_some(),
             });
         }
+        if let Some(reference) = &self.window_file_reference {
+            rows.push(Row {
+                id: CommandId::OpenSftpDocument(reference.comparison(), document_origin),
+                label: "Compare SFTP file with window reference…".into(),
+                chord: String::new(),
+                enabled: document_origin.is_some(),
+            });
+        }
         for scope in [
             SftpFolderScope::RecentFiles,
             SftpFolderScope::RecentLogs,

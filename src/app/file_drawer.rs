@@ -120,6 +120,7 @@ fn focus_file_input(
 pub enum DocumentView {
     File,
     Log,
+    Compare(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,12 +139,25 @@ impl LogStart {
 }
 
 impl DocumentView {
+    fn reference(
+        self,
+        reference: Option<&Arc<WindowReference>>,
+    ) -> Result<Option<&Arc<WindowReference>>> {
+        match self {
+            Self::Compare(id) => reference
+                .filter(|r| r.id == id)
+                .map(Some)
+                .context("The window reference changed. Reopen the comparison."),
+            Self::File | Self::Log => Ok(None),
+        }
+    }
+
     pub(super) fn is_image(self, path: &str) -> bool {
         self == Self::File && image_preview_name(path)
     }
 
     fn parse_line(self, path: &str, text: &str) -> Result<Option<NonZeroUsize>> {
-        if self.is_image(path) {
+        if self.is_image(path) || matches!(self, Self::Compare(_)) {
             return Ok(None);
         }
         document_line_number(text)
@@ -152,7 +166,7 @@ impl DocumentView {
     pub(super) fn preview(self, path: &str, line: Option<NonZeroUsize>) -> PreviewKind {
         match self {
             Self::File if self.is_image(path) => PreviewKind::Image,
-            Self::File => PreviewKind::Text(line),
+            Self::File | Self::Compare(_) => PreviewKind::Text(line),
             Self::Log => PreviewKind::Log(LogStart::Page(line)),
         }
     }
@@ -505,9 +519,21 @@ impl TransferPicker {
     }
 }
 
+#[derive(Clone)]
+enum DocumentRequest {
+    Preview(PreviewKind),
+    Compare(Weak<WindowReference>),
+}
+
+impl From<PreviewKind> for DocumentRequest {
+    fn from(kind: PreviewKind) -> Self {
+        Self::Preview(kind)
+    }
+}
+
 enum RevealTarget {
     Existing(String),
-    Preview(String, PreviewKind),
+    Preview(String, DocumentRequest),
     Changed(EntryChange),
 }
 impl RevealTarget {
@@ -2081,7 +2107,7 @@ impl FileDrawer {
                     ),
             );
         }
-        let valid = dialog.destination();
+        let mut valid = dialog.destination();
         if let EditAction::Delete(_, kind) = &dialog.action {
             let title = match kind {
                 EntryKind::File => "Delete remote file?",
@@ -2118,6 +2144,9 @@ impl FileDrawer {
                 }
                 DocumentView::File => ("Preview SFTP file", "Remote file path", "Preview file"),
                 DocumentView::Log => ("Open SFTP log", "Remote log path", "Open log"),
+                DocumentView::Compare(_) => {
+                    ("Compare SFTP file", "File to compare", "Compare files")
+                }
             },
             EditAction::RestoreCopy(_) => (
                 "Restore saved copy",
@@ -2170,22 +2199,41 @@ impl FileDrawer {
                 || {
                     match view {
                         DocumentView::Log => "Enter an absolute path, such as /var/log/syslog.",
-                        DocumentView::File => "Enter an absolute path, such as /etc/hosts.",
+                        DocumentView::File | DocumentView::Compare(_) => {
+                            "Enter an absolute path, such as /etc/hosts."
+                        }
                     }
                     .to_owned()
                 },
                 |folder| format!("Enter an absolute path or a path relative to {folder}"),
             );
+            let source = match view.reference(window_reference) {
+                Ok(Some(reference)) => {
+                    let display = w11term::diagnostic_text::approval_text;
+                    let target = format!("{}@{}:{}", ssh.user, ssh.host, ssh.port);
+                    format!(
+                        "Reference  {}\nCompare on  {}\n{}",
+                        display(&reference.label),
+                        display(&target),
+                        display(&hint)
+                    )
+                }
+                Err(error) => {
+                    valid = Err(error);
+                    String::new()
+                }
+                Ok(None) => format!("{}@{}:{}\n{hint}", ssh.user, ssh.host, ssh.port),
+            };
             fields.insert(
                 0,
                 KeyedView::new(
                     "document-source",
                     TextBlock::new()
-                        .text(format!("{}@{}:{}\n{hint}", ssh.user, ssh.host, ssh.port))
+                        .text(source)
                         .text_wrapping(TextWrapping::Wrap),
                 ),
             );
-            if !view.is_image(&dialog.name) {
+            if !view.is_image(&dialog.name) && !matches!(view, DocumentView::Compare(_)) {
                 fields.push(KeyedView::new(
                     "document-line",
                     StackPanel::new()
@@ -2200,7 +2248,7 @@ impl FileDrawer {
                                 .automation_name("Open at line")
                                 .placeholder_text(match view {
                                     DocumentView::Log => "Newest page",
-                                    DocumentView::File => "Full file",
+                                    DocumentView::File | DocumentView::Compare(_) => "Full file",
                                 })
                                 .text(line)
                                 .on_text_changed(context.callback(move |text| {
@@ -3309,24 +3357,28 @@ impl FileDrawer {
         pane: u64,
         session: &Session,
         path: &str,
-        kind: PreviewKind,
+        request: impl Into<DocumentRequest>,
         context: &ComponentContext<TerminalApp>,
     ) -> Result<()> {
+        let request = request.into();
         let (parent, name) = path.rsplit_once('/').context("Missing remote folder")?;
         let folder = if parent.is_empty() { "/" } else { parent };
         self.browse_named(
             pane,
             session,
             folder.into(),
-            match kind {
-                PreviewKind::Log(_) => format!("log {path}"),
-                PreviewKind::Text(_) | PreviewKind::Image => format!("preview {path}"),
+            match request {
+                DocumentRequest::Preview(PreviewKind::Log(_)) => format!("log {path}"),
+                DocumentRequest::Preview(PreviewKind::Text(_) | PreviewKind::Image) => {
+                    format!("preview {path}")
+                }
+                DocumentRequest::Compare(_) => format!("comparison file {path}"),
                 _ => bail!("Choose a text file, image or log to preview"),
             },
             None,
             context,
         )?;
-        self.reveal = Some(RevealTarget::Preview(name.to_owned(), kind));
+        self.reveal = Some(RevealTarget::Preview(name.to_owned(), request));
         Ok(())
     }
 
@@ -4042,7 +4094,7 @@ impl TerminalApp {
         };
         let visible = self.tabs.active_id() == Some(id);
         let selected_document = match &action {
-            OpenFilePath(_, generation, _) if visible => {
+            OpenFilePath(_, generation, DocumentView::File | DocumentView::Log) if visible => {
                 self.selected_document_location(id, *generation)
             }
             _ => None,
@@ -4349,7 +4401,10 @@ impl TerminalApp {
                         .or_else(|| {
                             shell_directory(frame.reported_directory.as_deref(), &ssh.host)
                         });
-                    let (name, line) = selected_document.unwrap_or_default();
+                    let (name, line) = match view.reference(self.window_file_reference.as_ref())? {
+                        Some(reference) => (reference.path.clone(), String::new()),
+                        None => selected_document.unwrap_or_default(),
+                    };
                     files.show_entry_dialog(
                         files.directory.clone(),
                         EditAction::OpenFile {
@@ -4926,7 +4981,7 @@ impl TerminalApp {
                             (directory, name.map(RevealTarget::Existing))
                         }
                         RevealPreview(_, _, directory, name, kind) if may_open_dialog => {
-                            (directory, Some(RevealTarget::Preview(name, kind)))
+                            (directory, Some(RevealTarget::Preview(name, kind.into())))
                         }
                         _ => return Ok(()),
                     };
@@ -4973,7 +5028,7 @@ impl TerminalApp {
                         Some(RevealTarget::Preview(name, kind))
                             if may_open_dialog && files.open =>
                         {
-                            Some((name.clone(), *kind))
+                            Some((name.clone(), kind.clone()))
                         }
                         _ => None,
                     };
@@ -4996,12 +5051,17 @@ impl TerminalApp {
                                     name,
                                     kind,
                                 });
-                                context.sender().send(Message::Files(Preview(
-                                    pane,
-                                    files.generation,
-                                    target,
-                                    preview,
-                                )));
+                                let action = match preview {
+                                    DocumentRequest::Preview(kind) => {
+                                        Preview(pane, files.generation, target, kind)
+                                    }
+                                    DocumentRequest::Compare(expected) => TextReference(
+                                        pane,
+                                        files.generation,
+                                        preview::ReferenceAction::OpenWindow(target, expected),
+                                    ),
+                                };
+                                context.sender().send(Message::Files(action));
                             } else {
                                 files.status = "Select a regular file to preview".into();
                             }
@@ -5227,16 +5287,20 @@ impl TerminalApp {
                             .map(|(serial, hit)| (serial, hit.clone()));
                         let (change, operation) = match action {
                             EditAction::OpenFile { view, line, .. } => {
+                                let request =
+                                    match view.reference(self.window_file_reference.as_ref())? {
+                                        Some(reference) => {
+                                            DocumentRequest::Compare(Arc::downgrade(reference))
+                                        }
+                                        None => DocumentRequest::Preview(
+                                            view.preview(&path, view.parse_line(&path, &line)?),
+                                        ),
+                                    };
                                 files.open = true;
                                 self.initial_grid.set(None);
                                 crate::input::clear_grid();
-                                return files.browse_document(
-                                    pane,
-                                    session,
-                                    &path,
-                                    view.preview(&path, view.parse_line(&path, &line)?),
-                                    context,
-                                );
+                                return files
+                                    .browse_document(pane, session, &path, request, context);
                             }
                             EditAction::GoToFolder { .. } => {
                                 return files.browse_named(

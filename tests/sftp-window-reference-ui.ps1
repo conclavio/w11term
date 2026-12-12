@@ -92,6 +92,47 @@ try {
     Wait-Focus $target
     $null = Control @('wait-for-text','--pane',"$target",'--timeout','15','src/trace.rs')
     $null = Control @('close-pane','--pane',"$source")
+    $compare = 'Compare SFTP file with window reference' + [char]0x2026
+    $beforeReview = [IO.File]::ReadAllText($afterWire)
+    $listingTrace = Join-Path (Split-Path -Parent $afterWire) 'listing-trace'
+    [IO.File]::WriteAllText($listingTrace, '')
+    Run-Palette $compare -Enter
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $field = Wait-Until 'review both hosts and the original file path before comparing' {
+        $path = Find-Element 'File to compare'
+        if ($path -and $path.GetCurrentPattern($value).Current.Value -ceq '/shell directory/config.txt' -and
+            ((Get-NativeTextLabels) -like "Reference  $beforeLabel* /shell directory/config.txt*Compare on  $afterLabel*") -and
+            !(Find-Element 'Open at line')) { $path }
+    }
+    $field.GetCurrentPattern($value).SetValue('/shell directory/')
+    $null = Wait-Until 'refuse a directory in place of the target file' {
+        !(Find-Element 'Compare files' $button).Current.IsEnabled -and (Find-Element 'Include the filename')
+    }
+    Click 'Cancel'
+    $null = Wait-Until 'cancel back to the second shell' { !(Find-Element 'File to compare') }
+    if ([IO.File]::ReadAllText($afterWire) -cne $beforeReview -or [IO.File]::ReadAllText($listingTrace) -cne '') {
+        throw 'Comparison draft opened a remote file or folder before confirmation'
+    }
+    Run-PaletteAfterDialog $compare
+    Click 'Compare files'
+    Wait-WindowDifference
+    Click 'Close preview'
+    Wait-PinnedReference
+    $alternate = Join-Path (Split-Path -Parent $afterFile) 'alternate config.txt'
+    [IO.File]::WriteAllText($alternate, 'different configuration path')
+    Run-PaletteAfterDialog $compare
+    $field = Wait-Until 'offer a comparison in the current drawer' { Find-Element 'File to compare' }
+    $field.GetCurrentPattern($value).SetValue('alternate config.txt')
+    Click 'Compare files'
+    $null = Wait-Until 'compare the reviewed relative path with the original capture' {
+        ((Get-NativeTextLabels) -like "Current preview  $afterLabel* /shell directory/alternate config.txt") -and
+            (Text-In 'Text differences' 'different configuration path') -and
+            (Text-In 'Text differences' 'pinned on first host')
+    }
+    Click 'Close preview'
+    Wait-PinnedReference
+    Click 'Close files'
+    $null = Wait-Until 'close the directly compared file listing' { !(Find-Element 'Close files' $button) }
     Run-Palette 'Open files here'
     Wait-PinnedReference
     Click 'config.txt'

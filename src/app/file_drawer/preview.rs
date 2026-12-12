@@ -243,8 +243,16 @@ pub(super) struct TextReference {
 }
 
 pub struct WindowReference {
-    label: String,
+    pub(super) id: u64,
+    pub(super) path: String,
+    pub(super) label: String,
     text: Arc<str>,
+}
+
+impl WindowReference {
+    pub(in crate::app) fn comparison(&self) -> DocumentView {
+        DocumentView::Compare(self.id)
+    }
 }
 
 enum ComparisonFiles {
@@ -2041,8 +2049,12 @@ impl FileDrawer {
             .ready_preview(serial)
             .filter(|(preview, _)| self.picking.is_none() && preview.editable())?;
         let path = self.checked_target_path(&preview.target).ok()?;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_REFERENCE: AtomicU64 = AtomicU64::new(1);
         Some(WindowReference {
+            id: NEXT_REFERENCE.fetch_add(1, Ordering::Relaxed),
             label: format!("{} · {path}", peer.destination_label()),
+            path,
             text: Arc::from(text),
         })
     }
@@ -2734,6 +2746,34 @@ mod tests {
         assert!(!files.preview.as_ref().unwrap().comparing());
         files.dismiss_comparison(serial);
         assert_eq!(files.ready_preview(serial).unwrap().1, "remote text\n");
+    }
+
+    #[test]
+    fn comparison_draft_requires_the_same_capture_and_keeps_the_literal_remote_path() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
+            .unwrap();
+        files.finish_preview(serial, Ok(json!({"text":"pinned"})));
+        let peer = serde_json::from_value(json!({
+            "host":"before.test", "port":22, "user":"ops", "fingerprint":"SHA256:test"
+        }))
+        .unwrap();
+        let make = || Arc::new(files.make_window_reference(serial, &peer).unwrap());
+        let original = make();
+        let later = make();
+        let draft = original.comparison();
+        let reference = draft.reference(Some(&original)).unwrap().unwrap();
+        assert_eq!(reference.path, "/srv/雪/résumé 100% [pilot].txt");
+        assert!(draft.reference(None).is_err());
+        assert!(draft.reference(Some(&later)).is_err());
+        assert!(
+            DocumentView::File
+                .reference(Some(&later))
+                .unwrap()
+                .is_none()
+        );
+        assert!(DocumentView::Log.reference(None).unwrap().is_none());
     }
 
     #[test]

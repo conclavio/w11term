@@ -5787,7 +5787,7 @@ async fn native_sftp_window_reference_compares_two_ssh_panes() {
     }
     drive_gui("sftp-window-reference-ui.ps1", state.path());
     assert_eq!(fs::read(after_file).unwrap(), current.as_bytes());
-    for (path, reads) in [(before_wire, 1), (after_wire, 3)] {
+    for (path, reads) in [(before_wire, 1), (after_wire, 4)] {
         let trace = fs::read_to_string(path).unwrap();
         assert_eq!(
             trace.matches("OPEN /shell directory/config.txt").count(),

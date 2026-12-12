@@ -752,6 +752,8 @@ To compare two remote text files, open the first preview and choose **Set** in t
 
 To compare files across SSH panes, choose **Set** in the first preview’s **Window reference** row. Open a preview in another SSH pane in the same window and choose **Compare** beside the window reference. The diff identifies both SSH destinations and paths. The window reference keeps the captured text after the source pane closes, until you replace or clear it.
 
+To check the same configuration on another server, open the command palette in the target SSH pane and choose **Compare SFTP file with window reference…**. Review both SSH destinations and the suggested remote path. Change it if the file lives elsewhere, then choose **Compare files**. The target file is read only after confirmation. The source stays as captured, even if its pane has closed.
+
 When a window reference is pinned, **Compare with window reference…** is also available for a selected file and in file search results. It reads the selected file and opens the diff directly. The Files drawer shows the pinned destination and path and lets you clear the reference.
 
 Choose **Save full differences…** in a text-preview comparison to save the complete changes between the captured files. The report identifies both sides and includes lines that the preview clips or omits. You can use it for a Windows file, a pane reference, or a reference from another SSH host.
