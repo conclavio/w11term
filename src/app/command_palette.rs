@@ -21,6 +21,7 @@ pub(super) const FIND_RUNNING_COMMANDS_LABEL: &str = "Find running commands…";
 pub(super) const FIND_BOOKMARK_LABEL: &str = "Find scrollback bookmark…";
 const RUN_SAVED_SFTP_SEARCH_LABEL: &str = "Run saved SFTP search…";
 pub(super) const FIND_SAVED_MANUAL_LABEL: &str = "Find saved manual…";
+pub(super) const FIND_RECENT_ADDRESS: &str = "Find recent SSH address…";
 const FIND_SAVED_DIAGNOSTIC_LABEL: &str = "Find saved diagnostic…";
 const FIND_SAVED_LOG_BOOKMARK_LABEL: &str = "Find saved log bookmark…";
 const COMPARE_DIAGNOSTIC_HISTORY_LABEL: &str = "Compare from Diagnostics history…";
@@ -54,6 +55,7 @@ pub(super) enum Search {
     Workspaces,
     ClosedTabs,
     ReviewedDrafts,
+    RecentAddresses,
     ClosedPanes,
     CommandHistory,
     RunningCommands,
@@ -93,6 +95,7 @@ impl Search {
                 | Self::Workspaces
                 | Self::ClosedTabs
                 | Self::ReviewedDrafts
+                | Self::RecentAddresses
                 | Self::ClosedPanes
                 | Self::CommandHistory
                 | Self::Bookmarks(..)
@@ -128,6 +131,7 @@ impl Search {
             Self::Workspaces => "Search workspaces",
             Self::ClosedTabs => "Search closed tabs",
             Self::ReviewedDrafts => "Search unsaved drafts",
+            Self::RecentAddresses => "Search recent SSH addresses",
             Self::ClosedPanes => "Search closed panes",
             Self::CommandHistory => "Search commands across panes",
             Self::RunningCommands => "Search running commands",
@@ -193,6 +197,8 @@ impl Search {
             Self::ClosedTabs => "No matching closed tabs",
             Self::ReviewedDrafts if query.trim().is_empty() => "No unsaved drafts in this window",
             Self::ReviewedDrafts => "No matching unsaved drafts",
+            Self::RecentAddresses if query.trim().is_empty() => "No recent SSH addresses",
+            Self::RecentAddresses => "No matching SSH addresses",
             Self::ClosedPanes if query.trim().is_empty() => "No recently closed split panes",
             Self::ClosedPanes => "No matching closed panes",
             Self::CommandHistory if query.trim().is_empty() => {
@@ -283,6 +289,8 @@ pub enum CommandId {
     FindScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen),
     OpenScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen, isize),
     FindSavedManuals,
+    FindRecentAddress,
+    ReviewRecentAddress(String),
     FindSavedDiagnostics,
     FindSavedLogBookmarks,
     CompareDiagnosticHistory,
@@ -1009,6 +1017,12 @@ impl TerminalApp {
     pub(super) fn command_rows(&self, query: &str) -> CommandResults {
         let mut rows = vec![
             Row {
+                id: CommandId::FindRecentAddress,
+                label: FIND_RECENT_ADDRESS.into(),
+                chord: String::new(),
+                enabled: self.can_open_window_dialog(),
+            },
+            Row {
                 id: CommandId::FindSavedManuals,
                 label: FIND_SAVED_MANUAL_LABEL.into(),
                 chord: String::new(),
@@ -1675,6 +1689,10 @@ impl TerminalApp {
         let message = match id {
             CommandId::UnavailablePin(_) => return,
             CommandId::FindSavedManuals => return self.open_saved_manual_search(ctx),
+            CommandId::FindRecentAddress => return self.open_recent_address_search(ctx),
+            CommandId::ReviewRecentAddress(address) => {
+                return self.show_quick_connect(Some(address), ctx);
+            }
             CommandId::FindSavedDiagnostics => {
                 return self.open_saved_diagnostics_picker(Search::SavedDiagnostics, ctx);
             }
@@ -2090,6 +2108,16 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "Combine a pane name with a tab title, profile or SSH address.",
             ],
         ),
+        Search::RecentAddresses => (
+            "Recent SSH addresses",
+            [
+                "Search the last 12 destinations submitted through Quick Connect.",
+                "Search by username, host or port. The default port is 22.",
+                "prdn matches production by letters in order. !test excludes a term.",
+                "^ops matches the start of a field. :2222$ matches the SSH port.",
+                "Enter opens a separate draft for review. Esc returns without connecting.",
+            ],
+        ),
         Search::ReviewedDrafts => (
             "Unsaved drafts",
             [
@@ -2469,6 +2497,7 @@ pub(super) fn view(
             | Search::Workspaces
             | Search::ClosedTabs
             | Search::ReviewedDrafts
+            | Search::RecentAddresses
             | Search::ClosedPanes
             | Search::CommandHistory
             | Search::RunningCommands
@@ -2494,6 +2523,7 @@ pub(super) fn view(
             Search::Windows => "window",
             Search::Workspaces => "workspace",
             Search::ClosedTabs => "closed tab",
+            Search::RecentAddresses => "recent SSH address",
             Search::ClosedPanes => "closed pane",
             Search::CommandHistory => "command history",
             Search::RunningCommands => "running command",
@@ -2622,6 +2652,7 @@ pub(super) fn view(
                     }
                     Search::SavedSftpSearches(_) => "Close saved SFTP search",
                     Search::SavedManuals => "Close saved manual search",
+                    Search::RecentAddresses => "Close recent SSH address search",
                     Search::SavedDiagnostics => "Close saved diagnostic search",
                     Search::SavedLogBookmarks => "Close saved log bookmark search",
                     Search::CompareDiagnosticHistory => "Cancel diagnostic comparison",
@@ -2641,6 +2672,7 @@ pub(super) fn view(
     let pattern = match mode {
         Search::Window | Search::SavedCommands(_) => Some(query::Query::new(query)),
         Search::Profiles(_)
+        | Search::RecentAddresses
         | Search::Bookmarks(..)
         | Search::SftpFolders(..)
         | Search::SavedSftpSearches(_)
@@ -2882,6 +2914,7 @@ pub(super) fn view(
                             .or_else(|| picker.sftp_folder_error(app))
                             .or_else(|| picker.saved_sftp_search_error(app))
                             .or_else(|| picker.saved_manual_status())
+                            .or_else(|| picker.recent_address_error())
                             .or_else(|| picker.saved_log_bookmark_status())
                             .or_else(|| {
                                 mode.searches_diagnostics_history()

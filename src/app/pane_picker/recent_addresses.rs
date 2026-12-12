@@ -1,0 +1,108 @@
+use super::*;
+use command_palette::{CommandId, Row, query::Query};
+use w11term::{diagnostic_text::approval_text, quick_connect_history::Store};
+
+const MODE: Mode = Mode::Commands(Search::RecentAddresses);
+
+impl TerminalApp {
+    pub(in crate::app) fn open_recent_address_search(&mut self, ctx: &ComponentContext<Self>) {
+        self.start_picker(MODE, ctx);
+        self.reload_recent_addresses();
+        self.refresh_open_commands();
+    }
+
+    // Filter one bounded snapshot while typing. Re-read on invocation so the
+    // normal command ID check also covers history changes in other windows.
+    pub(super) fn reload_recent_addresses(&mut self) {
+        if let Some(picker) = self.picker.as_mut().filter(|picker| picker.mode == MODE) {
+            picker.recent_addresses =
+                Store::user()
+                    .and_then(|store| store.list())
+                    .map_err(|error| {
+                        log::warn!("Could not read recent SSH addresses. {error:#}");
+                        "Could not load recent SSH addresses"
+                    });
+        }
+    }
+}
+
+impl Picker {
+    pub(in crate::app) fn recent_address_error(&self) -> Option<&'static str> {
+        self.recent_addresses.as_ref().err().copied()
+    }
+}
+
+pub(super) fn rows(addresses: &[String], query: &str) -> Vec<Row> {
+    let pattern = Query::names_and_details(query);
+    let mut matches = addresses
+        .iter()
+        .filter_map(|address| {
+            let ssh = SshOptions::from_destination(address).ok()?;
+            if ssh.user.contains(':') {
+                return None;
+            }
+            let endpoint = profile_query::address(&ssh);
+            let port = ssh.port.to_string();
+            let rank = pattern.rank_text_fields(
+                [
+                    (address.as_str(), true),
+                    (endpoint.as_str(), true),
+                    (ssh.user.as_str(), true),
+                    (ssh.host.as_str(), true),
+                    (port.as_str(), false),
+                ]
+                .into_iter(),
+            )?;
+            Some((
+                rank,
+                Row {
+                    id: CommandId::ReviewRecentAddress(address.clone()),
+                    label: approval_text(address),
+                    chord: String::new(),
+                    enabled: true,
+                },
+            ))
+        })
+        .collect::<Vec<_>>();
+    // Equal ranks retain the store's most-recent-first order.
+    matches.sort_by_key(|(rank, _)| *rank);
+    matches.into_iter().map(|(_, row)| row).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_address_search_keeps_the_original_uri_and_matches_login_host_and_port() {
+        let addresses = [
+            "ops@production.test:2222",
+            "ssh://ops@production.dev/",
+            "ssh://game%2Bpilot@[2001:db8::1]:6792",
+        ]
+        .map(String::from);
+        let labels = |q| {
+            rows(&addresses, q)
+                .into_iter()
+                .map(|row| row.label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(""), addresses);
+        assert_eq!(labels("prdn ^ops$"), addresses[..2]);
+        assert_eq!(labels("^prod !test :22$"), addresses[1..2]);
+        assert_eq!(labels("game+pilot ^2001 6792$"), addresses[2..]);
+        let row = rows(&addresses, "^ssh:// :22$").pop().unwrap();
+        assert!(row.id == CommandId::ReviewRecentAddress(addresses[1].clone()));
+    }
+
+    #[test]
+    fn recent_address_search_never_displays_a_password_as_a_login() {
+        let addresses = [
+            "ssh://user%3Asecret@host",
+            "user:secret@host",
+            "bad address",
+        ]
+        .map(String::from);
+        assert!(rows(&addresses, "").is_empty());
+    }
+}

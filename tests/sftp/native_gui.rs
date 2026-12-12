@@ -6441,6 +6441,22 @@ async fn native_osc52_scope_admits_only_the_selected_foreground_pane() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "searches Quick Connect history alongside a live SSH session and an unfinished draft"]
+async fn native_recent_ssh_addresses_review_without_reconnecting() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), _remote, opens, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("recent-addresses-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens an SSH URI, saves it explicitly with its directory, and checks the launch CLI"]
 async fn native_quick_connect_verifies_the_host_without_saving_a_profile() {
     let accepted = Arc::new(AtomicUsize::new(0));

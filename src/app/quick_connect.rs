@@ -255,7 +255,7 @@ impl TerminalApp {
         self.show_quick_connect(Some(destination.to_owned()), context);
     }
 
-    fn show_quick_connect(
+    pub(super) fn show_quick_connect(
         &mut self,
         destination: Option<String>,
         context: &ComponentContext<Self>,
@@ -405,6 +405,9 @@ impl TerminalApp {
                     Err(error) => draft.error = Some(format!("{error:#}")),
                 }
                 draft.schedule_focus(id, AFTER_LAYOUT_MS, context);
+            }
+            Action::Recent(_, label) if active && label == command_palette::FIND_RECENT_ADDRESS => {
+                self.open_recent_address_search(context);
             }
             Action::Recent(_, label) if active => {
                 let result = Store::user().and_then(|store| {
@@ -568,6 +571,10 @@ pub(super) fn view(
             .map(|(index, address)| MenuItem::item(format!("address-{index}"), address))
             .collect();
         items.push(MenuItem::separator("recent-actions"));
+        items.push(MenuItem::item(
+            "find-recent",
+            command_palette::FIND_RECENT_ADDRESS,
+        ));
         items.push(MenuItem::submenu(
             "forget-recent",
             "Forget address",
