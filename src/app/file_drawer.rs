@@ -206,6 +206,7 @@ pub enum FileAction {
     ShowFullPreview(u64, u64, u64, bool),
     MovePreviewMatch(u64, u64, u64, bool),
     FindInPreview(u64, u64, u64, String),
+    CopySourceLocation(u64, u64, u64, usize),
     CopyChecksum(u64, u64, u64),
     VerifyChecksum(u64, u64, u64),
     ComparisonReady(
@@ -3915,6 +3916,7 @@ impl TerminalApp {
             | ShowFullPreview(id, ..)
             | MovePreviewMatch(id, ..)
             | FindInPreview(id, ..)
+            | CopySourceLocation(id, ..)
             | CopyChecksum(id, ..)
             | VerifyChecksum(id, ..)
             | ComparisonReady(id, ..)
@@ -4504,6 +4506,11 @@ impl TerminalApp {
                 FindInPreview(_, _, serial, query) => files.find_in_preview(serial, query),
                 MovePreviewMatch(_, _, serial, forward) => {
                     files.move_preview_match(serial, forward)
+                }
+                CopySourceLocation(_, generation, serial, line) => {
+                    if may_open_dialog && generation == files.generation {
+                        files.copy_source_location(serial, line);
+                    }
                 }
                 CopyChecksum(_, _, serial) => {
                     if may_open_dialog {

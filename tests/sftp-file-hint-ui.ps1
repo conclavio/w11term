@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_TEST_CODE_TRACE = Join-Path $State 'code-trace'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-location'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"keyboard_hints":"F8","command_palette":"F7"}}')
 $profiles = Join-Path $State 'profiles.json'
 $button = [System.Windows.Automation.ControlType]::Button
@@ -67,13 +68,25 @@ try {
         ((Get-NativeTextLabels) -like 'Match 2 of 2*Line 12') -and
             (Find-Element 'fn later() {}').Current.AutomationId -eq 'sftp-preview-match-line'
     }
+    Invoke-Button (Find-Element 'Copy source location' $button)
+    $null = Wait-Until 'copy the selected match with the full path and no file contents' {
+        (Find-Element 'Copied location for line 12') -and
+            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq '/shell directory/src/trace.rs:12'
+    }
     $find.GetCurrentPattern($value).SetValue(':2')
     $null = Wait-Until 'jump to a specific line' { Find-Element 'Source line 2' }
     $find.GetCurrentPattern($value).SetValue('not-present')
-    $null = Wait-Until 'explicit missing match' { Find-Element 'No matching lines' }
+    $null = Wait-Until 'missing match has no stale copy action' {
+        (Find-Element 'No matching lines') -and !(Find-Element 'Copy source location' $button)
+    }
     $find.GetCurrentPattern($value).SetValue('')
     $null = Wait-Until 'clearing restores the original diagnostic' {
         (Find-Element 'Source line 11') -and (Find-Element 'Show full file' $button)
+    }
+    Invoke-Button (Find-Element 'Copy source location' $button)
+    $null = Wait-Until 'copy the original diagnostic line' {
+        (Find-Element 'Copied location for line 11') -and
+            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq '/shell directory/src/trace.rs:11'
     }
     Invoke-Button (Find-Element 'Show full file' $button)
     $null = Wait-Until 'preview the source and offer editing' {

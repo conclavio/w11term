@@ -439,14 +439,23 @@ impl MatchContext {
         })
     }
 
-    fn view(self, title: String) -> View {
+    fn view(self, title: String, copy: View) -> View {
         let Self {
             excerpt,
             before,
             after,
         } = self;
         let preceding = before.len();
-        let mut fields = vec![KeyedView::new("line", TextBlock::new().text(title))];
+        let heading = StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(4.0)
+            .children((
+                TextBlock::new()
+                    .text(title)
+                    .vertical_alignment(VerticalAlignment::Center),
+                copy,
+            ));
+        let mut fields = vec![KeyedView::new("line", heading)];
         for (index, text) in before.into_iter().chain([excerpt]).chain(after).enumerate() {
             let mut block = TextBlock::new()
                 .text(text)
@@ -611,7 +620,25 @@ impl EntryPreview {
                                     hit.line,
                                 )
                             };
-                            Some(MatchContext::from_file(text, hit)?.view(title))
+                            let serial = self.serial;
+                            let copy = Button::new()
+                                .style(ButtonStyle::Subtle)
+                                .padding(4.0)
+                                .automation_name("Copy source location")
+                                .is_enabled(!picking)
+                                .on_click(context.callback(move |_| {
+                                    Message::Files(FileAction::CopySourceLocation(
+                                        pane, generation, serial, hit.line,
+                                    ))
+                                }))
+                                .content(StackPanel::new()
+                                    .orientation(Orientation::Horizontal)
+                                    .spacing(4.0)
+                                    .children((
+                                        FontIcon::new().glyph("\u{e8c8}"),
+                                        TextBlock::new().text("Copy location"),
+                                    )));
+                            Some(MatchContext::from_file(text, hit)?.view(title, copy))
                         });
                         match_view.unwrap_or_else(|| self.full_text_view(text))
                     }
@@ -2292,6 +2319,39 @@ impl FileDrawer {
         }
     }
 
+    fn source_location(&self, serial: u64, line: usize) -> Option<String> {
+        let preview = self.preview.as_ref()?;
+        if !self.open
+            || self.picking.is_some()
+            || preview.serial != serial
+            || !preview.searchable()
+            || preview.full_text
+            || preview.selected_line()?.get() != line
+        {
+            return None;
+        }
+        let path = self.checked_target_path(&preview.target).ok()?;
+        Some(format!("{path}:{line}"))
+    }
+
+    pub(super) fn copy_source_location(&mut self, serial: u64, line: usize) {
+        let Some(location) = self.source_location(serial, line) else {
+            return;
+        };
+        let status =
+            if location.contains(char::is_control) || location.contains(['\u{2028}', '\u{2029}']) {
+                "Cannot copy a source location containing control characters or line breaks".into()
+            } else {
+                match w11term::clipboard::write(&location) {
+                    Ok(()) => format!("Copied location for line {line}"),
+                    Err(error) => format!("Could not copy source location. {error}"),
+                }
+            };
+        let preview = self.preview.as_mut().unwrap();
+        preview.status = Some(status);
+        preview.view.take();
+    }
+
     pub(super) fn copy_checksum(&mut self, serial: u64) {
         let Some((_, sha256)) = self.ready_checksum(serial) else {
             return;
@@ -2421,6 +2481,33 @@ mod tests {
             assert_eq!(original, text);
             assert_eq!(source_line, NonZeroUsize::new(number).filter(|_| found));
         }
+    }
+
+    #[test]
+    fn source_location_only_copies_the_current_visible_match_and_literal_path() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (serial, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
+            .unwrap();
+        files.finish_preview(serial, Ok(json!({"text":"hit\nskip\nhit"})));
+        assert_eq!(files.source_location(serial, 1), None);
+        files.find_in_preview(serial, "hit".into());
+        assert_eq!(
+            files.source_location(serial, 1).as_deref(),
+            Some("/srv/雪/résumé 100% [pilot].txt:1")
+        );
+        files.move_preview_match(serial, true);
+        assert_eq!(files.source_location(serial, 1), None);
+        assert_eq!(files.source_location(serial.wrapping_add(1), 3), None);
+        assert_eq!(
+            files.source_location(serial, 3).as_deref(),
+            Some("/srv/雪/résumé 100% [pilot].txt:3")
+        );
+        files.show_full_preview(serial, true);
+        assert_eq!(files.source_location(serial, 3), None);
+        files.show_full_preview(serial, false);
+        files.listing_revision += 1;
+        assert_eq!(files.source_location(serial, 3), None);
     }
 
     #[test]
