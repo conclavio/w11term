@@ -2574,6 +2574,22 @@ paths. Choose a new directory in an existing parent folder.
 
 Use `--include-bookmarks` after the output path to include saved bookmarks in a CLI export. Restore verifies each bookmark file against the corresponding snapshot's SHA-256 and retained lines, then writes it next to that snapshot as `snapshot-NN.w11bookmarks`. When bookmarks are included, `result.bookmark_files` lists each `snapshot`, bookmark file `path`, and `bookmark_count`. In the saved timeline, expand **Timeline sources** and choose **Import bookmarks** for a snapshot with a matching bookmark file. Import reports added bookmarks, matching labels, and local labels kept. Scripts can add the same labels with the offline import command. [Offline bookmark commands](#exchange-saved-ssh-log-bookmarks)
 
+#### Find the first difference in SSH log order
+
+Use `w11term-cli compare-ssh-logs before.txt after.txt --first-difference` or `w11term-cli compare-ssh-logs incident.w11log --first-difference` to check the sequence of retained entries, including repeats. The scan stops at the first mismatch or the end of either sequence. It strips recognized leading timestamps and applies the comparison's message grouping before comparing messages exactly. Reordering can produce a difference even when all message counts match.
+
+The JSON report gives `matched_pairs` and `equal`. Each of `before` and `after` includes the source filename, dropped line count, original `previous_line` of the last matched pair if any, and the first mismatched `entry` with its original `line`, saved `text` and normalized `message`. A null entry means that side ran out of matching lines. Both are null for equal sequences. The result covers retained lines only. A line over 64 KiB encountered during the scan fails the comparison.
+
+Use `--filter TEXT` with optional `--regex` and `--match-case` to select messages independently in each log. The report records the filter and `grouping_regex`. You can override grouping with `--group-regex PATTERN`, clear saved grouping with `--clear-grouping`, reverse the roles with `--swap`, or save the JSON with `--output-file PATH`. Archive members keep their stored `archive_side` even when swapped. Use that side and the original line when opening the source.
+
+```powershell
+$file = 'incident.w11log'
+$diff = w11term-cli compare-ssh-logs $file --first-difference | ConvertFrom-Json
+if ($diff.after.entry) {
+    w11term --open-health-log-comparison $file --side $diff.after.archive_side --line $diff.after.entry.line
+}
+```
+
 #### SSH log comparison JSON
 
 Generate the same report without a running window using `w11term-cli compare-ssh-logs BEFORE AFTER` or `w11term-cli compare-ssh-logs ARCHIVE`. Output goes to stdout by default. `--output-file PATH` saves a new file atomically and prints a JSON receipt. Exit code `1` reports errors on stderr.

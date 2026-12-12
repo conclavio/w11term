@@ -803,6 +803,140 @@ fn correlates_a_continued_timeline_entry_across_all_sources() {
 }
 
 #[test]
+fn first_difference_detects_reordered_duplicates_with_unchanged_counts() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write_snapshot(
+        &root.join("a"),
+        "80 earlier live lines dropped\n",
+        "2026-02-01T10:00:00Z start\r\nretry\r\nretry\r\nready\r\n",
+    );
+    write_snapshot(
+        &root.join("b"),
+        "",
+        "2026-04-02T11:30:00Z start\nretry\nready\nretry",
+    );
+    let counts = report(run(root, &["a", "b"]));
+    assert_eq!(counts["rows"], json!([]));
+    let mismatch = report(run(root, &["a", "b", "--first-difference"]));
+    assert_eq!(mismatch["equal"], false);
+    assert_eq!(mismatch["matched_pairs"], 2);
+    assert_eq!(mismatch["before"]["previous_line"], 82);
+    assert_eq!(mismatch["before"]["dropped"], 80);
+    assert_eq!(
+        mismatch["before"]["entry"],
+        json!({"line":83,"message":"retry","text":"retry"})
+    );
+    assert_eq!(mismatch["after"]["entry"]["line"], 3);
+    assert_eq!(mismatch["after"]["entry"]["message"], "ready");
+    let swapped = report(run(root, &["a", "b", "--first-difference", "--swap"]));
+    assert_eq!(swapped["before"], mismatch["after"]);
+    assert_eq!(swapped["after"], mismatch["before"]);
+    let repeats = report(run(
+        root,
+        &[
+            "a",
+            "b",
+            "--first-difference",
+            "--filter",
+            "^RETRY$",
+            "--regex",
+        ],
+    ));
+    assert_eq!(repeats["equal"], true);
+    assert_eq!(repeats["matched_pairs"], 2);
+    assert_eq!(repeats["after"]["previous_line"], 4);
+    assert!(repeats["before"]["entry"].is_null());
+}
+
+#[test]
+fn first_difference_reads_only_saved_members_and_preserves_roles_under_swap() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let bundle = "same.w11log";
+    {
+        let originals = tempfile::tempdir().unwrap();
+        let paths = ["a", "b"].map(|name| originals.path().join(name));
+        write_snapshot(&paths[0], "", "request 10\nrequest 11");
+        write_snapshot(&paths[1], "", "request 20\nrequest 21\nrequest 22");
+        archive::write(
+            &mut File::create(root.join(bundle)).unwrap(),
+            paths.map(|path| ("journal.txt".into(), File::open(path).unwrap())),
+            Some("[0-9]+"),
+        )
+        .unwrap();
+    }
+    let args = [
+        bundle,
+        "--first-difference",
+        "--swap",
+        "--output-file",
+        "order.json",
+    ];
+    let saved = report(run(root, &args));
+    assert!(
+        saved["result"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("order.json")
+    );
+    let diff: Value = serde_json::from_slice(&fs::read(root.join("order.json")).unwrap()).unwrap();
+    assert_eq!(diff["matched_pairs"], 2);
+    assert_eq!(diff["equal"], false);
+    assert_eq!(diff["before"]["archive_side"], "after");
+    assert_eq!(diff["after"]["archive_side"], "before");
+    assert_eq!(
+        diff["before"]["entry"],
+        json!({"line":3,"message":"request *","text":"request 22"})
+    );
+    assert!(diff["after"]["entry"].is_null());
+    assert_eq!(diff["after"]["previous_line"], 2);
+    assert!(!run(root, &args).status.success());
+    let plain = report(run(
+        root,
+        &[bundle, "--first-difference", "--clear-grouping"],
+    ));
+    assert_eq!(plain["matched_pairs"], 0);
+    assert_eq!(plain["before"]["entry"]["text"], "request 10");
+    assert!(plain["before"]["previous_line"].is_null());
+}
+
+#[test]
+fn ordered_log_scan_stops_at_the_first_difference_and_refuses_uncertain_matches() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let long = "x".repeat(65537);
+    write_snapshot(&root.join("a"), "", &format!("a\n{long}\n"));
+    write_snapshot(&root.join("b"), "", "b\nx\n");
+    let args = ["a", "b", "--first-difference"];
+    let first = report(run(root, &args));
+    assert_eq!(first["matched_pairs"], 0);
+    assert_eq!(first["before"]["entry"]["text"], "a");
+    for flags in [
+        &["--sort", "last"][..],
+        &["--category", "all"],
+        &["--first-difference"],
+        &["--archive", "--output-file", "bad.w11log"],
+        &["--filter", "(", "--regex"],
+        &["--group-regex", "("],
+    ] {
+        assert!(
+            !run(root, &[&args[..], flags].concat()).status.success(),
+            "{flags:?}"
+        );
+    }
+    assert!(!root.join("bad.w11log").exists());
+    write_snapshot(&root.join("b"), "", "a\nx\n");
+    let failed = run(
+        root,
+        &["a", "b", "--first-difference", "--output-file", "bad.json"],
+    );
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("64 KiB"));
+    assert!(!root.join("bad.json").exists());
+}
+
+#[test]
 fn searches_archived_log_sides_with_context_and_no_originals() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();

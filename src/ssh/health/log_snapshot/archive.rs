@@ -418,6 +418,10 @@ pub(super) struct MemberInput {
 /// Locate a single log by its stored role, independent of its display name.
 pub(super) fn open_member(path: &Path, side: Side) -> Result<MemberInput> {
     let file = open_read_only(path).context("Opening the SSH log comparison file")?;
+    read_member(file, side)
+}
+
+pub(super) fn read_member(file: File, side: Side) -> Result<MemberInput> {
     let (mut input, manifest) = read_manifest(file)?;
     let [before, after] = manifest.sources;
     let mut start = input.stream_position()?;
