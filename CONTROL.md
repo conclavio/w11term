@@ -373,6 +373,15 @@ if ($modes.in_band_resize) { 'This pane has subscribed to resize reports.' }
 
 The reply includes `pane`, `connection_generation`, `cols`, `rows`, `pixel_width`, `pixel_height` and `dpi`. Pixel dimensions describe the drawable text area. An unavailable measurement is zero. The booleans `alternate_screen`, `bracketed_paste`, `synchronized_output` and `in_band_resize` reflect the modes at the time of the read.
 
+When the current shell has reported a directory, `inspect` includes its latest
+`reported_directory` URI, such as `file://host.example/srv/build%20work`.
+The field is absent before the first report, after the report clears, or
+after the shell disconnects. This is parser data and can identify a different
+host, contain percent escapes or precede the committed screen. Treat it as
+untrusted text. To start another shell on the same login, use
+`open-ssh-shell --current-directory` with the pane ID and connection generation
+so w11term checks the reported host and path.
+
 For a live shell that emits supported integration markers, `running_command`
 appears after the command start marker. It contains `id`, `start_token`, `command`,
 `reported_directory`, `started_unix_ms`, and `elapsed_ms`. The command line

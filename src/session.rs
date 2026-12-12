@@ -307,6 +307,9 @@ pub struct PaneDescription {
 pub struct PaneInspection {
     pub connection_generation: u64,
     pub modes: terminal::TerminalModes,
+    /// Live parser hint. This can precede the displayed frame and is not a
+    /// verified filesystem location or the running command's starting folder.
+    pub reported_directory: Option<Arc<str>>,
     pub running_command: Option<wezterm_term::RunningCommand>,
     pub ssh: Option<Arc<ssh::VerifiedSshRoute>>,
     pub ssh_transport: Option<Arc<ssh::SshTransport>>,
@@ -333,15 +336,21 @@ impl PaneInspection {
             Some(Connecting | Reconnecting { .. } | Failed(_)) => progress.cloned(),
             _ => None,
         };
+        let (reported_directory, running_command) =
+            if events.shell_generation() == Some(connection_generation) {
+                (
+                    terminal.reported_current_dir().cloned(),
+                    terminal.running_command(),
+                )
+            } else {
+                (None, None)
+            };
         (
             Self {
                 connection_generation,
                 modes: terminal::TerminalModes::read(terminal),
-                running_command: if events.shell_generation() == Some(connection_generation) {
-                    terminal.running_command()
-                } else {
-                    None
-                },
+                reported_directory,
+                running_command,
                 ssh: route,
                 ssh_transport,
                 ssh_connection,

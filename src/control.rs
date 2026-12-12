@@ -3339,6 +3339,9 @@ impl Registry {
                 let mut report = inspection.modes.as_json();
                 report["pane"] = pane.into();
                 report["connection_generation"] = inspection.connection_generation.into();
+                if let Some(directory) = inspection.reported_directory {
+                    report["reported_directory"] = directory.as_ref().into();
+                }
                 if let Some(command) = inspection.running_command {
                     report["running_command"] = json!({
                         "id": command.id,
