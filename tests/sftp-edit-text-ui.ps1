@@ -124,6 +124,28 @@ try {
     Click 'Close editor'
     $null = Wait-Until 'closed editor with a retained draft' { (Find-Element 'Resume draft' $button) -and !(By-Id 'sftp-editor-text') }
     Check-File $file $originalBytes
+
+    # The focused pane in this tab is local. Its hidden SSH neighbor owns the draft.
+    Run-PaletteAfterDialog 'SFTP files'
+    $null = Wait-Until 'drawer closed with the pending file' { !(Find-Element 'Resume draft' $button) }
+    $null = Control @('focus-pane','--pane',"$localPane")
+    Wait-Focus $localPane
+    Run-Palette 'Settings'
+    $tab = [System.Windows.Automation.ControlType]::TabItem
+    $null = Wait-Until 'a second target with no draft' { Find-Element 'Settings' $tab }
+    $anchor = (Control @('open','--profile','Palette PowerShell','--activate')).pane
+    Wait-Focus $anchor
+    Run-Palette 'Close other tabs'
+    Click 'Keep editors'
+    $null = Wait-Until 'only Settings closed' {
+        !(Find-Element 'Settings' $tab) -and !(Find-Element 'Keep editors' $button)
+    }
+    Wait-Focus $anchor
+    $null = Control @('focus-pane','--pane',"$remote")
+    Wait-Focus $remote
+    $null = Control @('close-pane','--pane',"$anchor")
+    Check-File $file $originalBytes
+    Run-Palette 'SFTP files'
     Click 'Resume draft'
     $null = Wait-Draft $saved 'resuming draft'
     Click 'Save'

@@ -108,6 +108,7 @@ impl Offer {
 enum Editor {
     Profile,
     QuickConnect,
+    Sftp { pane: TabId, serial: u64 },
 }
 
 pub struct Review {
@@ -122,13 +123,20 @@ impl Offer {
         tabs.entries()
             .iter()
             .filter_map(|tab| {
-                let editor = match tab.value.page {
+                let group = tab.group_id();
+                if !self.targets.contains(&group) {
+                    return None;
+                }
+                let editor = match &tab.value.page {
                     Page::NewProfile(_) | Page::LocalProfile(_) => Editor::Profile,
                     Page::QuickConnect(_) => Editor::QuickConnect,
+                    Page::Terminal(live) => Editor::Sftp {
+                        pane: tab.id,
+                        serial: live.files.at_risk_draft()?,
+                    },
                     _ => return None,
                 };
-                let group = tab.group_id();
-                self.targets.contains(&group).then_some((group, editor))
+                Some((group, editor))
             })
             .collect()
     }
@@ -139,21 +147,43 @@ fn count_label(count: usize, noun: &str) -> String {
 }
 
 impl Review {
+    // More than one SSH pane in the same tab can have a stashed draft.
+    fn has_editor(&self, group: TabId) -> bool {
+        self.editors.iter().any(|(id, _)| *id == group)
+    }
+
+    fn other_count(&self) -> usize {
+        self.offer
+            .targets
+            .iter()
+            .filter(|id| !self.has_editor(**id))
+            .count()
+    }
+
     fn dialog_detail(&self) -> String {
         let profiles = self
             .editors
             .iter()
             .filter(|(_, kind)| *kind == Editor::Profile)
             .count();
-        let quick = self.editors.len() - profiles;
-        let names = [(profiles, "profile editor"), (quick, "Quick Connect form")]
-            .into_iter()
-            .filter(|(n, _)| *n > 0)
-            .map(|(n, name)| count_label(n, name))
-            .collect::<Vec<_>>()
-            .join(" and ");
+        let quick = self
+            .editors
+            .iter()
+            .filter(|(_, kind)| *kind == Editor::QuickConnect)
+            .count();
+        let files = self.editors.len() - profiles - quick;
+        let names = [
+            (profiles, "profile editor"),
+            (quick, "Quick Connect form"),
+            (files, "SFTP draft"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, name)| count_label(n, name))
+        .collect::<Vec<_>>()
+        .join(" and ");
         let mut detail = format!("This will close {names}. Unsaved changes will be lost.");
-        let others = self.offer.targets.len() - self.editors.len();
+        let others = self.other_count();
         if others != 0 {
             detail.push_str(&format!(
                 " Choose Keep editors to close only the remaining {}.",
@@ -174,7 +204,7 @@ impl Review {
             .on_closed(
                 context.callback(move |result| Message::BulkCloseReviewed(review.clone(), result)),
             );
-        if self.editors.len() < self.offer.targets.len() {
+        if self.other_count() > 0 {
             dialog = dialog.primary_button_text("Keep editors");
         }
         dialog.content(
@@ -190,9 +220,7 @@ impl Review {
         }
         let mut offer = self.offer.clone();
         match result {
-            ContentDialogResult::Primary => offer
-                .targets
-                .retain(|id| !self.editors.iter().any(|(group, _)| group == id)),
+            ContentDialogResult::Primary => offer.targets.retain(|id| !self.has_editor(*id)),
             ContentDialogResult::Secondary => {}
             _ => return None,
         }
@@ -315,6 +343,45 @@ mod tests {
         );
         assert!(review.accepted(&tabs, ContentDialogResult::None).is_none());
         tabs.set_group_pinned(local, true);
+        assert!(
+            review
+                .accepted(&tabs, ContentDialogResult::Secondary)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn two_sftp_drafts_in_one_split_preserve_one_tab_and_recheck_each_pane() {
+        let mut tabs = Tabs::default();
+        let anchor = tabs.insert(tab(Page::Settings(None)));
+        let split = tabs.insert(tab(Page::Settings(None)));
+        let other = tabs.insert(tab(Page::Settings(None)));
+        tabs.select(anchor);
+        let offer = Offer::capture(&tabs, Scope::Right).unwrap();
+        let review = Review {
+            editors: vec![
+                (
+                    split,
+                    Editor::Sftp {
+                        pane: 10,
+                        serial: 1,
+                    },
+                ),
+                (
+                    split,
+                    Editor::Sftp {
+                        pane: 11,
+                        serial: 1,
+                    },
+                ),
+            ],
+            offer,
+        };
+        assert_eq!(review.other_count(), 1);
+        assert!(review.has_editor(split));
+        assert!(!review.has_editor(other));
+        assert!(review.dialog_detail().contains("2 SFTP drafts"));
+        assert!(review.dialog_detail().contains("remaining 1 tab"));
         assert!(
             review
                 .accepted(&tabs, ContentDialogResult::Secondary)
