@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::log_text::{self, Query, TimestampFormat};
 use chrono::{DateTime, Utc};
-use std::{borrow::Cow, cell::OnceCell, num::NonZeroUsize, path::Path};
+use std::{borrow::Cow, cell::OnceCell, num::NonZeroUsize};
 use w11term::sftp::TransferCancel;
 use w11term::ssh::health::{LogFollowState, RecentLogSnapshot};
 
@@ -601,7 +601,7 @@ impl Document {
         visit: &Arc<()>,
         endpoint: &str,
         source: &str,
-        snapshot: Option<&Path>,
+        snapshot: Option<log_text::SnapshotRef<'_>>,
     ) {
         if Arc::ptr_eq(&self.visit, visit)
             && let Some(line) = self.copyable_line()

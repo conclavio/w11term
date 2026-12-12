@@ -250,7 +250,10 @@ impl State {
                 visit,
                 &ready.header.endpoint,
                 &ready.header.source,
-                Some(&ready.path),
+                Some(log_text::SnapshotRef {
+                    path: &ready.path,
+                    archive: ready.bookmarks.archive(),
+                }),
             );
         }
     }
@@ -272,6 +275,10 @@ impl State {
         let (digest, entries) = ready.bookmarks.export_entries()?;
         Some(bookmark_report::Capture {
             path: ready.path.clone(),
+            archive: ready
+                .bookmarks
+                .archive()
+                .map(|(path, side)| (path.to_path_buf(), side)),
             header: ready.header.clone(),
             digest,
             entries,
@@ -407,8 +414,17 @@ impl Ready {
             }
             Clock::Original => "Saved timestamps · Original server time",
         };
+        let mut source = display(&self.path.to_string_lossy());
+        if let Some((path, side)) = self.bookmarks.archive() {
+            let archive = path.file_name().unwrap_or(path.as_os_str());
+            source = format!(
+                "Saved {} · {source} · {}",
+                side.label(),
+                display(&archive.to_string_lossy())
+            );
+        }
         let mut rows = vec![
-            KeyedView::new("path", caption(&display(&self.path.to_string_lossy()))),
+            KeyedView::new("path", caption(&source)),
             KeyedView::new(
                 "endpoint",
                 caption(&format!("SSH {}", display(&self.header.endpoint))),

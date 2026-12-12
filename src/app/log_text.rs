@@ -1,6 +1,7 @@
 //! Shared search options and rendering for captured SSH log text.
 use chrono::{DateTime, Local, Utc};
 use std::{fmt::Write as _, path::Path, sync::LazyLock};
+use w11term::ssh::health::log_snapshot::archive::Side;
 use windows_reactor::{
     AutomationExt, Button, Callback, ChildrenControl, Color, ContentControl, Grid, GridChildExt,
     GridLength, LayoutControl, Orientation, RichText, RichTextBlock, RichTextInline, RichTextRun,
@@ -97,10 +98,15 @@ pub(super) fn parse_time(text: &str) -> Result<DateTime<Utc>, String> {
     w11term::ssh::health::parse_log_time(text, &Local).map_err(|error| format!("{error:#}"))
 }
 
+pub(super) struct SnapshotRef<'a> {
+    pub path: &'a Path,
+    pub archive: Option<(&'a Path, Side)>,
+}
+
 pub(super) fn copy_entry(
     endpoint: &str,
     source: &str,
-    snapshot: Option<&Path>,
+    snapshot: Option<SnapshotRef<'_>>,
     line: usize,
     text: &str,
 ) -> String {
@@ -113,13 +119,21 @@ pub(super) fn copy_entry(
 fn entry_reference(
     endpoint: &str,
     source: &str,
-    snapshot: Option<&Path>,
+    snapshot: Option<SnapshotRef<'_>>,
     line: usize,
     text: &str,
 ) -> String {
     use w11term::diagnostic_text::safe_text;
     let mut reference = format!("SSH {}\r\n{}\r\n", safe_text(endpoint), safe_text(source));
-    if let Some(path) = snapshot {
+    if let Some(SnapshotRef { path, archive }) = snapshot {
+        if let Some((archive, side)) = archive {
+            let _ = write!(
+                reference,
+                "Comparison {}\r\nSaved side {}\r\n",
+                safe_text(&archive.to_string_lossy()),
+                side.label(),
+            );
+        }
         let _ = write!(
             reference,
             "Snapshot {}\r\n",
@@ -256,7 +270,10 @@ mod tests {
         let reference = entry_reference(
             "dev@[2001:db8::1]:2222",
             "System journal",
-            Some(Path::new(r"C:\Logs\worker log.txt")),
+            Some(SnapshotRef {
+                path: Path::new(r"C:\Logs\worker log.txt"),
+                archive: None,
+            }),
             2003,
             "2026-11-01T01:30:00-07:00 worker ready 雪",
         );

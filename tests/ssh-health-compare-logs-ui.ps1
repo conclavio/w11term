@@ -6,6 +6,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-archived-log-entry.txt'
 $before = Join-Path $State 'before-log.txt'
 $after = Join-Path $State 'after-log.txt'
 $bundle = Join-Path $State 'offline-comparison.w11log'
@@ -435,7 +436,19 @@ try {
     }
     $null = Wait-Until 'a search hit opens in the archived After log' {
         (Find-Element 'Opened at line 4') -and (Find-Element 'SSH before@example:22') -and
+            (Find-Element "Saved After${dot}before-log.txt${dot}offline-comparison.w11log") -and
             (Read-DisplayedHealthLog $window) -like '*missing response*'
+    }
+    Click-Comparison 'Copy log entry'
+    $null = Wait-Until 'the copied reference identifies the archived member and original line' {
+        $copied = Read-ClipboardFixture
+        if (!$copied) { return }
+        $parts = $copied -split '\r\n'
+        $parts.Count -eq 7 -and $parts[0] -ceq 'SSH before@example:22' -and
+            $parts[1] -ceq 'System journal' -and $parts[2].StartsWith('Comparison ') -and
+            [FixtureDialog]::SameFile($bundle, $parts[2].Substring(11)) -and
+            $parts[3] -ceq 'Saved side After' -and $parts[4] -ceq 'Snapshot before-log.txt' -and
+            $parts[5] -ceq 'Line 4' -and $parts[6].EndsWith('missing response')
     }
     Click-Comparison 'Return to SSH log comparison'
     Wait-ReopenedBundle
@@ -448,6 +461,7 @@ try {
     }
     $null = Wait-Until 'an exact instant selects the second occurrence of the repeated hour' {
         (Find-Element 'Opened at line 3') -and (Find-Element "Opened at timestamp $($reply.timestamp)") -and
+            (Find-Element "Saved Before${dot}after-log.txt${dot}offline-comparison.w11log") -and
             (Find-Element 'SSH after@example:2222')
     }
     Click-Comparison 'Return to SSH log comparison'

@@ -10,6 +10,7 @@ use w11term::{
     diagnostic_text::{markdown_literal, safe_text},
     ssh::health::log_snapshot::{
         Header, Scope,
+        archive::Side,
         bookmarks::{Digest, Entries, digest_hex},
         context::{REPORT_CONTEXT_LINES, excerpt_text},
     },
@@ -17,6 +18,7 @@ use w11term::{
 
 pub(super) struct Capture {
     pub path: PathBuf,
+    pub archive: Option<(PathBuf, Side)>,
     pub header: Header,
     pub digest: Digest,
     pub entries: Entries,
@@ -38,6 +40,14 @@ impl Capture {
             literal(&self.header.source),
             clock_label(self.timestamps, Some(self.header.clock)),
         )?;
+        if let Some((path, side)) = &self.archive {
+            writeln!(
+                output,
+                "- Comparison archive {}\n- Saved side {}",
+                literal(&snapshot_name(path)),
+                side.label()
+            )?;
+        }
         if let Some(id) = &self.header.container_id {
             writeln!(output, "- Container ID {}", literal(id))?;
         }
@@ -172,8 +182,9 @@ mod tests {
             None,
             &TransferCancel::default(),
         )?;
-        let report = Capture {
+        let mut report = Capture {
             path: std::path::absolute("private/incident.txt")?,
+            archive: None,
             header,
             digest,
             entries: [
@@ -189,6 +200,13 @@ mod tests {
         report.write(&mut output)?;
         let output = String::from_utf8(output)?;
         assert!(output.contains("- Source file ` incident.txt `"));
+        assert!(!output.contains("Comparison archive"));
+        report.archive = Some((std::path::absolute("private/pair.w11log")?, Side::After));
+        let mut archived = Vec::new();
+        report.write(&mut archived)?;
+        let archived = String::from_utf8(archived)?;
+        assert!(archived.contains("- Comparison archive ` pair.w11log `\n- Saved side After"));
+        assert!(!archived.contains("private"));
         assert!(!output.contains("private"));
         assert!(output.contains(&digest_hex(&digest)));
         assert!(output.contains("1000 earlier lines were dropped"));

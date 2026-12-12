@@ -7,13 +7,6 @@ use w11term::ssh::health::log_snapshot::{
     bookmarks::{Catalog, Store, Target},
 };
 
-fn side_label(side: Side) -> &'static str {
-    match side {
-        Side::Before => "Before",
-        Side::After => "After",
-    }
-}
-
 pub struct Lookup {
     catalog: Catalog,
     warning: Option<String>,
@@ -56,7 +49,7 @@ impl Lookup {
                         (source.endpoint.as_str(), false),
                         (source.name.as_str(), false),
                         (path.as_ref(), false),
-                        (source.side.map_or("", side_label), false),
+                        (source.side.map_or("", Side::label), false),
                         (number.as_str(), false),
                     ]
                     .into_iter(),
@@ -73,7 +66,7 @@ impl Lookup {
                 let name = source.path.file_name().unwrap_or(source.path.as_os_str());
                 let side = source
                     .side
-                    .map_or_else(String::new, |side| format!(" · {}", side_label(side)));
+                    .map_or_else(String::new, |side| format!(" · {}", side.label()));
                 Row {
                     id: CommandId::OpenSavedLogBookmark(Target {
                         digest: snapshot.digest,

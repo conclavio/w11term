@@ -379,6 +379,15 @@ pub enum Side {
     After,
 }
 
+impl Side {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Before => "Before",
+            Self::After => "After",
+        }
+    }
+}
+
 impl std::str::FromStr for Side {
     type Err = anyhow::Error;
 

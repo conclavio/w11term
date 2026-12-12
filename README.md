@@ -1734,6 +1734,8 @@ Use **Go to time** beside the log navigation controls in SSH Health and saved lo
 
 Choose **Copy log entry** when a line is highlighted to copy the SSH endpoint, source, original line number, and displayed entry as plain text. For saved snapshots, the copied reference also includes the local path.
 
+For an entry inside a saved comparison, the viewer and copied text identify the archive, the saved **Before** or **After** side, and the embedded filename. The clipboard includes the local archive path. **Save bookmarked excerpts…** uses filenames only, so the shared Markdown omits local folders.
+
 In a live SSH Health log, highlight a line and choose the bookmark icon beside **Copy log entry**. Pick a snapshot destination and enter a bookmark name in the same dialog. The snapshot captures the retained lines, and **Find saved log bookmark…** can take you back to that entry later. SSH Health stays on the live log.
 
 In a saved log, highlight a line with search, **Go to line**, or **Go to time**. Open **Log bookmarks** to name the line and return to it later. Jump to a bookmark to highlight it, then choose **Edit highlighted bookmark** to rename or remove it. Bookmarks are stored on this PC and follow byte-identical copies of the snapshot.

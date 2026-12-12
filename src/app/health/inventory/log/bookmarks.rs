@@ -70,6 +70,16 @@ impl State {
         }
     }
 
+    pub(super) fn archive(
+        &self,
+    ) -> Option<(
+        &std::path::Path,
+        w11term::ssh::health::log_snapshot::archive::Side,
+    )> {
+        let source = self.source.as_ref()?;
+        Some((&source.path, source.side?))
+    }
+
     fn page_count(&self) -> usize {
         self.entries.len().div_ceil(PAGE_SIZE).max(1)
     }
