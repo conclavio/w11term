@@ -316,6 +316,9 @@ try {
         (Find-Element 'SSH before@example:22') -and (Find-Element 'Opened at line 5') -and
             (Find-Element "Lines 3${dash}5 of 5") -and (Read-DisplayedHealthLog $window) -like '*retry operation*'
     }
+    if (Find-Element 'Next occurrence of compared message' $button) {
+        throw 'A singleton should have no occurrence navigation'
+    }
     Click-Comparison 'Return to SSH log comparison'
     $null = Wait-Until 'Back keeps the category, filter, and selected message' {
         $field = Find-Element 'Filter log messages'
@@ -332,6 +335,12 @@ try {
     Click-Comparison 'Open After log entry'
     $null = Wait-Until 'open the final retry on the After side' {
         (Find-Element 'Opened at line 3') -and (Find-Element 'SSH after@example:2222')
+    }
+    Click-Comparison 'Previous occurrence of compared message'
+    $null = Wait-Until 'two retries can be inspected without passing the first' {
+        $previous = Find-Element 'Previous occurrence of compared message' $button
+        (Find-Element "Occurrence 1 of 2${dot}line 2") -and (Find-Element 'Showing line 2') -and
+            $previous -and !$previous.Current.IsEnabled
     }
     Click-Comparison 'Return to SSH log comparison'
     $null = Wait-Until 'the expanded message remembers the last occurrence' {
@@ -467,6 +476,26 @@ try {
     }
     Click-Comparison 'Return to SSH log comparison'
     $null = Wait-Until 'returning keeps the grouped comparison' { Find-Element $groupBundle }
+    Click-Comparison 'Open After log entry'
+    $field = Wait-Until 'find in the compared log' { Find-Element 'Find in ssh log snapshot' }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('healthy')
+    Click-Comparison 'Find'
+    $null = Wait-Until 'find a different message' { Find-Element "Match 1 of 1${dot}line 4" }
+    Click-Comparison 'Previous occurrence of compared message'
+    $null = Wait-Until 'the middle occurrence retains the independent search' {
+        (Find-Element "Occurrence 2 of 3${dot}line 2") -and (Find-Element 'Showing line 2') -and
+            (Find-Element "Match 1 of 1${dot}line 4") -and (Read-DisplayedHealthLog $window) -like '*request 202 failed*'
+    }
+    Click-Comparison 'Next occurrence of compared message'
+    $null = Wait-Until 'the last occurrence stops at the end of the group' {
+        $next = Find-Element 'Next occurrence of compared message' $button
+        (Find-Element "Occurrence 3 of 3${dot}line 3") -and (Find-Element 'Showing line 3') -and
+            $next -and !$next.Current.IsEnabled
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    $null = Wait-Until 'the comparison still selects last entries' {
+        Find-Element "Last entry${dot}Before line 2${dot}After line 3"
+    }
     Set-NativeExpansion 'Message grouping' $true
     Set-GroupingRegex ''
     Click-Comparison 'Apply message grouping'

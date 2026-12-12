@@ -393,6 +393,7 @@ impl TerminalApp {
             source: original.file.clone(),
             header: original.header.clone(),
             number: *line,
+            occurrence: None,
         };
         let requested = report.anchor.instant;
         let actual = original.instant;

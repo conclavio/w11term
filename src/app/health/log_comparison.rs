@@ -857,6 +857,13 @@ impl Browser {
             source: capture.file.clone(),
             header: capture.header.clone(),
             number,
+            occurrence: inventory::saved_log::Position::new(
+                row,
+                side,
+                capture.header.dropped,
+                self.model.grouping.as_deref(),
+                target.last,
+            ),
         })
     }
 

@@ -633,10 +633,7 @@ impl Sorter {
             }
             compared += 1;
             let decoded = String::from_utf8_lossy(&line);
-            let (message, stamp) = split_timestamp(&decoded);
-            let message = grouping.map_or(Cow::Borrowed(message), |pattern| {
-                grouping::mask(message, pattern)
-            });
+            let (message, stamp) = message_key(&decoded, grouping);
             if filter.is_some_and(|pattern| !pattern.is_match(&message)) {
                 continue;
             }
@@ -702,6 +699,18 @@ impl Sorter {
         self.spill()?;
         merge_runs(self.runs, Order::Message, cancel, emit)
     }
+}
+
+/// Use original snapshot text for both the comparison and source navigation.
+pub fn message_key<'a>(
+    line: &'a str,
+    grouping: Option<&regex::Regex>,
+) -> (Cow<'a, str>, Option<chrono::DateTime<chrono::FixedOffset>>) {
+    let (message, stamp) = split_timestamp(line);
+    let key = grouping.map_or(Cow::Borrowed(message), |pattern| {
+        grouping::mask(message, pattern)
+    });
+    (key, stamp)
 }
 
 struct RankedRows {

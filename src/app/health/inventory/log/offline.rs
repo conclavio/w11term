@@ -16,6 +16,7 @@ use w11term::{
     ssh::health::saved::history::oom_bundle::Journal,
 };
 pub(in crate::app::health) const TITLE: &str = "Saved SSH log snapshot";
+pub(in crate::app::health) use super::occurrences::Position;
 
 enum BookmarkOrigin {
     Snapshot,
@@ -28,6 +29,7 @@ pub struct Loaded {
     header: Header,
     snapshot: Snapshot,
     entry: Option<disk::ResolvedEntry>,
+    occurrence: Option<Position>,
     bookmarks: bookmarks::State,
 }
 
@@ -36,6 +38,7 @@ pub(in crate::app::health) struct Entry {
     pub(in crate::app::health) source: Arc<File>,
     pub(in crate::app::health) header: Header,
     pub(in crate::app::health) number: usize,
+    pub(in crate::app::health) occurrence: Option<Position>,
 }
 
 impl Loaded {
@@ -53,14 +56,16 @@ impl Loaded {
         let file = reopen_snapshot_source(&entry.source)?;
         let line =
             NonZeroUsize::new(entry.number).context("The compared entry has no line number")?;
-        Self::index(
+        let mut loaded = Self::index(
             entry.path,
             file,
             entry.header,
             Some(LogLocation::Line(line)),
             BookmarkOrigin::Snapshot,
             cancel,
-        )
+        )?;
+        loaded.occurrence = entry.occurrence;
+        Ok(loaded)
     }
 
     fn open_timeline(
@@ -145,6 +150,7 @@ impl Loaded {
             header,
             snapshot,
             entry,
+            occurrence: None,
             bookmarks: bookmarks::State::load(digest, source),
         })
     }
@@ -794,12 +800,14 @@ impl TerminalApp {
                     header,
                     snapshot,
                     entry,
+                    occurrence,
                     bookmarks,
                 } = *loaded;
                 if state.origin.is_none() {
                     remember = Some(path.clone());
                 }
                 let mut document = Document::new(snapshot);
+                document.occurrence = occurrence;
                 document.opened_entry = entry.as_ref().map(|entry| entry.index);
                 Phase::Ready(Box::new(Ready {
                     path,
@@ -832,6 +840,69 @@ mod tests {
     use std::{fs, io::Write};
 
     #[test]
+    fn steps_through_normalized_occurrences_with_original_offsets() -> anyhow::Result<()> {
+        use w11term::ssh::health::log_snapshot::comparison::{Category, Comparison};
+
+        let directory = tempfile::tempdir()?;
+        let paths = ["before", "after"].map(|name| directory.path().join(name));
+        let header = "w11term SSH log snapshot\nSSH dev@example:22\nSystem journal\nRetained live output\nOriginal log timestamps\n8 earlier live lines dropped\n\n";
+        fs::write(&paths[0], format!("{header}request 99 failed\n"))?;
+        let mut file = File::create(&paths[1])?;
+        write!(file, "{header}")?;
+        for line in 0..=270 {
+            match line {
+                0 | 64 | 270 => writeln!(file, "2026-03-01T00:00:02Z request {line} failed\r")?,
+                33 => writeln!(file, "request {} failed", "3".repeat(70_000))?,
+                _ => writeln!(file, "request {line} failed later")?,
+            }
+        }
+        drop(file);
+        let cancel = TransferCancel::default();
+        let model = Comparison::open_grouped(paths, Some("[0-9]+".into()), &cancel)?;
+        let row = model
+            .table(Category::Frequency)
+            .page(0, 1, &cancel)?
+            .pop()
+            .unwrap();
+        assert_eq!(row.message, "request * failed");
+        let source = &model.captures[1];
+        let loaded = Loaded::inspect(
+            Entry {
+                path: source.path.clone(),
+                source: source.file.clone(),
+                header: source.header.clone(),
+                number: row.occurrences.last[1],
+                occurrence: Position::new(
+                    &row,
+                    1,
+                    source.header.dropped,
+                    model.grouping.as_deref(),
+                    true,
+                ),
+            },
+            &cancel,
+        )?;
+        let disk = loaded.snapshot.index().unwrap();
+        let end = loaded.occurrence.unwrap();
+        assert_eq!((end.line, end.ordinal, end.total), (270, 3, 3));
+        assert!(!end.can_step(true));
+        let stopped = TransferCancel::default();
+        stopped.cancel();
+        assert!(end.clone().step(disk, false, &stopped).is_err());
+        let PageRead::Occurrence(middle, page) = end.step(disk, false, &cancel)? else {
+            panic!()
+        };
+        assert_eq!((middle.line, middle.ordinal), (64, 2));
+        assert!(page.lines[64 - page.first].ends_with("request 64 failed"));
+        let PageRead::Occurrence(first, _) = middle.step(disk, false, &cancel)? else {
+            panic!()
+        };
+        assert_eq!((first.line, first.ordinal), (0, 1));
+        assert!(!first.can_step(false));
+        Ok(())
+    }
+
+    #[test]
     fn inspection_uses_the_original_file_and_accounts_for_dropped_lines() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("snapshot.txt");
@@ -854,6 +925,7 @@ mod tests {
                 source: Arc::new(source),
                 header,
                 number: 42,
+                occurrence: None,
             },
             &TransferCancel::default(),
         )?;

@@ -9,6 +9,7 @@ mod bookmark_report;
 mod bookmarks;
 mod disk;
 mod export;
+mod occurrences;
 pub(in crate::app::health) mod offline;
 mod results;
 
@@ -147,6 +148,7 @@ pub enum Action {
     Find,
     Found(Arc<()>, Result<SearchHits, String>),
     Match(bool),
+    StepOccurrence(usize, bool),
     ShowMatchResults,
     CloseMatchResults,
     MatchResultsPage(bool),
@@ -170,6 +172,7 @@ pub enum BookmarkSaveKind {
 #[derive(Clone)]
 pub enum PageRead {
     Page(disk::Page),
+    Occurrence(occurrences::Position, disk::Page),
     TimeEntry {
         line: usize,
         page: Option<disk::Page>,
@@ -310,6 +313,7 @@ pub(super) struct Document {
     matches: Option<Matches>,
     results: results::List,
     opened_entry: Option<usize>,
+    occurrence: Option<occurrences::Position>,
     line_input: String,
     time_input: String,
     selected_line: Option<usize>,
@@ -343,6 +347,7 @@ impl Document {
             matches: None,
             results: results::List::default(),
             opened_entry: None,
+            occurrence: None,
             line_input: String::new(),
             time_input: String::new(),
             selected_line: None,
@@ -770,6 +775,19 @@ impl Document {
                     self.reveal_match(ctx);
                 }
             }
+            Action::StepOccurrence(line, forward)
+                if self.search.is_none()
+                    && self.page_request.is_none()
+                    && !self.results.visible =>
+            {
+                if let Some(position) = self.occurrence.clone()
+                    && position.line == line
+                    && position.can_step(forward)
+                    && let Some(disk) = self.snapshot.index().cloned()
+                {
+                    self.request_page(ctx, move |cancel| position.step(&disk, forward, cancel));
+                }
+            }
             Action::GoToLine if self.search.is_none() && self.page_request.is_none() => {
                 match log_text::line_index(
                     &self.line_input,
@@ -825,6 +843,12 @@ impl Document {
                     Ok(PageRead::Page(page)) => {
                         self.first = page.first;
                         self.disk_page = Some(page);
+                    }
+                    Ok(PageRead::Occurrence(position, page)) => {
+                        self.first = page.first;
+                        self.disk_page = Some(page);
+                        self.selected_line = Some(position.line);
+                        self.occurrence = Some(position);
                     }
                     Ok(PageRead::TimeEntry { line, page }) => {
                         self.first = line.saturating_sub(log_text::LINE_CONTEXT);
@@ -1053,6 +1077,39 @@ impl Document {
             body.push(KeyedView::new(
                 "log-search-status",
                 caption("No matching lines in this snapshot"),
+            ));
+        }
+        if let Some(position) = &self.occurrence {
+            let idle = self.search.is_none() && self.page_request.is_none();
+            let step = |label, glyph, forward| {
+                page_button(
+                    label,
+                    glyph,
+                    idle && position.can_step(forward),
+                    Action::StepOccurrence(position.line, forward),
+                )
+            };
+            body.push(KeyedView::new(
+                "compared-message",
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(4.0)
+                    .children((
+                        caption(&format!(
+                            "Occurrence {} of {} · line {}",
+                            position.ordinal,
+                            position.total,
+                            self.snapshot.first + position.line + 1
+                        ))
+                        .vertical_alignment(VerticalAlignment::Center),
+                        StackPanel::new()
+                            .grid_column(1)
+                            .orientation(Orientation::Horizontal)
+                            .children((
+                                step("Previous occurrence of compared message", "\u{e76b}", false),
+                                step("Next occurrence of compared message", "\u{e76c}", true),
+                            )),
+                    )),
             ));
         }
         let edit_line = dispatch();

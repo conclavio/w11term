@@ -17,7 +17,9 @@ use w11term::{
     sftp::TransferCancel,
     ssh::health::log_snapshot::{
         bookmarks,
+        comparison::message_key,
         context::MatchContext,
+        grouping,
         text::{log_line, write_log},
         time_lookup,
     },
@@ -188,6 +190,39 @@ impl Snapshot {
             }
             Ok(())
         })?;
+        Ok(matches)
+    }
+
+    pub(super) fn occurrences(
+        &self,
+        range: std::ops::RangeInclusive<usize>,
+        key: &str,
+        grouping: Option<&str>,
+        cancel: &TransferCancel,
+    ) -> Result<MatchLines> {
+        let pattern = grouping.map(grouping::compile).transpose()?;
+        let index = self
+            .index
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Log index unavailable"))?;
+        ensure!(
+            *range.end() < self.len,
+            "The compared log lines are unavailable"
+        );
+        let mut matches = MatchLines::new(self.len);
+        index.visit_lines(
+            *range.start()..*range.end() + 1,
+            LINE_LIMIT,
+            cancel,
+            |line, bytes, clipped| {
+                if !clipped
+                    && message_key(&String::from_utf8_lossy(bytes), pattern.as_ref()).0 == key
+                {
+                    matches.insert(line);
+                }
+                Ok(())
+            },
+        )?;
         Ok(matches)
     }
 
