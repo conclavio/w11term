@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'verified-route-clipboard.txt'
 $profiles = Join-Path $State 'profiles.json'
 $jumps = Get-Content -Raw -LiteralPath (Join-Path $State 'fixture-jumps.json') | ConvertFrom-Json
 $outer, $inner = $jumps
@@ -219,6 +220,18 @@ try {
         $verified[1].key_fingerprint -cne $inner.host_key -or
         $verified[0].host_key_alias -cne 'outer.bastion.test') {
         throw "Wrong verified route: $($verified | ConvertTo-Json -Compress)"
+    }
+    Run-Palette 'Copy verified SSH route'
+    $report = Wait-Until 'copy the authenticated multi-hop route from the live pane' {
+        $text = Read-ClipboardFixture
+        if ($text -and $text.StartsWith('Verified SSH route (live session)') -and
+            $text.Contains("Host key   $($outer.host_key)") -and $text.Contains("Host key   $($inner.host_key)") -and
+            $text.Contains('Host key alias   outer.bastion.test') -and $text.Contains('User certificate CA key   ') -and
+            $text.Contains('Cipher   ') -and $text.Contains('Jump 1   ') -and
+            $text.IndexOf('Jump 2   ') -gt $text.IndexOf('Jump 1   ')) { $text }
+    }
+    foreach ($excluded in @($selectedKey, $selectedCert, $chosenKey, $chosenCert, 'routed-shell-probe', 'SSH setup   ')) {
+        if ($excluded -and $report.Contains($excluded)) { throw 'The live SSH report included a file path, shell text or test timings' }
     }
     $saved = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'palette-ssh'.proxy_jump
     $source = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'Outer gateway'

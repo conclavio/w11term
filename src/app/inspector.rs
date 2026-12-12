@@ -2,10 +2,7 @@ use super::*;
 use termwiz::input::KeyboardEncoding;
 use w11term::events::SshConnectionPhase;
 use w11term::session::PaneInspection;
-use w11term::ssh::{
-    AdditionalSshAuthentication, ConnectionStep, SshKeySource, SshTransport,
-    VerifiedSshAuthentication, VerifiedSshPeer, VerifiedSshRoute,
-};
+use w11term::ssh::{ConnectionStep, SshTransport, VerifiedSshRoute};
 use w11term::terminal::TerminalModes;
 use wezterm_input_types::KittyKeyboardFlags as Flags;
 use wezterm_term::MouseEncoding;
@@ -188,118 +185,6 @@ fn ssh_status_view(value: &PaneInspection) -> View {
     ))
 }
 
-fn ssh_authentication_view(authentication: &VerifiedSshAuthentication) -> View {
-    let row = |label: &str, value: &str| {
-        TextBlock::new()
-            .text(format!("{label}   {value}"))
-            .is_text_selection_enabled(true)
-            .text_wrapping(TextWrapping::Wrap)
-    };
-    let method = match authentication {
-        VerifiedSshAuthentication::None => "None",
-        VerifiedSshAuthentication::Password => "Password",
-        VerifiedSshAuthentication::KeyboardInteractive => "Keyboard-interactive",
-        VerifiedSshAuthentication::PublicKey {
-            source,
-            key_fingerprint,
-            certificate_authority_fingerprint,
-            additional_methods,
-        } => {
-            let key_source = match source {
-                SshKeySource::File => "key file",
-                SshKeySource::Agent => "SSH agent",
-            };
-            let kind = if certificate_authority_fingerprint.is_some() {
-                "User certificate"
-            } else {
-                "Public key"
-            };
-            let mut method = format!("{kind} ({key_source})");
-            for additional in additional_methods {
-                method.push_str(match additional {
-                    AdditionalSshAuthentication::Password => " + Password",
-                    AdditionalSshAuthentication::KeyboardInteractive => " + Keyboard-interactive",
-                });
-            }
-            return StackPanel::new().spacing(3.0).children((
-                row("Authentication", &method),
-                row("User key", key_fingerprint),
-                certificate_authority_fingerprint
-                    .as_deref()
-                    .map_or_else(View::empty, |fingerprint| {
-                        row("User certificate CA key", fingerprint).into()
-                    }),
-            ));
-        }
-    };
-    row("Authentication", method).into()
-}
-
-pub(super) fn ssh_route_details(route: &VerifiedSshRoute) -> View {
-    let peer = |role: &str, peer: &VerifiedSshPeer| {
-        let address = host_groups::ssh_address(&peer.user, &peer.host, peer.port);
-        StackPanel::new().spacing(3.0).children((
-            TextBlock::new()
-                .text(format!("{role}   {address}"))
-                .text_wrapping(TextWrapping::Wrap),
-            TextBlock::new()
-                .text(format!("Host key   {}", peer.key_fingerprint))
-                .is_text_selection_enabled(true)
-                .text_wrapping(TextWrapping::Wrap),
-            ssh_authentication_view(&peer.authentication),
-            peer.host_key_alias
-                .as_ref()
-                .map_or_else(View::empty, |alias| {
-                    TextBlock::new()
-                        .text(format!("Host key alias   {alias}"))
-                        .text_wrapping(TextWrapping::Wrap)
-                        .into()
-                }),
-            peer.initial_algorithms
-                .as_ref()
-                .map_or_else(View::empty, |algorithms| {
-                    let strict = if algorithms.strict_key_exchange {
-                        "On"
-                    } else {
-                        "Off"
-                    };
-                    StackPanel::new().spacing(3.0).keyed_children(
-                        [
-                            ("kex", format!("Key exchange   {}", algorithms.key_exchange)),
-                            (
-                                "host-key-algorithm",
-                                format!("Host-key algorithm   {}", algorithms.host_key),
-                            ),
-                            ("cipher", format!("Cipher   {}", algorithms.cipher)),
-                            ("strict-kex", format!("Strict key exchange   {strict}")),
-                        ]
-                        .into_iter()
-                        .map(|(key, label)| {
-                            KeyedView::new(
-                                key,
-                                TextBlock::new()
-                                    .text(label)
-                                    .text_wrapping(TextWrapping::Wrap),
-                            )
-                        }),
-                    )
-                }),
-        ))
-    };
-    let hosts = std::iter::once(KeyedView::new(
-        "destination",
-        peer("Destination", &route.destination),
-    ))
-    .chain(
-        route
-            .jump_hosts
-            .iter()
-            .enumerate()
-            .map(|(i, hop)| KeyedView::new(i, peer(&format!("Jump {}", i + 1), hop))),
-    );
-    StackPanel::new().spacing(8.0).keyed_children(hosts)
-}
-
 fn ssh_route_view(
     route: &VerifiedSshRoute,
     pane: u64,
@@ -314,7 +199,7 @@ fn ssh_route_view(
         .on_is_expanded_changed(context.callback(move |open| Message::InspectSshRoute(pane, open)))
         .slots([
             SlotView::new(ExpanderSlot::Header, TextBlock::new().text(LABEL)),
-            SlotView::new(ExpanderSlot::Content, ssh_route_details(route)),
+            SlotView::new(ExpanderSlot::Content, ssh_report::details(route)),
         ])
 }
 

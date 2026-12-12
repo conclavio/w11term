@@ -73,6 +73,7 @@ impl Row {
             CommandId::RenamePane(_) => "rename_pane",
             CommandId::SaveLiveProfile(_) => "save_ssh_profile",
             CommandId::CopySshAddress(_) => "copy_ssh_address",
+            CommandId::CopySshRoute(_) => "copy_verified_ssh_route",
             CommandId::QuickConnectSelection(_) => "quick_connect_selection",
             CommandId::FocusPreviousPane(_) => "focus_previous_pane",
             CommandId::SaveScrollback(_) => "save_scrollback",

@@ -18,7 +18,7 @@ impl Verified {
                 .text(&self.timings)
                 .is_text_selection_enabled(true)
                 .text_wrapping(TextWrapping::Wrap),
-            inspector::ssh_route_details(&self.route),
+            ssh_report::details(&self.route),
         ))
     }
 }
