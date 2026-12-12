@@ -273,6 +273,7 @@ pub enum Shortcut {
     PickerAccept,
     PickerEditProfile,
     PickerCopyProfileAddress,
+    PickerCopyPaneAddress,
     PickerSearchHelp,
     PickerPinAction,
     PickerReopenSeparately,
@@ -1733,10 +1734,14 @@ impl State {
                     (PickerStage::Profiles, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerEditProfile
                     }
-                    (PickerStage::Profiles, 0x43)
+                    (PickerStage::Profiles | PickerStage::PaneSearch, 0x43)
                         if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
                     {
-                        Shortcut::PickerCopyProfileAddress
+                        if stage == PickerStage::Profiles {
+                            Shortcut::PickerCopyProfileAddress
+                        } else {
+                            Shortcut::PickerCopyPaneAddress
+                        }
                     }
                     (PickerStage::RunningCommands, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerConfirmRunningInterrupt
@@ -2793,7 +2798,7 @@ mod tests {
     }
 
     #[test]
-    fn profile_address_copy_is_local_and_leaves_ctrl_c_to_the_search_field() {
+    fn picker_address_copy_is_local_and_leaves_ctrl_c_to_the_search_field() {
         let _keys = preserve_keyboard_state();
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
@@ -2812,9 +2817,25 @@ mod tests {
         assert!(state.handle(&c(WM_KEYDOWN, false)));
         assert!(state.handle(&c(WM_KEYDOWN, true)));
         assert!(state.handle(&c(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::PaneSearch);
+        assert!(state.handle(&c(WM_KEYDOWN, false)));
+        assert!(state.handle(&c(WM_KEYDOWN, true)));
+        assert!(state.handle(&c(WM_KEYUP, false)));
+        keys[VK_SHIFT.0 as usize] = 0;
+        unsafe { SetKeyboardState(&keys).unwrap() };
+        assert!(!state.handle(&c(WM_KEYDOWN, false)));
+        assert!(!state.handle(&c(WM_KEYUP, false)));
+        keys[VK_SHIFT.0 as usize] = 0x80;
+        unsafe { SetKeyboardState(&keys).unwrap() };
         state.picker = Some(PickerStage::Palette);
         assert!(!state.handle(&c(WM_KEYDOWN, false)));
-        assert_eq!(*actions.borrow(), [Shortcut::PickerCopyProfileAddress]);
+        assert_eq!(
+            *actions.borrow(),
+            [
+                Shortcut::PickerCopyProfileAddress,
+                Shortcut::PickerCopyPaneAddress
+            ]
+        );
     }
 
     #[test]

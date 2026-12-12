@@ -5,11 +5,16 @@ use w11term::workspace::{SavedSource, SshStartup};
 pub(super) const SAVE: &str = "Save SSH connection as profile…";
 
 pub(super) fn quick_connect_address(ssh: &SshOptions) -> Option<String> {
+    let text = profile_query::address(ssh);
+    matches_ssh_address(ssh, &text).then_some(text)
+}
+
+pub(super) fn matches_ssh_address(ssh: &SshOptions, text: &str) -> bool {
     // A profile can contain a username or host that Quick Connect cannot
     // represent unambiguously. Never offer a different destination.
-    let text = profile_query::address(ssh);
-    let parsed = SshOptions::from_destination(&text).ok()?;
-    (parsed.user == ssh.user && parsed.host == ssh.host && parsed.port == ssh.port).then_some(text)
+    SshOptions::from_destination(text).is_ok_and(|parsed| {
+        parsed.user == ssh.user && parsed.host == ssh.host && parsed.port == ssh.port
+    })
 }
 
 pub(super) fn open(origin: Option<Origin>) -> Message {

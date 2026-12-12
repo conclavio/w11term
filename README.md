@@ -140,6 +140,8 @@ Use **Ctrl+Shift+P** or **More → Find pane…** to search terminal panes in ev
 
 Find Pane accepts ordered-letter abbreviations such as `bldout` for **Build output**. Combine an abbreviation with an SSH address or port to narrow the results. Whole-query literal matches appear first.
 
+With an SSH pane highlighted, press **Ctrl+Shift+C** or use the copy icon to copy `user@host:port` for Quick Connect. The search stays open and the target window stays where it is. This also works when choosing a destination in **Move pane** or finding a host in a group. **Ctrl+C** still copies selected text in the search field.
+
 In **Find pane** or **Move pane**, search by a folder reported by an SSH, PowerShell or WSL shell. Try `ops@conclav.dev /srv/logs` or `C:\src\w11term`. Folder matches use literal text and ignore case. The path appears in the result when it explains the match. A directory report for a different SSH host is ignored.
 
 Start a **Find pane** or **Move pane** search with `ssh:here` to show only panes sharing the current SSH login, including those in other tabs and windows. A second login to the same host stays separate. Try `ssh:here logs` or `ssh:here Window 2`. The list updates as shells join or leave the connection. To search for the literal text instead, use `'ssh:here`.

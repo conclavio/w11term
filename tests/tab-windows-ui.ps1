@@ -67,6 +67,7 @@ public static class TabFixtureWindows {
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
+if ($FirstClose -eq 'PaneSearch') { $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'pane-address.txt' }
 
 function Find-Here([IntPtr]$Hwnd, [string]$Name, [System.Windows.Automation.ControlType]$Type) {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($Hwnd)
@@ -2818,6 +2819,21 @@ try {
         Open-CrossWindowPaneSearch $origin $sshQuery "Window $newOwner"
         Wait-RemotePreview $origin 'preview-before' $newOwner
         $window = $origin
+        $target = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'window-ssh'
+        $address = "$($target.user)@$($target.host):$($target.port)"
+        $copy = 'Copy selected pane address'
+        $button = [System.Windows.Automation.ControlType]::Button
+        Invoke-Button (Wait-Until 'copy the address of an SSH pane in a minimized window' {
+            $entry = Find-Here $origin $copy $button
+            if ($entry -and $entry.Current.IsEnabled) { $entry }
+        })
+        $null = Wait-Until 'copy keeps the original query and keyboard focus' {
+            $field = Find-Here $origin 'Find pane' ([System.Windows.Automation.ControlType]::Edit)
+            $field -and $field.Current.HasKeyboardFocus -and
+                $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $sshQuery -and
+                (Read-ClipboardFixture) -ceq $address
+        }
+        if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Copy restored the target window' }
         Press-Key 0x70 # F1 shows syntax help alongside the pane preview.
         $null = Wait-Until 'Open pane search shows syntax without dropping its result' {
             (Find-Here $origin 'Pane search syntax') -and @(Get-PickerRows).Count -eq 1
@@ -2838,6 +2854,10 @@ try {
         $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','--base64',$newLine)
 
         Open-CrossWindowPaneSearch $origin ('Window {0} MvdPSh ^pane\ 2$ !window-ssh' -f $newOwner) 'Tab 1 / pane 2'
+        $null = Wait-Until 'PowerShell has no SSH address to copy' {
+            $entry = Find-Here $origin $copy $button
+            $entry -and !$entry.Current.IsEnabled
+        }
         Press-Key 13
         Expect-Focus $destination $moved.id 'Enter restores the other window and selects the exact split pane'
         if ((Shell-State $moved.id 'afterPaneSearch' $destination) -ne $localIdentity) {

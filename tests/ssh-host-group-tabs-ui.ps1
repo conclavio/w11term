@@ -7,6 +7,7 @@ Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_EXPORT_SMOKE_DIR = Join-Path $State 'exports'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'host-picker-copy.txt'
 $null = [IO.Directory]::CreateDirectory($env:W11TERM_EXPORT_SMOKE_DIR)
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","close_tab":"F6","find_tab":"F10"}}')
 $profiles = Join-Path $State 'profiles.json'
@@ -495,6 +496,11 @@ try {
     $null = Wait-Until 'only West matches its SSH address' {
         $results = @(Get-PickerRows)
         $results.Count -eq 1 -and $results[0].Contains($address)
+    }
+    Click 'Copy selected pane address'
+    $null = Wait-Until 'copy leaves the matching West host selected in the roster search' {
+        (Read-ClipboardFixture) -ceq $address -and
+            (Find-Element 'Find SSH host in group' $edit).Current.HasKeyboardFocus
     }
     Press-Key 13
     $null = Wait-Until 'choosing West closes the host picker' {

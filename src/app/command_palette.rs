@@ -1993,6 +1993,25 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
     search_guide(height, heading, tips)
 }
 
+pub(super) fn copy_address_button(
+    subject: &str,
+    address: Option<&str>,
+    click: Callback<()>,
+) -> View {
+    let hint = address.map_or_else(
+        || format!("Select an SSH {subject} to copy its address"),
+        |address| format!("Copy SSH address · Ctrl+Shift+C\n{address}"),
+    );
+    title_tools::button(&format!("Copy selected {subject} address"))
+        .grid_column(2)
+        .height(32.0)
+        .width(32.0)
+        .is_enabled(address.is_some())
+        .on_click(click)
+        .content(FontIcon::new().glyph("\u{e8c8}"))
+        .tooltip_with(title_tools::below(hint))
+}
+
 pub(super) fn search_help_button(
     topic: &str,
     visible: bool,
@@ -2217,23 +2236,16 @@ pub(super) fn view(
     let copy_address = if mode.is_profiles() {
         let row = rows.get(selected);
         let address = row.and_then(|row| row.profile_address(&app.catalog));
-        let hint = address.map_or_else(
-            || "Select an SSH profile to copy its address".to_owned(),
-            |address| format!("Copy SSH address · Ctrl+Shift+C\n{address}"),
-        );
         let offered = row.map(|r| r.id.clone());
-        title_tools::button("Copy selected profile address")
-            .grid_column(2)
-            .height(32.0)
-            .width(32.0)
-            .is_enabled(address.is_some())
-            .on_click(ctx.callback(move |_| {
+        copy_address_button(
+            "profile",
+            address,
+            ctx.callback(move |_| {
                 offered.clone().map_or(Message::ControlIdle, |id| {
                     Message::PaletteChoose(id, pane_picker::CommandAction::CopyProfileAddress)
                 })
-            }))
-            .content(FontIcon::new().glyph("\u{e8c8}"))
-            .tooltip_with(title_tools::below(hint))
+            }),
+        )
     } else {
         View::empty()
     };
