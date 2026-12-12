@@ -2681,6 +2681,7 @@ w11term-cli check-ssh-logs before.txt after.txt --filter '^ERROR' --regex --max-
 w11term-cli check-ssh-logs worker-runs.w11log --filter 'dependencies ready' --max-delay-ms 250 --max-missing 0
 w11term-cli check-ssh-logs deploy.w11log --filter '^deployment ready' --regex --max-missing 0 --max-decrease 0
 w11term-cli check-ssh-logs startup.w11log --filter '^(loaded|listening|ready)' --regex --require-same-order
+w11term-cli check-ssh-logs before.txt after.txt --max-step-delay-ms 250 --require-same-order
 ```
 
 Use `--require-same-order` alone or alongside the count and timing limits to catch reordered messages, repeated steps, and extra or missing entries. This check follows the same normalized sequence as [the first difference scan](#find-the-first-difference-in-ssh-log-order). The `order_mismatch` check reports 0 for equal sequences and 1 for a difference. Its maximum is 0.
@@ -2688,6 +2689,12 @@ Use `--require-same-order` alone or alongside the count and timing limits to cat
 The `message_order` section reports `status` and the count of `matched_pairs` for `equal` or `different` sequences. A difference includes the first mismatched `before_line` and `after_line`. A null line means that side ended. These are the original retained line numbers, including any dropped prefix. Use `compare-ssh-logs --first-difference` to see their contents.
 
 If neither side has a match (`no_matches`) or either capture skipped a line over 64 KiB (`oversized_lines`), the order check is inconclusive even with `--allow-partial`. That flag allows comparison of retained sequences when earlier lines were dropped or entries were shortened.
+
+Use `--max-step-delay-ms N` to limit the increase in elapsed time between consecutive matching entries, including repeated messages. A gap of 700 ms in Before and 950 ms in After passes a 250 ms limit. A 951 ms gap exceeds it. Use `--filter` to select the milestones to time. Each measurement uses only the timestamps from its own capture, so the two files can have different start times and clock offsets.
+
+The check reports `largest_step_delay_ms` and includes `message_order` and `step_timing`. The observed value is zero if no measured gap grew. When a gap grew, `step_timing.largest_delay` gives its one-based step, `delay_ms` and both sets of line numbers and durations. The step check omits message text. Use [the comparison report](#compare-elapsed-time-between-matching-log-entries) to see the matching messages.
+
+A difference in message order, missing timestamps or a clock moving backward makes the timing check inconclusive by default. With `--allow-partial`, the check uses measurable intervals up to the first difference. A skipped oversized line or no measurable interval always gives an inconclusive result. Add `--require-same-order` to check for sequence changes independently. If any requested check is inconclusive the overall exit code is 1.
 
 The versioned `w11term-ssh-log-check` report records the outcome, each limit and observed value, source coverage, and the largest increase. When a missing-message or decrease limit is requested and a matching count went down, `largest_decrease` gives the message, counts, and decrease. Both `largest_increase` and `largest_decrease` include first and last line numbers using the same fields as comparison rows. Both After lines are `null` if the message disappeared. Exit code `0` passes, `2` means a limit was exceeded, and `1` means the check was inconclusive or an error occurred. If either snapshot reports dropped or shortened lines, or the comparison skips oversized entries, the default outcome is inconclusive. Use `--allow-partial` to apply the limits to the captured rows with the coverage details still present.
 

@@ -39,7 +39,7 @@ pub(super) const CHECK_VERB: &str = "check-ssh-logs";
 pub(super) const CHECK_HELP: &str = concat!(
     "w11term-cli check-ssh-logs (BEFORE AFTER | ARCHIVE) ",
     "[--max-new N] [--max-increase N] [--max-missing N] [--max-decrease N] ",
-    "[--max-delay-ms N] [--require-same-order] ",
+    "[--max-delay-ms N] [--max-step-delay-ms N] [--require-same-order] ",
     "[--filter TEXT [--regex] [--match-case]] ",
     "[--group-regex PATTERN | --clear-grouping] [--swap] [--allow-partial] [--output-file PATH]\n",
     "Specify at least one limit or --require-same-order. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
@@ -268,12 +268,15 @@ pub(super) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<Exi
                 limits.require_same_order = true;
                 return Ok(true);
             }
-            "--max-delay-ms" => {
-                limits.max_delay_ms = Some(
-                    value()?
-                        .parse()
-                        .context("--max-delay-ms requires a nonnegative integer")?,
-                );
+            "--max-delay-ms" | "--max-step-delay-ms" => {
+                let maximum = value()?
+                    .parse()
+                    .with_context(|| format!("{flag} requires a nonnegative integer"))?;
+                if flag == "--max-step-delay-ms" {
+                    limits.max_step_delay_ms = Some(maximum);
+                } else {
+                    limits.max_delay_ms = Some(maximum);
+                }
                 return Ok(true);
             }
             "--allow-partial" => {

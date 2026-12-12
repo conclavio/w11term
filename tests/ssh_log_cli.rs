@@ -3638,6 +3638,130 @@ fn order_checks_preserve_archive_grouping_and_coverage_guards() {
 }
 
 #[test]
+fn checks_repeated_step_delays_without_recording_matched_log_text() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let before = "2026-06-01T08:00:00Z start\n2026-06-01T08:00:01Z private-marker 1\n2026-06-01T08:00:02Z private-marker 2\n";
+    let after = "2025-04-09T04:00:00Z start\n2025-04-09T04:00:01Z private-marker 3\n2025-04-09T04:00:02.950Z private-marker 4\n";
+    write_snapshot(&root.join("a"), "", before);
+    write_snapshot(&root.join("b"), "", after);
+    report(run(
+        root,
+        &[
+            "a",
+            "b",
+            "--archive",
+            "--group-regex",
+            "[0-9]+",
+            "--output-file",
+            "pair.w11log",
+        ],
+    ));
+    let checked = check(
+        root,
+        &[
+            "pair.w11log",
+            "--require-same-order",
+            "--max-step-delay-ms",
+            "949",
+        ],
+        2,
+    );
+    assert_eq!(checked["message_order"]["status"], "equal");
+    assert_eq!(checked["matched_changes"], 0);
+    assert_eq!(checked["checks"][0]["outcome"], "passed");
+    assert_eq!(
+        checked["checks"][1],
+        json!({
+            "metric":"largest_step_delay_ms", "maximum":949, "observed":950, "outcome":"exceeded"
+        })
+    );
+    assert_eq!(checked["step_timing"]["comparable_steps"], 2);
+    assert_eq!(
+        checked["step_timing"]["largest_delay"],
+        json!({
+            "step":2,"delay_ms":950,
+            "before":{"from_line":2,"to_line":3,"elapsed_ms":1000},
+            "after":{"from_line":2,"to_line":3,"elapsed_ms":1950}
+        })
+    );
+    assert!(!checked.to_string().contains("private-marker"));
+    let equal = check(root, &["pair.w11log", "--max-step-delay-ms", "950"], 0);
+    assert_eq!(equal["checks"].as_array().unwrap().len(), 1);
+    assert_eq!(equal["checks"][0]["observed"], 950);
+    let swapped = check(
+        root,
+        &["pair.w11log", "--max-step-delay-ms", "0", "--swap"],
+        0,
+    );
+    assert_eq!(swapped["checks"][0]["observed"], 0);
+    assert!(swapped["step_timing"]["largest_delay"].is_null());
+    let filtered = check(
+        root,
+        &[
+            "pair.w11log",
+            "--max-step-delay-ms",
+            "0",
+            "--filter",
+            "marker",
+        ],
+        2,
+    );
+    assert_eq!(filtered["step_timing"]["largest_delay"]["step"], 1);
+    assert_eq!(
+        filtered["step_timing"]["largest_delay"]["before"]["from_line"],
+        2
+    );
+    let order_only = check(root, &["pair.w11log", "--require-same-order"], 0);
+    assert!(order_only.get("step_timing").is_none());
+}
+
+#[test]
+fn step_budget_requires_explicit_partial_coverage_and_at_least_one_measured_interval() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let base = "2026-06-01T08:00:00Z start\n2026-06-01T08:00:01Z ready\n";
+    let slow = "2026-06-01T09:00:00Z start\n2026-06-01T09:00:03Z ready\n";
+    let required = ["a", "b", "--max-step-delay-ms", "0"];
+    let partial = [&required[..], &["--allow-partial"]].concat();
+    write_snapshot(&root.join("a"), "", base);
+    write_snapshot(&root.join("b"), "", &format!("{slow}extra\n"));
+    let mismatch = check(root, &required, 1);
+    assert_eq!(mismatch["message_order"]["status"], "different");
+    assert_eq!(mismatch["checks"][0]["observed"], 2000);
+    assert_eq!(mismatch["outcome"], "inconclusive");
+    check(root, &partial, 2);
+    let missing = "no stamp\n2026-06-01T12:00:00Z next\n2026-06-01T11:00:00Z reversed\n";
+    write_snapshot(&root.join("a"), "", &format!("{base}{missing}"));
+    write_snapshot(&root.join("b"), "", &format!("{slow}{missing}"));
+    let incomplete = check(root, &required, 1);
+    assert_eq!(incomplete["step_timing"]["missing_timestamps"], 2);
+    assert_eq!(incomplete["step_timing"]["reversed_timestamps"], 1);
+    assert_eq!(incomplete["step_timing"]["comparable_steps"], 1);
+    check(root, &partial, 2);
+    for text in ["start", "absent", "no stamp"] {
+        let result = check(root, &[partial.as_slice(), &["--filter", text]].concat(), 1);
+        assert!(result["checks"][0]["observed"].is_null());
+    }
+    write_snapshot(&root.join("a"), "5 earlier live lines dropped\n", base);
+    write_snapshot(&root.join("b"), "", slow);
+    check(root, &required, 1);
+    let retained = check(root, &partial, 2);
+    assert_eq!(
+        retained["step_timing"]["largest_delay"]["before"]["from_line"],
+        6
+    );
+    write_snapshot(
+        &root.join("a"),
+        "",
+        &format!("{base}{}\n", "z".repeat(65537)),
+    );
+    let skipped = check(root, &partial, 1);
+    assert_eq!(skipped["message_order"]["status"], "oversized_lines");
+    assert!(skipped["checks"][0]["observed"].is_null());
+}
+
+#[test]
 fn checks_inclusive_budgets_for_new_messages_and_count_increases() {
     let fixture = tempfile::tempdir().unwrap();
     let path = fixture.path();
@@ -3909,6 +4033,15 @@ fn rejects_invalid_checks_without_opening_inputs_or_creating_reports() {
         vec!["missing.w11log", "--max-new", "-1"],
         vec!["missing.w11log", "--max-delay-ms", "-1"],
         vec!["missing.w11log", "--max-delay-ms", "1.5"],
+        vec!["missing.w11log", "--max-step-delay-ms", "-1"],
+        vec!["missing.w11log", "--max-step-delay-ms", "1.5"],
+        vec![
+            "missing.w11log",
+            "--max-step-delay-ms",
+            "100",
+            "--max-step-delay-ms",
+            "200",
+        ],
         vec![
             "missing.w11log",
             "--max-delay-ms",

@@ -1772,6 +1772,8 @@ The viewer also shows the largest delay and speedup between consecutive matching
 
 To find a slow retry even when the messages match, run `w11term-cli compare-ssh-logs baseline.txt incident.txt --first-difference`. The [step timing report](CONTROL.md#compare-elapsed-time-between-matching-log-entries) shows where the time between consecutive messages increased or decreased most. It compares only the matching part of the two runs.
 
+For a regression test, run `w11term-cli check-ssh-logs baseline.txt incident.txt --max-step-delay-ms 250`. This permits each gap to grow by up to 250 ms. The check returns 0 on success, 2 for a slowdown over the limit and 1 for a comparison error or incomplete evidence.
+
 Open a match with `w11term --open-health-log-comparison pair.w11log --side after --line 42`. Use the side and original line number from the search result. **Return to SSH log comparison** takes you back to the pair.
 
 To see the individual requests behind a grouped row, use `w11term-cli search-ssh-log pair.w11log --side after --exact-message 'request * failed'`. The search applies the saved grouping rule to each entry and returns the original request IDs.
