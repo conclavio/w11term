@@ -25,6 +25,7 @@ impl Row {
         }
         let action = match &self.id {
             CommandId::Menu(label) => return Some((Kind::Menu, label)),
+            CommandId::WatchOutput(_, choice) => return Some((Kind::Menu, choice.label)),
             // Preserve pins and history saved before rename actions had bindings.
             CommandId::TabAction(Shortcut::RenameTab, _)
             | CommandId::Shortcut(Shortcut::RenameTab) => {

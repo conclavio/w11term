@@ -16,6 +16,7 @@ mod group_command;
 mod group_transcript;
 mod inbox;
 mod kitty_notification;
+mod output_watch;
 mod running_output;
 mod ssh_attempt;
 mod tool_bundle;
@@ -33,6 +34,7 @@ pub use group_transcript::{
 pub(crate) use inbox::display_field;
 pub use inbox::{Inbox, InboxWake, NoticeTarget, SshLoginResult};
 pub use kitty_notification::{NotificationChoice, NotificationResponse};
+pub use output_watch::{OutputTrigger, OutputWatch};
 pub use running_output::RunningOutputResult;
 pub(crate) use ssh_attempt::{AttemptGuard, RetryWait, SshConnectionSnapshot};
 pub use ssh_attempt::{
@@ -245,6 +247,8 @@ struct State {
 #[derive(Debug)]
 struct CommandWatch {
     generation: u64,
+    output: OutputWatch,
+    quiet_deadline: Option<tokio::time::Instant>,
     armed: Option<ManualCommandWatch>,
     running: Option<RunningCommand>,
     prompt_command: Option<PromptCommand>,
@@ -277,6 +281,8 @@ impl CommandWatch {
     fn new(generation: u64) -> Self {
         Self {
             generation,
+            output: OutputWatch::new(generation),
+            quiet_deadline: None,
             armed: None,
             running: None,
             prompt_command: None,

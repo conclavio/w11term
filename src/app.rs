@@ -1439,6 +1439,7 @@ enum UiWork {
 }
 
 struct CaretMenuBinding {
+    output_offer: Option<attention::output::Offer>,
     broadcast: Option<pane_broadcast::Action>,
     close_offers: bulk_tab_close::Offers,
     recordings: recordings::Choices,
@@ -4551,6 +4552,7 @@ impl TerminalApp {
         let paste = self.paste_origin();
         let group = self.tabs.active_group_id();
         let mut cached = self.caret_menu_binding.borrow_mut();
+        let output_offer = self.output_offer();
         let closed_group = self.closed_tabs.back().map(|closed| closed.group);
         let closed_pane = self.closed_panes.back().map(|closed| closed.id);
         let forward = self.forward_origin();
@@ -4558,6 +4560,7 @@ impl TerminalApp {
         let broadcast = self.broadcast_offer();
         let close_offers = self.active_close_offers();
         if let Some(binding) = cached.as_ref()
+            && binding.output_offer == output_offer
             && binding.broadcast == broadcast
             && binding.close_offers == close_offers
             && binding.previous == previous
@@ -4649,6 +4652,9 @@ impl TerminalApp {
             label if let Some(enabled) = attention::long_command_toggle(label) => {
                 attention::set_long_commands(paste, enabled)
             }
+            label if let Some(choice) = attention::output::choice(label) => {
+                attention::output::message(output_offer, choice)
+            }
             _ => match tab_menu_message(label) {
                 Message::Shortcut(
                     shortcut @ (Shortcut::PanePicker
@@ -4697,6 +4703,7 @@ impl TerminalApp {
             },
         });
         *cached = Some(CaretMenuBinding {
+            output_offer,
             broadcast,
             close_offers,
             recordings,
@@ -5619,6 +5626,7 @@ impl TerminalApp {
                 ),
                 None => MenuItem::disabled("long-command-notifications", attention::LONG_COMMANDS),
             });
+            items.push(self.output_menu());
             if let Some(menu) = durable_view::pane_menu(live) {
                 items.push(menu);
             }

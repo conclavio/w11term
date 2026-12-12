@@ -1216,6 +1216,12 @@ With **Notify for long commands** on, the same event also includes integer
 `duration_ms` for commands that ran for at least 10 seconds. If the one-shot
 watch is also armed, that completion produces a single event.
 
+A one-shot **Panes → Output notifications** watch adds `pane-output` with
+`{"connection":1}` on the next nonempty chunk, or `pane-quiet` with
+`{"connection":1,"seconds":10}` after the selected interval without terminal
+bytes. The connection number identifies the source generation. Neither event
+contains terminal text. Cancellation and disconnect discard a pending watch.
+
 When an SFTP drawer transfer or batch ends, the originating pane records one
 `sftp-transfer` event. The data includes `transfer_id`, `outcome`, the
 `message` describing the result, and a `background` flag. Results with `background: true` also appear

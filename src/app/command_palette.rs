@@ -320,6 +320,7 @@ pub enum CommandId {
     DisconnectSsh(disconnect_ssh::Target),
     Clipboard(Option<clipboard_paste::Origin>, bool),
     LongCommands(Option<clipboard_paste::Origin>, bool),
+    WatchOutput(Option<attention::output::Offer>, attention::output::Choice),
     SavedCommand(
         Option<clipboard_paste::Origin>,
         w11term::saved_commands::Entry,
@@ -1057,6 +1058,7 @@ impl TerminalApp {
         let directory_split = self.directory_split_origin();
         let previous = previous_pane::target(&self.tabs);
         let unread = self.unread_destinations();
+        let output_offer = self.output_offer();
         let recordings = self.recording_choices();
         menu_rows(
             self.caret_items(
@@ -1100,6 +1102,12 @@ impl TerminalApp {
                 && let Some(enabled) = attention::long_command_toggle(label)
             {
                 row.id = CommandId::LongCommands(origin, enabled);
+            }
+            if let CommandId::Menu(label) = &row.id
+                && let Some(choice) = attention::output::choice(label)
+            {
+                row.id = CommandId::WatchOutput(output_offer, choice);
+                row.enabled &= output_offer.is_some();
             }
             if let CommandId::Menu(label) = &row.id
                 && let Some(window) = tab_windows::menu_window(label)
@@ -1974,6 +1982,7 @@ impl TerminalApp {
             CommandId::LongCommands(origin, enabled) => {
                 attention::set_long_commands(origin, enabled)
             }
+            CommandId::WatchOutput(offer, choice) => attention::output::message(offer, choice),
             CommandId::Profile(label) => Message::ProfileMenu(label),
             CommandId::LaunchProfile(destination, name, _) => {
                 match destination {

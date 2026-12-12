@@ -1,0 +1,182 @@
+//! One-shot observations of bytes received from a live shell. Only the
+//! session loop changes the watch, in order with data and connection events.
+use super::Events;
+use std::time::Duration;
+use tokio::time::Instant;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputTrigger {
+    NextOutput,
+    QuietSeconds(u32),
+}
+
+/// A menu can stay open across an automatic reconnect or another watch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutputWatch {
+    generation: u64,
+    revision: u64,
+    trigger: Option<OutputTrigger>,
+}
+
+impl OutputWatch {
+    pub(super) fn new(generation: u64) -> Self {
+        Self {
+            generation,
+            revision: 0,
+            trigger: None,
+        }
+    }
+
+    pub fn trigger(self) -> Option<OutputTrigger> {
+        self.trigger
+    }
+
+    fn change(&mut self, trigger: Option<OutputTrigger>) {
+        self.trigger = trigger;
+        self.revision += 1;
+    }
+}
+
+impl Events {
+    pub fn output_watch(&self) -> Option<OutputWatch> {
+        self.state
+            .lock()
+            .unwrap()
+            .command_watch
+            .as_ref()
+            .map(|shell| shell.output)
+    }
+
+    pub(crate) fn set_output_watch(&self, expected: OutputWatch, trigger: Option<OutputTrigger>) {
+        let mut state = self.state.lock().unwrap();
+        let Some(shell) = state.command_watch.as_mut() else {
+            return;
+        };
+        if expected != shell.output || expected.trigger == trigger {
+            return;
+        }
+        shell.quiet_deadline = match trigger {
+            Some(OutputTrigger::QuietSeconds(seconds @ 1..=86_400)) => {
+                Some(Instant::now() + Duration::from_secs(seconds.into()))
+            }
+            Some(OutputTrigger::QuietSeconds(_)) => return,
+            _ => None,
+        };
+        shell.output.change(trigger);
+        if let Some((_, _, inbox)) = &state.inbox {
+            inbox.refresh();
+        }
+    }
+
+    pub(crate) fn check_output_watch(&self, received: bool) {
+        let mut state = self.state.lock().unwrap();
+        let Some(shell) = state.command_watch.as_mut() else {
+            return;
+        };
+        let generation = shell.generation;
+        let (kind, data) = match shell.output.trigger {
+            Some(OutputTrigger::NextOutput) if received => (
+                "pane-output",
+                serde_json::json!({ "connection": generation }),
+            ),
+            Some(OutputTrigger::QuietSeconds(seconds)) => {
+                let now = Instant::now();
+                if shell.quiet_deadline.is_none_or(|deadline| deadline > now) {
+                    if received {
+                        shell.quiet_deadline = Some(now + Duration::from_secs(seconds.into()));
+                    }
+                    return;
+                }
+                (
+                    "pane-quiet",
+                    serde_json::json!({ "connection": generation, "seconds": seconds }),
+                )
+            }
+            _ => return,
+        };
+        shell.output.change(None);
+        shell.quiet_deadline = None;
+        self.append(state, kind, data, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::Inbox;
+    use OutputTrigger::*;
+
+    fn make() -> (Events, Inbox) {
+        let events = Events::default();
+        events.command_stream(Some(1));
+        events.notification_stream(Some(1));
+        let inbox = Inbox::new(|| {});
+        events.connect_inbox(42, "test", &inbox);
+        (events, inbox)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quiet_time_moves_only_for_received_bytes_and_shares_the_kitty_deadline() {
+        let (events, inbox) = make();
+        events.set_output_watch(events.output_watch().unwrap(), Some(QuietSeconds(10)));
+        let armed = events.output_watch();
+        events.kitty_notification(b"i=temporary:w=100", b"Short notice");
+        assert_eq!(
+            events.notification_schedule(),
+            (Some(Instant::now() + Duration::from_millis(100)), true)
+        );
+        tokio::time::advance(Duration::from_secs(7)).await;
+        events.check_output_watch(false);
+        events.expire_notifications();
+        assert!(inbox.rows().is_empty());
+        assert_eq!(
+            events.notification_schedule().0,
+            Some(Instant::now() + Duration::from_secs(3))
+        );
+        events.check_output_watch(true);
+        assert_eq!(events.output_watch(), armed);
+        tokio::time::advance(Duration::from_secs(9)).await;
+        events.check_output_watch(false);
+        assert!(inbox.rows().is_empty());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        events.check_output_watch(false);
+        events.check_output_watch(true);
+        assert_eq!(events.notification_schedule(), (None, false));
+        assert_eq!(inbox.rows().len(), 1);
+        assert_eq!(inbox.rows()[0].message, "No terminal output for 10 seconds");
+        assert!(inbox.acknowledge_wake().flash_taskbar);
+        let last = events.since(0).events.pop().unwrap();
+        assert_eq!(last.kind, "pane-quiet");
+        assert_eq!(last.data["seconds"], 10);
+    }
+
+    #[test]
+    fn a_cancelled_replaced_or_reconnected_watch_cannot_fire_or_be_rearmed_by_a_stale_action() {
+        let (events, inbox) = make();
+        let initial = events.output_watch().unwrap();
+        events.set_output_watch(initial, Some(NextOutput));
+        let first = events.output_watch().unwrap();
+        events.set_output_watch(first, None);
+        events.set_output_watch(initial, Some(NextOutput));
+        events.check_output_watch(true);
+        assert!(inbox.rows().is_empty());
+        events.set_output_watch(events.output_watch().unwrap(), Some(QuietSeconds(10)));
+        events.command_stream(None);
+        assert!(events.output_watch().is_none());
+        assert_eq!(events.notification_schedule(), (None, false));
+        events.command_stream(Some(2));
+        events.set_output_watch(initial, Some(NextOutput));
+        assert_eq!(events.output_watch().unwrap().trigger(), None);
+        events.set_output_watch(events.output_watch().unwrap(), Some(NextOutput));
+        events.set_output_watch(first, None);
+        events.check_output_watch(false);
+        assert!(inbox.rows().is_empty());
+        events.check_output_watch(true);
+        events.check_output_watch(true);
+        assert_eq!(inbox.rows().len(), 1);
+        let batch = events.since(0);
+        assert_eq!(batch.events.len(), 1);
+        assert_eq!(batch.events[0].kind, "pane-output");
+        assert_eq!(batch.events[0].data, serde_json::json!({"connection": 2}));
+    }
+}

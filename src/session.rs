@@ -87,6 +87,10 @@ pub enum Command {
     },
     Inspect(bool),
     WatchRunningCommand(RunningCommandTarget, bool),
+    WatchOutput(
+        crate::events::OutputWatch,
+        Option<crate::events::OutputTrigger>,
+    ),
     ReadRunningOutput(
         u64,
         tokio::sync::oneshot::Sender<Result<RunningCommandSample, &'static str>>,
@@ -1216,7 +1220,7 @@ async fn run(
         } else {
             None
         };
-        let notification_expiry = events.next_notification_expiry();
+        let (notification_expiry, watching_output) = events.notification_schedule();
         let animation_deadline = presentation.animation_deadline(&terminal);
         let replay_deadline = animation_deadline
             .into_iter()
@@ -1269,6 +1273,9 @@ async fn run(
                     tokio::time::sleep_until(deadline).await;
                 }
             }, if notification_expiry.is_some() => {
+                if watching_output {
+                    events.check_output_watch(false);
+                }
                 if let Some(response) = events.expire_notifications() {
                     send_notification_reply(&writer, connection_generation, response);
                 }
@@ -1640,6 +1647,10 @@ async fn run(
                         if !enabled { frames.set_inspection(None); }
                         Ok(())
                     },
+                    Some(Command::WatchOutput(expected, trigger)) => {
+                        events.set_output_watch(expected, trigger);
+                        Ok(())
+                    }
                     Some(Command::WatchRunningCommand(target, armed)) => {
                         if terminal.running_command().is_some_and(|command| {
                             target == RunningCommandTarget::new(connection_generation, &command)
@@ -2064,6 +2075,9 @@ async fn run(
                             }
                         }
                         ssh::Event::Data(bytes) => {
+                            if watching_output && !bytes.is_empty() {
+                                events.check_output_watch(true);
+                            }
                             if observed.receiver_count() > 0 {
                                 let _ = observed.send(bytes.clone());
                             }

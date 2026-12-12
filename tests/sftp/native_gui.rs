@@ -2648,6 +2648,20 @@ async fn native_pointer_shape_is_scoped_to_the_hovered_ssh_pane() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "watches SSH output and silence in the background alongside real PowerShell"]
+async fn native_output_alerts_are_one_shot_and_never_steal_focus() {
+    let (Source::Ssh(ssh), remote, shells, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    fs::create_dir(remote.path().join("split-inputs")).unwrap();
+    fs::write(remote.path().join("notification-fixture"), []).unwrap();
+    drive_mixed_gui("output-alerts-ui.ps1", &ssh, state.path());
+    assert_eq!(shells.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "activates Kitty notification buttons in a native inbox with two loopback SSH panes"]
 async fn native_kitty_notifications_use_the_originating_ssh_pane() {
     let (Source::Ssh(ssh), remote, shells, server) = fixture_server(false).await else {

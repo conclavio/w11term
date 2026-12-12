@@ -2056,6 +2056,10 @@ When a direct SSH pane is waiting between retries, choose **Panes → Retry SSH 
 
 For a connected direct SSH pane, choose **Panes → Disconnect SSH shell…** or find it in the command palette. Confirm to end that shell and any file transfers in the pane. The pane and scrollback stay open, and **Restart exited pane** opens a fresh shell when you want to reconnect. Scripts can disconnect an exact connection generation with `w11term-cli disconnect-ssh-shell`.
 
+Choose **Panes → Output notifications** to watch a connected SSH or local shell once, even without prompt integration. **Notify on next terminal output** is useful for a quiet log tail. To catch a stalled build, choose **Notify after 10 seconds without output**, 1 minute or 5 minutes. The timer starts when you arm it and restarts on any incoming terminal bytes, including control sequences and echoed typing. Output from other panes and file transfers has no effect.
+
+The alert appears in the **Attention inbox** and leaves your active pane selected. Choosing another output watch replaces the current one. **Cancel output notification** or a disconnect clears it. Output watches are independent of command completion watches. Durable viewers and replays are excluded.
+
 Choose **Panes → Notify when command finishes** before starting a build or while it is running, then switch panes or use another application. Its exit status appears once in the **Attention inbox**. Selecting the entry takes you back to the originating pane. Choose **View command** beside the alert to open that command’s captured output and exit status while it is still in the pane’s history. If another window has focus, the owning window’s taskbar button flashes. Choose **Cancel command notification** to disarm it.
 
 Turn on **Panes → Notify for long commands** to receive an alert whenever a command runs for at least 10 seconds in that pane. It starts off in each new pane and follows that pane through reconnects. An explicitly watched command can still alert sooner. A command that qualifies for both alerts creates one inbox entry.

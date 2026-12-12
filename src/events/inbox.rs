@@ -165,6 +165,13 @@ impl Inbox {
     pub(super) fn receive(&self, pane: u64, source: &Arc<str>, event: &Event, live: bool) {
         let message = match event.kind.as_str() {
             "bell" => "Bell".to_owned(),
+            "pane-output" => "New terminal output".to_owned(),
+            "pane-quiet" => {
+                let Some(seconds) = event.data["seconds"].as_u64() else {
+                    return;
+                };
+                format!("No terminal output for {seconds} seconds")
+            }
             "recording-error" => {
                 let Some(error) = event.data["error"].as_str() else {
                     return;
@@ -216,7 +223,9 @@ impl Inbox {
             },
             (
                 match (live, event.kind.as_str()) {
-                    (true, "command-finished") => Effect::FlashTaskbar,
+                    (true, "command-finished" | "pane-output" | "pane-quiet") => {
+                        Effect::FlashTaskbar
+                    }
                     (true, "notification") if event.data["protocol"] == "kitty" => {
                         Effect::FlashTaskbar
                     }

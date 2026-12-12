@@ -5,6 +5,7 @@ use w11term::events::{NoticeTarget, NotificationChoice, SshAttemptOutcome, SshLo
 mod filter;
 mod group_output;
 mod navigation;
+pub(super) mod output;
 pub(super) use navigation::FocusTarget;
 
 pub(super) const LONG_COMMANDS: &str = "Notify for long commands";
@@ -55,6 +56,7 @@ pub enum InboxScope {
 pub enum Action {
     Open(InboxScope),
     WatchCommand(bool),
+    WatchOutput(output::Offer, output::Choice),
     LongCommands(clipboard_paste::Origin, bool),
     Visit {
         pane: u64,
@@ -159,6 +161,10 @@ impl TerminalApp {
                         .events
                         .set_long_command_notifications(origin.connection, enabled);
                 }
+                return;
+            }
+            Action::WatchOutput(offer, choice) => {
+                self.watch_output(offer, choice);
                 return;
             }
             Action::WatchCommand(arm) => {

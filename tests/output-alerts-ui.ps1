@@ -1,0 +1,78 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+$env:W11TERM_DATA_DIR = Join-Path $State 'data'
+$env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$profiles = Join-Path $State 'profiles.json'
+$button = [System.Windows.Automation.ControlType]::Button
+$dot = " $([char]0xb7) "
+$arm = 'Notify on next terminal output'
+
+function Write-RemoteLine([string]$Line) {
+    $wire = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("notification-fixture:$Line" + [Environment]::NewLine))
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$wire)
+    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','10',$Line)
+}
+function Read-Alerts {
+    $journal = (Control @('events','--pane',"$remote",'--since','0','--timeout','0')).journal
+    if ($journal.lost) { throw 'Alert fixture lost journal events' }
+    $journal.events | Where-Object kind -in @('pane-output','pane-quiet')
+}
+function Visit-Alert([string]$Label) {
+    $inbox = Wait-Until "new alert for $Label" { Find-Element 'Attention inbox, 1 unread' $button } 25
+    Wait-Focus $local
+    Invoke-Button $inbox
+    $name = @('Unread','palette-ssh',"Pane $remote",$Label) -join $dot
+    Invoke-Button (Wait-Until $name { Find-Element $name $button -Visible })
+    Wait-Focus $remote
+    $null = Wait-Until 'inbox acknowledged' { Find-Element 'Attention inbox, 0 unread' $button }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $remote = ((Control @('list')).sessions | Where-Object active).id
+    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','ready')
+    Run-Palette $arm
+    Run-Palette 'Cancel output notification'
+    Write-RemoteLine 'cancelled-output'
+    if (@(Read-Alerts).Count) { throw 'Cancelled watch still fired' }
+
+    Run-Palette $arm
+    $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
+    Wait-Focus $local
+    $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
+    Write-RemoteLine 'private-marker'
+    Write-RemoteLine 'another-output'
+    Visit-Alert 'New terminal output'
+
+    Run-Palette 'Notify after 10 seconds without output'
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Write-RemoteLine 'last-output'
+    Visit-Alert 'No terminal output for 10 seconds'
+    Write-RemoteLine 'after-quiet'
+    $events = @(Read-Alerts)
+    if ($events.Count -ne 2 -or $events[0].kind -cne 'pane-output' -or $events[1].kind -cne 'pane-quiet' -or
+        $events[0].data.connection -lt 1 -or $events[0].data.connection -ne $events[1].data.connection -or
+        $events[1].data.seconds -ne 10 -or ($events[0].data.PSObject.Properties.Name -join ',') -cne 'connection' -or
+        (($events[1].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,seconds') {
+        throw "Unexpected output events: $($events | ConvertTo-Json -Depth 5 -Compress)"
+    }
+
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Run-Palette $arm
+    $wire = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("Write-Output ('local-' + 'witness')`r"))
+    $null = Control @('send-text','--pane',"$local",'--no-paste','--base64',$wire)
+    $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','local-witness')
+    $localEvents = (Control @('events','--pane',"$local",'--since','0','--timeout','0')).journal.events
+    if (@($localEvents | Where-Object kind -ceq 'pane-output').Count -ne 1 -or @(Read-Alerts).Count -ne 2) {
+        throw 'PowerShell output did not stay with its own watch'
+    }
+} finally {
+    Close-FixtureApp $app
+}
