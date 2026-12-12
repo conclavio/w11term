@@ -30,8 +30,10 @@ try {
     $query = Wait-Until 'find within the first preview' { Find-Element 'Find in preview' }
     $query.GetCurrentPattern($value).SetValue('old third')
     $null = Wait-Until 'select line three' { Find-Element 'Match on line 3' }
-    Click 'Close preview'
-    $null = Wait-Until 'back to the file listing' { Find-Element 'test file.txt' $button }
+    Click 'Set as comparison reference'
+    $null = Wait-Until 'back to the file listing with a pane reference' {
+        (Find-Element 'test file.txt' $button) -and (Find-Element 'Clear comparison reference' $button)
+    }
     Click 'Close files'
     $null = Wait-Until 'no drawer' { !(Find-Element 'Close files' $button) }
 
@@ -47,6 +49,22 @@ try {
         (Find-Element 'Source line 3') -and
             (Find-Element 'new third').Current.AutomationId -eq 'sftp-preview-match-line' -and
             (Find-Element 'Find in preview').GetCurrentPattern($value).Current.Value -ceq ''
+    }
+    $null = Wait-Until 'group pane reference actions in one row' {
+        $set = Find-Element 'Set as comparison reference' $button -Visible
+        $compare = Find-Element 'Compare with reference' $button -Visible
+        $clear = Find-Element 'Clear pane reference' $button -Visible
+        if (!$set -or !$compare -or !$clear) { return }
+        $left = $set.Current.BoundingRectangle
+        $middle = $compare.Current.BoundingRectangle
+        $right = $clear.Current.BoundingRectangle
+        $left.Right -le $middle.Left -and $middle.Right -le $right.Left -and
+            [Math]::Abs($left.Top - $right.Top) -le 2 -and [Math]::Abs($middle.Top - $left.Top) -le 2
+    }
+    Click 'Clear pane reference'
+    $null = Wait-Until 'clear pane reference without dropping the preview' {
+        !(Find-Element 'Compare with reference' $button) -and
+            !(Find-Element 'Clear pane reference' $button) -and (Find-Element 'Source line 3')
     }
     Click 'Close preview'
     $null = Wait-Until 'retain the file in its folder' { Find-Element 'test file.txt' $button }

@@ -90,6 +90,26 @@ try {
     Click $name
     Invoke-SftpEntryAction $preview
     $text = Wait-Preview $outer
+    $dpi = [FixtureMessages]::GetDpiForWindow($window)
+    $scale = $dpi / 96.0
+    $null = Wait-Until "one unclipped action row above Find at $dpi DPI" {
+        $find = Find-Element 'Find in preview' -Visible
+        if (!$find) { return }
+        $bounds = $find.Current.BoundingRectangle
+        $top = $null
+        $right = $bounds.Left - 2
+        foreach ($nameInRow in @('Edit', 'Save SSH snapshot', 'Use in dotfiles editor', ('Compare with local file' + [char]0x2026))) {
+            $action = Find-Element $nameInRow $button -Visible
+            if (!$action) { return }
+            $box = $action.Current.BoundingRectangle
+            if ($null -eq $top) { $top = $box.Top }
+            if ($box.Width -lt 32 * $scale -or $box.Height -lt 28 * $scale -or
+                [Math]::Abs($box.Top - $top) -gt 2 -or $box.Left -lt $right -or $box.Bottom -gt $bounds.Top) { return }
+            $right = $box.Right
+        }
+        $next = Find-Element 'Next match' $button -Visible
+        $next -and $right -le $next.Current.BoundingRectangle.Right + 2
+    }
     $text.DocumentRange.Select()
     $null = Wait-Until 'native preview selection contains the displayed text' {
         $ranges = @($text.GetSelection())

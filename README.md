@@ -676,7 +676,7 @@ For a saved SSH profile, open **More folder actions → Default download folder 
 
 Use **More folder actions → Default upload folder** to choose a separate starting point for file and folder upload pickers. Pick the source items in each dialog. Each submenu can open its saved folder in File Explorer, and **Use Windows default upload folder** clears the upload preference.
 
-Select a regular file and choose **Preview text…** to read it over the pane’s existing SSH connection. You can select and copy text from the preview. It accepts UTF-8 files up to 256 KiB, including empty files. **Close preview** returns to the listing.
+Select a regular file and choose **Preview text…** to read it over the pane’s existing SSH connection. You can select and copy text from the preview. It accepts UTF-8 files up to 256 KiB, including empty files. The top row groups **Edit**, **Snapshot**, **Dotfiles** and **Local diff…**. **Dotfiles** opens eligible source text in the saved profile’s dotfiles editor. **Close preview** returns to the listing.
 
 **Find in preview** searches the captured text without another SFTP request. Type a case-insensitive literal and use **Enter** or **Shift+Enter** to move between matching lines. Type `:42` to go to line 42, or `::443` to find the literal text `:443`. Clear the field to return to the original diagnostic, folder search match or full file.
 
@@ -728,7 +728,7 @@ Check **Keep deployed version** before choosing **Upload reviewed changes** to s
 
 From a connected saved-copy review, choose **Compare against → Current SSH file** to see changes from the selected saved snapshot to the live file. The comparison reads the file without opening an editor or writing to SSH. **Refresh SSH comparison** reads the live file again and keeps the prior comparison visible if the read fails.
 
-Choose **Save SSH snapshot** from a text preview or a live comparison to keep the exact SSH bytes already read. The new **SSH snapshot** appears under **Named versions** and retains the captured file as its original. You can find, compare, or edit it offline, including when no earlier working copy exists.
+Choose **Snapshot** above a text preview or **Save SSH snapshot** in a live comparison to keep the exact SSH bytes already read. The new **SSH snapshot** appears under **Named versions** and retains the captured file as its original. You can find, compare, or edit it offline, including when no earlier working copy exists.
 
 The live comparison also checks the acknowledged deployment history for that SSH destination and file, including archived versions. If the captured SSH bytes match a recorded version, **Review matching deployment** opens the most recent match found. A match describes the file at the time of the comparison.
 
@@ -742,11 +742,11 @@ Copies made against older remote contents are marked **Remote file changed**. Ne
 
 Use **Browse…** to select a registered copy directly, including one outside the list. The picker starts in that file's working-copy directory. Open its dated draft folder, then **work**, and select the saved file. Copies created before recovery was added can still be opened directly from **editor-work** in the application data directory.
 
-Choose **Compare with local file…** from a text preview to see changed lines with their original remote and local line numbers. The comparison includes line endings, final newlines and UTF-8 byte order marks. It compares a local UTF-8 file up to 256 KiB with the remote snapshot already displayed. Choose **Return to preview** to go back to the remote file.
+Choose **Local diff…** above a text preview to see changed lines with their original remote and local line numbers. The comparison includes line endings, final newlines and UTF-8 byte order marks. It compares a local UTF-8 file up to 256 KiB with the remote snapshot already displayed. Choose **Return to preview** to go back to the remote file.
 
-To compare two remote text files, open the first preview and choose **Set as comparison reference**. Browse to the second file and choose **Compare selected with reference…**, or use **Compare with reference…** in the search results. The view shows both paths and uses the captured reference text. The reference belongs to the SSH pane and expires when it reconnects. Use **Clear comparison reference** when you’re done.
+To compare two remote text files, open the first preview and choose **Set** in the **Pane reference** row. Browse to the second file and choose **Compare selected with reference…**, or use **Compare with reference…** in the search results. The view shows both paths and uses the captured reference text. The reference belongs to the SSH pane and expires when it reconnects. Use **Clear comparison reference** when you’re done.
 
-To compare files across SSH panes, choose **Set as window reference** in the first text preview. Open a preview in another SSH pane in the same window and choose **Compare** beside the window reference. The diff identifies both SSH destinations and paths. The window reference keeps the captured text after the source pane closes, until you replace or clear it.
+To compare files across SSH panes, choose **Set** in the first preview’s **Window reference** row. Open a preview in another SSH pane in the same window and choose **Compare** beside the window reference. The diff identifies both SSH destinations and paths. The window reference keeps the captured text after the source pane closes, until you replace or clear it.
 
 When a window reference is pinned, **Compare with window reference…** is also available for a selected file and in file search results. It reads the selected file and opens the diff directly. The Files drawer shows the pinned destination and path and lets you clear the reference.
 

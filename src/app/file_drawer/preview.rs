@@ -12,6 +12,7 @@ use w11term::sftp::{FileTail, FileTextMatch, PermissionReview};
 
 const TAIL_POLL_MS: u32 = 1000;
 
+mod controls;
 mod local_find;
 use local_find::PreviewFind;
 
@@ -218,6 +219,7 @@ impl ImagePreview {
 pub enum ReferenceAction {
     Set(u64),
     Clear(u64),
+    ClearFromPreview(u64, u64),
     Open(FileTarget, u64),
     Compare(u64, u64),
     SetWindow(u64),
@@ -644,6 +646,12 @@ impl EntryPreview {
                     "document".to_owned()
                 };
                 let mut fields = Vec::new();
+                if self.editable() {
+                    fields.push(KeyedView::new(
+                        "preview-actions",
+                        self.document_actions(pane, files, named_profile, context),
+                    ));
+                }
                 if self.searchable() {
                     fields.push(KeyedView::new("find", self.find_bar(pane, generation, context)));
                 }
@@ -681,8 +689,9 @@ impl EntryPreview {
                             )),
                     ));
                 }
+                let body_index = fields.len();
                 fields.push(KeyedView::new(body_key, body));
-                if matches!(self.kind, PreviewKind::Text(_) | PreviewKind::Checksum(_))
+                if (matches!(self.kind, PreviewKind::Checksum(_)) || text_compare.is_some())
                     && matches!(self.content, Contents::Ready(_))
                 {
                     fields.push(KeyedView::new(
@@ -833,7 +842,7 @@ impl EntryPreview {
                 } else if formatted.is_none() && text_compare.is_none() && self.current_matches().is_some()
                 {
                     fields.insert(
-                        1,
+                        body_index,
                         KeyedView::new(
                             "match-missing",
                             TextBlock::new()
@@ -850,82 +859,10 @@ impl EntryPreview {
                         ),
                     );
                 }
-                if self.editable() && files.editor.is_none() {
-                    fields.push(KeyedView::new(
-                        "edit",
-                        Button::new()
-                            .automation_name("Edit")
-                            .is_enabled(!picking)
-                            .on_click(context.callback(move |_| {
-                                Message::Files(FileAction::StartTextEditor(
-                                    pane, generation, serial,
-                                ))
-                            }))
-                            .content("Edit"),
-                    ));
-                }
-                if named_profile && self.dotfile_text().is_some() {
-                    fields.push(KeyedView::new(
-                        "dotfiles-draft",
-                        Button::new()
-                            .is_enabled(!picking)
-                            .on_click(context.callback(move |_| {
-                                Message::Files(FileAction::UseDotfilePreview(
-                                    pane, generation, serial,
-                                ))
-                            }))
-                            .content("Use in dotfiles editor"),
-                    ));
-                }
                 if self.editable() {
                     fields.push(KeyedView::new(
-                        "save-ssh-snapshot",
-                        Button::new()
-                            .is_enabled(!picking && !self.saving_snapshot)
-                            .on_click(context.callback(move |_| {
-                                Message::Files(FileAction::SavePreviewSnapshot(
-                                    pane, generation, serial,
-                                ))
-                            }))
-                            .content("Save SSH snapshot"),
-                    ));
-                    fields.push(KeyedView::new(
-                        "set-reference",
-                        Button::new()
-                            .is_enabled(!picking)
-                            .on_click(context.callback(move |_| {
-                                Message::Files(FileAction::TextReference(
-                                    pane,
-                                    generation,
-                                    ReferenceAction::Set(serial),
-                                ))
-                            }))
-                            .content("Set as comparison reference"),
-                    ));
-                    if let Some(id) = files.reference_id() {
-                        fields.push(KeyedView::new(
-                            "compare-reference",
-                            Button::new()
-                                .is_enabled(!picking)
-                                .on_click(context.callback(move |_| {
-                                    Message::Files(FileAction::TextReference(
-                                        pane,
-                                        generation,
-                                        ReferenceAction::Compare(serial, id),
-                                    ))
-                                }))
-                                .content("Compare with reference"),
-                        ));
-                    }
-                    fields.push(KeyedView::new(
-                        "window-comparison",
-                        self.window_reference_controls(
-                            pane,
-                            generation,
-                            picking,
-                            window_reference,
-                            context,
-                        ),
+                        "references",
+                        self.reference_rows(pane, files, window_reference, context),
                     ));
                 }
                 if self.checksum_available
@@ -1044,64 +981,6 @@ impl EntryPreview {
                     )
             })
             .clone()
-    }
-
-    fn window_reference_controls(
-        &self,
-        pane: u64,
-        generation: u64,
-        picking: bool,
-        reference: Option<&Arc<WindowReference>>,
-        context: &ViewContext<TerminalApp>,
-    ) -> View {
-        let serial = self.serial;
-        let button = |label: &'static str, name: &'static str, action: ReferenceAction| {
-            Button::new()
-                .automation_name(name)
-                .is_enabled(!picking)
-                .on_click(context.callback(move |_| {
-                    Message::Files(FileAction::TextReference(pane, generation, action.clone()))
-                }))
-                .content(label)
-        };
-        let title: View = reference.map_or_else(View::empty, |reference| {
-            TextBlock::new()
-                .text(format!("Window reference  {}", reference.label))
-                .text_wrapping(TextWrapping::Wrap)
-                .into()
-        });
-        let (compare, clear) = reference.map_or_else(
-            || (View::empty(), View::empty()),
-            |reference| {
-                (
-                    button(
-                        "Compare",
-                        "Compare with window reference",
-                        ReferenceAction::CompareWindow(serial, Arc::downgrade(reference)),
-                    ),
-                    button(
-                        "Clear",
-                        "Clear window reference",
-                        ReferenceAction::ClearWindow(Arc::downgrade(reference)),
-                    ),
-                )
-            },
-        );
-        StackPanel::new().spacing(4.0).children((
-            title,
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(6.0)
-                .children((
-                    button(
-                        "Set as window reference",
-                        "Set as window reference",
-                        ReferenceAction::SetWindow(serial),
-                    ),
-                    compare,
-                    clear,
-                )),
-        ))
     }
 
     fn permissions_controls(
@@ -2012,9 +1891,21 @@ impl FileDrawer {
         self.cancel_preview();
     }
 
-    fn clear_reference(&mut self, id: u64) {
-        if self.open && !self.busy() && self.reference_id() == Some(id) {
+    fn clear_reference(&mut self, id: u64, preview: Option<u64>) {
+        let available = match preview {
+            None => !self.busy(),
+            Some(serial) => {
+                self.picking.is_none()
+                    && self
+                        .ready_preview(serial)
+                        .is_some_and(|(current, _)| current.editable())
+            }
+        };
+        if self.open && available && self.reference_id() == Some(id) {
             self.text_reference = None;
+            if let Some(preview) = &mut self.preview {
+                preview.view.take();
+            }
             self.cached.get_mut().take();
         }
     }
@@ -2028,7 +1919,8 @@ impl FileDrawer {
     ) -> Result<()> {
         match action {
             ReferenceAction::Set(serial) => self.set_reference(serial),
-            ReferenceAction::Clear(id) => self.clear_reference(id),
+            ReferenceAction::Clear(id) => self.clear_reference(id, None),
+            ReferenceAction::ClearFromPreview(serial, id) => self.clear_reference(id, Some(serial)),
             ReferenceAction::Compare(serial, id) => {
                 self.compare_reference(pane, serial, id, context);
             }
@@ -2758,6 +2650,28 @@ mod tests {
     }
 
     #[test]
+    fn clear_from_preview_requires_both_the_current_dialog_and_reference() {
+        let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
+        let (first, _) = files
+            .begin_preview(FileTarget::Listed(entry.clone()), PreviewKind::Text(None))
+            .unwrap();
+        files.finish_preview(first, Ok(json!({"text":"original"})));
+        files.set_reference(first);
+        let id = files.reference_id().unwrap();
+        let (second, _) = files
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
+            .unwrap();
+        files.finish_preview(second, Ok(json!({"text":"updated"})));
+        files.clear_reference(id, None);
+        files.clear_reference(id, Some(first));
+        files.clear_reference(id + 1, Some(second));
+        assert_eq!(files.reference_id(), Some(id));
+        files.clear_reference(id, Some(second));
+        assert_eq!(files.reference_id(), None);
+        assert_eq!(files.ready_preview(second).unwrap().1, "updated");
+    }
+
+    #[test]
     fn pinned_reference_outlives_navigation_and_is_cleared_by_reconnect() {
         let (mut files, entry) = selected(ListedKind::Known(EntryKind::File));
         let (serial, _) = files
@@ -2776,12 +2690,12 @@ mod tests {
         );
 
         files.accept_listing(None, "/elsewhere".into(), Vec::new());
-        files.clear_reference(id + 1);
+        files.clear_reference(id + 1, None);
         assert_eq!(files.reference_id(), Some(id));
         files.close();
         assert_eq!(files.reference_id(), Some(id));
         files.open = true;
-        files.clear_reference(id);
+        files.clear_reference(id, None);
         assert!(files.reference_id().is_none());
 
         files.text_reference = Some(TextReference {
