@@ -110,9 +110,11 @@ try {
         $null = Wait-Until 'the footer identifies the stalled SSH handshake and endpoint' {
             Get-NativeTextLabels | Where-Object { $_ -like "Exchanging SSH keys*Destination*$endpoint*" }
         }
+        Set-Field 'Profile name' 'Naming during login'
         Wait-Actions $false
         Click 'Cancel test'
         Wait-Actions $true
+        Set-Field 'Profile name' ''
         $null = Wait-Until 'cancelling clears the handshake progress' {
             !(Get-NativeTextLabels | Where-Object { $_ -like '*Exchanging SSH keys*' })
         }
@@ -206,12 +208,26 @@ try {
     if ([IO.File]::ReadAllText($profiles) -cne $original -or @((Control @('list')).sessions).Count -ne 1) {
         throw 'Testing a connection changed the catalog or opened a terminal'
     }
+    Click $saveOnly
+    $null = Wait-Until 'a missing name takes priority over the login result' {
+        Find-Element 'Enter a profile name' -Visible
+    }
+    Set-Field 'Profile name' 'New test profile'
+    Set-NativeExpansion 'Terminal and appearance' $true
+    Set-Field 'Terminal text size' '14'
+    Set-Field 'Scrollback lines' '4000'
+    Select-NativeComboItem 'Tab color' 'Blue' -Close
+    Set-NativeExpansion 'Terminal and appearance' $false
+    $null = Wait-Until 'naming and styling a tested profile keeps the expanded verification' {
+        (Find-Element $success -Visible) -and
+            (Get-NativeExpander 'Verified SSH route').Current.ExpandCollapseState -eq 'Expanded' -and
+            (Find-Element "Host key   $($peer.host_key)")
+    }
     Set-Field 'User' 'changed'
     $null = Wait-Until 'editing the destination clears the previous test result' {
         !(Find-Element $success) -and !(Get-NativeExpander 'Verified SSH route')
     }
     Set-Field 'User' $peer.user
-    Set-Field 'Profile name' 'New test profile'
     Set-NativeExpansion 'SSH jump hosts' $true
     Wait-Actions $true
     Click 'Add jump host'
