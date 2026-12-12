@@ -18,13 +18,7 @@ if ($focusShortcut) {
 }
 $below = 'Split below in current directory'
 $button = [System.Windows.Automation.ControlType]::Button
-$menuItem = [System.Windows.Automation.ControlType]::MenuItem
 
-function Open-PanesMenu {
-    Invoke-Button (Wait-Until 'caret menu' { Find-Element 'Tab menu' $button })
-    $panes = Wait-Until 'Panes submenu' { Find-Element 'Panes' $menuItem }
-    $panes.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-}
 function Send-To([int]$Pane, [string]$Text, [string]$Reply) {
     $null = Control @('send-text','--pane',"$Pane",'--no-paste',$Text)
     $null = Control @('wait-for-text','--pane',"$Pane",'--timeout','15',$Reply)
@@ -65,11 +59,7 @@ try {
     if (@((Control @('list')).sessions).Count -ne 1) { throw 'Directory reports unexpectedly created a session' }
     Check-DirectoryActions $true $right
     if ($destination -eq 'below') {
-        Open-PanesMenu
-        Invoke-Button (Wait-Until 'enabled Copy current directory menu item' {
-            $item = Find-Element 'Copy current directory' $menuItem
-            if ($item -and $item.Current.IsEnabled) { $item }
-        })
+        Invoke-TabSubmenuAction 'Panes' 'Copy current directory'
     } else {
         Run-Palette 'Copy current directory'
     }
@@ -83,12 +73,8 @@ try {
     } elseif ($destination -eq 'right') {
         Run-Palette $right
     } else {
-        Open-PanesMenu
         $command = if ($destination -eq 'tab') { 'New tab in current directory' } else { $below }
-        Invoke-Button (Wait-Until "enabled $command menu item" {
-            $item = Find-Element $command $menuItem
-            if ($item -and $item.Current.IsEnabled) { $item }
-        })
+        Invoke-TabSubmenuAction 'Panes' $command
     }
     $child = (Wait-DirectoryChild $original 2 $destination).id
     if ($focusShortcut -and !(Find-Element 'Exit focus mode' $button -Visible)) {

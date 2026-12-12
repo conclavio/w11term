@@ -327,6 +327,39 @@ function Find-Element([string]$Name, [System.Windows.Automation.ControlType]$Typ
 function Invoke-Button($Element) {
     $Element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
+function Invoke-TabSubmenuAction([string]$Submenu, [string]$Name) {
+    $button = [System.Windows.Automation.ControlType]::Button
+    $menu = [System.Windows.Automation.ControlType]::MenuItem
+    $lastInvoke = [Diagnostics.Stopwatch]::new()
+    $action = Wait-Until "'$Name' in the $Submenu submenu" {
+        try {
+            $item = Find-Element $Name $menu -Visible
+            if ($item -and $item.Current.IsEnabled) { return $item }
+            $category = Find-Element $Submenu $menu -Visible
+            if ($category) {
+                $expand = $category.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+                if ($expand.Current.ExpandCollapseState -eq 'Collapsed') { $expand.Expand() }
+            } elseif (!(Find-Element 'Settings' $menu -Visible) -and
+                (!$lastInvoke.IsRunning -or $lastInvoke.ElapsedMilliseconds -ge 500)) {
+                # WinUI can report the old menu hidden before its close animation releases the trigger.
+                $trigger = Find-Element 'Tab menu' $button -Visible
+                if ($trigger -and $trigger.Current.IsEnabled) {
+                    $lastInvoke.Restart()
+                    Invoke-Button $trigger
+                }
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+    # Retry opening the flyout only. Invoking a command twice could open a
+    # second terminal or deliver the same input twice.
+    Invoke-Button $action
+    $null = Wait-Until "the $Submenu flyout closes after '$Name'" {
+        !(Find-Element $Name $menu -Visible) -and !(Find-Element $Submenu $menu -Visible) -and
+            !(Find-Element 'Settings' $menu -Visible)
+    }
+}
 function Get-NativeMenuAction([string]$TriggerName, [string]$Name, [string]$Submenu, [switch]$AllowDisabled, [scriptblock]$Reveal, [switch]$VisibleItem) {
     $button = [System.Windows.Automation.ControlType]::Button
     $menu = [System.Windows.Automation.ControlType]::MenuItem
