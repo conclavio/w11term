@@ -171,12 +171,18 @@ try {
     }
     $field = Wait-Until 'saved log search field' { Find-Element 'Find in ssh log snapshot' }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('archived event')
-    Click-Snapshot 'Find'
+    Submit-LogSearch 'Find in ssh log snapshot'
     $null = Wait-Until 'search reaches both ends of the capture' { Find-Element "Match 1 of 2${dot}line 1" }
-    Click-Snapshot 'Next match'
+    $null = Press-FocusedKey 13
     $null = Wait-Until 'search jumps from the first page to the last match' {
         (Find-Element "Match 2 of 2${dot}line 20001") -and (Read-DisplayedHealthLog $window) -like '*last archived event*'
     }
+    $null = Press-FocusedKey 13
+    $null = Wait-Until 'Enter wraps from the final match to the first page' {
+        (Find-Element "Match 1 of 2${dot}line 1") -and (Read-DisplayedHealthLog $window) -like '*first archived event*'
+    }
+    Click-Snapshot 'Next match'
+    $null = Wait-Until 'the match button shares the keyboard selection' { Find-Element "Match 2 of 2${dot}line 20001" }
     Click-Snapshot 'Show matches'
     $null = Wait-Until 'the results list shows widely separated matches together' {
         (Find-Element "Matches 1${dash}2 of 2") -and (Find-Element 'Open matching line 1' $button) -and

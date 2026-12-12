@@ -2103,7 +2103,7 @@ impl TerminalApp {
 
     fn connection_ui(&mut self, id: TabId) {
         let active = self.tabs.active_id() == Some(id);
-        let health_has_filter = self.health.has_inventory_filter(self);
+        let health_filter = self.health.inventory_filter(self);
         let Some(AppTab {
             page: Page::Terminal(tab),
             ..
@@ -2207,10 +2207,7 @@ impl TerminalApp {
                         .keyboard_search(tab.session.pane_id)
                         .filter(|_| prompt_id.is_none() && !self.health.open)
                 })
-                .or_else(|| {
-                    (prompt_id.is_none() && health_has_filter)
-                        .then_some(SearchField::HealthInventory)
-                }),
+                .or(health_filter.filter(|_| prompt_id.is_none())),
         );
         // A browser can pass through Connecting or Failed after Choose. Keep
         // keyboard input local until the verified remote PTY is attached.
@@ -3632,7 +3629,8 @@ impl TerminalApp {
                     || self.saved_folder_comparison.is_some(),
             );
             self.keyboard.watch_file_drawer(None);
-            self.keyboard.watch_search_field(None);
+            self.keyboard
+                .watch_search_field(self.health.inventory_filter(self));
         }
         self.keyboard
             .set_profile_editor(self.active_profile_editor());
@@ -6196,7 +6194,7 @@ impl Component for TerminalApp {
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         let _native = self.keyboard.scope().enter();
         let health_was_open = self.health.open;
-        let inventory_filter_was_open = self.health.has_inventory_filter(self);
+        let previous_filter = self.health.inventory_filter(self);
         self.reconcile_broadcast();
         if !matches!(
             &message,
@@ -7813,6 +7811,9 @@ impl Component for TerminalApp {
                 Shortcut::SubmitSessionSearch(id, listing, query) => {
                     self.submit_session_search(id, listing, query)
                 }
+                Shortcut::SubmitHealthLogSearch(id, previous) => {
+                    self.submit_health_log_search(id, previous, context)
+                }
                 Shortcut::SubmitFileSearch(pane, generation, serial) => self.file_action(
                     FileAction::Search(pane, generation, file_drawer::find::Action::Run(serial)),
                     context,
@@ -8918,11 +8919,19 @@ impl Component for TerminalApp {
         self.discard_inactive_paste();
         self.reconcile_broadcast();
         self.reconcile_health(context);
-        if (health_was_open != self.health.open
-            || inventory_filter_was_open != self.health.has_inventory_filter(self))
-            && let Some(id) = self.tabs.active_id()
-        {
-            self.connection_ui(id);
+        let filter = self.health.inventory_filter(self);
+        if health_was_open != self.health.open || previous_filter != filter {
+            if let Some(id) = self.tabs.active_id()
+                && matches!(
+                    self.tabs.active().map(|tab| &tab.page),
+                    Some(Page::Terminal(_))
+                )
+            {
+                self.connection_ui(id);
+            } else {
+                // A diagnostic-only window has no terminal to refresh the focus watcher.
+                self.keyboard.watch_search_field(filter);
+            }
         }
     }
 

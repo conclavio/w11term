@@ -294,8 +294,11 @@ impl State {
         }
     }
 
-    pub(in crate::app::health) fn can_search(&self) -> bool {
-        matches!(&self.phase, Phase::Ready(ready) if ready.document.can_search())
+    pub(super) fn document(&self) -> Option<&Document> {
+        match &self.phase {
+            Phase::Ready(ready) => Some(&ready.document),
+            _ => None,
+        }
     }
 
     pub(in crate::app::health) fn update(

@@ -223,6 +223,7 @@ pub enum Shortcut {
     CaretPresentationChanged,
     DrawerFocusChanged,
     SubmitSessionSearch(u64, u64, u64),
+    SubmitHealthLogSearch(u64, bool), // document, previous
     SubmitFileSearch(u64, u64, u64),
     CloseFileSearch(u64, u64, u64),
     NextTab,
@@ -330,6 +331,7 @@ pub enum Shortcut {
 pub enum SearchField {
     Sessions(u64, u64, u64), // tab, listing revision, query revision
     Files(u64, u64, u64),    // pane, connection generation, search serial
+    HealthLog(u64),
     HealthInventory,
     TriageComparison,
 }
@@ -338,6 +340,7 @@ pub enum SearchField {
 enum SearchFieldOwner {
     Sessions(u64),
     Files(u64),
+    HealthLog(u64),
     HealthInventory,
     TriageComparison,
 }
@@ -347,12 +350,21 @@ impl SearchField {
         match self {
             Self::Sessions(tab, ..) => SearchFieldOwner::Sessions(tab),
             Self::Files(pane, ..) => SearchFieldOwner::Files(pane),
+            Self::HealthLog(id) => SearchFieldOwner::HealthLog(id),
             Self::HealthInventory => SearchFieldOwner::HealthInventory,
             Self::TriageComparison => SearchFieldOwner::TriageComparison,
         }
     }
 
-    fn shortcut(self, vk: u32) -> Option<Shortcut> {
+    fn shortcut(self, vk: u32, mods: KeyModifiers) -> Option<Shortcut> {
+        if let Self::HealthLog(id) = self {
+            return (vk == 0x0d && (mods - KeyModifiers::SHIFT).is_empty()).then_some(
+                Shortcut::SubmitHealthLogSearch(id, mods.contains(KeyModifiers::SHIFT)),
+            );
+        }
+        if !mods.is_empty() {
+            return None;
+        }
         match (self, vk) {
             (Self::Sessions(tab, listing, query), 0x0d) => {
                 Some(Shortcut::SubmitSessionSearch(tab, listing, query))
@@ -369,6 +381,7 @@ impl SearchField {
 }
 
 pub const HEALTH_INVENTORY_FILTER_TAG: &str = "w11term-health-inventory-filter";
+pub const HEALTH_LOG_QUERY_TAG: &str = "w11term-health-log-query";
 pub const TRIAGE_COMPARISON_FILTER_TAG: &str = "w11term-triage-comparison-filter";
 
 pub fn file_search_tag(pane: u64) -> String {
@@ -766,6 +779,7 @@ impl KeyboardBridge {
             let tag = match owner {
                 SearchFieldOwner::Sessions(tab) => self.session_search_tag(tab),
                 SearchFieldOwner::Files(pane) => file_search_tag(pane),
+                SearchFieldOwner::HealthLog(_) => HEALTH_LOG_QUERY_TAG.into(),
                 SearchFieldOwner::HealthInventory => HEALTH_INVENTORY_FILTER_TAG.into(),
                 SearchFieldOwner::TriageComparison => TRIAGE_COMPARISON_FILTER_TAG.into(),
             };
@@ -2035,8 +2049,7 @@ impl State {
         if self.search_field_focused
             && !self.search
             && message.message == WM_KEYDOWN
-            && mods.is_empty()
-            && let Some(shortcut) = self.search_field.and_then(|field| field.shortcut(vk))
+            && let Some(shortcut) = self.search_field.and_then(|field| field.shortcut(vk, mods))
             && !ime::native_composing(message.hwnd)
         {
             self.local_held.insert(slot, false);
@@ -3812,6 +3825,53 @@ mod tests {
             input.try_recv().unwrap(),
             Command::Key { down: true, .. }
         ));
+    }
+
+    #[test]
+    fn log_enter_is_scoped_to_the_focused_document_and_held_keys_are_local() {
+        let _window = WindowScope::default().enter();
+        window::activated(true);
+        let field = SearchField::HealthLog(42);
+        assert_eq!(
+            field.shortcut(0x0d, KeyModifiers::SHIFT),
+            Some(Shortcut::SubmitHealthLogSearch(42, true))
+        );
+        assert_eq!(field.shortcut(0x0d, KeyModifiers::CTRL), None);
+        assert_eq!(field.shortcut(0x1b, KeyModifiers::NONE), None);
+        assert_eq!(
+            SearchField::HealthInventory.shortcut(0x0d, KeyModifiers::NONE),
+            None
+        );
+        let pane = Session::start(Source::Demo);
+        let (sender, mut terminal) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let observed = actions.clone();
+        let mut state = State {
+            target: Some(Target {
+                sender,
+                frames: pane.frames.clone(),
+            }),
+            search_field: Some(field),
+            search_field_focused: true,
+            ..State::new(move |s| observed.borrow_mut().push(s))
+        };
+        let enter = |message, repeat: bool| MSG {
+            message,
+            wParam: WPARAM(0x0d),
+            lParam: LPARAM((0x1c << 16) | ((repeat as isize) << 30)),
+            ..Default::default()
+        };
+        assert!(state.handle(&enter(WM_KEYDOWN, false)));
+        state.search_field_focused = false;
+        state.search_field = None;
+        assert!(state.handle(&enter(WM_KEYDOWN, true)));
+        assert!(state.handle(&enter(WM_CHAR, false)));
+        assert!(state.handle(&enter(WM_KEYUP, false)));
+        assert_eq!(
+            &*actions.borrow(),
+            &[Shortcut::SubmitHealthLogSearch(42, false)]
+        );
+        assert!(terminal.try_recv().is_err());
     }
 
     #[test]

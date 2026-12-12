@@ -1730,6 +1730,8 @@ From the results list, **Save with context…** exports the whole search with up
 
 Use **Go to line** to return to an original line number from an export. SSH Health and saved snapshots use the displayed line numbers, including the original numbering when earlier live output was dropped.
 
+With the cursor in **Find** in an SSH Health log or saved snapshot, press **Enter** to search and move to the next matching line. **Shift+Enter** starts from the last match or moves to the previous one. Both wrap at the ends. Searching pauses a live follow.
+
 Use **Go to time** beside the log navigation controls in SSH Health and saved logs. It resolves the timestamp across the whole capture and leaves the current page visible when no entry qualifies.
 
 Choose **Copy log entry** when a line is highlighted to copy the SSH endpoint, source, original line number, and displayed entry as plain text. For saved snapshots, the copied reference also includes the local path.

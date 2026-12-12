@@ -190,14 +190,24 @@ pub(super) struct Panel {
 }
 
 impl Panel {
-    pub(super) fn has_inventory_filter(&self, app: &TerminalApp) -> bool {
+    pub(super) fn inventory_filter(&self, app: &TerminalApp) -> Option<crate::input::SearchField> {
+        if !self.open {
+            return None;
+        }
+        if let Some(id) = self.log_search_id() {
+            return Some(crate::input::SearchField::HealthLog(id));
+        }
+        self.has_inventory_filter(app)
+            .then_some(crate::input::SearchField::HealthInventory)
+    }
+
+    fn has_inventory_filter(&self, app: &TerminalApp) -> bool {
         matches!(
             &self.saved,
             Some(saved::ViewState::HistoryComparison(
                 history_comparison::State::Ready(_)
             ))
         ) || matches!(&self.saved, Some(saved::ViewState::DockerUsage(state)) if state.has_filter())
-            || matches!(&self.saved, Some(saved::ViewState::Log(state)) if state.can_search())
             || matches!(
                 &self.saved,
                 Some(saved::ViewState::LogComparison(

@@ -1,5 +1,16 @@
 const WORD_BITS: usize = u64::BITS as usize;
 
+#[test]
+fn last_match_handles_empty_sparse_and_partial_words() {
+    assert_eq!(MatchLines::new(0).last(), None);
+    let mut hits = MatchLines::new(20001);
+    assert_eq!(hits.last(), None);
+    for line in [0, 63, 64, 897, 20000] {
+        hits.insert(line);
+        assert_eq!(hits.last(), Some(line));
+    }
+}
+
 /// Store one bit per captured log line even when a query matches the entire file.
 pub(in crate::app) struct MatchLines {
     words: Vec<u64>,
@@ -33,6 +44,10 @@ impl MatchLines {
 
     pub(in crate::app) fn first(&self) -> Option<usize> {
         self.next_from(0)
+    }
+
+    pub(in crate::app) fn last(&self) -> Option<usize> {
+        self.adjacent(self.words.len() * WORD_BITS, false)
     }
 
     pub(in crate::app) fn adjacent(&self, line: usize, forward: bool) -> Option<usize> {

@@ -145,8 +145,8 @@ pub enum Action {
     Query(String),
     Regex(bool),
     MatchCase(bool),
-    Find,
-    Found(Arc<()>, Result<SearchHits, String>),
+    Find { previous: bool },
+    Found(Arc<()>, bool, Result<SearchHits, String>),
     Match(bool),
     StepOccurrence(usize, bool),
     ShowMatchResults,
@@ -224,6 +224,18 @@ impl SearchHits {
         })
     }
 
+    fn last(&self) -> Option<results::Cursor> {
+        let hit = match self {
+            Self::InMemory(hits) => hits.last().copied(),
+            Self::Indexed(hits) => hits.lines.last().map(Hit::at_line),
+        }?;
+        Some(results::Cursor {
+            index: self.len() - 1,
+            line: hit.line,
+            byte: hit.byte,
+        })
+    }
+
     fn adjacent(&self, current: results::Cursor, forward: bool) -> Option<results::Cursor> {
         current.adjacent(forward, |index| match self {
             Self::InMemory(hits) => hits.get(index).map(|hit| (hit.line, hit.byte)),
@@ -276,10 +288,14 @@ impl Matches {
     }
 
     fn move_to_adjacent(&mut self, forward: bool) {
-        if let Some(current) = self.selected
-            && let Some(adjacent) = self.hits.adjacent(current, forward)
-        {
-            self.selected = Some(adjacent);
+        if let Some(current) = self.selected {
+            self.selected = self.hits.adjacent(current, forward).or_else(|| {
+                if forward {
+                    self.first
+                } else {
+                    self.hits.last()
+                }
+            });
         }
     }
 
@@ -306,6 +322,7 @@ impl Hit {
 }
 
 pub(super) struct Document {
+    search_id: u64,
     snapshot: Snapshot,
     visit: Arc<()>,
     query: Query,
@@ -334,12 +351,15 @@ pub(super) struct Document {
 
 impl Document {
     pub(super) fn new(snapshot: Snapshot) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_SEARCH_ID: AtomicU64 = AtomicU64::new(1);
         let disk_page = snapshot.index().map(|snapshot| snapshot.initial.clone());
         let first = disk_page.as_ref().map_or_else(
             || snapshot.len().saturating_sub(PAGE_LINES),
             |page| page.first,
         );
         Self {
+            search_id: NEXT_SEARCH_ID.fetch_add(1, Ordering::Relaxed),
             snapshot,
             visit: Arc::new(()),
             query: Query::default(),
@@ -668,7 +688,7 @@ impl Document {
                 self.time_input = text;
                 self.page_error = None;
             }
-            Action::Find if self.search.is_none() && !self.query.text.is_empty() => {
+            Action::Find { previous } if self.search.is_none() && !self.query.text.is_empty() => {
                 self.pause_follow();
                 let visit = self.visit.clone();
                 let ticket = Arc::new(());
@@ -677,6 +697,7 @@ impl Document {
                     visit.clone(),
                     Action::Found(
                         ticket.clone(),
+                        previous,
                         Err("Log search worker is unavailable".into()),
                     ),
                 ));
@@ -693,12 +714,15 @@ impl Document {
                         let found = lines
                             .find(&query, timestamps, &cancel)
                             .map_err(|error| format!("{error:#}"));
-                        message(super::Action::Document(visit, Action::Found(ticket, found)))
+                        message(super::Action::Document(
+                            visit,
+                            Action::Found(ticket, previous, found),
+                        ))
                     },
                     rejected,
                 );
             }
-            Action::Found(ticket, result)
+            Action::Found(ticket, previous, result)
                 if self
                     .search
                     .as_ref()
@@ -707,7 +731,11 @@ impl Document {
                 self.search = None;
                 match result {
                     Ok(hits) => {
-                        self.matches = Some(Matches::new(hits));
+                        let mut matches = Matches::new(hits);
+                        if previous {
+                            matches.selected = matches.hits.last();
+                        }
+                        self.matches = Some(matches);
                         self.reveal_match(ctx);
                     }
                     Err(error) => self.error = Some(error),
@@ -718,6 +746,7 @@ impl Document {
                     return;
                 };
                 matches.move_to_adjacent(forward);
+                self.results.visible = false;
                 self.reveal_match(ctx);
             }
             Action::ShowMatchResults
@@ -979,7 +1008,7 @@ impl Document {
                 "log-search",
                 TextBox::new()
                     .automation_name(&search_name)
-                    .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
+                    .automation_id(crate::input::HEALTH_LOG_QUERY_TAG)
                     .placeholder_text(search_name)
                     .text(&self.query.text)
                     .on_text_changed(ctx.callback(move |text| edit_query(Action::Query(text)))),
@@ -1007,7 +1036,7 @@ impl Document {
                         button(
                             "Find",
                             self.search.is_none() && !self.query.text.is_empty(),
-                            Action::Find,
+                            Action::Find { previous: false },
                         ),
                     )),
             ),
@@ -1234,6 +1263,44 @@ impl Document {
     }
 }
 
+impl crate::app::health::Panel {
+    fn searchable_log(&self) -> Option<&Document> {
+        let document = match &self.saved {
+            Some(saved::ViewState::Log(state)) => state.document()?,
+            Some(_) => return None,
+            None => self.inventory.as_ref()?.log.as_ref()?,
+        };
+        (self.open && document.can_search()).then_some(document)
+    }
+
+    pub(in crate::app::health) fn log_search_id(&self) -> Option<u64> {
+        self.searchable_log().map(|document| document.search_id)
+    }
+}
+
+impl TerminalApp {
+    pub(in crate::app) fn submit_health_log_search(
+        &mut self,
+        id: u64,
+        previous: bool,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(document) = self
+            .health
+            .searchable_log()
+            .filter(|log| log.search_id == id)
+        else {
+            return;
+        };
+        let action = if document.selected().is_some() {
+            Action::Match(!previous)
+        } else {
+            Action::Find { previous }
+        };
+        self.health_inventory_action(super::Action::Document(document.visit(), action), ctx);
+    }
+}
+
 fn display_line(line: Cow<'_, str>, focus: Option<Hit>) -> Cow<'_, str> {
     let Some((end, _)) = line.char_indices().nth(DISPLAY_COLUMNS) else {
         return line;
@@ -1278,6 +1345,22 @@ fn find(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_match_navigation_wraps_in_both_directions() {
+        let mut matches = Matches::new(SearchHits::InMemory(Arc::from([
+            Hit { line: 3, byte: 1 },
+            Hit { line: 11, byte: 7 },
+        ])));
+        assert_eq!(matches.selected.unwrap().line, 3);
+        matches.move_to_adjacent(false);
+        assert_eq!(matches.selected.unwrap().line, 11);
+        assert_eq!(matches.selected.unwrap().byte, 7);
+        matches.move_to_adjacent(true);
+        assert_eq!(matches.selected.unwrap().line, 3);
+        matches.move_to_adjacent(true);
+        assert_eq!(matches.selected.unwrap().line, 11);
+    }
 
     #[test]
     fn recent_log_uses_the_original_line_numbers_after_omitting_a_prefix() {

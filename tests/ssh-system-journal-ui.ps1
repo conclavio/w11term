@@ -81,7 +81,7 @@ try {
         Find-Element '1 earlier log line omitted from this snapshot'
     }
     Set-Field 'Find in system journal' 'recent system login'
-    Click-Journal 'Find'
+    Submit-LogSearch 'Find in system journal'
     $null = Wait-Until 'whole-journal search includes the SSH daemon entry' {
         Find-Element "Match 1 of 1${dot}line 3"
     }

@@ -1,3 +1,15 @@
+function Submit-LogSearch([string]$Label) {
+    $scroll = @{ scroll = $null }
+    $null = Wait-Until "keyboard focus in '$Label'" {
+        $field = Find-Element $Label ([System.Windows.Automation.ControlType]::Edit)
+        if (!$field -or !$field.Current.IsEnabled) { return }
+        if ($field.Current.IsOffscreen) { Move-NativeControlIntoView $field $scroll; return }
+        if (!$field.Current.HasKeyboardFocus) { $field.SetFocus(); return }
+        $true
+    }
+    $null = Press-FocusedKey 13
+}
+
 function Search-LogBookmarks([string]$Query) {
     Run-PaletteAfterDialog ('Find saved log bookmark' + [char]0x2026)
     $field = Wait-PickerEditor 'Search saved log bookmarks' 'open the saved log bookmark picker'
