@@ -5,10 +5,15 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","split_right":"F6","new_tab_on_ssh_connection":"F13","split_right_on_ssh_connection":"F14","split_below_on_ssh_connection":"F15"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","split_right":"F6","find_tab":"F10","new_tab_on_ssh_connection":"F13","split_right_on_ssh_connection":"F14","split_below_on_ssh_connection":"F15"}}')
 $profiles = Join-Path $State 'profiles.json'
 
 function Get-Pane([uint64]$Pane) { (Control @('list')).sessions | Where-Object id -eq $Pane }
+function Open-TabQuery([string]$Query) {
+    Press-Key 0x79
+    $field = Wait-PickerEditor 'Search tabs' 'F10 on a shared login'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
+}
 function Inspect-Transport([uint64]$Pane) { (Control @('inspect','--pane',"$Pane")).ssh_transport }
 function Wait-Transport([uint64]$Pane, [string]$Members) {
     Wait-Until "pane $Pane to report transport members $Members" {
@@ -130,6 +135,32 @@ try {
     Wait-Focus $newTab
     $null = Control @('send-text','--pane',"$newTab",'--no-paste','tab-still-live/')
     $null = Control @('wait-for-text','--pane',"$newTab",'--timeout','15','tab-still-live/')
+    # Three identical titles and addresses, but only the first and third tabs
+    # contain members of our login. The first also holds a restarted shell.
+    foreach ($id in $child, $other, $newTab) {
+        $info = Get-Pane $id
+        $null = Control @('rename-tab','--window',"$($info.window_id)",'--tab',"$($info.tab_id)",'--name','Build')
+    }
+    $button = [System.Windows.Automation.ControlType]::Button
+    $dot = " $([char]0xb7) "
+    $null = Control @('rename-pane','--pane',"$original",'--name','Restarted')
+    Open-TabQuery 'ssh:here ^Restarted$'
+    $null = Wait-Until 'a split on the restarted login cannot supply the pane name' {
+        Find-Element 'No matching tabs on the current SSH connection'
+    }
+    $editor = Wait-PickerEditor 'Search tabs' 'scoped search for the original login'
+    $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('ssh:here ^build$')
+    $null = Wait-Until 'Find tab keeps strip numbers and excludes the independent login' {
+        (Find-Element 'Build    Tab 1' $button) -and
+            (Find-Element "Build    Tab 3$($dot)Current" $button) -and
+            !(Find-Element 'Build    Tab 2' $button)
+    }
+    Press-Key 13
+    Wait-Focus $child
+    Open-TabQuery 'ssh:here ^tab\ 3$'
+    $null = Wait-Until 'the numbered third tab on the shared connection' { Find-Element 'Build    Tab 3' $button }
+    Press-Key 13
+    Wait-Focus $newTab
     $current = $newTab
     $members = @($child, $newTab)
     foreach ($key in 0x7c,0x7d,0x7e) {
@@ -154,6 +185,15 @@ try {
             if ($next.tab_id -ne $before.tab_id -or !$match) { throw "Unexpected layout for key $key" }
         }
     }
+    Open-TabQuery 'ssh:here ^tab\ 3$'
+    $null = Wait-Until 'the background shared tab before disconnection' { Find-Element 'Build    Tab 3' $button }
+    $generation = (Get-Pane $newTab).connection_generation
+    $null = Control @('disconnect-ssh-shell','--pane',"$newTab",'--connection-generation',"$generation")
+    $null = Wait-Until 'the search drops a disconnected tab without another keystroke' {
+        (Find-Element 'No matching tabs on the current SSH connection') -and !(Find-Element 'Build    Tab 3' $button)
+    }
+    Press-Key 27
+    Wait-Focus $current
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {
