@@ -105,6 +105,7 @@ mod keyboard_hints;
 #[cfg(feature = "ui-smoke")]
 mod local_smoke;
 mod log_index;
+mod log_navigation;
 mod log_results;
 mod log_text;
 mod openrouter_assistance;

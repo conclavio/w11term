@@ -14,7 +14,7 @@ const ROWS_PER_PAGE: usize = 12;
 const PREVIEW_COLUMNS: usize = 128;
 const PREVIEW_CONTEXT: usize = 20;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Cursor {
     pub(super) index: usize,
     pub(super) line: usize,

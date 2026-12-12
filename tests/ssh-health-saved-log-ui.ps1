@@ -97,6 +97,13 @@ try {
     Set-NativeExpansion 'Log bookmarks' $false
     Click-Snapshot 'Last log page'
     Check-LastPage
+    Click-Snapshot 'Back in log'
+    $null = Wait-Until 'history restores the CLI launch location from disk' {
+        (Read-DisplayedHealthLog $window) -like '*14350  Startup diagnostic line marker.*' -and
+            (Find-Element 'Copy log entry' $button)
+    }
+    Click-Snapshot 'Forward in log'
+    Check-LastPage
     Set-NativeExpansion 'Log bookmarks' $true
     Click-Snapshot ('Save bookmarked excerpts' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Save SSH log bookmark excerpts'
@@ -183,6 +190,14 @@ try {
     }
     Click-Snapshot 'Next match'
     $null = Wait-Until 'the match button shares the keyboard selection' { Find-Element "Match 2 of 2${dot}line 20001" }
+    Click-Snapshot 'Back in log'
+    $null = Wait-Until 'back restores the first match and its disk page' {
+        (Find-Element "Match 1 of 2${dot}line 1") -and (Read-DisplayedHealthLog $window) -like '*first archived event*'
+    }
+    Click-Snapshot 'Forward in log'
+    $null = Wait-Until 'forward restores the last match and its disk page' {
+        (Find-Element "Match 2 of 2${dot}line 20001") -and (Read-DisplayedHealthLog $window) -like '*last archived event*'
+    }
     Click-Snapshot 'Show matches'
     $null = Wait-Until 'the results list shows widely separated matches together' {
         (Find-Element "Matches 1${dash}2 of 2") -and (Find-Element 'Open matching line 1' $button) -and

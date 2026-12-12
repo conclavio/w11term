@@ -20,7 +20,8 @@ const POLL_MS: u32 = 1500;
 
 mod navigation;
 mod pause;
-use navigation::{History, Location, Travel};
+use crate::app::log_navigation::Travel;
+use navigation::{History, Location};
 
 #[derive(Clone)]
 pub enum Action {

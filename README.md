@@ -1750,6 +1750,8 @@ From the results list, **Save with context…** exports the whole search with up
 
 In SSH Health and saved log snapshots, type a line number and press **Enter** or choose **Go to line** to return to an original line from an export. SSH Health and saved snapshots use the displayed line numbers, including the original numbering when earlier live output was dropped.
 
+After a jump, use the **Back in log** and **Forward in log** arrows to revisit up to 32 positions in the current snapshot. These include page changes, matches, bookmarks, and jumps to a line or time. Returning to a match restores its place in the current search. If the query has changed, the old line stays selected without replacing your new query. Refreshing the snapshot or starting live follow clears the history.
+
 With the cursor in **Find** in an SSH Health log or saved snapshot, press **Enter** to search and move to the next matching line. **Shift+Enter** starts from the last match or moves to the previous one. Both wrap at the ends. Searching pauses a live follow.
 
 In SSH Health and saved logs, enter a timestamp and press **Enter** or choose **Go to time**. The viewer searches the whole capture and keeps the current page visible when no entry qualifies.
