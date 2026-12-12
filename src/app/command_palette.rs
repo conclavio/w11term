@@ -484,6 +484,10 @@ fn menu_rows(items: Vec<MenuItem>, profiles: bool, rows: &mut Vec<Row>) {
                     CommandId::Shortcut(Shortcut::FindProfile)
                 } else if profiles && key == "window-profile".into() {
                     CommandId::Shortcut(Shortcut::OpenProfileInNewWindow)
+                } else if profiles && key == "quick-connect".into() {
+                    CommandId::Shortcut(Shortcut::QuickConnect)
+                } else if profiles && key == "new-profile".into() {
+                    CommandId::Shortcut(Shortcut::NewProfile)
                 } else if profiles {
                     CommandId::Profile(label.clone())
                 } else {
@@ -494,11 +498,7 @@ fn menu_rows(items: Vec<MenuItem>, profiles: bool, rows: &mut Vec<Row>) {
                     continue;
                 }
                 let (label, chord) = match &id {
-                    CommandId::Profile(_)
-                        if key != "new-profile".into()
-                            && key != "quick-connect".into()
-                            && key != "lab".into() =>
-                    {
+                    CommandId::Profile(_) if key != "lab".into() => {
                         (format!("New tab with {label}"), String::new())
                     }
                     CommandId::Shortcut(Shortcut::Fullscreen) => {
@@ -3108,6 +3108,31 @@ mod tests {
         assert_eq!(rows[0].chord, "F13");
         assert_eq!(rows[1].id, CommandId::Profile(ssh));
         assert!(rows[1].chord.is_empty());
+    }
+
+    #[test]
+    fn ssh_draft_shortcuts_keep_their_titles_and_leave_saved_addresses_alone() {
+        for (key, title, shortcut) in [
+            ("new-profile", NEW_PROFILE, Shortcut::NewProfile),
+            (
+                "quick-connect",
+                quick_connect::LABEL,
+                Shortcut::QuickConnect,
+            ),
+        ] {
+            let label = format!("{title}    F17");
+            assert_eq!(profile_menu_shortcut(title), Some(shortcut));
+            assert_eq!(profile_menu_shortcut(&label), Some(shortcut));
+            assert_eq!(
+                profile_menu_shortcut(&format!("{title}    ops@host:22")),
+                None
+            );
+            let mut rows = Vec::new();
+            menu_rows(vec![MenuItem::item(key, label)], true, &mut rows);
+            assert_eq!(rows[0].id, CommandId::Shortcut(shortcut));
+            assert_eq!(rows[0].label, title);
+            assert_eq!(rows[0].chord, "F17");
+        }
     }
 
     #[test]

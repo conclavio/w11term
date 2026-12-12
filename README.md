@@ -192,7 +192,7 @@ Click the pencil beside a result or press **Ctrl+Enter** on the highlighted prof
 
 Hover over the copy icon beside the profile search field to check the selected SSH address. Click it or press **Ctrl+Shift+C** to copy `user@host:port` and keep searching. If the address changed on disk, the finder refreshes the result and leaves the clipboard alone. **Ctrl+C** still copies selected text in the search field.
 
-In **Settings → Keyboard**, assign shortcuts to **Find profile…**, **Open profile in new window…**, **Find profile to split right…** or **Find profile to split below…**. All four start unassigned. The split shortcuts work from a terminal pane. The tab and window shortcuts also work from Settings and other utility tabs.
+In **Settings → Keyboard**, assign shortcuts to **Quick connect…**, **New Profile…**, **Find profile…**, **Open profile in new window…**, **Find profile to split right…** or **Find profile to split below…**. All six start unassigned. The split shortcuts work from a terminal pane. The others also work from Settings and other utility tabs. Quick connect and New Profile open an editor without connecting or saving.
 
 Choose **+ → Open profile in new window…** or use the same command in the palette to start a fresh SSH login or local shell in another window. The new window uses the profile’s saved placement when available. Both windows appear in **Find window…**, and the source window keeps its tabs and sessions.
 

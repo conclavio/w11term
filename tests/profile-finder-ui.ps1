@@ -11,6 +11,8 @@ $appearance.shortcuts | Add-Member NoteProperty 'find_profile' 'F13'
 $appearance.shortcuts | Add-Member NoteProperty 'open_profile_in_new_window' 'F14'
 $appearance.shortcuts | Add-Member NoteProperty 'find_profile_split_right' 'F15'
 $appearance.shortcuts | Add-Member NoteProperty 'find_profile_split_below' 'F16'
+$appearance.shortcuts | Add-Member NoteProperty 'quick_connect' 'F17'
+$appearance.shortcuts | Add-Member NoteProperty 'new_profile' 'F18'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($appearance | ConvertTo-Json -Depth 8))
 $profiles = Join-Path $State 'profiles.json'
 $original = [IO.File]::ReadAllBytes($profiles)
@@ -21,6 +23,8 @@ $dot = ' ' + [char]0xb7 + ' '
 $findProfile = 'Find profile' + [char]0x2026 + '    F13'
 $findRight = 'Find profile to split right' + [char]0x2026 + '    F15'
 $findBelow = 'Find profile to split below' + [char]0x2026 + '    F16'
+$quickConnect = 'Quick connect' + [char]0x2026 + '    F17'
+$newProfile = 'New Profile' + [char]0x2026 + '    F18'
 $button = [System.Windows.Automation.ControlType]::Button
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
@@ -45,6 +49,9 @@ function Edit-SearchResult([string]$Name) {
         Find-Element "Edit $Name from profile search" $button -Visible
     })
 }
+function Cancel-Draft {
+    Invoke-Button (Wait-Until 'cancel the active SSH draft' { Find-Element 'Cancel' $button -Visible })
+}
 function Wait-Field([string]$Name, [string]$Expected) {
     Wait-Until "editor $Name shows '$Expected'" {
         $item = Find-Element $Name $edit
@@ -63,6 +70,32 @@ try {
     $initial = (Control @('list')).sessions[0]
     $origin = $initial.id
     $windowId = $initial.window_id
+    # Both shortcuts open editors. Opening a profile from a utility tab must
+    # leave its draft intact and must never implicitly connect or save.
+    Press-Key 0x80 # F17
+    (Wait-Field 'SSH destination' '').SetValue('ops@draft.example')
+    $null = Wait-Field 'SSH destination' 'ops@draft.example'
+    Press-Key 0x81 # F18
+    $null = Wait-Field 'Profile name' ''
+    $null = Wait-Field 'Host' ''
+    Cancel-Draft
+    $null = Wait-Field 'SSH destination' 'ops@draft.example'
+    Cancel-Draft
+    Wait-Focus $origin
+
+    Invoke-Button (Get-NativeMenuAction 'New tab' $newProfile)
+    $null = Wait-Field 'Profile name' ''
+    Cancel-Draft
+    Wait-Focus $origin
+    Run-Palette $quickConnect
+    $null = Wait-Field 'SSH destination' ''
+    Cancel-Draft
+    Wait-Focus $origin
+    if (@((Control @('list')).sessions).Count -ne 1) { throw 'A draft shortcut started a session' }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($profiles)) -cne [Convert]::ToBase64String($original)) {
+        throw 'Opening a draft changed the profile catalog'
+    }
+
     $field = Open-ProfileFinder
     $null = Wait-Until 'the initial profile list is paged' { Find-Element 'Next profiles' $button }
     $field.GetCurrentPattern($value).SetValue('no matches here')

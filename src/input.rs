@@ -271,6 +271,8 @@ pub enum Shortcut {
     FindWindow,
     FindWorkspace,
     FindProfile,
+    QuickConnect,
+    NewProfile,
     OpenProfileInNewWindow,
     FindProfileSplit(Axis),
     FindClosedTab,
@@ -2452,6 +2454,8 @@ impl From<Action> for Shortcut {
             Action::FindWindow => Self::FindWindow,
             Action::FindWorkspace => Self::FindWorkspace,
             Action::FindProfile => Self::FindProfile,
+            Action::QuickConnect => Self::QuickConnect,
+            Action::NewProfile => Self::NewProfile,
             Action::OpenProfileInNewWindow => Self::OpenProfileInNewWindow,
             Action::FindProfileSplitRight => Self::FindProfileSplit(Axis::Columns),
             Action::FindProfileSplitBelow => Self::FindProfileSplit(Axis::Rows),
@@ -2770,12 +2774,14 @@ mod tests {
     }
 
     #[test]
-    fn profile_shortcuts_route_enter_to_the_finder_before_the_editor_mounts() {
+    fn profile_shortcuts_open_once_and_only_finders_capture_enter() {
         let _scope = WindowScope::default().enter();
         let _keys = preserve_keyboard_state();
         unsafe { SetKeyboardState(&[0; 256]).unwrap() };
         let pane = Session::start(Source::Demo);
         for action in [
+            Action::QuickConnect,
+            Action::NewProfile,
             Action::FindProfile,
             Action::OpenProfileInNewWindow,
             Action::FindProfileSplitRight,
@@ -2797,6 +2803,12 @@ mod tests {
             assert!(state.handle(&find_key(WM_KEYDOWN, 0x71, 0x3c, false)));
             assert!(state.handle(&find_key(WM_KEYDOWN, 0x71, 0x3c, true)));
             assert!(state.handle(&find_key(WM_KEYUP, 0x71, 0x3c, false)));
+            if matches!(action, Action::QuickConnect | Action::NewProfile) {
+                assert!(state.picker.is_none());
+                assert_eq!(*actions.borrow(), [Shortcut::from(action)]);
+                assert!(input.try_recv().is_err());
+                continue;
+            }
             assert!(state.picker == Some(PickerStage::Profiles));
             assert!(state.handle(&find_key(WM_KEYDOWN, 0x0d, 0x1c, false)));
             assert!(state.handle(&find_key(WM_KEYUP, 0x0d, 0x1c, false)));

@@ -2016,6 +2016,8 @@ fn profile_menu_shortcut(label: &str) -> Option<Shortcut> {
         .filter(|(_, suffix)| suffix.parse::<w11term::shortcuts::Chord>().is_ok())
         .map_or(label, |(command, _)| command);
     match command {
+        quick_connect::LABEL => Some(Shortcut::QuickConnect),
+        NEW_PROFILE => Some(Shortcut::NewProfile),
         command_palette::FIND_PROFILE_LABEL => Some(Shortcut::FindProfile),
         command_palette::WINDOW_PROFILE_LABEL => Some(Shortcut::OpenProfileInNewWindow),
         _ => None,
@@ -4971,8 +4973,12 @@ impl TerminalApp {
         }
         menu.extend([
             MenuItem::separator("profiles-end"),
-            MenuItem::item("quick-connect", quick_connect::LABEL),
-            MenuItem::item("new-profile", NEW_PROFILE),
+            self.binding_menu(
+                "quick-connect",
+                quick_connect::LABEL,
+                KeyAction::QuickConnect,
+            ),
+            self.binding_menu("new-profile", NEW_PROFILE, KeyAction::NewProfile),
             MenuItem::item("lab", LAB),
         ]);
         menu
@@ -7746,6 +7752,8 @@ impl Component for TerminalApp {
                 }
                 Shortcut::FindWindow => self.open_window_picker(context),
                 Shortcut::FindWorkspace => self.open_workspace_search(context),
+                Shortcut::QuickConnect => self.open_quick_connect(context),
+                Shortcut::NewProfile => self.open_profile_draft(ProfileDraft::default(), context),
                 Shortcut::FindProfile => {
                     self.start_profile_search(command_palette::ProfileDestination::Tab, context)
                 }
@@ -7980,10 +7988,6 @@ impl Component for TerminalApp {
             Message::ProfileMenu(label) => {
                 if let Some(shortcut) = profile_menu_shortcut(&label) {
                     self.open_picker_from_menu(shortcut, context);
-                } else if label == NEW_PROFILE {
-                    self.open_profile_draft(ProfileDraft::default(), context);
-                } else if label == quick_connect::LABEL {
-                    self.open_quick_connect(context);
                 } else if label == LAB {
                     self.open(LAB.into(), Source::Demo, None, context);
                 } else if let Some((name, profile)) = self
