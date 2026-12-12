@@ -1027,6 +1027,12 @@ try {
             (Find-Element 'Close deployment evidence' $button -Visible)
     }
     Invoke-Button (Find-Element 'Close deployment evidence' $button -Visible)
+    # The history file may already contain this entry while the modal is still
+    # closing. Do not invoke controls on the underlying drawer during that time.
+    $null = Wait-Until 'return to Diagnostics after viewing the deployment ZIP' {
+        !(Find-Element 'Close deployment evidence' $button) -and
+            (Find-Element "Open saved diagnostic$ellipsis" $button -Visible)
+    }
     $recents = Join-Path $env:W11TERM_DATA_DIR 'recent-diagnostics.json'
     $null = Wait-Until 'the history stores validated files and the before/after pair' {
         $catalog = [IO.File]::ReadAllText($recents) | ConvertFrom-Json
@@ -1065,7 +1071,7 @@ try {
     $comparisonScroll = @{ scroll = $null }
     Invoke-Button (Wait-Until 'open the earlier and later ZIPs from Recent comparisons' {
         $row = Find-Element "Reopen comparison $pairCaption" $button
-        if ($row -and !$row.Current.IsOffscreen) { return $row }
+        if ($row -and $row.Current.IsEnabled -and !$row.Current.IsOffscreen) { return $row }
         Move-NativeControlIntoView $row $comparisonScroll
     })
     try {
