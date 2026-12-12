@@ -3,6 +3,7 @@ use crate::app::text_diff::{Difference, MergePlan, plan_file_merge};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    ffi::OsString,
     fs,
     io::{ErrorKind, Write},
     os::windows::fs::MetadataExt,
@@ -312,9 +313,9 @@ impl Recovery {
         })
     }
 
-    pub(super) fn open(self, text: &str) -> Result<PathBuf> {
+    pub(super) fn open(self, text: &str, line: Option<NonZeroUsize>) -> Result<PathBuf> {
         let (folder, path) = self.create(text, CopyFormat::Editor)?;
-        launch(&path)?;
+        launch(&path, line)?;
         if let Some(index) = &self.index
             && let Err(error) = index.publish(&self.record.target_sha256, folder.path())
         {
@@ -726,18 +727,34 @@ pub(super) fn reopen(path: PathBuf) -> Result<PathBuf> {
         "Use Edit copy to create a new version from the deployed snapshot"
     );
     w11term::sftp::local_preview_text(&path, &TransferCancel::default())?;
-    launch(&path)?;
+    launch(&path, None)?;
     Ok(path)
 }
 
-fn launch(path: &Path) -> Result<()> {
+fn launch_arguments(path: &Path, line: Option<NonZeroUsize>) -> Vec<OsString> {
+    let mut args = vec![OsString::from("--reuse-window")];
+    let mut file = path.as_os_str().to_owned();
+    if let Some(line) = line {
+        args.push(OsString::from("--goto"));
+        file.push(format!(":{line}"));
+    }
+    args.push(file);
+    args
+}
+
+fn launch(path: &Path, line: Option<NonZeroUsize>) -> Result<()> {
     ensure!(
         !is_workspace_copy(path),
         "Use Edit copy to save this older working copy as text before opening it in VS Code"
     );
+    let args = launch_arguments(path, line);
     #[cfg(feature = "ui-smoke")]
     if let Some(trace) = std::env::var_os("W11TERM_TEST_CODE_TRACE") {
-        std::fs::write(trace, path.to_str().context("Invalid working-copy path")?)?;
+        let target = args
+            .last()
+            .and_then(|file| file.to_str())
+            .context("Invalid working-copy path")?;
+        std::fs::write(trace, target)?;
         return Ok(());
     }
 
@@ -747,8 +764,7 @@ fn launch(path: &Path) -> Result<()> {
     );
     let code = code_executable().context("Could not find an installed VS Code Code.exe")?;
     std::process::Command::new(code)
-        .arg("--reuse-window")
-        .arg(path)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -821,6 +837,23 @@ mod tests {
         std::fs::write(&path, b"not\0text")?;
         assert!(recovery.read(&path, None).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn source_line_is_part_of_one_native_local_file_argument() {
+        let path = Path::new(r"C:\user files\work\雪 & debug.py");
+        assert_eq!(
+            launch_arguments(path, NonZeroUsize::new(42)),
+            [
+                "--reuse-window",
+                "--goto",
+                r"C:\user files\work\雪 & debug.py:42"
+            ]
+        );
+        assert_eq!(
+            launch_arguments(path, None),
+            ["--reuse-window", r"C:\user files\work\雪 & debug.py"]
+        );
     }
 
     #[test]

@@ -1230,7 +1230,10 @@ impl FileDrawer {
         Some((path, preview.dotfile_text()?.to_owned()))
     }
 
-    pub(super) fn take_preview_for_edit(&mut self, serial: u64) -> Option<(FileTarget, String)> {
+    pub(super) fn take_preview_for_edit(
+        &mut self,
+        serial: u64,
+    ) -> Option<(FileTarget, String, Option<NonZeroUsize>)> {
         let preview = self.preview.as_ref()?;
         if !self.open
             || preview.serial != serial
@@ -1245,7 +1248,14 @@ impl FileDrawer {
         else {
             unreachable!()
         };
-        Some((target, text))
+        // Use only locations resolved against these bytes. An out-of-range
+        // diagnostic or a search that no longer matches has no selected hit.
+        let line = preview
+            .text_match
+            .as_ref()
+            .and_then(|hits| hits.lines.get(hits.selected))
+            .and_then(|hit| NonZeroUsize::new(hit.line));
+        Some((target, text, line))
     }
     pub(super) fn begin_preview(
         &mut self,
@@ -2517,7 +2527,9 @@ mod tests {
             assert_eq!(preview.dotfile_text().is_none(), found);
             files.show_full_preview(serial, true);
             assert_eq!(files.preview.as_ref().unwrap().full_text, found);
-            assert_eq!(files.take_preview_for_edit(serial).unwrap().1, text);
+            let (_, original, source_line) = files.take_preview_for_edit(serial).unwrap();
+            assert_eq!(original, text);
+            assert_eq!(source_line, NonZeroUsize::new(number).filter(|_| found));
         }
     }
 
@@ -2559,7 +2571,10 @@ mod tests {
         assert_eq!(current(&files), 1);
         files.move_preview_match(serial, false);
         assert_eq!(current(&files), 0);
-        assert_eq!(files.take_preview_for_edit(serial).unwrap().1, text);
+        files.move_preview_match(serial, true);
+        let (_, original, source_line) = files.take_preview_for_edit(serial).unwrap();
+        assert_eq!(original, text);
+        assert_eq!(source_line, NonZeroUsize::new(4));
     }
 
     #[test]

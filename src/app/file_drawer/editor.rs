@@ -14,6 +14,7 @@ pub(super) struct Editor {
     parent: String,
     name: String,
     original: Option<String>,
+    source_line: Option<NonZeroUsize>,
     peer: Option<BookmarkPeer>,
     draft: TextDraft,
     open: bool,
@@ -100,6 +101,11 @@ impl Save {
 }
 
 impl Editor {
+    fn working_copy_line(&self, text: &str) -> Option<NonZeroUsize> {
+        self.source_line
+            .filter(|_| self.original.as_deref() == Some(text))
+    }
+
     pub(super) fn is_open(&self) -> bool {
         self.open
     }
@@ -223,6 +229,7 @@ impl Editor {
         // review must still compare the merged draft with the refreshed file.
         self.return_to_edit();
         self.original = Some(current);
+        self.source_line = None;
         self.draft = review.draft.clone();
         if self.open {
             self.status = "Refreshed the remote file and merged the draft.".into();
@@ -677,11 +684,15 @@ impl FileDrawer {
         if self.editor.is_some() {
             return;
         }
-        let Some((target, original)) = self.take_preview_for_edit(serial) else {
+        let Some((target, original, source_line)) = self.take_preview_for_edit(serial) else {
             return;
         };
         let (parent, name) = target.into_location();
         self.open_editor(parent, name, Some(original), peer);
+        self.editor
+            .as_mut()
+            .expect("opened the SSH editor")
+            .source_line = source_line;
     }
 
     pub(super) fn can_start_new_editor(&self, revision: u64) -> bool {
@@ -736,6 +747,7 @@ impl FileDrawer {
             name,
             draft,
             original,
+            source_line: None,
             peer,
             open: true,
             mode: Mode::Edit,
@@ -999,7 +1011,8 @@ impl FileDrawer {
             {
                 let recovery = editor.recovery(session, original);
                 let text = editor.draft.contents();
-                Box::new(move || recovery?.open(&text).map(vscode::Update::Opened))
+                let line = editor.working_copy_line(&text);
+                Box::new(move || recovery?.open(&text, line).map(vscode::Update::Opened))
             }
             Action::RecoverCode
                 if matches!(editor.mode, Mode::Edit) && editor.generation == self.generation =>
@@ -1446,6 +1459,25 @@ mod tests {
         let serial = files.editor.as_ref().unwrap().serial;
         files.editor_action(serial, Action::Mounted);
         (files, serial)
+    }
+
+    #[test]
+    fn source_jump_requires_the_previewed_bytes_and_expires_on_refresh() {
+        let (mut files, _) = opened();
+        let editor = files.editor.as_mut().unwrap();
+        assert_eq!(editor.working_copy_line(ORIGINAL), None);
+        editor.source_line = NonZeroUsize::new(2);
+        assert_eq!(
+            editor.working_copy_line(&editor.draft.contents()),
+            editor.source_line
+        );
+        assert_eq!(editor.working_copy_line("different\ntext"), None);
+        let text = "new\nremote";
+        editor.accept_refresh(
+            text.into(),
+            Arc::new(vscode::Review::snapshot(text, text).unwrap()),
+        );
+        assert_eq!(editor.working_copy_line(text), None);
     }
 
     #[test]

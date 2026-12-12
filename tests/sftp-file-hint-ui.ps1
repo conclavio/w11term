@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_TEST_CODE_TRACE = Join-Path $State 'code-trace'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"keyboard_hints":"F8","command_palette":"F7"}}')
 $profiles = Join-Path $State 'profiles.json'
 $button = [System.Windows.Automation.ControlType]::Button
@@ -68,15 +69,6 @@ try {
     Select-FileHint 0x42 'Enter copy*P preview image*src/chart.PNG'
     Press-Key 0x50 # P
     Check-Chart
-    Select-FileHint 0x43 'Enter copy*P preview text*L open log at line 4*src/task runner.py'
-    Press-Key 0x50 # P
-    $null = Wait-Until 'preview the line from the Python traceback' {
-        (Find-Element 'Source line 4') -and
-            (Find-Element 'check_status()').Current.AutomationId -eq 'sftp-preview-match-line'
-    }
-    Invoke-Button (Find-Element 'Close preview' $button)
-    $null = Wait-Until 'close the Python preview' { !(Find-Element 'Close preview' $button) }
-    Close-FileDrawer
     Run-PaletteAfterDialog ('Preview SFTP file' + [char]0x2026)
     $value = [System.Windows.Automation.ValuePattern]::Pattern
     $line = Wait-Until 'line number for a plain text file' { Find-Element 'Open at line' }
@@ -87,6 +79,30 @@ try {
         if ($open -and $open.Current.IsEnabled -and !(Find-Element 'Open at line')) { $open }
     })
     Check-Chart
+    Select-FileHint 0x43 'Enter copy*P preview text*L open log at line 4*src/task runner.py'
+    Press-Key 0x50 # P
+    $null = Wait-Until 'preview the line from the Python traceback' {
+        (Find-Element 'Source line 4') -and
+            (Find-Element 'check_status()').Current.AutomationId -eq 'sftp-preview-match-line'
+    }
+    Invoke-Button (Find-Element 'Edit' $button)
+    $launch = Wait-Until 'open the captured source in VS Code' {
+        $open = Find-Element 'Open in VS Code' $button
+        if ($open -and $open.Current.IsEnabled) { $open }
+    }
+    if (Test-Path -LiteralPath $env:W11TERM_TEST_CODE_TRACE) { throw 'Preview started the editor automatically' }
+    Invoke-Button $launch
+    $copy = Wait-Until 'pass a local working copy and source line 4 to VS Code' {
+        if (![IO.File]::Exists($env:W11TERM_TEST_CODE_TRACE)) { return }
+        $arg = [IO.File]::ReadAllText($env:W11TERM_TEST_CODE_TRACE)
+        if ($arg.EndsWith('task runner.py:4')) { $arg.Substring(0, $arg.Length - 2) }
+    }
+    if ([IO.File]::ReadAllText($copy) -cne "# task`n`n# check`ncheck_status()`n") {
+        throw 'The local working copy did not preserve the complete source'
+    }
+    Invoke-Button (Wait-Until 'close the external editor' {
+        if (Find-Element 'Review saved changes' $button) { Find-Element 'Close editor' $button }
+    })
     $current = (Control @('list')).sessions | Where-Object id -eq $pane.id
     if (!$current.active -or $current.connection_generation -ne $pane.connection_generation) {
         throw 'Preview replaced the selected SSH connection'
