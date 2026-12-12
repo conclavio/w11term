@@ -51,6 +51,27 @@ pub struct WatchPair {
     policy: policy::State,
 }
 
+// Short filtered lists sit below a variable-height policy summary. Mount all
+// their actions so keyboard and accessibility navigation can reach them even
+// when the viewport still reflects the previous filter.
+const INLINE_HOSTS: usize = 8;
+
+fn host_rows(revision: u64, rows: Arc<[usize]>, render: impl Fn(usize) -> View + 'static) -> View {
+    if rows.len() <= INLINE_HOSTS {
+        return StackPanel::new()
+            .keyed_children(rows.iter().map(|&host| KeyedView::new(host, render(host))));
+    }
+    let keys = Arc::clone(&rows);
+    ItemsRepeater::new()
+        .virtual_source(VirtualSource::new(
+            revision,
+            rows.len(),
+            move |index| keys[index],
+            move |index| render(rows[index]),
+        ))
+        .into()
+}
+
 impl WatchPair {
     pub(super) fn new(comparison: WatchComparison) -> Self {
         let rows = (0..comparison.hosts().len()).collect();
@@ -229,8 +250,6 @@ impl WatchPair {
         let repeat = inspect::repeat_menu(&comparison, visit, enabled && export_idle, &sender);
         let inspect_visit = visit.clone();
         let show_peaks = self.show_peaks;
-        let rows = Arc::clone(&self.rows);
-        let keys = Arc::clone(&self.rows);
         StackPanel::new().spacing(8.0).children((
             archive,
             caption(&format!("{before} · {before_file}")),
@@ -246,12 +265,10 @@ impl WatchPair {
             caption(&comparison.repeat_gate().caption()),
             caption(&comparison.regression_gate().caption()),
             self.host_filters(visit, ctx),
-            ItemsRepeater::new().virtual_source(VirtualSource::new(
+            host_rows(
                 self.rows_revision,
-                rows.len(),
-                move |index| keys[index],
-                move |index| {
-                    let host_index = rows[index];
+                Arc::clone(&self.rows),
+                move |host_index| {
                     let host = &comparison.hosts()[host_index];
                     let [before, after] = host.captions();
                     let title = host.title();
@@ -322,7 +339,7 @@ impl WatchPair {
                             peaks,
                         ))
                 },
-            )),
+            ),
         ))
     }
 
@@ -414,5 +431,28 @@ impl WatchPair {
                 View::empty()
             },
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn small_results_mount_original_hosts_in_filter_order_but_large_fleets_stay_lazy() {
+        let mounted = Rc::new(RefCell::new(Vec::new()));
+        let build = |rows: Vec<usize>| {
+            let log = Rc::clone(&mounted);
+            let _view = host_rows(3, rows.into(), move |host| {
+                log.borrow_mut().push(host);
+                View::empty()
+            });
+            mounted.take()
+        };
+        assert_eq!(build(vec![31, 5, 8]), [31, 5, 8]);
+        assert!(build(vec![]).is_empty());
+        assert_eq!(build((0..INLINE_HOSTS).collect()).len(), INLINE_HOSTS);
+        assert!(build((0..=INLINE_HOSTS).collect()).is_empty());
     }
 }

@@ -88,71 +88,41 @@ function Set-WatchComparisonOption([string]$Name, [bool]$Enabled) {
 
 function Wait-WatchComparisonHosts([string]$Stage, [int]$Total, [string[]]$Titles) {
     $countLabel = "Showing $($Titles.Count) of $Total hosts"
-    $scope = [System.Windows.Automation.TreeScope]::Descendants
-    $visibleButtons = [System.Windows.Automation.AndCondition]::new(
-        [System.Windows.Automation.PropertyCondition]::new(
-            [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button),
-        [System.Windows.Automation.PropertyCondition]::new(
-            [System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false))
-    $actions = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
-    foreach ($title in $Titles) { $actions.Add("Compare watch history for $title", $title) }
-    $scan = @{
-        panel = $null
-        seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-        direction = -1
-        target = 100.0
-        position = 'not measured'
-        visits = 0
-    }
-    $probe = {
+    # Short results must expose the entire filtered list in one accessibility
+    # tree, including the actions below the fold. Then visit each actual row.
+    $prefix = 'Compare watch history for '
+    $buttons = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+    $null = Wait-Until $Stage {
         try {
-            $count = Find-Element $countLabel $text
-            if (!$count) { return }
-            # The virtual host rows are the last content, below a tall policy summary.
-            # Jump straight there, then let WinUI arrange the viewport before probing it.
-            if (!$scan.panel) {
-                $scan.panel = Find-NativeVerticalScroll $count
-                if ($scan.panel) {
-                    $scan.panel.SetScrollPercent(-1, $scan.target)
-                    return
-                }
-            }
-            # Read one viewport at a time. Looking up each absent row separately
-            # also searches every flyout and can miss an entire scroll transition.
+            if (!(Find-Element $countLabel $text)) { return }
             $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-            foreach ($item in $root.FindAll($scope, $visibleButtons)) {
-                $name = $item.Current.Name
-                if ($actions.ContainsKey($name)) {
-                    $null = $scan.seen.Add($actions[$name])
+            $shown = @(
+                foreach ($item in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons)) {
+                    $name = $item.Current.Name
+                    if ($name.StartsWith($prefix, [StringComparison]::Ordinal)) { $name.Substring($prefix.Length) }
                 }
-            }
-            if ($scan.seen.Count -eq $Titles.Count) {
-                if ($scan.panel) { $scan.panel.SetScrollPercent(-1, 0) }
-                return $true
-            }
-            if (!$scan.panel) { return }
-            $current = $scan.panel.Current
-            $scan.position = $current.VerticalScrollPercent
-            # Take two readings at each stop. Advance from the requested target
-            # so an intermediate animation position cannot keep us on one row.
-            if (++$scan.visits -lt 2) { return }
-            $scan.visits = 0
-            if ($scan.target -ge 100) { $scan.direction = -1 }
-            if ($scan.target -le 0) { $scan.direction = 1 }
-            $step = $scan.direction * [Math]::Max(1.0, $current.VerticalViewSize / 2.0)
-            $scan.target = [Math]::Min(100.0, [Math]::Max(0.0, $scan.target + $step))
-            $scan.panel.SetScrollPercent(-1, $scan.target)
+            )
+            $shown.Count -eq $Titles.Count -and !($Titles | Where-Object { $shown -cnotcontains $_ })
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
-            $scan.panel = $null
         }
     }
-    try {
-        $null = Wait-Until $Stage $probe
-    } catch {
-        $missing = @($Titles | Where-Object { !$scan.seen.Contains($_) })
-        throw "$_ Expected '$countLabel'. Did not see $($missing -join ', '). Last scroll position was $($scan.position), target $($scan.target)."
+    foreach ($title in $Titles) {
+        $search = @{ scroll = $null }
+        $null = Wait-Until "$Stage, scroll to $title" {
+            try {
+                $row = Find-Element "$prefix$title" $button
+                if ($row -and $row.Current.IsEnabled -and !$row.Current.IsOffscreen) { return $true }
+                Move-NativeControlIntoView $row $search
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+                $search.scroll = $null
+            }
+        }
     }
+    $panel = Find-NativeVerticalScroll (Find-Element $countLabel $text)
+    if ($panel) { $panel.SetScrollPercent(-1, 0) }
 }
 
 function Save-WatchJournalComparison([string]$File, [switch]$SourceWatches) {
