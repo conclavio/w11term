@@ -1460,21 +1460,6 @@ impl TerminalApp {
         tab.files.can_show_recent_copies().then_some(origin)
     }
 
-    pub(in crate::app) fn can_show_offline_file_dialog(&self) -> bool {
-        self.offline_copies.is_none()
-            && self.saved_file_comparison.is_none()
-            && self.saved_folder_comparison.is_none()
-            && self.title_editor.is_none()
-            && self.disconnect_review.is_none()
-            && !self.clipboard.is_open()
-            && !matches!(
-                self.tabs.active().map(|tab| &tab.page),
-                Some(Page::Terminal(tab)) if tab.files.entry_dialog_open()
-                    || tab.session.frames.load().prompt.is_some()
-                    || tab.session.prompts.current().is_some()
-            )
-    }
-
     pub(in crate::app) fn offline_sftp_copies_action(
         &mut self,
         action: Action,
@@ -1482,7 +1467,7 @@ impl TerminalApp {
     ) {
         match action {
             Action::Show => {
-                if self.can_show_offline_file_dialog() {
+                if self.can_open_window_dialog() {
                     self.keyboard.set_modal(true);
                     show_panel(
                         &mut self.offline_copies,

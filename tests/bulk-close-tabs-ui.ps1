@@ -69,6 +69,53 @@ try {
         throw 'Close other tabs replaced the selected PowerShell shell'
     }
     Send-Remote $ssh 'after/'
+
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $select = [System.Windows.Automation.SelectionItemPattern]::Pattern
+    $catalog = [IO.File]::ReadAllText($profiles)
+    Invoke-Button (Get-NativeMenuAction 'New tab' ('New Profile' + [char]0x2026))
+    $name = Wait-Until 'new SSH profile editor' { Find-Element 'Profile name' $edit }
+    $name.GetCurrentPattern($value).SetValue('Unfinished profile')
+    $title = 'New ' + [char]0xb7 + ' Unfinished profile'
+    $null = Wait-Until 'draft named' {
+        Find-Element $title $tab
+    }
+    Press-Key 0x78
+    Wait-Focus $reopened
+    Run-Palette 'Settings'
+    $null = Wait-Until 'Settings next to the profile editor' { Find-Element 'Settings' $tab }
+    Press-Key 0x78
+    Wait-Focus $reopened
+    Run-Palette 'Close other tabs'
+    $null = Wait-Until 'review includes two tabs' { Find-Element 'Close 2 tabs' $button }
+    Invoke-Button (Wait-Until 'cancel the close' { Find-Element 'Cancel' $button -Visible })
+    $null = Wait-Until 'cancel keeps both tabs' {
+        !(Find-Element 'Close 2 tabs' $button) -and (Find-Element 'Settings' $tab) -and
+            (Find-Element $title $tab)
+    }
+    Run-PaletteAfterDialog 'Close tabs to the right'
+    Invoke-Button (Wait-Until 'keep only the editor' { Find-Element 'Keep editors' $button -Visible })
+    $draft = Wait-Until 'only Settings closed' {
+        if (!(Find-Element 'Settings' $tab)) { Find-Element $title $tab }
+    }
+    Wait-Focus $reopened
+    $draft.GetCurrentPattern($select).Select()
+    $null = Wait-Until 'unfinished profile name survived' {
+        $field = Find-Element 'Profile name' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'Unfinished profile'
+    }
+    Press-Key 0x78
+    Wait-Focus $reopened
+    Run-Palette 'Close other tabs'
+    Invoke-Button (Wait-Until 'explicitly discard the editor' { Find-Element 'Close 1 tab' $button -Visible })
+    $null = Wait-Until 'discarded the profile' { !(Find-Element $title $tab) }
+    Wait-Focus $reopened
+    if ([IO.File]::ReadAllText($profiles) -cne $catalog) { throw 'Closing the draft saved a profile' }
+    $live = @(Sessions)
+    if ($live.Count -ne 2 -or !($live | Where-Object { $_.id -eq $ssh -and $_.connection_generation -eq $original.connection_generation })) {
+        throw 'Closing the profile disturbed a live session'
+    }
 } finally {
     Close-FixtureApp $app
 }

@@ -104,6 +104,102 @@ impl Offer {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Editor {
+    Profile,
+    QuickConnect,
+}
+
+pub struct Review {
+    offer: Offer,
+    editors: Vec<(TabId, Editor)>,
+}
+
+impl Offer {
+    // Profile forms can have unfinished sub-editors even if the outer fields
+    // still match the saved profile. Keep only identities, never draft values.
+    fn editors(&self, tabs: &Tabs<AppTab>) -> Vec<(TabId, Editor)> {
+        tabs.entries()
+            .iter()
+            .filter_map(|tab| {
+                let editor = match tab.value.page {
+                    Page::NewProfile(_) | Page::LocalProfile(_) => Editor::Profile,
+                    Page::QuickConnect(_) => Editor::QuickConnect,
+                    _ => return None,
+                };
+                let group = tab.group_id();
+                self.targets.contains(&group).then_some((group, editor))
+            })
+            .collect()
+    }
+}
+
+fn count_label(count: usize, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+impl Review {
+    fn dialog_detail(&self) -> String {
+        let profiles = self
+            .editors
+            .iter()
+            .filter(|(_, kind)| *kind == Editor::Profile)
+            .count();
+        let quick = self.editors.len() - profiles;
+        let names = [(profiles, "profile editor"), (quick, "Quick Connect form")]
+            .into_iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, name)| count_label(n, name))
+            .collect::<Vec<_>>()
+            .join(" and ");
+        let mut detail = format!("This will close {names}. Unsaved changes will be lost.");
+        let others = self.offer.targets.len() - self.editors.len();
+        if others != 0 {
+            detail.push_str(&format!(
+                " Choose Keep editors to close only the remaining {}.",
+                count_label(others, "tab")
+            ));
+        }
+        detail
+    }
+
+    pub(super) fn dialog(self: &Arc<Self>, context: &ViewContext<TerminalApp>) -> View {
+        let review = self.clone();
+        let count = count_label(self.offer.targets.len(), "tab");
+        let mut dialog = ContentDialog::new()
+            .title(format!("Close {count}?"))
+            .secondary_button_text(format!("Close {count}"))
+            .close_button_text("Cancel")
+            .is_open(true)
+            .on_closed(
+                context.callback(move |result| Message::BulkCloseReviewed(review.clone(), result)),
+            );
+        if self.editors.len() < self.offer.targets.len() {
+            dialog = dialog.primary_button_text("Keep editors");
+        }
+        dialog.content(
+            TextBlock::new()
+                .text(self.dialog_detail())
+                .text_wrapping(TextWrapping::Wrap),
+        )
+    }
+
+    fn accepted(&self, tabs: &Tabs<AppTab>, result: ContentDialogResult) -> Option<Offer> {
+        if !self.offer.still_matches(tabs) || self.offer.editors(tabs) != self.editors {
+            return None;
+        }
+        let mut offer = self.offer.clone();
+        match result {
+            ContentDialogResult::Primary => offer
+                .targets
+                .retain(|id| !self.editors.iter().any(|(group, _)| group == id)),
+            ContentDialogResult::Secondary => {}
+            _ => return None,
+        }
+        (!offer.targets.is_empty()).then_some(offer)
+    }
+}
+
 impl TerminalApp {
     pub(super) fn bulk_close_offer(&self, scope: Scope) -> Option<Offer> {
         Offer::capture(&self.tabs, scope)
@@ -111,9 +207,43 @@ impl TerminalApp {
 
     pub(super) fn close_tabs_from_offer(&mut self, offer: Offer, context: &ComponentContext<Self>) {
         // An open menu may outlive its selection or a change to the tab strip.
-        if !offer.still_matches(&self.tabs) {
+        if !offer.still_matches(&self.tabs) || !self.can_open_window_dialog() {
             return;
         }
+        let editors = offer.editors(&self.tabs);
+        if !editors.is_empty() {
+            self.bulk_close_review = Some(Arc::new(Review { offer, editors }));
+            self.keyboard.set_modal(true);
+            return;
+        }
+        self.close_offered_tabs(offer, context);
+    }
+
+    pub(super) fn finish_bulk_close(
+        &mut self,
+        review: Arc<Review>,
+        result: ContentDialogResult,
+        context: &ComponentContext<Self>,
+    ) {
+        if self
+            .bulk_close_review
+            .take_if(|open| Arc::ptr_eq(open, &review))
+            .is_none()
+        {
+            return;
+        }
+        self.keyboard.set_modal(false);
+        if let Some(id) = self.tabs.active_id() {
+            self.connection_ui(id);
+        }
+        if self.can_open_window_dialog()
+            && let Some(offer) = review.accepted(&self.tabs, result)
+        {
+            self.close_offered_tabs(offer, context);
+        }
+    }
+
+    fn close_offered_tabs(&mut self, offer: Offer, context: &ComponentContext<Self>) {
         let headers = self.tabs.headers();
         let entries: Vec<_> = headers
             .iter()
@@ -140,6 +270,82 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tab(page: Page) -> AppTab {
+        AppTab {
+            page,
+            label: String::new(),
+        }
+    }
+
+    #[test]
+    fn review_counts_only_targeted_editors_and_keeps_them_out_of_partial_closes() {
+        let mut tabs = Tabs::default();
+        let pin = tabs.insert(tab(Page::LocalProfile(Default::default())));
+        tabs.set_group_pinned(pin, true);
+        let anchor = tabs.insert(tab(Page::QuickConnect(Default::default())));
+        let ssh = tabs.insert(tab(Page::NewProfile(Default::default())));
+        let settings = tabs.insert(tab(Page::Settings(None)));
+        let local = tabs.insert(tab(Page::LocalProfile(Default::default())));
+        let quick = tabs.insert(tab(Page::QuickConnect(Default::default())));
+        tabs.select(anchor);
+        let offer = Offer::capture(&tabs, Scope::Other).unwrap();
+        let review = Review {
+            editors: offer.editors(&tabs),
+            offer,
+        };
+        assert!(
+            review
+                .dialog_detail()
+                .contains("2 profile editors and 1 Quick Connect form")
+        );
+        assert_eq!(
+            review
+                .accepted(&tabs, ContentDialogResult::Primary)
+                .unwrap()
+                .targets,
+            [settings]
+        );
+        assert_eq!(
+            review
+                .accepted(&tabs, ContentDialogResult::Secondary)
+                .unwrap()
+                .targets,
+            [ssh, settings, local, quick]
+        );
+        assert!(review.accepted(&tabs, ContentDialogResult::None).is_none());
+        tabs.set_group_pinned(local, true);
+        assert!(
+            review
+                .accepted(&tabs, ContentDialogResult::Secondary)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn an_editor_that_changes_kind_invalidates_the_review_even_with_the_same_tab_id() {
+        let mut tabs = Tabs::default();
+        let anchor = tabs.insert(tab(Page::Settings(None)));
+        let id = tabs.insert(tab(Page::QuickConnect(Default::default())));
+        let offer =
+            Offer::from_header(&strip_order(&tabs, &tabs.headers()), anchor, Scope::Right).unwrap();
+        let review = Review {
+            editors: offer.editors(&tabs),
+            offer,
+        };
+        assert!(
+            review
+                .accepted(&tabs, ContentDialogResult::Primary)
+                .is_none()
+        );
+        assert!(!review.dialog_detail().contains("Keep editors"));
+        tabs.get_mut(id).unwrap().page = Page::NewProfile(Default::default());
+        assert!(
+            review
+                .accepted(&tabs, ContentDialogResult::Secondary)
+                .is_none()
+        );
+    }
 
     #[test]
     fn scope_follows_strip_order_and_skips_pins_and_the_selected_tab() {

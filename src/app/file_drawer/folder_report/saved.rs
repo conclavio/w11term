@@ -292,7 +292,7 @@ impl TerminalApp {
         reference: Arc<FolderInventory>,
         context: &ComponentContext<Self>,
     ) {
-        if !self.can_show_offline_file_dialog() {
+        if !self.can_open_window_dialog() {
             return;
         }
         let mut panel = Panel::new(context);
@@ -444,7 +444,7 @@ impl TerminalApp {
         load: impl FnOnce() -> Result<Option<LoadedReport>> + Send + 'static,
         context: &ComponentContext<Self>,
     ) {
-        if !self.can_show_offline_file_dialog() {
+        if !self.can_open_window_dialog() {
             return;
         }
         let panel = Panel::new(context);

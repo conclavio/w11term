@@ -118,7 +118,7 @@ impl TerminalApp {
         context: &ComponentContext<Self>,
     ) {
         match action {
-            Action::Open if self.can_show_offline_file_dialog() => {
+            Action::Open if self.can_open_window_dialog() => {
                 let ticket = Arc::new(());
                 self.saved_file_comparison = Some(Panel {
                     ticket: ticket.clone(),

@@ -1609,6 +1609,7 @@ pub struct TerminalApp {
     remote_text_reveal: Option<u64>,
     title_editor: Option<tab_title::Editor>,
     disconnect_review: Option<Arc<disconnect_ssh::Review>>,
+    bulk_close_review: Option<Arc<bulk_tab_close::Review>>,
     offline_copies: Option<file_drawer::recent_copies::Panel>,
     saved_file_comparison: Option<file_drawer::comparison_archive::Panel>,
     saved_folder_comparison: Option<file_drawer::folder_report::saved::Panel>,
@@ -1750,6 +1751,7 @@ pub enum Message {
     TabHeaderMenu(TabId, String),
     SetTabColor(TabId, Option<TabColor>),
     CloseTabs(bulk_tab_close::Offer),
+    BulkCloseReviewed(Arc<bulk_tab_close::Review>, ContentDialogResult),
     WindowTick,
     WindowTargetsChanged,
     WindowSearchChanged,
@@ -2062,6 +2064,28 @@ impl TerminalApp {
             Message::WatchRejected,
         ));
     }
+    fn can_open_window_dialog(&self) -> bool {
+        self.offline_copies.is_none()
+            && self.saved_file_comparison.is_none()
+            && self.saved_folder_comparison.is_none()
+            && self.title_editor.is_none()
+            && self.disconnect_review.is_none()
+            && self.bulk_close_review.is_none()
+            && !self.clipboard.is_open()
+            && match self.tabs.active().map(|tab| &tab.page) {
+                Some(Page::Terminal(tab)) => {
+                    !tab.files.entry_dialog_open()
+                        && tab.session.frames.load().prompt.is_none()
+                        && tab.session.prompts.current().is_none()
+                }
+                Some(Page::NewProfile(draft)) => !draft
+                    .testing
+                    .as_ref()
+                    .is_some_and(|test| test.prompt.is_some()),
+                _ => true,
+            }
+    }
+
     fn connection_ui(&mut self, id: TabId) {
         let active = self.tabs.active_id() == Some(id);
         let health_has_filter = self.health.has_inventory_filter(self);
@@ -2113,6 +2137,7 @@ impl TerminalApp {
             self.title_editor = None;
             self.disconnect_review = None;
             if active {
+                self.bulk_close_review = None;
                 self.offline_copies = None;
                 self.saved_file_comparison = None;
                 self.saved_folder_comparison = None;
@@ -2139,6 +2164,7 @@ impl TerminalApp {
             prompt_id.is_some()
                 || self.title_editor.is_some()
                 || self.disconnect_review.is_some()
+                || self.bulk_close_review.is_some()
                 || editing_files
                 || self.offline_copies.is_some()
                 || self.saved_file_comparison.is_some()
@@ -3500,6 +3526,7 @@ impl TerminalApp {
         self.watch_forward_panel(context);
         self.title_editor = None;
         self.disconnect_review = None;
+        self.bulk_close_review = None;
         self.cancel_inactive_entry_dialog();
         self.close_copy_mode();
         self.close_hints();
@@ -6023,6 +6050,7 @@ impl Component for TerminalApp {
             remote_text_reveal: None,
             title_editor: None,
             disconnect_review: None,
+            bulk_close_review: None,
             offline_copies: None,
             saved_file_comparison: None,
             saved_folder_comparison: None,
@@ -6420,6 +6448,9 @@ impl Component for TerminalApp {
                 }
             }
             Message::CloseTabs(offer) => self.close_tabs_from_offer(offer, context),
+            Message::BulkCloseReviewed(review, result) => {
+                self.finish_bulk_close(review, result, context)
+            }
             Message::WindowTick => self.window_tick(context),
             Message::WindowTargetsChanged => {
                 self.refresh_open_commands();
@@ -8583,10 +8614,14 @@ impl Component for TerminalApp {
                 }
             }
             Message::ProfileTestChanged(id) => {
+                let active = self.tabs.active_id() == Some(id);
                 if let Some(Page::NewProfile(draft)) = self.tabs.get_mut(id).map(|t| &mut t.page)
                     && let Some(test) = &mut draft.testing
                 {
                     test.sync();
+                    if active && test.prompt.is_some() && self.bulk_close_review.take().is_some() {
+                        self.keyboard.set_modal(false);
+                    }
                 }
                 self.refresh_open_commands();
             }
@@ -8809,6 +8844,7 @@ impl Component for TerminalApp {
             && self.hints.borrow().is_none()
             && self.title_editor.is_none()
             && self.disconnect_review.is_none()
+            && self.bulk_close_review.is_none()
             && !self.clipboard.is_open()
             && let (Some(parent), Some(bounds)) = (crate::input::window(), self.focused_pane_rect())
         {
@@ -9054,6 +9090,9 @@ impl Component for TerminalApp {
         if let Some(dialog) = self.disconnect_dialog(context) {
             views.push(KeyedView::new("disconnect-ssh-shell", dialog));
         }
+        if let Some(review) = &self.bulk_close_review {
+            views.push(KeyedView::new("bulk-close-review", review.dialog(context)));
+        }
         if let Some(dialog) = self.paste_dialog(context) {
             views.push(dialog);
         }
@@ -9076,6 +9115,7 @@ impl Component for TerminalApp {
         }) = self.tabs.active()
             && self.title_editor.is_none()
             && self.disconnect_review.is_none()
+            && self.bulk_close_review.is_none()
             && tab.session.frames.load().prompt.is_none()
             && let Source::Ssh(ssh) = &tab.source
             && let Some(dialog) = tab.files.entry_dialog(
