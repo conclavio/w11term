@@ -1908,6 +1908,8 @@ Programs using xterm's `modifyOtherKeys` can select levels 0–3 with `CSI > 4 ;
 
 Game mode suppresses held-key repeats while preserving the initial press and final release. Normal terminal mode sends negotiated kitty repeat event type 2 and release type 3. The More menu toggles game mode and mute for the active saved profile. **F11** or the More menu toggles borderless fullscreen. Normal window size and position are remembered per profile in `%LOCALAPPDATA%\w11term\windows.json`, clamped to the current monitor on restore. Explicit launch `--cols`/`--rows` takes precedence. The status bar displays columns × rows throughout resizing.
 
+To keep the same window on your desktop as you move between hosts, turn off **Settings → Interaction → Restore window size and position on tab switch**. New tabs and tab switches then keep the window’s current bounds. Opening a new window still restores its launch profile. w11term continues saving each profile’s last placement when you leave it or close the window.
+
 Alternate-screen wheel-to-arrow compatibility is disabled by default in game mode.
 `player.alternate_scroll` defaults to `null` (follow game mode); set it to `true` or
 `false` to override that policy. The connect form and More menu expose this setting.

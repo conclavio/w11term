@@ -461,6 +461,14 @@ fn interaction<'a>(
             options.tab_sidebar,
         ),
         (
+            ctx.callback(|value| {
+                Message::Interaction(InteractionField::RestoreWindowOnTabSwitch, value)
+            }),
+            "Restore window size and position on tab switch",
+            "profile placement host move resize geometry keep fixed grid tabs",
+            options.restore_window_on_tab_switch,
+        ),
+        (
             ctx.callback(|value| Message::Interaction(InteractionField::FailedCommandMarks, value)),
             "Mark failed commands on the scrollbar",
             "shell history exit status",

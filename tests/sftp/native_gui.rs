@@ -2839,6 +2839,17 @@ async fn native_title_tools_follow_the_active_ssh_and_powershell_panes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "switches between differently sized SSH and PowerShell profiles and checks launch placement"]
+async fn native_window_placement_can_stay_fixed_across_profile_switches() {
+    let (Source::Ssh(ssh), _remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("tab-placement-ui.ps1", &ssh, state.path());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "checks the optional tab sidebar, keyboard focus and narrow-window fallback"]
 async fn native_tab_sidebar_keeps_ssh_and_local_sessions_in_sync_with_the_strip() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {

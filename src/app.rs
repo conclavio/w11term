@@ -449,6 +449,7 @@ pub enum InteractionField {
     VisualBell,
     ApplicationTabTitles,
     TabSidebar,
+    RestoreWindowOnTabSwitch,
     FailedCommandMarks,
     StickyCommandContext,
     CopyOnSelect,
@@ -1785,7 +1786,7 @@ pub enum Message {
     DividerEnd(u64, Vec<bool>),
     DeviceAction(bool),
     DeviceDone(TabId, bool, Result<String, String>),
-    RestoreWindow,
+    RestoreWindow(Option<TabId>),
     TogglePlayer(String),
     ControlIdle,
     WatchRejected,
@@ -3536,7 +3537,14 @@ impl TerminalApp {
                 let _ = self.windows.borrow_mut().remember(&previous);
             }
             self.window_profile = profile;
-            if group_changed {
+            if group_changed
+                && self
+                    .appearance
+                    .read()
+                    .unwrap()
+                    .interaction
+                    .restore_window_on_tab_switch
+            {
                 self.restore_window();
             }
         }
@@ -6825,8 +6833,11 @@ impl Component for TerminalApp {
                     }
                 }
             }
-            Message::RestoreWindow => {
-                self.restore_window();
+            Message::RestoreWindow(launch_group) => {
+                // A delayed startup restore must not resize a different profile's tab.
+                if launch_group == self.tabs.active_group_id() {
+                    self.restore_window();
+                }
             }
             Message::TogglePlayer(field) => {
                 if let Some(id) = self.tabs.active_id()
@@ -8431,6 +8442,9 @@ impl Component for TerminalApp {
                         &mut appearance.interaction.application_tab_titles
                     }
                     InteractionField::TabSidebar => &mut appearance.interaction.tab_sidebar,
+                    InteractionField::RestoreWindowOnTabSwitch => {
+                        &mut appearance.interaction.restore_window_on_tab_switch
+                    }
                     InteractionField::CopyOnSelect => &mut appearance.interaction.copy_on_select,
                     InteractionField::LargePasteWarning => {
                         &mut appearance.interaction.large_paste_warning
@@ -8657,9 +8671,10 @@ impl Component for TerminalApp {
                 self.window_height = size.height;
                 if !self.window_restored {
                     self.window_restored = true;
-                    context.spawn_background(|_| {
+                    let launch_group = self.tabs.active_group_id();
+                    context.spawn_background(move |_| {
                         std::thread::sleep(Duration::from_millis(200));
-                        Message::RestoreWindow
+                        Message::RestoreWindow(launch_group)
                     });
                 }
             }
