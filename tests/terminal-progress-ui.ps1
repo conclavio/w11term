@@ -23,6 +23,24 @@ function Wait-Activity([int]$Pane, [string]$Status) {
     }
 }
 
+function Assert-ActivityReport([int]$Pane, [string]$ExpectedState, [int]$Percent = -1, [string]$Request = '') {
+    $session = (Control @('list')).sessions | Where-Object id -eq $Pane
+    if (!$session) { throw "Missing pane $Pane in list" }
+    if (!$ExpectedState) {
+        if ($session.PSObject.Properties.Name -contains 'activity') { throw "Stale activity for pane $Pane" }
+        return
+    }
+    $report = $session.activity
+    $fields = @('state')
+    if ($Percent -ge 0) { $fields += 'percent' }
+    if ($Request) { $fields += 'request' }
+    if ($report.state -cne $ExpectedState -or ($Percent -ge 0 -and $report.percent -ne $Percent) -or
+        ($Request -and $report.request -cne $Request) -or
+        (($report.PSObject.Properties.Name | Sort-Object) -join ',') -cne (($fields | Sort-Object) -join ',')) {
+        throw "Wrong activity report for pane $Pane ($ExpectedState)"
+    }
+}
+
 function Wait-Header([string]$Label) {
     $null = Wait-Until "native tab header '$Label'" { Find-Element $Label $tabType }
 }
@@ -75,6 +93,9 @@ try {
     Set-SshProgress $right '4;68' "Paused 68% $dot palette-ssh"
     Wait-Activity $left '42%'
     Wait-Activity $right 'Last focused, Paused 68%'
+    Assert-ActivityReport $left 'working' 42
+    Assert-ActivityReport $right 'paused' 68
+    Assert-ActivityReport $local ''
     Run-Palette 'Show pane activity    F13' -Enter
     $field = Wait-PickerEditor 'Find pane' 'show pane activity'
     $null = Wait-Until 'editable status filter lists both SSH splits but excludes idle PowerShell' {
@@ -87,9 +108,11 @@ try {
     Wait-Focus $local
     Set-SshProgress $left '2' "Error 42% $dot palette-ssh"
     Wait-Activity $left 'Error 42%'
+    Assert-ActivityReport $left 'error' 42
     Wait-Activity $right 'Last focused, Paused 68%'
     Set-SshProgress $left '0' "Paused 68% $dot palette-ssh"
     Set-SshProgress $right '3' "In progress $dot palette-ssh"
+    Assert-ActivityReport $right 'working'
     Set-SshProgress $right '0' 'palette-ssh'
 
     Set-SshProgress $right '1;31' "31% $dot palette-ssh"
@@ -101,6 +124,7 @@ try {
     }
     Wait-Header 'palette-ssh'
     Wait-Activity $right 'Last focused'
+    Assert-ActivityReport $right ''
     Set-SshProgress $right '1;77' "77% $dot palette-ssh"
     Set-SshProgress $right '0' 'palette-ssh'
     Set-SshReport $left '7501;state=working:progress=24' "24% $dot palette-ssh"
@@ -116,6 +140,7 @@ try {
     }
     Wait-Activity $left '24%'
     Wait-Activity $right 'Last focused, Needs approval'
+    Assert-ActivityReport $right 'waiting' -Request 'permission'
     Press-Key 27
     $null = Wait-Until 'close the typed search' { !(Find-Element 'Find pane' ([System.Windows.Automation.ControlType]::Edit)) }
     Press-Key 0x7d # F14 opens a fresh search for waiting panes.
@@ -134,8 +159,10 @@ try {
     $null = Wait-Until 'one waiting result before the prompt' { @(Get-PickerRows).Count -eq 1 }
     Set-SshReport $left '7501;state=done' "Needs approval $dot palette-ssh"
     Wait-Activity $left 'Done'
+    Assert-ActivityReport $left 'done'
     Set-SshReport $right '133;A' "Done $dot palette-ssh"
     Wait-Activity $right 'Last focused'
+    Assert-ActivityReport $right ''
     $null = Wait-Until 'the prompt removes the waiting result without closing the picker' {
         @(Get-PickerRows).Count -eq 0 -and (Find-Element 'No matching panes')
     }
@@ -151,6 +178,7 @@ try {
     Set-SshProgress $left '1;99' "Done $dot palette-ssh"
     Set-SshReport $left '7501;state=clear' 'palette-ssh'
     Wait-Activity $left ''
+    Assert-ActivityReport $left ''
     Wait-Focus $local
     Wait-Header 'Palette PowerShell'
     if ((Read-ShellPid 'after') -ne $shellPid) { throw 'Background SSH progress interrupted PowerShell' }
@@ -159,11 +187,13 @@ try {
     # the header even though the command never sends an OSC reset.
     Type-Line "[Console]::Write([char]27 + ']9;4;1;63' + [char]7)"
     Wait-Header "63% $dot Palette PowerShell"
+    Assert-ActivityReport $local 'working' 63
     Type-Line 'exit 23'
     $null = Wait-Until 'local PowerShell exit status' {
         (Control @('get-text','--pane',"$local")).status -eq 'Local process exited with code 23'
     }
     Wait-Header 'Palette PowerShell'
+    Assert-ActivityReport $local ''
 
     Press-Key 0x77 # F8 selects tab 1 and restores its last active split.
     Wait-Focus $right

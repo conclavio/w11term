@@ -1,4 +1,4 @@
-use wezterm_term::{ProgramBlockKind, ProgramState, ProgramStatus, Progress};
+use wezterm_term::{ProgramStatus, Progress};
 use windows::Win32::{
     Foundation::HWND,
     System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
@@ -8,69 +8,24 @@ use windows::Win32::{
     },
 };
 
-// Use Explorer's own grouping order for splits within a tab and tabs within a window.
-pub(super) fn most_important(left: Progress, right: Progress) -> Progress {
-    fn priority(progress: Progress) -> (u8, u8) {
-        match progress {
-            Progress::Error(value) => (0, value),
-            Progress::Paused(value) => (1, value),
-            Progress::Percentage(value) => (2, value),
-            Progress::Indeterminate => (3, 0),
-            Progress::None => (4, 0),
-        }
-    }
-    if priority(right) < priority(left) {
-        right
-    } else {
-        left
-    }
-}
+pub(super) use w11term::events::activity::{
+    ActivityKind, most_important, prefer_program, program_progress,
+};
+use w11term::events::activity::{Report, RequestKind};
 
 pub(super) fn tab_header(label: &str, progress: Progress) -> String {
-    with_activity(label, progress_label(progress))
-}
-
-fn with_activity(label: &str, activity: Option<String>) -> String {
-    activity.map_or_else(|| label.into(), |state| format!("{state} · {label}"))
-}
-
-fn progress_label(progress: Progress) -> Option<String> {
-    Some(match progress {
-        Progress::None => return None,
-        Progress::Percentage(value) => format!("{value}%"),
-        Progress::Error(value) => format!("Error {value}%"),
-        Progress::Paused(value) => format!("Paused {value}%"),
-        Progress::Indeterminate => "In progress".into(),
-    })
-}
-
-pub(super) fn program_progress(status: &ProgramStatus) -> Progress {
-    match status.state {
-        ProgramState::Idle | ProgramState::Done => Progress::None,
-        ProgramState::Working => status
-            .progress
-            .map_or(Progress::Indeterminate, Progress::Percentage),
-        ProgramState::Blocked => Progress::Paused(status.progress.unwrap_or(100)),
-        ProgramState::Error => Progress::Error(100),
-    }
-}
-
-pub(super) fn prefer_program(status: &ProgramStatus, legacy: Progress) -> bool {
-    let progress = program_progress(status);
-    legacy == Progress::None || most_important(progress, legacy) == progress
+    with_activity(label, Report::from_progress(progress))
 }
 
 pub(super) fn program_tab_header(label: &str, status: &ProgramStatus) -> String {
-    with_activity(label, program_label(status))
+    with_activity(label, Report::from_program(status))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum ActivityKind {
-    Waiting,
-    Working,
-    Paused,
-    Error,
-    Done,
+fn with_activity(label: &str, report: Option<Report>) -> String {
+    report.map_or_else(
+        || label.into(),
+        |report| format!("{} · {label}", activity_label(report)),
+    )
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -80,48 +35,33 @@ pub(super) struct Activity {
 }
 
 pub(super) fn pane_activity(legacy: Progress, program: Option<&ProgramStatus>) -> Option<Activity> {
-    let (kind, label) = match program.filter(|status| prefer_program(status, legacy)) {
-        Some(status) => {
-            let kind = match status.state {
-                ProgramState::Idle => return None,
-                ProgramState::Working => ActivityKind::Working,
-                ProgramState::Done => ActivityKind::Done,
-                ProgramState::Error => ActivityKind::Error,
-                ProgramState::Blocked => ActivityKind::Waiting,
-            };
-            (kind, program_label(status)?)
-        }
-        None => {
-            let kind = match legacy {
-                Progress::None => return None,
-                Progress::Percentage(_) | Progress::Indeterminate => ActivityKind::Working,
-                Progress::Error(_) => ActivityKind::Error,
-                Progress::Paused(_) => ActivityKind::Paused,
-            };
-            (kind, progress_label(legacy)?)
-        }
-    };
-    Some(Activity { kind, label })
+    let report = Report::from_reports(legacy, program)?;
+    Some(Activity {
+        kind: report.state,
+        label: activity_label(report),
+    })
 }
 
-fn program_label(status: &ProgramStatus) -> Option<String> {
-    let state = match status.state {
-        ProgramState::Idle => return None,
-        ProgramState::Working => return progress_label(program_progress(status)),
-        ProgramState::Done => "Done",
-        ProgramState::Error => "Error",
-        ProgramState::Blocked => match status.kind {
-            Some(ProgramBlockKind::Permission) => "Needs approval",
-            Some(ProgramBlockKind::Question) => "Needs an answer",
-            Some(ProgramBlockKind::Auth) => "Needs sign-in",
+fn activity_label(report: Report) -> String {
+    let state = match report.state {
+        ActivityKind::Working => {
+            return report
+                .percent
+                .map_or_else(|| "In progress".into(), |n| format!("{n}%"));
+        }
+        ActivityKind::Paused => "Paused",
+        ActivityKind::Done => "Done",
+        ActivityKind::Error => "Error",
+        ActivityKind::Waiting => match report.request {
+            Some(RequestKind::Permission) => "Needs approval",
+            Some(RequestKind::Question) => "Needs an answer",
+            Some(RequestKind::Auth) => "Needs sign-in",
             None => "Waiting for input",
         },
     };
-    Some(if let Some(value) = status.progress {
-        format!("{state} {value}%")
-    } else {
-        state.into()
-    })
+    report
+        .percent
+        .map_or_else(|| state.into(), |n| format!("{state} {n}%"))
 }
 
 pub(super) fn program_tooltip(label: &str, pane: u64, status: &ProgramStatus) -> String {
@@ -213,6 +153,7 @@ impl Taskbar {
 mod tests {
     use super::*;
     use Progress::*;
+    use wezterm_term::{ProgramBlockKind, ProgramState};
 
     #[test]
     fn program_header_and_tooltip_attribute_a_plain_text_report_to_its_pane() {

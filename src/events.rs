@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Notify;
+pub mod activity;
 mod dotfile_sync;
 mod group_command;
 mod group_transcript;

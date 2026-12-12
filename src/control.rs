@@ -3112,6 +3112,7 @@ impl Registry {
                     let mut session = match Self::describe_pane(&pane).await {
                         Ok(PaneDescription {
                             frame,
+                            activity,
                             connection,
                             ssh_transport_id,
                         }) => {
@@ -3123,6 +3124,9 @@ impl Registry {
                                 "prompt": frame.prompt,
                                 "connection_generation": frame.connection_generation,
                             });
+                            if let Some(report) = activity {
+                                session["activity"] = json!(report);
+                            }
                             if let Some(phase) = connection.phase {
                                 session["ssh_connection"] = phase.as_json();
                                 session["restart_token"] = json!(connection.restart_token);

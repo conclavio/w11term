@@ -22,6 +22,16 @@ $pane = $listing.result.sessions[0].id
 
 Omit `--pid` when exactly one process is running. Each process serves all its windows on one pipe. Zero processes fail immediately and multiple processes require an explicit PID. Each session in `list` includes its process-local `window_id`, `tab_id` and pane `id`. Moving a live tab between windows changes its window ID and preserves its tab and pane IDs. Visible panes in all windows report `visible: true`. At most one pane reports `active: true`, in the most recently active window. Settings and New Profile pages are excluded.
 
+When a pane reports OSC 9;4 progress or OSC 7501 program status, `list` includes an `activity` object on that session. For example, `{"state":"working","percent":42}` identifies a build in progress and `{"state":"waiting","request":"permission"}` identifies an approval request. The possible states are `working`, `paused`, `waiting`, `done` and `error`. The optional `request` field distinguishes `permission`, `question` and `auth`. The optional `percent` is an integer from 0 to 100. With no current report the entire field is absent.
+
+The report follows the sidebar's per-pane priority rules, including on background tabs. The `activity` object omits free-form application names, titles and messages. A program can report completion before its shell command exits. Use [list-commands](#completed-shell-commands) for the shell's reported exit code.
+
+```powershell
+$listing.result.sessions |
+    Where-Object { $_.activity.state -eq 'waiting' } |
+    Select-Object id, label, activity
+```
+
 `list-windows` returns the registered windows ordered by `window_id`, including windows with only utility tabs. Each entry has `name` and `active_tab_title` (nullable), `tab_count` including utility tabs, terminal `pane_count`, and `active` for the most recently active window in the process.
 
 `list-tabs --window ID` returns `window_id` and the left-to-right `tabs` array for that window. Each item gives its `tab_id`, displayed `title`, `selected`, `pinned`, `zoomed`, `pane_count`, and remembered `focused_pane`. The effective `color` and explicit `color_override` use the named tab palette. A null override follows the focused pane's profile. A utility tab such as Settings has zero panes and a null `focused_pane`.
