@@ -5,6 +5,7 @@ use file_drawer::folder_picker::{Folders as SftpFolders, Scope as SftpFolderScop
 use tab_windows::{PaneDestination, SearchScope, SearchTarget};
 use w11term::terminal::{BookmarkEntry, BookmarkScreen, FrameStore, Snapshot};
 mod open_panes;
+mod open_tabs;
 mod running_commands;
 mod running_interrupt;
 pub(in crate::app) use running_interrupt::Action as RunningInterruptAction;
@@ -23,7 +24,7 @@ pub(super) const FIND_TEXT_LABEL: &str = "Find in all panes…";
 pub enum CommandAction {
     Run,
     EditProfile,
-    OpenPanes,
+    Browse,
     CopyProfileAddress,
 }
 
@@ -385,7 +386,8 @@ impl Mode {
     fn supports_action(self, action: CommandAction) -> bool {
         action == CommandAction::Run
             || matches!(self, Self::Commands(Search::Profiles(_)))
-            || (action == CommandAction::OpenPanes && self == Self::Commands(Search::Tabs))
+            || (action == CommandAction::Browse
+                && matches!(self, Self::Commands(Search::Windows | Search::Tabs)))
     }
 
     fn has_commands(self) -> bool {
@@ -478,6 +480,7 @@ pub(super) struct Picker {
     default_side: ElementRef<Button>,
     matches: Vec<Choice>,
     open_panes: Option<open_panes::Scope>,
+    open_tabs: Option<open_tabs::Scope>,
     commands: CommandResults,
     palette_pin: std::cell::OnceCell<Callback<()>>,
     pub(super) palette_search_help: bool,
@@ -1931,8 +1934,12 @@ impl TerminalApp {
                 self.focus_picker_input(0, ctx);
                 return;
             }
-            if action == CommandAction::OpenPanes {
-                self.show_open_panes(id, &row.label, ctx);
+            if action == CommandAction::Browse {
+                if let command_palette::CommandId::FocusWindow(window) = id {
+                    self.show_window_tabs(window, ctx);
+                } else {
+                    self.show_open_panes(id, &row.label, ctx);
+                }
                 return;
             }
             if action == CommandAction::EditProfile {
@@ -2155,6 +2162,7 @@ impl TerminalApp {
             query: String::new(),
             matches,
             open_panes: None,
+            open_tabs: None,
             commands,
             palette_pin: std::cell::OnceCell::new(),
             palette_search_help: false,
@@ -2187,7 +2195,7 @@ impl TerminalApp {
             Mode::Focus | Mode::Destination { .. } | Mode::HostRoster(_) => PickerStage::PaneSearch,
             Mode::Commands(Search::ClosedTabs | Search::ClosedPanes) => PickerStage::ClosedHistory,
             Mode::Commands(command_palette::Search::Profiles(_)) => PickerStage::Profiles,
-            Mode::Commands(Search::Tabs) => PickerStage::Tabs,
+            Mode::Commands(Search::Windows | Search::Tabs) => PickerStage::WindowsOrTabs,
             Mode::Commands(command_palette::Search::CommandHistory) => PickerStage::CommandHistory,
             Mode::Commands(command_palette::Search::RunningCommands) => {
                 PickerStage::RunningCommands

@@ -2965,6 +2965,45 @@ try {
         $null = Wait-Until 'window search help keeps the filtered result visible' {
             (Find-Here $origin 'Window search syntax') -and (Find-Here $origin $result)
         }
+        $tabLabel = "Window $newOwner$($separator)Production Fleet$($separator)Tab"
+        $cockpitResult = "Cockpit tools    $tabLabel 1"
+        $foregroundResult = "Destination PowerShell    $tabLabel 2"
+        $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+        Press-Key 0x73 # F4 on the minimized window
+        $null = Wait-PickerEditor 'Search tabs' 'F4 on a minimized window'
+        $null = Wait-Until 'both tabs from the selected window appear' {
+            (Find-Here $origin $cockpitResult) -and (Find-Here $origin $foregroundResult)
+        }
+        Press-Key 0x73
+        $null = Wait-PickerEditor 'Find pane' 'F4 on the active tab'
+        $null = Wait-Until 'the second tab was selected initially' {
+            $rows = @(Get-PickerRows)
+            $rows.Count -eq 1 -and $rows[0].Contains('Tab 2 / pane 1')
+        }
+        Press-Key 27
+        $field = Wait-PickerEditor 'Search tabs' 'back from the active tab preview'
+        $field.GetCurrentPattern($valuePattern).SetValue('^source')
+        $null = Wait-Until 'the source window is outside this search' { Find-Here $origin 'No matching tabs' }
+        $field.GetCurrentPattern($valuePattern).SetValue('ckpttls')
+        $null = Wait-Until 'the scoped search finds the SSH split' { Find-Here $origin $cockpitResult }
+        Press-Key 0x73
+        $null = Wait-PickerEditor 'Find pane' 'F4 on the background tab'
+        $null = Wait-Until 'the background SSH and PowerShell splits are available' {
+            $rows = @(Get-PickerRows)
+            $rows.Count -eq 2 -and $rows[0].Contains('Tab 1 / pane 1') -and $rows[1].Contains('Tab 1 / pane 2')
+        }
+        Press-Key 27
+        $field = Wait-PickerEditor 'Search tabs' 'back from the background split'
+        $null = Wait-Until 'the tab filter survives the pane preview' {
+            $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'ckpttls' -and (Find-Here $origin $cockpitResult)
+        }
+        Invoke-Button (Wait-Until 'the back arrow for the window results' { Find-Here $origin 'Back to window search' })
+        $field = Wait-PickerEditor 'Search windows' 'return to the window results'
+        $null = Wait-Until 'the window query, help and result are restored together' {
+            $field.GetCurrentPattern($valuePattern).Current.Value -ceq '^production\ fleet$ DstPS !cockpit' -and
+                (Find-Here $origin 'Window search syntax') -and (Find-Here $origin $result)
+        }
+        if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Previewing nested results restored the destination' }
         Press-Key 0x70
         $null = Wait-Until 'F1 closes the window search guide' { !(Find-Here $origin 'Window search syntax') }
         Press-Key 27
@@ -2987,7 +3026,15 @@ try {
         $null = Wait-Until 'the open window picker shows the new active tab' {
             Find-Here $origin "Window ${newOwner}${separator}Production Fleet    Cockpit tools"
         }
+        $window = $origin
+        Invoke-Button (Wait-Until 'the window count updates to one tab' {
+            Find-Here $origin "Find 1 tab in Window $newOwner$($separator)Production Fleet    Cockpit tools"
+        })
+        $null = Wait-PickerEditor 'Search tabs' 'clicking the window tab count'
+        $null = Wait-Until 'the edited window contains the remaining split' { Find-Here $origin $cockpitResult }
         Close-FixtureWindow $destination
+        $null = Wait-Until 'a closed window leaves no scoped tabs' { Find-Here $origin 'No matching tabs' }
+        Press-Key 27
         $null = Wait-Until 'closed windows disappear from the existing picker' {
             Find-Here $origin 'No matching windows'
         }
