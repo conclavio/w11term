@@ -83,6 +83,28 @@ fn diagnostic_path(token: &str) -> (&str, Option<NonZeroUsize>) {
     (path, number)
 }
 
+/// Interpret one selected path for an editable draft. A selection can include spaces,
+/// but never combine separate lines or treat a URL as a filename.
+pub fn selected_file_location(text: &str) -> Option<(&str, Option<NonZeroUsize>)> {
+    if text.len() > 4096 || text.chars().any(char::is_control) {
+        return None;
+    }
+    let text = text.trim();
+    let (candidate, number) = diagnostic_path(text);
+    // Preserve filename punctuation when there is no numeric location suffix.
+    let mut path = if number.is_some() { candidate } else { text };
+    for quote in ['"', '\'', '`'] {
+        if let Some(unquoted) = path.strip_prefix(quote).and_then(|s| s.strip_suffix(quote)) {
+            path = unquoted;
+            break;
+        }
+    }
+    if path.ends_with('/') || matches!(path.rsplit('/').next(), Some("." | "..")) {
+        return None;
+    }
+    Some((path_token(path)?, number))
+}
+
 fn path_token(path: &str) -> Option<&str> {
     let rest = if path.as_bytes().get(1) == Some(&b':') && path.as_bytes()[0].is_ascii_alphabetic()
     {
@@ -383,6 +405,36 @@ mod tests {
         let f = screen("old/file.rs\r\n\r\n\r\nnext.rs", 16, 3);
         assert_eq!(viewport(&f, true).len(), 1);
     }
+    #[test]
+    fn selection_keeps_spaces_and_literal_punctuation_but_rejects_non_file_input() {
+        for (text, expected, line) in [
+            ("src/trace.rs:11:1", "src/trace.rs", Some(11)),
+            (
+                " \"build output/trace file.log\":7 ",
+                "build output/trace file.log",
+                Some(7),
+            ),
+            ("'/var/log/雪 [1].log'", "/var/log/雪 [1].log", None),
+            ("/var/log/syslog", "/var/log/syslog", None),
+            ("/var/log/literal!", "/var/log/literal!", None),
+        ] {
+            let (path, number) = selected_file_location(text).unwrap();
+            assert_eq!((path, number.map(NonZeroUsize::get)), (expected, line));
+        }
+        for invalid in [
+            "",
+            "/tmp/",
+            "/tmp/..",
+            "two\nfiles.log",
+            "https://example.org/a.log",
+            "x.log:0",
+            "a.log\0",
+        ] {
+            assert!(selected_file_location(invalid).is_none(), "{invalid:?}");
+        }
+        assert!(selected_file_location(&format!("/{}", "x".repeat(4096))).is_none());
+    }
+
     #[test]
     fn diagnostic_lines_survive_wrapping_without_becoming_part_of_the_filename() {
         let f = screen(

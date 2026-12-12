@@ -3,6 +3,7 @@ use anyhow::{Result, anyhow, bail, ensure};
 use serde_json::Value;
 use std::{
     collections::{BTreeSet, VecDeque},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::Weak,
 };
@@ -210,6 +211,7 @@ pub enum FileAction {
     NewFolder(u64, u64, String),
     NewTextFile(u64, u64, u64),
     EditName(u64, u64, u64, String),
+    EditLogLine(u64, u64, u64, String),
     ResumeDownload(u64, u64, u64, bool),
     FinishEdit(u64, u64, u64, ContentDialogResult),
     Page(u64, u64, u64, usize),
@@ -489,8 +491,14 @@ struct EntryDialog {
 }
 
 enum EditAction {
-    GoToFolder { revision: u64 },
-    OpenLog { revision: u64, base: Option<String> },
+    GoToFolder {
+        revision: u64,
+    },
+    OpenLog {
+        revision: u64,
+        base: Option<String>,
+        line: String,
+    },
     RestoreCopy(Arc<vscode::recent::LocalReview>),
     Create,
     Rename(ListedEntry),
@@ -591,7 +599,11 @@ impl EntryDialog {
     fn destination(&self) -> Result<String> {
         let parent = || self.parent.as_deref().context("Missing remote directory");
         match &self.action {
-            EditAction::OpenLog { base, .. } => log_path(&self.name, base.as_deref()),
+            EditAction::OpenLog { base, line, .. } => {
+                let path = log_path(&self.name, base.as_deref())?;
+                log_line_number(line)?;
+                Ok(path)
+            }
             EditAction::GoToFolder { .. } => {
                 ensure!(!self.name.is_empty(), "Enter a remote folder path");
                 ensure!(!self.name.contains('\0'), "A path cannot contain NUL");
@@ -1116,6 +1128,16 @@ fn entry_path(parent: &str, name: &str) -> Result<String> {
         "Enter one name without path separators or control characters"
     );
     remote_child(parent, name)
+}
+
+fn log_line_number(text: &str) -> Result<Option<NonZeroUsize>> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    const INVALID: &str = "Enter a positive line number or leave it blank";
+    ensure!(text.bytes().all(|b| b.is_ascii_digit()), INVALID);
+    text.parse().map(Some).context(INVALID)
 }
 
 fn log_path(input: &str, base: Option<&str>) -> Result<String> {
@@ -2039,7 +2061,7 @@ impl FileDrawer {
                     Message::Files(FileAction::EditName(pane, generation, serial, name))
                 })),
         )];
-        if let EditAction::OpenLog { base, .. } = &dialog.action {
+        if let EditAction::OpenLog { base, line, .. } = &dialog.action {
             let hint = base.as_ref().map_or_else(
                 || "Enter an absolute path, such as /var/log/syslog.".to_owned(),
                 |folder| format!("Enter an absolute path or a path relative to {folder}"),
@@ -2053,6 +2075,27 @@ impl FileDrawer {
                         .text_wrapping(TextWrapping::Wrap),
                 ),
             );
+            fields.push(KeyedView::new(
+                "log-line",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(10.0)
+                    .children((
+                        TextBlock::new()
+                            .text("Line number")
+                            .vertical_alignment(VerticalAlignment::Center),
+                        TextBox::new()
+                            .width(164.0)
+                            .automation_name("Open at line")
+                            .placeholder_text("Newest page")
+                            .text(line)
+                            .on_text_changed(context.callback(move |text| {
+                                Message::Files(FileAction::EditLogLine(
+                                    pane, generation, serial, text,
+                                ))
+                            })),
+                    )),
+            ));
         }
         if let EditAction::RenameSearch(_, hit) = &dialog.action {
             fields.insert(
@@ -3133,6 +3176,7 @@ impl FileDrawer {
         pane: u64,
         session: &Session,
         path: &str,
+        line: Option<NonZeroUsize>,
         context: &ComponentContext<TerminalApp>,
     ) -> Result<()> {
         let (parent, name) = path.rsplit_once('/').context("Missing remote folder")?;
@@ -3147,7 +3191,7 @@ impl FileDrawer {
         )?;
         self.reveal = Some(RevealTarget::Preview(
             name.to_owned(),
-            PreviewKind::Log(None),
+            PreviewKind::Log(line),
         ));
         Ok(())
     }
@@ -3727,6 +3771,33 @@ impl TerminalApp {
             ])
     }
 
+    fn selected_log_location(&self, id: TabId, generation: u64) -> Option<(String, String)> {
+        let super::Page::Terminal(tab) = &self.tabs.get(id)?.page else {
+            return None;
+        };
+        let Source::Ssh(ssh) = &tab.source else {
+            return None;
+        };
+        let frame = tab.session.frames.load();
+        if frame.connection_generation != generation {
+            return None;
+        }
+        let text = self
+            .terminal_selection(tab, &frame)?
+            .text_bounded(&frame, true, 4096)
+            .ok()?;
+        let (path, line) = w11term::hints::selected_file_location(&text)?;
+        if path.starts_with('~') || path.contains(':') {
+            return None;
+        }
+        // Relative terminal output belongs to the shell, even if Files is browsing elsewhere.
+        let cwd = shell_directory(frame.reported_directory.as_deref(), &ssh.host);
+        Some((
+            log_path(path, cwd.as_deref()).ok()?,
+            line.map(|n| n.to_string()).unwrap_or_default(),
+        ))
+    }
+
     pub(super) fn file_action(&mut self, action: FileAction, context: &ComponentContext<Self>) {
         use FileAction::*;
         let pane = match &action {
@@ -3816,6 +3887,7 @@ impl TerminalApp {
             | NewFolder(id, ..)
             | NewTextFile(id, ..)
             | EditName(id, ..)
+            | EditLogLine(id, ..)
             | ResumeDownload(id, ..)
             | FinishEdit(id, ..)
             | Page(id, ..)
@@ -3833,6 +3905,10 @@ impl TerminalApp {
             return;
         };
         let visible = self.tabs.active_id() == Some(id);
+        let selected_log = match &action {
+            OpenLogPath(_, generation) if visible => self.selected_log_location(id, *generation),
+            _ => None,
+        };
         let transferring = self.outgoing.as_ref().is_some_and(|transfer| {
             self.tabs
                 .group_id(id)
@@ -4013,6 +4089,7 @@ impl TerminalApp {
                     | PollTail(..)
                     | Log(_, _, _, log_document::Action::Poll)
                     | EditName(..)
+                    | EditLogLine(..)
                     | FocusFilter(..)
                     | FocusSearch(..)
                     | OpenDefaultFolder(..)
@@ -4069,7 +4146,7 @@ impl TerminalApp {
                                 files.history.recent_logs().any(|recent| recent == path),
                                 "The log is no longer in this connection's history"
                             );
-                            return files.browse_log(pane, session, &path, context);
+                            return files.browse_log(pane, session, &path, None, context);
                         }
                         FolderSource::Bookmark(profile) => {
                             let (current, peer) = transfer_profile(generation)
@@ -4102,13 +4179,18 @@ impl TerminalApp {
                         .or_else(|| {
                             shell_directory(frame.reported_directory.as_deref(), &ssh.host)
                         });
+                    let (name, line) = selected_log.unwrap_or_default();
                     files.show_entry_dialog(
                         files.directory.clone(),
                         EditAction::OpenLog {
                             revision: files.listing_revision,
                             base,
+                            line,
                         },
                     );
+                    if let Some(dialog) = &mut files.dialog {
+                        dialog.name = name;
+                    }
                 }
                 OpenLogPath(..) => {}
                 OpenSavedSftpCopies(_, generation)
@@ -4898,6 +4980,14 @@ impl TerminalApp {
                         }
                     }
                 }
+                EditLogLine(_, generation, serial, text) => {
+                    if generation == files.generation
+                        && let Some(dialog) = files.dialog.as_mut().filter(|d| d.serial == serial)
+                        && let EditAction::OpenLog { line, .. } = &mut dialog.action
+                    {
+                        *line = text;
+                    }
+                }
                 EditName(_, _, serial, name) => {
                     if let Some(dialog) = files.dialog.as_mut().filter(|e| {
                         e.serial == serial
@@ -4955,11 +5045,17 @@ impl TerminalApp {
                             .search_hit()
                             .map(|(serial, hit)| (serial, hit.clone()));
                         let (change, operation) = match action {
-                            EditAction::OpenLog { .. } => {
+                            EditAction::OpenLog { line, .. } => {
                                 files.open = true;
                                 self.initial_grid.set(None);
                                 crate::input::clear_grid();
-                                return files.browse_log(pane, session, &path, context);
+                                return files.browse_log(
+                                    pane,
+                                    session,
+                                    &path,
+                                    log_line_number(&line)?,
+                                    context,
+                                );
                             }
                             EditAction::GoToFolder { .. } => {
                                 return files.browse_named(
@@ -6289,6 +6385,16 @@ mod tests {
     }
 
     #[test]
+    fn log_dialog_accepts_only_positive_decimal_line_numbers_or_no_number() {
+        assert_eq!(log_line_number(" ").unwrap(), None);
+        assert_eq!(log_line_number(" 011 ").unwrap(), NonZeroUsize::new(11));
+        for invalid in ["0", "-1", "+1", "11:1", "1.0", "18446744073709551616"] {
+            assert!(log_line_number(invalid).is_err(), "{invalid}");
+        }
+        assert_eq!(log_path("/srv/log:12", None).unwrap(), "/srv/log:12");
+    }
+
+    #[test]
     fn open_log_from_terminal_can_cancel_and_rejects_a_changed_listing() {
         let mut drawer = FileDrawer::default();
         let start = |drawer: &mut FileDrawer| {
@@ -6297,6 +6403,7 @@ mod tests {
                 EditAction::OpenLog {
                     revision: drawer.listing_revision,
                     base: Some("/tmp".into()),
+                    line: String::new(),
                 },
             );
             drawer.dialog.as_mut().unwrap().name = "server.log".into();

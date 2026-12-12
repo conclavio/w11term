@@ -8105,6 +8105,42 @@ async fn native_mixed_ssh_and_powershell() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews a selected SSH diagnostic and opens an edited line in the native SFTP viewer"]
+async fn native_sftp_log_selection_reviews_the_path_and_line_before_reading() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let src = remote.path().join("shell directory/src");
+    fs::create_dir_all(&src).unwrap();
+    let contents = (1..=100)
+        .map(|n| format!("source line {n}\n"))
+        .collect::<String>();
+    fs::write(src.join("trace.rs"), contents).unwrap();
+    let listings = remote.path().join("listing-trace");
+    let input = remote.path().join("keyboard-input.bin");
+    fs::write(&listings, []).unwrap();
+    fs::write(&input, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("sftp-log-selection-ui.ps1", &ssh, state.path());
+    let wire = fs::read_to_string(listings).unwrap();
+    let dirs: Vec<_> = wire
+        .lines()
+        .filter_map(|line| line.strip_prefix("OPENDIR "))
+        .collect();
+    assert_eq!(
+        dirs,
+        ["/shell directory/src"],
+        "cancel must not open a folder"
+    );
+    assert!(
+        fs::read(input).unwrap().is_empty(),
+        "dialog input reached the remote shell"
+    );
+    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "searches and follows a native SFTP log through append, truncation, and replacement in WinUI"]
 async fn native_sftp_log_document_searches_and_follows() {
     use std::io::{BufWriter, Write};
