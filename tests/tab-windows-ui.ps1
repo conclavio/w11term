@@ -2972,7 +2972,7 @@ try {
         $newLine = [Convert]::ToBase64String([byte[]]@(13,10))
         $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','--base64',$newLine)
 
-        Open-CrossWindowPaneSearch $origin ('Window {0} MvdPSh ^pane\ 2$ !window-ssh' -f $newOwner) 'Tab 1 / pane 2'
+        Open-CrossWindowPaneSearch $origin ('Window {0} Tab 1 Pane 2 MvdPSh !window-ssh' -f $newOwner) 'Tab 1 / pane 2'
         $null = Wait-Until 'PowerShell has no SSH address to copy' {
             $entry = Find-Here $origin $copy $button
             $entry -and !$entry.Current.IsEnabled

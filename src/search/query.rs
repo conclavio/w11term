@@ -14,6 +14,20 @@ pub struct Query {
     can_fuzz: fn(&str) -> bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SearchLevel {
+    Window,
+    Tab,
+    Pane,
+}
+
+#[derive(Default, PartialEq, Eq)]
+pub struct Positions {
+    pub window: Option<u64>,
+    pub tab: Option<u64>,
+    pub pane: Option<u64>,
+}
+
 struct Term {
     text: String,
     mode: MatchMode,
@@ -73,21 +87,37 @@ impl Query {
     }
 
     pub fn within_window(input: &str) -> Option<(Option<u64>, String, Self)> {
+        let (positions, ranking, terms) = Self::by_position(input, SearchLevel::Window)?;
+        Some((positions.window, ranking, terms))
+    }
+
+    /// Bare position pairs constrain the entire query. Escaping the space
+    /// or using a quote or anchor searches the text of a title instead.
+    pub fn by_position(input: &str, level: SearchLevel) -> Option<(Positions, String, Self)> {
         let folded = input.to_lowercase();
         let mut tokens = tokenize(&folded).peekable();
-        let mut scope = None;
+        let mut positions = Positions::default();
         let mut terms = Vec::new();
         while let Some(token) = tokens.next() {
-            // A bare Window N remains a scope. Escaped or anchored terms
-            // go through normal matching instead.
-            if token
-                .iter()
-                .copied()
-                .eq("window".chars().map(|ch| (ch, false)))
-                && let Some(id) = tokens.peek().and_then(|token| numeric_id(token))
+            let bare = |name: &str| token.iter().copied().eq(name.chars().map(|ch| (ch, false)));
+            let scope = if bare("window") {
+                Some(&mut positions.window)
+            } else if level != SearchLevel::Window && bare("tab") {
+                Some(&mut positions.tab)
+            } else if level == SearchLevel::Pane && bare("pane") {
+                Some(&mut positions.pane)
+            } else {
+                None
+            };
+            if let Some(slot) = scope
+                && let Some(number) = tokens.peek()
+                && number
+                    .iter()
+                    .all(|(ch, escaped)| !escaped && ch.is_ascii_digit())
             {
+                let id = numeric_id(number)?;
                 tokens.next();
-                if scope.replace(id).is_some_and(|previous| previous != id) {
+                if slot.replace(id).is_some_and(|previous| previous != id) {
                     return None;
                 }
             } else {
@@ -100,7 +130,7 @@ impl Query {
             .collect::<Vec<_>>()
             .join(" ");
         Some((
-            scope,
+            positions,
             ranking,
             Self::from_tokens(terms.into_iter(), fuzzy::can_abbreviate_name, false),
         ))
@@ -409,6 +439,34 @@ fn tokenize(input: &str) -> impl Iterator<Item = Token> + '_ {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn position_filters_are_exact_and_limited_to_the_picker() {
+        let (positions, rest, _) =
+            Query::by_position("Window 2 dev Tab 10 !ci PANE 3", SearchLevel::Pane).unwrap();
+        assert_eq!(positions.window, Some(2));
+        assert_eq!(positions.tab, Some(10));
+        assert_eq!(positions.pane, Some(3));
+        assert_eq!(rest, "dev !ci");
+        for text in ["Tab 1 tab 10", "Pane 1 pane 10", "Tab 18446744073709551616"] {
+            assert!(Query::by_position(text, SearchLevel::Pane).is_none());
+        }
+        let (positions, rest, _) =
+            Query::by_position("Pane 4 Tab 2 tab 02", SearchLevel::Tab).unwrap();
+        assert_eq!(rest, "pane 4");
+        assert_eq!(positions.tab, Some(2));
+        assert_eq!(positions.pane, None);
+        assert_eq!(Query::within_window("Tab 12").unwrap().1, "tab 12");
+        for literal in [
+            r"tab\ 1", "'pane 4", "^tab 2", "tab 2$", "pane 3x", "tab 1.2",
+        ] {
+            let (positions, _, terms) = Query::by_position(literal, SearchLevel::Pane).unwrap();
+            assert!(
+                positions == Positions::default() && !terms.is_empty(),
+                "{literal}"
+            );
+        }
+    }
 
     #[test]
     fn extra_detail_is_only_revealed_when_it_supplies_a_positive_term() {

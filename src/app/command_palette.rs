@@ -710,7 +710,9 @@ fn search_tabs(
     connections: &TabConnections<'_>,
     require_connection: bool,
 ) -> CommandResults {
-    let Some((window_filter, query, pattern)) = query::Query::within_window(query) else {
+    let Some((positions, query, pattern)) =
+        query::Query::by_position(query, query::SearchLevel::Tab)
+    else {
         return CommandResults::default();
     };
     let mut tab_panes = BTreeMap::new();
@@ -722,7 +724,7 @@ fn search_tabs(
         entries,
     } in windows
     {
-        if window_filter.is_some_and(|id| id != window) {
+        if positions.window.is_some_and(|id| id != window) {
             continue;
         }
         let sibling = window != source;
@@ -730,6 +732,12 @@ fn search_tabs(
             (sibling || name.is_some()).then(|| tab_windows::window_label(window, name.as_ref()));
         let name = name.as_ref().map_or("", |name| name.as_str());
         for (index, tab) in entries.iter().enumerate() {
+            if positions
+                .tab
+                .is_some_and(|number| number != (index + 1) as u64)
+            {
+                continue;
+            }
             // Preserve the real strip position. Even a direct title match
             // needs a pane on this login when the user requested ssh:here.
             let panes = connections.get(&(window, tab.group));
@@ -2034,7 +2042,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
             [
                 "Search titles, names, profiles, folders or user@host:port. Try ckpttls for Cockpit tools.",
                 "'cockpit matches a literal substring. 'tools' matches a whole word.",
-                r"^cockpit matches the start of a title. ^tab\ 2$ matches the second tab.",
+                r"Tab 2 selects exactly the second position. Tab\ 2 searches for the phrase.",
                 "!logs excludes a term. tools | build matches either term.",
                 "Use ssh:here or Window 2 to narrow the search. F4 previews panes. Ctrl+Enter focuses the match.",
             ],
@@ -3044,6 +3052,50 @@ mod tests {
         }
         assert!(filter_commands(rows(), r"\!ready").is_empty());
         assert_eq!(filter_commands(rows(), "^load").len(), 2);
+    }
+
+    #[test]
+    fn exact_tab_positions_exclude_longer_numbers_and_matching_title_text() {
+        let window = tab_windows::WindowEntries {
+            window: 7,
+            name: None,
+            entries: (1..=12)
+                .map(|position| SearchTab {
+                    group: position + 100,
+                    focused: None,
+                    title: if position == 8 {
+                        "Tab 1 staging".into()
+                    } else {
+                        "Build".into()
+                    },
+                    draft: None,
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        };
+        let matches = |text: &str| {
+            search_tabs(
+                text,
+                7,
+                None,
+                [window.clone()],
+                &TabConnections::new(),
+                false,
+            )
+            .rows
+            .into_iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(matches("Tab 1"), [CommandId::FocusTab(7, 101)]);
+        assert_eq!(
+            matches("window 7 Bld tab 10"),
+            [CommandId::FocusTab(7, 110)]
+        );
+        assert!(matches("tab 1 staging").is_empty());
+        assert_eq!(matches(r"tab\ 1 staging"), [CommandId::FocusTab(7, 108)]);
+        assert!(matches("tab 0").is_empty());
+        assert!(matches("tab 1 tab 2").is_empty());
     }
 
     #[test]

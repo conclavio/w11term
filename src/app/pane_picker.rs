@@ -423,7 +423,7 @@ impl Mode {
 }
 
 struct PaneQuery {
-    window: Option<u64>,
+    positions: command_palette::query::Positions,
     needle: String,
     terms: Option<command_palette::query::Query>,
 }
@@ -456,25 +456,26 @@ impl PaneQuery {
     }
 
     fn new(mode: Mode, text: &str) -> Option<Self> {
-        let (window, needle, terms) = match mode {
+        use command_palette::query::{Positions, Query, SearchLevel};
+        let (positions, needle, terms) = match mode {
             Mode::Focus | Mode::Destination { .. } => {
-                let (window, needle, terms) = command_palette::query::Query::within_window(text)?;
-                let needle = if window.is_some() {
+                let (positions, needle, terms) = Query::by_position(text, SearchLevel::Pane)?;
+                let needle = if positions != Positions::default() {
                     needle
                 } else {
                     text.trim().to_lowercase()
                 };
-                (window, needle, Some(terms))
+                (positions, needle, Some(terms))
             }
             Mode::HostRoster(_) => (
-                None,
+                Positions::default(),
                 text.trim().to_lowercase(),
-                Some(command_palette::query::Query::names_and_details(text)),
+                Some(Query::names_and_details(text)),
             ),
-            _ => (None, text.trim().to_lowercase(), None),
+            _ => (Positions::default(), text.trim().to_lowercase(), None),
         };
         Some(Self {
-            window,
+            positions,
             needle,
             terms,
         })
@@ -673,6 +674,17 @@ impl Picker {
         let mut matches: Vec<_> = choices
             .into_iter()
             .filter_map(|mut choice| {
+                if query
+                    .positions
+                    .tab
+                    .is_some_and(|n| n != choice.tab_number as u64)
+                    || query
+                        .positions
+                        .pane
+                        .is_some_and(|n| n != choice.pane_number as u64)
+                {
+                    return None;
+                }
                 let literal = choice.rank(&query.needle);
                 let rank =
                     if let Some(terms) = query.terms.as_ref().filter(|terms| !terms.is_empty()) {
@@ -880,13 +892,13 @@ impl Picker {
             (
                 "destination pane",
                 "Destination pane search syntax",
-                "Start with ssh:here for this login. Add Window 2 to limit the search.",
+                "Start with ssh:here for this login. Window 2 Tab 3 Pane 1 selects an exact destination.",
             )
         } else {
             (
                 "pane",
                 "Pane search syntax",
-                "Start with ssh:here for this SSH login. Add Window 2 to limit the search.",
+                "Start with ssh:here for this SSH login. Window 2 Tab 3 Pane 1 filters by position.",
             )
         };
         let help_button = command_palette::search_help_button(
@@ -1238,7 +1250,7 @@ impl TerminalApp {
             return Picker::filter(choices, &query);
         }
         let local = self.registry.window_id();
-        let allowed = |window| query.window.is_none_or(|filter| filter == window);
+        let allowed = |window| query.positions.window.is_none_or(|filter| filter == window);
         let mut choices = Vec::new();
         if allowed(local) {
             choices.extend(
@@ -2901,14 +2913,43 @@ mod tests {
             [2]
         );
         let search = PaneQuery::new(Mode::Destination { source: 1 }, "Window 2").unwrap();
-        assert_eq!(search.window, Some(2));
+        assert_eq!(search.positions.window, Some(2));
         assert_eq!(ids("bldout :6792$ !logs", Mode::HostRoster(3)), [2]);
         assert!(
             PaneQuery::new(Mode::HostRoster(3), "Window 2")
                 .unwrap()
+                .positions
                 .window
                 .is_none()
         );
+    }
+
+    #[test]
+    fn tab_and_pane_positions_filter_the_original_layout_before_ranking() {
+        let choices = [(1, 1), (1, 10), (10, 1), (10, 10)]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (tab, pane))| {
+                let mut choice = row(40 + index as u64, "Tab 1 Pane 1", "build", "ops@host:22");
+                choice.tab_number = tab;
+                choice.pane_number = pane;
+                choice
+            })
+            .collect::<Vec<_>>();
+        for mode in [Mode::Focus, Mode::Destination { source: 22 }] {
+            let ids = |text| {
+                Picker::filter(choices.clone(), &PaneQuery::new(mode, text).unwrap())
+                    .into_iter()
+                    .map(|row| row.pane)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(ids("Tab 1 Pane 1"), [40]);
+            assert_eq!(ids("pane 10"), [41, 43]);
+            assert_eq!(ids("tab 10 ops@host:22 pane 1"), [42]);
+            assert!(ids("tab 2").is_empty());
+            assert_eq!(ids(r"^tab\ 1\ pane\ 1$"), [40, 41, 42, 43]);
+            assert!(PaneQuery::new(mode, "pane 1 pane 2").is_none());
+        }
     }
 
     #[test]
