@@ -9,9 +9,11 @@ use w11term::{
 };
 
 pub(super) const OPEN_EXPLORER: &str = "Open current folder in File Explorer";
-pub(super) const SHARED_TAB: &str = "New tab on this SSH connection";
-pub(super) const SHARED_RIGHT: &str = "Split right on this SSH connection";
-pub(super) const SHARED_BELOW: &str = "Split below on this SSH connection";
+pub(super) const SHARED_ACTIONS: [KeyAction; 3] = [
+    KeyAction::NewTabOnSshConnection,
+    KeyAction::SplitRightOnSshConnection,
+    KeyAction::SplitBelowOnSshConnection,
+];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SharedSshOrigin {
@@ -19,11 +21,10 @@ pub struct SharedSshOrigin {
     generation: u64,
 }
 
-pub(super) fn shared_destination(label: &str) -> Option<Destination> {
-    match label {
-        SHARED_TAB => Some(Destination::Tab),
-        SHARED_RIGHT => Some(Destination::Split(Axis::Columns)),
-        SHARED_BELOW => Some(Destination::Split(Axis::Rows)),
+pub(super) fn shared_destination(shortcut: Shortcut) -> Option<Destination> {
+    match shortcut {
+        Shortcut::NewTabOnSshConnection => Some(Destination::Tab),
+        Shortcut::SplitOnSshConnection(axis) => Some(Destination::Split(axis)),
         _ => None,
     }
 }
@@ -635,12 +636,23 @@ mod tests {
             pane: 5,
             generation: 9,
         };
-        for (label, expected) in [
-            (SHARED_TAB, Destination::Tab),
-            (SHARED_RIGHT, Destination::Split(Axis::Columns)),
-            (SHARED_BELOW, Destination::Split(Axis::Rows)),
+        for (action, expected) in [
+            (KeyAction::NewTabOnSshConnection, Destination::Tab),
+            (
+                KeyAction::SplitRightOnSshConnection,
+                Destination::Split(Axis::Columns),
+            ),
+            (
+                KeyAction::SplitBelowOnSshConnection,
+                Destination::Split(Axis::Rows),
+            ),
         ] {
-            let destination = shared_destination(label).unwrap();
+            let label = format!("{}    F8", action.binding().label);
+            let Message::Shortcut(shortcut) = tab_menu_message(label) else {
+                panic!("missing shortcut for {action:?}");
+            };
+            assert_eq!(shortcut, Shortcut::from(action));
+            let destination = shared_destination(shortcut).unwrap();
             assert!(matches!(shared_message(destination, Some(origin)),
                 Message::OpenOnSshConnection(place, target) if place == expected && target == origin));
             assert!(matches!(
@@ -648,7 +660,7 @@ mod tests {
                 Message::ControlIdle
             ));
         }
-        assert_eq!(shared_destination("New tab in current directory"), None);
+        assert_eq!(shared_destination(Shortcut::NewTabInCurrentDirectory), None);
     }
 
     #[test]

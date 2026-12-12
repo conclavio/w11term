@@ -926,11 +926,6 @@ impl TerminalApp {
                 row.id = CommandId::OpenExplorer(directory_split.clone());
             }
             if let CommandId::Menu(label) = &row.id
-                && let Some(destination) = directory_split::shared_destination(label)
-            {
-                row.id = CommandId::OpenOnSshConnection(destination, shared_ssh);
-            }
-            if let CommandId::Menu(label) = &row.id
                 && let Some(pinned) = tab_pin_command(label)
             {
                 row.id = CommandId::SetTabPinned(self.active_terminal_group(), pinned);
@@ -1215,6 +1210,12 @@ impl TerminalApp {
                 }
                 shortcut if let Some(destination) = directory_split::destination(shortcut) => {
                     row.id = CommandId::OpenInDirectory(destination, directory_split.clone());
+                }
+                shortcut
+                    if let Some(destination) = directory_split::shared_destination(shortcut) =>
+                {
+                    row.enabled = shared_ssh.is_some();
+                    row.id = CommandId::OpenOnSshConnection(destination, shared_ssh);
                 }
                 Shortcut::CopyCurrentDirectory => {
                     row.id = CommandId::CopyCurrentDirectory(directory_split.clone());

@@ -1138,6 +1138,12 @@ fn tab_menu_message(label: String) -> Message {
     let command = label
         .split_once("    ")
         .map_or(label.as_str(), |(name, _)| name);
+    if let Some(action) = directory_split::SHARED_ACTIONS
+        .into_iter()
+        .find(|a| a.binding().label == command)
+    {
+        return Message::Shortcut(Shortcut::from(action));
+    }
     match command.split(": ").next().unwrap_or(command) {
         "Terminal inspector" => Message::ToggleInspector,
         command_reference::LABEL => Message::CommandReference(command_reference::Action::Open),
@@ -4410,9 +4416,6 @@ impl TerminalApp {
             directory_split::OPEN_EXPLORER => {
                 directory_split::explorer_message(split_target.as_ref())
             }
-            label if let Some(destination) = directory_split::shared_destination(label) => {
-                directory_split::shared_message(destination, shared_ssh)
-            }
             label if let Some(color) = tab_colors::from_menu(label) => group
                 .map_or(Message::ControlIdle, |group| {
                     Message::SetTabColor(group, color)
@@ -4477,6 +4480,11 @@ impl TerminalApp {
                 Message::Shortcut(Shortcut::SwapPane(direction)) => offered.message(direction),
                 Message::Shortcut(Shortcut::RotateSplit) => offered.rotate(),
                 Message::Shortcut(Shortcut::BalancePanes) => offered.balance(),
+                Message::Shortcut(shortcut)
+                    if let Some(destination) = directory_split::shared_destination(shortcut) =>
+                {
+                    directory_split::shared_message(destination, shared_ssh)
+                }
                 Message::Shortcut(shortcut)
                     if let Some(destination) = directory_split::destination(shortcut) =>
                 {
@@ -5227,19 +5235,10 @@ impl TerminalApp {
             items.push(MenuItem::submenu(
                 "open-shared-ssh",
                 "Open on this SSH connection",
-                [
-                    command_menu_item("tab-shared-ssh", directory_split::SHARED_TAB, available),
-                    command_menu_item(
-                        "split-shared-right",
-                        directory_split::SHARED_RIGHT,
-                        available,
-                    ),
-                    command_menu_item(
-                        "split-shared-below",
-                        directory_split::SHARED_BELOW,
-                        available,
-                    ),
-                ],
+                directory_split::SHARED_ACTIONS.map(|action| {
+                    let binding = action.binding();
+                    self.binding_menu_enabled(binding.id, binding.label, action, available)
+                }),
             ));
         }
         items.push(self.pane_text_size_menu());
@@ -5523,6 +5522,17 @@ impl Component for TerminalApp {
                     .borrow()
                     .as_ref()
                     .map_or(Message::ControlIdle, |menu| menu.arrangement.balance()),
+                shortcut
+                    if let Some(destination) = directory_split::shared_destination(shortcut) =>
+                {
+                    directory_split::shared_message(
+                        destination,
+                        shortcut_menu
+                            .borrow()
+                            .as_ref()
+                            .and_then(|menu| menu.shared_ssh),
+                    )
+                }
                 shortcut if let Some(destination) = directory_split::destination(shortcut) => {
                     let menu = shortcut_menu.borrow();
                     directory_split::message(
@@ -7634,6 +7644,8 @@ impl Component for TerminalApp {
                 | Shortcut::SplitRightInCurrentDirectory
                 | Shortcut::SplitBelowInCurrentDirectory
                 | Shortcut::NewTabInCurrentDirectory
+                | Shortcut::NewTabOnSshConnection
+                | Shortcut::SplitOnSshConnection(_)
                 | Shortcut::CopyCurrentDirectory => {}
                 Shortcut::SplitBelow => self.split_pane(Axis::Rows, None, context),
                 Shortcut::FocusPane(direction) => {

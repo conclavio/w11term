@@ -28,6 +28,9 @@ pub enum Action {
     SplitRightInCurrentDirectory,
     SplitBelowInCurrentDirectory,
     NewTabInCurrentDirectory,
+    NewTabOnSshConnection,
+    SplitRightOnSshConnection,
+    SplitBelowOnSshConnection,
     CopyCurrentDirectory,
     ZoomPane,
     RotateSplit,
@@ -160,6 +163,27 @@ pub const BINDINGS: &[Binding] = &[
         NewTabInCurrentDirectory,
         "new_tab_in_current_directory",
         "New tab in current directory",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        NewTabOnSshConnection,
+        "new_tab_on_ssh_connection",
+        "New tab on this SSH connection",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        SplitRightOnSshConnection,
+        "split_right_on_ssh_connection",
+        "Split right on this SSH connection",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        SplitBelowOnSshConnection,
+        "split_below_on_ssh_connection",
+        "Split below on this SSH connection",
         0,
         Mods::NONE,
     ),
@@ -388,6 +412,9 @@ impl Action {
                 | SplitRightInCurrentDirectory
                 | SplitBelowInCurrentDirectory
                 | NewTabInCurrentDirectory
+                | NewTabOnSshConnection
+                | SplitRightOnSshConnection
+                | SplitBelowOnSshConnection
                 | CopyCurrentDirectory
                 | ZoomPane
                 | RotateSplit
@@ -804,7 +831,7 @@ mod tests {
     }
 
     #[test]
-    fn pane_arrangement_and_directory_splits_are_individually_remappable_and_require_a_terminal() {
+    fn pane_and_ssh_launch_actions_are_individually_remappable_and_require_a_terminal() {
         let actions = [
             SwapPaneLeft,
             SwapPaneRight,
@@ -815,6 +842,9 @@ mod tests {
             SplitRightInCurrentDirectory,
             SplitBelowInCurrentDirectory,
             NewTabInCurrentDirectory,
+            NewTabOnSshConnection,
+            SplitRightOnSshConnection,
+            SplitBelowOnSshConnection,
         ];
         let mut shortcuts = Shortcuts::default();
         let chord: Chord = "F8".parse().unwrap();
