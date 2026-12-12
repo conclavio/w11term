@@ -148,6 +148,24 @@ impl ImportPage {
             None
         }
     }
+    fn profile_draft(
+        &self,
+        revision: u64,
+        selected: usize,
+        catalog: &Profiles,
+    ) -> Option<ProfileDraft> {
+        let alias = self.reviewed_alias(revision, selected)?;
+        let options = alias.options.as_ref()?;
+        let name = if catalog.profiles.contains_key(&alias.name)
+            || catalog.local.contains_key(&alias.name)
+        {
+            catalog.copy_name(&alias.name)
+        } else {
+            alias.name.clone()
+        };
+        // Edit the same snapshot as Connect once, never a same-named saved profile.
+        Some(ProfileDraft::from_options(name, options))
+    }
     fn preview(&mut self, id: TabId, path: PathBuf, context: &ComponentContext<TerminalApp>) {
         self.reset_preview();
         self.reading = true;
@@ -212,6 +230,7 @@ pub enum Action {
     ToggleSearchHelp(TabId),
     Select(TabId, u64, Option<usize>),
     Connect(TabId, u64, usize),
+    Edit(TabId, u64, usize),
     Save(TabId, u64, usize),
     OpenGroup(TabId, u64),
     Group(TabId, u64, group::Change),
@@ -479,6 +498,19 @@ impl TerminalApp {
                 self.sync_selection(context);
                 self.activate(context);
             }
+            Action::Edit(id, revision, selected) => {
+                if self.tabs.active_id() == Some(id)
+                    && let Some(Page::ImportConfig(page)) = self.tabs.get(id).map(|tab| &tab.page)
+                    && let Some(draft) = page.profile_draft(revision, selected, &self.catalog)
+                {
+                    self.tabs.insert(AppTab {
+                        label: format!("New profile · {}", draft.name),
+                        page: Page::NewProfile(Box::new(draft)),
+                    });
+                    self.sync_selection(context);
+                    self.activate(context);
+                }
+            }
             Action::Save(id, revision, selected) => {
                 let Some(page) = self.import_page_mut(id) else {
                     return;
@@ -697,7 +729,15 @@ impl TerminalApp {
                             }))
                             .content("Connect once"),
                         Button::new()
-                            .is_enabled(alias.options.is_some() && !exists)
+                            .is_enabled(alias.options.is_some() && page.picking.is_none())
+                            .on_click(context.callback(move |_| {
+                                Message::ImportConfig(Action::Edit(id, revision, selected))
+                            }))
+                            .content("Edit and test…"),
+                        Button::new()
+                            .is_enabled(
+                                alias.options.is_some() && !exists && page.picking.is_none(),
+                            )
                             .on_click(context.callback(move |_| {
                                 Message::ImportConfig(Action::Save(id, revision, selected))
                             }))
@@ -884,6 +924,37 @@ mod tests {
             status: "previous status".into(),
             ..ImportPage::default()
         }
+    }
+
+    #[test]
+    fn editable_alias_uses_the_reviewed_route_and_an_unused_name() {
+        let mut page = previewed_page();
+        let mut catalog = Profiles::default();
+        assert!(page.profile_draft(0, 0, &catalog).is_none());
+        let options: SshOptions = serde_json::from_value(serde_json::json!({
+            "host": "server.test", "port": 2222, "user": "ops", "auth": "agent",
+            "host_key_alias": "server.key",
+            "proxy_jump": [{"host":"gateway.test", "user":"gateway", "port":2200,
+                "host_key_alias":"gateway.key", "auth":"agent"}]
+        }))
+        .unwrap();
+        page.report.as_mut().unwrap().aliases[0].options = Some(options.clone());
+        assert_eq!(page.profile_draft(0, 0, &catalog).unwrap().name, "previous");
+        for name in ["previous", "previous copy"] {
+            catalog.profiles.insert(
+                name.into(),
+                SshOptions::from_destination("other@other.test").unwrap(),
+            );
+        }
+        let draft = page.profile_draft(0, 0, &catalog).unwrap();
+        assert!(matches!(draft.origin, DraftOrigin::New));
+        assert_eq!(draft.name, "previous copy 2");
+        assert_eq!(draft.ssh_options().unwrap(), options);
+        page.edit_query("server".into());
+        assert!(page.profile_draft(0, 0, &catalog).is_none());
+        assert!(page.profile_draft(page.revision, 1, &catalog).is_none());
+        page.begin_picker().unwrap();
+        assert!(page.profile_draft(page.revision, 0, &catalog).is_none());
     }
 
     #[test]
