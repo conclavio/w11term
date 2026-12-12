@@ -247,6 +247,10 @@ impl ConnectionShare {
     pub(crate) fn transport_id(&self) -> u64 {
         self.0.transport.borrow().id
     }
+    /// Observe the shells on this authenticated connection without keeping it open.
+    pub fn transport_changes(&self) -> watch::Receiver<Arc<SshTransport>> {
+        self.0.transport.subscribe()
+    }
     /// The authenticated route and process-local transport ID for a saved forward.
     pub fn forwarding_identity(&self) -> (Arc<VerifiedSshRoute>, u64) {
         (self.verified_route(), self.transport_id())
@@ -431,7 +435,7 @@ impl ShareSlot {
             }
             // Read membership before releasing this pane's publication. A
             // concurrent disconnect cannot remove it from this observation.
-            let mut watch = link.0.transport.subscribe();
+            let mut watch = link.transport_changes();
             let snapshot = watch.borrow_and_update().clone();
             (link, snapshot, watch)
         };
