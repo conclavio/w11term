@@ -5,6 +5,9 @@ $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'picker-address.txt'
 $catalog = [IO.File]::ReadAllText($profiles) | ConvertFrom-Json
 $folder = Join-Path $State 'Picker Work'
 $null = [IO.Directory]::CreateDirectory($folder)
+# TEMP can contain 8.3 aliases on Windows runners. Keep the supplied cwd
+# but expect the FileSystem provider's long spelling, as reported by the prompt.
+$reportedFolder = (Get-Item -LiteralPath $folder).FullName
 $shell = $catalog.profiles.'Palette PowerShell'
 $shell | Add-Member NoteProperty powershell_integration $true
 $shell | Add-Member NoteProperty cwd $folder
@@ -50,7 +53,7 @@ try {
         $remote = Find-Element 'Build' $tabItem
         $shell = Find-Element 'Palette PowerShell' $tabItem
         if ($remote -and $shell -and $remote.Current.HelpText.Contains('test@127.0.0.1:') -and
-            $shell.Current.HelpText.EndsWith("Folder$dot$folder")) { $remote.Current.HelpText }
+            $shell.Current.HelpText.EndsWith("Folder$dot$reportedFolder", [StringComparison]::Ordinal)) { $remote.Current.HelpText }
     }
     Report 'report-current' 'current-reported'
     $null = Wait-Until 'the renamed background SSH tab shows the decoded folder' {
