@@ -469,6 +469,7 @@ async fn profile_test_reports_both_jumps_and_destination_without_starting_a_shel
             Seen::Auth(2)
         ]
     );
+    let mut last_start = None;
     for (index, jump) in [Some(1), Some(2), None].into_iter().enumerate() {
         let opening = if index == 0 {
             OpeningTcp
@@ -479,6 +480,13 @@ async fn profile_test_reports_both_jumps_and_destination_without_starting_a_shel
             let Event::ConnectionProgress(progress) = updates.try_recv()? else {
                 panic!("unexpected session activity during login test");
             };
+            assert!(last_start.is_none_or(|last| last <= progress.started_at));
+            last_start = Some(progress.started_at);
+            assert!(
+                serde_json::to_value(progress.as_ref())?
+                    .get("started_at")
+                    .is_none()
+            );
             assert_eq!(progress.step, step);
             assert_eq!(progress.jump, jump);
             assert_eq!(progress.host, HOSTS[index]);

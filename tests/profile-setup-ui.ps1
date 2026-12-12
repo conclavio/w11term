@@ -121,7 +121,9 @@ try {
     Set-Field 'Host fingerprint' ('SHA256:' + ('A' * 43))
     Click 'Test connection'
     $null = Wait-Until 'connection test refuses a different host key' {
-        Get-NativeTextLabels | Where-Object { $_ -like 'Connection test failed*host key mismatch*' }
+        Get-NativeTextLabels | Where-Object {
+            $_ -like 'Connection test failed*Exchanging SSH keys*Destination*ms in this step*host key mismatch*'
+        }
     }
     Set-Field 'Host fingerprint' $peer.host_key
     $saveTop = (Find-Element 'Save and connect' $button -Visible).Current.BoundingRectangle.Top
@@ -161,7 +163,7 @@ try {
     Invoke-Button $choice
     try {
         $null = Wait-Until 'cancelled authentication reported in the editor' {
-            Get-NativeTextLabels | Where-Object { $_ -like '*authentication cancelled*' }
+            Get-NativeTextLabels | Where-Object { $_ -like '*Authenticating SSH user*Destination*ms in this step*authentication cancelled*' }
         }
     } catch {
         throw "$_ Visible feedback: $((Get-NativeTextLabels) -join ' | ')"
@@ -174,6 +176,9 @@ try {
         (Get-NativeExpander 'Verified SSH route').Current.ExpandCollapseState -eq 'Collapsed'
     }
     Set-NativeExpansion 'Verified SSH route' $true
+    $null = Wait-Until 'verified route includes setup times for each SSH step' {
+        Get-NativeTextLabels | Where-Object { $_ -like 'SSH setup*ms*Destination*TCP*ms*Key exchange*ms*Authentication*ms' }
+    }
     $null = Wait-Until 'verified destination details available after disconnect' {
         (Find-Element "Host key   $($peer.host_key)") -and
             (Find-Element 'Authentication   None') -and

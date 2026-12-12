@@ -343,10 +343,19 @@ impl Form<'_> {
                 ),
             ));
         }
-        if let Some(route) = &draft.tested {
+        if let Some(test) = &draft.tested {
             fields.push(KeyedView::new(
                 "test-route",
-                self.section(Section::TestRoute, inspector::ssh_route_details(route)),
+                self.section(
+                    Section::TestRoute,
+                    StackPanel::new().spacing(8.0).children((
+                        TextBlock::new()
+                            .text(&test.timings)
+                            .is_text_selection_enabled(true)
+                            .text_wrapping(TextWrapping::Wrap),
+                        inspector::ssh_route_details(&test.route),
+                    )),
+                ),
             ));
         }
         StackPanel::new().spacing(10.0).keyed_children(fields)
@@ -648,8 +657,8 @@ impl Form<'_> {
                 .max_height(96.0)
                 .content(label.text(error).foreground(Color::rgb(255, 160, 150)));
         }
-        if let Some(route) = &draft.tested {
-            let peer = &route.destination;
+        if let Some(test) = &draft.tested {
+            let peer = &test.route.destination;
             return label
                 .text(format!(
                     "SSH login succeeded for {}@{} on port {}.",
