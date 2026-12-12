@@ -43,6 +43,17 @@ try {
     $null = Wait-Until 'drawer closed' { !(Find-Element 'Resume draft' $button) }
     $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
     Wait-Focus $local
+    $field = Open-Palette 'hidden SFTP draft'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('still-editing.txt')
+    $sep = ' ' + [char]0xb7 + ' '
+    Invoke-PaletteResult ("Resume SFTP draft" + $sep + 'still-editing.txt' + $sep + 'palette-ssh' + $sep + "pane $($ssh.id)") -Enter
+    Wait-Focus $ssh.id
+    if ((Wait-Filename).Current.Value -cne 'still-editing.txt') { throw 'Palette selected the wrong draft' }
+    Invoke-Button (Wait-Until 'stash resumed file' { Find-Element 'Close editor' $button })
+    Run-PaletteAfterDialog 'SFTP files'
+    $null = Wait-Until 'drawer closed after palette resume' { !(Find-Element 'Resume draft' $button) }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
     $null = Request-FixtureClose
     Invoke-Button (Wait-Until 'cancel window close' { Find-Element 'Cancel' $button -Visible })
     $null = Wait-Until 'window still open' { !(Find-Element 'Discard and close' $button) }

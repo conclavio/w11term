@@ -631,6 +631,13 @@ impl Editor {
 }
 
 impl FileDrawer {
+    // The command palette only needs the current dialog identity and filename.
+    // Never reconstruct the draft contents while the user types a search.
+    pub(in crate::app) fn stashed_draft(&self) -> Option<(u64, &str)> {
+        let editor = self.editor.as_ref().filter(|editor| !editor.is_open())?;
+        Some((editor.serial, &editor.name))
+    }
+
     // Called only when closing tabs, never on menu construction or repaint.
     // Compare the actual bytes so a round trip through the native edit control
     // does not mark a file with a BOM or mixed line endings as modified.
@@ -1600,6 +1607,19 @@ mod tests {
         assert_eq!(editor.draft.contents(), ORIGINAL);
         assert!(editor.work_pending.is_none());
         Ok(())
+    }
+
+    #[test]
+    fn stashed_draft_tracks_only_hidden_editor_generations() {
+        let (mut files, serial) = opened();
+        assert_eq!(files.stashed_draft(), None);
+        files.close();
+        assert_eq!(files.stashed_draft(), Some((serial, "log [雪].txt")));
+        assert!(files.resume_from_window(serial));
+        assert_eq!(files.stashed_draft(), None);
+        files.close();
+        assert_ne!(files.stashed_draft().unwrap().0, serial);
+        assert!(!files.resume_from_window(serial));
     }
 
     #[test]

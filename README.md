@@ -666,7 +666,9 @@ Choose **Open in VS Code** or **Save as…** from the selected version. Export c
 
 Choose **Review on SSH…** from the connected picker to compare the selected snapshot with that file's current SSH contents. If the file changed since handoff, independent edits merge against the captured original and overlaps open the conflict resolver. **Upload reviewed changes** checks the live file again before replacing it.
 
-**Close editor** and **Resume draft** preserve the exact SSH review for later approval. Choose **Save review locally** to register a separate SFTP version containing the reviewed bytes and the SSH file used as its baseline. It appears in the saved-copy library after a restart. A review resumed after reconnecting can still be saved under its original SSH destination.
+**Close editor** and **Resume draft** preserve the exact SSH review for later approval. From any tab in the same window, search the command palette for **Resume SFTP draft**, a filename, profile or pane number. Choose a result to reopen the editor in its original pane. These entries disappear when the draft is gone and stay out of pinned and recent commands.
+
+Choose **Save review locally** to register a separate SFTP version containing the reviewed bytes and the SSH file used as its baseline. It appears in the saved-copy library after a restart. A review resumed after reconnecting can still be saved under its original SSH destination.
 
 Check **Keep deployed version** before choosing **Upload reviewed changes** to save the reviewed bytes and their SSH baseline on Windows before sending them. The copy appears in **Saved copy view → Deployed versions** after SSH acknowledges the upload. If the upload fails, the local draft stays in **Saved files**. Review or export the deployed snapshot, or use **Edit copy…** to start a new draft from it.
 

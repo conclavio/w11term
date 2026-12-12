@@ -248,6 +248,7 @@ pub enum CommandId {
     OpenSftpFolder(clipboard_paste::Origin, FolderSource, String),
     FindSavedSftpCopies(Option<clipboard_paste::Origin>),
     RecoverOfflineSftpCopies,
+    ResumeSftpDraft(TabId, u64),
     OpenSavedFileComparison,
     OpenSavedFolderComparison,
     OpenDeploymentEvidence,
@@ -466,6 +467,24 @@ impl CommandResults {
 }
 
 impl Row {
+    fn sftp_draft(tab: TabId, serial: u64, pane: u64, profile: &str, name: &str) -> Self {
+        use w11term::diagnostic_text::approval_text_preview;
+        // A partially typed new filename may still contain path separators.
+        let leaf = name.rsplit(['/', '\\']).next().unwrap_or_default();
+        let file = if leaf.trim().is_empty() {
+            "Untitled".into()
+        } else {
+            approval_text_preview(leaf, 80)
+        };
+        let profile = approval_text_preview(profile, 64);
+        Self {
+            id: CommandId::ResumeSftpDraft(tab, serial),
+            label: format!("Resume SFTP draft · {file} · {profile} · pane {pane}"),
+            chord: String::new(),
+            enabled: true,
+        }
+    }
+
     pub(super) fn profile_address(&self, catalog: &Profiles) -> Option<&str> {
         let CommandId::LaunchProfile(_, name, Some(address)) = &self.id else {
             return None;
@@ -1223,6 +1242,21 @@ impl TerminalApp {
             chord: String::new(),
             enabled: self.can_open_window_dialog(),
         });
+        if self.can_open_window_dialog() {
+            rows.extend(self.tabs.entries().iter().filter_map(|entry| {
+                let Page::Terminal(tab) = &entry.value.page else {
+                    return None;
+                };
+                let (serial, name) = tab.files.stashed_draft()?;
+                Some(Row::sftp_draft(
+                    entry.id,
+                    serial,
+                    tab.session.pane_id,
+                    &entry.value.label,
+                    name,
+                ))
+            }));
+        }
         rows.push(Row {
             id: CommandId::OpenSavedFileComparison,
             label: "Open saved file comparison…".into(),
@@ -1821,6 +1855,9 @@ impl TerminalApp {
             CommandId::FindSavedSftpCopies(_) => return,
             CommandId::RecoverOfflineSftpCopies => {
                 Message::OfflineSftpCopies(file_drawer::recent_copies::Action::Show)
+            }
+            CommandId::ResumeSftpDraft(tab, serial) => {
+                return self.resume_sftp_draft(tab, serial, ctx);
             }
             CommandId::OpenSavedFileComparison => {
                 Message::SavedFileComparison(file_drawer::comparison_archive::Action::Open)
@@ -3540,6 +3577,34 @@ mod tests {
             found[0].id,
             CommandId::Shortcut(Shortcut::DuplicateTabLayout)
         );
+    }
+
+    #[test]
+    fn sftp_draft_results_search_each_pane_without_retaining_paths_or_recent_actions() {
+        let choices = || {
+            vec![
+                Row::sftp_draft(1, 12, 33, "conclav.dev", "/tmp/long\nname.txt"),
+                Row::sftp_draft(2, 13, 34, "other", "C:\\private\\long\nname.txt"),
+                Row::sftp_draft(3, 14, 35, "other", ""),
+            ]
+        };
+        let mut rows = choices();
+        assert_eq!(
+            rows[1].label,
+            "Resume SFTP draft · long\\nname.txt · other · pane 34"
+        );
+        let mut recent = RecentActions::default();
+        recent.record(&rows[1]);
+        assert_eq!(recent.promote(&mut rows), 0);
+        assert_eq!(PinnedActions::default().selected_state(&rows[1]), None);
+        for (query, target) in [
+            ("conclav.dev", CommandId::ResumeSftpDraft(1, 12)),
+            ("pane 34", CommandId::ResumeSftpDraft(2, 13)),
+            ("untitled", CommandId::ResumeSftpDraft(3, 14)),
+        ] {
+            assert_eq!(filter_commands(choices(), query)[0].id, target);
+        }
+        assert_eq!(filter_commands(rows, "name.txt").len(), 2);
     }
 
     #[test]
