@@ -240,6 +240,7 @@ impl<'a> Rows<'a> {
         header: &str,
         name: &str,
         unread: usize,
+        activity: Option<&taskbar::Activity>,
     ) {
         let index = self.entries.len();
         let panes = match self.tabs.group_layout(tab.group_id()) {
@@ -253,6 +254,7 @@ impl<'a> Rows<'a> {
             header.to_owned(),
             title,
             if panes.is_empty() { 174 } else { 144 },
+            activity,
         );
         self.entries.push(Row {
             tab,

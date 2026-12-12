@@ -4917,10 +4917,8 @@ impl TerminalApp {
                 let program = programs
                     .get(&group)
                     .filter(|(_, s)| taskbar::prefer_program(s, legacy));
-                let label = match program {
-                    Some((_, status)) => taskbar::program_tab_header(title.as_ref(), status),
-                    None => taskbar::tab_header(title.as_ref(), legacy),
-                };
+                let activity = taskbar::pane_activity(legacy, program.map(|(_, s)| s.as_ref()));
+                let label = taskbar::tab_header(title.as_ref(), activity.as_ref());
                 let mut tooltip = match program {
                     Some((pane, status)) => taskbar::program_tooltip(&label, *pane, status),
                     None => label.clone(),
@@ -4929,13 +4927,14 @@ impl TerminalApp {
                 let unread = unread_counts.tabs.get(&group).copied().unwrap_or_default();
                 let (header, name) = tab_header_content(label, pinned, color, unread);
                 if let Some(rows) = &mut sidebar {
-                    rows.add(tab, &title, &header, &name, unread);
+                    rows.add(tab, &title, &header, &name, unread, activity.as_ref());
                 }
                 captions.measure(
                     index,
                     header,
                     &title,
                     layout.caption_width(tab_count, pinned),
+                    activity.as_ref(),
                 );
                 let mut item = TabViewItem::new()
                     .automation_name(name)

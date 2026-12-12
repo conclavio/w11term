@@ -13,18 +13,10 @@ pub(super) use w11term::events::activity::{
 };
 use w11term::events::activity::{Report, RequestKind};
 
-pub(super) fn tab_header(label: &str, progress: Progress) -> String {
-    with_activity(label, Report::from_progress(progress))
-}
-
-pub(super) fn program_tab_header(label: &str, status: &ProgramStatus) -> String {
-    with_activity(label, Report::from_program(status))
-}
-
-fn with_activity(label: &str, report: Option<Report>) -> String {
-    report.map_or_else(
+pub(super) fn tab_header(label: &str, activity: Option<&Activity>) -> String {
+    activity.map_or_else(
         || label.into(),
-        |report| format!("{} · {label}", activity_label(report)),
+        |activity| format!("{} · {label}", activity.label),
     )
 }
 
@@ -166,7 +158,7 @@ mod tests {
             message: Some("Proceed?\u{2028}Confirm in the terminal.".into()),
         };
         assert_eq!(
-            program_tab_header("SSH", &status),
+            tab_header("SSH", pane_activity(Progress::None, Some(&status)).as_ref()),
             "Needs approval 31% · SSH"
         );
         assert_eq!(program_progress(&status), Paused(31));
@@ -226,7 +218,10 @@ mod tests {
             (Paused(12), "Paused 12% · Build", TBPF_PAUSED, Some(12)),
             (Error(71), "Error 71% · Build", TBPF_ERROR, Some(71)),
         ] {
-            assert_eq!(tab_header("Build", state), title);
+            assert_eq!(
+                tab_header("Build", pane_activity(state, Option::None).as_ref()),
+                title
+            );
             assert_eq!(button(state), (flag, value));
         }
     }

@@ -170,6 +170,19 @@ try {
     }
     Press-Key 27
     $null = Wait-Until 'close the typed search' { !(Find-Element 'Find pane' ([System.Windows.Automation.ControlType]::Edit)) }
+    # Inspect the visible TextBlock separately from the full accessible name.
+    $target = @('rename-tab','--window',"$($listed.window_id)",'--tab',"$($listed.tab_id)")
+    foreach ($ending in @('.io','.dev',':6792')) {
+        $title = "admin@west.conclav$ending"
+        $null = Control ($target + @('--name',$title))
+        $null = Wait-Until "approval tab keeps the visible ending $ending and its accessible status" {
+            $caption = Get-VisibleCaption "Needs approval $dot $title"
+            $caption -and $caption.StartsWith('? ') -and $caption.EndsWith($ending)
+        }
+    }
+    $null = Control ($target + @('--reset'))
+    Wait-Header "Needs approval $dot palette-ssh"
+    Wait-Focus $local
     Press-Key 0x7d # F14 opens a fresh search for waiting panes.
     $field = Wait-PickerEditor 'Find pane' 'waiting shortcut'
     $null = Wait-Until 'shortcut selects only the blocked split' {

@@ -259,6 +259,15 @@ function Wait-InputWindow {
         }
     }
 }
+function Get-VisibleCaption([string]$Title, $item = $null) {
+    if (!$item) { $item = Find-Element $Title ([System.Windows.Automation.ControlType]::TabItem) -Visible }
+    if (!$item) { return }
+    $text = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Text)
+    $child = $item.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $text)
+    if ($child -and !$child.Current.IsOffscreen) { $child.Current.Name }
+}
 function Get-ControlManifestPath([int]$ProcessId) {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = [Security.Principal.WindowsPrincipal]::new($identity)

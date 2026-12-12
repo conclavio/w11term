@@ -1,5 +1,6 @@
 //! Fit only the visible TabViewItem header. Names used for navigation,
 //! accessibility, the window caption and tooltips stay intact.
+use super::taskbar::{Activity, ActivityKind};
 use std::collections::BTreeMap;
 use unicode_segmentation::UnicodeSegmentation;
 use w11term::interaction::TabNumbers;
@@ -16,6 +17,7 @@ pub(super) struct Captions {
 struct Entry {
     header: String,
     title_len: usize,
+    compact_prefix: Option<String>,
     width: u32,
     visible: String,
     alternative: Option<(Shared, String)>,
@@ -25,6 +27,12 @@ struct Entry {
 impl Entry {
     fn title(&self) -> &str {
         &self.header[self.header.len() - self.title_len..]
+    }
+
+    fn fitted_prefix(&self) -> &str {
+        self.compact_prefix
+            .as_deref()
+            .unwrap_or_else(|| &self.header[..self.header.len() - self.title_len])
     }
 
     // Each slot has a fixed strip position. Header, available width and
@@ -44,10 +52,7 @@ impl Entry {
         let caption = if fits(&natural) {
             natural
         } else {
-            let prefix = format!(
-                "{position} · {}",
-                &self.header[..self.header.len() - self.title_len]
-            );
+            let prefix = format!("{position} · {}", self.fitted_prefix());
             self.alternative
                 .as_ref()
                 .filter(|(_, label)| *label == visible && visible != self.visible)
@@ -57,6 +62,24 @@ impl Entry {
         self.numbered = Some((visible, caption.clone()));
         caption
     }
+}
+
+// Only replace the status supplied by the terminal. A user can name a tab
+// "Done · host", and pin, color and unread markers must survive the change.
+fn compact_prefix(header: &str, title: &str, activity: &Activity) -> Option<String> {
+    let markers = header
+        .strip_suffix(title)?
+        .strip_suffix(" · ")?
+        .strip_suffix(&activity.label)?;
+    let badge = match activity.kind {
+        ActivityKind::Working if activity.label.ends_with('%') => activity.label.as_str(),
+        ActivityKind::Working => "▶",
+        ActivityKind::Waiting => "?",
+        ActivityKind::Paused => "Ⅱ",
+        ActivityKind::Error => "!",
+        ActivityKind::Done => "✓",
+    };
+    Some(format!("{markers}{badge} "))
 }
 
 fn fits(font: &TextFormat, width: u32, text: &str) -> bool {
@@ -79,18 +102,34 @@ impl Captions {
         self.slots.resize_with(count, Entry::default);
     }
 
-    pub(super) fn measure(&mut self, index: usize, header: String, title: &str, width: u32) {
+    pub(super) fn measure(
+        &mut self,
+        index: usize,
+        header: String,
+        title: &str,
+        width: u32,
+        activity: Option<&Activity>,
+    ) {
         let entry = &mut self.slots[index];
         if entry.width == width && entry.title_len == title.len() && entry.header == header {
             return;
         }
+        let compact_prefix = activity.and_then(|a| compact_prefix(&header, title, a));
         let visible = match (&self.font, header.strip_suffix(title)) {
-            (Some(font), Some(prefix)) => fit(prefix, title, |text| fits(font, width, text)),
+            (Some(font), Some(prefix)) => {
+                let fits = |text: &str| fits(font, width, text);
+                match &compact_prefix {
+                    Some(_) if fits(&header) => header.clone(),
+                    Some(short) => fit(short, title, fits),
+                    None => fit(prefix, title, fits),
+                }
+            }
             _ => header.clone(),
         };
         *entry = Entry {
             header,
             title_len: title.len(),
+            compact_prefix,
             width,
             visible,
             alternative: None,
@@ -166,7 +205,7 @@ impl Captions {
                     labels[i].clone_from(label);
                     continue;
                 }
-                let prefix = &entry.header[..entry.header.len() - entry.title_len];
+                let prefix = entry.fitted_prefix();
                 if let Some(label) =
                     shared.caption(prefix, entry.title(), |s| fits(font, entry.width, s))
                 {
@@ -310,7 +349,7 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            captions.measure(i, header.into(), title, 140);
+            captions.measure(i, header.into(), title, 140, None);
         }
         let shown = captions.labels(TabNumbers::Duplicates);
         assert_eq!(shown[0], ("dev".into(), None));
@@ -325,7 +364,7 @@ mod tests {
             captions.labels(TabNumbers::Never)[1],
             ("📌 shell".into(), None)
         );
-        captions.measure(3, "prod".into(), "prod", 140);
+        captions.measure(3, "prod".into(), "prod", 140, None);
         assert!(
             captions
                 .labels(TabNumbers::Duplicates)
@@ -401,6 +440,45 @@ mod tests {
         let shared = Shared::among(a, [b].into_iter()).unwrap();
         assert_eq!(shared.caption("", a, |_| true).as_deref(), Some("…👩‍💻…"));
         assert_eq!(shared.caption("", b, |_| true).as_deref(), Some("…👩‍🎨…"));
+    }
+
+    #[test]
+    fn compact_activity_keeps_host_endings_and_existing_decorations() {
+        use ActivityKind::*;
+        for (kind, label, short) in [
+            (Waiting, "Needs approval", "?"),
+            (Error, "Error 42%", "!"),
+            (Paused, "Paused 37%", "Ⅱ"),
+            (Working, "In progress", "▶"),
+            (Working, "32%", "32%"),
+            (Done, "Done", "✓"),
+        ] {
+            let activity = Activity {
+                kind,
+                label: label.into(),
+            };
+            let title = "admin@west.conclav.dev";
+            let header = format!("• 2  📌 🔴 {label} · {title}");
+            let compact = compact_prefix(&header, title, &activity).unwrap();
+            assert_eq!(compact, format!("• 2  📌 🔴 {short} "));
+            let mut entry = Entry {
+                compact_prefix: Some(compact),
+                header: header.clone(),
+                title_len: title.len(),
+                ..Entry::default()
+            };
+            let caption = entry.numbered(2, header, |s| s.graphemes(true).count() <= 23);
+            assert!(
+                caption.starts_with(&format!("2 · • 2  📌 🔴 {short} ")),
+                "{caption}"
+            );
+            assert!(caption.ends_with(".dev"), "{caption}");
+            assert_eq!(entry.title(), title);
+            assert_eq!(
+                compact_prefix("Done · host", "Done · host", &activity),
+                None
+            );
+        }
     }
 
     #[test]
