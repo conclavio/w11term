@@ -148,7 +148,9 @@ Start a **Find pane** or **Move pane** search with `ssh:here` to show only panes
 
 Choose **More → Find in all panes…** to search terminal text across tabs and splits in every window in the same w11term instance. Type a word or phrase to see each matching pane, its match count and an excerpt from the first match. Results in other windows show their window number. The search includes retained scrollback and words split across soft wraps. In an alternate-screen application it searches the current screen. Use Up and Down to choose a pane. Enter brings its window forward and opens its Find bar at the displayed match, where you can step through the other occurrences. Escape returns to your original pane and scroll position. You can assign **Find in all panes** a shortcut under **Settings → Keyboard**.
 
-Use the scope selector or press **F7** to cycle through **All windows**, **This window** and **This tab**. The search runs again with the same text and options. **This tab** includes every split, even when one pane is zoomed. A new search opens with **All windows** selected.
+Use the scope selector or press **F7** to cycle through **All windows**, **This window**, **This tab** and, from an SSH pane, **This SSH login**. The search runs again with the same text and options. **This tab** includes every split, even when one pane is zoomed. A new search opens with **All windows** selected.
+
+**This SSH login** searches the retained text of shells sharing your connection across tabs and windows. Separate logins to the same address stay out of the results. If a shell disconnects, its old match won’t switch you to a replacement session. Use **Refresh** to search the current set of shells.
 
 Results show the text present when you searched. Use **Refresh** to include later output. Turn on **Match case** for case-sensitive matching or **Regex** for a regular expression. Both choices carry over to the selected pane’s Find bar. Queries accept up to 4,096 UTF-8 bytes, and results show `10,000+` when a pane contains additional matches. Regex search skips logical lines larger than 64 KiB and flags panes with incomplete results.
 

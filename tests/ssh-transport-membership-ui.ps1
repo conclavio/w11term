@@ -5,10 +5,18 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","split_right":"F6","find_tab":"F10","new_tab_on_ssh_connection":"F13","split_right_on_ssh_connection":"F14","split_below_on_ssh_connection":"F15"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","split_right":"F6","find_tab":"F10","find_all_panes":"F16","new_tab_on_ssh_connection":"F13","split_right_on_ssh_connection":"F14","split_below_on_ssh_connection":"F15"}}')
 $profiles = Join-Path $State 'profiles.json'
 
 function Get-Pane([uint64]$Pane) { (Control @('list')).sessions | Where-Object id -eq $Pane }
+function Wait-TextHits([string]$Expected) {
+    $null = Wait-Until "scrollback matches only in panes $Expected" {
+        $ids = @(Get-PickerRows | ForEach-Object {
+            if ($_ -match '^Pane ([0-9]+) .*scope-marker') { $Matches[1] }
+        })
+        ($ids -join ',') -ceq $Expected
+    }
+}
 function Open-TabQuery([string]$Query) {
     Press-Key 0x79
     $field = Wait-PickerEditor 'Search tabs' 'F10 on a shared login'
@@ -194,6 +202,44 @@ try {
     }
     Press-Key 27
     Wait-Focus $current
+
+    # The active tab has two matching splits. Two independent logins at
+    # the same address and a shared shell in the first tab also have the text.
+    $sibling = $before.id
+    $all = @($original,$child,$other,$sibling,$current)
+    foreach ($id in $all) {
+        $null = Control @('send-text','--pane',"$id",'--no-paste','scope-marker/')
+        $null = Control @('wait-for-text','--pane',"$id",'--timeout','15','scope-marker/')
+    }
+    Press-Key 0x7f
+    $field = Wait-PickerEditor 'Find in all panes' 'F16 on a shared login'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('scope-marker')
+    Wait-TextHits ($all -join ',')
+    Select-NativeComboItem 'Pane search scope' 'This tab' -Close
+    Wait-TextHits "$sibling,$current"
+    Press-Key 0x76 # F7 cycles from This tab to This SSH login.
+    Wait-TextHits "$child,$sibling,$current"
+    Wait-Focus $current
+
+    $generation = (Get-Pane $child).connection_generation
+    $null = Control @('disconnect-ssh-shell','--pane',"$child",'--connection-generation',"$generation")
+    $null = Wait-Until 'the selected result leaves the shared login' {
+        $login = Inspect-Transport $current
+        $login.id -eq $shared.id -and $child -notin $login.pane_ids
+    }
+    Press-Key 13
+    $null = Wait-Until 'a stale result stays in the search' {
+        Find-Element 'The match changed or the pane is unavailable. Refresh to search again.'
+    }
+    Wait-Focus $current
+    Invoke-Button (Find-Element 'Refresh pane search' $button)
+    Wait-TextHits "$sibling,$current"
+    Press-Key 13
+    Wait-Focus $sibling
+    $field = Wait-PickerEditor 'Find in scrollback' 'opening a member on the same SSH login'
+    if ($field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne 'scope-marker') {
+        throw 'The scoped search changed the query'
+    }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {
