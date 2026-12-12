@@ -73,6 +73,7 @@ struct Field<'a> {
 }
 
 pub(super) fn field(
+    input: TextBox,
     target: Target,
     value: &str,
     can_browse: bool,
@@ -117,7 +118,7 @@ pub(super) fn field(
             .columns([GridLength::STAR, GridLength::Auto])
             .column_spacing(8.0)
             .children((
-                TextBox::new()
+                input
                     .text(value)
                     .placeholder_text(match target.kind() {
                         Kind::PrivateKey => "C:\\path\\to\\key or a path beside profiles.json",

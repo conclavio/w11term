@@ -1027,7 +1027,7 @@ You can select and copy key fingerprints and review the authentication methods a
 
 Optional settings start collapsed. **Connection settings** includes host verification, agent pipe, timeouts, keepalives and reconnect. **Terminal and appearance** includes scrollback, colors, text size and TERM. Open **Device key** to generate a key or **Game and sound** for player preferences.
 
-The action bar stays visible while you scroll and explains any problem saving. When you test, connect or save, the editor expands **Connection settings**, **Terminal and appearance** or **Game and sound** and focuses the field if a value there needs correcting.
+The action bar stays visible while you scroll. When you test, connect or save, the editor explains what needs correcting and takes you to the field, even if you scrolled past it. It also opens **Connection settings**, **Terminal and appearance** or **Game and sound** when the field is inside a collapsed section.
 
 Opening **SSH jump hosts** just to look is fine. If you start adding or editing a hop, choose **Apply jump host** in that section or **Discard jump edit** in the action bar. Discarding the pending hop leaves your other edits intact.
 

@@ -29,15 +29,15 @@ function Set-Field([string]$Name, [string]$Text) {
 }
 function Wait-ProblemField([string]$Section, [string]$Name) {
     try {
-        $null = Wait-Until "validation reveals '$Name' in '$Section'" {
-            if ((Get-NativeExpander $Section).Current.ExpandCollapseState -ne 'Expanded') { return }
+        $null = Wait-Until "validation reveals '$Name'" {
+            if ($Section -and (Get-NativeExpander $Section).Current.ExpandCollapseState -ne 'Expanded') { return }
             $field = Find-Element $Name $edit -Visible
             # A background fixture can scroll but does not own the desktop keyboard.
             $field -and ([FixtureMessages]::GetForegroundWindow() -ne $window -or $field.Current.HasKeyboardFocus)
         }
     } catch {
         $field = Find-Element $Name $edit
-        $state = (Get-NativeExpander $Section).Current.ExpandCollapseState
+        $state = if ($Section) { (Get-NativeExpander $Section).Current.ExpandCollapseState }
         throw "$_ Section=$state, field=$($field.Current.BoundingRectangle), offscreen=$($field.Current.IsOffscreen), focused=$($field.Current.HasKeyboardFocus). Labels: $((Get-NativeTextLabels) -join ', ')"
     }
 }
@@ -78,6 +78,9 @@ try {
 
     Click 'Save and connect'
     $null = Wait-Until 'visible missing name error' { Find-Element 'Enter a profile name' -Visible }
+    Wait-ProblemField '' 'Profile name'
+    Click 'Test connection'
+    Wait-ProblemField '' 'Host'
     $original = [IO.File]::ReadAllText($profiles)
     $login = "$($peer.user)@$($peer.host)"
     Set-Field 'Host' "ssh $login uptime"
@@ -106,6 +109,7 @@ try {
     Set-Field 'Private key file' ''
     Click 'Test connection'
     $null = Wait-Until 'visible missing key error' { Find-Element 'Enter the private key file path' -Visible }
+    Wait-ProblemField '' 'Private key file'
     Select-NativeComboItem 'Authentication' 'None (keyless server)' -Close
     $null = Wait-Until 'irrelevant key error cleared' {
         !(Find-Element 'Private key file' $edit) -and !(Find-Element 'Enter the private key file path')
@@ -161,6 +165,10 @@ try {
         Get-NativeTextLabels | Where-Object { $_ -like '*absolute remote directory*' }
     }
     Set-Field 'Remote starting directory' "/srv/Pilot's Work"
+    Set-Field 'Port' '65536'
+    Click 'Connect without saving'
+    Wait-ProblemField '' 'Port'
+    Set-Field 'Port' $peer.port
     Set-Field 'Unanswered keepalives allowed' '0'
     Set-NativeExpansion 'Connection settings' $false
     Click 'Connect without saving'
@@ -233,6 +241,7 @@ try {
     $null = Wait-Until 'a missing name takes priority over the login result' {
         Find-Element 'Enter a profile name' -Visible
     }
+    Wait-ProblemField '' 'Profile name'
     Set-Field 'Profile name' 'New test profile'
     Set-NativeExpansion 'Terminal and appearance' $true
     Set-Field 'Terminal text size' 'bad'

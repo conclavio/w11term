@@ -3,6 +3,7 @@ use w11term::ssh::agent::{Key, list_keys};
 
 #[derive(Clone, PartialEq)]
 struct Input {
+    reference: Option<ElementRef<TextBox>>,
     label: &'static str,
     fingerprint: String,
     pipe: String,
@@ -31,12 +32,14 @@ enum Action {
 }
 
 pub(super) fn field(
+    reference: Option<ElementRef<TextBox>>,
     label: &'static str,
     fingerprint: &str,
     pipe: &str,
     on_changed: Callback<String>,
 ) -> View {
     View::component::<Picker>(Input {
+        reference,
         label,
         fingerprint: fingerprint.into(),
         pipe: pipe.trim().into(),
@@ -64,10 +67,15 @@ pub(super) fn pipe_input(
     ))
 }
 
-pub(super) fn optional_pin(label: &str, fingerprint: &str, on_changed: Callback<String>) -> View {
+pub(super) fn optional_pin(
+    input: TextBox,
+    label: &str,
+    fingerprint: &str,
+    on_changed: Callback<String>,
+) -> View {
     StackPanel::new().spacing(5.0).children((
         TextBlock::new().text(label),
-        TextBox::new()
+        input
             .automation_name(label)
             .placeholder_text("Use the certificate's key when blank")
             .text(fingerprint)
@@ -129,6 +137,10 @@ impl Component for Picker {
             State::Ready(_) | State::Failed(_) => "Refresh agent keys",
         };
         let pipe = input.pipe.clone();
+        let editor = match &input.reference {
+            Some(reference) => TextBox::new().element_ref(reference),
+            None => TextBox::new(),
+        };
         let mut fields = vec![
             KeyedView::new("label", TextBlock::new().text(input.label)),
             KeyedView::new(
@@ -137,7 +149,7 @@ impl Component for Picker {
                     .columns([GridLength::STAR, GridLength::Auto])
                     .column_spacing(8.0)
                     .children((
-                        TextBox::new()
+                        editor
                             .automation_name(input.label)
                             .placeholder_text("SHA256:…")
                             .text(&input.fingerprint)
