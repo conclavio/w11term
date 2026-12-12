@@ -499,6 +499,7 @@ pub(super) struct Picker {
     matches: Vec<Choice>,
     open_panes: Option<open_panes::Scope>,
     open_tabs: Option<open_tabs::Scope>,
+    profile_login: Option<profile_query::Login>,
     reviewed_drafts: Vec<(TabId, close_review::Draft)>,
     recent_addresses: Result<Vec<recent_addresses::Entry>, &'static str>,
     commands: CommandResults,
@@ -523,6 +524,10 @@ pub(super) struct Picker {
 }
 
 impl Picker {
+    pub(super) fn profile_login(&self) -> Option<&profile_query::Login> {
+        self.profile_login.as_ref()
+    }
+
     pub(super) fn diagnostic_baseline(&self) -> Option<&w11term::diagnostic_history::Entry> {
         self.diagnostic_baseline.as_deref()
     }
@@ -1434,6 +1439,39 @@ impl TerminalApp {
         );
     }
 
+    pub(super) fn active_profile_address(&self) -> Option<String> {
+        let active = self.tabs.active()?;
+        if let Page::Terminal(_) = &active.page {
+            return self.copyable_ssh_address(self.paste_origin());
+        }
+        let draft = tab_title::draft_destination(active)?;
+        draft.exact.then_some(draft.address)
+    }
+
+    pub(super) fn find_matching_profiles(
+        &mut self,
+        offered: Option<&str>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.picker.is_some() {
+            return;
+        }
+        let login = self
+            .active_profile_address()
+            .filter(|address| offered.is_none_or(|expected| expected == address))
+            .and_then(|address| profile_query::Login::parse(&address))
+            .filter(|_| self.can_open_window_dialog());
+        let Some(login) = login else {
+            self.keyboard.set_picker(None);
+            return;
+        };
+        self.start_profile_search(command_palette::ProfileDestination::Tab, ctx);
+        if let Some(picker) = &mut self.picker {
+            picker.profile_login = Some(login);
+            self.refresh_open_commands();
+        }
+    }
+
     pub(super) fn open_bookmark_search(
         &mut self,
         origin: clipboard_paste::Origin,
@@ -1814,7 +1852,8 @@ impl TerminalApp {
                 if self.profile_error.is_some() {
                     Vec::new()
                 } else {
-                    command_palette::profile_search_rows(&self.catalog, destination, query)
+                    let login = self.picker.as_ref().and_then(Picker::profile_login);
+                    command_palette::profile_search_rows(&self.catalog, destination, query, login)
                 }
             }
             Mode::Commands(command_palette::Search::Bookmarks(origin, screen)) => {
@@ -2302,6 +2341,7 @@ impl TerminalApp {
             matches,
             open_panes,
             open_tabs: None,
+            profile_login: None,
             reviewed_drafts: Vec::new(),
             recent_addresses: Ok(Vec::new()),
             commands,

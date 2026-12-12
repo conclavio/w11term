@@ -290,6 +290,7 @@ pub enum CommandId {
     FindSavedManuals,
     // Original history spelling and, when unambiguous, its Quick Connect endpoint.
     ReviewRecentAddress(String, Option<String>),
+    FindMatchingProfiles(String),
     FindSavedDiagnostics,
     FindSavedLogBookmarks,
     CompareDiagnosticHistory,
@@ -668,12 +669,19 @@ pub(super) fn profile_search_rows(
     catalog: &Profiles,
     destination: ProfileDestination,
     query: &str,
+    login: Option<&profile_query::Login>,
 ) -> Vec<Row> {
     let pattern = query::Query::names_and_details(query);
     let query = query.trim().to_lowercase();
     let mut matches = Vec::new();
     for name in &catalog.profile_order {
-        let endpoint = catalog.profiles.get(name).map(profile_query::address);
+        let profile = catalog.profiles.get(name);
+        if let Some(login) = login
+            && !profile.is_some_and(|ssh| login.matches(ssh))
+        {
+            continue;
+        }
+        let endpoint = profile.map(profile_query::address);
         if matches!(destination, ProfileDestination::Jump { .. }) && endpoint.is_none() {
             continue;
         }
@@ -1372,16 +1380,23 @@ impl TerminalApp {
             {
                 continue;
             }
-            let id = CommandId::Shortcut(shortcut);
+            let id = if shortcut == Shortcut::FindMatchingProfiles {
+                let Some(address) = self.active_profile_address() else {
+                    continue;
+                };
+                CommandId::FindMatchingProfiles(address)
+            } else {
+                CommandId::Shortcut(shortcut)
+            };
             let row = match rows.iter_mut().find(|r| r.id == id) {
                 Some(row) => row,
                 None => {
                     // Pane commands absent from the native menu require a different layout or source.
                     let enabled = match shortcut {
                         Shortcut::NewTab | Shortcut::FindWorkspace => true,
-                        Shortcut::FindUnsavedDrafts | Shortcut::FindRecentAddress => {
-                            self.can_open_window_dialog()
-                        }
+                        Shortcut::FindUnsavedDrafts
+                        | Shortcut::FindRecentAddress
+                        | Shortcut::FindMatchingProfiles => self.can_open_window_dialog(),
                         Shortcut::FindClosedPane => !self.closed_panes.is_empty(),
                         Shortcut::CloseTab => tab_count > 0 && !self.active_tab_is_pinned(),
                         Shortcut::ClosePane => self.can_close_active_pane(),
@@ -1687,6 +1702,9 @@ impl TerminalApp {
         let message = match id {
             CommandId::UnavailablePin(_) => return,
             CommandId::FindSavedManuals => return self.open_saved_manual_search(ctx),
+            CommandId::FindMatchingProfiles(address) => {
+                return self.find_matching_profiles(Some(&address), ctx);
+            }
             CommandId::ReviewRecentAddress(address, _) => {
                 return self.show_quick_connect(Some(address), ctx);
             }
@@ -2480,7 +2498,14 @@ pub(super) fn view(
         .picker
         .as_ref()
         .and_then(pane_picker::Picker::diagnostic_baseline);
-    let search_label = if diagnostic_baseline.is_some() {
+    let profile_login = app
+        .picker
+        .as_ref()
+        .and_then(pane_picker::Picker::profile_login)
+        .filter(|_| mode.is_profiles());
+    let search_label = if profile_login.is_some() {
+        "Search matching SSH profiles"
+    } else if diagnostic_baseline.is_some() {
         "Search diagnostic candidate"
     } else {
         mode.placeholder()
@@ -2606,6 +2631,12 @@ pub(super) fn view(
         .as_ref()
         .and_then(pane_picker::Picker::tab_window);
     let tab_hint = scoped_window.map(|id| format!("Search tabs in Window {id}"));
+    let login_hint = profile_login.map(|login| {
+        format!(
+            "Profiles for {}",
+            w11term::diagnostic_text::approval_text_preview(&login.address(), 320)
+        )
+    });
     let search = Grid::new()
         .columns([
             GridLength::STAR,
@@ -2621,7 +2652,9 @@ pub(super) fn view(
                 .placeholder_text(match mode {
                     Search::Profiles(
                         ProfileDestination::Tab | ProfileDestination::Split { .. },
-                    ) => "Search by profile name or SSH address",
+                    ) => login_hint
+                        .as_deref()
+                        .unwrap_or("Search by profile name or SSH address"),
                     Search::Workspaces => "Name, tab, pane, profile or SSH host",
                     Search::Tabs => tab_hint
                         .as_deref()
@@ -2965,6 +2998,8 @@ pub(super) fn view(
                     .unwrap_or_else(|| {
                         if mode.is_profiles() && app.profile_error.is_some() {
                             "Could not load profiles"
+                        } else if profile_login.is_some() && query.trim().is_empty() {
+                            "No saved profiles for this SSH address"
                         } else if mode == Search::Window && app.palette_available_only {
                             "No available commands match"
                         } else if diagnostic_baseline.is_some() && query.trim().is_empty() {
@@ -3518,6 +3553,48 @@ mod tests {
     }
 
     #[test]
+    fn matching_profiles_keep_an_exact_login_scope_even_when_the_query_is_cleared() {
+        let mut catalog = Profiles::default();
+        let base = SshOptions::from_destination("pilot+red@[2001:db8::2]:2222").unwrap();
+        for (name, ssh) in [
+            ("West fleet", base.clone()),
+            ("East fleet", base.clone()),
+            (
+                "West admin",
+                SshOptions {
+                    user: "root".into(),
+                    ..base.clone()
+                },
+            ),
+            (
+                "West dev",
+                SshOptions {
+                    host: "2001:db8::3".into(),
+                    ..base.clone()
+                },
+            ),
+            ("West port", SshOptions { port: 22, ..base }),
+        ] {
+            catalog.profiles.insert(name.into(), ssh);
+            catalog.profile_order.push(name.into());
+        }
+        let login = profile_query::Login::parse("ssh://pilot%2Bred@[2001:db8::2]:2222/").unwrap();
+        let search = |q| profile_search_rows(&catalog, ProfileDestination::Tab, q, Some(&login));
+        assert_eq!(search("").len(), 2);
+        assert_eq!(search("wstflt :2222$").len(), 1);
+        assert!(search("admin | dev | port | local").is_empty());
+        assert_eq!(
+            search("!west")[0].id,
+            CommandId::LaunchProfile(
+                ProfileDestination::Tab,
+                "East fleet".into(),
+                Some("pilot+red@[2001:db8::2]:2222".into())
+            )
+        );
+        assert!(profile_query::Login::parse("ssh://ops%3Asecret@host").is_none());
+    }
+
+    #[test]
     fn profile_search_keeps_catalog_order_and_matches_names_and_addresses() {
         let mut catalog = Profiles::default();
         catalog.local.insert(
@@ -3537,7 +3614,7 @@ mod tests {
             .into();
 
         let labels = |query| {
-            profile_search_rows(&catalog, ProfileDestination::Tab, query)
+            profile_search_rows(&catalog, ProfileDestination::Tab, query, None)
                 .into_iter()
                 .map(|row| row.label)
                 .collect::<Vec<_>>()
@@ -3552,10 +3629,10 @@ mod tests {
         );
         assert_eq!(labels("LOCAL LAB"), ["Terminal lab · Local"]);
         let jump = ProfileDestination::Jump { origin: 17 };
-        assert_eq!(profile_search_rows(&catalog, jump, "").len(), 2);
-        assert!(profile_search_rows(&catalog, jump, "Local").is_empty());
+        assert_eq!(profile_search_rows(&catalog, jump, "", None).len(), 2);
+        assert!(profile_search_rows(&catalog, jump, "Local", None).is_empty());
         assert_eq!(
-            profile_search_rows(&catalog, jump, "wlab :6789$")[0].id,
+            profile_search_rows(&catalog, jump, "wlab :6789$", None)[0].id,
             CommandId::LaunchProfile(
                 jump,
                 "West lab".into(),
@@ -3591,7 +3668,7 @@ mod tests {
             ["West    lab · ops@[2001:db8::1]:6792"]
         );
         assert_eq!(
-            profile_search_rows(&catalog, ProfileDestination::Tab, "6792")[0].id,
+            profile_search_rows(&catalog, ProfileDestination::Tab, "6792", None)[0].id,
             CommandId::LaunchProfile(
                 ProfileDestination::Tab,
                 "West    lab".into(),
@@ -3599,7 +3676,7 @@ mod tests {
             )
         );
         assert_eq!(
-            profile_search_rows(&catalog, ProfileDestination::Window, "local lab")[0].id,
+            profile_search_rows(&catalog, ProfileDestination::Window, "local lab", None)[0].id,
             CommandId::LaunchProfile(ProfileDestination::Window, "Terminal lab".into(), None)
         );
         let mut commands = Vec::new();
@@ -3685,7 +3762,7 @@ mod tests {
         catalog.profile_order = names.map(String::from).into();
 
         let labels = |query| {
-            profile_search_rows(&catalog, ProfileDestination::Window, query)
+            profile_search_rows(&catalog, ProfileDestination::Window, query, None)
                 .into_iter()
                 .map(|row| row.label)
                 .collect::<Vec<_>>()

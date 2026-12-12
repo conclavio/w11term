@@ -51,6 +51,7 @@ pub enum Action {
     FindWorkspace,
     FindUnsavedDrafts,
     FindRecentAddress,
+    FindMatchingProfiles,
     FindProfile,
     QuickConnect,
     NewProfile,
@@ -272,6 +273,13 @@ pub const BINDINGS: &[Binding] = &[
         FindRecentAddress,
         "find_recent_ssh_address",
         "Find recent SSH address…",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FindMatchingProfiles,
+        "find_matching_ssh_profiles",
+        "Find profiles for this SSH address…",
         0,
         Mods::NONE,
     ),
@@ -885,6 +893,10 @@ mod tests {
             (FindClosedTab, r#"{"find_closed_tab":"F8"}"#),
             (FindUnsavedDrafts, r#"{"find_unsaved_drafts":"F8"}"#),
             (FindRecentAddress, r#"{"find_recent_ssh_address":"F8"}"#),
+            (
+                FindMatchingProfiles,
+                r#"{"find_matching_ssh_profiles":"F8"}"#,
+            ),
             (FindClosedPane, r#"{"find_closed_pane":"F8"}"#),
             (ReopenClosedPane, r#"{"reopen_closed_pane":"F8"}"#),
         ] {

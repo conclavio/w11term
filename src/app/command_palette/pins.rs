@@ -100,6 +100,7 @@ impl Row {
             CommandId::OpenDeploymentComparisonBundle => "open_deployment_comparison_bundle",
             CommandId::FindSavedSftpSearch(_) => "find_saved_sftp_search",
             CommandId::FindSavedManuals => "find_saved_manuals",
+            CommandId::FindMatchingProfiles(_) => "find_matching_ssh_profiles",
             CommandId::FindSavedDiagnostics => "find_saved_diagnostics",
             CommandId::CompareDiagnosticHistory => "compare_diagnostic_history",
             CommandId::FindSavedCommands(_) => "find_saved_commands",
@@ -283,6 +284,21 @@ mod tests {
             rename(5).pin_identity(),
             Some((Kind::Action, "rename_pane"))
         );
+    }
+
+    #[test]
+    fn matching_profile_pins_follow_the_active_address_without_persisting_it() {
+        for address in ["a@server:22", "b@other:2222"] {
+            let row = Row {
+                id: CommandId::FindMatchingProfiles(address.into()),
+                label: KeyAction::FindMatchingProfiles.binding().label.into(),
+                ..settings()
+            };
+            assert_eq!(
+                row.pin_identity(),
+                Some((Kind::Action, "find_matching_ssh_profiles"))
+            );
+        }
     }
 
     #[test]

@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 $keymap.shortcuts.find_recent_ssh_address = 'F13'
+$keymap.shortcuts.find_matching_ssh_profiles = 'F14'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 
 $before = [IO.File]::ReadAllText($profiles)
@@ -15,6 +16,9 @@ $replacement = "ssh://$existing"
 $recent = "ssh://$endpoint"
 $saved = "$recent    Profile " + [char]0xb7 + ' palette-ssh'
 $finder = 'Find recent SSH address' + [char]0x2026
+$matching = 'Find profiles for this SSH address' + [char]0x2026
+$matchingSearch = 'Search matching SSH profiles'
+$profileRow = 'palette-ssh ' + [char]0xb7 + " $endpoint"
 $search = 'Search recent SSH addresses'
 $quick = 'Quick connect' + [char]0x2026
 $edit = [System.Windows.Automation.ControlType]::Edit
@@ -38,9 +42,31 @@ try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control manifest' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $origin = (Sessions)[0].id
+    Run-Palette "$matching    F14"
+    $field = Wait-PickerEditor $matchingSearch 'saved profiles for the live SSH session'
+    $null = Wait-Until 'only matching SSH profiles are shown' {
+        (Find-Element $profileRow $button -Visible) -and !(Find-Element 'Edit Palette PowerShell from profile search' $button)
+    }
+    $field.GetCurrentPattern($value).SetValue('plttssh')
+    $null = Wait-Until 'matching profile offers its running pane' { Find-Element 'Find 1 open pane for palette-ssh' $button }
+    Press-Key 0x73
+    $null = Wait-PickerEditor 'Find pane' 'show matching profile panes'
+    Press-Key 27
+    $field = Wait-PickerEditor $matchingSearch 'return to the address-specific finder'
+    if ($field.GetCurrentPattern($value).Current.Value -cne 'plttssh') { throw 'Lost the profile query' }
+    $field.GetCurrentPattern($value).SetValue('powershell')
+    $null = Wait-Until 'local shells cannot escape the address scope' { Find-Element 'No matching profiles' }
+    Press-Key 27
+    Wait-Focus $origin
     Run-Palette $quick
     $draft = Wait-PickerEditor 'SSH destination' 'original draft'
     $draft.GetCurrentPattern($value).SetValue('unchanged@draft')
+    Wait-Destination 'unchanged@draft'
+    Press-Key 0x7d # F14 uses the draft address, not the earlier SSH pane.
+    $null = Wait-PickerEditor $matchingSearch 'no saved profiles at another address'
+    $null = Wait-Until 'empty profile match for this draft' { Find-Element 'No saved profiles for this SSH address' }
+    Press-Key 27
+    $null = Wait-PickerEditor 'SSH destination' 'back from matching profiles'
     Wait-Destination 'unchanged@draft'
     Run-Palette "$finder    F13"
     $field = Wait-PickerEditor $search 'history search'
@@ -117,6 +143,14 @@ try {
             !$nameField.GetCurrentPattern($value).Current.Value -and
             $hostField.GetCurrentPattern($value).Current.Value -ceq 'retired.test' -and
             $portField.GetCurrentPattern($value).Current.Value -ceq '2222'
+    }
+    Run-Palette "$matching    F14"
+    $null = Wait-PickerEditor $matchingSearch 'check a New Profile draft before saving'
+    $null = Wait-Until 'no matching saved SSH login' { Find-Element 'No saved profiles for this SSH address' }
+    Press-Key 27
+    $null = Wait-Until 'resume the same profile draft' {
+        $field = Find-Element 'Host' $edit
+        $field -and !(Find-Element $matchingSearch $edit) -and $field.GetCurrentPattern($value).Current.Value -ceq 'retired.test'
     }
     Invoke-Button (Find-Element 'Cancel' $button)
     $null = Wait-Until 'profile draft closed' { !(Find-Element 'Profile name' $edit) }

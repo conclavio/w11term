@@ -1,5 +1,35 @@
 use super::{SshOptions, host_groups};
 
+// Keep only the destination while browsing profiles. Two aliases can share
+// it while using different keys, routes or startup commands.
+pub(super) struct Login {
+    user: String,
+    host: String,
+    port: u16,
+}
+
+impl Login {
+    pub(super) fn parse(address: &str) -> Option<Self> {
+        let ssh = SshOptions::from_destination(address).ok()?;
+        if ssh.user.contains(':') {
+            return None;
+        }
+        Some(Self {
+            user: ssh.user,
+            host: ssh.host,
+            port: ssh.port,
+        })
+    }
+
+    pub(super) fn matches(&self, ssh: &SshOptions) -> bool {
+        self.user == ssh.user && self.host == ssh.host && self.port == ssh.port
+    }
+
+    pub(super) fn address(&self) -> String {
+        host_groups::ssh_address(&self.user, &self.host, self.port)
+    }
+}
+
 pub(super) struct Query(String);
 
 impl Query {
