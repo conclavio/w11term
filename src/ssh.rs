@@ -30,7 +30,7 @@ pub(crate) use sharing::{
 };
 pub use sharing::{ConnectionShare, SshTransport, VerifiedSshPeer, VerifiedSshRoute};
 pub(crate) use transport::{AttemptStopped, Handler, run_with_sharing};
-pub use transport::{Event, run, run_configured};
+pub use transport::{Event, run, run_configured, test_connection};
 pub use triage::capture_job::CaptureStop;
 pub use triage::capture_job::CaptureStop as SyscallCaptureStop;
 pub use triage::cpu_profile::launch::{CpuLaunchOptions, CpuLaunchPlan, CpuWorkloadOutcome};

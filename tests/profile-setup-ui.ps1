@@ -43,6 +43,7 @@ try {
         $null = Wait-Until "visible '$name' before scrolling" { Find-Element $name $edit -Visible }
     }
     $null = Wait-Until 'authentication before scrolling' { Find-Element 'Authentication' $combo -Visible }
+    $null = Wait-Until 'test connection before scrolling' { Find-Element 'Test connection' $button -Visible }
     Wait-Actions $true
     foreach ($name in 'Connection settings','Terminal and appearance','Device key','Game and sound','SSH jump hosts') {
         $null = Wait-Until "initially collapsed '$name'" {
@@ -52,13 +53,12 @@ try {
 
     Click 'Save and connect'
     $null = Wait-Until 'visible missing name error' { Find-Element 'Enter a profile name' -Visible }
-    Set-Field 'Profile name' 'New test profile'
     Set-Field 'Host' $peer.host
     Set-Field 'Port' $peer.port
     Set-Field 'User' $peer.user
     Select-NativeComboItem 'Authentication' 'Private key file' -Close
     $null = Wait-Until 'private key input' { Find-Element 'Private key file' $edit }
-    Click 'Save and connect'
+    Click 'Test connection'
     $null = Wait-Until 'visible missing key error' { Find-Element 'Enter the private key file path' -Visible }
     Select-NativeComboItem 'Authentication' 'None (keyless server)' -Close
     $null = Wait-Until 'irrelevant key error cleared' {
@@ -66,6 +66,24 @@ try {
     }
 
     Set-NativeExpansion 'Connection settings' $true
+    $original = [IO.File]::ReadAllText($profiles)
+    # An accepted TCP connection with no SSH greeting must stay cancellable.
+    $stalled = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $stalled.Start()
+    try {
+        Set-Field 'Port' $stalled.LocalEndpoint.Port
+        Click 'Test connection'
+        $null = Wait-Until 'local server receives an SSH attempt' { $stalled.Pending() }
+        Wait-Actions $false
+        Click 'Cancel test'
+        Wait-Actions $true
+        Set-Field 'Port' $peer.port
+    } finally { $stalled.Stop() }
+    Set-Field 'Host fingerprint' ('SHA256:' + ('A' * 43))
+    Click 'Test connection'
+    $null = Wait-Until 'connection test refuses a different host key' {
+        Get-NativeTextLabels | Where-Object { $_ -like 'Connection test failed*host key mismatch*' }
+    }
     Set-Field 'Host fingerprint' $peer.host_key
     $saveTop = (Find-Element 'Save and connect' $button -Visible).Current.BoundingRectangle.Top
     $search = @{ scroll = $null }
@@ -79,12 +97,50 @@ try {
         $save -and $save.Current.BoundingRectangle.Top -eq $saveTop
     }
     Set-NativeExpansion 'Connection settings' $false
+    Select-NativeComboItem 'Authentication' 'Password' -Close
+    Click 'Test connection'
+    $password = Wait-Until 'password challenge during test login' {
+        $password = Find-Element 'Password' $edit -Visible
+        if ($password -and $password.Current.IsPassword) { $password }
+    }
+    # Use the Cancel button in the password dialog, not the profile footer.
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    $cancel = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::NameProperty, 'Cancel')
+    $ancestor = $walker.GetParent($password)
+    while ($ancestor -and $ancestor.Current.ProcessId -eq $app.Id) {
+        $choice = $ancestor.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cancel)
+        if ($choice) { break }
+        $ancestor = $walker.GetParent($ancestor)
+    }
+    Invoke-Button $choice
+    try {
+        $null = Wait-Until 'cancelled authentication reported in the editor' {
+            Get-NativeTextLabels | Where-Object { $_ -like '*authentication cancelled*' }
+        }
+    } catch {
+        throw "$_ Visible feedback: $((Get-NativeTextLabels) -join ' | ')"
+    }
+    Select-NativeComboItem 'Authentication' 'None (keyless server)' -Close
+    Click 'Test connection'
+    $success = "SSH login succeeded for $($peer.user)@$($peer.host) on port $($peer.port)."
+    $null = Wait-Until 'a successful SSH login without naming the profile' { Find-Element $success -Visible }
+    if ([IO.File]::ReadAllText($profiles) -cne $original -or @((Control @('list')).sessions).Count -ne 1) {
+        throw 'Testing a connection changed the catalog or opened a terminal'
+    }
+    Set-Field 'User' 'changed'
+    $null = Wait-Until 'editing the destination clears the previous test result' { !(Find-Element $success) }
+    Set-Field 'User' $peer.user
+    Set-Field 'Profile name' 'New test profile'
     Set-NativeExpansion 'SSH jump hosts' $true
     Wait-Actions $true
     Click 'Add jump host'
     Set-Field 'Jump host address' 'unfinished.example'
     Set-NativeExpansion 'SSH jump hosts' $false
     Wait-Actions $false
+    if ((Find-Element 'Test connection' $button).Current.IsEnabled) {
+        throw 'Testing is allowed while a jump edit is pending'
+    }
     $null = Wait-Until 'visible explanation and recovery for a collapsed, pending jump host' {
         (Find-Element 'Apply the pending edit in SSH jump hosts or discard it here.' -Visible) -and
             (Find-Element 'Discard jump edit' $button -Visible)
