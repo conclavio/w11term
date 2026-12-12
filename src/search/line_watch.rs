@@ -3,6 +3,8 @@
 use super::{MAX_REGEX_LINE_BYTES, Search};
 use crate::events::{Events, MatchWatch};
 use regex::Regex;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 use wezterm_term::{PrintedRun, Screen, Terminal};
 
 enum Pattern {
@@ -34,12 +36,12 @@ impl Search {
             return;
         };
         let events = events.clone();
-        let mut text = String::new();
+        let mut scratch = Scratch::default();
         terminal.set_line_observer(Some(Box::new(move |screen, run| {
-            if !pattern.matches(screen, run, &mut text) {
+            let Some(location) = pattern.locate(screen, run, &mut scratch) else {
                 return false;
-            }
-            events.matched_line(armed);
+            };
+            events.matched_line(armed, location);
             true
         })));
     }
@@ -53,14 +55,72 @@ fn fold(value: &str, sensitive: bool) -> String {
     }
 }
 
+/// The inbox keeps only a position and a change detector. A stable row
+/// number alone can refer to different content after a redraw or reflow.
+#[derive(Clone, Copy, Debug)]
+pub struct MatchLocation {
+    epoch: u64,
+    first: isize,
+    last: isize,
+    signature: u64,
+}
+
+impl MatchLocation {
+    fn signature(screen: &Screen, rows: Range<usize>) -> Option<u64> {
+        let mut hash = DefaultHasher::new();
+        let mut bytes = 0;
+        for line in screen.physical_lines().take(rows.end).skip(rows.start) {
+            // Two rewrites can share a sequence number in one SSH packet.
+            line.current_seqno().hash(&mut hash);
+            for cell in line.visible_cells() {
+                bytes += cell.str().len();
+                if bytes > MAX_REGEX_LINE_BYTES {
+                    return None;
+                }
+                cell.cell_index().hash(&mut hash);
+                cell.str().hash(&mut hash);
+            }
+        }
+        Some(hash.finish())
+    }
+
+    pub(crate) fn offset(self, terminal: &Terminal, current: usize) -> Option<usize> {
+        let screen = terminal.screen();
+        if terminal.is_alt_screen_active()
+            || terminal.synchronized_output()
+            || self.epoch != screen.row_epoch()
+        {
+            return None;
+        }
+        let first = screen.stable_row_to_phys(self.first)?;
+        let last = screen.stable_row_to_phys(self.last)?;
+        if Self::signature(screen, first..last + 1)? != self.signature {
+            return None;
+        }
+        let live = screen.phys_row(0);
+        let top = live.saturating_sub(current);
+        if (top..top + screen.physical_rows).contains(&first) && last < top + screen.physical_rows {
+            return Some(current);
+        }
+        Some(live.saturating_sub(first))
+    }
+}
+
+#[derive(Default)]
+struct Scratch {
+    text: String,
+    row_ends: Vec<usize>,
+}
+
 impl Pattern {
-    fn matches(&self, screen: &Screen, run: PrintedRun, text: &mut String) -> bool {
-        let Some(last) = screen.stable_row_to_phys(run.last) else {
-            return false;
-        };
-        let Some(first) = screen.stable_row_to_phys(run.first) else {
-            return false;
-        };
+    fn locate(
+        &self,
+        screen: &Screen,
+        run: PrintedRun,
+        scratch: &mut Scratch,
+    ) -> Option<MatchLocation> {
+        let last = screen.stable_row_to_phys(run.last)?;
+        let first = screen.stable_row_to_phys(run.first)?;
         // Anchor regular expressions against the whole logical line. Avoid
         // walking the scrollback or matching a truncated overlong prefix.
         let mut start = last;
@@ -74,10 +134,12 @@ impl Pattern {
             }
             start -= 1;
             if last - start >= MAX_REGEX_LINE_BYTES {
-                return false;
+                return None;
             }
         }
+        let Scratch { text, row_ends } = scratch;
         text.clear();
+        row_ends.clear();
         let mut fresh = None;
         let mut end = 0;
         let mut bytes = 0;
@@ -91,7 +153,7 @@ impl Pattern {
                 let value = cell.str();
                 bytes += value.len();
                 if bytes > MAX_REGEX_LINE_BYTES {
-                    return false;
+                    return None;
                 }
                 let before = text.len();
                 if matches!(self, Self::Literal(_, false)) {
@@ -108,21 +170,33 @@ impl Pattern {
                     end = text.len();
                 }
             }
+            row_ends.push(text.len());
         }
-        let Some(fresh) = fresh else { return false };
+        let fresh = fresh?;
         // A newline alone, or appending unrelated text after an old match,
         // must never alert. A match can straddle the moment of arming.
-        match self {
+        let hit = match self {
             Self::Regex(pattern) => pattern
                 .find_iter(text)
-                .any(|m| !m.is_empty() && m.start() < end && m.end() > fresh),
+                .find(|m| !m.is_empty() && m.start() < end && m.end() > fresh)?
+                .range(),
             Self::Literal(query, _) => {
                 let from = text.ceil_char_boundary(fresh.saturating_sub(query.len() - 1));
-                text[from..]
-                    .find(query)
-                    .is_some_and(|index| from + index < end)
+                let index = from + text[from..].find(query)?;
+                if index >= end {
+                    return None;
+                }
+                index..index + query.len()
             }
-        }
+        };
+        let first = start + row_ends.partition_point(|&end| end <= hit.start);
+        let last = start + row_ends.partition_point(|&end| end < hit.end);
+        Some(MatchLocation {
+            epoch: run.row_epoch,
+            first: screen.phys_to_stable_row_index(first),
+            last: screen.phys_to_stable_row_index(last),
+            signature: MatchLocation::signature(screen, first..last + 1)?,
+        })
     }
 }
 
@@ -144,6 +218,45 @@ mod tests {
         let events = Events::default();
         events.command_stream(Some(7));
         (terminal, events, Search::default())
+    }
+
+    #[test]
+    fn alert_returns_to_the_matched_wrap_without_serializing_a_location() {
+        let (mut term, events, mut search) = fixture();
+        let inbox = crate::events::Inbox::new(|| {});
+        events.connect_inbox(42, "test", &inbox);
+        search.configure("target".into(), false, &term, 0);
+        search.toggle_watch(&mut term, &events, events.match_watch().unwrap());
+        term.advance_bytes(b"abcdefghijklTARGET is a long match\r\n");
+        let event = events.since(0).events.remove(0);
+        let public = serde_json::to_value(&event).unwrap();
+        assert!(public.get("matched_line").is_none());
+        assert!(inbox.read_pane_notice(17, event.sequence).is_none());
+        let notice = inbox.read_pane_notice(42, event.sequence).unwrap();
+        let (generation, location) = notice.matched_line.unwrap();
+        assert_eq!(generation, 7);
+        assert!(!notice.unread);
+        assert_eq!(location.first, 1);
+        assert_eq!(location.offset(&term, 0), Some(0));
+        term.advance_bytes(b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n");
+        let offset = term.screen().phys_row(0) - 1;
+        assert!(offset > 0);
+        assert_eq!(location.offset(&term, 0), Some(offset));
+        assert_eq!(location.offset(&term, offset + 1), Some(offset + 1));
+        term.advance_bytes(b"\x1b[3J");
+        assert_eq!(location.offset(&term, 0), None);
+    }
+
+    #[test]
+    fn a_rewrite_in_the_same_packet_invalidates_the_location() {
+        let (mut term, events, mut search) = fixture();
+        let inbox = crate::events::Inbox::new(|| {});
+        events.connect_inbox(42, "test", &inbox);
+        search.configure("abc".into(), true, &term, 0);
+        search.toggle_watch(&mut term, &events, events.match_watch().unwrap());
+        term.advance_bytes(b"abc\r\n\x1b[Hxyz");
+        let (_, location) = inbox.rows()[0].matched_line.unwrap();
+        assert_eq!(location.offset(&term, 0), None);
     }
 
     #[test]

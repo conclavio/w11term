@@ -5,6 +5,7 @@ use std::sync::Arc;
 use wezterm_term::{SemanticType, Terminal};
 
 mod line_watch;
+pub use line_watch::MatchLocation;
 mod literal;
 mod panes;
 pub mod query;

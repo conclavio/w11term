@@ -75,7 +75,11 @@ impl Events {
         Some(changed)
     }
 
-    pub(crate) fn matched_line(&self, expected: MatchWatch) {
+    pub(crate) fn matched_line(
+        &self,
+        expected: MatchWatch,
+        location: crate::search::MatchLocation,
+    ) {
         let mut state = self.state.lock().unwrap();
         let Some(shell) = state.command_watch.as_mut() else {
             return;
@@ -84,12 +88,17 @@ impl Events {
             return;
         }
         shell.find.revision += 1;
-        self.append(
-            state,
+        Self::append_locked(
+            &mut state,
             "pane-match",
             serde_json::json!({"connection": expected.generation}),
-            None,
+            super::EventLinks {
+                matched_line: Some((expected.generation, location)),
+                ..Default::default()
+            },
         );
+        drop(state);
+        self.changed.notify_waiters();
     }
 
     pub fn output_watch(&self) -> Option<OutputWatch> {

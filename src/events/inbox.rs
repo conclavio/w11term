@@ -68,6 +68,7 @@ pub struct Notice {
     pub message: String,
     pub unread: bool,
     pub command: Option<CommandLink>,
+    pub matched_line: Option<(u64, crate::search::MatchLocation)>,
     pub login_results: Option<Arc<[SshLoginResult]>>,
     pub saved_download: Option<SavedDownload>,
 }
@@ -81,6 +82,7 @@ impl Notice {
 
 #[derive(Default)]
 struct NoticeDetails {
+    matched_line: Option<(u64, crate::search::MatchLocation)>,
     command: Option<CommandLink>,
     login_results: Option<Arc<[SshLoginResult]>>,
     saved_download: Option<SavedDownload>,
@@ -219,6 +221,7 @@ impl Inbox {
             message,
             NoticeDetails {
                 command: event.command,
+                matched_line: event.matched_line,
                 saved_download: event.saved_download.clone(),
                 ..NoticeDetails::default()
             },
@@ -448,6 +451,7 @@ impl Inbox {
             message,
             unread: true,
             command: details.command,
+            matched_line: details.matched_line,
             login_results: details.login_results,
             saved_download: details.saved_download,
         });
@@ -627,6 +631,16 @@ impl Inbox {
 
     pub fn mark_read(&self, pane: u64, sequence: u64) -> bool {
         self.mark_target_read(NoticeTarget::Pane { pane, sequence })
+    }
+
+    pub fn read_pane_notice(&self, pane: u64, sequence: u64) -> Option<Notice> {
+        let mut state = self.state.lock().unwrap();
+        let row = state
+            .rows
+            .iter_mut()
+            .find(|row| row.target == NoticeTarget::Pane { pane, sequence })?;
+        row.unread = false;
+        Some(row.clone())
     }
 
     pub fn read_group_output_notice(&self, target: NoticeTarget) -> Option<String> {

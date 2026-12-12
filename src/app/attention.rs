@@ -211,10 +211,18 @@ impl TerminalApp {
                 let Some(id) = self.tab_for_pane(pane) else {
                     return;
                 };
-                if !self.inbox.mark_read(pane, sequence) {
+                let Some(notice) = self.inbox.read_pane_notice(pane, sequence) else {
                     return;
-                }
+                };
                 self.tabs.select(id);
+                if let Some((generation, location)) = notice.matched_line
+                    && let Some(Page::Terminal(tab)) = self.tabs.get(id).map(|tab| &tab.page)
+                {
+                    let _ = tab
+                        .session
+                        .input
+                        .send(Command::RevealMatch(generation, location));
+                }
                 if matches!(self.tabs.get(id), Some(AppTab { page: Page::Terminal(live), .. }) if live.find.open)
                 {
                     self.find(true, None, ctx);

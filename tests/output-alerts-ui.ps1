@@ -68,7 +68,24 @@ try {
     $null = Wait-Until 'older results and edits ignored' { Find-Element 'Attention inbox, 0 unread' $button }
     Write-RemoteLine 'private-marker-one'
     Write-RemoteLine 'private-marker-two'
+    $filler = "notification-fixture:" + ("later`r`n" * 160) + "tail-finished`r`n"
+    $wire = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($filler))
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$wire)
+    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','10','tail-finished')
+    if ((Control @('get-text','--pane',"$remote")).text.Contains('private-marker-one')) {
+        throw 'Fixture did not move the match into history'
+    }
     Visit-Alert 'Matching terminal line'
+    $null = Wait-Until 'original matching SSH line in the visible viewport' {
+        $doc = Find-Element ("Terminal" + $dot + 'palette-ssh')
+        if ($doc) {
+            $visible = $doc.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+            $visible.Contains('private-marker-one') -and !$visible.Contains('tail-finished')
+        }
+    }
+    if (!(Control @('get-text','--pane',"$remote")).text.Contains('tail-finished')) {
+        throw 'Visiting the match disturbed the live screen'
+    }
     $matchesFound = @((Control @('events','--pane',"$remote",'--since','0','--timeout','0')).journal.events | Where-Object kind -ceq 'pane-match')
     if ($matchesFound.Count -ne 1 -or $matchesFound[0].data.connection -lt 1 -or
         ($matchesFound[0].data.PSObject.Properties.Name -join ',') -cne 'connection') {

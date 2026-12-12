@@ -55,6 +55,8 @@ pub struct Event {
     #[serde(skip)]
     pub(crate) command: Option<CommandLink>,
     #[serde(skip)]
+    matched_line: Option<(u64, crate::search::MatchLocation)>,
+    #[serde(skip)]
     saved_download: Option<SavedDownload>,
     #[serde(skip)]
     eviction: Option<Arc<Notify>>,
@@ -98,6 +100,7 @@ pub struct SftpTransferItem {
 
 #[derive(Default)]
 struct EventLinks {
+    matched_line: Option<(u64, crate::search::MatchLocation)>,
     command: Option<CommandLink>,
     saved_download: Option<SavedDownload>,
 }
@@ -1498,6 +1501,7 @@ impl Events {
             kind: kind.into(),
             data,
             command: links.command,
+            matched_line: links.matched_line,
             saved_download: links.saved_download,
             eviction,
         };

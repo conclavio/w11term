@@ -168,6 +168,7 @@ pub enum Command {
     /// Discard only the offscreen rows of the primary buffer on this worker.
     ClearScrollback,
     ScrollTo(isize),
+    RevealMatch(u64, crate::search::MatchLocation),
     RevealCommand {
         connection: u64,
         command: u64,
@@ -1896,6 +1897,14 @@ async fn run(
                     }
                     Some(Command::RevealScrollbackBookmark { screen, row }) => {
                         if let Some(offset) = screen.offset(&terminal, connection_generation, row) {
+                            scroll_offset = offset;
+                        }
+                        Ok(())
+                    }
+                    Some(Command::RevealMatch(generation, location)) => {
+                        if generation == connection_generation && matches!(phase, Phase::Running)
+                            && let Some(offset) = location.offset(&terminal, scroll_offset)
+                        {
                             scroll_offset = offset;
                         }
                         Ok(())
