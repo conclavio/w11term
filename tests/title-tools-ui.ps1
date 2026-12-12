@@ -112,8 +112,8 @@ function Wait-CompactTitle([string]$Description) {
     }
 }
 
-function Get-VisibleCaption([string]$Title) {
-    $item = Find-Element $Title $tab -Visible
+function Get-VisibleCaption([string]$Title, $item = $null) {
+    if (!$item) { $item = Find-Element $Title $tab -Visible }
     if (!$item) { return }
     $text = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
@@ -167,6 +167,44 @@ function Check-SimilarCaptions {
     $null = Wait-Until 'the first title returns to its regular form after the other is renamed' {
         (Get-VisibleCaption $first) -like '*.dev'
     }
+    $null = Control ($one + @('--reset'))
+}
+
+function Check-TabNumbers {
+    $sessions = (Control @('list')).sessions
+    $target = @('rename-tab','--window',"$($sessions[0].window_id)",'--tab')
+    $one = $target + @("$(($sessions | Where-Object id -eq $remote).tab_id)")
+    $two = $target + @("$(($sessions | Where-Object id -eq $local).tab_id)")
+    $null = Control ($one + @('--name','Twin'))
+    $null = Control ($two + @('--name','Twin'))
+    $byTab = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $tab)
+    $dot = [char]0xb7
+    $null = Wait-Until 'matching headers show their positions with unchanged accessible names' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $twins = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $byTab) |
+            Where-Object { $_.Current.Name -ceq 'Twin' } | Sort-Object { $_.Current.BoundingRectangle.Left })
+        $twins.Count -eq 2 -and
+            (Get-VisibleCaption 'Twin' $twins[0]) -ceq "1 $dot Twin" -and
+            (Get-VisibleCaption 'Twin' $twins[1]) -ceq "2 $dot Twin" -and
+            $twins[0].Current.HelpText.EndsWith('Tab 1') -and $twins[1].Current.HelpText.EndsWith('Tab 2') -and
+            (Get-VisibleCaption 'Settings') -ceq 'Settings'
+    }
+    $tabs = (Control @('list-tabs','--window',"$($sessions[0].window_id)")).tabs
+    if (@($tabs | Where-Object title -ceq 'Twin').Count -ne 2) { throw 'Strip numbers changed the underlying titles' }
+    Select-NativeComboItem 'Tab numbers' 'Never' -Close
+    $null = Wait-Until 'numbering turns off for matching titles' { (Get-VisibleCaption 'Twin') -ceq 'Twin' }
+    Select-NativeComboItem 'Tab numbers' 'Always' -Close
+    $null = Wait-Until 'all positions are shown and persisted' {
+        if ((Get-VisibleCaption 'Settings') -cne "3 $dot Settings") { return }
+        (Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json).interaction.tabNumbers -ceq 'always'
+    }
+    Select-NativeComboItem 'Tab numbers' 'Matching titles only' -Close
+    $null = Wait-Until 'only the twins are numbered again' {
+        (Get-VisibleCaption 'Twin') -like "* $dot Twin" -and (Get-VisibleCaption 'Settings') -ceq 'Settings'
+    }
+    $null = Control ($two + @('--reset'))
+    $null = Wait-Until 'a unique title loses its number' { (Get-VisibleCaption 'Twin') -ceq 'Twin' }
     $null = Control ($one + @('--reset'))
 }
 
@@ -356,6 +394,10 @@ try {
     Set-TabWidth 'Wide' 182 201
     Set-TabWidth 'Standard' 138 152
     $search = Wait-Until 'Settings search after tab width' { Find-Element 'Search settings' $edit -Visible }
+    $search.GetCurrentPattern($value).SetValue('tab numbers')
+    $null = Wait-Until 'number preference in filtered settings' { Find-Element 'Tab numbers' ([System.Windows.Automation.ControlType]::ComboBox) }
+    Check-TabNumbers
+    $search = Wait-Until 'Settings search after tab numbering' { Find-Element 'Search settings' $edit -Visible }
     $search.GetCurrentPattern($value).SetValue('toolbar')
     Select-NativeComboItem 'Title bar tools' 'Compact (tools menu and inbox)' -Close
     Wait-CompactTitle 'compact preference groups tools even in a wide window'
@@ -364,6 +406,7 @@ try {
     $null = Wait-Until 'minimal preference keeps New tab and More and preserves tab settings' {
         $settings = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
         $settings.interaction.toolbarMode -ceq 'minimal' -and $settings.interaction.tabWidth -ceq 'standard' -and
+            $settings.interaction.tabNumbers -ceq 'duplicates' -and
             $settings.shortcuts.command_palette -ceq 'F7' -and
             (Find-Element 'New tab' $button -Visible) -and (Find-Element 'Tab menu' $button -Visible) -and
             !(Find-Element 'Terminal tools' $button -Visible) -and !(Find-Element 'Pane layout' $button -Visible) -and

@@ -555,6 +555,26 @@ fn interaction<'a>(
         },
     );
     interaction.setting(
+        "Tab numbers",
+        "strip position index Ctrl+Alt matching duplicate titles always never",
+        || {
+            field(
+                "Tab numbers",
+                ComboBox::new()
+                    .width(360.0)
+                    .automation_name("Tab numbers")
+                    .items_source(title_tools::TAB_NUMBERS.map(|(_, label)| label))
+                    .selected_index(
+                        title_tools::TAB_NUMBERS
+                            .iter()
+                            .position(|(mode, _)| *mode == options.tab_numbers),
+                    )
+                    .on_selection_changed(ctx.callback(Message::TabNumbers))
+                    .into(),
+            )
+        },
+    );
+    interaction.setting(
         "Title bar tools",
         "toolbar compact automatic minimal icons inbox more new tab",
         || {

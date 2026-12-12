@@ -30,6 +30,15 @@ pub enum TabWidth {
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
+pub enum TabNumbers {
+    #[default]
+    Duplicates,
+    Always,
+    Never,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
 pub enum ToolbarMode {
     #[default]
     Automatic,
@@ -83,6 +92,7 @@ pub struct Interaction {
     pub snap_to_grid_on_resize: bool,
     pub tab_switcher_mode: TabSwitcherMode,
     pub tab_width: TabWidth,
+    pub tab_numbers: TabNumbers,
     pub toolbar_mode: ToolbarMode,
     pub application_tab_titles: bool,
     pub scroll_to_zoom: bool,
@@ -105,6 +115,7 @@ impl Default for Interaction {
             snap_to_grid_on_resize: true,
             tab_switcher_mode: TabSwitcherMode::InOrder,
             tab_width: TabWidth::default(),
+            tab_numbers: TabNumbers::default(),
             toolbar_mode: ToolbarMode::default(),
             application_tab_titles: false,
             scroll_to_zoom: true,

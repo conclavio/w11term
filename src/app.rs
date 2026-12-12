@@ -17,8 +17,8 @@ use w11term::{
     control::{Pane, Registry, Server},
     credential_vault::CredentialRef,
     interaction::{
-        Link, MultiLinePasteWarning, Point, Selection, TabSwitcherMode, TabWidth, ToolbarMode,
-        link_at, safe_terminal_url, safe_url, word_range,
+        Link, MultiLinePasteWarning, Point, Selection, TabNumbers, TabSwitcherMode, TabWidth,
+        ToolbarMode, link_at, safe_terminal_url, safe_url, word_range,
     },
     options::{
         AgentPipe, Authentication, ColorScheme, LocalOptions, ProfileTextSize, Profiles,
@@ -1850,6 +1850,7 @@ pub enum Message {
     MultilinePasteWarning(Option<usize>),
     TabMode(Option<usize>),
     TabWidth(Option<usize>),
+    TabNumbers(Option<usize>),
     ToolbarMode(Option<usize>),
     PickTab(TabId),
     CaptureLost(TabId),
@@ -4807,13 +4808,16 @@ impl TerminalApp {
         }
         let headers = self.tabs.headers();
         let window_items = self.tab_window_items();
-        let layout = {
+        let (layout, numbers) = {
             let options = &self.appearance.read().unwrap().interaction;
-            title_tools::Layout::new(
-                self.width,
-                headers.len(),
-                options.tab_width,
-                options.toolbar_mode,
+            (
+                title_tools::Layout::new(
+                    self.width,
+                    headers.len(),
+                    options.tab_width,
+                    options.toolbar_mode,
+                ),
+                options.tab_numbers,
             )
         };
         self.tab_header_bindings
@@ -4869,13 +4873,10 @@ impl TerminalApp {
                 }
                 let details_start = tooltip.len();
                 tab_title::append_connections(&mut tooltip, &self.tabs, tab, title.as_ref());
-                if let Some(details) = tooltip[details_start..].strip_prefix('\n') {
-                    item = item.automation_help_text(details);
-                }
-                (tab, item, tooltip)
+                (tab, item, tooltip, details_start)
             })
             .collect::<Vec<_>>();
-        let labels = captions.labels();
+        let labels = captions.labels(numbers);
         drop(captions);
         let tab_strip = TabView::new()
             .height(44.0)
@@ -4907,11 +4908,15 @@ impl TerminalApp {
             })
             .collection_slot(
                 TabViewSlot::TabItems,
-                items
-                    .into_iter()
-                    .zip(labels)
-                    .map(|((tab, item, tooltip), header)| {
+                items.into_iter().zip(labels).map(
+                    |((tab, mut item, mut tooltip, details_start), (header, position))| {
                         let group = tab.group_id();
+                        if let Some(position) = position {
+                            tooltip.push_str(&format!("\nTab {position}"));
+                        }
+                        if let Some(details) = tooltip[details_start..].strip_prefix('\n') {
+                            item = item.automation_help_text(details);
+                        }
                         KeyedView::new(
                             group.to_string(),
                             item.header(header)
@@ -4923,7 +4928,8 @@ impl TerminalApp {
                                 ))
                                 .menu(self.tab_header_menu(group, &tab.value.page, &window_items)),
                         )
-                    }),
+                    },
+                ),
             );
         let plus = title_tools::new_tab_button(self.profile_items(), context);
         let more = title_tools::button("Tab menu")
@@ -8346,6 +8352,15 @@ impl Component for TerminalApp {
                     let mut appearance = self.appearance.read().unwrap().clone();
                     if appearance.interaction.tab_width != width {
                         appearance.interaction.tab_width = width;
+                        self.save_preferences(appearance);
+                    }
+                }
+            }
+            Message::TabNumbers(index) => {
+                if let Some(&(mode, _)) = index.and_then(|i| title_tools::TAB_NUMBERS.get(i)) {
+                    let mut appearance = self.appearance.read().unwrap().clone();
+                    if appearance.interaction.tab_numbers != mode {
+                        appearance.interaction.tab_numbers = mode;
                         self.save_preferences(appearance);
                     }
                 }

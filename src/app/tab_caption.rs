@@ -2,6 +2,7 @@
 //! accessibility, the window caption and tooltips stay intact.
 use std::collections::BTreeMap;
 use unicode_segmentation::UnicodeSegmentation;
+use w11term::interaction::TabNumbers;
 use windows_canvas::{FontWeight, TextFormat, TextLayout, WordWrapping};
 
 #[derive(Default)]
@@ -18,11 +19,43 @@ struct Entry {
     width: u32,
     visible: String,
     alternative: Option<(Shared, String)>,
+    numbered: Option<(String, String)>,
 }
 
 impl Entry {
     fn title(&self) -> &str {
         &self.header[self.header.len() - self.title_len..]
+    }
+
+    // Each slot has a fixed strip position. Header, available width and
+    // font changes replace the entry. Sibling changes can alter its caption.
+    fn numbered(
+        &mut self,
+        position: usize,
+        visible: String,
+        fits: impl Fn(&str) -> bool,
+    ) -> String {
+        if let Some((previous, caption)) = &self.numbered
+            && *previous == visible
+        {
+            return caption.clone();
+        }
+        let natural = format!("{position} · {visible}");
+        let caption = if fits(&natural) {
+            natural
+        } else {
+            let prefix = format!(
+                "{position} · {}",
+                &self.header[..self.header.len() - self.title_len]
+            );
+            self.alternative
+                .as_ref()
+                .filter(|(_, label)| *label == visible && visible != self.visible)
+                .and_then(|(shared, _)| shared.caption(&prefix, self.title(), &fits))
+                .unwrap_or_else(|| fit(&prefix, self.title(), fits))
+        };
+        self.numbered = Some((visible, caption.clone()));
+        caption
     }
 }
 
@@ -61,10 +94,49 @@ impl Captions {
             width,
             visible,
             alternative: None,
+            numbered: None,
         };
     }
 
-    pub(super) fn labels(&mut self) -> Vec<String> {
+    pub(super) fn labels(&mut self, mode: TabNumbers) -> Vec<(String, Option<usize>)> {
+        let labels = self.fitted_labels();
+        let mut numbered = vec![mode == TabNumbers::Always; labels.len()];
+        if mode == TabNumbers::Duplicates && labels.len() > 1 {
+            // Keep twins numbered through changes to pins, progress or alerts.
+            // Also catch distinct names that still collide after shortening.
+            let mut titles = BTreeMap::new();
+            let mut visible = BTreeMap::new();
+            for (index, (entry, label)) in self.slots.iter().zip(&labels).enumerate() {
+                for other in [
+                    titles.insert(entry.title(), index),
+                    visible.insert(label, index),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    numbered[other] = true;
+                    numbered[index] = true;
+                }
+            }
+        }
+        labels
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| {
+                if !numbered[i] {
+                    return (label, None);
+                }
+                let entry = &mut self.slots[i];
+                let width = entry.width;
+                let header = entry.numbered(i + 1, label, |s| {
+                    self.font.as_ref().is_none_or(|font| fits(font, width, s))
+                });
+                (header, Some(i + 1))
+            })
+            .collect()
+    }
+
+    fn fitted_labels(&mut self) -> Vec<String> {
         let mut labels: Vec<_> = self
             .slots
             .iter()
@@ -223,6 +295,67 @@ mod tests {
 
     fn limited(prefix: &str, title: &str, limit: usize) -> String {
         fit(prefix, title, |s| s.graphemes(true).count() <= limit)
+    }
+
+    #[test]
+    fn numbers_use_strip_positions_and_disappear_when_a_twin_is_renamed() {
+        let mut captions = Captions::default();
+        captions.slots.resize_with(4, Entry::default);
+        for (i, (header, title)) in [
+            ("dev", "dev"),
+            ("📌 shell", "shell"),
+            ("build", "build"),
+            ("12% · shell", "shell"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            captions.measure(i, header.into(), title, 140);
+        }
+        let shown = captions.labels(TabNumbers::Duplicates);
+        assert_eq!(shown[0], ("dev".into(), None));
+        assert_eq!(shown[1], ("2 · 📌 shell".into(), Some(2)));
+        assert_eq!(shown[2], ("build".into(), None));
+        assert_eq!(shown[3], ("4 · 12% · shell".into(), Some(4)));
+        assert_eq!(
+            captions.labels(TabNumbers::Always)[2],
+            ("3 · build".into(), Some(3))
+        );
+        assert_eq!(
+            captions.labels(TabNumbers::Never)[1],
+            ("📌 shell".into(), None)
+        );
+        captions.measure(3, "prod".into(), "prod", 140);
+        assert!(
+            captions
+                .labels(TabNumbers::Duplicates)
+                .iter()
+                .all(|(_, n)| n.is_none())
+        );
+        // Simulate a remaining collision between different shortened titles.
+        captions.slots[3].visible = "dev".into();
+        assert_eq!(
+            captions.labels(TabNumbers::Duplicates)[3],
+            ("4 · dev".into(), Some(4))
+        );
+        assert_eq!(captions.slots[3].title(), "prod");
+    }
+
+    #[test]
+    fn numbered_titles_reserve_space_for_the_position_and_reuse_layout() {
+        let title = "admin@west.conclav.dev";
+        let mut entry = Entry {
+            header: title.into(),
+            title_len: title.len(),
+            ..Entry::default()
+        };
+        let label = entry.numbered(12, title.into(), |s| s.graphemes(true).count() <= 13);
+        assert!(label.starts_with("12 · a") && label.ends_with(".dev"));
+        assert_eq!(label.graphemes(true).count(), 13);
+        assert_eq!(
+            entry.numbered(12, title.into(), |_| panic!("measured again")),
+            label
+        );
     }
 
     #[test]
