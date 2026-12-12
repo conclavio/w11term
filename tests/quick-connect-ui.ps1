@@ -199,6 +199,25 @@ try {
         throw 'Quick Connect did not save the accepted host key in the fixture home'
     }
     if ([IO.File]::ReadAllText($profiles) -cne $before) { throw 'Quick Connect changed the profiles catalog' }
+
+    $original = Sessions | Where-Object active
+    Run-Palette ('Save SSH connection as profile' + [char]0x2026)
+    $field = Wait-Until 'name the connected profile' { Find-Element 'Profile name' $edit }
+    $field.GetCurrentPattern($value).SetValue('project-shell')
+    Click 'Save profile'
+    $null = Wait-Until 'live SSH pane acquired the profile without reconnecting' {
+        $pane = Sessions | Where-Object id -eq $original.id
+        $pane.active -and $pane.label -ceq 'project-shell' -and
+            $pane.connection_generation -eq $original.connection_generation
+    }
+    $before = [IO.File]::ReadAllText($profiles)
+    if (($before | ConvertFrom-Json).profiles.'project-shell'.remote_starting_directory -cne $startingDirectory) {
+        throw 'Saving the live connection lost its starting directory'
+    }
+    $fresh = (Control @('open','--profile','project-shell','--activate')).pane
+    if ($fresh -eq $original.id) { throw 'Opening the saved profile reused the live pane' }
+    Wait-Text $fresh 'workspace-command-started'
+    Send-Remote $fresh 'saved-directory-echo'
 } finally {
     Stop-Fixture
 }
