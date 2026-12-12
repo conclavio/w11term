@@ -1298,9 +1298,24 @@ impl TerminalApp {
         self.start_picker(Mode::Commands(command_palette::Search::ClosedTabs), ctx);
     }
 
+    pub(super) fn find_unsaved_drafts(&mut self, ctx: &ComponentContext<Self>) {
+        if !self.can_open_window_dialog() {
+            return;
+        }
+        // Reading editor contents can be expensive. Take the snapshot on
+        // invocation only and reuse the identities for every search keystroke.
+        let drafts = self
+            .tabs
+            .entries()
+            .iter()
+            .filter_map(|tab| Some((tab.id, tab.value.at_risk_draft()?)))
+            .collect();
+        self.find_reviewed_drafts(drafts, ctx);
+    }
+
     pub(super) fn find_reviewed_drafts(
         &mut self,
-        drafts: &[(TabId, close_review::Draft)],
+        drafts: Vec<(TabId, close_review::Draft)>,
         ctx: &ComponentContext<Self>,
     ) {
         self.close_picker(ctx);
@@ -1310,7 +1325,7 @@ impl TerminalApp {
             .as_mut()
             .filter(|p| p.mode == Mode::Commands(Search::ReviewedDrafts))
         {
-            picker.reviewed_drafts = drafts.to_vec();
+            picker.reviewed_drafts = drafts;
             self.refresh_open_commands();
         }
     }

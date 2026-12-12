@@ -91,6 +91,7 @@ impl Row {
             },
             CommandId::FindSavedSftpCopies(_) => "find_saved_sftp_copies",
             CommandId::RecoverOfflineSftpCopies => "recover_offline_sftp_copies",
+            CommandId::FindUnsavedDrafts => "find_unsaved_drafts",
             CommandId::OpenSavedFileComparison => "open_saved_file_comparison",
             CommandId::OpenSavedFolderComparison => "open_saved_folder_comparison",
             CommandId::OpenDeploymentEvidence => "open_deployment_evidence",

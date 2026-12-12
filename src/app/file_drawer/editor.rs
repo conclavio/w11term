@@ -638,7 +638,7 @@ impl FileDrawer {
         Some((editor.serial, &editor.name))
     }
 
-    // Called only when closing tabs, never on menu construction or repaint.
+    // Only check on a close request or explicit draft search, never on repaint.
     // Compare the actual bytes so a round trip through the native edit control
     // does not mark a file with a BOM or mixed line endings as modified.
     pub(in crate::app) fn at_risk_draft(&self) -> Option<u64> {
