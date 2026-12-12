@@ -1976,8 +1976,14 @@ impl TerminalApp {
                 if let command_palette::CommandId::FocusWindow(window) = id {
                     self.show_window_tabs(window, ctx);
                 } else {
+                    let address = commands.draft_address(&id);
+                    if address != picker.commands.draft_address(&id) {
+                        self.refresh_open_commands();
+                        self.focus_picker_input(0, ctx);
+                        return;
+                    }
                     let preview = commands.preview_pane(&id);
-                    self.show_open_panes(id, &row.label, preview, ctx);
+                    self.show_open_panes(id, &row.label, preview, address, ctx);
                 }
                 return;
             }

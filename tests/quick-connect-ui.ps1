@@ -258,7 +258,31 @@ try {
     if ((Address).Current.Value -cne "ssh://$endpoint" -or (Directory).Current.Value -cne $startingDirectory) {
         throw 'Browsing SSH panes changed the Quick Connect draft'
     }
-    (Address).SetValue("other@$($peer.host):$($peer.port)")
+    Run-Palette ('Find tab' + [char]0x2026)
+    $tabs = Wait-PickerEditor 'Search tabs' 'searching for the Quick Connect draft'
+    $tabs.GetCurrentPattern($value).SetValue('draft quick')
+    $offer = "Find 2 open panes for draft $endpoint"
+    $null = Wait-Until 'the matching draft offers both open shells' { Find-Element $offer $button }
+    Press-Key 0x73
+    $field = Wait-PickerEditor 'Find pane' 'F4 on the draft result'
+    $field.GetCurrentPattern($value).SetValue('project-shell')
+    $null = Wait-Until 'the draft opens a scoped pane search' {
+        (Find-Element 'Back to tab search' $button) -and @(Get-PickerRows).Count -eq 2
+    }
+    Press-Key 27
+    $tabs = Wait-PickerEditor 'Search tabs' 'returning from draft pane search'
+    if ($tabs.GetCurrentPattern($value).Current.Value -cne 'draft quick') {
+        throw 'The picker lost the draft search'
+    }
+    Click $offer
+    $null = Wait-PickerEditor 'Find pane' 'the open count on the draft'
+    Click 'Back to tab search'
+    $null = Wait-PickerEditor 'Search tabs' 'the draft result after browsing'
+    Press-Key 27
+    $null = Wait-Until 'back to the same Quick Connect draft' {
+        !(Find-Element 'Search tabs' $edit) -and (Find-Element 'SSH destination' $edit)
+    }
+    (Find-Element 'SSH destination' $edit).GetCurrentPattern($value).SetValue("other@$($peer.host):$($peer.port)")
     $null = Wait-Until 'another username clears the open pane offer' { !(Find-Element $open $button) }
     if ([IO.File]::ReadAllText($recentHistory) -cne $historyBefore -or
         [IO.File]::ReadAllText($profiles) -cne $before -or @((Sessions)).Count -ne 3) {
