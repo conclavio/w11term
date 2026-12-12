@@ -151,7 +151,27 @@ impl Draft {
     // Copy the editable fields before resolving keys or preparing a connection.
     // The user can still complete authentication in the full editor.
     fn new_profile(&self) -> anyhow::Result<ProfileDraft> {
-        self.profile_for(&self.destination)
+        let mut profile = self.profile_for(&self.destination)?;
+        // Only this direct copy preserves the tested settings. A reviewed
+        // command may add a key or jumps after profile_for returns. Never
+        // transfer prompt state or use a test as a saved host-key pin.
+        if let Some(Ok(report)) = &self.test.result
+            && self.test.running.is_none()
+            && report.route.jump_hosts.is_empty()
+            && let Ok((host, user, port)) =
+                parse_ssh_address(&profile.host, &profile.user, &profile.port)
+        {
+            let peer = &report.route.destination;
+            if peer.host == host
+                && peer.user == user
+                && peer.port == port
+                && peer.host_key_alias.is_none()
+            {
+                profile.test.result = Some(Ok(report.clone()));
+                profile.test.expanded = self.test.expanded;
+            }
+        }
+        Ok(profile)
     }
 
     fn profile_for(&self, destination: &str) -> anyhow::Result<ProfileDraft> {
@@ -833,6 +853,67 @@ mod tests {
             draft.destination = input.into();
             assert!(draft.address().is_none());
         }
+    }
+
+    #[test]
+    fn only_a_matching_direct_success_follows_a_copy_into_new_profile() {
+        use w11term::ssh::{VerifiedSshAuthentication, VerifiedSshPeer, VerifiedSshRoute};
+        let mut draft = Draft {
+            destination: "ssh://ops@[2001:db8::1]:2222".into(),
+            directory: "/srv/test".into(),
+            authentication: SSH_AUTH_LABELS
+                .iter()
+                .position(|&label| label == "None (keyless server)")
+                .unwrap(),
+            ..Default::default()
+        };
+        let peer = VerifiedSshPeer {
+            host: "2001:db8::1".into(),
+            user: "ops".into(),
+            port: 2222,
+            key_fingerprint: "SHA256:example".into(),
+            authentication: VerifiedSshAuthentication::None,
+            host_key_alias: None,
+            initial_algorithms: None,
+        };
+        let report = profile_test::Verified {
+            route: Arc::new(VerifiedSshRoute {
+                destination: peer.clone(),
+                jump_hosts: vec![],
+            }),
+            timings: "SSH setup   24 ms".into(),
+        };
+        draft.test.result = Some(Ok(report.clone()));
+        draft.test.expanded = true;
+        let mut profile = draft.new_profile().unwrap();
+        assert_eq!(profile.test.result, draft.test.result);
+        assert!(profile.test.expanded && profile.test.running.is_none());
+        assert!(profile.fingerprint.is_empty());
+        profile.clear_feedback();
+        assert!(draft.test.expanded && draft.test.result.is_some());
+        assert!(
+            draft
+                .profile_for(&draft.destination)
+                .unwrap()
+                .test
+                .result
+                .is_none()
+        );
+        for destination in [
+            "ops@other:2222",
+            "bob@[2001:db8::1]:2222",
+            "ops@[2001:db8::1]",
+        ] {
+            draft.destination = destination.into();
+            assert!(draft.new_profile().unwrap().test.result.is_none());
+        }
+        draft.destination = "ops@[2001:db8::1]:2222".into();
+        let mut via = report;
+        Arc::make_mut(&mut via.route).jump_hosts.push(peer);
+        draft.test.result = Some(Ok(via));
+        assert!(draft.new_profile().unwrap().test.result.is_none());
+        draft.test.result = Some(Err("Login failed".into()));
+        assert!(draft.new_profile().unwrap().test.result.is_none());
     }
 
     #[test]
