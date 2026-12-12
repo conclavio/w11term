@@ -208,7 +208,7 @@ pub(super) fn switcher_leaf<T>(headers: &[&w11term::tabs::Tab<T>], group: TabId)
 
 /// Show the destination the pane was launched with, even after the profile
 /// changes on disk. Never use the application's title to infer its identity.
-fn pane_destination(live: &LiveTab, title: &str, split: bool) -> Option<String> {
+pub(super) fn pane_destination(live: &LiveTab, title: &str, split: bool) -> Option<String> {
     let endpoint = match &live.source {
         Source::Ssh(ssh) => ssh_endpoint(&ssh.user, &ssh.host, ssh.port),
         Source::Local(_) => source_label(&live.source),

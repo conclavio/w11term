@@ -1861,6 +1861,8 @@ pub enum Message {
     ToolbarMode(Option<usize>),
     PickTab(TabId),
     SelectSidebarTab(TabId),
+    ExpandSidebarTab(TabId, bool),
+    SelectSidebarPane(TabId, TabId, u64),
     RevealSidebarTab(TabId),
     CaptureLost(TabId),
     FinalizeCapture(TabId, u64),
@@ -4896,7 +4898,7 @@ impl TerminalApp {
             .and_then(text_size::Monitor::current)
             .unwrap_or(1.0);
         captions.prepare(tab_count, text_scale);
-        let mut sidebar = self.tab_sidebar.rows(tab_count, text_scale);
+        let mut sidebar = self.tab_sidebar.rows(&self.tabs, tab_count, text_scale);
         let items = headers
             .into_iter()
             .enumerate()
@@ -8517,6 +8519,18 @@ impl Component for TerminalApp {
                 }
             }
             Message::RevealSidebarTab(group) => self.tab_sidebar.reveal(group),
+            Message::ExpandSidebarTab(group, expand) => {
+                self.tab_sidebar.set_expanded(&self.tabs, group, expand);
+            }
+            Message::SelectSidebarPane(group, leaf, pane) => {
+                if self.tab_sidebar.accepts(&self.tabs, group, leaf)
+                    && self.tabs.get(leaf).and_then(AppTab::pane_id) == Some(pane)
+                    && self.tabs.select(leaf)
+                {
+                    self.sync_selection(context);
+                    self.activate(context);
+                }
+            }
             Message::SelectSidebarTab(group) => {
                 if self.tab_sidebar.visible() && !self.selection_pending {
                     self.select_switched_group(group, context);

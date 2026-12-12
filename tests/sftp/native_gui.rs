@@ -2850,6 +2850,12 @@ async fn native_window_placement_can_stay_fixed_across_profile_switches() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "browses mixed split panes in a background tab and preserves zoom and the original shells"]
+async fn native_tab_sidebar_selects_zoomed_background_split_panes() {
+    check_mixed_tab_layout("tab-sidebar-panes-ui.ps1", b"sidebar-ssh/", 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "checks the optional tab sidebar, keyboard focus and narrow-window fallback"]
 async fn native_tab_sidebar_keeps_ssh_and_local_sessions_in_sync_with_the_strip() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {

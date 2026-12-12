@@ -1,7 +1,8 @@
 //! Optional companion to the native TabView. Both lists use the same group IDs
 //! and the same cache lifetime, including when the focused split changes.
 use super::*;
-use w11term::tabs::Tab;
+use std::collections::BTreeSet;
+use w11term::{pane_layout::Layout, tabs::Tab};
 
 const WIDTH: f32 = 240.0;
 const MIN_CONTENT: f64 = 800.0;
@@ -31,7 +32,8 @@ impl TerminalApp {
 pub(super) struct State {
     pub(super) left: Rc<Cell<f32>>,
     captions: RefCell<tab_caption::Captions>,
-    selected: Cell<Option<(TabId, usize)>>,
+    expanded: RefCell<BTreeSet<TabId>>,
+    selected: Cell<Option<(TabId, usize, Option<TabId>)>>,
     target: ElementRef<Button>,
 }
 
@@ -52,18 +54,62 @@ impl State {
         f64::from(self.left.get())
     }
 
-    pub(super) fn rows(&self, count: usize, scale: f64) -> Option<Rows<'_>> {
+    fn split<T>(tabs: &Tabs<T>, group: TabId) -> bool {
+        matches!(tabs.group_layout(group), Some(Layout::Split { .. }))
+    }
+
+    pub(super) fn set_expanded<T>(&self, tabs: &Tabs<T>, group: TabId, expand: bool) {
+        if self.visible() && Self::split(tabs, group) {
+            if expand {
+                self.expanded.borrow_mut().insert(group);
+            } else {
+                self.expanded.borrow_mut().remove(&group);
+            }
+        }
+    }
+
+    pub(super) fn accepts<T>(&self, tabs: &Tabs<T>, group: TabId, leaf: TabId) -> bool {
+        self.visible()
+            && self.expanded.borrow().contains(&group)
+            && Self::split(tabs, group)
+            && tabs.group_id(leaf) == Some(group)
+    }
+
+    pub(super) fn rows<'a>(
+        &'a self,
+        tabs: &'a Tabs<AppTab>,
+        count: usize,
+        scale: f64,
+    ) -> Option<Rows<'a>> {
+        self.expanded
+            .borrow_mut()
+            .retain(|&group| Self::split(tabs, group));
         self.visible().then(|| {
             self.captions.borrow_mut().prepare(count, scale);
             Rows {
                 state: self,
+                tabs,
                 entries: Vec::with_capacity(count),
             }
         })
     }
 
+    fn selected_row(
+        &self,
+        group: TabId,
+        index: usize,
+        leaf: Option<TabId>,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> &ElementRef<Button> {
+        let next = Some((group, index, leaf));
+        if self.selected.replace(next) != next {
+            ctx.sender().send(Message::RevealSidebarTab(group));
+        }
+        &self.target
+    }
+
     pub(super) fn reveal(&self, id: TabId) {
-        if self.selected.get().is_some_and(|(group, _)| group == id) {
+        if self.selected.get().is_some_and(|(group, _, _)| group == id) {
             let _ = self.target.request_bring_into_view();
         }
     }
@@ -71,11 +117,13 @@ impl State {
 
 pub(super) struct Rows<'a> {
     state: &'a State,
+    tabs: &'a Tabs<AppTab>,
     entries: Vec<Row<'a>>,
 }
 
 struct Row<'a> {
     tab: &'a Tab<AppTab>,
+    panes: Vec<TabId>,
     name: String,
     detail: Option<String>,
     unread: usize,
@@ -91,14 +139,21 @@ impl<'a> Rows<'a> {
         unread: usize,
     ) {
         let index = self.entries.len();
+        let panes = match self.tabs.group_layout(tab.group_id()) {
+            Some(layout @ Layout::Split { .. }) => layout.leaves(),
+            _ => Vec::new(),
+        };
         // Reserve the number column, button padding and scrollbar. Fit by the
         // same grapheme-aware rule as the strip, keeping distinct host suffixes.
-        self.state
-            .captions
-            .borrow_mut()
-            .measure(index, header.to_owned(), title, 174);
+        self.state.captions.borrow_mut().measure(
+            index,
+            header.to_owned(),
+            title,
+            if panes.is_empty() { 174 } else { 144 },
+        );
         self.entries.push(Row {
             tab,
+            panes,
             name: format!("Sidebar tab {} · {name}", index + 1),
             detail: tab_title::switcher_detail(&tab.value, title),
             unread,
@@ -114,83 +169,68 @@ impl<'a> Rows<'a> {
         let active = app.tabs.active_group_id();
         let labels = self.state.captions.borrow_mut().labels(TabNumbers::Never);
         let count = self.entries.len();
-        let rows =
-            self.entries
-                .into_iter()
-                .zip(labels)
-                .enumerate()
-                .map(|(index, (row, (caption, _)))| {
-                    let group = row.tab.group_id();
-                    let selected = active == Some(group);
-                    let mut button = Button::new()
-                        .automation_name(&row.name)
-                        .min_height(46.0)
-                        .padding(4.0)
-                        .horizontal_alignment(HorizontalAlignment::Stretch)
-                        .horizontal_content_alignment(HorizontalAlignment::Stretch)
-                        .style(if selected {
-                            ButtonStyle::Accent
-                        } else {
-                            ButtonStyle::Subtle
-                        })
-                        .on_click(ctx.callback(move |_| Message::SelectSidebarTab(group)));
-                    let mut status = Vec::new();
-                    if selected {
-                        button = button.element_ref(&self.state.target);
-                        status.push("Selected".to_owned());
-                        // Reveal on navigation or reorder, never on a busy shell's title refresh.
-                        let next = Some((group, index));
-                        if self.state.selected.replace(next) != next {
-                            ctx.sender().send(Message::RevealSidebarTab(group));
-                        }
+        let mut rows = Vec::with_capacity(count);
+        for (index, (row, (caption, _))) in self.entries.into_iter().zip(labels).enumerate() {
+            let group = row.tab.group_id();
+            let selected = active == Some(group);
+            let expanded = self.state.expanded.borrow().contains(&group);
+            let mut button = row_button(&row.name, selected && !expanded)
+                .min_height(46.0)
+                .on_click(ctx.callback(move |_| Message::SelectSidebarTab(group)));
+            let mut status = Vec::new();
+            if selected {
+                if !expanded {
+                    button = button.element_ref(self.state.selected_row(group, index, None, ctx));
+                }
+                status.push("Selected".to_owned());
+            }
+            if row.unread > 0 {
+                status.push(format!("{} unread", row.unread));
+            }
+            if !status.is_empty() {
+                button = button.automation_item_status(status.join(", "));
+            }
+            let mut tip = row.name;
+            if let Some(detail) = &row.detail {
+                button = button.automation_help_text(detail);
+                tip.push('\n');
+                tip.push_str(detail);
+            }
+            let header = button
+                .content(row_content((index + 1).to_string(), caption, row.detail))
+                .tooltip_with(title_tools::below(tip))
+                .menu(app.tab_header_menu(group, &row.tab.value.page, windows));
+            if row.panes.is_empty() {
+                rows.push(KeyedView::new(group.to_string(), header));
+                continue;
+            }
+
+            let verb = if expanded { "Hide" } else { "Show" };
+            let name = format!("{verb} {} panes in tab {}", row.panes.len(), index + 1);
+            let disclosure = title_tools::button(&name)
+                .width(30.0)
+                .grid_column(1)
+                .vertical_alignment(VerticalAlignment::Center)
+                .on_click(ctx.callback(move |_| Message::ExpandSidebarTab(group, !expanded)))
+                .content(FontIcon::new().glyph(if expanded { "\u{e70d}" } else { "\u{e76c}" }))
+                .tooltip_with(title_tools::below(name));
+            rows.push(KeyedView::new(
+                group.to_string(),
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .children((header, disclosure)),
+            ));
+            if expanded {
+                for (position, &leaf) in row.panes.iter().enumerate() {
+                    if let Some(pane) = self
+                        .state
+                        .pane_row(self.tabs, group, leaf, index, position, ctx)
+                    {
+                        rows.push(pane);
                     }
-                    if row.unread > 0 {
-                        status.push(format!("{} unread", row.unread));
-                    }
-                    if !status.is_empty() {
-                        button = button.automation_item_status(status.join(", "));
-                    }
-                    let mut tip = row.name;
-                    let subtitle = match row.detail {
-                        Some(detail) => {
-                            button = button.automation_help_text(&detail);
-                            tip.push('\n');
-                            tip.push_str(&detail);
-                            TextBlock::new()
-                                .font_size(11.0)
-                                .text(detail)
-                                .text_trimming(TextTrimming::CharacterEllipsis)
-                                .into()
-                        }
-                        None => View::empty(),
-                    };
-                    let content = Grid::new()
-                        .columns([GridLength::Auto, GridLength::STAR])
-                        .children((
-                            TextBlock::new()
-                                .min_width(30.0)
-                                .font_size(12.0)
-                                .vertical_alignment(VerticalAlignment::Center)
-                                .text((index + 1).to_string()),
-                            StackPanel::new()
-                                .grid_column(1)
-                                .vertical_alignment(VerticalAlignment::Center)
-                                .children((
-                                    TextBlock::new()
-                                        .font_size(12.0)
-                                        .text(caption)
-                                        .text_trimming(TextTrimming::CharacterEllipsis),
-                                    subtitle,
-                                )),
-                        ));
-                    KeyedView::new(
-                        group.to_string(),
-                        button
-                            .content(content)
-                            .tooltip_with(title_tools::below(tip))
-                            .menu(app.tab_header_menu(group, &row.tab.value.page, windows)),
-                    )
-                });
+                }
+            }
+        }
         let collapse_tip = app
             .appearance
             .read()
@@ -242,9 +282,141 @@ impl<'a> Rows<'a> {
     }
 }
 
+fn row_button(name: &str, selected: bool) -> Button {
+    Button::new()
+        .automation_name(name)
+        .padding(4.0)
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .horizontal_content_alignment(HorizontalAlignment::Stretch)
+        .style(if selected {
+            ButtonStyle::Accent
+        } else {
+            ButtonStyle::Subtle
+        })
+}
+
+fn row_content(prefix: String, title: String, detail: Option<String>) -> View {
+    let text = |label: String, size: f64| {
+        TextBlock::new()
+            .font_size(size)
+            .text(label)
+            .text_trimming(TextTrimming::CharacterEllipsis)
+    };
+    Grid::new()
+        .columns([GridLength::Auto, GridLength::STAR])
+        .children((
+            TextBlock::new()
+                .min_width(30.0)
+                .font_size(12.0)
+                .vertical_alignment(VerticalAlignment::Center)
+                .text(prefix),
+            StackPanel::new()
+                .grid_column(1)
+                .vertical_alignment(VerticalAlignment::Center)
+                .children((
+                    text(title, 12.0),
+                    detail.map_or_else(View::empty, |line| text(line, 11.0).into()),
+                )),
+        ))
+}
+
+impl State {
+    fn pane_row(
+        &self,
+        tabs: &Tabs<AppTab>,
+        group: TabId,
+        leaf: TabId,
+        index: usize,
+        position: usize,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<KeyedView> {
+        let AppTab {
+            label,
+            page: Page::Terminal(live),
+        } = tabs.get(leaf)?
+        else {
+            return None;
+        };
+        let pane = live.session.pane_id;
+        let selected = tabs.active_id() == Some(leaf);
+        let focused = tabs.group_focus(group) == Some(leaf);
+        let zoomed = focused && tabs.group_zoomed(group);
+        let title = w11term::diagnostic_text::approval_text_preview(
+            live.pane_name
+                .as_ref()
+                .map_or(label.as_str(), |name| name.as_str()),
+            128,
+        );
+        let name = format!("Sidebar pane {pane} · {title}");
+        let detail = tab_title::pane_destination(live, &title, false);
+        let mut button = row_button(&name, selected)
+            .margin(Thickness::new(18.0, 0.0, 0.0, 0.0))
+            .min_height(34.0)
+            .on_click(ctx.callback(move |_| Message::SelectSidebarPane(group, leaf, pane)));
+        let mut tip = name;
+        if focused {
+            let mut status = if selected { "Selected" } else { "Last focused" }.to_owned();
+            if zoomed {
+                status.push_str(", zoomed");
+            }
+            tip.push_str(&format!(" · {status}"));
+            button = button.automation_item_status(status);
+        }
+        if selected {
+            button = button.element_ref(self.selected_row(group, index, Some(leaf), ctx));
+        }
+        if let Some(line) = &detail {
+            tip.push('\n');
+            tip.push_str(line);
+            button = button.automation_help_text(line);
+        }
+        let prefix = if zoomed {
+            "⤢".to_owned()
+        } else if focused && !selected {
+            "›".to_owned()
+        } else {
+            (position + 1).to_string()
+        };
+        Some(KeyedView::new(
+            format!("pane-{leaf}"),
+            button
+                .content(row_content(prefix, title, detail))
+                .tooltip_with(title_tools::below(tip)),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidebar_targets_only_current_leaves_of_expanded_split_groups() {
+        let state = State::default();
+        let mut tabs = Tabs::default();
+        let first = tabs.insert(());
+        let group = tabs.active_group_id().unwrap();
+        let second = tabs.split(first, (), Axis::Columns).unwrap();
+        let third = tabs.split(first, (), Axis::Rows).unwrap();
+        state.layout(1200.0, true, false);
+        assert!(!state.accepts(&tabs, group, second));
+        state.set_expanded(&tabs, group, true);
+        tabs.set_zoom(first, true);
+        assert!(state.accepts(&tabs, group, second));
+        assert!(tabs.select(second));
+        assert!(tabs.zoomed());
+        assert!(tabs.move_active_to_new_tab());
+        assert!(!state.accepts(&tabs, group, second));
+        assert!(state.accepts(&tabs, group, third));
+        state.set_expanded(&tabs, group, false);
+        assert!(!state.accepts(&tabs, group, third));
+        state.set_expanded(&tabs, group, true);
+        state.layout(800.0, true, false);
+        assert!(!state.accepts(&tabs, group, first));
+        state.layout(1100.0, true, false);
+        tabs.remove(third);
+        assert!(!state.accepts(&tabs, group, first));
+    }
 
     #[test]
     fn the_palette_explains_when_showing_the_sidebar_will_take_effect() {
@@ -270,7 +442,7 @@ mod tests {
             (1440.0, true, true, 0.0),
             (1440.0, true, false, 240.0),
         ] {
-            state.selected.set(Some((3, 2)));
+            state.selected.set(Some((3, 2, None)));
             state.layout(width, enabled, focus);
             assert_eq!(state.width(), expected);
             assert_eq!(state.selected.get().is_some(), expected > 0.0);
