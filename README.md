@@ -1017,7 +1017,7 @@ Choose **Test connection** beside **Authentication** to try the current SSH sett
 
 After a successful test, expand **Verified SSH route** under Authentication to inspect the destination and each jump host. The total setup time is broken down by TCP connection (including DNS) or tunnel, key exchange and authentication. Times include any waits for you to answer prompts. If a step fails, the footer names the step and host, shows the time spent on that step and gives the error.
 
-You can select and copy key fingerprints and review the authentication methods and negotiated algorithms from that login. Editing the connection or starting another test clears the previous result.
+You can select and copy key fingerprints and review the authentication methods and negotiated algorithms from that login. You can name the profile and change its tab color, color scheme, text size or scrollback limit without interrupting a test or losing the result. Editing the connection or starting another test clears the previous result.
 
 Optional settings start collapsed. **Connection settings** includes host verification, agent pipe, timeouts, keepalives and reconnect. **Terminal and appearance** includes scrollback, colors, text size and TERM. Open **Device key** to generate a key or **Game and sound** for player preferences.
 

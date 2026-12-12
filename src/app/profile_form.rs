@@ -343,7 +343,7 @@ impl Form<'_> {
                 ),
             ));
         }
-        if let Some(test) = &draft.tested {
+        if let Some(Ok(test)) = &draft.tested {
             fields.push(KeyedView::new(
                 "test-route",
                 self.section(
@@ -652,12 +652,13 @@ impl Form<'_> {
         if draft.has_pasted_destination() {
             return self.review_destination();
         }
-        if let Some(error) = &draft.error {
+        let test_error = draft.tested.as_ref().and_then(|test| test.as_ref().err());
+        if let Some(error) = draft.error.as_ref().or(test_error) {
             return ScrollViewer::new()
                 .max_height(96.0)
                 .content(label.text(error).foreground(Color::rgb(255, 160, 150)));
         }
-        if let Some(test) = &draft.tested {
+        if let Some(Ok(test)) = &draft.tested {
             let peer = &test.route.destination;
             return label
                 .text(format!(

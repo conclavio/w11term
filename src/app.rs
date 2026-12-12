@@ -590,7 +590,7 @@ struct ProfileDraft {
     origin: DraftOrigin,
     expanded: std::collections::BTreeSet<profile_form::Section>,
     testing: Option<Box<profile_test::Running>>,
-    tested: Option<profile_test::Verified>,
+    tested: Option<Result<profile_test::Verified, String>>,
     folder_revoke: folder_revoke::Editor,
     vault_forget: Box<vault_forget::Editor>,
     confirm_delete: bool,
@@ -8478,8 +8478,15 @@ impl Component for TerminalApp {
                     let changed = *target != text;
                     *target = text;
                     if changed {
-                        draft.saved = false;
-                        draft.clear_feedback();
+                        match field {
+                            Field::Name | Field::FontSize | Field::ScrollbackLines => {
+                                draft.presentation_changed();
+                            }
+                            _ => {
+                                draft.saved = false;
+                                draft.clear_feedback();
+                            }
+                        }
                     }
                 }
             }
@@ -8570,8 +8577,7 @@ impl Component for TerminalApp {
                 match self.tabs.get_mut(id).map(|tab| &mut tab.page) {
                     Some(Page::NewProfile(draft)) if draft.color_scheme != scheme => {
                         draft.color_scheme = scheme;
-                        draft.saved = false;
-                        draft.clear_feedback();
+                        draft.presentation_changed();
                     }
                     Some(Page::LocalProfile(draft)) => draft.set_color_scheme(scheme),
                     _ => {}
@@ -8581,8 +8587,7 @@ impl Component for TerminalApp {
                 match self.tabs.get_mut(id).map(|tab| &mut tab.page) {
                     Some(Page::NewProfile(draft)) if draft.tab_color != color => {
                         draft.tab_color = color;
-                        draft.saved = false;
-                        draft.clear_feedback();
+                        draft.presentation_changed();
                     }
                     Some(Page::LocalProfile(draft)) => draft.set_tab_color(color),
                     _ => {}

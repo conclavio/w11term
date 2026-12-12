@@ -117,6 +117,12 @@ impl Running {
 }
 
 impl ProfileDraft {
+    // These edits can resolve form errors but leave the SSH login unchanged.
+    pub(super) fn presentation_changed(&mut self) {
+        self.saved = false;
+        self.error = None;
+    }
+
     pub(super) fn clear_feedback(&mut self) {
         self.error = None;
         self.tested = None;
@@ -133,10 +139,7 @@ impl ProfileDraft {
             return;
         }
         self.testing = None;
-        match result {
-            Ok(verified) => self.tested = Some(verified),
-            Err(error) => self.error = Some(format!("Connection test failed. {error}")),
-        }
+        self.tested = Some(result.map_err(|error| format!("Connection test failed. {error}")));
     }
 }
 
@@ -344,17 +347,21 @@ mod tests {
         assert!(draft.testing.is_some() && draft.tested.is_none());
         draft.finish_test(&token, Err("unreachable".into()));
         assert!(draft.save_blocker().is_none());
-        assert!(draft.error.as_deref().unwrap().contains("unreachable"));
+        draft.error = Some("Enter a profile name".into());
+        draft.presentation_changed();
+        assert!(draft.error.is_none());
         draft.finish_test(&old_token, Ok(route.clone()));
-        assert!(draft.tested.is_none());
+        assert!(matches!(&draft.tested, Some(Err(error)) if error.contains("unreachable")));
 
         draft.clear_feedback();
         let (last, _cancelled) = Running::begin();
         let token = last.token.clone();
         draft.testing = Some(last);
         draft.finish_test(&token, Ok(route.clone()));
-        assert_eq!(draft.tested.as_ref(), Some(&route));
         draft.expanded.insert(profile_form::Section::TestRoute);
+        draft.presentation_changed();
+        assert_eq!(draft.tested, Some(Ok(route)));
+        assert!(draft.expanded.contains(&profile_form::Section::TestRoute));
         draft.clear_feedback();
         assert!(draft.tested.is_none());
         assert!(!draft.expanded.contains(&profile_form::Section::TestRoute));
