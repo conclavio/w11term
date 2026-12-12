@@ -6,6 +6,7 @@ mod paste;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Section {
+    TestRoute,
     Connection,
     Terminal,
     Device,
@@ -15,6 +16,7 @@ pub enum Section {
 impl Section {
     fn label(self) -> &'static str {
         match self {
+            Self::TestRoute => "Verified SSH route",
             Self::Connection => "Connection settings",
             Self::Terminal => "Terminal and appearance",
             Self::Device => "Device key",
@@ -341,6 +343,12 @@ impl Form<'_> {
                 ),
             ));
         }
+        if let Some(route) = &draft.tested {
+            fields.push(KeyedView::new(
+                "test-route",
+                self.section(Section::TestRoute, inspector::ssh_route_details(route)),
+            ));
+        }
         StackPanel::new().spacing(10.0).keyed_children(fields)
     }
 
@@ -640,13 +648,19 @@ impl Form<'_> {
                 .max_height(96.0)
                 .content(label.text(error).foreground(Color::rgb(255, 160, 150)));
         }
-        if let Some(message) = draft
-            .tested
-            .as_deref()
-            .or(draft.saved.then_some("Changes saved."))
-        {
+        if let Some(route) = &draft.tested {
+            let peer = &route.destination;
             return label
-                .text(message)
+                .text(format!(
+                    "SSH login succeeded for {}@{} on port {}.",
+                    peer.user, peer.host, peer.port
+                ))
+                .foreground(Color::rgb(130, 220, 160))
+                .into();
+        }
+        if draft.saved {
+            return label
+                .text("Changes saved.")
                 .foreground(Color::rgb(130, 220, 160))
                 .into();
         }

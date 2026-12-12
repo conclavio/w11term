@@ -1076,10 +1076,22 @@ pub async fn test_connection(options: SshOptions, prompts: Prompts) -> Result<()
 /// As in [`test_connection`], optionally reporting each route step on the same
 /// bounded event channel used by live connections. Drain it while awaiting login.
 pub async fn test_connection_with_progress(
-    mut options: SshOptions,
+    options: SshOptions,
     prompts: Prompts,
     output: Option<&mpsc::Sender<Event>>,
 ) -> Result<()> {
+    test_connection_route(options, prompts, output)
+        .await
+        .map(drop)
+}
+
+/// Snapshot the verified peers of a successful login test. The snapshot owns
+/// no SSH channels, credential material or connection handles.
+pub async fn test_connection_route(
+    mut options: SshOptions,
+    prompts: Prompts,
+    output: Option<&mpsc::Sender<Event>>,
+) -> Result<Arc<super::VerifiedSshRoute>> {
     options.validate_route()?;
     // A draft vault reference may never be saved. Ask for the password as
     // usual, but don't create an orphaned Windows credential on a test run.
@@ -1092,8 +1104,7 @@ pub async fn test_connection_with_progress(
         .map(|_| EndpointCredentials::default())
         .collect();
     let link = connect(&options, Some(&prompts), &mut credentials, None, output).await?;
-    drop(link);
-    Ok(())
+    Ok(link.verified_route())
 }
 
 async fn connect(

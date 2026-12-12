@@ -192,6 +192,7 @@ fn ssh_authentication_view(authentication: &VerifiedSshAuthentication) -> View {
     let row = |label: &str, value: &str| {
         TextBlock::new()
             .text(format!("{label}   {value}"))
+            .is_text_selection_enabled(true)
             .text_wrapping(TextWrapping::Wrap)
     };
     let method = match authentication {
@@ -234,13 +235,7 @@ fn ssh_authentication_view(authentication: &VerifiedSshAuthentication) -> View {
     row("Authentication", method).into()
 }
 
-fn ssh_route_view(
-    route: &VerifiedSshRoute,
-    pane: u64,
-    expanded: bool,
-    context: &ViewContext<TerminalApp>,
-) -> View {
-    const LABEL: &str = "Verified SSH route";
+pub(super) fn ssh_route_details(route: &VerifiedSshRoute) -> View {
     let peer = |role: &str, peer: &VerifiedSshPeer| {
         let address = host_groups::ssh_address(&peer.user, &peer.host, peer.port);
         StackPanel::new().spacing(3.0).children((
@@ -249,6 +244,7 @@ fn ssh_route_view(
                 .text_wrapping(TextWrapping::Wrap),
             TextBlock::new()
                 .text(format!("Host key   {}", peer.key_fingerprint))
+                .is_text_selection_enabled(true)
                 .text_wrapping(TextWrapping::Wrap),
             ssh_authentication_view(&peer.authentication),
             peer.host_key_alias
@@ -301,6 +297,16 @@ fn ssh_route_view(
             .enumerate()
             .map(|(i, hop)| KeyedView::new(i, peer(&format!("Jump {}", i + 1), hop))),
     );
+    StackPanel::new().spacing(8.0).keyed_children(hosts)
+}
+
+fn ssh_route_view(
+    route: &VerifiedSshRoute,
+    pane: u64,
+    expanded: bool,
+    context: &ViewContext<TerminalApp>,
+) -> View {
+    const LABEL: &str = "Verified SSH route";
     Expander::new()
         .automation_name(LABEL)
         .horizontal_alignment(HorizontalAlignment::Stretch)
@@ -308,10 +314,7 @@ fn ssh_route_view(
         .on_is_expanded_changed(context.callback(move |open| Message::InspectSshRoute(pane, open)))
         .slots([
             SlotView::new(ExpanderSlot::Header, TextBlock::new().text(LABEL)),
-            SlotView::new(
-                ExpanderSlot::Content,
-                StackPanel::new().spacing(8.0).keyed_children(hosts),
-            ),
+            SlotView::new(ExpanderSlot::Content, ssh_route_details(route)),
         ])
 }
 
