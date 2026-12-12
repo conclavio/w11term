@@ -6,6 +6,7 @@ use tab_windows::{PaneDestination, SearchScope, SearchTarget};
 use w11term::terminal::{BookmarkEntry, BookmarkScreen, FrameStore, Snapshot};
 mod open_panes;
 mod open_tabs;
+mod recent_addresses;
 mod running_commands;
 mod running_interrupt;
 pub(in crate::app) use running_interrupt::Action as RunningInterruptAction;
@@ -492,6 +493,7 @@ pub(super) struct Picker {
     open_panes: Option<open_panes::Scope>,
     open_tabs: Option<open_tabs::Scope>,
     reviewed_drafts: Vec<(TabId, close_review::Draft)>,
+    recent_addresses: Result<Vec<String>, &'static str>,
     commands: CommandResults,
     palette_pin: std::cell::OnceCell<Callback<()>>,
     pub(super) palette_search_help: bool,
@@ -1776,6 +1778,12 @@ impl TerminalApp {
             }
             Mode::Commands(command_palette::Search::Windows) => self.window_search_rows(query),
             Mode::Commands(command_palette::Search::ClosedTabs) => self.closed_tab_rows(query),
+            Mode::Commands(Search::RecentAddresses) => self
+                .picker
+                .as_ref()
+                .and_then(|picker| picker.recent_addresses.as_ref().ok())
+                .map(|addresses| recent_addresses::rows(addresses, query))
+                .unwrap_or_default(),
             Mode::Commands(Search::ReviewedDrafts) => {
                 let Some(picker) = &self.picker else {
                     return CommandResults::default();
@@ -1984,6 +1992,8 @@ impl TerminalApp {
         // A profile, pane, selection, or remote connection can change while the palette is open.
         if matches!(picker.mode, Mode::Commands(search) if search.is_profiles()) {
             self.refresh_profiles();
+        } else if picker.mode == Mode::Commands(Search::RecentAddresses) {
+            self.reload_recent_addresses();
         }
         let Some(picker) = &self.picker else { return };
         if picker.uses_history_worker() {
@@ -2064,7 +2074,10 @@ impl TerminalApp {
         } else if let Some(picker) = &mut self.picker {
             picker.commands = commands;
             picker.move_by(0);
-            if matches!(picker.mode, Mode::Commands(Search::Profiles(_))) {
+            if matches!(
+                picker.mode,
+                Mode::Commands(Search::Profiles(_) | Search::RecentAddresses)
+            ) {
                 self.focus_picker_input(0, ctx);
             }
         }
@@ -2277,6 +2290,7 @@ impl TerminalApp {
             open_panes,
             open_tabs: None,
             reviewed_drafts: Vec::new(),
+            recent_addresses: Ok(Vec::new()),
             commands,
             palette_pin: std::cell::OnceCell::new(),
             palette_search_help: false,

@@ -1093,6 +1093,8 @@ The profile directory applies on connect and reconnect. An explicit workspace st
 
 **Recent addresses** lists the last 12 distinct destinations submitted through Quick Connect. Choose one to fill the editable destination field, then select **Connect** when ready. The history survives restarts and stores addresses only. Use **Recent addresses → Forget address** to remove one entry or **Clear recent addresses** to empty the list. Both actions leave the current draft and saved profiles intact.
 
+Choose **Find recent SSH address…** from the command palette or **Recent addresses** to search by username, host or port. For example, `ops :2222$ !test` finds matching logins on port 2222 and excludes test hosts. Press **Enter** to review the original address in a separate Quick Connect draft, or **Esc** to go back. Reviewing a result leaves unfinished drafts intact and starts no connection.
+
 If the same SSH username, host and port are already open, choose the count beside **Quick connect** (for example, **2 open**) to preview those panes across windows. Search by tab name, profile or folder and press **Enter** to switch to the existing pane. **Escape** returns to the address field. Browsing leaves your draft and recent addresses intact. **Connect** still starts a new login.
 
 Select a full `user@host[:port]` address or `ssh://` URL in a terminal and choose **Quick connect from selected address** from More or the command palette. It opens a separate Quick Connect draft with the selected destination. Review the address and authentication before choosing **Connect**.
