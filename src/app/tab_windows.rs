@@ -189,12 +189,8 @@ impl WindowLaunch {
     }
 
     pub(super) fn preserves_desktop_focus(&self) -> bool {
-        // A transfer window can receive focus once it owns the pane or tab.
-        self.transfer.is_some()
-            || self
-                .child
-                .as_ref()
-                .is_some_and(|child| child.control.is_some())
+        // Child windows wait for their input route, transfers for their payload.
+        self.transfer.is_some() || self.child.is_some()
     }
 }
 
@@ -296,6 +292,7 @@ pub(super) enum ChildLaunch {
 
 pub(super) struct ChildWindow {
     window: NewWindow,
+    pub(super) foreground_source: Option<u64>,
     pub(super) launch: ChildLaunch,
     pub(super) control: Option<Rc<WindowControlReply>>,
     claimed: Cell<bool>,
@@ -337,6 +334,13 @@ impl Drop for WindowControlReply {
 }
 
 impl TerminalApp {
+    fn foreground_source(&self) -> Option<u64> {
+        self.keyboard
+            .hwnd()
+            .filter(|&hwnd| Some(hwnd) == foreground_root())
+            .map(|_| self.registry.window_id())
+    }
+
     fn reserve_child_window(&self, workspace: Option<String>) -> anyhow::Result<NewWindow> {
         let id = NEXT_WINDOW.fetch_add(1, Ordering::Relaxed);
         Ok(NewWindow {
@@ -392,6 +396,11 @@ impl TerminalApp {
             child: Some(Rc::new(ChildWindow {
                 window,
                 launch,
+                foreground_source: if control.is_none() {
+                    self.foreground_source()
+                } else {
+                    None
+                },
                 control,
                 claimed: Cell::new(false),
             })),
@@ -598,6 +607,18 @@ impl TerminalApp {
                     }
                     if let Some((control, result)) = self.child_open_reply.take() {
                         control.finish(Ok(result));
+                    }
+                    // By now this HWND is bound to the selected pane. Only the
+                    // initiating foreground window can hand its focus to us.
+                    if let Some(source) = self.child_foreground_source.take()
+                        && activate_on_ready(
+                            false,
+                            true,
+                            registered_hwnd(source),
+                            foreground_root(),
+                        )
+                    {
+                        foreground(hwnd);
                     }
                     if let Some(offer) = &self.incoming {
                         if offer.phase.get() != TransferPhase::Opening
@@ -1341,10 +1362,7 @@ impl TerminalApp {
     ) -> anyhow::Result<()> {
         let source = self.registry.window_id();
         let foreground_source = if destination.is_none() && control.is_none() {
-            self.keyboard
-                .hwnd()
-                .filter(|&hwnd| Some(hwnd) == foreground_root())
-                .map(|_| source)
+            self.foreground_source()
         } else {
             None
         };
@@ -1650,11 +1668,9 @@ impl TerminalApp {
         offer.phase.set(TransferPhase::Claimed);
         offer.pin.take();
         self.incoming = None;
-        let foreground_source = offer.foreground_source.and_then(|source| {
-            WINDOWS.with_borrow(|windows| windows.get(&source).map(|endpoint| endpoint.hwnd))
-        });
+        let foreground_source = offer.foreground_source.and_then(registered_hwnd);
         if let Some(hwnd) = self.keyboard.hwnd()
-            && activate_after_transfer(
+            && activate_on_ready(
                 existing,
                 offer.control.is_none(),
                 foreground_source,
@@ -1759,7 +1775,11 @@ fn foreground_root() -> Option<HWND> {
     (!root.is_invalid()).then_some(root)
 }
 
-fn activate_after_transfer(
+fn registered_hwnd(id: u64) -> Option<HWND> {
+    WINDOWS.with_borrow(|windows| windows.get(&id).map(|endpoint| endpoint.hwnd))
+}
+
+fn activate_on_ready(
     existing: bool,
     interactive: bool,
     foreground_source: Option<HWND>,
@@ -1807,33 +1827,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_new_transfer_window_only_activates_if_its_source_kept_foreground() {
+    fn a_new_window_only_activates_if_its_source_kept_foreground() {
         let source = HWND(std::ptr::without_provenance_mut(1));
         let other = HWND(std::ptr::without_provenance_mut(2));
 
-        assert!(activate_after_transfer(
-            false,
-            true,
-            Some(source),
-            Some(source)
-        ));
-        assert!(!activate_after_transfer(
-            false,
-            true,
-            Some(source),
-            Some(other)
-        ));
-        assert!(!activate_after_transfer(false, true, Some(source), None));
-        assert!(!activate_after_transfer(false, true, None, Some(source)));
-        assert!(!activate_after_transfer(false, true, None, None));
-        assert!(!activate_after_transfer(
-            false,
-            false,
-            Some(source),
-            Some(source)
-        ));
-        assert!(activate_after_transfer(true, true, None, Some(other)));
-        assert!(!activate_after_transfer(true, false, None, Some(other)));
+        assert!(activate_on_ready(false, true, Some(source), Some(source)));
+        assert!(!activate_on_ready(false, true, Some(source), Some(other)));
+        assert!(!activate_on_ready(false, true, Some(source), None));
+        assert!(!activate_on_ready(false, true, None, Some(source)));
+        assert!(!activate_on_ready(false, true, None, None));
+        assert!(!activate_on_ready(false, false, Some(source), Some(source)));
+        assert!(activate_on_ready(true, true, None, Some(other)));
+        assert!(!activate_on_ready(true, false, None, Some(other)));
     }
 
     #[test]
