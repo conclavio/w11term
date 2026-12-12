@@ -3,7 +3,10 @@ use super::*;
 const BUTTON_WIDTH: f64 = 36.0;
 pub(super) const INBOX_WIDTH: f64 = 50.0;
 const GAP: f64 = 2.0;
-const CAPTION_RESERVE: f64 = 180.0;
+const CAPTION_BUTTONS: f64 = 3.0 * 48.0;
+const CAPTION_GAP: f64 = 16.0;
+const CAPTION_RESERVE: f64 = CAPTION_BUTTONS + CAPTION_GAP;
+const TAB_WIDTH: f64 = 143.0;
 const DRAG_RESERVE: f64 = 28.0;
 const TAB_ACTIONS_WIDTH: f64 = 2.0 * BUTTON_WIDTH;
 const FULL_TOOLS_WIDTH: f64 = 4.0 * (BUTTON_WIDTH + GAP) + INBOX_WIDTH;
@@ -29,9 +32,17 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    // WinUI's TitleBar template uses the physical AppWindow right inset as
+    // DIPs and adds a 48 DIP drag column. Reclaim the extra padding while
+    // retaining a gap at the caption buttons and a separate central drag area.
+    pub(super) fn right_margin(dpi: u32) -> f64 {
+        let scale = f64::from(dpi.max(96)) / 96.0;
+        CAPTION_RESERVE - (CAPTION_BUTTONS * scale + 48.0)
+    }
+
     pub(super) fn new(window_width: f64, tabs: usize) -> Self {
         let width = (window_width - CAPTION_RESERVE).max(TAB_ACTIONS_WIDTH);
-        let tab_width = tabs as f64 * 110.0 + 16.0;
+        let tab_width = tabs as f64 * TAB_WIDTH + 16.0;
         // Keep the former tab-strip budget when the tabs start to crowd. WinUI
         // can leave a newly selected tab outside the realized header range.
         let tab_budget =
@@ -261,10 +272,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wide_tabs_use_the_reclaimed_caption_space_without_touching_window_buttons() {
+        for dpi in [96, 120, 144, 168, 192, 240, 288] {
+            let native_padding = 144.0 * f64::from(dpi) / 96.0 + 48.0;
+            assert_eq!(native_padding + Layout::right_margin(dpi), 160.0);
+        }
+        let layout = Layout::new(1100.0, 4);
+        assert_eq!(layout.tools, Tools::Full);
+        assert_eq!(layout.tab_width, 4.0 * 143.0 + 16.0);
+        assert!(layout.tab_width + DRAG_RESERVE <= layout.content_width);
+    }
+
+    #[test]
     fn toolbar_yields_space_to_a_crowded_tab_strip() {
         let single = Layout::new(1120.0, 1);
         assert_eq!(single.tools, Tools::Full);
-        assert_eq!(single.tab_width, 126.0);
+        assert_eq!(single.tab_width, 159.0);
         assert_eq!(
             single.content_width,
             1120.0 - CAPTION_RESERVE - FULL_TOOLS_WIDTH - TAB_ACTIONS_WIDTH

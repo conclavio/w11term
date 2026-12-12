@@ -4638,7 +4638,16 @@ impl TerminalApp {
             .orientation(Orientation::Horizontal)
             .vertical_alignment(VerticalAlignment::Center)
             .children((plus, more, tools));
+        let dpi = self.keyboard.hwnd().map_or(96, |hwnd| unsafe {
+            windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd)
+        });
         TitleBar::new()
+            .margin(Thickness::new(
+                0.0,
+                0.0,
+                title_tools::Layout::right_margin(dpi),
+                0.0,
+            ))
             .preferred_height(WindowTitleBarHeight::Tall)
             .slots([
                 // WinUI delivers pointer events throughout its left header.
