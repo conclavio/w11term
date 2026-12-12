@@ -1,0 +1,68 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+
+function Request-FixtureClose {
+    $app.Refresh()
+    if ($app.MainWindowHandle -ne $window -or
+        ![FixtureMessages]::PostMessage($window, 0x10, [UIntPtr]::Zero, [IntPtr]::Zero)) {
+        throw 'Could not send WM_CLOSE to the fixture window'
+    }
+    Wait-Until 'window confirmation for the hidden SFTP draft' {
+        Find-Element 'Discard and close' $button -Visible
+    }
+}
+
+function Wait-Filename {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $byId = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'sftp-editor-filename')
+    Wait-Until 'new file name editor' {
+        $field = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $byId)
+        if ($field -and $field.Current.IsEnabled) {
+            $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        }
+    }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh','--cols','145','--rows','36') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    # Keep the process handle open for the Windows PowerShell exit-code check.
+    $null = $app.Handle
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $ssh = @(Sessions)[0]
+    Wait-Text $ssh.id 'src/trace.rs'
+    Run-Palette 'Pin tab'
+    $null = Wait-Until 'pinned SSH tab' { Find-Element 'Pinned: palette-ssh' ([System.Windows.Automation.ControlType]::TabItem) }
+    Run-Palette 'Open files here'
+    Invoke-SftpFolderAction ('New text file' + [char]0x2026)
+    (Wait-Filename).SetValue('still-editing.txt')
+    Invoke-Button (Wait-Until 'stash file' { Find-Element 'Close editor' $button })
+    Run-PaletteAfterDialog 'SFTP files'
+    $null = Wait-Until 'drawer closed' { !(Find-Element 'Resume draft' $button) }
+    $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
+    Wait-Focus $local
+    $null = Request-FixtureClose
+    Invoke-Button (Wait-Until 'cancel window close' { Find-Element 'Cancel' $button -Visible })
+    $null = Wait-Until 'window still open' { !(Find-Element 'Discard and close' $button) }
+    Wait-Focus $local
+    # WinUI removes the buttons before Closed retires the modal input guard.
+    $null = Wait-Until 'return to SSH once the dialog has finished closing' {
+        $reply = & $Cli --pid $app.Id focus-pane --pane "$($ssh.id)" | ConvertFrom-Json
+        if ($reply.ok) { return $true }
+        if ($reply.error -notlike 'This window is busy.*') { throw $reply.error }
+    }
+    Wait-Focus $ssh.id
+    Run-Palette 'SFTP files'
+    Invoke-Button (Wait-Until 'recover the file' { Find-Element 'Resume draft' $button })
+    if ((Wait-Filename).Current.Value -cne 'still-editing.txt') { throw 'Window close lost the draft' }
+    Invoke-Button (Wait-Until 'stash again' { Find-Element 'Close editor' $button })
+    Run-PaletteAfterDialog 'SFTP files'
+    $null = Wait-Until 'file drawer closed again' { !(Find-Element 'Resume draft' $button) }
+    Invoke-Button (Request-FixtureClose)
+    if (!$app.WaitForExit(10000)) { throw 'Confirmed window close did not exit' }
+    if ($app.ExitCode -ne 0) { throw "Confirmed window close exited with code [$($app.ExitCode)]" }
+} finally {
+    Close-FixtureApp $app
+}

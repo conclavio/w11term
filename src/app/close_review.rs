@@ -10,6 +10,7 @@ pub enum Review {
 enum Target {
     Pane,
     Tab,
+    Window,
 }
 
 // Snapshot the exact loss boundary. Closing a pane never needs permission
@@ -42,12 +43,15 @@ impl Single {
         let group = tabs.group_id(entry)?;
         let layout = tabs.group_layout(group)?;
         let split = matches!(layout, w11term::pane_layout::Layout::Split { .. });
-        if tabs.group_is_pinned(group) && (target == Target::Tab || !split) {
+        if tabs.group_is_pinned(group)
+            && (target == Target::Tab || (target == Target::Pane && !split))
+        {
             return None;
         }
         let panes = match target {
             Target::Pane => vec![entry],
             Target::Tab => layout.leaves(),
+            Target::Window => tabs.entries().iter().map(|tab| tab.id).collect(),
         };
         let drafts = panes
             .iter()
@@ -70,6 +74,7 @@ impl Single {
         match self.target {
             Target::Pane => app.close_pane_entry(self.entry, context),
             Target::Tab => app.close_tab_with_history(self.entry, context),
+            Target::Window => app.close_window_now(context),
         }
     }
 }
@@ -90,9 +95,14 @@ impl Review {
                 let title = match single.target {
                     Target::Pane => "Close this pane?",
                     Target::Tab => "Close this tab?",
+                    Target::Window => "Close this window?",
                 };
                 let drafts = count_label(single.drafts.len(), "unsaved SFTP draft");
-                let detail = if single.panes.len() > 1 {
+                let detail = if single.target == Target::Window {
+                    format!(
+                        "Closing this window will discard {drafts}, including any in pinned tabs."
+                    )
+                } else if single.panes.len() > 1 {
                     format!(
                         "Closing all {} panes will discard {drafts}.",
                         single.panes.len()
@@ -124,6 +134,22 @@ impl Review {
 }
 
 impl TerminalApp {
+    pub(super) fn close_user_window(&mut self, context: &ComponentContext<Self>) {
+        if let Some(id) = self.tabs.active_id() {
+            self.request_single_close(id, Target::Window, context);
+        } else {
+            // A newly created transfer window can still be waiting for its tab.
+            self.close_window_now(context);
+        }
+    }
+
+    pub(super) fn close_window_now(&self, context: &ComponentContext<Self>) {
+        if let Some(name) = &self.window_profile {
+            let _ = self.windows.borrow_mut().remember(name);
+        }
+        let _ = context.window().request_close();
+    }
+
     pub(super) fn close_user_tab(&mut self, id: TabId, context: &ComponentContext<Self>) {
         self.request_single_close(id, Target::Tab, context);
     }
@@ -216,6 +242,23 @@ mod tests {
         tabs.toggle_zoom();
         tabs.split(local, None, Axis::Rows).unwrap();
         assert!(!tab.still_matches(&tabs, |draft| *draft));
+    }
+
+    #[test]
+    fn window_close_includes_pinned_tabs_and_invalidates_a_changed_pane_set() {
+        let mut tabs = Tabs::default();
+        let ssh = tabs.insert(Some(9));
+        tabs.set_group_pinned(ssh, true);
+        let local = tabs.insert(None);
+        let window = Single::capture(&tabs, local, Target::Window, |draft| *draft).unwrap();
+        assert_eq!(window.drafts, [(ssh, 9)]);
+        assert!(window.still_matches(&tabs, |draft| *draft));
+        assert!(Single::capture(&tabs, ssh, Target::Window, |draft| *draft).is_some());
+        *tabs.get_mut(ssh).unwrap() = Some(10);
+        assert!(!window.still_matches(&tabs, |draft| *draft));
+        *tabs.get_mut(ssh).unwrap() = Some(9);
+        tabs.insert(None);
+        assert!(!window.still_matches(&tabs, |draft| *draft));
     }
 
     #[test]
