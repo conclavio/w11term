@@ -148,6 +148,8 @@ Start a **Find pane** or **Move pane** search with `ssh:here` to show only panes
 
 Choose **More → Find in all panes…** to search terminal text across tabs and splits in every window in the same w11term instance. Type a word or phrase to see each matching pane, its match count and an excerpt from the first match. Results in other windows show their window number. The search includes retained scrollback and words split across soft wraps. In an alternate-screen application it searches the current screen. Use Up and Down to choose a pane. Enter brings its window forward and opens its Find bar at the displayed match, where you can step through the other occurrences. Escape returns to your original pane and scroll position. You can assign **Find in all panes** a shortcut under **Settings → Keyboard**.
 
+Press **F3** or **Shift+F3** to preview the next or previous match in the highlighted pane. The excerpt and position update without scrolling the terminal. Navigation wraps at either end. Press **Enter** to open that exact occurrence.
+
 To widen a search you already have open, choose the panes icon beside the arrows in the Find bar, use **More → Find in all panes…**, or press your assigned shortcut. The wider search starts with the current text, **Match case** and **Regex** settings. Edit it freely and press Escape to return to the original search.
 
 With the Find bar closed, select a phrase and open **Find in all panes** to search for it literally. This works with mouse selections and keyboard copy mode and reads the text directly from the terminal. Soft wraps are fine. A selection with a hard line break, an oversized selection or no selection leaves the field empty. The wider search ignores options from a closed Find bar.

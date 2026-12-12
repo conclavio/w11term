@@ -68,6 +68,15 @@ function Wait-Results([int]$SshCount = 2) {
         }
     } catch { throw "$_ Last result rows: $($last.Value)" }
 }
+function Preview-SecondSshMatch {
+    Press-Key 0x72 # F3
+    $null = Wait-Until 'the second SSH excerpt and the unchanged PowerShell result' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 2 -and $rows[0] -clike "Pane $remote *2 of 2 matches*ssh-second FLEET.TARGET south*" -and
+            $rows[1] -clike "Pane $local *1 match*local-only Fleet.Target east*"
+    }
+    Wait-Focus $local
+}
 function Type-Terminal([string]$Text) {
     foreach ($c in $Text.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
 }
@@ -121,6 +130,9 @@ try {
     Press-Key 13
     $all = Find-Edit 'Find in all panes'
     $all.GetCurrentPattern($valuePattern).SetValue($query)
+    $null = Wait-Results
+    Preview-SecondSshMatch
+    Press-Key 0x72 # wrap to the first occurrence
     $null = Wait-Results
     Select-NativeComboItem 'Pane search scope' 'This tab' -Close
     Assert-Query (Find-Edit 'Find in all panes') $query
@@ -190,6 +202,21 @@ try {
         $node -and $node.Current.Name -like 'Invalid regex*'
     }
     $regex = 'Fleet[.]Target (north|south|east)'
+    $all.GetCurrentPattern($valuePattern).SetValue($regex)
+    $null = Wait-Results
+    Preview-SecondSshMatch
+    Press-Key 13
+    Wait-Focus $remote
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Wait-LocalStatus '2 / 2'
+    Close-LocalFind
+    $null = Viewport 'palette-ssh' 'ssh-second FLEET.TARGET south'
+    Press-Key 0x78
+    Wait-Focus $local
+    Press-Key 0x75
+    $null = Find-Edit 'Find in all panes'
+    (Wait-CheckBox 'Regular expression in all panes' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $all = Find-Edit 'Find in all panes'
     $all.GetCurrentPattern($valuePattern).SetValue($regex)
     $null = Wait-Results
     (Wait-CheckBox 'Match case in all panes' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
