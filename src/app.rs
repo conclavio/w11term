@@ -121,6 +121,7 @@ mod recordings;
 mod scrollback_bar;
 mod session_browser;
 mod sftp_transfers;
+mod sidebar_resize;
 #[cfg(feature = "ui-smoke")]
 mod split_smoke;
 mod ssh_report;
@@ -1867,6 +1868,7 @@ pub enum Message {
     SelectSidebarTab(TabId),
     ExpandSidebarTab(TabId, bool),
     SidebarPane(tab_sidebar::Target, tab_sidebar::PaneAction),
+    DragTabSidebar(u64, sidebar_resize::Motion),
     RevealSidebarTab(TabId),
     CaptureLost(TabId),
     FinalizeCapture(TabId, u64),
@@ -8550,6 +8552,7 @@ impl Component for TerminalApp {
                 self.tab_sidebar.set_expanded(&self.tabs, group, expand);
             }
             Message::SidebarPane(target, action) => self.sidebar_pane(target, action, context),
+            Message::DragTabSidebar(epoch, motion) => self.drag_tab_sidebar(epoch, motion),
             Message::SelectSidebarTab(group) => {
                 if self.tab_sidebar.visible() && !self.selection_pending {
                     self.select_switched_group(group, context);

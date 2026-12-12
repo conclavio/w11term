@@ -10129,6 +10129,20 @@ fn native_saved_ssh_log_timeline_reopens_its_source_and_page() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "drags the tab list beside SSH and restores its width beside local PowerShell"]
+async fn native_tab_sidebar_drag_keeps_focus_and_restores_the_width() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let trace = remote.path().join("keyboard-input.bin");
+    fs::write(&trace, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("tab-sidebar-drag-ui.ps1", &ssh, state.path());
+    assert_eq!(fs::read(trace).unwrap(), b"after-drag");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "drags the native SSH Health sidebar and restores its width after restart"]
 async fn native_ssh_health_sidebar_width_persists_and_fits_the_window() {
     let accepted = Arc::new(AtomicUsize::new(0));

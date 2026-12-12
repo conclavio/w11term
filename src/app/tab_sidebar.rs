@@ -74,7 +74,24 @@ impl TerminalApp {
     pub(super) fn adjust_tab_sidebar(&mut self, action: TabSidebarWidth) {
         let saved = self.appearance.read().unwrap().tab_sidebar_width;
         if let Some(width) = self.tab_sidebar.adjusted_width(action, self.width, saved) {
+            self.tab_sidebar.divider.cancel();
             self.save_tab_sidebar_width(width);
+        }
+    }
+
+    pub(super) fn drag_tab_sidebar(&mut self, epoch: u64, motion: sidebar_resize::Motion) {
+        if !self.tab_sidebar.visible() || !fits(self.width) {
+            return;
+        }
+        let maximum = fitted_width(self.width, MAX_WIDTH);
+        if let Some(width) = self.tab_sidebar.divider.update(
+            epoch,
+            motion,
+            sidebar_resize::Side::Left,
+            self.tab_sidebar.width(),
+            (f64::from(MIN_WIDTH), f64::from(maximum)),
+        ) {
+            self.save_tab_sidebar_width((width != DEFAULT_WIDTH).then_some(width));
         }
     }
 
@@ -118,6 +135,7 @@ impl TerminalApp {
 #[derive(Default)]
 pub(super) struct State {
     pub(super) left: Rc<Cell<f32>>,
+    divider: sidebar_resize::Divider,
     captions: RefCell<tab_caption::Captions>,
     expanded: RefCell<BTreeSet<TabId>>,
     pane_menus: RefCell<BTreeMap<Target, Callback<String>>>,
@@ -180,8 +198,12 @@ impl State {
     pub(super) fn layout(&self, width: f64, enabled: bool, focus_mode: bool, saved: Option<u16>) {
         let show = enabled && !focus_mode && fits(width);
         let actual = if show {
-            fitted_width(width, saved.unwrap_or(DEFAULT_WIDTH))
+            let preview = self.divider.preview().map(|w| w.round() as u16);
+            fitted_width(width, preview.or(saved).unwrap_or(DEFAULT_WIDTH))
         } else {
+            if self.visible() {
+                self.divider.cancel();
+            }
             0
         };
         self.left.set(f32::from(actual));
@@ -403,6 +425,7 @@ impl<'a> Rows<'a> {
                 |chord| format!("Hide tab sidebar ({chord})"),
             );
         let heading = Grid::new()
+            .margin(Thickness::new(0.0, 6.0, 0.0, 0.0))
             .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .children((
                 TextBlock::new()
@@ -427,17 +450,26 @@ impl<'a> Rows<'a> {
             .width(self.state.width())
             .horizontal_alignment(HorizontalAlignment::Left)
             .background(Color::rgb(29, 31, 36))
-            .padding(6.0)
+            .padding(Thickness::new(6.0, 0.0, 0.0, 0.0))
             .content(
                 Grid::new()
+                    .columns([
+                        GridLength::STAR,
+                        GridLength::Pixel(sidebar_resize::THICKNESS),
+                    ])
                     .rows([GridLength::Auto, GridLength::STAR])
                     .children((
                         heading,
                         ScrollViewer::new()
                             .grid_row(1)
+                            .margin(Thickness::new(0.0, 0.0, 0.0, 6.0))
                             .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
                             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
                             .content(StackPanel::new().spacing(2.0).keyed_children(rows)),
+                        Border::new()
+                            .grid_column(1)
+                            .grid_row_span(2)
+                            .content(self.state.divider.view(ctx, Message::DragTabSidebar)),
                     )),
             )
     }
