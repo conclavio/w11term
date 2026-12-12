@@ -10,6 +10,8 @@ $peer = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'p
 $button = [System.Windows.Automation.ControlType]::Button
 $combo = [System.Windows.Automation.ControlType]::ComboBox
 $edit = [System.Windows.Automation.ControlType]::Edit
+$tabItem = [System.Windows.Automation.ControlType]::TabItem
+$dot = " $([char]0xb7) "
 $saveOnly = 'Save profile without connecting'
 
 function Click([string]$Name) {
@@ -129,13 +131,38 @@ try {
             Get-NativeTextLabels | Where-Object { $_ -like "Exchanging SSH keys*Destination*$endpoint*" }
         }
         Set-Field 'Profile name' 'Naming during login'
+        $null = Wait-Until 'the draft tab shows progress without copying handshake details' {
+            $item = Find-Element "New${dot}Naming during login" $tabItem
+            $item -and $item.Current.HelpText -ceq "Draft${dot}Testing${dot}$endpoint"
+        }
         Wait-Actions $false
         Click 'Cancel test'
         Wait-Actions $true
-        Set-Field 'Profile name' ''
+        $null = Wait-Until 'cancelling removes the test label' {
+            $item = Find-Element "New${dot}Naming during login" $tabItem
+            $item -and $item.Current.HelpText -ceq "Draft${dot}$endpoint"
+        }
         $null = Wait-Until 'cancelling clears the handshake progress' {
             !(Get-NativeTextLabels | Where-Object { $_ -like '*Exchanging SSH keys*' })
         }
+        Click 'Test connection'
+        $null = Wait-Until 'the next login reaches the local server' {
+            Get-NativeTextLabels | Where-Object { $_ -like "Exchanging SSH keys*Destination*$endpoint*" }
+        }
+        Run-Palette ('Find tab' + [char]0x2026)
+        Set-Field 'Search tabs' 'draft naming'
+        $rowTitle = "New${dot}Naming during login${dot}Draft${dot}"
+        $rowEnd = "${dot}$endpoint    Tab 2${dot}Current"
+        $null = Wait-Until 'the picker shows a live connection test' {
+            Find-Element "${rowTitle}Testing$rowEnd" $button
+        }
+        $stalled.Stop()
+        $null = Wait-Until 'the open picker updates when the test ends' {
+            Find-Element "${rowTitle}Test failed$rowEnd" $button
+        }
+        Press-Key 27
+        $null = Wait-Until 'back in the profile editor' { !(Find-Element 'Search tabs' $edit) }
+        Set-Field 'Profile name' ''
         Set-Field 'Port' $peer.port
     } finally { $stalled.Stop() }
     Set-Field 'Host fingerprint' ('SHA256:' + ('A' * 43))
@@ -144,6 +171,11 @@ try {
         Get-NativeTextLabels | Where-Object {
             $_ -like 'Connection test failed*Exchanging SSH keys*Destination*ms in this step*host key mismatch*'
         }
+    }
+    $firstTitle = "New${dot}$($peer.host):$($peer.port)"
+    $null = Wait-Until 'the draft tab reports failure without copying the error' {
+        $item = Find-Element $firstTitle $tabItem
+        $item -and $item.Current.HelpText -ceq "Draft${dot}Test failed${dot}${login}:$($peer.port)"
     }
     Set-Field 'Host fingerprint' $peer.host_key
     $saveTop = (Find-Element 'Save and connect' $button -Visible).Current.BoundingRectangle.Top
@@ -237,8 +269,6 @@ try {
     if ([IO.File]::ReadAllText($profiles) -cne $original -or @((Control @('list')).sessions).Count -ne 1) {
         throw 'Testing a connection changed the catalog or opened a terminal'
     }
-    $tabItem = [System.Windows.Automation.ControlType]::TabItem
-    $firstTitle = "New $([char]0xb7) $($peer.host):$($peer.port)"
     $secondTitle = "New $([char]0xb7) Build farm"
     Invoke-Button (Get-NativeMenuAction 'New tab' ('New Profile' + [char]0x2026))
     $null = Wait-Until "the tested draft keeps the tab title '$firstTitle'" { Find-Element $firstTitle $tabItem }
@@ -251,7 +281,6 @@ try {
     Set-Field 'Host' 'build.example'
     Set-Field 'User' 'ops'
     Set-Field 'Profile name' 'Build farm'
-    $dot = " $([char]0xb7) "
     $null = Wait-Until 'the named draft tab identifies its address in the tooltip' {
         $item = Find-Element $secondTitle $tabItem
         $item -and $item.Current.HelpText -ceq "Draft${dot}ops@build.example:22"
@@ -262,8 +291,8 @@ try {
         Find-Element "$secondTitle${dot}Draft${dot}ops@build.example:22    Tab 3${dot}Current" $button
     }
     Press-Key 0x73 # F4 on a draft must leave tab search open
-    Set-Field 'Search tabs' "${login}:$($peer.port)"
-    Click "$firstTitle${dot}Draft${dot}${login}:$($peer.port)    Tab 2"
+    Set-Field 'Search tabs' "draft passed ${login}:$($peer.port)"
+    Click "$firstTitle${dot}Draft${dot}Test passed${dot}${login}:$($peer.port)    Tab 2"
     $null = Wait-Until 'the first draft keeps its tested route independently' {
         (Find-Element $success -Visible) -and
             (Get-NativeExpander 'Verified SSH route').Current.ExpandCollapseState -eq 'Expanded'

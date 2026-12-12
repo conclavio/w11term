@@ -117,6 +117,16 @@ impl Running {
 }
 
 impl ProfileDraft {
+    pub(super) fn tab_status(&self) -> &'static str {
+        match (&self.testing, &self.tested) {
+            (Some(test), _) if test.prompt.is_some() => "Draft · Input needed",
+            (Some(_), _) => "Draft · Testing",
+            (_, Some(Ok(_))) => "Draft · Test passed",
+            (_, Some(Err(_))) => "Draft · Test failed",
+            _ => "Draft",
+        }
+    }
+
     // These edits can resolve form errors but leave the SSH login unchanged.
     pub(super) fn presentation_changed(&mut self) {
         self.saved = false;
@@ -315,6 +325,23 @@ mod tests {
     }
 
     #[test]
+    fn tab_status_never_includes_authentication_details() {
+        let (mut test, _cancelled) = Running::begin();
+        test.prompt = Some(Prompt {
+            id: 1,
+            question: w11term::prompts::Question::IdentityPassphrase {
+                identity: "private key path".into(),
+                retry: false,
+            },
+        });
+        let draft = ProfileDraft {
+            testing: Some(test),
+            ..Default::default()
+        };
+        assert_eq!(draft.tab_status(), "Draft · Input needed");
+    }
+
+    #[test]
     fn edits_cancel_pending_login_and_late_results_cannot_change_the_next_attempt() {
         let mut draft = ProfileDraft::default();
         let (first, mut cancelled) = Running::begin();
@@ -347,6 +374,7 @@ mod tests {
         };
         draft.finish_test(&old_token, Ok(route.clone()));
         assert!(draft.testing.is_some() && draft.tested.is_none());
+        assert_eq!(draft.tab_status(), "Draft · Testing");
         draft.finish_test(&token, Err("unreachable".into()));
         assert!(draft.save_blocker().is_none());
         draft.error = Some("Enter a profile name".into());
@@ -354,6 +382,7 @@ mod tests {
         assert!(draft.error.is_none());
         draft.finish_test(&old_token, Ok(route.clone()));
         assert!(matches!(&draft.tested, Some(Err(error)) if error.contains("unreachable")));
+        assert_eq!(draft.tab_status(), "Draft · Test failed");
 
         draft.clear_feedback();
         let (last, _cancelled) = Running::begin();
@@ -363,8 +392,10 @@ mod tests {
         draft.expanded.insert(profile_form::Section::TestRoute);
         draft.presentation_changed();
         assert_eq!(draft.tested, Some(Ok(route)));
+        assert_eq!(draft.tab_status(), "Draft · Test passed");
         assert!(draft.expanded.contains(&profile_form::Section::TestRoute));
         draft.clear_feedback();
+        assert_eq!(draft.tab_status(), "Draft");
         assert!(draft.tested.is_none());
         assert!(!draft.expanded.contains(&profile_form::Section::TestRoute));
     }

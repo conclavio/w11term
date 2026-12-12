@@ -202,6 +202,8 @@ Choose **More → Find tab…** or search for **Find tab** in the command palett
 
 **Find tab** also matches the address in an open SSH profile editor or Quick Connect form. Look for **Draft** beside the address. Hover over the tab or use **Ctrl+Tab** to see the destination. Selecting a draft takes you back to the form without connecting.
 
+While testing an SSH profile, the tab tooltip, **Ctrl+Tab** and **Find tab** show **Testing**, **Input needed**, **Test passed** or **Test failed**. Try `draft failed` to find a login to fix or `input needed` to return to a prompt. Editing the connection clears its test status. Prompt text and error details stay in the editor.
+
 To pick a particular split, click the pane count beside a **Find tab** result or press **F4**. The preview starts on the pane whose name, profile, SSH address or folder matched your query. A tab title match starts on the last active pane. You can still browse the other panes in that tab. Enter focuses the chosen pane. Escape or the back arrow restores your tab search and selection. If you started with `ssh:here`, the pane search starts with the same filter. Remove it to include other panes in that tab.
 
 For a direct jump from **Find tab**, press **Ctrl+Enter** or choose **Focus matching pane** beside the search field. The arrow appears when the match is in a different split from the one you last used. Plain Enter still returns to the last active split.
