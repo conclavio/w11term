@@ -336,7 +336,10 @@ pub enum CommandId {
         directory_split::Destination,
         Option<directory_split::Origin>,
     ),
-    SplitOnSshConnection(Axis, Option<directory_split::SharedSshOrigin>),
+    OpenOnSshConnection(
+        directory_split::Destination,
+        Option<directory_split::SharedSshOrigin>,
+    ),
     OpenExplorer(Option<directory_split::Origin>),
     CopyCurrentDirectory(Option<directory_split::Origin>),
     Profile(String),
@@ -856,7 +859,7 @@ impl TerminalApp {
             &mut rows,
         );
         let origin = self.paste_origin();
-        let shared_ssh_split = self.shared_ssh_split_origin();
+        let shared_ssh = self.shared_ssh_origin();
         let broadcast = self.broadcast_offer();
         let live = self.tabs.active().and_then(|tab| match &tab.page {
             Page::Terminal(live) => Some(live),
@@ -923,9 +926,9 @@ impl TerminalApp {
                 row.id = CommandId::OpenExplorer(directory_split.clone());
             }
             if let CommandId::Menu(label) = &row.id
-                && let Some(axis) = directory_split::shared_axis(label)
+                && let Some(destination) = directory_split::shared_destination(label)
             {
-                row.id = CommandId::SplitOnSshConnection(axis, shared_ssh_split);
+                row.id = CommandId::OpenOnSshConnection(destination, shared_ssh);
             }
             if let CommandId::Menu(label) = &row.id
                 && let Some(pinned) = tab_pin_command(label)
@@ -1515,8 +1518,8 @@ impl TerminalApp {
             CommandId::OpenInDirectory(destination, target) => {
                 directory_split::message(destination, target.as_ref())
             }
-            CommandId::SplitOnSshConnection(axis, target) => {
-                directory_split::shared_split_message(axis, target)
+            CommandId::OpenOnSshConnection(destination, target) => {
+                directory_split::shared_message(destination, target)
             }
             CommandId::OpenExplorer(target) => directory_split::explorer_message(target.as_ref()),
             CommandId::CopyCurrentDirectory(target) => {
