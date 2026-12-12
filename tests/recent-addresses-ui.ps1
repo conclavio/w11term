@@ -1,6 +1,8 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+$keymap.shortcuts.find_recent_ssh_address = 'F13'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 
 $before = [IO.File]::ReadAllText($profiles)
 $peer = ($before | ConvertFrom-Json).profiles.'palette-ssh'
@@ -39,7 +41,7 @@ try {
     $draft = Wait-PickerEditor 'SSH destination' 'original draft'
     $draft.GetCurrentPattern($value).SetValue('unchanged@draft')
     Wait-Destination 'unchanged@draft'
-    Run-Palette $finder
+    Run-Palette "$finder    F13"
     $field = Wait-PickerEditor $search 'history search'
     $field.GetCurrentPattern($value).SetValue('frmr :2222$ !other')
     $null = Wait-Until 'one fuzzy login match' {
@@ -64,7 +66,7 @@ try {
     Press-Key 27
     $null = Wait-PickerEditor 'SSH destination' 'returning to original draft'
     Wait-Destination 'unchanged@draft'
-    Run-Palette $finder
+    Press-Key 0x7c # F13 from an unfinished Quick Connect form
     $field = Wait-PickerEditor $search 'live address results'
     $filter = ":$($peer.port)$"
     $field.GetCurrentPattern($value).SetValue($filter)
@@ -90,7 +92,7 @@ try {
     $null = Wait-PickerEditor 'Find pane' 'choose the running connection'
     Press-Key 13
     Wait-Focus $origin
-    Run-Palette $finder
+    Press-Key 0x7c # F13 from a live SSH session
     $null = Wait-PickerEditor $search 'create profile from another destination'
     Invoke-Button (Wait-Until 'new profile action' { Find-Element "New profile from $replacement" $button -Visible })
     $null = Wait-Until 'new profile draft uses only the requested endpoint' {

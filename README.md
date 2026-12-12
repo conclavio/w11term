@@ -196,7 +196,7 @@ Click the pencil beside a result or press **Ctrl+Enter** on the highlighted prof
 
 Hover over the copy icon beside the profile search field to check the selected SSH address. Click it or press **Ctrl+Shift+C** to copy `user@host:port` and keep searching. If the address changed on disk, the finder refreshes the result and leaves the clipboard alone. **Ctrl+C** still copies selected text in the search field.
 
-In **Settings → Keyboard**, assign shortcuts to **Quick connect…**, **New Profile…**, **Find profile…**, **Open profile in new window…**, **Find profile to split right…** or **Find profile to split below…**. All six start unassigned. The split shortcuts work from a terminal pane. The others also work from Settings and other utility tabs. Quick connect and New Profile open an editor without connecting or saving.
+In **Settings → Keyboard**, assign shortcuts to **Quick connect…**, **Find recent SSH address…**, **New Profile…**, **Find profile…**, **Open profile in new window…**, **Find profile to split right…** or **Find profile to split below…**. These start unassigned. The split shortcuts work from a terminal pane. The others also work from Settings and other utility tabs. Quick connect and New Profile open an editor without connecting or saving.
 
 Choose **+ → Open profile in new window…** or use the same command in the palette to start a fresh SSH login or local shell in another window. The new window uses the profile’s saved placement when available. Both windows appear in **Find window…**, and the source window keeps its tabs and sessions.
 
@@ -1093,7 +1093,7 @@ The profile directory applies on connect and reconnect. An explicit workspace st
 
 **Recent addresses** lists the last 12 distinct destinations submitted through Quick Connect. Choose one to fill the editable destination field, then select **Connect** when ready. The history survives restarts and stores addresses only. Use **Recent addresses → Forget address** to remove one entry or **Clear recent addresses** to empty the list. Both actions leave the current draft and saved profiles intact.
 
-Choose **Find recent SSH address…** from the command palette or **Recent addresses** to search by username, host or port. For example, `ops :2222$ !test` finds matching logins on port 2222 and excludes test hosts. Press **Enter** to review the original address in a separate Quick Connect draft, or **Esc** to go back. Reviewing a result leaves unfinished drafts intact and starts no connection.
+Choose **Find recent SSH address…** from the command palette or **Recent addresses** to search by username, host or port. You can assign a shortcut in **Settings → Keyboard** (`find_recent_ssh_address`, unbound by default). For example, `ops :2222$ !test` finds matching logins on port 2222 and excludes test hosts. Press **Enter** to review the original address in a separate Quick Connect draft, or **Esc** to go back. Reviewing a result leaves unfinished drafts intact and starts no connection.
 
 Select the open pane count or press **F4** to browse live panes for that SSH login across windows. **Esc** restores your search. **Ctrl+Shift+C** copies the selected `user@host:port`. **Ctrl+Enter** opens a new profile with that username, host and port. You can choose authentication and test the connection before saving.
 

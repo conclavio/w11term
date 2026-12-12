@@ -100,7 +100,6 @@ impl Row {
             CommandId::OpenDeploymentComparisonBundle => "open_deployment_comparison_bundle",
             CommandId::FindSavedSftpSearch(_) => "find_saved_sftp_search",
             CommandId::FindSavedManuals => "find_saved_manuals",
-            CommandId::FindRecentAddress => "find_recent_ssh_address",
             CommandId::FindSavedDiagnostics => "find_saved_diagnostics",
             CommandId::CompareDiagnosticHistory => "compare_diagnostic_history",
             CommandId::FindSavedCommands(_) => "find_saved_commands",
@@ -289,7 +288,9 @@ mod tests {
     #[test]
     fn recent_ssh_search_pins_only_the_finder() {
         let finder = Row {
-            id: CommandId::FindRecentAddress,
+            id: CommandId::Shortcut(Shortcut::FindRecentAddress),
+            label: KeyAction::FindRecentAddress.binding().label.into(),
+            chord: "F13".into(),
             ..settings()
         };
         assert_eq!(
