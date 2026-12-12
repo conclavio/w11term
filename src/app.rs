@@ -4800,12 +4800,14 @@ impl TerminalApp {
     ) -> (View, Option<View>) {
         self.publish_tab_search_entries(application_titles);
         let unread_counts = self.unread_counts();
+        let mut indicators = self.tab_sidebar.indicators(&unread_counts.panes);
         let mut progress = BTreeMap::new();
         let mut programs: BTreeMap<u64, (u64, Arc<wezterm_term::ProgramStatus>)> = BTreeMap::new();
         for entry in self.tabs.entries() {
             if let Page::Terminal(pane) = &entry.value.page {
                 let group_id = entry.group_id();
                 let (next, status) = pane.session.events.terminal_activity();
+                indicators.record(group_id, pane.session.pane_id, next, status.as_deref());
                 if next != wezterm_term::Progress::None {
                     let group = progress.entry(group_id).or_default();
                     *group = taskbar::most_important(*group, next);
@@ -4951,8 +4953,7 @@ impl TerminalApp {
             .collect::<Vec<_>>();
         let labels = captions.labels(numbers);
         drop(captions);
-        let sidebar =
-            sidebar.map(|rows| rows.view(self, &window_items, &unread_counts.panes, context));
+        let sidebar = sidebar.map(|rows| rows.view(self, &window_items, &indicators, context));
         let tab_strip = TabView::new()
             .height(44.0)
             .width(layout.tab_width)

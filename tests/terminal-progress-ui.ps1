@@ -8,6 +8,18 @@ $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
 $dot = [char]0xb7
 $tabType = [System.Windows.Automation.ControlType]::TabItem
+$button = [System.Windows.Automation.ControlType]::Button
+$settings = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
+$settings | Add-Member -NotePropertyName interaction -NotePropertyValue @{tabSidebar=$true; restoreWindowOnTabSwitch=$false}
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($settings | ConvertTo-Json))
+
+function Wait-Activity([int]$Pane, [string]$Status) {
+    $name = "Sidebar pane $Pane $dot palette-ssh"
+    $null = Wait-Until "activity '$Status' for $name" {
+        $row = Find-Element $name $button -Visible
+        $row -and $row.Current.ItemStatus -ceq $Status
+    }
+}
 
 function Wait-Header([string]$Label) {
     $null = Wait-Until "native tab header '$Label'" { Find-Element $Label $tabType }
@@ -40,6 +52,9 @@ try {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath $manifest }
     $left = ((Control @('list')).sessions | Where-Object label -eq 'palette-ssh').id
     $null = Control @('wait-for-text','--pane',"$left",'--timeout','15','ready')
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $scale = [FixtureMessages]::GetDpiForWindow($window) / 96.0
+    $root.GetCurrentPattern([System.Windows.Automation.TransformPattern]::Pattern).Resize(1130 * $scale, 520 * $scale)
     Run-Palette 'Split right with palette-ssh'
     $right = Wait-Until 'second SSH pane' { ((Control @('list')).sessions | Where-Object { $_.id -ne $left -and $_.label -eq 'palette-ssh' }).id }
     $null = Control @('wait-for-text','--pane',"$right",'--timeout','15','ready')
@@ -50,29 +65,43 @@ try {
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
     $shellPid = Read-ShellPid 'before'
     Wait-Header 'palette-ssh'
+    Invoke-Button (Wait-Until 'expand background SSH panes' { Find-Element 'Show 2 panes in tab 1' $button -Visible })
+    Wait-Activity $left ''
+    Wait-Activity $right 'Last focused'
 
     Set-SshProgress $left '1;42' "42% $dot palette-ssh"
     Set-SshProgress $right '4;68' "Paused 68% $dot palette-ssh"
+    Wait-Activity $left '42%'
+    Wait-Activity $right 'Last focused, Paused 68%'
     Set-SshProgress $left '2' "Error 42% $dot palette-ssh"
+    Wait-Activity $left 'Error 42%'
+    Wait-Activity $right 'Last focused, Paused 68%'
     Set-SshProgress $left '0' "Paused 68% $dot palette-ssh"
     Set-SshProgress $right '3' "In progress $dot palette-ssh"
     Set-SshProgress $right '0' 'palette-ssh'
 
     Set-SshProgress $right '1;31' "31% $dot palette-ssh"
+    Wait-Activity $right 'Last focused, 31%'
     $null = Control @('send-text','--pane',"$right",'--no-paste','--base64','BA==')
     $null = Wait-Until 'replacement SSH transport for the same pane' {
         $journal = (Control @('events','--pane',"$right",'--since',"$rightBefore",'--timeout','0')).journal
         $journal.events | Where-Object { $_.kind -eq 'connected' -and $_.data.generation -gt 1 }
     }
     Wait-Header 'palette-ssh'
+    Wait-Activity $right 'Last focused'
     Set-SshProgress $right '1;77' "77% $dot palette-ssh"
     Set-SshProgress $right '0' 'palette-ssh'
     Set-SshReport $left '7501;state=working:progress=24' "24% $dot palette-ssh"
     Set-SshReport $right '7501;state=blocked:kind=permission:msg=Q29udGludWU/' "Needs approval $dot palette-ssh"
+    Wait-Activity $left '24%'
+    Wait-Activity $right 'Last focused, Needs approval'
     Set-SshReport $left '7501;state=done' "Needs approval $dot palette-ssh"
+    Wait-Activity $left 'Done'
     Set-SshReport $right '133;A' "Done $dot palette-ssh"
+    Wait-Activity $right 'Last focused'
     Set-SshProgress $left '1;99' "Done $dot palette-ssh"
     Set-SshReport $left '7501;state=clear' 'palette-ssh'
+    Wait-Activity $left ''
     Wait-Focus $local
     Wait-Header 'Palette PowerShell'
     if ((Read-ShellPid 'after') -ne $shellPid) { throw 'Background SSH progress interrupted PowerShell' }

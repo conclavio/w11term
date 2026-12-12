@@ -99,7 +99,39 @@ pub(super) struct State {
     target: ElementRef<Button>,
 }
 
+pub(super) struct Indicators<'a> {
+    state: &'a State,
+    unread: &'a BTreeMap<u64, usize>,
+    activity: BTreeMap<u64, String>,
+}
+
+impl Indicators<'_> {
+    // Use the header's snapshot, and only format activity for disclosed rows.
+    pub(super) fn record(
+        &mut self,
+        group: TabId,
+        pane: u64,
+        progress: wezterm_term::Progress,
+        program: Option<&wezterm_term::ProgramStatus>,
+    ) {
+        if self.state.visible()
+            && self.state.expanded.borrow().contains(&group)
+            && let Some(label) = taskbar::pane_activity(progress, program)
+        {
+            self.activity.insert(pane, label);
+        }
+    }
+}
+
 impl State {
+    pub(super) fn indicators<'a>(&'a self, unread: &'a BTreeMap<u64, usize>) -> Indicators<'a> {
+        Indicators {
+            state: self,
+            unread,
+            activity: BTreeMap::new(),
+        }
+    }
+
     pub(super) fn layout(&self, width: f64, enabled: bool, focus_mode: bool) {
         let show = enabled && !focus_mode && fits(width);
         self.left.set(if show { WIDTH } else { 0.0 });
@@ -235,7 +267,7 @@ impl<'a> Rows<'a> {
         self,
         app: &TerminalApp,
         windows: &[MenuItem; 2],
-        unread_panes: &BTreeMap<u64, usize>,
+        indicators: &Indicators<'_>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let active = app.tabs.active_group_id();
@@ -269,7 +301,12 @@ impl<'a> Rows<'a> {
                 tip.push_str(detail);
             }
             let header = button
-                .content(row_content((index + 1).to_string(), caption, row.detail))
+                .content(row_content(
+                    (index + 1).to_string(),
+                    caption,
+                    row.detail,
+                    None,
+                ))
                 .tooltip_with(title_tools::below(tip))
                 .button_context_menu(app.tab_header_menu(group, &row.tab.value.page, windows));
             if row.panes.is_empty() {
@@ -294,9 +331,9 @@ impl<'a> Rows<'a> {
             ));
             if expanded {
                 for (position, &leaf) in row.panes.iter().enumerate() {
-                    if let Some(pane) =
-                        self.state
-                            .pane_row(self.tabs, leaf, index, position, unread_panes, ctx)
+                    if let Some(pane) = self
+                        .state
+                        .pane_row(self.tabs, leaf, index, position, indicators, ctx)
                     {
                         rows.push(pane);
                     }
@@ -367,7 +404,12 @@ fn row_button(name: &str, selected: bool) -> Button {
         })
 }
 
-fn row_content(prefix: String, title: String, detail: Option<String>) -> View {
+fn row_content(
+    prefix: String,
+    title: String,
+    detail: Option<String>,
+    activity: Option<&str>,
+) -> View {
     let text = |label: String, size: f64| {
         TextBlock::new()
             .font_size(size)
@@ -388,6 +430,7 @@ fn row_content(prefix: String, title: String, detail: Option<String>) -> View {
                 .children((
                     text(title, 12.0),
                     detail.map_or_else(View::empty, |line| text(line, 11.0).into()),
+                    activity.map_or_else(View::empty, |line| text(line.to_owned(), 11.0).into()),
                 )),
         ))
 }
@@ -399,7 +442,7 @@ impl State {
         leaf: TabId,
         index: usize,
         position: usize,
-        unread_panes: &BTreeMap<u64, usize>,
+        indicators: &Indicators<'_>,
         ctx: &ViewContext<TerminalApp>,
     ) -> Option<KeyedView> {
         let group = tabs.group_id(leaf)?;
@@ -412,7 +455,8 @@ impl State {
         };
         let pane = live.session.pane_id;
         let target = Target { group, leaf, pane };
-        let unread = unread_panes.get(&pane).copied().unwrap_or_default();
+        let unread = indicators.unread.get(&pane).copied().unwrap_or_default();
+        let activity = indicators.activity.get(&pane).map(String::as_str);
         let selected = tabs.active_id() == Some(leaf);
         let focused = tabs.group_focus(group) == Some(leaf);
         let zoomed = target.zoomed(tabs);
@@ -429,7 +473,7 @@ impl State {
             .min_height(34.0)
             .on_click(ctx.callback(move |_| Message::SidebarPane(target, PaneAction::Select)));
         let mut tip = name;
-        let status = pane_status(selected, focused, zoomed, unread);
+        let status = pane_status(selected, focused, zoomed, unread, activity);
         if !status.is_empty() {
             tip.push_str(&format!(" · {status}"));
             button = button.automation_item_status(status);
@@ -483,14 +527,25 @@ impl State {
         Some(KeyedView::new(
             format!("pane-{leaf}"),
             button
-                .content(row_content(prefix, unread_label(title, unread), detail))
+                .content(row_content(
+                    prefix,
+                    unread_label(title, unread),
+                    detail,
+                    activity,
+                ))
                 .tooltip_with(title_tools::below(tip))
                 .button_context_menu(menu),
         ))
     }
 }
 
-fn pane_status(selected: bool, focused: bool, zoomed: bool, unread: usize) -> String {
+fn pane_status(
+    selected: bool,
+    focused: bool,
+    zoomed: bool,
+    unread: usize,
+    activity: Option<&str>,
+) -> String {
     let mut status = Vec::new();
     if selected {
         status.push("Selected".to_owned());
@@ -503,6 +558,9 @@ fn pane_status(selected: bool, focused: bool, zoomed: bool, unread: usize) -> St
     if unread > 0 {
         let noun = if unread == 1 { "alert" } else { "alerts" };
         status.push(format!("{unread} unread {noun}"));
+    }
+    if let Some(label) = activity {
+        status.push(label.to_owned());
     }
     status.join(", ")
 }
@@ -547,15 +605,15 @@ mod tests {
 
     #[test]
     fn pane_alerts_preserve_focus_and_zoom_and_only_abbreviate_the_visual_count() {
-        assert_eq!(pane_status(false, false, false, 0), "");
-        assert_eq!(pane_status(false, false, false, 1), "1 unread alert");
+        assert_eq!(pane_status(false, false, false, 0, None), "");
+        assert_eq!(pane_status(false, false, false, 1, None), "1 unread alert");
         assert_eq!(
-            pane_status(false, true, true, 2),
+            pane_status(false, true, true, 2, None),
             "Last focused, zoomed, 2 unread alerts"
         );
         assert_eq!(
-            pane_status(true, true, false, 37),
-            "Selected, 37 unread alerts"
+            pane_status(true, true, false, 37, Some("Paused 31%")),
+            "Selected, 37 unread alerts, Paused 31%"
         );
         assert_eq!(unread_label("Server".into(), 37), "• 9+  Server");
     }

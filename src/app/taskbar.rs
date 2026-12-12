@@ -27,13 +27,21 @@ pub(super) fn most_important(left: Progress, right: Progress) -> Progress {
 }
 
 pub(super) fn tab_header(label: &str, progress: Progress) -> String {
-    match progress {
-        Progress::None => label.into(),
-        Progress::Percentage(value) => format!("{value}% · {label}"),
-        Progress::Error(value) => format!("Error {value}% · {label}"),
-        Progress::Paused(value) => format!("Paused {value}% · {label}"),
-        Progress::Indeterminate => format!("In progress · {label}"),
-    }
+    with_activity(label, progress_label(progress))
+}
+
+fn with_activity(label: &str, activity: Option<String>) -> String {
+    activity.map_or_else(|| label.into(), |state| format!("{state} · {label}"))
+}
+
+fn progress_label(progress: Progress) -> Option<String> {
+    Some(match progress {
+        Progress::None => return None,
+        Progress::Percentage(value) => format!("{value}%"),
+        Progress::Error(value) => format!("Error {value}%"),
+        Progress::Paused(value) => format!("Paused {value}%"),
+        Progress::Indeterminate => "In progress".into(),
+    })
 }
 
 pub(super) fn program_progress(status: &ProgramStatus) -> Progress {
@@ -53,9 +61,20 @@ pub(super) fn prefer_program(status: &ProgramStatus, legacy: Progress) -> bool {
 }
 
 pub(super) fn program_tab_header(label: &str, status: &ProgramStatus) -> String {
+    with_activity(label, program_label(status))
+}
+
+pub(super) fn pane_activity(legacy: Progress, program: Option<&ProgramStatus>) -> Option<String> {
+    match program.filter(|status| prefer_program(status, legacy)) {
+        Some(status) => program_label(status),
+        None => progress_label(legacy),
+    }
+}
+
+fn program_label(status: &ProgramStatus) -> Option<String> {
     let state = match status.state {
-        ProgramState::Idle => return label.into(),
-        ProgramState::Working => return tab_header(label, program_progress(status)),
+        ProgramState::Idle => return None,
+        ProgramState::Working => return progress_label(program_progress(status)),
         ProgramState::Done => "Done",
         ProgramState::Error => "Error",
         ProgramState::Blocked => match status.kind {
@@ -65,11 +84,11 @@ pub(super) fn program_tab_header(label: &str, status: &ProgramStatus) -> String 
             None => "Waiting for input",
         },
     };
-    if let Some(value) = status.progress {
-        format!("{state} {value}% · {label}")
+    Some(if let Some(value) = status.progress {
+        format!("{state} {value}%")
     } else {
-        format!("{state} · {label}")
-    }
+        state.into()
+    })
 }
 
 pub(super) fn program_tooltip(label: &str, pane: u64, status: &ProgramStatus) -> String {
@@ -179,6 +198,15 @@ mod tests {
         assert_eq!(program_progress(&status), Paused(31));
         assert!(prefer_program(&status, Percentage(20)));
         assert!(!prefer_program(&status, Error(23)));
+        assert_eq!(
+            pane_activity(Percentage(20), Some(&status)).as_deref(),
+            Some("Needs approval 31%")
+        );
+        assert_eq!(
+            pane_activity(Error(23), Some(&status)).as_deref(),
+            Some("Error 23%")
+        );
+        assert_eq!(pane_activity(None, Option::None), Option::None);
         assert_eq!(
             program_tooltip("Needs approval 31% · SSH", 7, &status),
             "Needs approval 31% · SSH (pane 7)\nBuild tests\nProceed? Confirm in the terminal.",
