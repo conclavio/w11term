@@ -17,31 +17,36 @@ enum LineFormat {
     File,
 }
 
+// Share file numbering with context navigation, including old-style CR breaks.
+fn file_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut start = 0;
+    let mut endings = text.match_indices(['\r', '\n']).peekable();
+    std::iter::from_fn(move || {
+        if start == text.len() {
+            return None;
+        }
+        let end = match endings.next() {
+            Some((index, "\r"))
+                if endings
+                    .next_if(|(next, sep)| *next == index + 1 && *sep == "\n")
+                    .is_some() =>
+            {
+                index + 2
+            }
+            Some((index, _)) => index + 1,
+            None => text.len(),
+        };
+        let line = &text[start..end];
+        start = end;
+        Some(line)
+    })
+}
+
 impl LineFormat {
     fn lines(self, text: &str) -> Vec<&str> {
         match self {
             Self::Output => text.split_inclusive('\n').collect(),
-            Self::File => {
-                let mut lines = Vec::new();
-                let mut start = 0;
-                let mut endings = text.match_indices(['\r', '\n']).peekable();
-                while let Some((index, ending)) = endings.next() {
-                    let mut end = index + 1;
-                    if ending == "\r"
-                        && endings
-                            .next_if(|(next, sep)| *next == end && *sep == "\n")
-                            .is_some()
-                    {
-                        end += 1;
-                    }
-                    lines.push(&text[start..end]);
-                    start = end;
-                }
-                if start != text.len() {
-                    lines.push(&text[start..]);
-                }
-                lines
-            }
+            Self::File => file_lines(text).collect(),
         }
     }
 
@@ -251,7 +256,20 @@ impl Difference {
             self.limited = true;
             return Err(());
         }
-        let (text, bom, ending) = format.describe(line, text);
+        let (text, omitted_bytes) = format.preview_line(line, text);
+        self.changes.push(Change {
+            edit,
+            line,
+            text,
+            omitted_bytes,
+        });
+        Ok(())
+    }
+}
+
+impl LineFormat {
+    fn preview_line(self, line: usize, text: &str) -> (String, usize) {
+        let (text, bom, ending) = self.describe(line, text);
         let end = text.floor_char_boundary(text.len().min(MAX_LINE_BYTES));
         let clipped = if end < text.len() { "…" } else { "" };
         let trailing_spaces = text.len() - text.trim_end_matches(' ').len();
@@ -265,13 +283,33 @@ impl Difference {
         } else {
             String::new()
         };
-        self.changes.push(Change {
-            edit,
-            line,
-            text: format!("{bom}{}{clipped}{trailing}{ending}", &text[..end]),
-            omitted_bytes: text.len() - end,
-        });
-        Ok(())
+        (
+            format!("{bom}{}{clipped}{trailing}{ending}", &text[..end]),
+            text.len() - end,
+        )
+    }
+}
+
+impl Change {
+    pub(super) fn file_context(&self, before: &str, after: &str) -> String {
+        use std::fmt::Write as _;
+        let source = match self.edit {
+            Edit::Removed => before,
+            Edit::Added => after,
+        };
+        let mut output = String::new();
+        let start = self.line.saturating_sub(3);
+        for (offset, raw) in file_lines(source)
+            .enumerate()
+            .skip(start)
+            .take(self.line + 2 - start)
+        {
+            let line = offset + 1;
+            let mark = if line == self.line { "▶" } else { " " };
+            let (text, _) = LineFormat::File.preview_line(line, raw);
+            let _ = writeln!(output, "{mark} {line} · {text}");
+        }
+        output
     }
 }
 
@@ -358,6 +396,27 @@ pub(super) fn output_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn change_context_reads_only_nearby_lines_from_the_corresponding_snapshot() {
+        let before = "\u{feff}top\r\nsame\rold \rnext\nlast\ntail";
+        let after = "\u{feff}top\r\nsame\rnew\nnext\nlast\ntail";
+        let diff = Difference::compare_files(before, after);
+        let old = diff.changes[0].file_context(before, after);
+        assert!(old.contains("1 · [UTF-8 BOM] top [CRLF]"));
+        assert!(old.contains("▶ 3 · old  [1 trailing space] [CR]"));
+        assert!(old.contains("5 · last [LF]"));
+        assert!(!old.contains("tail"));
+        let new = diff.changes[1].file_context(before, after);
+        assert!(new.contains("▶ 3 · new [LF]"));
+        assert!(!new.contains("old"));
+        let end = "雪".repeat(MAX_LINE_BYTES);
+        let diff = Difference::compare_files("", &end);
+        let one = diff.changes[0].file_context("", &end);
+        assert!(one.starts_with("▶ 1 · 雪"));
+        assert!(one.ends_with("… [no newline]\n"));
+        assert!(one.len() < MAX_LINE_BYTES + 64);
+    }
 
     #[test]
     fn file_comparison_discloses_bom_and_line_ending_changes() {

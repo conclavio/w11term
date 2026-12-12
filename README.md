@@ -758,6 +758,8 @@ When a window reference is pinned, **Compare with window reference…** is also 
 
 After a deployment, choose **Compare again** in a pane or window reference diff. Only the current file is read again. The reference stays as captured. **Return to preview** shows the last successfully read version. If a refresh fails, the previous comparison stays visible with an explanation.
 
+In a file preview diff, **Show context** steps through the displayed changes. The arrows move between changed lines. Each step shows the original line number and up to two lines on either side from the corresponding snapshot. **All changes** returns to the list. Neither action rereads a file.
+
 Choose **Save full differences…** in a text-preview comparison to save the complete changes between the captured files. The report identifies both sides and includes lines that the preview clips or omits. You can use it for a Windows file, a pane reference, or a reference from another SSH host.
 
 Choose **Save reopenable comparison…** to keep both captured text snapshots and their source labels in a `.w11diff` file. Use **Open saved file comparison…** in the command palette to review it offline and export its full differences again. The archive contains the complete captured text of both files.

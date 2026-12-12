@@ -1,5 +1,123 @@
 use super::*;
 
+pub(super) fn change_navigation(
+    source: String,
+    index: usize,
+    total: usize,
+    go: impl Fn(usize) -> Message + Copy + 'static,
+    context: &ViewContext<TerminalApp>,
+) -> View {
+    let step = |name: &'static str, glyph: &'static str, target: Option<usize>| {
+        title_tools::button(name)
+            .is_enabled(target.is_some())
+            .on_click(context.callback(move |_| go(target.unwrap_or(index))))
+            .content(FontIcon::new().glyph(glyph))
+    };
+    StackPanel::new()
+        .orientation(Orientation::Horizontal)
+        .spacing(6.0)
+        .children((
+            step("Previous change", "\u{e70e}", index.checked_sub(1)),
+            step(
+                "Next change",
+                "\u{e70d}",
+                (index + 1 < total).then_some(index + 1),
+            ),
+            TextBlock::new()
+                .vertical_alignment(VerticalAlignment::Center)
+                .text(format!("{} of {total} · {source}", index + 1)),
+        ))
+}
+
+impl Comparison {
+    pub(super) fn actions(
+        &self,
+        pane: u64,
+        generation: u64,
+        serial: u64,
+        picking: bool,
+        context: &ViewContext<TerminalApp>,
+    ) -> View {
+        let id = self.id;
+        let enabled = !picking && !self.saving && !self.refreshing;
+        let button = |label: &'static str, available, event: FileAction| {
+            Button::new()
+                .is_enabled(available)
+                .padding(8.0)
+                .on_click(context.callback(move |_| Message::Files(event.clone())))
+                .content(label)
+        };
+        let refresh = if self.captured_reference().is_some() {
+            button(
+                "Compare again",
+                enabled,
+                FileAction::RefreshComparison(pane, generation, serial, id),
+            )
+        } else {
+            View::empty()
+        };
+        let toggle = if self
+            .compared_text()
+            .is_some_and(|text| !text.difference.changes.is_empty())
+        {
+            let (label, index) = if self.context_index.is_some() {
+                ("All changes", None)
+            } else {
+                ("Show context", Some(0))
+            };
+            button(
+                label,
+                enabled,
+                FileAction::ChangeContext(pane, generation, serial, id, index),
+            )
+        } else {
+            View::empty()
+        };
+        let row = StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(4.0)
+            .children((
+                refresh,
+                toggle,
+                button(
+                    "Return to preview",
+                    !picking,
+                    FileAction::DismissComparison(pane, generation, serial),
+                ),
+            ));
+        let export = if self.compared_text().is_some() {
+            let save = |label, kind| {
+                button(
+                    label,
+                    enabled,
+                    FileAction::PreviewComparisonExport(
+                        pane,
+                        generation,
+                        serial,
+                        ExportAction::Save(id, kind),
+                    ),
+                )
+            };
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(4.0)
+                .children((
+                    save(
+                        "Save full differences…",
+                        comparison_export::Format::TextReport,
+                    ),
+                    save(
+                        "Save reopenable comparison…",
+                        comparison_export::Format::Archive,
+                    ),
+                ))
+        } else {
+            View::empty()
+        };
+        StackPanel::new().spacing(6.0).children((row, export))
+    }
+}
+
 impl EntryPreview {
     pub(super) fn document_actions(
         &self,

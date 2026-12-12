@@ -248,6 +248,7 @@ pub enum FileAction {
     ),
     DismissComparison(u64, u64, u64),
     RefreshComparison(u64, u64, u64, u64),
+    ChangeContext(u64, u64, u64, u64, Option<usize>),
     PreviewComparisonExport(u64, u64, u64, preview::ExportAction),
     TextReference(u64, u64, preview::ReferenceAction),
     UseDotfilePreview(u64, u64, u64),
@@ -4147,6 +4148,7 @@ impl TerminalApp {
             | ComparisonReady(id, ..)
             | DismissComparison(id, ..)
             | RefreshComparison(id, ..)
+            | ChangeContext(id, ..)
             | PreviewComparisonExport(id, ..)
             | TextReference(id, ..)
             | UseDotfilePreview(id, ..)
@@ -5135,6 +5137,11 @@ impl TerminalApp {
                             }
                             preview::ExportAction::Save(..) => {}
                         }
+                    }
+                }
+                ChangeContext(_, generation, serial, id, index) => {
+                    if may_open_dialog && generation == files.generation {
+                        files.show_change_context(serial, id, index);
                     }
                 }
                 RefreshComparison(_, generation, serial, id) => {

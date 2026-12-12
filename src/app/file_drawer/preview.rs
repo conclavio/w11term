@@ -282,6 +282,7 @@ struct Comparison {
     cancel: TransferCancel,
     saving: bool,
     refreshing: bool,
+    context_index: Option<usize>,
 }
 
 pub struct ComparedText {
@@ -319,6 +320,13 @@ impl Drop for Comparison {
 }
 
 impl Comparison {
+    fn compared_text(&self) -> Option<&ComparedText> {
+        match self.result.as_ref()? {
+            Ok(ComparisonOutput::Text(text)) => Some(text),
+            _ => None,
+        }
+    }
+
     fn captured_reference(&self) -> Option<&Arc<str>> {
         match (&self.files, &self.result) {
             (ComparisonFiles::Remote { .. }, Some(Ok(ComparisonOutput::Text(text)))) => {
@@ -342,7 +350,13 @@ impl Comparison {
         }
     }
 
-    fn text_view(&self) -> View {
+    fn text_view(
+        &self,
+        pane: u64,
+        generation: u64,
+        serial: u64,
+        context: &ViewContext<TerminalApp>,
+    ) -> View {
         let summary = |text: &str| {
             TextBlock::new()
                 .automation_id("sftp-text-comparison-status")
@@ -372,13 +386,46 @@ impl Comparison {
             }
             Some(Ok(ComparisonOutput::Text(comparison))) => {
                 let diff = &comparison.difference;
+                let side = |edit| match edit {
+                    Edit::Removed => before_line,
+                    Edit::Added => after_line,
+                };
+                let mut sections = Vec::new();
                 let mut text = String::new();
-                for change in &diff.changes {
-                    let side = match change.edit {
-                        Edit::Removed => before_line,
-                        Edit::Added => after_line,
+                if let Some(index) = self.context_index
+                    && let Some(change) = diff.changes.get(index)
+                {
+                    let id = self.id;
+                    let go = move |to| {
+                        Message::Files(FileAction::ChangeContext(
+                            pane,
+                            generation,
+                            serial,
+                            id,
+                            Some(to),
+                        ))
                     };
-                    let _ = writeln!(text, "{side} line {} · {}", change.line, change.text);
+                    sections.push(KeyedView::new(
+                        "context-heading",
+                        controls::change_navigation(
+                            format!("{} line {}", side(change.edit), change.line),
+                            index,
+                            diff.changes.len(),
+                            go,
+                            context,
+                        ),
+                    ));
+                    text = change.file_context(&comparison.before, &comparison.after);
+                } else {
+                    for change in &diff.changes {
+                        let _ = writeln!(
+                            text,
+                            "{} line {} · {}",
+                            side(change.edit),
+                            change.line,
+                            change.text
+                        );
+                    }
                 }
                 let scroll = ScrollViewer::new()
                     .max_height(350.0)
@@ -391,7 +438,10 @@ impl Comparison {
                             .is_text_selection_enabled(true)
                             .text(text),
                     );
-                let mut sections = vec![KeyedView::new("changes", scroll)];
+                sections.push(KeyedView::new(
+                    format!("changes-{:?}", self.context_index),
+                    scroll,
+                ));
                 if diff.unaligned {
                     sections.push(KeyedView::new("unaligned", TextBlock::new()
                         .text("The changed sections are too large to align. Lines are shown by file.")
@@ -621,7 +671,7 @@ impl EntryPreview {
                             .into()
                     }
                     Contents::Ready(_) if let Some(comparison) = text_compare => {
-                        comparison.text_view()
+                        comparison.text_view(pane, generation, self.serial, context)
                     }
                     Contents::Ready(text) => {
                         let match_view = matches.filter(|_| !self.full_text).and_then(|hits| {
@@ -755,69 +805,9 @@ impl EntryPreview {
                     ));
                 }
                 if let Some(comparison) = text_compare {
-                    let id = comparison.id;
-                    let refresh = if comparison.captured_reference().is_some() {
-                        Button::new()
-                            .is_enabled(!picking && !comparison.saving && !comparison.refreshing)
-                            .on_click(context.callback(move |_| {
-                                Message::Files(FileAction::RefreshComparison(
-                                    pane, generation, serial, id,
-                                ))
-                            }))
-                            .content("Compare again")
-                    } else {
-                        View::empty()
-                    };
-                    let export: View =
-                        if matches!(comparison.result, Some(Ok(ComparisonOutput::Text(_)))) {
-                            let save = |label, kind| {
-                                Button::new()
-                                    .is_enabled(!picking && !comparison.saving && !comparison.refreshing)
-                                    .on_click(context.callback(move |_| {
-                                        Message::Files(FileAction::PreviewComparisonExport(
-                                            pane,
-                                            generation,
-                                            serial,
-                                            ExportAction::Save(id, kind),
-                                        ))
-                                    }))
-                                    .content(label)
-                            };
-                            StackPanel::new()
-                                .orientation(Orientation::Horizontal)
-                                .spacing(6.0)
-                                .children((
-                                    save(
-                                        "Save full differences…",
-                                        comparison_export::Format::TextReport,
-                                    ),
-                                    save(
-                                        "Save reopenable comparison…",
-                                        comparison_export::Format::Archive,
-                                    ),
-                                ))
-                        } else {
-                            View::empty()
-                        };
                     fields.push(KeyedView::new(
                         "comparison-actions",
-                        StackPanel::new().spacing(6.0).children((
-                            StackPanel::new()
-                                .orientation(Orientation::Horizontal)
-                                .spacing(6.0)
-                                .children((
-                                    refresh,
-                                    Button::new()
-                                        .is_enabled(!picking)
-                                        .on_click(context.callback(move |_| {
-                                            Message::Files(FileAction::DismissComparison(
-                                                pane, generation, serial,
-                                            ))
-                                        }))
-                                        .content("Return to preview"),
-                                )),
-                            export,
-                        )),
+                        comparison.actions(pane, generation, serial, picking, context),
                     ));
                 }
                 if let Some(tail) = &self.tail {
@@ -2207,6 +2197,7 @@ impl FileDrawer {
             cancel,
             saving: false,
             refreshing: false,
+            context_index: None,
         });
         preview.status = None;
         preview.view.take();
@@ -2247,6 +2238,22 @@ impl FileDrawer {
                 Err("Comparison worker unavailable. Try again.".into()),
             )),
         );
+    }
+
+    pub(super) fn show_change_context(&mut self, serial: u64, id: u64, index: Option<usize>) {
+        if self.picking.is_none()
+            && self.comparable_preview(serial).is_some()
+            && let Some(preview) = &mut self.preview
+            && let Some(comparison) = &mut preview.comparison
+            && comparison.id == id
+            && !comparison.saving
+            && !comparison.refreshing
+            && let Some(text) = comparison.compared_text()
+            && index.is_none_or(|position| position < text.difference.changes.len())
+        {
+            comparison.context_index = index;
+            preview.view.take();
+        }
     }
 
     pub(super) fn begin_comparison_refresh(
@@ -2322,6 +2329,7 @@ impl FileDrawer {
                     Ok(ComparisonOutput::Text(text)) => {
                         let content = Contents::Ready(text.after.clone());
                         comparison.result = Some(Ok(ComparisonOutput::Text(text)));
+                        comparison.context_index = None;
                         preview.status = None;
                         preview.find = None;
                         preview.text_match = None;
@@ -2829,6 +2837,7 @@ mod tests {
             cancel: cancel.clone(),
             saving: false,
             refreshing: false,
+            context_index: None,
         });
 
         files.finish_comparison(
@@ -2867,6 +2876,7 @@ mod tests {
             cancel: TransferCancel::default(),
             saving: false,
             refreshing: false,
+            context_index: None,
         };
         let old = task(20);
         let cancel = old.cancel.clone();
@@ -2913,6 +2923,7 @@ mod tests {
             cancel: TransferCancel::default(),
             saving: true,
             refreshing: false,
+            context_index: None,
         });
         assert!(files.begin_comparison_refresh(serial, 12).is_none());
         files
@@ -2924,6 +2935,13 @@ mod tests {
             .unwrap()
             .saving = false;
         assert!(files.begin_comparison_refresh(serial, 11).is_none());
+        let context_line =
+            |files: &FileDrawer| files.preview.as_ref()?.comparison.as_ref()?.context_index;
+        files.show_change_context(serial, 11, Some(1));
+        files.show_change_context(serial, 12, Some(2));
+        assert_eq!(context_line(&files), None);
+        files.show_change_context(serial, 12, Some(1));
+        assert_eq!(context_line(&files), Some(1));
         let (failed, operation) = files.begin_comparison_refresh(serial, 12).unwrap();
         assert!(
             matches!(operation, Operation::PreviewText { path } if path == "/srv/雪/résumé 100% [pilot].txt")
@@ -2931,6 +2949,7 @@ mod tests {
         assert!(!files.can_compare_local(serial));
         assert!(files.begin_comparison_refresh(serial, failed).is_none());
         files.finish_comparison(serial, failed, Err("unreadable".into()));
+        assert_eq!(context_line(&files), Some(1));
         let (preview, current) = files.ready_preview(serial).unwrap();
         assert_eq!(current, "old");
         assert!(preview.status.as_ref().unwrap().contains("unreadable"));
@@ -2938,6 +2957,7 @@ mod tests {
         files.finish_comparison(serial, failed, Ok(output("stale")));
         assert_eq!(files.ready_preview(serial).unwrap().1, "old");
         files.finish_comparison(serial, second, Ok(output("updated")));
+        assert_eq!(context_line(&files), None);
         let (preview, current) = files.ready_preview(serial).unwrap();
         assert_eq!(current, "updated");
         assert!(preview.status.is_none());

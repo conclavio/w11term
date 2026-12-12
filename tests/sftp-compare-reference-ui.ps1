@@ -73,6 +73,28 @@ try {
     Click 'config.txt'
     Invoke-SftpEntryAction ('Compare selected with reference' + [char]0x2026)
     Wait-Difference
+    $mark = [char]0x25b6
+    $dot = [char]0xb7
+    Click 'Show context'
+    $null = Wait-Until 'step into the captured reference with its original line endings' {
+        $field = Find-Element 'Text differences'
+        if (!$field -or !(Find-Element "1 of 2 $dot $([char]0x2212) Reference line 2")) { return }
+        $text = $field.GetCurrentPattern($textPattern).DocumentRange.GetText(-1)
+        $text.Contains("1 $dot header [CRLF]") -and $text.Contains("$mark 2 $dot pinned [CRLF]") -and
+            $text.Contains("3 $dot footer [CRLF]") -and !$text.Contains('archive changed') -and
+            !(Find-Element 'Previous change' $button).Current.IsEnabled
+    }
+    Click 'Next change'
+    $null = Wait-Until 'step into the captured current text and stop at the last previewed change' {
+        $field = Find-Element 'Text differences'
+        (Find-Element "2 of 2 $dot + Current line 2") -and $field -and
+            $field.GetCurrentPattern($textPattern).DocumentRange.GetText(-1).Contains("$mark 2 $dot live [LF]") -and
+            !(Find-Element 'Next change' $button).Current.IsEnabled
+    }
+    Click 'Previous change'
+    $null = Wait-Until 'go back to the first captured change' { Find-Element "1 of 2 $dot $([char]0x2212) Reference line 2" }
+    Click 'All changes'
+    Wait-Difference
     Click 'Return to preview'
     $null = Wait-Until 'the second file can be read in its normal preview' {
         $field = Find-Element 'File contents'
@@ -92,6 +114,7 @@ try {
     $null = Wait-Until 'search result matches the pinned snapshot' {
         Find-Element 'The current preview matches the reference.'
     }
+    if (Find-Element 'Show context' $button) { throw 'Identical files exposed change navigation' }
     Close-Preview
     Click 'Clear comparison reference'
     $null = Wait-Until 'clearing the reference removes comparisons but leaves results open' {
