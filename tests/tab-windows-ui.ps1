@@ -421,7 +421,29 @@ function Open-ProfileWindowPicker([IntPtr]$Source, [switch]$FromPalette) {
         Run-WindowCommand $Source $action
     } else {
         Use-Window $Source
-        Invoke-Button (Get-NativeMenuAction 'New tab' $action)
+        $button = [System.Windows.Automation.ControlType]::Button
+        $menu = [System.Windows.Automation.ControlType]::MenuItem
+        $attempt = @{ count = 0; clock = [Diagnostics.Stopwatch]::new() }
+        $null = Wait-Until "open '$action' from the New tab menu on HWND $Source" {
+            try {
+                $item = if ($attempt.count) { Find-Element $action $menu -Visible }
+                if ($item) {
+                    if (!$item.Current.IsEnabled) { return }
+                    Invoke-Button $item
+                    return $true
+                }
+                # WinUI can retire the flyout during activation or picker dismissal.
+                # Retry the trigger once, never the profile or window creation.
+                if ($attempt.count -ge 2 -or ($attempt.count -and $attempt.clock.ElapsedMilliseconds -lt 1000)) { return }
+                $trigger = Find-Here $Source 'New tab' $button
+                if (!$trigger -or !$trigger.Current.IsEnabled -or $trigger.Current.IsOffscreen) { return }
+                Invoke-Button $trigger
+                $attempt.count++
+                $attempt.clock.Restart()
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+            }
+        }
     }
     Wait-PickerEditor 'Search profiles for a new window' 'the new-window profile picker'
 }
