@@ -163,6 +163,25 @@ try {
             (Find-Element "Build    Tab 3$($dot)Current" $button) -and
             !(Find-Element 'Build    Tab 2' $button)
     }
+    Press-Key 0x73
+    $field = Wait-PickerEditor 'Find pane' 'F4 on the mixed-login tab'
+    $filter = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $null = Wait-Until 'the nested picker starts on the same login' {
+        $rows = @(Get-PickerRows)
+        $filter.Current.Value.Trim() -ceq 'ssh:here' -and $rows.Count -eq 1 -and
+            $rows[0] -match 'Tab 1 / pane 2'
+    }
+    $filter.SetValue('')
+    $null = Wait-Until 'clearing ssh:here still limits results to the selected tab' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 2 -and $rows[0] -match 'Tab 1 / pane 1' -and $rows[1] -match 'Tab 1 / pane 2'
+    }
+    Press-Key 27
+    $editor = Wait-PickerEditor 'Search tabs' 'restore the original login query'
+    $null = Wait-Until 'the original ssh:here query and selection survive the detour' {
+        $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'ssh:here ^build$' -and
+            (Find-Element 'Build    Tab 1' $button) -and !(Find-Element 'Build    Tab 2' $button)
+    }
     Press-Key 13
     Wait-Focus $child
     Open-TabQuery 'ssh:here ^tab\ 3$'

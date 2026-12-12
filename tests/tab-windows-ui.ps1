@@ -3063,6 +3063,24 @@ try {
         $null = Wait-Until 'tab search help keeps the filtered match visible' {
             (Find-Here $origin 'Tab search syntax') -and (Find-Here $origin $splitResult)
         }
+        Press-Key 0x73 # F4 browses the tab without switching windows
+        $field = Wait-PickerEditor 'Find pane' 'F4 on the selected tab'
+        $null = Wait-Until 'only the two splits in the selected tab' {
+            $rows = @(Get-PickerRows)
+            $rows.Count -eq 2 -and $rows[0].Contains("Window $newOwner") -and
+                $rows[0].Contains('Tab 1 / pane 1') -and $rows[1].Contains('Tab 1 / pane 2')
+        }
+        $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Destination')
+        $null = Wait-Until 'a sibling tab is excluded even when its profile matches' {
+            Find-Here $origin 'No matching panes in this tab. Press Escape to return.'
+        }
+        Press-Key 27
+        $field = Wait-PickerEditor 'Search tabs' 'return to the tab query'
+        $null = Wait-Until 'Escape restores the tab query, result and help' {
+            $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $splitQuery -and
+                (Find-Here $origin 'Tab search syntax') -and (Find-Here $origin $splitResult)
+        }
+        if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Browsing panes restored the minimized tab' }
         Press-Key 0x70
         $null = Wait-Until 'F1 closes the tab search guide' { !(Find-Here $origin 'Tab search syntax') }
         Press-Key 27
@@ -3094,6 +3112,23 @@ try {
         Press-Key 13
         Expect-Focus $origin $anchor.id 'Find tab also brings the original HWND forward'
 
+        Open-TabSearch $origin $splitQuery $splitResult
+        $window = $origin
+        Invoke-Button (Wait-Until 'the split count opens the pane picker' {
+            Find-Here $origin "Find 2 panes in $splitResult"
+        })
+        $field = Wait-PickerEditor 'Find pane' 'the split count'
+        $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('MvdPSh')
+        $null = Wait-Until 'only the nonfocused PowerShell split' {
+            $rows = @(Get-PickerRows)
+            $rows.Count -eq 1 -and $rows[0].Contains('Tab 1 / pane 2')
+        }
+        Press-Key 13
+        Expect-Focus $destination $moved.id 'Enter in the nested picker selects the exact pane'
+        if ((Shell-State $moved.id 'viaTabSearch' $destination) -ne $localIdentity) {
+            throw 'Browsing the split replaced the PowerShell process'
+        }
+
         $helperResult = "Destination PowerShell    Window $newOwner $join Tab 2"
         Open-TabSearch $origin "Window $newOwner destination" $helperResult
         $null = Control @('close-pane','--pane',"$($helper.id)")
@@ -3106,7 +3141,15 @@ try {
         $null = Wait-Until 'the picker closes after the result disappears' { !(Find-Here $origin 'Search tabs') }
 
         Open-TabSearch $origin $splitQuery $splitResult
+        $window = $origin
+        Press-Key 0x73
+        $null = Wait-PickerEditor 'Find pane' 'the closing sibling'
         Close-FixtureWindow $destination
+        Invoke-Button (Wait-Until 'a closed sibling leaves the nested picker empty' {
+            if (Find-Here $origin 'No matching panes in this tab. Press Escape to return.') {
+                Find-Here $origin 'Back to tab search'
+            }
+        })
         $null = Wait-Until 'closed sibling tabs disappear from the open search' {
             Find-Here $origin 'No matching tabs'
         }

@@ -261,6 +261,7 @@ try {
     $null = Wait-Until 'a named draft matches its address and title together' {
         Find-Element "$secondTitle${dot}Draft${dot}ops@build.example:22    Tab 3${dot}Current" $button
     }
+    Press-Key 0x73 # F4 on a draft must leave tab search open
     Set-Field 'Search tabs' "${login}:$($peer.port)"
     Click "$firstTitle${dot}Draft${dot}${login}:$($peer.port)    Tab 2"
     $null = Wait-Until 'the first draft keeps its tested route independently' {
