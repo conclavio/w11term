@@ -335,6 +335,26 @@ fn ssh_transport_view(transport: &SshTransport, pane: u64) -> View {
     ))
 }
 
+fn reported_directory_view(value: &PaneInspection) -> View {
+    let Some(report) = value.reported_directory.as_deref() else {
+        return View::empty();
+    };
+    if value
+        .running_command
+        .as_ref()
+        .and_then(|c| c.reported_directory.as_deref())
+        == Some(report)
+    {
+        // The command readout already shows this URI as the starting directory.
+        return View::empty();
+    }
+    let uri = w11term::diagnostic_text::path_preview(report, 160);
+    TextBlock::new()
+        .text(format!("Reported directory   {uri}"))
+        .text_wrapping(TextWrapping::Wrap)
+        .into()
+}
+
 fn running_command_view(command: &wezterm_term::RunningCommand) -> View {
     let label = command
         .command
@@ -523,6 +543,9 @@ impl Inspection {
                                     .as_ref()
                                     .and_then(|value| value.running_command.as_ref())
                                     .map_or_else(View::empty, running_command_view),
+                                self.current
+                                    .as_ref()
+                                    .map_or_else(View::empty, reported_directory_view),
                                 transport,
                                 ssh,
                                 self.readout.clone(),
@@ -705,6 +728,7 @@ mod tests {
         let observation = PaneInspection {
             connection_generation: 0,
             modes,
+            reported_directory: None,
             running_command: None,
             ssh: None,
             ssh_transport: None,
