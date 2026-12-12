@@ -82,7 +82,7 @@ struct PendingExplore {
 impl HintBackend {
     fn reveal_instruction(&self, target: &Target) -> &'static str {
         match self.resolve(target) {
-            Some(Reveal::Sftp(_, Some(_))) => " · R reveal in SFTP · L open log",
+            Some(Reveal::Sftp(_, Some(_))) => " · R reveal in SFTP · P preview text · L open log",
             Some(Reveal::Sftp(_, None)) => " · R reveal in SFTP",
             Some(Reveal::Explorer(_)) => " · R reveal in File Explorer",
             None => "",
@@ -193,17 +193,13 @@ impl Hints {
                 format!("Enter open · C copy · Esc cancel   {}{tail}", &uri[..end])
             }
             Some(target @ Target::Path(path)) => {
+                let actions = self.backend.reveal_instruction(target);
                 if let Some(line) = self.selected().and_then(|hint| hint.diagnostic_line)
                     && matches!(self.backend.resolve(target), Some(Reveal::Sftp(_, Some(_))))
                 {
-                    return format!(
-                        "Enter copy · R reveal in SFTP · L open log at line {line} · Esc cancel   {path}"
-                    );
+                    return format!("Enter copy{actions} at line {line} · Esc cancel   {path}");
                 }
-                format!(
-                    "Enter copy{} · Esc cancel   {path}",
-                    self.backend.reveal_instruction(target)
-                )
+                format!("Enter copy{actions} · Esc cancel   {path}")
             }
             Some(target @ Target::Pattern { name, text }) => {
                 let action = if target.pattern_url().is_some() {
@@ -360,7 +356,7 @@ impl TerminalApp {
                     return;
                 }
             }
-            (0x52 | 0x4c, _) => match h.backend.resolve(target) {
+            (0x52 | 0x50 | 0x4c, _) => match h.backend.resolve(target) {
                 Some(Reveal::Explorer(explorer)) if vk == 0x52 => {
                     let request = Arc::new(());
                     h.message = Some("Opening File Explorer… · Esc close".into());
@@ -387,6 +383,9 @@ impl TerminalApp {
                     let pane = tab.session.pane_id;
                     let generation = h.frame.connection_generation;
                     let (key, action) = match (vk, name) {
+                        (0x50, Some(file)) => {
+                            ('P', FileAction::RevealText(pane, generation, dir, file))
+                        }
                         (0x4c, Some(file)) => (
                             'L',
                             FileAction::RevealLog(
@@ -488,19 +487,20 @@ mod tests {
         assert!(unreported.resolve(&path("/etc/profile")).is_some());
     }
     #[test]
-    fn only_resolvable_ssh_file_hints_offer_the_log_viewer() {
+    fn only_resolvable_ssh_file_hints_offer_text_preview_and_log_viewer() {
         let ssh = HintBackend::Ssh(Some("/var/log".into()));
         let file = Target::Path("service/error.log".into());
         let pattern = Target::Pattern {
             name: "Diagnostics".into(),
             text: "/tmp/build.log".into(),
         };
-        assert!(ssh.reveal_instruction(&file).contains("L open log"));
-        assert!(
-            HintBackend::Ssh(None)
-                .reveal_instruction(&pattern)
-                .contains("L open log")
-        );
+        for actions in [
+            ssh.reveal_instruction(&file),
+            HintBackend::Ssh(None).reveal_instruction(&pattern),
+        ] {
+            assert!(actions.contains("P preview text"));
+            assert!(actions.contains("L open log"));
+        }
         assert_eq!(
             ssh.reveal_instruction(&Target::Path("service/".into())),
             " · R reveal in SFTP"
