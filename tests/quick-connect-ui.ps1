@@ -37,8 +37,9 @@ function Click([string]$Name, $Type = $button) {
     })
 }
 function Address {
+    $caller = $MyInvocation.ScriptLineNumber
     try {
-        Wait-Until 'SSH destination field' {
+        Wait-Until "SSH destination focus requested at line $caller" {
             $field = Find-Element 'SSH destination' $edit
             if ($field -and ([FixtureMessages]::GetForegroundWindow() -ne $window -or $field.Current.HasKeyboardFocus)) {
                 $field.GetCurrentPattern($value)
@@ -101,6 +102,11 @@ try {
 
     Press-Key 0x77 # Select the original terminal lab tab.
     $null = Wait-Until 'Quick Connect editor hidden' { !(Find-Element 'SSH destination' $edit) }
+    $draft = Wait-Until 'the inactive Quick Connect tab' { Find-Element 'Quick connect' $tab }
+    $draft.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    if ((Address).Current.Value -cne "ssh://$endpoint/path") { throw 'Selecting the tab changed the address' }
+    Press-Key 0x77
+    $null = Wait-Until 'the draft is back in the background' { !(Find-Element 'SSH destination' $edit) }
     Run-Palette $label
     $address = Address
     if ($address.Current.Value -cne "ssh://$endpoint/path") { throw 'The palette did not reopen the current draft' }
@@ -171,6 +177,7 @@ try {
         $field -and $field.GetCurrentPattern($value).Current.Value -ceq "ssh://$endpoint" -and
             (Directory).Current.Value -ceq $startingDirectory
     }
+    if ((Address).Current.Value -cne "ssh://$endpoint") { throw 'Cancel did not return to the original draft' }
     if ([IO.File]::Exists($recentHistory) -or [IO.File]::ReadAllText($profiles) -cne $before) {
         throw 'Opening a draft saved a profile or recorded a recent address'
     }

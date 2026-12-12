@@ -1043,7 +1043,7 @@ To connect once, open **+ → New Profile…**, enter the SSH details and choose
 
 For a shorter route, choose **+ → Quick connect…** or search for it in the command palette. Paste an explicit address such as `play@conclav.io:6792`, `ssh://play@conclav.io:6792`, or `user@[2001:db8::1]:2222`, choose authentication, and select **Connect**. Quick Connect uses the existing host-key and authentication prompts. It leaves the profile catalog untouched.
 
-Choose **New Profile…** in Quick Connect to copy the address, authentication fields and remote starting directory into a separate draft. You can add jump hosts, test sign-in or save for later. Opening the draft keeps Quick Connect intact and leaves recent addresses unchanged.
+Choose **New Profile…** in Quick Connect to copy the address, authentication fields and remote starting directory into a separate draft. You can add jump hosts, test sign-in or save for later. Opening the draft keeps Quick Connect intact and leaves recent addresses unchanged. Switch back to the Quick Connect tab or cancel the profile to resume editing the SSH address.
 
 From an SSH pane, run **Copy SSH address** in the command palette to copy its original `user@host:port` for Quick Connect. The command copies only the destination, even if you renamed the tab or changed the saved profile. Authentication, jump hosts and startup settings stay out of the clipboard.
 
