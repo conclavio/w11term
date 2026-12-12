@@ -4854,6 +4854,19 @@ async fn native_inspector_tracks_other_panes_on_the_same_ssh_transport() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "finds a pane by its shell directory across SSH and PowerShell tabs"]
+async fn native_folder_search_finds_only_the_reporting_pane() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    fs::create_dir(remote.path().join("split-inputs")).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("find-pane-folder-ui.ps1", &ssh, state.path());
+    assert_eq!(channels.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens directory-bound SSH shells on one login with a zoomed PowerShell neighbor"]
 async fn native_control_ssh_shell_directories_require_the_same_login() {
     let accepted = Arc::new(AtomicUsize::new(0));

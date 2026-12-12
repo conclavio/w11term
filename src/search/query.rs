@@ -158,6 +158,7 @@ impl Query {
             None,
             None,
         )
+        .map(|(rank, _)| rank)
     }
 
     pub fn rank_text_fields<T: AsRef<str>>(
@@ -165,6 +166,17 @@ impl Query {
         fields: impl Iterator<Item = (T, bool)>,
     ) -> Option<Rank> {
         self.rank_fields_with_run(fields, None)
+            .map(|(rank, _)| rank)
+    }
+
+    /// Include a literal detail in filtering. Return whether a positive term
+    /// used it so a picker can explain the match without cluttering other rows.
+    pub fn rank_with_detail<'a>(
+        &self,
+        fields: impl Iterator<Item = (&'a str, bool)>,
+        detail: &'a str,
+    ) -> Option<(Rank, bool)> {
+        self.rank_fields_with_run(fields.chain(std::iter::once((detail, false))), None)
     }
 
     pub fn rank_group_run<const N: usize>(
@@ -173,13 +185,14 @@ impl Query {
         fields: [(&str, bool); N],
     ) -> Option<Rank> {
         self.rank_fields_with_run(fields.into_iter(), Some(run))
+            .map(|(rank, _)| rank)
     }
 
     fn rank_fields_with_run<T: AsRef<str>>(
         &self,
         fields: impl Iterator<Item = (T, bool)>,
         run: Option<u64>,
-    ) -> Option<Rank> {
+    ) -> Option<(Rank, bool)> {
         if self.is_empty() {
             return Some(Default::default());
         }
@@ -223,9 +236,10 @@ impl Query {
         fields: &mut [Field<'_>],
         mut ranges: Option<&mut [Vec<Range<usize>>]>,
         run: Option<u64>,
-    ) -> Option<Rank> {
+    ) -> Option<(Rank, bool)> {
         let mut fuzzy_terms = 0;
         let mut total_score = 0;
+        let mut used_last_field = false;
         for group in &self.groups {
             let (term, matched) = group
                 .iter()
@@ -237,9 +251,14 @@ impl Query {
                     Match::Constraint => (1, Reverse(0)),
                     Match::Fuzzy { score, .. } => (2, Reverse(*score)),
                 })?;
-            if let Match::Fuzzy { score, .. } = matched {
-                fuzzy_terms += 1;
-                total_score += score;
+            match matched {
+                Match::Literal { column, .. } => used_last_field |= column + 1 == fields.len(),
+                Match::Fuzzy { score, column } => {
+                    used_last_field |= column + 1 == fields.len();
+                    fuzzy_terms += 1;
+                    total_score += score;
+                }
+                Match::Constraint => {}
             }
             if let Some(ranges) = ranges.as_deref_mut() {
                 match matched {
@@ -255,7 +274,7 @@ impl Query {
                 }
             }
         }
-        Some((fuzzy_terms, Reverse(total_score)))
+        Some(((fuzzy_terms, Reverse(total_score)), used_last_field))
     }
 }
 
@@ -390,6 +409,22 @@ fn tokenize(input: &str) -> impl Iterator<Item = Token> + '_ {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extra_detail_is_only_revealed_when_it_supplies_a_positive_term() {
+        let rank = |query: &str| {
+            Query::names_and_details(query)
+                .rank_with_detail([("Build log", true)].into_iter(), "/srv/build/bld")
+                .map(|(_, used)| used)
+        };
+        assert_eq!(rank("build"), Some(false));
+        assert_eq!(rank("build !staging"), Some(false));
+        assert_eq!(rank("bld"), Some(true));
+        assert_eq!(rank("log srv"), Some(true));
+        assert_eq!(rank("log !srv"), None);
+        assert_eq!(rank("srvbld"), None);
+        assert_eq!(rank(""), Some(false));
+    }
 
     fn matches(query: &str, label: &str, chord: &str) -> bool {
         Query::new(query)
