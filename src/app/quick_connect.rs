@@ -174,7 +174,7 @@ impl Draft {
         Ok(profile)
     }
 
-    fn profile_for(&self, destination: &str) -> anyhow::Result<ProfileDraft> {
+    pub(super) fn profile_for(&self, destination: &str) -> anyhow::Result<ProfileDraft> {
         let address = SshOptions::from_destination(destination)?;
         Ok(ProfileDraft {
             host: address.host,

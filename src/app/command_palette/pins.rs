@@ -297,7 +297,7 @@ mod tests {
             Some((Kind::Action, "find_recent_ssh_address"))
         );
         let address = Row {
-            id: CommandId::ReviewRecentAddress("user@host".into()),
+            id: CommandId::ReviewRecentAddress("user@host".into(), Some("user@host:22".into())),
             ..settings()
         };
         assert_eq!(address.pin_identity(), None);

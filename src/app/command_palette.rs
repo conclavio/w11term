@@ -290,7 +290,8 @@ pub enum CommandId {
     OpenScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen, isize),
     FindSavedManuals,
     FindRecentAddress,
-    ReviewRecentAddress(String),
+    // Original history spelling and, when unambiguous, its Quick Connect endpoint.
+    ReviewRecentAddress(String, Option<String>),
     FindSavedDiagnostics,
     FindSavedLogBookmarks,
     CompareDiagnosticHistory,
@@ -500,6 +501,9 @@ impl Row {
     }
 
     pub(super) fn profile_address(&self, catalog: &Profiles) -> Option<&str> {
+        if let CommandId::ReviewRecentAddress(_, endpoint) = &self.id {
+            return endpoint.as_deref().filter(|_| self.enabled);
+        }
         let CommandId::LaunchProfile(_, name, Some(address)) = &self.id else {
             return None;
         };
@@ -1690,7 +1694,7 @@ impl TerminalApp {
             CommandId::UnavailablePin(_) => return,
             CommandId::FindSavedManuals => return self.open_saved_manual_search(ctx),
             CommandId::FindRecentAddress => return self.open_recent_address_search(ctx),
-            CommandId::ReviewRecentAddress(address) => {
+            CommandId::ReviewRecentAddress(address, _) => {
                 return self.show_quick_connect(Some(address), ctx);
             }
             CommandId::FindSavedDiagnostics => {
@@ -2111,11 +2115,11 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::RecentAddresses => (
             "Recent SSH addresses",
             [
-                "Search the last 12 destinations submitted through Quick Connect.",
+                "F4 finds open panes. Ctrl+Shift+C copies the SSH address.",
                 "Search by username, host or port. The default port is 22.",
                 "prdn matches production by letters in order. !test excludes a term.",
                 "^ops matches the start of a field. :2222$ matches the SSH port.",
-                "Enter opens a separate draft for review. Esc returns without connecting.",
+                "Enter opens Quick Connect. Ctrl+Enter starts a new profile. Esc goes back.",
             ],
         ),
         Search::ReviewedDrafts => (
@@ -2315,7 +2319,13 @@ pub(super) fn copy_address_button(
     click: Callback<()>,
 ) -> View {
     let hint = address.map_or_else(
-        || format!("Select an SSH {subject} to copy its address"),
+        || {
+            if subject == "recent SSH" {
+                "Select a recent SSH address to copy".to_owned()
+            } else {
+                format!("Select an SSH {subject} to copy its address")
+            }
+        },
         |address| format!("Copy SSH address · Ctrl+Shift+C\n{address}"),
     );
     title_tools::button(&format!("Copy selected {subject} address"))
@@ -2552,12 +2562,16 @@ pub(super) fn view(
     } else {
         View::empty()
     };
-    let selection_action = if mode.is_profiles() {
+    let selection_action = if mode.is_profiles() || mode == Search::RecentAddresses {
         let row = rows.get(selected);
         let address = row.and_then(|row| row.profile_address(&app.catalog));
         let offered = row.map(|r| r.id.clone());
         copy_address_button(
-            "profile",
+            if mode.is_profiles() {
+                "profile"
+            } else {
+                "recent SSH"
+            },
             address,
             ctx.callback(move |_| {
                 offered.clone().map_or(Message::ControlIdle, |id| {
@@ -2812,13 +2826,27 @@ pub(super) fn view(
                         ),
                     )),
             );
-        let result = if let CommandId::LaunchProfile(_, name, endpoint) = &row.id {
-            let panes = open_panes
-                .as_ref()
-                .and_then(|counts| counts.get(&(name.clone(), endpoint.clone())));
+        let profile_target = match &row.id {
+            CommandId::LaunchProfile(_, name, endpoint) => Some((
+                name.as_str(),
+                open_panes
+                    .as_ref()
+                    .and_then(|counts| counts.get(&(name.clone(), endpoint.clone())))
+                    .copied(),
+            )),
+            CommandId::ReviewRecentAddress(_, endpoint) => Some((
+                row.label.as_str(),
+                endpoint
+                    .as_deref()
+                    .map(|address| app.open_ssh_pane_count(address))
+                    .filter(|count| *count > 0),
+            )),
+            _ => None,
+        };
+        let result = if let Some((name, panes)) = profile_target {
             let open = if let Some(count) = panes {
                 let id = row.id.clone();
-                let unit = if *count == 1 { "pane" } else { "panes" };
+                let unit = if count == 1 { "pane" } else { "panes" };
                 Button::new()
                     .grid_column(1)
                     .height(32.0)
@@ -2828,12 +2856,29 @@ pub(super) fn view(
                         Message::PaletteChoose(id.clone(), pane_picker::CommandAction::Browse)
                     }))
                     .content(format!("{count} open"))
-                    .tooltip_with(title_tools::below("Find open panes for this profile · F4"))
+                    .tooltip_with(title_tools::below(if mode == Search::RecentAddresses {
+                        "Find open panes for this SSH address · F4"
+                    } else {
+                        "Find open panes for this profile · F4"
+                    }))
             } else {
                 View::empty()
             };
             let edit = row.id.clone();
-            let pencil = title_tools::button(&format!("Edit {name} from profile search"))
+            let (action, icon, tooltip) = if mode == Search::RecentAddresses {
+                (
+                    format!("New profile from {name}"),
+                    "\u{e710}",
+                    "New profile from this address · Ctrl+Enter",
+                )
+            } else {
+                (
+                    format!("Edit {name} from profile search"),
+                    "\u{e70f}",
+                    "Edit profile · Ctrl+Enter for the selected profile",
+                )
+            };
+            let edit_button = title_tools::button(&action)
                 .grid_column(2)
                 .height(32.0)
                 .width(32.0)
@@ -2843,15 +2888,13 @@ pub(super) fn view(
                 }))
                 .content(
                     FontIcon::new()
-                        .glyph("\u{e70f}")
-                        .tooltip_with(title_tools::below(
-                            "Edit profile · Ctrl+Enter for the selected profile",
-                        )),
+                        .glyph(icon)
+                        .tooltip_with(title_tools::below(tooltip)),
                 );
             Grid::new()
                 .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
                 .column_spacing(4.0)
-                .children((button, open, pencil))
+                .children((button, open, edit_button))
         } else if let Some((count, noun, hint)) = match &row.id {
             CommandId::FocusTab(window, group) => commands
                 .tab_panes

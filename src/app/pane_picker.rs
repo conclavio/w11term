@@ -391,11 +391,16 @@ impl Mode {
             CommandAction::Run => true,
             CommandAction::Browse => matches!(
                 self,
-                Self::Commands(Search::Windows | Search::Tabs | Search::Profiles(_))
+                Self::Commands(
+                    Search::Windows | Search::Tabs | Search::Profiles(_) | Search::RecentAddresses
+                )
             ),
             CommandAction::FocusMatch(_) => self == Self::Commands(Search::Tabs),
             CommandAction::EditProfile | CommandAction::CopyProfileAddress => {
-                matches!(self, Self::Commands(Search::Profiles(_)))
+                matches!(
+                    self,
+                    Self::Commands(Search::Profiles(_) | Search::RecentAddresses)
+                )
             }
         }
     }
@@ -417,7 +422,9 @@ impl Mode {
                 Some(SearchScope::Tabs)
             }
             Self::Focus | Self::Destination { .. } => Some(SearchScope::Panes),
-            Self::Commands(Search::Profiles(_)) => Some(SearchScope::Panes),
+            Self::Commands(Search::Profiles(_) | Search::RecentAddresses) => {
+                Some(SearchScope::Panes)
+            }
             _ => None,
         }
     }
@@ -2057,7 +2064,13 @@ impl TerminalApp {
             if action == CommandAction::EditProfile {
                 // Match the exact offered destination against the refreshed catalog
                 // before opening the editor, just as we do for a normal launch.
-                if let command_palette::CommandId::LaunchProfile(_, name, address) = id {
+                if let command_palette::CommandId::ReviewRecentAddress(destination, _) = id {
+                    self.close_picker(ctx);
+                    match quick_connect::Draft::default().profile_for(&destination) {
+                        Ok(profile) => self.open_profile_draft(profile, ctx),
+                        Err(error) => self.window_error = Some(format!("{error:#}")),
+                    }
+                } else if let command_palette::CommandId::LaunchProfile(_, name, address) = id {
                     self.close_picker(ctx);
                     if address.is_some() {
                         self.edit_profile(name, ctx);
@@ -2322,7 +2335,7 @@ impl TerminalApp {
             Mode::Commands(command_palette::Search::Window) => PickerStage::Palette,
             Mode::Focus | Mode::Destination { .. } | Mode::HostRoster(_) => PickerStage::PaneSearch,
             Mode::Commands(Search::ClosedTabs | Search::ClosedPanes) => PickerStage::ClosedHistory,
-            Mode::Commands(command_palette::Search::Profiles(_)) => PickerStage::Profiles,
+            Mode::Commands(Search::Profiles(_) | Search::RecentAddresses) => PickerStage::Profiles,
             Mode::Commands(Search::Windows | Search::Tabs) => PickerStage::WindowsOrTabs,
             Mode::Commands(command_palette::Search::CommandHistory) => PickerStage::CommandHistory,
             Mode::Commands(command_palette::Search::RunningCommands) => {

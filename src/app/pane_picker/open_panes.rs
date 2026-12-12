@@ -6,6 +6,10 @@ enum Parent {
     QuickConnect {
         address: String,
     },
+    Recent {
+        original: String,
+        address: String,
+    },
     Draft {
         window: u64,
         group: TabId,
@@ -36,7 +40,9 @@ impl Scope {
 
     pub(super) fn placeholder(&self) -> String {
         match &self.parent {
-            Parent::QuickConnect { address, .. } | Parent::Draft { address, .. } => format!(
+            Parent::QuickConnect { address }
+            | Parent::Draft { address, .. }
+            | Parent::Recent { address, .. } => format!(
                 "Search open panes for {}",
                 w11term::diagnostic_text::approval_text_preview(address, 320)
             ),
@@ -48,6 +54,7 @@ impl Scope {
     pub(super) fn back_label(&self) -> &'static str {
         match self.parent {
             Parent::QuickConnect { .. } => "Back to Quick Connect",
+            Parent::Recent { .. } => "Back to recent SSH addresses",
             Parent::Profile(..) => "Back to profile search",
             Parent::Tab { .. } | Parent::Draft { .. } => "Back to tab search",
         }
@@ -55,7 +62,7 @@ impl Scope {
 
     pub(super) fn empty_label(&self) -> &'static str {
         match self.parent {
-            Parent::QuickConnect { .. } | Parent::Draft { .. } => {
+            Parent::QuickConnect { .. } | Parent::Draft { .. } | Parent::Recent { .. } => {
                 "No matching open panes for this address. Press Escape to return."
             }
             Parent::Profile(..) => {
@@ -67,9 +74,9 @@ impl Scope {
 
     fn includes(&self, choice: &Choice, local: u64) -> bool {
         match &self.parent {
-            Parent::QuickConnect { address, .. } | Parent::Draft { address, .. } => {
-                choice.matches_address(address)
-            }
+            Parent::QuickConnect { address }
+            | Parent::Draft { address, .. }
+            | Parent::Recent { address, .. } => choice.matches_address(address),
             // A profile name can contain search operators. Match its identity
             // separately, including the SSH destination used at launch.
             Parent::Profile(_, name, endpoint) => {
@@ -146,6 +153,15 @@ impl TerminalApp {
             CommandId::LaunchProfile(destination, name, endpoint) => {
                 Parent::Profile(destination, name, endpoint)
             }
+            CommandId::ReviewRecentAddress(original, endpoint) => {
+                let Some(address) =
+                    endpoint.filter(|address| self.open_ssh_pane_count(address) > 0)
+                else {
+                    self.focus_picker_input(0, ctx);
+                    return;
+                };
+                Parent::Recent { original, address }
+            }
             CommandId::FocusTab(window, group) if preview.is_some() => Parent::Tab {
                 window,
                 group,
@@ -190,6 +206,14 @@ impl TerminalApp {
         let (search, id, stage) = match scope.parent {
             // This search opened directly over the form, with no parent picker.
             Parent::QuickConnect { .. } => return false,
+            Parent::Recent { original, address } => {
+                self.reload_recent_addresses();
+                (
+                    Search::RecentAddresses,
+                    CommandId::ReviewRecentAddress(original, Some(address)),
+                    PickerStage::Profiles,
+                )
+            }
             Parent::Profile(destination, name, endpoint) => {
                 self.refresh_profiles();
                 (
