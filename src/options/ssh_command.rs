@@ -1,4 +1,4 @@
-use super::{SshOptions, ssh_destination::parse_port};
+use super::{JumpHost, MAX_JUMPS, SshOptions, ssh_destination::parse_port};
 use anyhow::{Context, Result, ensure};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
@@ -13,6 +13,7 @@ const LOGIN_ESCAPE: &AsciiSet = &NON_ALPHANUMERIC
 pub struct SshCommand {
     pub destination: String,
     pub identity: Option<String>,
+    pub proxy_jump: Vec<JumpHost>,
 }
 
 impl SshCommand {
@@ -38,12 +39,15 @@ impl SshCommand {
         );
         let mut destination = None;
         let mut identity = None;
+        let mut proxy_jump = Vec::new();
         let mut user = None;
         let mut port = None;
         while let Some(word) = words.next() {
             if let Some(flag) = word.strip_prefix('-') {
-                let [letter @ (b'p' | b'l' | b'i' | b'o'), ..] = flag.as_bytes() else {
-                    anyhow::bail!("Supported SSH options are -p, -l, -i and -o IdentityFile");
+                let [letter @ (b'p' | b'l' | b'i' | b'o' | b'J'), ..] = flag.as_bytes() else {
+                    anyhow::bail!(
+                        "Supported SSH options are -p, -l, -i, -J, -o IdentityFile and -o ProxyJump"
+                    );
                 };
                 let value = if flag.len() == 1 {
                     words.next().context("The SSH option needs a value")?
@@ -51,7 +55,28 @@ impl SshCommand {
                     flag[1..].to_owned()
                 };
                 ensure!(!value.starts_with('-'), "The SSH option needs a value");
-                match letter {
+                let (option, value) = if *letter == b'o' {
+                    let (name, parameter) = value
+                        .split_once('=')
+                        .context("Use -o IdentityFile=path or -o ProxyJump=user@host")?;
+                    let option = if name.eq_ignore_ascii_case("ProxyJump") {
+                        b'J'
+                    } else {
+                        ensure!(
+                            name.eq_ignore_ascii_case("IdentityFile"),
+                            "Use IdentityFile or ProxyJump after -o"
+                        );
+                        ensure!(
+                            !parameter.eq_ignore_ascii_case("none"),
+                            "Choose authentication in the form for IdentityFile=none"
+                        );
+                        b'i'
+                    };
+                    (option, parameter.to_owned())
+                } else {
+                    (*letter, value)
+                };
+                match option {
                     b'p' => {
                         ensure!(port.is_none(), "Specify the SSH port only once");
                         port = Some(parse_port(&value)?);
@@ -64,29 +89,38 @@ impl SshCommand {
                         );
                         user = Some(value);
                     }
-                    _ => {
-                        let path = if *letter == b'o' {
-                            let (name, path) =
-                                value.split_once('=').context("Use -o IdentityFile=path")?;
+                    b'J' => {
+                        ensure!(
+                            proxy_jump.is_empty(),
+                            "Specify the SSH jump route only once"
+                        );
+                        for address in value.split(',') {
                             ensure!(
-                                name.eq_ignore_ascii_case("IdentityFile"),
-                                "Only IdentityFile is supported after -o"
+                                proxy_jump.len() < MAX_JUMPS,
+                                "Use at most {MAX_JUMPS} SSH jump hosts"
                             );
                             ensure!(
-                                !path.eq_ignore_ascii_case("none"),
-                                "Choose authentication in the form for IdentityFile=none"
+                                !address.contains("://") && !address.contains(char::is_whitespace),
+                                "Use explicit user@host or user@host:port jump addresses"
                             );
-                            path.to_owned()
-                        } else {
-                            value
-                        };
+                            let hop = SshOptions::from_destination(address).with_context(|| {
+                                format!(
+                                    "Check jump host {}. Enter user@host or user@host:port",
+                                    proxy_jump.len() + 1
+                                )
+                            })?;
+                            proxy_jump.push(hop.jump_endpoint());
+                        }
+                    }
+                    b'i' => {
                         ensure!(identity.is_none(), "Specify one private key file");
                         ensure!(
-                            !path.trim().is_empty() && !path.chars().any(char::is_control),
+                            !value.trim().is_empty() && !value.chars().any(char::is_control),
                             "Enter a literal private key file path"
                         );
-                        identity = Some(path);
+                        identity = Some(value);
                     }
+                    _ => unreachable!(),
                 }
             } else {
                 ensure!(
@@ -106,6 +140,7 @@ impl SshCommand {
         Ok(Self {
             destination,
             identity,
+            proxy_jump,
         })
     }
 }
@@ -198,6 +233,42 @@ mod tests {
     }
 
     #[test]
+    fn pasted_jump_route_preserves_each_login_separately_from_destination_auth() {
+        for flag in ["-J ", "-J", "-o ProxyJump=", "-oproxyjump="] {
+            let command = SshCommand::parse(&format!(
+                "ssh {flag}ops@edge:2201,dev@[2001:db8::1] -i key -p 2222 pilot@game"
+            ))
+            .unwrap();
+            assert_eq!(command.destination, "pilot@game:2222");
+            assert_eq!(command.identity.as_deref(), Some("key"));
+            let [first, second] = command.proxy_jump.as_slice() else {
+                panic!()
+            };
+            assert_eq!(
+                (&*first.user, &*first.host, first.port),
+                ("ops", "edge", 2201)
+            );
+            assert_eq!(
+                (&*second.user, &*second.host, second.port),
+                ("dev", "2001:db8::1", 22)
+            );
+            assert!(
+                command
+                    .proxy_jump
+                    .iter()
+                    .all(|hop| matches!(hop.authentication, super::super::Authentication::Agent))
+            );
+        }
+        for count in [MAX_JUMPS, MAX_JUMPS + 1] {
+            let route = vec!["ops@jump"; count].join(",");
+            assert_eq!(
+                SshCommand::parse(&format!("ssh -J {route} ops@dest")).is_ok(),
+                count == MAX_JUMPS
+            );
+        }
+    }
+
+    #[test]
     fn refuses_unsupported_ambiguous_and_incomplete_commands() {
         for command in [
             "ssh",
@@ -210,6 +281,13 @@ mod tests {
             "ssh -i 'key\tpath' user@host",
             "ssh -p -i key user@host",
             "ssh -o ConnectTimeout=5 user@host",
+            "ssh -J alias user@host",
+            "ssh -J ops@edge, user@host",
+            "ssh -J ops@edge -o ProxyJump=dev@b user@host",
+            "ssh -J ops:password@edge user@host",
+            "ssh -J ops@edge:0 user@host",
+            "ssh -J ops@edge user@host uptime",
+            "ssh -o ProxyCommand=exec user@host",
             "ssh -o IdentityFile=none user@host",
             "ssh -v user@host",
             "ssh user@host uptime",

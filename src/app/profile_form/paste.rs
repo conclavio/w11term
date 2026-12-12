@@ -1,7 +1,7 @@
 use super::*;
 use w11term::{
     diagnostic_text::{approval_text, ssh_endpoint},
-    options::SshCommand,
+    options::{JumpHost, SshCommand},
 };
 
 struct Destination {
@@ -9,31 +9,41 @@ struct Destination {
     user: String,
     port: u16,
     identity: Option<String>,
+    proxy_jump: Vec<JumpHost>,
 }
 
 impl Destination {
     fn parse(input: &str) -> anyhow::Result<Self> {
         anyhow::ensure!(input.len() <= 4096, "The SSH destination is too long");
-        let (address, identity) = if SshCommand::recognizes(input) {
+        let (address, identity, proxy_jump) = if SshCommand::recognizes(input) {
             let command = SshCommand::parse(input)?;
             (
                 SshOptions::from_destination(&command.destination)?,
                 command.identity,
+                command.proxy_jump,
             )
         } else {
-            (SshOptions::from_destination(input)?, None)
+            (SshOptions::from_destination(input)?, None, Vec::new())
         };
         Ok(Self {
             host: address.host,
             user: address.user,
             port: address.port,
             identity,
+            proxy_jump,
         })
     }
 
     fn summary(&self) -> String {
         let endpoint = ssh_endpoint(&self.user, &self.host, self.port);
         let mut text = format!("Use {}?", approval_text(&endpoint));
+        if !self.proxy_jump.is_empty() {
+            text.push_str("\nJump hosts use the SSH agent");
+            for (index, hop) in self.proxy_jump.iter().enumerate() {
+                let address = ssh_endpoint(&hop.user, &hop.host, hop.port);
+                text.push_str(&format!("\n{} · {}", index + 1, approval_text(&address)));
+            }
+        }
         if let Some(identity) = &self.identity {
             text.push_str(&format!("\nPrivate key · {}", approval_text(identity)));
         }
@@ -53,17 +63,39 @@ impl ProfileDraft {
             || (input.contains(char::is_whitespace) && SshCommand::recognizes(input))
     }
 
+    fn reviewed_destination(&self) -> anyhow::Result<Destination> {
+        let destination = Destination::parse(&self.host)?;
+        anyhow::ensure!(
+            self.proxy_jump.is_empty() || destination.proxy_jump.is_empty(),
+            "This draft already has jump hosts. Remove them or omit the pasted jump route."
+        );
+        Ok(destination)
+    }
+
     pub(in crate::app) fn fill_destination(&mut self, reviewed: &str) {
         if self.host != reviewed || self.busy_reason().is_some() || !self.has_pasted_destination() {
             return;
         }
-        let Ok(destination) = Destination::parse(reviewed) else {
+        let Ok(destination) = self.reviewed_destination() else {
             return;
         };
         self.host = destination.host;
         self.user = destination.user;
         self.port = destination.port.to_string();
-        if let Some(path) = destination.identity {
+        self.apply_command_fields(destination.identity, destination.proxy_jump);
+    }
+
+    pub(in crate::app) fn apply_command_fields(
+        &mut self,
+        identity: Option<String>,
+        jumps: Vec<JumpHost>,
+    ) {
+        if !jumps.is_empty() {
+            self.proxy_jump = jumps;
+            self.jump_editor
+                .update(&mut self.proxy_jump, profile_jumps::Edit::Expand(true));
+        }
+        if let Some(path) = identity {
             self.authentication = PRIVATE_KEY_AUTH;
             self.identity = path;
             self.certificate.clear();
@@ -77,7 +109,7 @@ impl Form<'_> {
     pub(super) fn review_destination(&self) -> View {
         let Self { id, context, draft } = *self;
         let label = TextBlock::new().text_wrapping(TextWrapping::Wrap);
-        let review = match Destination::parse(&draft.host) {
+        let review = match draft.reviewed_destination() {
             Ok(destination) => destination.summary(),
             Err(error) => {
                 return label
@@ -157,6 +189,29 @@ mod tests {
         assert_eq!(draft.authentication, PRIVATE_KEY_AUTH);
         assert_eq!(draft.identity, r"C:\Test Keys\id");
         assert!(draft.certificate.is_empty());
+    }
+
+    #[test]
+    fn jump_command_is_reviewed_before_filling_and_never_replaces_an_existing_route() {
+        let input = "ssh -J ops@edge:2200,dev@[2001:db8::1] -i game.key player@game";
+        let mut draft = ProfileDraft {
+            host: input.into(),
+            ..Default::default()
+        };
+        let summary = draft.reviewed_destination().unwrap().summary();
+        assert!(summary.contains("1 · ops@edge:2200\n2 · dev@[2001:db8::1]:22"));
+        assert!(draft.save_blocker().is_some());
+        draft.fill_destination(input);
+        let saved = draft.ssh_options().unwrap();
+        assert_eq!(saved.host, "game");
+        assert_eq!(saved.proxy_jump.len(), 2);
+        assert_eq!(draft.identity, "game.key");
+        let replacement = "ssh -J other@edge user@other";
+        draft.host = replacement.into();
+        assert!(draft.reviewed_destination().is_err());
+        draft.fill_destination(replacement);
+        assert_eq!(draft.proxy_jump, saved.proxy_jump);
+        assert_eq!(draft.host, replacement);
     }
 
     #[test]

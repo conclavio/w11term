@@ -116,7 +116,24 @@ try {
     }
 
     $identityFile = Join-Path $State 'example private key'
-    (Address).SetValue(('ssh -o IdentityFile="{0}" -p {1} ssh://{2}@{3}' -f $identityFile,$peer.port,$peer.user,$peer.host))
+    $via = 'ssh -J ops@edge.test:2201,team@[2001:db8::1] -i "{0}" {1}' -f $identityFile,$endpoint
+    (Address).SetValue($via)
+    Click 'Review SSH command'
+    $null = Wait-Until 'jump command opens an editable route and keeps the key on the destination' {
+        $keyField = Find-Element 'Private key file' $edit
+        $hostField = Find-Element 'Host' $edit
+        $labels = Get-NativeTextLabels
+        $hostField -and $hostField.GetCurrentPattern($value).Current.Value -ceq $peer.host -and
+            $keyField -and $keyField.GetCurrentPattern($value).Current.Value -ceq $identityFile -and
+            ($labels | Where-Object { $_ -like 'Jump host 1*ops@edge.test:2201 (SSH agent)' }) -and
+            ($labels | Where-Object { $_ -match '^Jump host 2.*team@\[2001:db8::1\]:22 \(SSH agent\)' })
+    }
+    Click 'Cancel'
+    $returnAddress = Address
+    $null = Wait-Until 'returning to Quick Connect keeps the route and disables direct connect' {
+        $returnAddress.Current.Value -ceq $via -and !(Find-Element 'Connect' $button).Current.IsEnabled
+    }
+    $returnAddress.SetValue(('ssh -o IdentityFile="{0}" -p {1} ssh://{2}@{3}' -f $identityFile,$peer.port,$peer.user,$peer.host))
     Click 'Review SSH command'
     $null = Wait-Until 'review fills both the address and the literal Windows key path' {
         $destination = Find-Element 'SSH destination' $edit

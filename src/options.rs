@@ -742,6 +742,21 @@ pub(crate) fn deserialize_host_key_alias<'de, D: serde::Deserializer<'de>>(
 }
 
 impl SshOptions {
+    /// The destination as a single hop. The caller handles preceding hops separately.
+    pub fn jump_endpoint(&self) -> JumpHost {
+        JumpHost {
+            host: self.host.clone(),
+            user: self.user.clone(),
+            port: self.port,
+            authentication: self.authentication.clone(),
+            agent_pipe: self.agent_pipe.clone(),
+            host_key: self.host_key.clone(),
+            host_key_alias: self.host_key_alias.clone(),
+            connect_timeout_seconds: self.connect_timeout_seconds,
+            keepalive: self.keepalive,
+        }
+    }
+
     /// Session browsers attach to a remote program with its own working directory.
     pub fn enable_discovery(&mut self) {
         self.durable = true;
