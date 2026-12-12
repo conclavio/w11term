@@ -1240,6 +1240,136 @@ fn archived_search_stops_before_attached_watch_evidence() {
 }
 
 #[test]
+fn ranks_gaps_across_all_matching_log_entries_not_just_the_returned_page() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write_snapshot(
+        &root.join("ticks"),
+        "100 earlier live lines dropped\n",
+        concat!(
+            "2026-11-01T01:59:58-07:00 heartbeat 1\n",
+            "2026-11-01T01:59:59-07:00 heartbeat 2\n",
+            "unrelated output\n",
+            "2026-11-01T01:00:09-08:00 heartbeat 3\n",
+            "2026-11-01T01:00:14-08:00 heartbeat 4\n",
+            "2026-11-01T01:00:24-08:00 heartbeat 5\n",
+        ),
+    );
+    write_snapshot(
+        &root.join("other"),
+        "",
+        "2026-11-01T11:20:59Z heartbeat 6\n",
+    );
+    report(run(
+        root,
+        &[
+            "ticks",
+            "other",
+            "--archive",
+            "--group-regex",
+            "[0-9]+",
+            "--output-file",
+            "pair.w11log",
+        ],
+    ));
+    let results = report(run_verb(
+        root,
+        "search-ssh-log",
+        &[
+            "pair.w11log",
+            "--side",
+            "before",
+            "--gaps",
+            "--limit",
+            "2",
+            "--exact-message",
+            "heartbeat *",
+        ],
+    ));
+    let result = &results["result"];
+    assert_eq!(result["match_count"], 5);
+    assert_eq!(result["next_after_line"], 102);
+    assert_eq!(result["matches"].as_array().unwrap().len(), 2);
+    let gaps = &result["gaps"];
+    assert_eq!(gaps["measured"], 4);
+    let longest = gaps["longest"].as_array().unwrap();
+    assert_eq!(longest.len(), 2);
+    assert_eq!(longest[0]["elapsed_ms"], 10000);
+    assert_eq!(longest[0]["from_match"], 2);
+    assert_eq!(longest[0]["from_line"], 102);
+    assert_eq!(longest[0]["to_line"], 104);
+    assert_eq!(longest[1]["from_line"], 105);
+    assert_eq!(longest[1]["to_line"], 106);
+    for (name, time) in [
+        ("from_time", "2026-11-01T08:59:59Z"),
+        ("to_time", "2026-11-01T09:00:09Z"),
+    ] {
+        let local = DateTime::parse_from_rfc3339(time)
+            .unwrap()
+            .with_timezone(&Local);
+        assert_eq!(longest[0][name], local.to_rfc3339());
+    }
+    let window = report(run_verb(
+        root,
+        "search-ssh-log",
+        &[
+            "ticks",
+            "--gaps",
+            "--after-line",
+            "102",
+            "--before",
+            "2026-11-01T09:00:24Z",
+            "heartbeat",
+        ],
+    ));
+    let scoped = &window["result"]["gaps"];
+    assert_eq!(scoped["measured"], 1);
+    assert_eq!(scoped["longest"][0]["elapsed_ms"], 5000);
+    assert_eq!(scoped["longest"][0]["from_line"], 104);
+    assert_eq!(scoped["longest"][0]["from_match"], 1);
+}
+
+#[test]
+fn gap_search_separates_files_and_marks_uncertain_intervals() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write_snapshot(
+        &root.join("a"),
+        "",
+        &format!(
+            concat!(
+                "2026-02-01T00:00:00Z heartbeat\nheartbeat\n",
+                "2026-02-01T00:00:01Z heartbeat\n2026-02-01T00:00:00Z heartbeat\n",
+                "{}\n2026-02-01T00:05:00Z heartbeat\n2026-02-01T00:05:00.120Z heartbeat\n"
+            ),
+            "x".repeat(65537)
+        ),
+    );
+    write_snapshot(&root.join("b"), "", "2026-02-01T00:10:00Z heartbeat\n");
+    let results = report(run_verb(
+        root,
+        "search-ssh-logs",
+        &["a", "b", "--gaps", "--regex", "HEARTBEAT$"],
+    ));
+    let files = &results["result"]["files"];
+    let gaps = &files[0]["gaps"];
+    assert_eq!(gaps["measured"], 1);
+    assert_eq!(gaps["missing_timestamps"], 2);
+    assert_eq!(gaps["reversed_timestamps"], 1);
+    assert_eq!(gaps["interrupted"], 1);
+    assert_eq!(gaps["longest"][0]["elapsed_ms"], 120);
+    assert_eq!(gaps["longest"][0]["from_line"], 6);
+    assert_eq!(files[1]["gaps"]["longest"], json!([]));
+    let invalid = run_verb(
+        root,
+        "search-ssh-logs",
+        &["a", "b", "--gaps", "--timeline", "heartbeat"],
+    );
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("--gaps cannot be combined"));
+}
+
+#[test]
 fn searches_a_saved_log_offline_and_pages_by_original_line() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();

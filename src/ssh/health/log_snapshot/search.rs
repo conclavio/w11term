@@ -17,6 +17,7 @@ use std::{
 };
 
 pub mod bookmarked;
+pub mod gaps;
 pub mod timeline;
 
 #[derive(Clone, Copy, Default)]
@@ -98,6 +99,7 @@ pub struct SnapshotScan {
 
 pub struct Entry<'a> {
     pub line: usize,
+    pub oversized_before: usize,
     instant: Option<DateTime<Utc>>,
     pub bytes: &'a [u8],
     shortened: bool,
@@ -207,6 +209,7 @@ impl SnapshotScan {
             if !oversized || include_oversized {
                 return Ok(Some(Entry {
                     line,
+                    oversized_before: self.coverage.oversized_lines - usize::from(oversized),
                     instant,
                     bytes: &self.bytes,
                     shortened: oversized,

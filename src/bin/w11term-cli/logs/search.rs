@@ -15,7 +15,10 @@ use w11term::{
             archive::{Member, Side},
             comparison::message_key,
             grouping,
-            search::{FileCoverage, SnapshotScan, TimeWindow},
+            search::{
+                FileCoverage, SnapshotScan, TimeWindow,
+                gaps::{GapReport, GapTracker},
+            },
             text::{Query, TimestampFormat, log_line},
             timeline_report::{ContextBlock, MAX_CONTEXT_LINES, MAX_HITS, MAX_SOURCES},
         },
@@ -34,19 +37,21 @@ pub(crate) const VERB: &str = "search-ssh-log";
 pub(crate) const HELP: &str = concat!(
     "w11term-cli search-ssh-log FILE [--side before|after] [--regex] [--match-case] [--original-timestamps] ",
     "[--exact-message [--group-regex PATTERN | --clear-grouping]] ",
-    "[--from TIME] [--before TIME] [--after-line N] [--limit N] [--context N] [--] TEXT\n",
+    "[--from TIME] [--before TIME] [--after-line N] [--limit N] [--context N] [--gaps] [--] TEXT\n",
     "Searches a saved SSH log offline and returns JSON with original line numbers. ",
     "For a .w11log comparison, choose --side before or --side after to search an embedded log. ",
     "Use --exact-message with a comparison row's message to find its original entries, using saved grouping by default. ",
     "The result limit defaults to 50 and accepts 1 through 200. ",
     "Use --context with 1 through 20 lines on each side of a match. ",
+    "Use --gaps to rank the longest intervals between consecutive matching lines. ",
     "--from is inclusive, --before is exclusive, and an omitted offset uses Windows local time."
 );
 pub(crate) const BATCH_VERB: &str = "search-ssh-logs";
 pub(crate) const BATCH_HELP: &str = concat!(
     "w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] ",
-    "[--from TIME] [--before TIME] [--limit N] [--context N] [--timeline [--after-entry TOKEN] [--output-file PATH]] [--] TEXT\n",
+    "[--from TIME] [--before TIME] [--limit N] [--context N] [--gaps | --timeline [--after-entry TOKEN] [--output-file PATH]] [--] TEXT\n",
     "Searches up to 32 saved SSH logs offline and reports each file's matches or error in input order. ",
+    "Use --gaps for an independent gap ranking in each log. ",
     "With --timeline, the limit applies to the merged chronological result. ",
     "Use --output-file PATH with --timeline to save a reopenable report. ",
     "--from is inclusive, --before is exclusive, and an omitted offset uses Windows local time."
@@ -64,6 +69,7 @@ struct Options {
     after_line: usize,
     limit: usize,
     context_lines: Option<usize>,
+    gaps: bool,
     timeline: bool,
     after_entry: Option<timeline::Key>,
     output_file: Option<PathBuf>,
@@ -89,6 +95,7 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
         after_line: 0,
         limit: DEFAULT_LIMIT,
         context_lines: None,
+        gaps: false,
         timeline: false,
         after_entry: None,
         output_file: None,
@@ -105,6 +112,7 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
                 .with_context(|| format!("{flag} requires a positive integer"))
         };
         match flag.as_str() {
+            "--gaps" => options.gaps = true,
             "--exact-message" if verb == VERB => options.exact_message = true,
             "--group-regex" if verb == VERB => {
                 let pattern = flags
@@ -190,6 +198,10 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
     );
     options.window.validate()?;
     ensure!(
+        !options.timeline || !options.gaps,
+        "--gaps cannot be combined with --timeline"
+    );
+    ensure!(
         options.timeline || options.after_entry.is_none(),
         "--after-entry requires --timeline"
     );
@@ -209,6 +221,8 @@ struct SearchReport {
     #[serde(flatten)]
     coverage: FileCoverage,
     match_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gaps: Option<GapReport>,
     next_after_line: Option<usize>,
     matches: Vec<Match>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -391,6 +405,8 @@ fn search_file(path: &Path, options: &Options, pattern: &SearchPattern) -> Resul
         .transpose()?;
     let mut match_count = 0;
     let mut matches = Vec::with_capacity(options.limit);
+    let mut gaps = options.gaps.then(|| GapTracker::new(options.limit));
+    let mut skipped = 0;
     while let Some(entry) = scan.next_entry()? {
         if entry.line <= options.after_line {
             continue;
@@ -410,6 +426,13 @@ fn search_file(path: &Path, options: &Options, pattern: &SearchPattern) -> Resul
             continue;
         }
         match_count += 1;
+        if let Some(tracker) = &mut gaps {
+            if entry.oversized_before != skipped {
+                tracker.interrupt();
+                skipped = entry.oversized_before;
+            }
+            tracker.record(entry.line, entry.bytes);
+        }
         if matches.len() < options.limit {
             matches.push(Match {
                 line: entry.line,
@@ -433,6 +456,7 @@ fn search_file(path: &Path, options: &Options, pattern: &SearchPattern) -> Resul
         archive,
         coverage: scan.into_coverage(),
         match_count,
+        gaps: gaps.map(GapTracker::finish),
         next_after_line,
         matches,
         context,

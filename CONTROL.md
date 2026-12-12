@@ -2425,6 +2425,22 @@ Use an inclusive `--from TIME`, an exclusive `--before TIME`, or both to limit m
 
 With either bound, the per-file result includes `time_window`. Its `from` and `before` fields give the resolved bounds in Windows local time, with `null` at an open end. `lines_in_window` and `untimestamped_lines` describe the full retained capture, including any oversized lines. The match count and cursor still apply to searchable lines after the cursor within the window.
 
+#### Find gaps between matching entries
+
+Use `--gaps` with `search-ssh-log` or `search-ssh-logs` to rank intervals in file order. For example, look for the longest pauses between heartbeats and open the entry where the longest pause ended.
+
+```powershell
+$log = 'service.txt'
+$report = w11term-cli search-ssh-log $log --gaps --limit 5 'heartbeat' | ConvertFrom-Json
+$gaps = $report.result.gaps.longest
+$gaps | Format-Table from_line, to_line, from_time, to_time, elapsed_ms
+if ($gaps.Count) { w11term --open-health-log $log --line $gaps[0].to_line }
+```
+
+The optional `gaps` section covers **all** matches in the search scope, including those beyond the returned page. `--limit` bounds both the normal match list and the separate `longest` ranking. `--after-line` starts a new scope. Each gap includes the one-based `from_match` within that scope, both original line numbers, both timestamps in the Windows time zone and the elapsed whole milliseconds. Ties favor the earlier pair. The regular match rows, context and cursor stay in file order.
+
+`measured` counts usable intervals. The search counts intervals containing a skipped oversized line as `interrupted`, intervals with an untimed endpoint as `missing_timestamps` and those where the second time is earlier as `reversed_timestamps`, in that order of precedence. These intervals never enter the ranking. Other messages between matches can still occur during a gap. A batch search ranks each file separately. The chronological `--timeline` mode cannot be combined with `--gaps`.
+
 #### Exchange saved SSH log bookmarks
 
 The bookmark commands work offline and share the Windows viewer's local bookmark store. Share a `.w11bookmarks` file alongside the saved log.
