@@ -263,6 +263,8 @@ if ($screen.result.text -notmatch 'fps=') { throw 'HUD missing' }
 $found = & $ctl --pid 12345 find-text --all-panes 'connection reset' | ConvertFrom-Json
 $found.result.panes | Where-Object { !$_.error -and $_.count -gt 0 }
 & $ctl --pid 12345 find-text --all-panes --regex --match-case 'ERROR\s+[0-9]+'
+$hits = & $ctl --pid 12345 find-text --pane $pane --regex --occurrence 2 'task-[0-9]+' | ConvertFrom-Json
+$hits.result.panes[0].occurrence.match
 
 & $ctl --pid 12345 screenshot --pane $pane .\frame.png
 & $ctl --pid 12345 save-text --pane $pane .\shell-transcript.txt
@@ -1025,6 +1027,8 @@ Direct pipe clients use these JSON requests.
 `find-text` searches each selected pane’s retained scrollback and visible screen once. Use `--pane ID` for one pane or `--all-panes` for every pane in the process, across all its windows. The default is a case-insensitive Unicode literal. Use `--regex` for Rust regex syntax and `--match-case` to select case-sensitive matching. Both modes join soft wraps and stop at hard line breaks. Patterns can be up to 4,096 UTF-8 bytes. Use `--` before a pattern beginning with two hyphens. An alternate-screen pane searches its current screen.
 
 The JSON `panes` array is sorted by pane ID. Each row includes `pane`, `tab_id`, `window_id`, `count`, `truncated`, and `first`. A match includes a plain-text `excerpt`, a stable buffer `row` and a zero-based cell `column`. An empty result has a count of zero and `first: null`. A count of 10,000 with `truncated: true` means there are additional matches. The coordinates describe the buffer at search time and can go stale after output, resize or reconnection.
+
+Use `--occurrence N` (JSON `occurrence`, 1 through 10,000) to request a specific match in each pane. Matches are numbered from the oldest retained text toward the bottom of the screen. The same scan returns `first`, `count` and an additional `occurrence` object with `number`, `row`, `column`, `excerpt` and `match`. The `match` field preserves the original spelling and omits the surrounding context. It is null if the match itself exceeds the 16 KiB preview limit. If a pane has fewer than N matches, `occurrence` is null. Without the option the original response shape is unchanged.
 
 Successful regex rows also include `incomplete`. It is true when the scan skipped a logical line larger than 64 KiB. An invalid pattern fails the entire request before any panes are searched.
 

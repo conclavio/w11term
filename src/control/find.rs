@@ -13,6 +13,7 @@ impl Registry {
         all_panes: bool,
         regex: bool,
         match_case: bool,
+        occurrence: Option<usize>,
     ) -> Result<Value> {
         ensure!(
             all_panes != pane.is_some(),
@@ -24,8 +25,11 @@ impl Registry {
             "search text exceeds {} UTF-8 bytes",
             crate::search::MAX_QUERY_BYTES
         );
-        let query = PaneSearchQuery::new(pattern, match_case, regex)
+        let mut query = PaneSearchQuery::new(pattern, match_case, regex)
             .map_err(|error| anyhow::anyhow!("invalid regular expression: {error}"))?;
+        if let Some(number) = occurrence {
+            query = query.with_occurrence(number).map_err(anyhow::Error::msg)?;
+        }
         // A move between windows keeps the session sender and its pane ID.
         // Report the window and tab at the instant the search was requested.
         let mut targets = self.listing();
@@ -48,7 +52,8 @@ impl Registry {
                     deadline
                 };
                 workers.spawn(async move {
-                    let result = search_pane(&target, query, regex, pane_deadline).await;
+                    let result =
+                        search_pane(&target, query, regex, occurrence, pane_deadline).await;
                     (window_id, target, result)
                 });
             }
@@ -74,6 +79,7 @@ async fn search_pane(
     target: &Pane,
     query: PaneSearchQuery,
     regex: bool,
+    occurrence: Option<usize>,
     deadline: Instant,
 ) -> Result<Value> {
     ensure!(Instant::now() < deadline, "scrollback search timed out");
@@ -98,6 +104,16 @@ async fn search_pane(
         json!({"count": preview.total, "truncated": preview.truncated, "first": first});
     if regex {
         result["incomplete"] = preview.incomplete.into();
+    }
+    if let Some(number) = occurrence {
+        result["occurrence"] = match preview.occurrence {
+            Some((excerpt, anchor)) => {
+                let start = anchor.start();
+                let text = anchor.excerpt_match().and_then(|span| excerpt.get(span));
+                json!({"number":number, "row":start.row, "column":start.col, "excerpt":excerpt, "match":text})
+            }
+            None => Value::Null,
+        };
     }
     Ok(result)
 }

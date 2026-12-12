@@ -12,6 +12,8 @@ pub struct PaneSearchPreview {
     pub incomplete: bool,
     pub updating: bool,
     pub first: Option<(String, PaneSearchAnchor)>,
+    /// Additional occurrence requested by the control pipe, if any.
+    pub occurrence: Option<(String, PaneSearchAnchor)>,
 }
 
 #[derive(Clone, Debug)]
@@ -19,6 +21,7 @@ pub struct PaneSearchQuery {
     text: String,
     sensitive: bool,
     pattern: Option<Regex>,
+    occurrence: Option<usize>,
 }
 
 impl PaneSearchQuery {
@@ -31,11 +34,18 @@ impl PaneSearchQuery {
             text,
             sensitive,
             pattern,
+            occurrence: None,
         })
     }
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub(crate) fn with_occurrence(mut self, number: usize) -> Result<Self, String> {
+        super::validate_occurrence(number)?;
+        self.occurrence = Some(number - 1);
+        Ok(self)
     }
 }
 
@@ -45,6 +55,7 @@ impl From<String> for PaneSearchQuery {
             text,
             sensitive: false,
             pattern: None,
+            occurrence: None,
         }
     }
 }
@@ -178,11 +189,24 @@ impl PaneSearchPreview {
             preview.updating = true;
             return preview;
         }
-        let mut hits = PreviewHits::default();
+        // Capture both coordinates during the same scan. New terminal
+        // output cannot change the numbering between count and lookup.
+        let mut hits = PreviewHits {
+            extra_index: query.occurrence,
+            ..Default::default()
+        };
         (preview.truncated, preview.incomplete) = hits.collect(terminal, &query, &cancelled);
         preview.total = hits.total;
         if !cancelled() {
+            if let Some((index, matched)) = hits.extra.take() {
+                preview.occurrence =
+                    PreviewHits::render(terminal, origin, query.clone(), index, matched);
+            }
+            let want_first = query.occurrence == Some(0);
             preview.first = hits.excerpt(terminal, origin, query);
+            if want_first {
+                preview.occurrence = preview.first.clone();
+            }
         }
         preview
     }
@@ -193,6 +217,8 @@ struct PreviewHits {
     total: usize,
     wanted: usize,
     matched: Option<Match>,
+    extra_index: Option<usize>,
+    extra: Option<(usize, Match)>,
     verify: Option<(usize, Match)>,
 }
 
@@ -237,6 +263,8 @@ impl PreviewHits {
         }
         if self.total == self.wanted {
             self.matched = Match::from_cells(cells);
+        } else if self.extra_index == Some(self.total) {
+            self.extra = Match::from_cells(cells).map(|hit| (self.total, hit));
         } else if let Some((index, expected)) = &self.verify
             && *index == self.total
         {
@@ -255,7 +283,16 @@ impl PreviewHits {
         origin: &Arc<()>,
         query: PaneSearchQuery,
     ) -> Option<(String, PaneSearchAnchor)> {
-        let matched = self.matched?;
+        Self::render(terminal, origin, query, self.wanted, self.matched?)
+    }
+
+    fn render(
+        terminal: &Terminal,
+        origin: &Arc<()>,
+        query: PaneSearchQuery,
+        index: usize,
+        matched: Match,
+    ) -> Option<(String, PaneSearchAnchor)> {
         let mut revisions = Vec::with_capacity(matched.spans.len());
         let rows = hit_rows(terminal, &matched)?.inspect(|line| {
             revisions.push(line.current_seqno());
@@ -270,7 +307,7 @@ impl PreviewHits {
                 cols: screen.physical_cols,
                 rows: screen.physical_rows,
                 alternate: terminal.is_alt_screen_active(),
-                index: self.wanted,
+                index,
                 excerpt_match,
                 matched,
                 revisions,
@@ -562,10 +599,16 @@ mod tests {
         assert_eq!(exact.total, LIMIT);
         assert!(!exact.truncated);
         term.advance_bytes("z");
-        let capped = scan(&term, &id, "z");
+        let query = PaneSearchQuery::from("z").with_occurrence(LIMIT).unwrap();
+        let capped = PaneSearchPreview::scan(&term, &id, query, || false);
         assert_eq!(capped.total, LIMIT);
         assert!(capped.truncated && !capped.updating);
-        assert!(capped.first.unwrap().0.len() < 100);
+        let (first, start) = capped.first.unwrap();
+        assert!(first.len() < 100);
+        let (excerpt, last) = capped.occurrence.unwrap();
+        assert_eq!(last.index(), LIMIT - 1);
+        assert!(last.start().row > start.start().row);
+        assert_eq!(&excerpt[last.excerpt_match().unwrap()], "z");
         let long = "z".repeat(MAX_QUERY_BYTES);
         assert!(scan(&term, &id, &long).first.unwrap().0.contains(&long));
         assert!(scan(&term, &id, &(long + "z")).first.is_none());

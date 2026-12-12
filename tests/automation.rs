@@ -101,6 +101,7 @@ async fn scrollback_search_reports_every_window_and_distinguishes_an_unavailable
         pattern: "missing".into(),
         pane,
         all_panes,
+        occurrence: None,
         regex: false,
         match_case: false,
     };
@@ -184,6 +185,7 @@ async fn scrollback_regex_is_case_configurable_and_reports_incomplete_results() 
                 pane: Some(1),
                 all_panes: false,
                 pattern: pattern.into(),
+                occurrence: None,
                 regex,
                 match_case,
             },
@@ -193,6 +195,45 @@ async fn scrollback_regex_is_case_configurable_and_reports_incomplete_results() 
     let insensitive = find(r"App-\d+", true, false).await.unwrap();
     assert_eq!(insensitive["panes"][0]["count"], 2);
     assert_eq!(insensitive["panes"][0]["incomplete"], true);
+    assert!(insensitive["panes"][0].get("occurrence").is_none());
+    for (number, expected) in [
+        (1, Some("App-78")),
+        (2, Some("app-79")),
+        (3, None),
+        (0, None),
+        (10_001, None),
+    ] {
+        let result = registry
+            .execute(
+                Request::FindText {
+                    pane: Some(1),
+                    all_panes: false,
+                    pattern: r"App-\d+".into(),
+                    occurrence: Some(number),
+                    regex: true,
+                    match_case: false,
+                },
+                capture.clone(),
+            )
+            .await;
+        if number == 0 || number > 10_000 {
+            assert!(result.unwrap_err().to_string().contains("occurrence"));
+            continue;
+        }
+        let result = result.unwrap();
+        let row = &result["panes"][0];
+        assert_eq!(row["first"], insensitive["panes"][0]["first"]);
+        assert_eq!(row["count"], 2);
+        assert_eq!(row["incomplete"], true);
+        if let Some(text) = expected {
+            assert_eq!(row["occurrence"]["number"], number);
+            assert_eq!(row["occurrence"]["match"], text);
+            assert_eq!(row["occurrence"]["excerpt"], text);
+            assert_eq!(row["occurrence"]["column"], 0);
+        } else {
+            assert!(row.get("occurrence").unwrap().is_null());
+        }
+    }
     let sensitive = find(r"App-\d+", true, true).await.unwrap();
     assert_eq!(sensitive["panes"][0]["count"], 1);
     assert_eq!(sensitive["panes"][0]["first"]["excerpt"], "App-78");
