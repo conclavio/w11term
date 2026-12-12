@@ -18,7 +18,9 @@ use w11term::{
 
 const POLL_MS: u32 = 1500;
 
+mod navigation;
 mod pause;
+use navigation::{History, Location, Travel};
 
 #[derive(Clone)]
 pub enum Action {
@@ -48,6 +50,8 @@ pub enum Action {
     PreviousPage,
     NextPage,
     LastPage,
+    Back,
+    Forward,
     SetFollow(bool),
     TogglePause(Arc<()>),
     Poll,
@@ -88,6 +92,7 @@ pub(super) struct Document {
     follow_capture_cancel: Option<TransferCancel>,
     page: Option<Arc<Page>>,
     opening_line: Option<NonZeroUsize>,
+    history: History,
     line_input: String,
     time_input: String,
     selected_line: Option<usize>,
@@ -140,6 +145,7 @@ impl Document {
                 snapshot: None,
                 page: None,
                 opening_line,
+                history: History::default(),
                 line_input: opening_line.map(|n| n.to_string()).unwrap_or_default(),
                 time_input: String::new(),
                 selected_line: None,
@@ -465,6 +471,7 @@ impl Document {
                     TimestampFormat::Server
                 };
                 self.active_query = None;
+                self.history.new_search();
                 self.clear_match_list();
                 self.status = None;
                 if let Some(page) = &mut self.page {
@@ -487,6 +494,7 @@ impl Document {
             {
                 if enabled {
                     self.pause.clear();
+                    self.history = History::default();
                     self.following = true;
                     self.jump_pending = true;
                     self.clear_match_list();
@@ -529,7 +537,14 @@ impl Document {
             Action::Read(result) => {
                 self.working = false;
                 self.status = match result {
-                    Ok(Some(ReadPage { page, target })) => {
+                    Ok(Some(ReadPage {
+                        page,
+                        target,
+                        from,
+                        travel,
+                    })) => {
+                        let destination = self.history.location(&page, target);
+                        self.history.commit(from, travel, destination);
                         let status = target
                             .map(|line| format!("Showing line {}", line + 1))
                             .or_else(|| {
@@ -587,7 +602,20 @@ impl Document {
                 };
                 let index = snapshot.index.clone();
                 let position = page.matched.unwrap_or(page.first);
+                let from = self.history.location(page, self.selected_line);
+                let travel = match action {
+                    Action::Back => Travel::Back,
+                    Action::Forward => Travel::Forward,
+                    _ => Travel::Visit,
+                };
                 let operation = match action {
+                    Action::Back | Action::Forward if !self.show_match_list && !self.following => {
+                        let active = self.active_query.as_ref().filter(|q| *q == &self.query);
+                        let Some(read) = self.history.destination(travel, active) else {
+                            return;
+                        };
+                        read
+                    }
                     Action::FirstPage => Read::Page(0),
                     Action::PreviousPage => Read::Page(page.first.saturating_sub(PAGE_LINES)),
                     Action::NextPage => Read::Page(page.first.saturating_add(PAGE_LINES)),
@@ -619,6 +647,9 @@ impl Document {
                     }
                     Action::Find { previous } if !self.query.text.is_empty() => {
                         let query = self.query.clone();
+                        if self.active_query.as_ref() != Some(&query) {
+                            self.history.new_search();
+                        }
                         self.active_query = Some(query.clone());
                         self.clear_match_list();
                         if let Some(page) = &mut self.page {
@@ -659,7 +690,7 @@ impl Document {
                     }
                     _ => return,
                 };
-                self.read(operation, index, request);
+                self.read(operation, index, request, from, travel);
             }
         }
         self.view.take();
@@ -675,20 +706,33 @@ impl Document {
         }
     }
 
-    fn read(&mut self, operation: Read, index: Arc<Mutex<Index>>, request: Request<'_>) {
+    fn read(
+        &mut self,
+        operation: Read,
+        index: Arc<Mutex<Index>>,
+        request: Request<'_>,
+        from: Location,
+        travel: Travel,
+    ) {
         let timestamps = self.timestamps;
         self.pause_follow();
         self.working = true;
         self.status = Some(
             match operation {
-                Read::Page(_) | Read::Line(_) | Read::Matched(..) => "Reading page…",
+                Read::Page(_) | Read::Line(_) | Read::Matched(..) | Read::RevisitMatch(..) => {
+                    "Reading page…"
+                }
                 Read::AtTime(..) => "Looking up log timestamp…",
                 Read::Find(..) => "Searching whole snapshot…",
             }
             .into(),
         );
         request.spawn(
-            move |cancel| Action::Read(report(operation.run(&index, timestamps, cancel))),
+            move |cancel| {
+                Action::Read(report(
+                    operation.run(&index, timestamps, cancel, from, travel),
+                ))
+            },
             rejected_read(),
         );
     }
@@ -780,7 +824,12 @@ impl Document {
                 let dispatch =
                     move |action| Message::Files(FileAction::Log(pane, generation, serial, action));
                 let button = |label: &'static str, enabled, action: Action| {
-                    Button::new()
+                    let button = match action {
+                        Action::Back => Button::new().automation_name("Back in log"),
+                        Action::Forward => Button::new().automation_name("Forward in log"),
+                        _ => Button::new(),
+                    };
+                    button
                         .is_enabled(enabled)
                         .on_click(context.callback(move |_| dispatch(action.clone())))
                         .content(label)
@@ -996,10 +1045,40 @@ impl Document {
                                     .orientation(Orientation::Horizontal)
                                     .spacing(6.0)
                                     .children((
-                                        button("First page", previous, Action::FirstPage),
-                                        button("Previous page", previous, Action::PreviousPage),
-                                        button("Next page", next, Action::NextPage),
-                                        button("Last page", next, Action::LastPage),
+                                        button(
+                                            "Back",
+                                            ready && self.history.can_back(),
+                                            Action::Back,
+                                        ),
+                                        button(
+                                            "Forward",
+                                            ready && self.history.can_forward(),
+                                            Action::Forward,
+                                        ),
+                                        icon_button(
+                                            "First page",
+                                            "\u{e892}",
+                                            previous,
+                                            Action::FirstPage,
+                                        ),
+                                        icon_button(
+                                            "Previous page",
+                                            "\u{e76b}",
+                                            previous,
+                                            Action::PreviousPage,
+                                        ),
+                                        icon_button(
+                                            "Next page",
+                                            "\u{e76c}",
+                                            next,
+                                            Action::NextPage,
+                                        ),
+                                        icon_button(
+                                            "Last page",
+                                            "\u{e893}",
+                                            next,
+                                            Action::LastPage,
+                                        ),
                                     )),
                             ),
                         ]);
@@ -1340,6 +1419,7 @@ enum Read {
     Line(usize),
     AtTime(DateTime<Utc>, u64),
     Matched(usize, regex::Regex),
+    RevisitMatch(usize, Query),
     Find(Query, Direction, usize),
 }
 
@@ -1347,6 +1427,8 @@ enum Read {
 pub struct ReadPage {
     page: Arc<Page>,
     target: Option<usize>,
+    from: Location,
+    travel: Travel,
 }
 
 impl Read {
@@ -1355,6 +1437,8 @@ impl Read {
         index: &Mutex<Index>,
         timestamps: TimestampFormat,
         cancel: &TransferCancel,
+        from: Location,
+        travel: Travel,
     ) -> Result<Option<ReadPage>> {
         let index = index.lock().map_err(|_| anyhow!("Log index unavailable"))?;
         let (page, target) = match self {
@@ -1372,6 +1456,10 @@ impl Read {
                 index.matched_page(line, &pattern, timestamps, cancel)?,
                 None,
             ),
+            Self::RevisitMatch(line, query) => (
+                index.matched_page(line, &query.compile()?, timestamps, cancel)?,
+                None,
+            ),
             Self::Find(query, direction, line) => {
                 let pattern = query.compile()?;
                 let Some(hit) = index.find(&pattern, direction, line, timestamps, cancel)? else {
@@ -1386,6 +1474,8 @@ impl Read {
         Ok(Some(ReadPage {
             page: Arc::new(page),
             target,
+            from,
+            travel,
         }))
     }
 }
@@ -1590,7 +1680,13 @@ mod tests {
         assert!(capture.is_cancelled());
         let snapshot = document.snapshot.as_ref().unwrap();
         let read = Read::Page(0)
-            .run(&snapshot.index, document.timestamps, &preview_cancel)?
+            .run(
+                &snapshot.index,
+                document.timestamps,
+                &preview_cancel,
+                Location::Page(0),
+                Travel::Visit,
+            )?
             .unwrap();
         assert_eq!(read.page.lines, ["ready"]);
 

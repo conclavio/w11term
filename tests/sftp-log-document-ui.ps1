@@ -244,6 +244,11 @@ try {
     Go-ToLine 5000
     $null = Wait-Until 'the exact middle line opens directly' { Find-Element 'Showing line 5000' }
     Wait-Log 'heartbeat number 5000'
+    Click 'Back in log'
+    $null = Wait-Until 'go back to the original timestamp jump' { Find-Element 'Showing line 9999' }
+    Wait-Log 'late marker'
+    Click 'Forward in log'
+    $null = Wait-Until 'go forward to the exact line selection' { Find-Element 'Showing line 5000' }
     Go-ToLine 10001
     $null = Wait-Until 'a line outside the capture reports the available numbers' {
         Find-Element 'Enter a line number from 1 to 10000.'
@@ -365,6 +370,14 @@ try {
     Wait-Log 'end-of-log'
     Click 'First page'
     Wait-Log 'early marker'
+    Click 'Back in log'
+    Wait-Log 'end-of-log'
+    Click 'First page'
+    Wait-Log 'early marker'
+    $null = Wait-Until 'a new page replaces the forward branch' {
+        $next = Find-Element 'Forward in log' $button
+        $next -and !$next.Current.IsEnabled
+    }
     $notice = 'New log output (' + $utf8.GetByteCount($delta) + ' bytes). Follow to see it.'
     $null = Wait-Until 'paused log notices new bytes' { Find-Element $notice }
     Wait-Log 'early marker'
@@ -401,6 +414,11 @@ try {
     Click 'Back to log'
     Click 'Follow log'
     Wait-Log ((Shown-Time $summer) + ' live append 26')
+    $null = Wait-Until 'following a new capture clears paused navigation history' {
+        $back = Find-Element 'Back in log' $button
+        $forward = Find-Element 'Forward in log' $button
+        $back -and $forward -and !$back.Current.IsEnabled -and !$forward.Current.IsEnabled
+    }
     $null = Wait-Until 'the last line was brought into the viewport' {
         $field = Find-Element 'Log lines'
         if ($field) {
@@ -480,6 +498,11 @@ try {
     }
     Click 'Previous match'
     $null = Wait-Until 'navigate away from the long entry' { Find-Element 'Match on line 1' }
+    Click 'Back in log'
+    Wait-Log 'same size late marker'
+    $null = Wait-Until 'restore the search hit and its context' { Find-Element 'Match on line 2' }
+    Click 'Forward in log'
+    $null = Wait-Until 'return to the earlier match' { Find-Element 'Match on line 1' }
     Click 'Next match'
     Wait-Log 'same size late marker'
     Click 'Show matches'

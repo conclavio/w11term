@@ -790,6 +790,8 @@ Choose **Show matches** to browse the captured file's matching lines. Expand **L
 
 Type a line number next to the displayed range and press **Enter** or choose **Go to line** to highlight that line. An out-of-range number leaves the current page visible and reports the available range. Like paging or searching, jumping to a line pauses follow.
 
+Use **Back** and **Forward** beside the page arrows to revisit up to 32 positions in the open SFTP log. Jumps by line, time, page or match share one history. A new jump after going back replaces the forward path. If you change searches, a previous match reopens as a selected line. Resuming follow clears the history so an old position cannot lead into a rotated file.
+
 Type an incident time and press **Enter** or choose **Go to time** to highlight the earliest captured timestamp at or after that instant. Use a Windows-local time such as `2026-06-30 17:05` or include a UTC offset to distinguish repeated local times. The jump searches the captured text and pauses follow.
 
 Choose **Copy log entry** when a line is highlighted to copy the SSH endpoint, remote path, original line number, and displayed entry as plain text.
