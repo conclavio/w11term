@@ -116,7 +116,7 @@ try {
     $null = Invoke-Control @('wait-for-text', '--pane', [string]$opened.pane, '--timeout', '5', 'Loopback SSH echo')
     $listing = Invoke-Control @('list')
     if ($listing.sessions.Count -ne 3 -or -not $listing.sessions[1].active) { throw 'open changed active tab' }
-    $history = "search-archive this SSH line`r" + ("filler`r" * 45) + 'search-fixture-finished'
+    $history = "search-archive this SSH line`rfirst task-71`rsecond TASK-84`r" + ("filler`r" * 45) + 'search-fixture-finished'
     $null = Invoke-Control @('send-text', '--pane', '1', '--no-paste', '--base64', [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($history)))
     $liveSearch = Invoke-Control @('wait-for-text', '--pane', '1', '--timeout', '5', 'search-fixture-finished')
     if ($liveSearch.text.Contains('search-archive')) { throw 'Scrollback search fixture still fits on screen' }
@@ -137,6 +137,17 @@ try {
     $sensitive = Invoke-Control @('find-text', '--pane', '1', '--match-case', 'SEARCH-ARCHIVE')
     $both = Invoke-Control @('find-text', '--pane', '1', '--regex', '--match-case', 'search-archive\s+this SSH line')
     if ($sensitive.panes[0].count -ne 0 -or $both.panes[0].count -ne 1) { throw 'find-text case mode failed' }
+    $numbered = Invoke-Control @('find-text','--all-panes','--occurrence','2','--regex','task-[0-9]+')
+    $originHit = $numbered.panes | Where-Object pane -eq 1
+    $second = $originHit.occurrence
+    if ($originHit.count -ne 2 -or $originHit.first.excerpt -cnotmatch 'first task-71' -or
+        $second.number -ne 2 -or $second.match -cne 'TASK-84' -or $second.excerpt -cnotmatch 'second TASK-84' -or
+        $second.row -le $originHit.first.row -or $second.column -ne 7 -or
+        @($numbered.panes | Where-Object { $null -ne $_.occurrence }).Count -ne 1) {
+        throw "Wrong numbered SSH match: $($numbered | ConvertTo-Json -Depth 5)"
+    }
+    $literal = Invoke-Control @('find-text','--pane','1','--occurrence','2','task-')
+    if ($literal.panes[0].occurrence.match -cne 'TASK-') { throw 'Literal hit lost the original spelling' }
     $badRegex = & $ctl --pid $terminal.Id find-text --all-panes --regex '[' | ConvertFrom-Json
     if ($LASTEXITCODE -ne 1 -or $badRegex.ok -or $badRegex.error -notmatch 'invalid regular expression') {
         throw 'find-text invalid regex should fail with JSON'

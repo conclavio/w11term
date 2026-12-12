@@ -3274,7 +3274,7 @@ mod tests {
             serde_json::json!({"verb":"find-text","pane":7,"all_panes":false,"pattern":"--Some Text"})
         );
         assert!(
-            matches!(request, Request::FindText { pattern, pane: Some(7), all_panes: false, regex: false, match_case: false } if pattern == "--Some Text")
+            matches!(request, Request::FindText { pattern, pane: Some(7), all_panes: false, regex: false, match_case: false, occurrence: None } if pattern == "--Some Text")
         );
         assert!(matches!(
             parse_args(&["find-text", "--all-panes", "  x "]).unwrap().1,
@@ -3282,13 +3282,31 @@ mod tests {
         ));
         assert!(matches!(
             parse_args(&["find-text", "--all-panes", "--match-case", "--regex", "--", "--Err[0-9]+"]).unwrap().1,
-            Request::FindText { pattern, pane: None, all_panes: true, regex: true, match_case: true } if pattern == "--Err[0-9]+"
+            Request::FindText { pattern, pane: None, all_panes: true, regex: true, match_case: true, occurrence: None } if pattern == "--Err[0-9]+"
+        ));
+        assert!(matches!(
+            parse_args(&["find-text","--all-panes","--occurrence","10000","--regex","--","--occurrence"]).unwrap().1,
+            Request::FindText { pattern, all_panes: true, occurrence: Some(10_000), regex: true, .. } if pattern == "--occurrence"
         ));
         for args in [
             &["find-text", "x"][..],
             &["find-text", "--pane", "7", "--all-panes", "x"],
             &["find-text", "--all-panes", ""],
             &["find-text", "--all-panes", "--regex"],
+            &["find-text", "--all-panes", "--occurrence", "0", "x"],
+            &["find-text", "--all-panes", "--occurrence", "10001", "x"],
+            &["find-text", "--pane", "7", "--occurrence", "-1", "x"],
+            &[
+                "find-text",
+                "--pane",
+                "7",
+                "--occurrence",
+                "1",
+                "--occurrence",
+                "2",
+                "x",
+            ],
+            &["wait-for-text", "--pane", "7", "--occurrence", "1", "x"],
             &["wait-for-text", "--pane", "7", "--match-case", "x"],
         ] {
             assert!(parse_args(args).is_err(), "{args:?}");

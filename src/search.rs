@@ -15,6 +15,15 @@ pub const MAX_QUERY_BYTES: usize = 4096;
 // at least one byte, so this bound also limits the coordinate map.
 const MAX_REGEX_LINE_BYTES: usize = 64 * 1024;
 
+/// Validate a one-based occurrence number for a retained search result.
+pub fn validate_occurrence(number: usize) -> Result<(), String> {
+    if (1..=LIMIT).contains(&number) {
+        Ok(())
+    } else {
+        Err(format!("occurrence must be between 1 and {LIMIT}"))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Match {
     pub spans: Vec<(Point, usize)>,
