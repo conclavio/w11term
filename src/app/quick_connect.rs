@@ -23,11 +23,32 @@ pub(super) struct Draft {
     recent_callback: OnceCell<Callback<String>>,
 }
 
+impl Draft {
+    // Copy the editable fields before resolving keys or preparing a connection.
+    // The user can still complete authentication in the full editor.
+    fn new_profile(&self) -> anyhow::Result<ProfileDraft> {
+        let address = SshOptions::from_destination(&self.destination)?;
+        Ok(ProfileDraft {
+            host: address.host,
+            user: address.user,
+            port: address.port.to_string(),
+            remote_starting_directory: self.directory.clone(),
+            authentication: self.authentication,
+            identity: self.identity.clone(),
+            certificate: self.certificate.clone(),
+            agent_fingerprint: self.agent_fingerprint.clone(),
+            agent_pipe: self.agent_pipe.clone(),
+            ..Default::default()
+        })
+    }
+}
+
 struct FormActions {
     address: Callback<String>,
     directory: Callback<String>,
     authentication: Callback<Option<usize>>,
     review: Callback<()>,
+    profile: Callback<()>,
     connect: Callback<()>,
 }
 
@@ -43,6 +64,7 @@ pub enum Action {
     Certificate(TabId, String),
     AgentFingerprint(TabId, String),
     AgentPipe(TabId, String),
+    NewProfile(TabId),
     Connect(TabId),
 }
 
@@ -182,6 +204,7 @@ impl TerminalApp {
             | Action::Certificate(id, _)
             | Action::AgentFingerprint(id, _)
             | Action::AgentPipe(id, _)
+            | Action::NewProfile(id)
             | Action::Connect(id) => *id,
         };
         let active = self.tabs.active_id() == Some(id);
@@ -252,6 +275,20 @@ impl TerminalApp {
             Action::AgentPipe(_, value) if draft.agent_pipe != value => {
                 draft.agent_pipe = value;
                 draft.error = None;
+            }
+            Action::NewProfile(_) if active && !SshCommand::recognizes(&draft.destination) => {
+                match draft.new_profile() {
+                    Ok(profile) => {
+                        draft.error = None;
+                        self.tabs.insert(AppTab {
+                            label: "New Profile".into(),
+                            page: Page::NewProfile(Box::new(profile)),
+                        });
+                        self.sync_selection(context);
+                        self.activate(context);
+                    }
+                    Err(error) => draft.error = Some(format!("{error:#}")),
+                }
             }
             Action::Connect(_) if active && !SshCommand::recognizes(&draft.destination) => {
                 let result =
@@ -325,9 +362,11 @@ pub(super) fn view(
         authentication: context
             .callback(move |value| Message::QuickConnect(Action::Authentication(id, value))),
         review: context.callback(move |_| Message::QuickConnect(Action::ReviewSshCommand(id))),
+        profile: context.callback(move |_| Message::QuickConnect(Action::NewProfile(id))),
         connect: context.callback(move |_| Message::QuickConnect(Action::Connect(id))),
     });
     let has_command = SshCommand::recognizes(&draft.destination);
+    let has_address = !has_command && !draft.destination.trim().is_empty();
     let review = if has_command {
         Button::new()
             .on_click(actions.review.clone())
@@ -485,9 +524,16 @@ pub(super) fn view(
             .children((
                 Button::new()
                     .style(ButtonStyle::Accent)
-                    .is_enabled(!has_command && !draft.destination.trim().is_empty())
+                    .is_enabled(has_address)
                     .on_click(actions.connect.clone())
                     .content("Connect"),
+                Button::new()
+                    .is_enabled(has_address)
+                    .on_click(actions.profile.clone())
+                    .content(NEW_PROFILE)
+                    .tooltip_with(title_tools::below(
+                        "Copy these details into a new SSH profile",
+                    )),
                 Button::new()
                     .on_click(context.callback(move |_| Message::CloseTab(id.to_string())))
                     .content("Cancel"),
@@ -507,4 +553,39 @@ pub(super) fn view(
             .horizontal_alignment(HorizontalAlignment::Left)
             .keyed_children(fields),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_profile_preserves_editable_authentication_and_directory() {
+        let mut draft = Draft {
+            destination: "ssh://ops@[2001:db8::1]:2222".into(),
+            directory: "/srv/Pilot's Work ".into(),
+            authentication: AGENT_CERTIFICATE_AUTH,
+            certificate: "relative key-cert.pub".into(),
+            agent_pipe: r"\\.\pipe\custom-agent".into(),
+            agent_fingerprint: "unfinished".into(),
+            ..Default::default()
+        };
+        let mut profile = draft.new_profile().unwrap();
+        assert_eq!(profile.host, "2001:db8::1");
+        assert_eq!(profile.user, "ops");
+        assert_eq!(profile.port, "2222");
+        assert_eq!(profile.remote_starting_directory, draft.directory);
+        assert_eq!(profile.authentication, AGENT_CERTIFICATE_AUTH);
+        assert_eq!(profile.certificate, draft.certificate);
+        assert_eq!(profile.agent_pipe, draft.agent_pipe);
+        assert_eq!(profile.agent_fingerprint, draft.agent_fingerprint);
+        assert!(profile.name.is_empty() && profile.credential_ref.is_none());
+        profile.host.clear();
+        assert_eq!(draft.new_profile().unwrap().host, "2001:db8::1");
+
+        draft.destination = "ssh ops@example.com uptime".into();
+        assert!(draft.new_profile().is_err());
+        draft.destination = "ssh://ops@example.com/path".into();
+        assert!(draft.new_profile().is_err());
+    }
 }

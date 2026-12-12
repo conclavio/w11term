@@ -19,6 +19,7 @@ $endpoint = "$($peer.user)@$($peer.host):$($peer.port)"
 $recentHistory = Join-Path $env:W11TERM_DATA_DIR 'recent-ssh-addresses.json'
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'selection-clipboard.txt'
 $label = 'Quick connect' + [char]0x2026
+$newProfile = 'New Profile' + [char]0x2026
 $selectionAction = 'Quick connect from selected address'
 $directoryName = 'Remote starting directory'
 $startingDirectory = '/srv/Pilot''s Work'
@@ -109,8 +110,9 @@ try {
     $null = Wait-Until 'remote command is rejected' {
         Find-Element 'Enter one SSH destination and omit the remote command'
     }
-    if ((Address).Current.Value -cne $unsupported -or (Find-Element 'Connect' $button).Current.IsEnabled) {
-        throw 'The rejected command changed the draft or enabled Connect'
+    if ((Address).Current.Value -cne $unsupported -or (Find-Element 'Connect' $button).Current.IsEnabled -or
+        (Find-Element $newProfile $button).Current.IsEnabled) {
+        throw 'The rejected command changed the draft or enabled a connection or profile'
     }
 
     $identityFile = Join-Path $State 'example private key'
@@ -125,6 +127,35 @@ try {
     }
     if ([IO.File]::Exists($recentHistory) -or (Find-Element 'Accept and save' $button)) {
         throw 'Reviewing an SSH command recorded a destination or attempted SSH'
+    }
+
+    (Directory).SetValue($startingDirectory)
+    Click $newProfile
+    $expected = @{
+        'Profile name' = ''
+        Host = $peer.host
+        User = $peer.user
+        Port = [string]$peer.port
+        'Private key file' = $identityFile
+    }
+    $null = Wait-Until 'New Profile contains the reviewed address and key' {
+        foreach ($name in $expected.Keys) {
+            $field = Find-Element $name $edit
+            if (!$field -or $field.GetCurrentPattern($value).Current.Value -cne $expected[$name]) { return }
+        }
+        $true
+    }
+    Set-NativeExpansion 'Connection settings' $true
+    if ((Directory).Current.Value -cne $startingDirectory) { throw 'New Profile lost the starting directory' }
+    (Directory).SetValue('/different')
+    Click 'Cancel'
+    $null = Wait-Until 'original Quick Connect draft is intact' {
+        $field = Find-Element 'SSH destination' $edit
+        $field -and $field.GetCurrentPattern($value).Current.Value -ceq "ssh://$endpoint" -and
+            (Directory).Current.Value -ceq $startingDirectory
+    }
+    if ([IO.File]::Exists($recentHistory) -or [IO.File]::ReadAllText($profiles) -cne $before) {
+        throw 'Opening a draft saved a profile or recorded a recent address'
     }
 
     $authentication = Wait-Until 'authentication selector' { Find-Element 'Authentication' $combo }
