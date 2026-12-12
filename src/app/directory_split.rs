@@ -49,23 +49,42 @@ pub(super) enum Directory {
     Wsl(String),
 }
 
-impl Directory {
-    pub(super) fn reported(source: &Source, report: &str) -> Option<Self> {
+/// Enough context to interpret a live directory hint across windows without
+/// copying credentials or storing a stale path in the window registry.
+#[derive(PartialEq, Eq)]
+pub(super) enum DirectorySource {
+    Ssh(String),
+    Local,
+    Wsl(String),
+}
+
+impl DirectorySource {
+    pub(super) fn from_source(source: &Source) -> Option<Self> {
         match source {
-            Source::Ssh(ssh) => {
-                file_drawer::shell_directory(Some(report), &ssh.host).map(Self::Ssh)
-            }
-            Source::Local(shell) => {
-                let computer = std::env::var("COMPUTERNAME").ok();
-                match shell.wsl_distribution() {
-                    Some(distribution) => {
-                        wsl_directory(report, distribution, computer.as_deref()).map(Self::Wsl)
-                    }
-                    None => local_directory(report, computer.as_deref()).map(Self::Local),
-                }
-            }
+            Source::Ssh(ssh) => Some(Self::Ssh(ssh.host.clone())),
+            Source::Local(shell) => Some(
+                shell
+                    .wsl_distribution()
+                    .map_or(Self::Local, |d| Self::Wsl(d.into())),
+            ),
             _ => None,
         }
+    }
+
+    pub(super) fn decode(&self, report: &str) -> Option<Directory> {
+        match self {
+            Self::Ssh(host) => file_drawer::shell_directory(Some(report), host).map(Directory::Ssh),
+            Self::Local => reported_local_directory(Some(report)).map(Directory::Local),
+            Self::Wsl(distribution) => {
+                reported_wsl_directory(Some(report), distribution).map(Directory::Wsl)
+            }
+        }
+    }
+}
+
+impl Directory {
+    pub(super) fn reported(source: &Source, report: &str) -> Option<Self> {
+        DirectorySource::from_source(source)?.decode(report)
     }
 
     pub(super) fn display(&self) -> Cow<'_, str> {

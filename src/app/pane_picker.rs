@@ -195,6 +195,7 @@ struct Choice {
     label: String,
     profile: Option<String>,
     destination: String,
+    directory: Option<String>,
     tab_number: usize,
     pane_number: usize,
     window: Option<u64>,
@@ -222,6 +223,7 @@ impl Choice {
         self.name_fields()
             .into_iter()
             .chain(std::iter::once(self.destination.as_str()))
+            .chain(self.directory.as_deref())
             .filter_map(|field| {
                 let field = field.to_lowercase();
                 if field == query {
@@ -246,7 +248,10 @@ impl Choice {
         if self.read_only {
             fields.push("Read-only");
         }
-        for text in std::iter::once(title)
+        for text in self
+            .directory
+            .iter()
+            .chain(std::iter::once(title))
             .chain(self.tab_title.iter())
             .chain(self.profile.iter())
             .chain(std::iter::once(&self.destination))
@@ -289,12 +294,15 @@ impl PreviewSource {
 pub(super) struct SearchPane {
     choice: Choice,
     source: PreviewSource,
+    directory_source: Option<directory_split::DirectorySource>,
 }
 
 impl PartialEq for SearchPane {
     fn eq(&self, other: &Self) -> bool {
         // A pane ID identifies one frame store for the lifetime of that pane.
-        self.choice == other.choice && self.source.font_size == other.source.font_size
+        self.choice == other.choice
+            && self.source.font_size == other.source.font_size
+            && self.directory_source == other.directory_source
     }
 }
 
@@ -318,11 +326,28 @@ impl SearchPane {
         self.source.clone()
     }
 
-    fn row(&self, window: Option<u64>, window_name: Option<&w11term::tabs::TabTitle>) -> Choice {
+    fn directory(&self, frame: &Snapshot) -> Option<String> {
+        let path = self
+            .directory_source
+            .as_ref()?
+            .decode(frame.reported_directory.as_deref()?)?;
+        Some(w11term::diagnostic_text::approval_text(&path.display()))
+    }
+
+    fn row(
+        &self,
+        window: Option<u64>,
+        window_name: Option<&w11term::tabs::TabTitle>,
+        query: &PaneQuery,
+    ) -> Choice {
         let mut row = self.choice.clone();
         row.window = window;
         row.window_name = window_name.cloned();
-        row.title = self.source.frames.load().title.clone();
+        let frame = self.source.frames.load();
+        row.title = frame.title.clone();
+        if query.terms.as_ref().is_some_and(|terms| !terms.is_empty()) {
+            row.directory = self.directory(&frame);
+        }
         row
     }
 }
@@ -611,34 +636,28 @@ impl Picker {
     fn filter(choices: Vec<Choice>, query: &PaneQuery) -> Vec<Choice> {
         let mut matches: Vec<_> = choices
             .into_iter()
-            .filter_map(|choice| {
+            .filter_map(|mut choice| {
                 let literal = choice.rank(&query.needle);
                 let rank =
                     if let Some(terms) = query.terms.as_ref().filter(|terms| !terms.is_empty()) {
                         let names = choice.name_fields();
-                        let [title, label, pane, profile, tab, window] = names;
                         let tab_number = format!("Tab {}", choice.tab_number);
                         let pane_number = format!("Pane {}", choice.pane_number);
-                        let fields = [
-                            title,
-                            label,
-                            pane,
-                            profile,
-                            tab,
-                            window,
-                            &choice.destination,
-                            &tab_number,
-                            &pane_number,
-                        ];
-                        let folded = fields.map(str::to_lowercase);
-                        let rank = terms.rank_fields(std::array::from_fn::<_, 9, _>(|index| {
-                            let field = fields[index];
-                            (
-                                field,
-                                folded[index].as_str(),
-                                index < names.len() && field != choice.destination,
-                            )
-                        }))?;
+                        let fields = names
+                            .into_iter()
+                            .map(|name| (name, name != choice.destination))
+                            .chain([
+                                (choice.destination.as_str(), false),
+                                (tab_number.as_str(), false),
+                                (pane_number.as_str(), false),
+                            ]);
+                        let (rank, show_directory) = terms.rank_with_detail(
+                            fields,
+                            choice.directory.as_deref().unwrap_or_default(),
+                        )?;
+                        if !show_directory {
+                            choice.directory = None;
+                        }
                         (literal.unwrap_or(3), rank)
                     } else {
                         (literal?, Default::default())
@@ -834,11 +853,11 @@ impl Picker {
                     .element_ref(&self.input)
                     .text(&self.query)
                     .placeholder_text(if moving {
-                        "Find a destination by pane name, title, profile or user@host"
+                        "Find a destination by name, title, folder, profile or user@host"
                     } else if roster {
                         "Search shown SSH hosts by pane name, title, profile or user@host"
                     } else {
-                        "Search by pane name, title, profile or user@host"
+                        "Search by pane name, title, folder, profile or user@host"
                     })
                     .automation_name(if moving {
                         "Find destination pane"
@@ -869,7 +888,12 @@ impl Picker {
                     ButtonStyle::Subtle
                 })
                 .on_click(ctx.callback(move |_| Message::PickerChoose(id)))
-                .content(TextBlock::new().text(caption));
+                .content(
+                    TextBlock::new()
+                        .text(&caption)
+                        .text_trimming(TextTrimming::CharacterEllipsis)
+                        .tooltip_with(title_tools::below(caption)),
+                );
             let mut hit = Border::new();
             if i != self.selected {
                 hit = hit.on_pointer_moved(ctx.callback(move |_| Message::PickerHover(id)));
@@ -1039,6 +1063,7 @@ impl TerminalApp {
                                 label: label.clone(),
                                 title: String::new(),
                                 destination,
+                                directory: None,
                                 profile: live.profile_name.clone(),
                                 tab_number: tab + 1,
                                 pane_number: pane + 1,
@@ -1046,6 +1071,11 @@ impl TerminalApp {
                                 window_name: None,
                             },
                             source: PreviewSource::from_live(live),
+                            directory_source: if roster.is_none() {
+                                directory_split::DirectorySource::from_source(&live.source)
+                            } else {
+                                None
+                            },
                         });
                     }
                 }
@@ -1116,7 +1146,7 @@ impl TerminalApp {
             let choices = self
                 .local_pane_search_entries(mode)
                 .iter()
-                .map(|entry| entry.row(None, None))
+                .map(|entry| entry.row(None, None, &query))
                 .collect();
             return Picker::filter(choices, &query);
         }
@@ -1127,7 +1157,7 @@ impl TerminalApp {
             choices.extend(
                 self.local_pane_search_entries(mode)
                     .iter()
-                    .map(|entry| entry.row(None, self.window_name.as_ref())),
+                    .map(|entry| entry.row(None, self.window_name.as_ref(), &query)),
             );
         }
         for tab_windows::WindowEntries {
@@ -1140,7 +1170,7 @@ impl TerminalApp {
                 choices.extend(
                     entries
                         .iter()
-                        .map(|entry| entry.row(Some(window), name.as_ref())),
+                        .map(|entry| entry.row(Some(window), name.as_ref(), &query)),
                 );
             }
         }
@@ -2244,12 +2274,14 @@ impl TerminalApp {
     }
 
     pub(super) fn choose_picker_pane(&mut self, pane: u64, ctx: &ComponentContext<Self>) {
-        // The chosen pane may have reconnected since the last preview.
-        if self
-            .picker
-            .as_ref()
-            .is_some_and(|picker| PaneQuery::on_current_login(picker.mode, &picker.query).is_some())
-        {
+        // Background panes can reconnect or change folders while the picker is open.
+        if self.picker.as_ref().is_some_and(|picker| {
+            PaneQuery::on_current_login(picker.mode, &picker.query).is_some()
+                || picker
+                    .matches
+                    .iter()
+                    .any(|row| row.pane == pane && row.directory.is_some())
+        }) {
             self.refresh_window_pane_search(ctx);
         }
         if let Some(Mode::HostRoster(group)) = self.picker.as_ref().map(|picker| picker.mode)
@@ -2400,6 +2432,7 @@ mod tests {
             label: label.into(),
             profile: Some(label.into()),
             destination: destination.into(),
+            directory: None,
             tab_number: 1,
             pane_number: 1,
             window: None,
@@ -2443,6 +2476,29 @@ mod tests {
         assert_eq!(ids(" üIlD "), [2]);
         assert_eq!(ids("PILOT@game"), [2, 3]);
         assert!(ids("missing").is_empty());
+    }
+
+    #[test]
+    fn folder_search_respects_the_pane_and_only_explains_folder_matches() {
+        let find = |mode, text| {
+            let mut ssh = row(3, "Logs", "Production", "ops@conclav.io:22");
+            ssh.directory = Some("/srv/Pilot's Work".into());
+            let mut local = row(5, "Shell", "Windows", "PowerShell");
+            local.directory = Some(r"C:\src\w11term".into());
+            Picker::filter(vec![ssh, local], &PaneQuery::new(mode, text).unwrap())
+        };
+        let ssh = find(Mode::Focus, r"prdctn ^/srv/ Pilot's\ Work$");
+        assert_eq!(ssh.len(), 1);
+        assert_eq!(ssh[0].pane, 3);
+        assert!(ssh[0].caption().contains("/srv/Pilot's Work"));
+        let local = find(Mode::Destination { source: 9 }, r"^C:\src\w11term$");
+        assert_eq!(local.len(), 1);
+        assert_eq!(local[0].pane, 5);
+        assert!(local[0].caption().contains(r"C:\src\w11term"));
+        assert!(find(Mode::Focus, "windows /srv/").is_empty());
+        assert!(find(Mode::Focus, "logs !/srv").is_empty());
+        assert!(find(Mode::Focus, "pltwrk").is_empty());
+        assert!(!find(Mode::Focus, "logs")[0].caption().contains("/srv"));
     }
 
     #[test]

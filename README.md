@@ -140,6 +140,8 @@ Use **Ctrl+Shift+P** or **More → Find pane…** to search terminal panes in ev
 
 Find Pane accepts ordered-letter abbreviations such as `bldout` for **Build output**. Combine an abbreviation with an SSH address or port to narrow the results. Whole-query literal matches appear first.
 
+In **Find pane** or **Move pane**, search by a folder reported by an SSH, PowerShell or WSL shell. Try `ops@conclav.dev /srv/logs` or `C:\src\w11term`. Folder matches use literal text and ignore case. The path appears in the result when it explains the match. A directory report for a different SSH host is ignored.
+
 Start a **Find pane** or **Move pane** search with `ssh:here` to show only panes sharing the current SSH login, including those in other tabs and windows. A second login to the same host stays separate. Try `ssh:here logs` or `ssh:here Window 2`. The list updates as shells join or leave the connection. To search for the literal text instead, use `'ssh:here`.
 
 Choose **More → Find in all panes…** to search terminal text across tabs and splits in every window in the same w11term instance. Type a word or phrase to see each matching pane, its match count and an excerpt from the first match. Results in other windows show their window number. The search includes retained scrollback and words split across soft wraps. In an alternate-screen application it searches the current screen. Use Up and Down to choose a pane. Enter brings its window forward and opens its Find bar at the displayed match, where you can step through the other occurrences. Escape returns to your original pane and scroll position. You can assign **Find in all panes** a shortcut under **Settings → Keyboard**.
