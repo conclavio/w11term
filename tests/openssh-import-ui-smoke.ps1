@@ -292,6 +292,7 @@ Host web
 
     Run-Palette 'Settings'
     Click 'Edit profile via'
+    Set-NativeExpansion 'Connection settings' $true
     $interval = Field 'SSH keepalive interval (seconds)'
     $unanswered = Field 'Unanswered keepalives allowed'
     $retryWindow = Field 'SSH retry window (seconds)'

@@ -72,6 +72,7 @@ mod pane_drop;
 mod pane_text_size;
 mod pattern_settings;
 mod profile_dotfiles;
+mod profile_form;
 mod profile_forwards;
 mod profile_jumps;
 mod profile_tools;
@@ -543,6 +544,7 @@ impl<T> DraftOrigin<T> {
 #[derive(Clone)]
 struct ProfileDraft {
     origin: DraftOrigin,
+    expanded: std::collections::BTreeSet<profile_form::Section>,
     folder_revoke: folder_revoke::Editor,
     vault_forget: Box<vault_forget::Editor>,
     confirm_delete: bool,
@@ -589,6 +591,7 @@ impl Default for ProfileDraft {
         let player = w11term::options::PlayerOptions::default();
         Self {
             origin: DraftOrigin::New,
+            expanded: Default::default(),
             folder_revoke: Default::default(),
             vault_forget: Default::default(),
             confirm_delete: false,
@@ -633,10 +636,9 @@ impl Default for ProfileDraft {
 
 impl ProfileDraft {
     fn ssh_options(&self) -> anyhow::Result<SshOptions> {
-        anyhow::ensure!(
-            !self.jump_editor.editing(),
-            "Apply or cancel the pending edit under SSH jump hosts"
-        );
+        if let Some(reason) = self.save_blocker() {
+            anyhow::bail!(reason);
+        }
         let (host, user, port) = parse_ssh_address(&self.host, &self.user, &self.port)?;
         let authentication = ssh_authentication(
             self.authentication,
@@ -1492,6 +1494,7 @@ pub enum Message {
     LocalForward(local_forwards::Action),
     ProfileForward(TabId, profile_forwards::Edit),
     ProfileJump(TabId, profile_jumps::Edit),
+    ProfileSection(TabId, profile_form::Section, bool),
     FolderAuthority,
     FolderShare(folder_shares::Action),
     FolderRevoke(TabId, u64, folder_revoke::Action),
@@ -5353,439 +5356,6 @@ impl TerminalApp {
         }
         MenuItem::submenu("panes", "Panes", items)
     }
-
-    fn profile_form(&self, id: TabId, draft: &ProfileDraft, context: &ViewContext<Self>) -> View {
-        let mut fields: Vec<View> = vec![
-            TextBlock::new()
-                .text(match draft.origin {
-                    DraftOrigin::Edit(_) => "Edit Profile",
-                    DraftOrigin::Copy(_) => "Duplicate Profile",
-                    DraftOrigin::New => "New Profile",
-                })
-                .font_size(26.0)
-                .into(),
-        ];
-        if let Some(base) = draft.origin.editing() {
-            fields.push(TextBlock::new().text("Connection changes apply to new sessions. Sound and game options update open tabs.").text_wrapping(TextWrapping::Wrap).into());
-            if let Some(pane) = self.folder_editor_target(draft) {
-                fields.push(
-                    Button::new()
-                        .horizontal_alignment(HorizontalAlignment::Left)
-                        .on_click(context.callback(move |_| {
-                            Message::FolderShare(folder_shares::Action::Open(pane))
-                        }))
-                        .content(folder_shares::LABEL),
-                );
-            }
-            fields.push(self.folder_revoke_view(id, base, &draft.folder_revoke, context));
-            fields.push(vault_forget::view(id, base, &draft.vault_forget, context));
-        }
-        // Keep the feedback slot mounted so save/error messages do not remount inputs.
-        fields.push(
-            TextBlock::new()
-                .text(draft.error.as_deref().unwrap_or(if draft.saved {
-                    "Changes saved."
-                } else {
-                    ""
-                }))
-                .text_wrapping(TextWrapping::Wrap)
-                .foreground(if draft.error.is_some() {
-                    Color::rgb(255, 160, 150)
-                } else {
-                    Color::rgb(130, 220, 160)
-                })
-                .into(),
-        );
-        for (field, label, text, placeholder) in [
-            (Field::Name, "Profile name", &draft.name, "My server"),
-            (Field::Host, "Host", &draft.host, "example.com"),
-            (Field::User, "User", &draft.user, "root"),
-            (Field::Port, "Port", &draft.port, "22"),
-            (
-                Field::ConnectTimeout,
-                "SSH connection timeout (seconds)",
-                &draft.connect_timeout,
-                "Default when blank",
-            ),
-            (
-                Field::HostKeyAlias,
-                "Host key alias (optional)",
-                &draft.host_key_alias,
-                "Name used to verify this server in known_hosts",
-            ),
-            (
-                Field::GroupPrompt,
-                "SSH group prompt regex (optional)",
-                &draft.group_prompt,
-                "Full appliance prompt, for example racadm>>",
-            ),
-            (
-                Field::KeepaliveInterval,
-                "SSH keepalive interval (seconds)",
-                &draft.keepalive_interval,
-                "0 disables keepalives",
-            ),
-            (
-                Field::KeepaliveMax,
-                "Unanswered keepalives allowed",
-                &draft.keepalive_max,
-                "1 or more",
-            ),
-        ] {
-            fields.push(
-                StackPanel::new().spacing(5.0).children((
-                    TextBlock::new().text(label),
-                    TextBox::new()
-                        .text(text)
-                        .placeholder_text(placeholder)
-                        .automation_name(label)
-                        .on_text_changed(context.callback(move |v| Message::Edit(id, field, v))),
-                )),
-            );
-        }
-        fields.push(scrollback_editor(
-            &draft.scrollback_lines,
-            context.callback(move |v| Message::Edit(id, Field::ScrollbackLines, v)),
-        ));
-        fields.push(color_scheme_editor(id, draft.color_scheme, context));
-        fields.push(profile_font_size_editor(
-            &draft.font_size,
-            context.callback(move |v| Message::Edit(id, Field::FontSize, v)),
-        ));
-        fields.push(tab_color_editor(id, draft.tab_color, context));
-        fields.push(
-            StackPanel::new().spacing(5.0).children((
-                TextBlock::new().text("SSH terminal type (TERM)"),
-                ComboBox::new()
-                    .items_source([
-                        "xterm-256color (default)",
-                        "xterm-sixel (Sixel graphics)",
-                        "Custom…",
-                    ])
-                    .selected_index(draft.terminal_preset)
-                    .automation_name("SSH terminal type")
-                    .horizontal_alignment(HorizontalAlignment::Stretch)
-                    .on_selection_changed(
-                        context.callback(move |v| Message::TerminalPreset(id, v)),
-                    ),
-            )),
-        );
-        if draft.terminal_preset == 2 {
-            fields.push(
-                TextBox::new()
-                    .text(&draft.custom_terminal)
-                    .placeholder_text("Terminfo name on the remote host")
-                    .automation_name("Custom SSH terminal type")
-                    .on_text_changed(
-                        context.callback(move |v| Message::Edit(id, Field::CustomTerminal, v)),
-                    )
-                    .into(),
-            );
-        }
-        fields.push(
-            StackPanel::new().spacing(5.0).children((
-                TextBlock::new().text("Authentication"),
-                ComboBox::new()
-                    .automation_name("Authentication")
-                    .items_source(SSH_AUTH_LABELS)
-                    .selected_index(draft.authentication)
-                    .horizontal_alignment(HorizontalAlignment::Stretch)
-                    .on_selection_changed(context.callback(move |v| Message::Auth(id, v))),
-            )),
-        );
-        use identity_picker::{Kind, Target};
-        let can_browse = self.identity_picker.is_none() && !draft.generating;
-        if draft.authentication == WINDOWS_VAULT_AUTH {
-            fields.push(
-                TextBlock::new()
-                    .text(WINDOWS_VAULT_HELP)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .into(),
-            );
-        }
-        if uses_agent_auth(draft.authentication) {
-            fields.push(agent_key_picker::pipe_field(
-                "SSH agent pipe (optional)",
-                &draft.agent_pipe,
-                context.callback(move |value| Message::Edit(id, Field::AgentPipe, value)),
-            ));
-        }
-        if draft.authentication == PRIVATE_KEY_AUTH {
-            fields.push(identity_picker::field(
-                Target::Endpoint(id, Kind::PrivateKey),
-                &draft.identity,
-                can_browse,
-                context.callback(move |value| Message::Edit(id, Field::Identity, value)),
-                context,
-            ));
-        }
-        if let Some(kind) = Kind::certificate(draft.authentication) {
-            fields.push(identity_picker::field(
-                Target::Endpoint(id, kind),
-                &draft.certificate,
-                can_browse,
-                context.callback(move |value| Message::Edit(id, Field::Certificate, value)),
-                context,
-            ));
-        }
-        if draft.authentication == SPECIFIC_AGENT_KEY_AUTH {
-            fields.push(agent_key_picker::field(
-                "SSH agent key fingerprint",
-                &draft.agent_fingerprint,
-                &draft.agent_pipe,
-                context.callback(move |value| Message::Edit(id, Field::AgentFingerprint, value)),
-            ));
-        } else if draft.authentication == AGENT_CERTIFICATE_AUTH {
-            fields.push(agent_key_picker::optional_pin(
-                "Agent key fingerprint (optional)",
-                &draft.agent_fingerprint,
-                context.callback(move |value| Message::Edit(id, Field::AgentFingerprint, value)),
-            ));
-        }
-        fields.push(
-            StackPanel::new().spacing(5.0).children((
-                TextBlock::new().text("Host fingerprint (optional)"),
-                TextBox::new()
-                    .text(&draft.fingerprint)
-                    .placeholder_text("SHA256:… — otherwise use OpenSSH known_hosts")
-                    .automation_name("Host fingerprint")
-                    .on_text_changed(
-                        context.callback(move |v| Message::Edit(id, Field::Fingerprint, v)),
-                    ),
-            )),
-        );
-        fields.push(draft.dotfiles.view(
-            id,
-            draft,
-            self.store.path().parent().unwrap_or(Path::new(".")),
-            context,
-        ));
-        fields.push(draft.tool_bundle.view(
-            id,
-            draft,
-            self.store.path().parent().unwrap_or(Path::new(".")),
-            context,
-        ));
-        fields.push(draft.jump_editor.view(
-            id,
-            &draft.proxy_jump,
-            self.identity_picker.is_none(),
-            context,
-        ));
-        fields.push(
-            draft
-                .forward_editor
-                .view(id, &draft.local_forwards, context),
-        );
-        fields.push(
-            Button::new()
-                .is_enabled(!draft.generating)
-                .on_click(context.callback(move |_| Message::GenerateKey(id)))
-                .content(if draft.generating {
-                    "Generating device key…"
-                } else {
-                    "Generate device key (Ed25519)"
-                }),
-        );
-        if let Some(device) = &draft.device {
-            fields.push(
-                TextBlock::new()
-                    .text(format!(
-                        "{} · {}\n{}",
-                        device.device,
-                        device.fingerprint,
-                        device.path.display()
-                    ))
-                    .text_wrapping(TextWrapping::Wrap)
-                    .into(),
-            );
-            fields.push(
-                Button::new()
-                    .on_click(context.callback(move |_| Message::CopyPublicKey(id)))
-                    .content("Copy public key"),
-            );
-            fields.push(TextBlock::new().text("Private key: Windows-user DPAPI encryption and a restricted ACL. For another host, append the copied public line to ~/.ssh/authorized_keys. OpenSSH cannot read the DPAPI file directly.").text_wrapping(TextWrapping::Wrap).into());
-        }
-        fields.push(
-            CheckBox::new()
-                .is_checked(draft.durable)
-                .on_is_checked_changed(
-                    context.callback(move |v| {
-                        Message::Durability(durable_view::Action::Profile(id, v))
-                    }),
-                )
-                .content("Keep the remote shell running with zmx (Linux)"),
-        );
-        fields.push(
-            StackPanel::new().spacing(6.0).children((
-                CheckBox::new()
-                    .is_checked(draft.player.reconnect)
-                    .on_is_checked_changed(
-                        context.callback(move |value| {
-                            Message::DraftPlayer(id, "reconnect".into(), value)
-                        }),
-                    )
-                    .content("Reconnect after a network interruption"),
-                TextBlock::new().text("SSH retry window (seconds)"),
-                TextBox::new()
-                    .automation_name("SSH retry window (seconds)")
-                    .is_enabled(draft.player.reconnect)
-                    .text(&draft.reconnect_window)
-                    .on_text_changed(
-                        context.callback(move |value| {
-                            Message::Edit(id, Field::ReconnectWindow, value)
-                        }),
-                    ),
-            )),
-        );
-        for (name, label, value) in [
-            (
-                "rustmush",
-                "RustMUSH server (device keys and session resume)",
-                draft.player.rustmush,
-            ),
-            (
-                "game_mode",
-                "Game mode (suppress held-key repeats)",
-                draft.player.game_mode,
-            ),
-            ("mute", "Mute this profile", draft.player.mute),
-            (
-                "remote_sounds",
-                "Allow remote named sounds (OSC 440)",
-                draft.player.remote_sounds_enabled(),
-            ),
-            (
-                "sync_assets",
-                "Allow remote asset synchronization over SFTP",
-                draft.player.sync_assets_enabled(),
-            ),
-            (
-                "alternate_scroll",
-                "Send wheel as arrow keys on the alternate screen",
-                draft.player.alternate_scroll_enabled(),
-            ),
-        ] {
-            fields.push(
-                CheckBox::new()
-                    .is_checked(value)
-                    .on_is_checked_changed(
-                        context.callback(move |value| Message::DraftPlayer(id, name.into(), value)),
-                    )
-                    .content(label),
-            );
-        }
-        fields.push(
-            TextBlock::new()
-                .text("Bell sound name (system, off, or a named WAV)")
-                .into(),
-        );
-        fields.push(
-            TextBox::new()
-                .text(&draft.player.bell)
-                .on_text_changed(context.callback(move |v| Message::DraftBell(id, v)))
-                .into(),
-        );
-        if !matches!(draft.origin, DraftOrigin::New) {
-            fields.push(
-                Button::new()
-                    .style(ButtonStyle::Accent)
-                    .automation_name("Save profile changes")
-                    .is_enabled(!draft.generating && !draft.jump_editor.editing())
-                    .on_click(context.callback(move |_| Message::SaveProfileOnly(id)))
-                    .content(if matches!(draft.origin, DraftOrigin::Copy(_)) {
-                        "Save copy"
-                    } else {
-                        "Save changes"
-                    }),
-            );
-        }
-        let is_new = matches!(draft.origin, DraftOrigin::New);
-        let mut actions = vec![KeyedView::new(
-            "save",
-            Button::new()
-                .style(is_new.then_some(ButtonStyle::Accent))
-                .is_enabled(!draft.generating && !draft.jump_editor.editing())
-                .on_click(context.callback(move |_| Message::SaveProfile(id)))
-                .content("Save and connect"),
-        )];
-        if is_new {
-            actions.push(KeyedView::new(
-                "once",
-                Button::new()
-                    .is_enabled(!draft.generating && !draft.jump_editor.editing())
-                    .on_click(context.callback(move |_| Message::ConnectOnce(id)))
-                    .content("Connect without saving"),
-            ));
-        }
-        actions.push(KeyedView::new(
-            "cancel",
-            Button::new()
-                .on_click(context.callback(move |_| Message::CloseTab(id.to_string())))
-                .content(if draft.saved { "Close" } else { "Cancel" }),
-        ));
-        fields.push(
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(10.0)
-                .keyed_children(actions),
-        );
-        if let Some(base) = draft.origin.editing() {
-            if draft.confirm_delete {
-                fields.push(TextBlock::new().text(format!("Delete saved profile “{}”? Open sessions stay connected and key files stay on disk.", base.name)).text_wrapping(TextWrapping::Wrap).into());
-                fields.push(
-                    StackPanel::new()
-                        .orientation(Orientation::Horizontal)
-                        .spacing(10.0)
-                        .children((
-                            Button::new()
-                                .on_click(
-                                    context.callback(move |_| {
-                                        Message::ConfirmDeleteProfile(id, false)
-                                    }),
-                                )
-                                .content("Keep profile"),
-                            Button::new()
-                                .automation_name(format!("Confirm delete {}", base.name))
-                                .on_click(
-                                    context
-                                        .callback(move |_| Message::ConfirmDeleteProfile(id, true)),
-                                )
-                                .content("Delete saved profile"),
-                        )),
-                );
-            } else {
-                fields.push(
-                    StackPanel::new()
-                        .orientation(Orientation::Horizontal)
-                        .spacing(10.0)
-                        .children((
-                            Button::new()
-                                .is_enabled(!draft.generating)
-                                .on_click(context.callback(move |_| Message::DuplicateProfile(id)))
-                                .content("Duplicate saved profile…"),
-                            Button::new()
-                                .is_enabled(!draft.generating)
-                                .on_click(context.callback(move |_| Message::DeleteProfile(id)))
-                                .content("Delete profile…"),
-                        )),
-                );
-            }
-        }
-        ScrollViewer::new().content(
-            StackPanel::new()
-                .spacing(14.0)
-                .width(520.0)
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .margin(32.0)
-                .keyed_children(
-                    fields
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, field)| KeyedView::new(index.to_string(), field)),
-                ),
-        )
-    }
 }
 
 impl Component for TerminalApp {
@@ -6673,6 +6243,7 @@ impl Component for TerminalApp {
                 {
                     if draft.player.bell != value {
                         draft.saved = false;
+                        draft.error = None;
                     }
                     draft.player.bell = value;
                 }
@@ -7515,6 +7086,7 @@ impl Component for TerminalApp {
                     }
                     if draft.player != before {
                         draft.saved = false;
+                        draft.error = None;
                     }
                 }
             }
@@ -8637,6 +8209,19 @@ impl Component for TerminalApp {
                     draft.error = None;
                 }
             }
+            Message::ProfileSection(id, section, expanded) => {
+                if let Some(AppTab {
+                    page: Page::NewProfile(draft),
+                    ..
+                }) = self.tabs.get_mut(id)
+                {
+                    if expanded {
+                        draft.expanded.insert(section);
+                    } else {
+                        draft.expanded.remove(&section);
+                    }
+                }
+            }
             Message::ProfileJump(id, action) => {
                 if let Some(AppTab {
                     page: Page::NewProfile(draft),
@@ -8657,6 +8242,7 @@ impl Component for TerminalApp {
                 {
                     if draft.authentication != index {
                         draft.saved = false;
+                        draft.error = None;
                     }
                     if index == WINDOWS_VAULT_AUTH {
                         draft

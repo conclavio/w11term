@@ -50,6 +50,7 @@ try {
     Select-TabColor 'Green'
     Click 'Save profile'
     Click 'Edit profile palette-ssh'
+    Set-NativeExpansion 'Terminal and appearance' $true
     Select-TabColor 'Red'
     Click 'Save profile changes'
     $null = Wait-Until 'SSH profile changes saved' { Find-Element 'Changes saved.' }

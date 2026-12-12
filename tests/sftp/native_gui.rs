@@ -1776,6 +1776,18 @@ async fn native_live_pane_scheme_preserves_remote_colors_input_and_profile() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "creates an SSH profile and discards a pending jump edit in the native editor"]
+async fn native_profile_setup_keeps_authentication_and_save_feedback_in_reach() {
+    let (Source::Ssh(ssh), _remote, shells, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("profile-setup-ui.ps1", &ssh, state.path());
+    assert_eq!(shells.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "edits SSH and local profile schemes in WinUI and checks their restarted terminal PNGs"]
 async fn native_profile_color_schemes_survive_restart_and_isolate_palette_resets() {
     let (Source::Ssh(ssh), _remote, shells, server) = fixture_connections(false, 3).await else {

@@ -133,6 +133,7 @@ for ($launch = 1; $launch -le 2; $launch++) {
             Run-Palette 'Settings'
             Click "Edit profile $aliasName"
             Select-Keyless
+            Set-NativeExpansion 'Connection settings' $true
             (Field 'Host fingerprint').SetValue($fingerprint)
             $null = Wait-Until 'the editor displays the fixture host fingerprint' {
                 (Field 'Host fingerprint').Current.Value -ceq $fingerprint
