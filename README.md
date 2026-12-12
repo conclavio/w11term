@@ -2102,9 +2102,9 @@ To restart a background shell, right-click its tab and choose **Restart exited p
 
 When a direct SSH shell or local program has exited, choose **Panes → Restart exited pane** or find the action in the command palette. It opens a fresh login or local process in the same split, with the same pane ID and retained scrollback. The action becomes available after the previous transport finishes, including any automatic reconnect attempts. Durable sessions use their own reattach actions. Saved remote startup commands require an explicit new launch.
 
-While a direct SSH pane is connecting or retrying, choose **Panes → Stop SSH attempt** or find the same action in the command palette. The pane and its scrollback stay available for **Restart exited pane**. For a background pane, scripts can read its attempt token from `w11term-cli list` and pass it to `stop-ssh-attempt`.
+While a direct SSH pane is connecting or retrying, choose **Panes → Stop SSH attempt** or find the same action in the command palette. The pane and its scrollback stay available for **Restart exited pane**. For a background connection, right-click the tab or its individual pane in the sidebar and choose **Stop SSH attempt**. Scripts can read its attempt token from `w11term-cli list` and pass it to `stop-ssh-attempt`.
 
-When a direct SSH pane is waiting between retries, choose **Panes → Retry SSH now** or find it in the command palette. It starts the next retry early in the same pane using the time left in the existing retry window. Scripts can use `w11term-cli retry-ssh-now` with the token from `list` or `events`.
+When a direct SSH pane is waiting between retries, choose **Panes → Retry SSH now** or find it in the command palette. This action also appears when you right-click a waiting tab or sidebar pane. It starts the next retry early in the same pane using the time left in the existing retry window. Scripts can use `w11term-cli retry-ssh-now` with the token from `list` or `events`.
 
 For a connected direct SSH pane, choose **Panes → Disconnect SSH shell…** or find it in the command palette. Confirm to end that shell and any file transfers in the pane. The pane and scrollback stay open, and **Restart exited pane** opens a fresh shell when you want to reconnect. Scripts can disconnect an exact connection generation with `w11term-cli disconnect-ssh-shell`.
 

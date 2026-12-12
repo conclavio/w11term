@@ -38,9 +38,10 @@ pub use kitty_notification::{NotificationChoice, NotificationResponse};
 pub use output_watch::MatchWatch;
 pub use output_watch::{OutputTrigger, OutputWatch, PaneWatches};
 pub use running_output::RunningOutputResult;
-pub(crate) use ssh_attempt::{AttemptGuard, RetryWait, SshConnectionSnapshot};
+pub(crate) use ssh_attempt::{AttemptGuard, RetryWait};
 pub use ssh_attempt::{
     PendingSshAttempt, PendingSshRetry, SshAttemptCompletion, SshAttemptOutcome,
+    SshConnectionSnapshot,
 };
 pub use tool_bundle::{ToolBundleSyncReport, ToolBundleSyncStatus, ToolPathSyncStatus};
 

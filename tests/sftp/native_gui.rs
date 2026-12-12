@@ -5392,6 +5392,32 @@ async fn native_background_restart_preserves_the_focused_shell_and_zoom() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requests a background retry, stops a pending split and restarts without taking focus"]
+async fn native_background_ssh_retry_and_stop_are_scoped_to_the_clicked_pane() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(mut ssh), remote, channels, server) =
+        fixture_counting_accepts(false, 6, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    ssh.player.reconnect = true;
+    let state = tempfile::tempdir().unwrap();
+    fs::write(remote.path().join("keep-first-connection"), []).unwrap();
+    fs::write(
+        state.path().join("peer-root"),
+        remote.path().to_str().unwrap(),
+    )
+    .unwrap();
+    let trace = remote.path().join("keyboard-input.bin");
+    fs::write(&trace, []).unwrap();
+    drive_mixed_gui("background-ssh-retry-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 5);
+    assert_eq!(channels.load(Ordering::Relaxed), 5);
+    assert_eq!(fs::read(trace).unwrap(), b"before-drop/after-restart/");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "disconnects a reviewed SSH shell in a mixed split and checks scoped CLI disconnects"]
 async fn native_disconnect_ssh_shell_leaves_its_pane_and_powershell_neighbor() {
     let accepted = Arc::new(AtomicUsize::new(0));

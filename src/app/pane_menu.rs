@@ -1,25 +1,33 @@
 //! Session actions shared by tab headers and disclosed sidebar panes.
 use super::*;
+use w11term::events::{PendingSshAttempt, PendingSshRetry};
 
-// Capture the exit that was offered, even if the same pane has exited again
-// by the time WinUI delivers the click. Titles do not affect this identity.
+// An exit, attempt or retry wait can expire before WinUI delivers the click.
+// Titles do not affect the identity of the offered actions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Offer {
     pub(super) pane: u64,
     restart: Option<u64>,
+    attempt: Option<PendingSshAttempt>,
+    retry: Option<PendingSshRetry>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     CopyAddress,
     Restart(u64),
+    Stop(PendingSshAttempt),
+    Retry(PendingSshRetry),
 }
 
 impl Offer {
     pub(super) fn capture(live: &LiveTab) -> Self {
+        let snapshot = live.session.events.connection_snapshot();
         Self {
             pane: live.session.pane_id,
-            restart: live.session.events.restart_token(),
+            restart: snapshot.restart_token,
+            attempt: snapshot.attempt,
+            retry: snapshot.retry,
         }
     }
 
@@ -30,12 +38,20 @@ impl Offer {
         if self.restart.is_some() {
             items.push(MenuItem::item("restart-exited", RESTART_EXITED_PANE));
         }
+        if self.retry.is_some() {
+            items.push(MenuItem::item("retry-ssh-now", RETRY_SSH_NOW));
+        }
+        if self.attempt.is_some() {
+            items.push(MenuItem::item("stop-ssh-attempt", STOP_SSH_ATTEMPT));
+        }
     }
 
     pub(super) fn action(self, label: &str) -> Option<Action> {
         match label {
             live_profile::COPY_ADDRESS => Some(Action::CopyAddress),
             RESTART_EXITED_PANE => self.restart.map(Action::Restart),
+            STOP_SSH_ATTEMPT => self.attempt.map(Action::Stop),
+            RETRY_SSH_NOW => self.retry.map(Action::Retry),
             _ => None,
         }
     }
@@ -49,13 +65,26 @@ impl TerminalApp {
         action: Action,
         context: &ComponentContext<Self>,
     ) {
-        if self.tabs.get(leaf).and_then(AppTab::pane_id) != Some(pane) {
+        let Some(AppTab {
+            page: Page::Terminal(live),
+            ..
+        }) = self.tabs.get(leaf)
+        else {
+            return;
+        };
+        if live.session.pane_id != pane {
             return;
         }
         match action {
             Action::CopyAddress => self.copy_listed_ssh_address(leaf),
             Action::Restart(token) => {
                 self.update(Message::RestartExited(ExitedPane { pane, token }), context)
+            }
+            Action::Stop(token) => {
+                live.session.events.cancel_ssh_attempt(token);
+            }
+            Action::Retry(token) => {
+                live.session.events.retry_ssh_now(token);
             }
         }
     }
@@ -66,11 +95,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_wait_expires_independently_of_its_parent_login_attempt() {
+        use std::num::NonZeroU64;
+        let attempt = PendingSshAttempt::from(NonZeroU64::new(1).unwrap());
+        let retry = PendingSshRetry::from(NonZeroU64::new(7).unwrap());
+        let next = PendingSshRetry::from(NonZeroU64::new(8).unwrap());
+        let waiting = Offer {
+            pane: 4,
+            restart: None,
+            attempt: Some(attempt),
+            retry: Some(retry),
+        };
+        let connecting = Offer {
+            retry: None,
+            ..waiting
+        };
+        let later = Offer {
+            retry: Some(next),
+            ..waiting
+        };
+        assert_eq!(waiting.action(RETRY_SSH_NOW), Some(Action::Retry(retry)));
+        assert_eq!(connecting.action(RETRY_SSH_NOW), None);
+        assert_eq!(
+            connecting.action(STOP_SSH_ATTEMPT),
+            Some(Action::Stop(attempt))
+        );
+        assert_eq!(later.action(RETRY_SSH_NOW), Some(Action::Retry(next)));
+        assert_ne!(later, waiting);
+        assert_eq!(later.action(RESTART_EXITED_PANE), None);
+    }
+
+    #[test]
     fn restart_is_bound_to_the_exit_that_created_the_menu() {
         let live = Offer {
             pane: 7,
             restart: None,
+            attempt: None,
+            retry: None,
         };
+        assert_eq!(live.action(STOP_SSH_ATTEMPT), None);
+        assert_eq!(live.action(RETRY_SSH_NOW), None);
         let first = Offer {
             restart: Some(1),
             ..live

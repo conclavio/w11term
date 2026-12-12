@@ -28,7 +28,7 @@ impl From<NonZeroU64> for PendingSshRetry {
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct SshConnectionSnapshot {
+pub struct SshConnectionSnapshot {
     pub restart_token: Option<u64>,
     pub phase: Option<SshConnectionPhase>,
     pub attempt: Option<PendingSshAttempt>,
@@ -154,7 +154,9 @@ impl Events {
         self.state.lock().unwrap().ssh_attempts.pending_retry()
     }
 
-    pub(crate) fn connection_snapshot(&self) -> SshConnectionSnapshot {
+    /// Sample the phase and available session actions under the same lock.
+    /// Each action still needs its original token when invoked.
+    pub fn connection_snapshot(&self) -> SshConnectionSnapshot {
         let state = self.state.lock().unwrap();
         SshConnectionSnapshot {
             restart_token: state.restart_token,
