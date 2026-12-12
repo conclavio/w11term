@@ -2390,15 +2390,18 @@ The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connecti
 
 #### Wait for a new SSH log line
 
-`w11term-cli wait-for-ssh-log --pane ID [--connection-generation N] [--journal | --kernel | --service UNIT | --timer UNIT | --container FULL_ID] [--severity LEVEL] [--invocation ID] [--regex] [--match-case] [--original-timestamps] [--timeout SECONDS] [--] PATTERN`
+`w11term-cli wait-for-ssh-log --pane ID [--connection-generation N] [--journal | --kernel | --service UNIT | --timer UNIT | --container FULL_ID] [--severity LEVEL] [--invocation ID] [--regex] [--match-case] [--original-timestamps] [--timeout SECONDS] [--output-file PATH] [--] PATTERN`
 
 Use this for a new event on an already connected SSH pane. The request opens a separate tool channel with zero initial history. It never types into the terminal. Use `ssh-health-log` to check for an event that may already have happened. A wait can only observe events after the remote follow command starts.
 
 ```powershell
-$hit = w11term-cli wait-for-ssh-log --pane 4 --service worker.service --regex --timeout 90 'started job [0-9]+' | ConvertFrom-Json
+$hit = w11term-cli wait-for-ssh-log --pane 4 --service worker.service --regex --timeout 90 --output-file job.txt 'started job [0-9]+' | ConvertFrom-Json
 if (!$hit.ok) { throw $hit.error }
 $hit.result.line
+w11term --open-health-log $hit.result.snapshot_path --line $hit.result.line_number
 ```
+
+With `--output-file`, the snapshot ends at the first matching entry, even when more lines arrived in the same packet. It includes preceding lines received during the wait, up to 2,000 lines and 256 KiB in total. It uses the regular SSH log snapshot format for offline search, comparison and bookmarks. Choose a new file in an existing directory. A timeout creates no snapshot. Direct pipe requests use an absolute `output_file`. The reply adds `snapshot_path`, `dropped_lines` and `some_lines_shortened`.
 
 The default source is the system journal. Journal sources accept the severity levels used by `ssh-health-log`. Only a service accepts an invocation ID. Boot IDs, completed commands and historical time ranges are excluded. For a container use its full ID. Timestamped Docker standard error counts as log output. The pattern stays on Windows. Search uses Windows local timestamps and case-insensitive literal matching by default. It skips entries shortened at the 16 KiB live line limit.
 

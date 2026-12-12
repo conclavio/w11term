@@ -368,16 +368,15 @@ impl Snapshot {
         })
     }
 
-    fn collect_destination(
-        target: Target,
-        destination: Destination,
-        range: Option<LogRange>,
+    fn header_for(
+        target: &Target,
+        destination: &Destination,
+        scope: Scope,
         original_timestamps: bool,
-        mut cancel: oneshot::Receiver<()>,
-    ) -> Result<Self> {
+    ) -> Header {
         let (host, user, port, _) = target.link.verified_endpoint();
         let endpoint = safe_text(&ssh_endpoint(user, host, port));
-        let (source, container_id, filter) = match &destination {
+        let (source, container_id, filter) = match destination {
             Destination::Host(scope, filter) => (scope.label().into(), None, filter.clone()),
             Destination::Service(unit, filter) => (
                 format!("Systemd journal for {}", safe_text(unit.name())),
@@ -398,6 +397,69 @@ impl Snapshot {
                 JournalFilter::default(),
             ),
         };
+        Header {
+            endpoint,
+            source,
+            container_id,
+            severity: filter.severity,
+            boot: filter.boot,
+            watch_round: None,
+            docker_sample: None,
+            scope,
+            clock: if original_timestamps {
+                Clock::Original
+            } else {
+                Clock::Windows
+            },
+            dropped: 0,
+            shortened: false,
+            body_offset: 0,
+        }
+    }
+
+    pub(crate) fn wait_header(
+        target: &Target,
+        source: &Source,
+        original_timestamps: bool,
+    ) -> Result<Header> {
+        Ok(Self::header_for(
+            target,
+            &source.destination()?,
+            Scope::Retained,
+            original_timestamps,
+        ))
+    }
+
+    pub(crate) fn from_wait(
+        mut header: Header,
+        capture: crate::ssh::health::LogFollowSnapshot,
+    ) -> Self {
+        header.dropped = capture.first;
+        header.shortened = capture.shortened;
+        let mut text = String::new();
+        for line in capture.lines.iter() {
+            text.push_str(line);
+            text.push('\n');
+        }
+        Self {
+            header,
+            body: Body::Text(text),
+        }
+    }
+
+    fn collect_destination(
+        target: Target,
+        destination: Destination,
+        range: Option<LogRange>,
+        original_timestamps: bool,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<Self> {
+        let mut header = Self::header_for(
+            &target,
+            &destination,
+            range.map_or(Scope::Recent, Scope::Range),
+            original_timestamps,
+        );
         let (body, dropped, shortened) = match destination {
             Destination::Container(id) => {
                 if let Some(range) = range {
@@ -419,27 +481,9 @@ impl Snapshot {
                 }
             }
         };
-        Ok(Self {
-            header: Header {
-                endpoint,
-                source,
-                container_id,
-                severity: filter.severity,
-                boot: filter.boot,
-                watch_round: None,
-                docker_sample: None,
-                scope: range.map_or(Scope::Recent, Scope::Range),
-                clock: if original_timestamps {
-                    Clock::Original
-                } else {
-                    Clock::Windows
-                },
-                dropped,
-                shortened,
-                body_offset: 0,
-            },
-            body,
-        })
+        header.dropped = dropped;
+        header.shortened = shortened;
+        Ok(Self { header, body })
     }
 
     pub(crate) fn write(&mut self, mut output: impl Write) -> io::Result<()> {
@@ -467,6 +511,41 @@ mod tests {
     use super::*;
     use crate::ssh::health::log_snapshot::text::{leading_timestamp, without_timestamp};
     use serde_json::json;
+
+    #[test]
+    fn matched_tail_round_trips_original_line_numbers_blank_rows_and_limits() -> Result<()> {
+        let header = Header {
+            endpoint: "dev@example:22".into(),
+            source: "System journal".into(),
+            container_id: None,
+            severity: JournalSeverity::All,
+            boot: None,
+            watch_round: None,
+            docker_sample: None,
+            scope: Scope::Retained,
+            clock: Clock::Original,
+            dropped: 0,
+            shortened: false,
+            body_offset: 0,
+        };
+        let mut snapshot = Snapshot::from_wait(
+            header,
+            crate::ssh::health::LogFollowSnapshot {
+                first: 201,
+                lines: vec!["context".into(), "".into(), "matched 雪".into()].into(),
+                shortened: true,
+            },
+        );
+        let mut bytes = Vec::new();
+        snapshot.write(&mut bytes)?;
+        let mut input = bytes.as_slice();
+        let saved = Header::read(&mut input)?;
+        assert_eq!(saved.scope, Scope::Retained);
+        assert_eq!(saved.dropped, 201);
+        assert!(saved.shortened);
+        assert_eq!(input, "context\n\nmatched 雪\n".as_bytes());
+        Ok(())
+    }
 
     #[test]
     fn recent_journal_retention_metadata_round_trips_outside_the_saved_body() -> Result<()> {

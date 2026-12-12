@@ -130,6 +130,8 @@ fn timer_value(timer: &SystemdTimer, state: Option<&str>) -> Value {
 pub struct WaitForSshLog {
     pub pane: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_generation: Option<NonZeroU64>,
     pub source: health_log::Source,
     pub pattern: String,
@@ -771,10 +773,24 @@ impl Registry {
     pub(super) async fn wait_for_ssh_log(&self, request: WaitForSshLog) -> Result<Value> {
         use crate::ssh::health::log_snapshot::text::TimestampFormat;
         let ((command, docker), pattern) = request.prepare()?;
+        if let Some(path) = &request.output_file {
+            diagnostic_destination(path, "SSH log snapshot")?;
+        }
         let target = self
             .ssh_health_target(request.pane, request.connection_generation)
             .await?;
         let generation = target.connection_generation();
+        let destination = request
+            .output_file
+            .map(|path| {
+                health_log::Snapshot::wait_header(
+                    &target,
+                    &request.source,
+                    request.original_timestamps,
+                )
+                .map(|header| (path, header))
+            })
+            .transpose()?;
         let timestamps = if request.original_timestamps {
             TimestampFormat::Server
         } else {
@@ -793,11 +809,25 @@ impl Registry {
             .lines
             .last()
             .context("Missing matching SSH log line")?;
-        Ok(json!({
+        let mut reply = json!({
             "pane": request.pane, "connection_generation": generation, "source": request.source,
             "line_number": capture.first + capture.lines.len(), "line": timestamps.for_line(line),
             "match_start_byte": byte, "original_timestamps": request.original_timestamps,
-        }))
+        });
+        if let Some((path, header)) = destination {
+            reply["dropped_lines"] = json!(capture.first);
+            reply["some_lines_shortened"] = json!(capture.shortened);
+            reply["snapshot_path"] = json!(&path);
+            tokio::task::spawn_blocking(move || {
+                let mut snapshot = health_log::Snapshot::from_wait(header, capture);
+                crate::transcript::save_with(&path, false, |file| {
+                    snapshot.write(std::io::BufWriter::new(file))
+                })
+            })
+            .await
+            .context("Saving matched log snapshot")??;
+        }
+        Ok(reply)
     }
 
     pub(super) async fn ssh_health_log(

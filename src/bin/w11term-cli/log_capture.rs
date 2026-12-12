@@ -16,7 +16,7 @@ pub(super) const WAIT_HELP: &str = concat!(
     "w11term-cli [--pid PID] wait-for-ssh-log --pane ID [--connection-generation N] ",
     "[--journal | --kernel | --service UNIT | --timer UNIT | --container FULL_ID] ",
     "[--severity all|notice|warning|error|critical] [--invocation ID] ",
-    "[--regex] [--match-case] [--original-timestamps] [--timeout SECONDS] [--] PATTERN\n",
+    "[--regex] [--match-case] [--original-timestamps] [--timeout SECONDS] [--output-file PATH] [--] PATTERN\n",
     "Wait for a new log line, excluding existing entries. The default timeout is 30 seconds."
 );
 pub(super) const OOM_VERB: &str = "ssh-health-oom-log";
@@ -408,7 +408,7 @@ fn parse_log(
                         .context("--connection-generation requires a positive integer")?,
                 );
             }
-            "--output-file" if !wait => output_file = Some(path::absolute(value()?)?),
+            "--output-file" => output_file = Some(path::absolute(value()?)?),
             "--regex" if wait => regex = true,
             "--match-case" if wait => match_case = true,
             "--timeout" if wait => {
@@ -496,6 +496,7 @@ fn parse_log(
             "A live log wait cannot select a historical range or command"
         );
         let request = WaitForSshLog {
+            output_file,
             pane: pane.context("Specify --pane ID")?,
             connection_generation: generation,
             source,
@@ -574,7 +575,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn live_log_wait_parses_new_entries_and_never_accepts_snapshot_options() -> Result<()> {
+    fn live_log_wait_accepts_a_snapshot_destination_and_rejects_historical_ranges() -> Result<()> {
         let parse = |args: &[&str]| parse_wait(args.iter().map(|v| v.to_string()), Some(9));
         let value = serde_json::to_value(parse(&[
             "--service",
@@ -585,6 +586,8 @@ mod tests {
             "3",
             "--timeout",
             "17",
+            "--output-file",
+            "matched tail.txt",
             "--regex",
             "--match-case",
             "--original-timestamps",
@@ -592,6 +595,10 @@ mod tests {
             "--done.*",
         ])?)?;
         assert_eq!(value["verb"], "wait-for-ssh-log");
+        assert_eq!(
+            value["output_file"],
+            serde_json::to_value(path::absolute("matched tail.txt")?)?
+        );
         assert_eq!(value["source"]["unit"], "api.service");
         assert_eq!(value["pattern"], "--done.*");
         assert_eq!(value["connection_generation"], 3);
@@ -601,6 +608,7 @@ mod tests {
         let _: Request = serde_json::from_value(value)?;
         let defaults = serde_json::to_value(parse(&["ready"])?)?;
         assert_eq!(defaults["source"]["kind"], "journal");
+        assert!(defaults.get("output_file").is_none());
         assert_eq!(defaults["timeout_seconds"], 30);
         for invalid in [
             &[][..],
