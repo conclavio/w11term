@@ -3837,6 +3837,16 @@ impl server::Handler for Peer {
             if self.root.join("shell directory/src/chart.PNG").is_file() {
                 s.data(c, b"src/chart.PNG\r\n".as_slice())?;
             }
+            if self
+                .root
+                .join("shell directory/src/task runner.py")
+                .is_file()
+            {
+                s.data(
+                    c,
+                    b"  File \"src/task runner.py\", line 4, in check\r\n".as_slice(),
+                )?;
+            }
         }
         Ok(())
     }

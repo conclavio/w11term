@@ -43,7 +43,7 @@ try {
     $null = Control @('wait-for-text','--pane',"$($pane.id)",'--timeout','15','src/trace.rs')
     $null = Wait-Until 'measured viewport with the diagnostic' {
         $grid = Control @('get-text','--pane',"$($pane.id)")
-        ($grid.cols -ne 80 -or $grid.rows -ne 24) -and $grid.text.Contains('src/chart.PNG')
+        ($grid.cols -ne 80 -or $grid.rows -ne 24) -and $grid.text.Contains('src/task runner.py')
     }
     $pane = (Control @('list')).sessions[0]
     Select-FileHint 0x41 'Enter copy*R reveal in SFTP*P preview text*L open log at line 11*src/trace.rs'
@@ -68,6 +68,15 @@ try {
     Select-FileHint 0x42 'Enter copy*P preview image*src/chart.PNG'
     Press-Key 0x50 # P
     Check-Chart
+    Select-FileHint 0x43 'Enter copy*P preview text*L open log at line 4*src/task runner.py'
+    Press-Key 0x50 # P
+    $null = Wait-Until 'preview the line from the Python traceback' {
+        (Find-Element 'Source line 4') -and
+            (Find-Element 'check_status()').Current.AutomationId -eq 'sftp-preview-match-line'
+    }
+    Invoke-Button (Find-Element 'Close preview' $button)
+    $null = Wait-Until 'close the Python preview' { !(Find-Element 'Close preview' $button) }
+    Close-FileDrawer
     Run-PaletteAfterDialog ('Preview SFTP file' + [char]0x2026)
     $value = [System.Windows.Automation.ValuePattern]::Pattern
     $line = Wait-Until 'line number for a plain text file' { Find-Element 'Open at line' }

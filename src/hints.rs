@@ -61,7 +61,61 @@ struct Cell {
     occupied: bool,
 }
 
+// MSBuild emits file(line,column) and file(line,column,endLine,endColumn).
+// A lone number needs a trailing colon to distinguish "file(1)" from a diagnostic.
+fn build_location(token: &str) -> Option<(&str, NonZeroUsize)> {
+    let (path, coordinates) = token
+        .strip_suffix(':')
+        .unwrap_or(token)
+        .strip_suffix(')')?
+        .rsplit_once('(')?;
+    let valid_count = match coordinates.split(',').count() {
+        1 => token.ends_with(':'),
+        2 | 4 => true,
+        _ => false,
+    };
+    if !valid_count
+        || coordinates
+            .split(',')
+            .any(|field| field.is_empty() || !field.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    Some((path, coordinates.split(',').next()?.parse().ok()?))
+}
+
+fn traceback_line(after: &str) -> Option<NonZeroUsize> {
+    let suffix = after.strip_prefix(", line ")?;
+    let digits = suffix.bytes().take_while(u8::is_ascii_digit).count();
+    let (number, tail) = suffix.split_at(digits);
+    if !tail.starts_with(", in ") && !tail.trim_start().is_empty() {
+        return None;
+    }
+    number.parse().ok()
+}
+
+fn quoted_line(after: &str) -> Option<NonZeroUsize> {
+    if after.starts_with('(') {
+        // Only scan this location, even if many quoted paths share a long logical line.
+        let suffix = after.split([' ', '\t', '"', '\'', '`']).next()?;
+        let (prefix, line) = build_location(suffix)?;
+        return prefix.is_empty().then_some(line);
+    }
+    let Some(suffix) = after.strip_prefix(':') else {
+        return traceback_line(after);
+    };
+    let digits = suffix.bytes().take_while(u8::is_ascii_digit).count();
+    let tail = &suffix[digits..];
+    if !tail.is_empty() && !tail.starts_with([':', ',', ';', ')', ']', '}', ' ', '\t']) {
+        return None;
+    }
+    suffix[..digits].parse().ok()
+}
+
 fn diagnostic_path(token: &str) -> (&str, Option<NonZeroUsize>) {
+    if let Some((path, line)) = build_location(token) {
+        return (path, Some(line));
+    }
     // Strip diagnostic punctuation, including rustc's path:line:column.
     let mut path = token
         .trim_start_matches(['(', '[', '{'])
@@ -90,6 +144,14 @@ pub fn selected_file_location(text: &str) -> Option<(&str, Option<NonZeroUsize>)
         return None;
     }
     let text = text.trim();
+    // A selected Python frame may include both the File prefix and the
+    // function name. Neither belongs in the reviewed remote path.
+    if let Some(rest) = text.strip_prefix("File ").unwrap_or(text).strip_prefix('"')
+        && let Some((path, after)) = rest.split_once('"')
+        && after.starts_with(", line ")
+    {
+        return Some((selected_filename(path)?, Some(traceback_line(after)?)));
+    }
     let (candidate, number) = diagnostic_path(text);
     // Preserve filename punctuation when there is no numeric location suffix.
     let mut path = if number.is_some() { candidate } else { text };
@@ -99,10 +161,14 @@ pub fn selected_file_location(text: &str) -> Option<(&str, Option<NonZeroUsize>)
             break;
         }
     }
+    Some((selected_filename(path)?, number))
+}
+
+fn selected_filename(path: &str) -> Option<&str> {
     if path.ends_with('/') || matches!(path.rsplit('/').next(), Some("." | "..")) {
         return None;
     }
-    Some((path_token(path)?, number))
+    path_token(path)
 }
 
 fn path_token(path: &str) -> Option<&str> {
@@ -261,16 +327,7 @@ fn line_targets(
         } else {
             // A quoted path is literal. Only accept a location after its closing quote.
             let after = &text[captures.get(0).unwrap().end()..];
-            let line = after.strip_prefix(':').and_then(|suffix| {
-                let digits = suffix.bytes().take_while(u8::is_ascii_digit).count();
-                let tail = &suffix[digits..];
-                if !tail.is_empty() && !tail.starts_with([':', ',', ';', ')', ']', '}', ' ', '\t'])
-                {
-                    return None;
-                }
-                suffix[..digits].parse().ok()
-            });
-            (token.as_str(), line)
+            (token.as_str(), quoted_line(after))
         };
         if let Some(path) = path_token(path) {
             let start = token.start() + token.as_str().find(path).unwrap();
@@ -433,6 +490,61 @@ mod tests {
             assert!(selected_file_location(invalid).is_none(), "{invalid:?}");
         }
         assert!(selected_file_location(&format!("/{}", "x".repeat(4096))).is_none());
+    }
+
+    #[test]
+    fn build_and_traceback_locations_agree_across_wrapped_hints_and_selections() {
+        for (text, path, line) in [
+            (
+                r#"File "src/task runner.py", line 42, in update"#,
+                "src/task runner.py",
+                42,
+            ),
+            (r#""/tmp/雪.py", line 17"#, "/tmp/雪.py", 17),
+            (r#"File "'src/odd.py'", line 2"#, "'src/odd.py'", 2),
+            (r#"File "report.py", line 6, in <module>"#, "report.py", 6),
+            (r"C:\src\Main.cs(24,10):", r"C:\src\Main.cs", 24),
+            ("src/Program.cs(37,2,37,18)", "src/Program.cs", 37),
+            ("src/File.cs(18):", "src/File.cs", 18),
+            (r#""build dir/App.cs"(5,9):"#, "build dir/App.cs", 5),
+        ] {
+            let selected = selected_file_location(text).unwrap();
+            assert_eq!(selected, (path, NonZeroUsize::new(line)), "{text}");
+            let hints = viewport(&screen(text, 14, 8), true);
+            assert_eq!(hints.len(), 1, "{text}: {hints:?}");
+            assert_eq!(hints[0].target.text(), path);
+            assert_eq!(hints[0].diagnostic_line, selected.1);
+        }
+    }
+
+    #[test]
+    fn traceback_and_build_syntax_require_a_real_location_outside_quotes() {
+        for text in [
+            r#"File "src/report.py", line 0"#,
+            r#""src/report.py", line 7x"#,
+            r#"File "src/report.py", line 18446744073709551616"#,
+            r#"File "https://example.org/report.py", line 2"#,
+            r#"File "<stdin>", line 1"#,
+        ] {
+            assert!(selected_file_location(text).is_none(), "{text}");
+        }
+        for token in [
+            "src/a(1)",
+            "a.cs(0,2)",
+            "a.cs(2,)",
+            "a.cs(1,2,3)",
+            "a.cs(x,3):",
+        ] {
+            assert!(build_location(token).is_none(), "{token}");
+        }
+        let literal = r#""src/final.cs(7,9)""#;
+        assert_eq!(
+            selected_file_location(literal),
+            Some(("src/final.cs(7,9)", None))
+        );
+        let hints = viewport(&screen(literal, 12, 4), true);
+        assert_eq!(hints[0].target.text(), "src/final.cs(7,9)");
+        assert_eq!(hints[0].diagnostic_line, None);
     }
 
     #[test]
