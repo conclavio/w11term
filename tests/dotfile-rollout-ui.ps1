@@ -80,6 +80,7 @@ try {
     Click 'Tab menu'
     Click 'Settings' $menu
     Click 'Edit profile West'
+    Set-NativeExpansion 'Terminal and appearance' $true
     $scrollback = Wait-Control 'Scrollback lines' $edit
     $scrollback.SetFocus()
     $null = Wait-Until 'the West scrollback field is focused' {

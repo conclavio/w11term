@@ -1,0 +1,672 @@
+//! SSH profile editor. Keep the connection essentials and actions independent of
+//! the optional sections so changing authentication never replaces the form.
+use super::*;
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Section {
+    Connection,
+    Terminal,
+    Device,
+    Game,
+}
+
+impl Section {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Connection => "Connection settings",
+            Self::Terminal => "Terminal and appearance",
+            Self::Device => "Device key",
+            Self::Game => "Game and sound",
+        }
+    }
+}
+
+impl ProfileDraft {
+    pub(super) fn save_blocker(&self) -> Option<&'static str> {
+        if self.jump_editor.editing() {
+            Some("Apply the pending edit in SSH jump hosts or discard it here.")
+        } else if self.generating {
+            Some("Generating a device key. You can save when it’s ready.")
+        } else {
+            None
+        }
+    }
+}
+
+impl TerminalApp {
+    pub(super) fn profile_form(
+        &self,
+        id: TabId,
+        draft: &ProfileDraft,
+        context: &ViewContext<Self>,
+    ) -> View {
+        let form = Form { id, draft, context };
+        let section = |kind, content| form.section(kind, content);
+        let directory = self.store.path().parent().unwrap_or(Path::new("."));
+        let can_browse = self.identity_picker.is_none();
+        let title = match draft.origin {
+            DraftOrigin::New => "New Profile",
+            DraftOrigin::Copy(_) => "Duplicate Profile",
+            DraftOrigin::Edit(_) => "Edit Profile",
+        };
+        let body = StackPanel::new().spacing(12.0).children((
+            TextBlock::new().text(title).font_size(26.0),
+            form.destination(),
+            form.authentication(can_browse && !draft.generating),
+            StackPanel::new().spacing(6.0).children((
+                section(Section::Connection, form.connection()),
+                section(Section::Terminal, form.terminal()),
+                draft
+                    .jump_editor
+                    .view(id, &draft.proxy_jump, can_browse, context),
+                draft
+                    .forward_editor
+                    .view(id, &draft.local_forwards, context),
+                section(Section::Device, form.device_key()),
+                section(Section::Game, form.game()),
+                draft.dotfiles.view(id, draft, directory, context),
+                draft.tool_bundle.view(id, draft, directory, context),
+            )),
+            self.profile_management(id, draft, context),
+        ));
+        Grid::new()
+            .max_width(640.0)
+            .margin(16.0)
+            .rows([GridLength::STAR, GridLength::Auto])
+            .row_spacing(12.0)
+            .children((
+                ScrollViewer::new().content(body),
+                StackPanel::new()
+                    .grid_row(1)
+                    .spacing(8.0)
+                    .children((form.feedback(), form.actions())),
+            ))
+    }
+
+    fn profile_management(
+        &self,
+        id: TabId,
+        draft: &ProfileDraft,
+        context: &ViewContext<Self>,
+    ) -> View {
+        let mut fields = Vec::new();
+        if let Some(base) = draft.origin.editing() {
+            fields.push(KeyedView::new("note", TextBlock::new().text("Connection changes apply to new sessions. Sound and game options update open tabs.").text_wrapping(TextWrapping::Wrap)));
+            if let Some(pane) = self.folder_editor_target(draft) {
+                fields.push(KeyedView::new(
+                    "folders",
+                    Button::new()
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .on_click(context.callback(move |_| {
+                            Message::FolderShare(folder_shares::Action::Open(pane))
+                        }))
+                        .content(folder_shares::LABEL),
+                ));
+            }
+            fields.push(KeyedView::new(
+                "revoke",
+                self.folder_revoke_view(id, base, &draft.folder_revoke, context),
+            ));
+            fields.push(KeyedView::new(
+                "vault",
+                vault_forget::view(id, base, &draft.vault_forget, context),
+            ));
+            if draft.confirm_delete {
+                fields.push(KeyedView::new("delete-warning", TextBlock::new().text(format!("Delete saved profile “{}”? Open sessions stay connected and key files stay on disk.", base.name)).text_wrapping(TextWrapping::Wrap)));
+                fields.push(KeyedView::new(
+                    "delete-confirm",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(10.0)
+                        .children((
+                            Button::new()
+                                .on_click(
+                                    context.callback(move |_| {
+                                        Message::ConfirmDeleteProfile(id, false)
+                                    }),
+                                )
+                                .content("Keep profile"),
+                            Button::new()
+                                .automation_name(format!("Confirm delete {}", base.name))
+                                .on_click(
+                                    context
+                                        .callback(move |_| Message::ConfirmDeleteProfile(id, true)),
+                                )
+                                .content("Delete saved profile"),
+                        )),
+                ));
+            } else {
+                fields.push(KeyedView::new(
+                    "manage",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(10.0)
+                        .children((
+                            Button::new()
+                                .is_enabled(!draft.generating)
+                                .on_click(context.callback(move |_| Message::DuplicateProfile(id)))
+                                .content("Duplicate saved profile…"),
+                            Button::new()
+                                .is_enabled(!draft.generating)
+                                .on_click(context.callback(move |_| Message::DeleteProfile(id)))
+                                .content("Delete profile…"),
+                        )),
+                ));
+            }
+        }
+        StackPanel::new().spacing(10.0).keyed_children(fields)
+    }
+}
+
+struct Form<'a> {
+    id: TabId,
+    draft: &'a ProfileDraft,
+    context: &'a ViewContext<TerminalApp>,
+}
+
+impl Form<'_> {
+    fn section(&self, kind: Section, content: View) -> View {
+        let id = self.id;
+        Expander::new()
+            .automation_name(kind.label())
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .is_expanded(self.draft.expanded.contains(&kind))
+            .on_is_expanded_changed(
+                self.context
+                    .callback(move |expanded| Message::ProfileSection(id, kind, expanded)),
+            )
+            .slots([
+                SlotView::new(ExpanderSlot::Header, TextBlock::new().text(kind.label())),
+                SlotView::new(ExpanderSlot::Content, content),
+            ])
+    }
+
+    fn field(&self, field: Field, label: &str, text: &str, placeholder: &str) -> View {
+        let id = self.id;
+        StackPanel::new().spacing(4.0).children((
+            TextBlock::new()
+                .text(label)
+                .text_wrapping(TextWrapping::Wrap),
+            TextBox::new()
+                .text(text)
+                .placeholder_text(placeholder)
+                .automation_name(label)
+                .on_text_changed(self.context.callback(move |v| Message::Edit(id, field, v))),
+        ))
+    }
+
+    fn destination(&self) -> View {
+        let draft = self.draft;
+        StackPanel::new().spacing(10.0).children((
+            self.field(Field::Name, "Profile name", &draft.name, "My server"),
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Pixel(96.0)])
+                .column_spacing(12.0)
+                .children((
+                    self.field(Field::Host, "Host", &draft.host, "example.com"),
+                    Border::new().grid_column(1).content(self.field(
+                        Field::Port,
+                        "Port",
+                        &draft.port,
+                        "22",
+                    )),
+                )),
+            self.field(Field::User, "User", &draft.user, "root"),
+        ))
+    }
+
+    fn authentication(&self, can_browse: bool) -> View {
+        let Self { id, context, draft } = *self;
+        let mut fields = vec![KeyedView::new(
+            "method",
+            StackPanel::new().spacing(5.0).children((
+                TextBlock::new().text("Authentication"),
+                ComboBox::new()
+                    .automation_name("Authentication")
+                    .items_source(SSH_AUTH_LABELS)
+                    .selected_index(draft.authentication)
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .on_selection_changed(context.callback(move |v| Message::Auth(id, v))),
+            )),
+        )];
+        use identity_picker::{Kind, Target};
+        if draft.authentication == WINDOWS_VAULT_AUTH {
+            fields.push(KeyedView::new(
+                "vault",
+                TextBlock::new()
+                    .text(WINDOWS_VAULT_HELP)
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        }
+        if draft.authentication == PRIVATE_KEY_AUTH {
+            fields.push(KeyedView::new(
+                "identity",
+                identity_picker::field(
+                    Target::Endpoint(id, Kind::PrivateKey),
+                    &draft.identity,
+                    can_browse,
+                    context.callback(move |value| Message::Edit(id, Field::Identity, value)),
+                    context,
+                ),
+            ));
+        }
+        if let Some(kind) = Kind::certificate(draft.authentication) {
+            fields.push(KeyedView::new(
+                "certificate",
+                identity_picker::field(
+                    Target::Endpoint(id, kind),
+                    &draft.certificate,
+                    can_browse,
+                    context.callback(move |value| Message::Edit(id, Field::Certificate, value)),
+                    context,
+                ),
+            ));
+        }
+        if draft.authentication == SPECIFIC_AGENT_KEY_AUTH {
+            fields.push(KeyedView::new(
+                "agent-key",
+                agent_key_picker::field(
+                    "SSH agent key fingerprint",
+                    &draft.agent_fingerprint,
+                    &draft.agent_pipe,
+                    context
+                        .callback(move |value| Message::Edit(id, Field::AgentFingerprint, value)),
+                ),
+            ));
+        } else if draft.authentication == AGENT_CERTIFICATE_AUTH {
+            fields.push(KeyedView::new(
+                "agent-pin",
+                agent_key_picker::optional_pin(
+                    "Agent key fingerprint (optional)",
+                    &draft.agent_fingerprint,
+                    context
+                        .callback(move |value| Message::Edit(id, Field::AgentFingerprint, value)),
+                ),
+            ));
+        }
+        StackPanel::new().spacing(10.0).keyed_children(fields)
+    }
+
+    fn connection(&self) -> View {
+        let Self { id, context, draft } = *self;
+        let mut fields = Vec::new();
+        for (field, label, text, placeholder) in [
+            (
+                Field::ConnectTimeout,
+                "SSH connection timeout (seconds)",
+                &draft.connect_timeout,
+                "Default when blank",
+            ),
+            (
+                Field::KeepaliveInterval,
+                "SSH keepalive interval (seconds)",
+                &draft.keepalive_interval,
+                "0 disables keepalives",
+            ),
+            (
+                Field::KeepaliveMax,
+                "Unanswered keepalives allowed",
+                &draft.keepalive_max,
+                "1 or more",
+            ),
+            (
+                Field::HostKeyAlias,
+                "Host key alias (optional)",
+                &draft.host_key_alias,
+                "Name used to verify this server in known_hosts",
+            ),
+            (
+                Field::GroupPrompt,
+                "SSH group prompt regex (optional)",
+                &draft.group_prompt,
+                "Full appliance prompt, for example racadm>>",
+            ),
+        ] {
+            fields.push(KeyedView::new(
+                label,
+                self.field(field, label, text, placeholder),
+            ));
+        }
+        fields.push(KeyedView::new(
+            "fingerprint",
+            StackPanel::new().spacing(5.0).children((
+                TextBlock::new().text("Host fingerprint (optional)"),
+                TextBox::new()
+                    .text(&draft.fingerprint)
+                    .placeholder_text("SHA256:… — otherwise use OpenSSH known_hosts")
+                    .automation_name("Host fingerprint")
+                    .on_text_changed(
+                        context.callback(move |v| Message::Edit(id, Field::Fingerprint, v)),
+                    ),
+            )),
+        ));
+        fields.push(KeyedView::new(
+            "reconnect",
+            StackPanel::new().spacing(6.0).children((
+                CheckBox::new()
+                    .is_checked(draft.player.reconnect)
+                    .on_is_checked_changed(
+                        context.callback(move |value| {
+                            Message::DraftPlayer(id, "reconnect".into(), value)
+                        }),
+                    )
+                    .content("Reconnect after a network interruption"),
+                TextBlock::new().text("SSH retry window (seconds)"),
+                TextBox::new()
+                    .automation_name("SSH retry window (seconds)")
+                    .is_enabled(draft.player.reconnect)
+                    .text(&draft.reconnect_window)
+                    .on_text_changed(
+                        context.callback(move |value| {
+                            Message::Edit(id, Field::ReconnectWindow, value)
+                        }),
+                    ),
+            )),
+        ));
+        fields.push(KeyedView::new(
+            "durable",
+            CheckBox::new()
+                .is_checked(draft.durable)
+                .on_is_checked_changed(
+                    context.callback(move |v| {
+                        Message::Durability(durable_view::Action::Profile(id, v))
+                    }),
+                )
+                .content("Keep the remote shell running with zmx (Linux)"),
+        ));
+        if uses_agent_auth(draft.authentication) {
+            fields.push(KeyedView::new(
+                "pipe",
+                agent_key_picker::pipe_field(
+                    "SSH agent pipe (optional)",
+                    &draft.agent_pipe,
+                    context.callback(move |value| Message::Edit(id, Field::AgentPipe, value)),
+                ),
+            ));
+        }
+        StackPanel::new().spacing(10.0).keyed_children(fields)
+    }
+
+    fn terminal(&self) -> View {
+        let Self { id, context, draft } = *self;
+        let mut fields = vec![
+            KeyedView::new(
+                "history",
+                scrollback_editor(
+                    &draft.scrollback_lines,
+                    context.callback(move |v| Message::Edit(id, Field::ScrollbackLines, v)),
+                ),
+            ),
+            KeyedView::new(
+                "scheme",
+                color_scheme_editor(id, draft.color_scheme, context),
+            ),
+            KeyedView::new(
+                "size",
+                profile_font_size_editor(
+                    &draft.font_size,
+                    context.callback(move |v| Message::Edit(id, Field::FontSize, v)),
+                ),
+            ),
+            KeyedView::new("tab", tab_color_editor(id, draft.tab_color, context)),
+            KeyedView::new(
+                "term",
+                StackPanel::new().spacing(5.0).children((
+                    TextBlock::new().text("SSH terminal type (TERM)"),
+                    ComboBox::new()
+                        .items_source([
+                            "xterm-256color (default)",
+                            "xterm-sixel (Sixel graphics)",
+                            "Custom…",
+                        ])
+                        .selected_index(draft.terminal_preset)
+                        .automation_name("SSH terminal type")
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .on_selection_changed(
+                            context.callback(move |v| Message::TerminalPreset(id, v)),
+                        ),
+                )),
+            ),
+        ];
+        if draft.terminal_preset == 2 {
+            fields.push(KeyedView::new(
+                "custom",
+                TextBox::new()
+                    .text(&draft.custom_terminal)
+                    .placeholder_text("Terminfo name on the remote host")
+                    .automation_name("Custom SSH terminal type")
+                    .on_text_changed(
+                        context.callback(move |v| Message::Edit(id, Field::CustomTerminal, v)),
+                    ),
+            ));
+        }
+        StackPanel::new().spacing(10.0).keyed_children(fields)
+    }
+
+    fn device_key(&self) -> View {
+        let Self { id, context, draft } = *self;
+        let mut fields = Vec::new();
+        fields.push(KeyedView::new(
+            "generate",
+            Button::new()
+                .is_enabled(!draft.generating)
+                .on_click(context.callback(move |_| Message::GenerateKey(id)))
+                .content(if draft.generating {
+                    "Generating device key…"
+                } else {
+                    "Generate device key (Ed25519)"
+                }),
+        ));
+        if let Some(device) = &draft.device {
+            fields.push(KeyedView::new(
+                "identity",
+                TextBlock::new()
+                    .text(format!(
+                        "{} · {}\n{}",
+                        device.device,
+                        device.fingerprint,
+                        device.path.display()
+                    ))
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+            fields.push(KeyedView::new(
+                "copy",
+                Button::new()
+                    .on_click(context.callback(move |_| Message::CopyPublicKey(id)))
+                    .content("Copy public key"),
+            ));
+            fields.push(KeyedView::new("help", TextBlock::new().text("Private key: Windows-user DPAPI encryption and a restricted ACL. For another host, append the copied public line to ~/.ssh/authorized_keys. OpenSSH cannot read the DPAPI file directly.").text_wrapping(TextWrapping::Wrap)));
+        }
+        StackPanel::new().spacing(10.0).keyed_children(fields)
+    }
+
+    fn game(&self) -> View {
+        let Self { id, context, draft } = *self;
+        let mut fields = Vec::new();
+        for (name, label, value) in [
+            (
+                "rustmush",
+                "RustMUSH server (device keys and session resume)",
+                draft.player.rustmush,
+            ),
+            (
+                "game_mode",
+                "Game mode (suppress held-key repeats)",
+                draft.player.game_mode,
+            ),
+            ("mute", "Mute this profile", draft.player.mute),
+            (
+                "remote_sounds",
+                "Allow remote named sounds (OSC 440)",
+                draft.player.remote_sounds_enabled(),
+            ),
+            (
+                "sync_assets",
+                "Allow remote asset synchronization over SFTP",
+                draft.player.sync_assets_enabled(),
+            ),
+            (
+                "alternate_scroll",
+                "Send wheel as arrow keys on the alternate screen",
+                draft.player.alternate_scroll_enabled(),
+            ),
+        ] {
+            fields.push(KeyedView::new(
+                name,
+                CheckBox::new()
+                    .is_checked(value)
+                    .on_is_checked_changed(
+                        context.callback(move |value| Message::DraftPlayer(id, name.into(), value)),
+                    )
+                    .content(label),
+            ));
+        }
+        fields.push(KeyedView::new(
+            "bell-label",
+            TextBlock::new().text("Bell sound name (system, off, or a named WAV)"),
+        ));
+        fields.push(KeyedView::new(
+            "bell",
+            TextBox::new()
+                .automation_name("Bell sound name")
+                .text(&draft.player.bell)
+                .on_text_changed(context.callback(move |v| Message::DraftBell(id, v))),
+        ));
+        StackPanel::new().spacing(8.0).keyed_children(fields)
+    }
+
+    fn feedback(&self) -> View {
+        let Self { id, context, draft } = *self;
+        let label = TextBlock::new().text_wrapping(TextWrapping::Wrap);
+        if let Some(reason) = draft.save_blocker() {
+            let reason = label
+                .text(reason)
+                .vertical_alignment(VerticalAlignment::Center);
+            if draft.jump_editor.editing() {
+                return Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(8.0)
+                    .children((
+                        reason,
+                        Button::new()
+                            .grid_column(1)
+                            .on_click(context.callback(move |_| {
+                                Message::ProfileJump(id, profile_jumps::Edit::Cancel)
+                            }))
+                            .content("Discard jump edit"),
+                    ));
+            }
+            return reason.into();
+        }
+        if let Some(error) = &draft.error {
+            return ScrollViewer::new()
+                .max_height(96.0)
+                .content(label.text(error).foreground(Color::rgb(255, 160, 150)));
+        }
+        if draft.saved {
+            return label
+                .text("Changes saved.")
+                .foreground(Color::rgb(130, 220, 160))
+                .into();
+        }
+        View::empty()
+    }
+
+    fn actions(&self) -> View {
+        let Self { id, context, draft } = *self;
+        let enabled = draft.save_blocker().is_none();
+        let is_new = matches!(draft.origin, DraftOrigin::New);
+        let button = |label: &str| {
+            TextBlock::new()
+                .text(label)
+                .text_wrapping(TextWrapping::Wrap)
+        };
+        let connect = Button::new()
+            .grid_column(if is_new { 0 } else { 1 })
+            .style(is_new.then_some(ButtonStyle::Accent))
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .automation_name("Save and connect")
+            .is_enabled(enabled)
+            .on_click(context.callback(move |_| Message::SaveProfile(id)))
+            .content(button("Save and connect"));
+        let (primary, secondary) = if is_new {
+            (
+                connect,
+                Button::new()
+                    .grid_column(1)
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .is_enabled(enabled)
+                    .automation_name("Connect without saving")
+                    .on_click(context.callback(move |_| Message::ConnectOnce(id)))
+                    .content(button("Connect without saving")),
+            )
+        } else {
+            (
+                Button::new()
+                    .style(ButtonStyle::Accent)
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .automation_name("Save profile changes")
+                    .is_enabled(enabled)
+                    .on_click(context.callback(move |_| Message::SaveProfileOnly(id)))
+                    .content(button(if matches!(draft.origin, DraftOrigin::Copy(_)) {
+                        "Save copy"
+                    } else {
+                        "Save changes"
+                    })),
+                connect,
+            )
+        };
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::STAR, GridLength::Auto])
+            .column_spacing(8.0)
+            .children((
+                primary,
+                secondary,
+                Button::new()
+                    .grid_column(2)
+                    .on_click(context.callback(move |_| Message::CloseTab(id.to_string())))
+                    .content(if draft.saved { "Close" } else { "Cancel" }),
+            ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use profile_jumps::Edit;
+
+    #[test]
+    fn inspecting_sections_is_safe_and_only_unfinished_work_blocks_save() {
+        let mut draft = ProfileDraft {
+            host: "example.com".into(),
+            user: "demo".into(),
+            ..Default::default()
+        };
+        assert!(draft.expanded.is_empty());
+        draft
+            .jump_editor
+            .update(&mut draft.proxy_jump, Edit::Expand(true));
+        assert!(draft.save_blocker().is_none());
+        let original = draft.ssh_options().unwrap();
+
+        draft.jump_editor.update(&mut draft.proxy_jump, Edit::Add);
+        draft
+            .jump_editor
+            .update(&mut draft.proxy_jump, Edit::Expand(false));
+        let reason = draft.save_blocker().unwrap();
+        assert!(reason.contains("SSH jump hosts"));
+        assert_eq!(draft.ssh_options().unwrap_err().to_string(), reason);
+        draft
+            .jump_editor
+            .update(&mut draft.proxy_jump, Edit::Cancel);
+        assert!(draft.save_blocker().is_none());
+        assert_eq!(draft.ssh_options().unwrap(), original);
+
+        draft.generating = true;
+        let reason = draft.save_blocker().unwrap();
+        assert!(reason.contains("device key"));
+        assert_eq!(draft.ssh_options().unwrap_err().to_string(), reason);
+        draft.generating = false;
+        assert!(draft.save_blocker().is_none());
+    }
+}

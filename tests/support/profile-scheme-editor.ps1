@@ -58,6 +58,7 @@ function Edit-Scheme([string]$Name, [string]$EditLabel, [string]$Scheme, [string
     Click 'Tab menu'
     Invoke-Button (Wait-Until 'Settings menu item' { Find-Element 'Settings' ([System.Windows.Automation.ControlType]::MenuItem) })
     Click "$EditLabel $Name"
+    if ($Save -eq 'Save profile changes') { Set-NativeExpansion 'Terminal and appearance' $true }
     $field = Wait-Until "scheme editor for saved profile '$Name'" {
         $profileName = Find-Element 'Profile name' ([System.Windows.Automation.ControlType]::Edit)
         $box = Find-Element 'Terminal color scheme' $combo

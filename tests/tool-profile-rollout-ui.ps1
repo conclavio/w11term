@@ -76,6 +76,7 @@ try {
     $window = Wait-InputWindow
     Open-Settings
     Click 'Edit profile East'
+    Set-NativeExpansion 'Terminal and appearance' $true
     (Text-Field 'Scrollback lines').SetValue('8765')
     $null = Wait-Until 'the open profile draft has an unsaved scrollback setting' {
         (Text-Field 'Scrollback lines').Current.Value -ceq '8765'

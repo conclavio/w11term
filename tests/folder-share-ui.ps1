@@ -104,6 +104,7 @@ function Test-OfflineRevoke {
 
     Run-Palette 'Settings'
     Click 'Edit profile palette-ssh'
+    Set-NativeExpansion 'Game and sound' $true
     $muteLabel = 'Mute this profile'
     $toggle = [System.Windows.Automation.TogglePattern]::Pattern
     $box = Wait-Until 'unsaved player setting' { Find-Element $muteLabel ([System.Windows.Automation.ControlType]::CheckBox) }

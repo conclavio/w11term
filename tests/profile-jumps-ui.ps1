@@ -86,8 +86,11 @@ function Add-Jump($Peer, [switch]$CheckInvalidPort) {
         Set-Field 'Jump host port' '0'
         Click 'Apply jump host'
         $null = Wait-Until 'zero jump port rejected' { Find-Element 'Port must be between 1 and 65535' }
-        if ((Find-Element 'Save profile changes' $button).Current.IsEnabled) {
-            throw 'Profile can be saved while a jump edit is pending'
+        foreach ($name in 'Save profile changes','Save and connect') {
+            $null = Wait-Until "disabled '$name' stays visible while a jump edit is pending" {
+                $item = Find-Element $name $button -Visible
+                $item -and !$item.Current.IsEnabled
+            }
         }
     }
     Set-Field 'Jump host port' $Peer.port
