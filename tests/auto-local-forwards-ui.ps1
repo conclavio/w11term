@@ -78,12 +78,29 @@ try {
     $checkbox = "Start on connect: $pair"
     (Wait-CheckBox $checkbox 'Off').Toggle()
     $null = Wait-CheckBox $checkbox 'On'
+    # Choosing a different destination for one Windows port leaves both
+    # presets available and other Windows ports unchanged.
+    $alternative = if ($remote -eq 8080) { 8081 } else { 8080 }
+    $secondPair = "Windows $automatic $arrow remote $alternative"
+    $fieldPattern = [System.Windows.Automation.ValuePattern]::Pattern
+    (Find-Element 'Saved forward Windows port' $edit).GetCurrentPattern($fieldPattern).SetValue("$automatic")
+    (Find-Element 'Saved forward remote port' $edit).GetCurrentPattern($fieldPattern).SetValue("$alternative")
+    Click 'Add saved forward'
+    $switch = "Start on connect instead of remote ${remote}: $secondPair"
+    (Wait-CheckBox $switch 'Off').Toggle()
+    $null = Wait-CheckBox "Start on connect: $secondPair" 'On'
+    $null = Wait-CheckBox "Start on connect: Windows $occupied $arrow remote $remote" 'On'
+    (Wait-CheckBox "Start on connect instead of remote ${alternative}: $pair" 'Off').Toggle()
+    $null = Wait-CheckBox $checkbox 'On'
+    $null = Wait-CheckBox $switch 'Off'
     $null = Wait-CheckBox "Start on connect: Windows $manual $arrow remote $remote" 'Off'
     Click 'Save profile changes'
     $null = Wait-Until 'profile changes were saved' { Find-Element 'Changes saved.' $text }
     $saved = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'.local_forwards
-    $auto = $saved | Where-Object local_port -eq $automatic
+    $auto = $saved | Where-Object { $_.local_port -eq $automatic -and $_.remote_port -eq $remote }
+    $extra = @($saved | Where-Object { $_.local_port -eq $automatic -and $_.remote_port -eq $alternative })
     if (!$auto.start_on_connect -or $auto.name -cne $forwardName -or
+        $extra.Count -ne 1 -or $extra[0].start_on_connect -or
         ($saved | Where-Object local_port -eq $manual).start_on_connect) {
         throw 'The saved profile did not preserve the individual forward settings'
     }
