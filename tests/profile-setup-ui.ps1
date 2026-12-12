@@ -64,11 +64,32 @@ try {
 
     Click 'Save and connect'
     $null = Wait-Until 'visible missing name error' { Find-Element 'Enter a profile name' -Visible }
-    Set-Field 'Host' $peer.host
-    Set-Field 'Port' $peer.port
-    Set-Field 'User' $peer.user
-    Select-NativeComboItem 'Authentication' 'Private key file' -Close
-    $null = Wait-Until 'private key input' { Find-Element 'Private key file' $edit }
+    $original = [IO.File]::ReadAllText($profiles)
+    $login = "$($peer.user)@$($peer.host)"
+    Set-Field 'Host' "ssh $login uptime"
+    Wait-Actions $false
+    $null = Wait-Until 'reject a remote command before filling in any fields' {
+        (Find-Element 'Enter one SSH destination and omit the remote command' -Visible) -and
+            !(Find-Element 'Fill fields' $button)
+    }
+    $key = 'keys\my key'
+    Set-Field 'Host' ('ssh -p ' + $peer.port + ' -i "' + $key + '" ' + $login)
+    $null = Wait-Until 'review the address and private key before applying them' {
+        $summary = "Use ${login}:$($peer.port)?`nPrivate key $([char]0xb7) $key"
+        (Find-Element $summary -Visible) -and (Find-Element 'Fill fields' $button -Visible) -and
+            !(Find-Element 'Test connection' $button).Current.IsEnabled
+    }
+    Click 'Fill fields'
+    Wait-Actions $true
+    foreach ($field in 'Host','User','Port','Private key file') {
+        $value = if ($field -eq 'Private key file') { $key } else { $peer.$field }
+        $null = Wait-Until "pasted command fills $field" {
+            $item = Find-Element $field $edit
+            $item -and $item.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $value
+        }
+    }
+    if ([IO.File]::ReadAllText($profiles) -cne $original) { throw 'Filling in a command wrote the profile catalog' }
+    Set-Field 'Private key file' ''
     Click 'Test connection'
     $null = Wait-Until 'visible missing key error' { Find-Element 'Enter the private key file path' -Visible }
     Select-NativeComboItem 'Authentication' 'None (keyless server)' -Close
