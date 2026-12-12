@@ -144,7 +144,10 @@ impl Draft {
             host_key: (!fingerprint.is_empty()).then(|| fingerprint.to_owned()),
             host_key_alias: (!alias.is_empty()).then(|| alias.to_ascii_lowercase()),
             connect_timeout_seconds: parse_ssh_connect_timeout(&self.timeout)?,
-            keepalive: parse_ssh_keepalive(&self.interval, &self.unanswered)?,
+            keepalive: SshKeepalive {
+                interval_seconds: parse_keepalive_interval(&self.interval)?,
+                max_unanswered: parse_keepalive_max(&self.unanswered)?,
+            },
         })
     }
 

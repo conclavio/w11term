@@ -1027,7 +1027,9 @@ You can select and copy key fingerprints and review the authentication methods a
 
 Optional settings start collapsed. **Connection settings** includes host verification, agent pipe, timeouts, keepalives and reconnect. **Terminal and appearance** includes scrollback, colors, text size and TERM. Open **Device key** to generate a key or **Game and sound** for player preferences.
 
-The action bar stays visible while you scroll and explains any problem saving. Opening **SSH jump hosts** just to look is fine. If you start adding or editing a hop, choose **Apply jump host** in that section or **Discard jump edit** in the action bar. Discarding the pending hop leaves your other edits intact.
+The action bar stays visible while you scroll and explains any problem saving. When you test, connect or save, the editor expands **Connection settings**, **Terminal and appearance** or **Game and sound** and focuses the field if a value there needs correcting.
+
+Opening **SSH jump hosts** just to look is fine. If you start adding or editing a hop, choose **Apply jump host** in that section or **Discard jump edit** in the action bar. Discarding the pending hop leaves your other edits intact.
 
 **Settings → Profiles → Edit…** or **More → Edit current profile…** opens an existing profile with its saved values. **Save changes** updates it without opening or disconnecting a session. **Save and connect** opens the updated connection. Connection changes apply to new sessions. Sound and game options update open tabs. Edits preserve unrelated fields and unchanged relative key paths, refuse name collisions, and report a conflict if the profile changed on disk while the editor was open. Saving atomically replaces the file. Only key paths are stored in the configuration.
 

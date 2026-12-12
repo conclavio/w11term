@@ -373,6 +373,7 @@ impl TerminalApp {
                 .into(),
             edit(Field::Cwd, "Starting directory", &draft.cwd).into(),
             scrollback_editor(
+                TextBox::new(),
                 &draft.scrollback_lines,
                 context.callback(move |value| {
                     Message::LocalProfile(Action::Field(id, Field::ScrollbackLines, value))
@@ -380,6 +381,7 @@ impl TerminalApp {
             ),
             color_scheme_editor(id, draft.color_scheme, context),
             profile_font_size_editor(
+                TextBox::new(),
                 &draft.font_size,
                 context.callback(move |value| {
                     Message::LocalProfile(Action::Field(id, Field::FontSize, value))

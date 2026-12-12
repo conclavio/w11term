@@ -763,7 +763,8 @@ impl SshOptions {
         self.remote_starting_directory.clear();
     }
 
-    pub(crate) fn profile_startup(&self) -> Result<Option<crate::workspace::SshStartup>> {
+    /// Validate and build the remote directory startup requested by this profile.
+    pub fn profile_startup(&self) -> Result<Option<crate::workspace::SshStartup>> {
         if self.remote_starting_directory.is_empty() {
             return Ok(None);
         }

@@ -27,6 +27,20 @@ function Set-Field([string]$Name, [string]$Text) {
         $field.SetValue($Text)
     }
 }
+function Wait-ProblemField([string]$Section, [string]$Name) {
+    try {
+        $null = Wait-Until "validation reveals '$Name' in '$Section'" {
+            if ((Get-NativeExpander $Section).Current.ExpandCollapseState -ne 'Expanded') { return }
+            $field = Find-Element $Name $edit -Visible
+            # A background fixture can scroll but does not own the desktop keyboard.
+            $field -and ([FixtureMessages]::GetForegroundWindow() -ne $window -or $field.Current.HasKeyboardFocus)
+        }
+    } catch {
+        $field = Find-Element $Name $edit
+        $state = (Get-NativeExpander $Section).Current.ExpandCollapseState
+        throw "$_ Section=$state, field=$($field.Current.BoundingRectangle), offscreen=$($field.Current.IsOffscreen), focused=$($field.Current.HasKeyboardFocus). Labels: $((Get-NativeTextLabels) -join ', ')"
+    }
+}
 function Wait-Actions([bool]$Enabled) {
     $null = Wait-Until "save only enabled=$Enabled even when scrolled away" {
         $item = Find-Element $saveOnly $button
@@ -140,11 +154,18 @@ try {
         $save -and $save.Current.BoundingRectangle.Top -eq $saveTop
     }
     Set-Field 'Remote starting directory' 'relative'
+    Set-NativeExpansion 'Connection settings' $false
     Click 'Test connection'
+    Wait-ProblemField 'Connection settings' 'Remote starting directory'
     $null = Wait-Until 'a relative path is rejected before SSH login' {
         Get-NativeTextLabels | Where-Object { $_ -like '*absolute remote directory*' }
     }
     Set-Field 'Remote starting directory' "/srv/Pilot's Work"
+    Set-Field 'Unanswered keepalives allowed' '0'
+    Set-NativeExpansion 'Connection settings' $false
+    Click 'Connect without saving'
+    Wait-ProblemField 'Connection settings' 'Unanswered keepalives allowed'
+    Set-Field 'Unanswered keepalives allowed' '2'
     Set-NativeExpansion 'Connection settings' $false
     Select-NativeComboItem 'Authentication' 'Password' -Close
     Click 'Test connection'
@@ -214,6 +235,11 @@ try {
     }
     Set-Field 'Profile name' 'New test profile'
     Set-NativeExpansion 'Terminal and appearance' $true
+    Set-Field 'Terminal text size' 'bad'
+    Set-NativeExpansion 'Terminal and appearance' $false
+    Click $saveOnly
+    Wait-ProblemField 'Terminal and appearance' 'Terminal text size'
+    if ([IO.File]::ReadAllText($profiles) -cne $original) { throw 'Saved a profile with an invalid text size' }
     Set-Field 'Terminal text size' '14'
     Set-Field 'Scrollback lines' '4000'
     Select-NativeComboItem 'Tab color' 'Blue' -Close

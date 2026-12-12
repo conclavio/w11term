@@ -25,7 +25,130 @@ impl Section {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Setting {
+    Connection(Field),
+    Terminal(Field),
+    Bell,
+}
+
+impl Setting {
+    fn section(self) -> Section {
+        match self {
+            Self::Connection(_) => Section::Connection,
+            Self::Terminal(_) => Section::Terminal,
+            Self::Bell => Section::Game,
+        }
+    }
+}
+
+impl std::fmt::Display for Setting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.section().label())
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Problem {
+    setting: Setting,
+    input: ElementRef<TextBox>,
+    token: Arc<()>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Reveal {
+    Focus(u8),
+    Scroll,
+}
+
 impl ProfileDraft {
+    pub(super) fn report_problem(
+        &mut self,
+        id: TabId,
+        error: anyhow::Error,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        self.error = Some(format!("{error:#}"));
+        self.problem = None;
+        if let Some(&setting) = error.downcast_ref::<Setting>() {
+            let opening = self.expanded.insert(setting.section());
+            let token = Arc::new(());
+            self.problem = Some(Problem {
+                setting,
+                input: ElementRef::new(),
+                token: token.clone(),
+            });
+            context.sender().send(Message::RevealProfileProblem(
+                id,
+                token.clone(),
+                Reveal::Focus(0),
+            ));
+            if opening {
+                // WinUI may accept focus while the expander still clips its children.
+                // Repeat just the scroll once the opening animation has settled.
+                context.spawn_background(move |_| {
+                    std::thread::sleep(Duration::from_millis(350));
+                    Message::RevealProfileProblem(id, token, Reveal::Scroll)
+                });
+            }
+        }
+    }
+
+    pub(super) fn cancel_reveal(&mut self, section: Section) {
+        if self
+            .problem
+            .as_ref()
+            .is_some_and(|p| p.setting.section() == section)
+        {
+            self.problem = None;
+        }
+    }
+
+    pub(super) fn reveal_problem(
+        &self,
+        id: TabId,
+        token: Arc<()>,
+        reveal: Reveal,
+        context: &ComponentContext<TerminalApp>,
+    ) {
+        let Some(problem) = self.problem.as_ref().filter(|p| {
+            Arc::ptr_eq(&p.token, &token) && self.expanded.contains(&p.setting.section())
+        }) else {
+            return;
+        };
+        // Expanding a section and publishing its native controls can take separate renders.
+        let _ = problem.input.request_bring_into_view();
+        let Reveal::Focus(attempt) = reveal else {
+            return;
+        };
+        let sender = context.sender();
+        let retry = token.clone();
+        let queued = problem.input.request_focus_result(move |result| {
+            if attempt < 4 && !result.unwrap_or(false) {
+                sender.send(Message::RevealProfileProblem(
+                    id,
+                    retry.clone(),
+                    Reveal::Focus(attempt + 1),
+                ));
+            }
+        });
+        if !queued && attempt < 4 {
+            context.spawn_background(move |_| {
+                std::thread::sleep(Duration::from_millis(20));
+                Message::RevealProfileProblem(id, token, Reveal::Focus(attempt + 1))
+            });
+        }
+    }
+
+    fn input_for(&self, setting: Setting) -> TextBox {
+        let input = TextBox::new();
+        if let Some(problem) = self.problem.as_ref().filter(|p| p.setting == setting) {
+            input.element_ref(&problem.input)
+        } else {
+            input
+        }
+    }
+
     pub(super) fn save_blocker(&self) -> Option<&str> {
         self.busy_reason().or_else(|| {
             self.has_pasted_destination()
@@ -200,7 +323,8 @@ impl Form<'_> {
             TextBlock::new()
                 .text(label)
                 .text_wrapping(TextWrapping::Wrap),
-            TextBox::new()
+            self.draft
+                .input_for(Setting::Connection(field))
                 .text(text)
                 .placeholder_text(placeholder)
                 .automation_name(label)
@@ -432,7 +556,8 @@ impl Form<'_> {
                     )
                     .content("Reconnect after a network interruption"),
                 TextBlock::new().text("SSH retry window (seconds)"),
-                TextBox::new()
+                draft
+                    .input_for(Setting::Connection(Field::ReconnectWindow))
                     .automation_name("SSH retry window (seconds)")
                     .is_enabled(draft.player.reconnect)
                     .text(&draft.reconnect_window)
@@ -457,7 +582,8 @@ impl Form<'_> {
         if uses_agent_auth(draft.authentication) {
             fields.push(KeyedView::new(
                 "pipe",
-                agent_key_picker::pipe_field(
+                agent_key_picker::pipe_input(
+                    draft.input_for(Setting::Connection(Field::AgentPipe)),
                     "SSH agent pipe (optional)",
                     &draft.agent_pipe,
                     context.callback(move |value| Message::Edit(id, Field::AgentPipe, value)),
@@ -473,6 +599,7 @@ impl Form<'_> {
             KeyedView::new(
                 "history",
                 scrollback_editor(
+                    draft.input_for(Setting::Terminal(Field::ScrollbackLines)),
                     &draft.scrollback_lines,
                     context.callback(move |v| Message::Edit(id, Field::ScrollbackLines, v)),
                 ),
@@ -484,6 +611,7 @@ impl Form<'_> {
             KeyedView::new(
                 "size",
                 profile_font_size_editor(
+                    draft.input_for(Setting::Terminal(Field::FontSize)),
                     &draft.font_size,
                     context.callback(move |v| Message::Edit(id, Field::FontSize, v)),
                 ),
@@ -511,7 +639,8 @@ impl Form<'_> {
         if draft.terminal_preset == 2 {
             fields.push(KeyedView::new(
                 "custom",
-                TextBox::new()
+                draft
+                    .input_for(Setting::Terminal(Field::CustomTerminal))
                     .text(&draft.custom_terminal)
                     .placeholder_text("Terminfo name on the remote host")
                     .automation_name("Custom SSH terminal type")
@@ -607,7 +736,8 @@ impl Form<'_> {
         ));
         fields.push(KeyedView::new(
             "bell",
-            TextBox::new()
+            draft
+                .input_for(Setting::Bell)
                 .automation_name("Bell sound name")
                 .text(&draft.player.bell)
                 .on_text_changed(context.callback(move |v| Message::DraftBell(id, v))),
@@ -739,6 +869,49 @@ impl Form<'_> {
 mod tests {
     use super::*;
     use profile_jumps::Edit;
+
+    #[test]
+    fn invalid_settings_point_to_the_field_in_the_correct_section() {
+        use Setting::{Bell, Connection, Terminal};
+        let base = ProfileDraft {
+            host: "host.test".into(),
+            user: "ops".into(),
+            ..Default::default()
+        };
+        base.ssh_options().unwrap();
+        let check = |draft: &ProfileDraft, setting: Setting| {
+            let error = draft.ssh_options().unwrap_err();
+            assert_eq!(error.downcast_ref::<Setting>(), Some(&setting), "{error:#}");
+        };
+        for (field, value) in [
+            (Field::RemoteStartingDirectory, "relative"),
+            (Field::ConnectTimeout, "0"),
+            (Field::KeepaliveInterval, "bad"),
+            (Field::KeepaliveMax, "0"),
+            (Field::GroupPrompt, "("),
+            (Field::HostKeyAlias, "*.unsafe"),
+            (Field::AgentPipe, "invalid"),
+            (Field::ReconnectWindow, "0"),
+            (Field::ScrollbackLines, "-1"),
+            (Field::FontSize, "bad"),
+            (Field::CustomTerminal, ""),
+        ] {
+            let mut draft = base.clone();
+            draft.player.reconnect = true;
+            draft.terminal_preset = 2;
+            draft.custom_terminal = "xterm".into();
+            let setting = match field {
+                Field::ScrollbackLines | Field::FontSize | Field::CustomTerminal => Terminal(field),
+                _ => Connection(field),
+            };
+            draft.edit(field, value.into());
+            check(&draft, setting);
+        }
+        let mut draft = base;
+        draft.player.bell = "bad/name".into();
+        check(&draft, Bell);
+        assert_eq!(Bell.section(), Section::Game);
+    }
 
     #[test]
     fn inspecting_sections_is_safe_and_only_unfinished_work_blocks_save() {
