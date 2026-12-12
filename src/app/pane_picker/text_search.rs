@@ -91,6 +91,7 @@ pub enum Action {
     Scope(u64, Scope),
     Start(u64),
     Ready(u64, Report),
+    Stepped(u64, u64, Option<Box<(String, PaneSearchAnchor)>>),
     Invalid(u64, String),
     Choose(u64, u64),
     Revealed(u64, u64, ScreenId, bool),
@@ -112,7 +113,40 @@ pub(super) struct Row {
     window: u64,
     order: usize,
     caption: String,
+    excerpt: String,
+    total: usize,
+    truncated: bool,
     anchor: PaneSearchAnchor,
+}
+
+impl Row {
+    fn label(&self) -> String {
+        let count = if self.total == 1 {
+            "1 match".into()
+        } else {
+            let plus = if self.truncated { "+" } else { "" };
+            format!(
+                "{} of {}{plus} matches",
+                self.anchor.index() + 1,
+                self.total
+            )
+        };
+        format!(
+            "Pane {} · {} · {count} · {}",
+            self.pane, self.caption, self.excerpt
+        )
+    }
+}
+
+fn adjacent_hit(index: usize, total: usize, previous: bool) -> Option<usize> {
+    if total < 2 || index >= total {
+        return None;
+    }
+    Some(if previous {
+        index.checked_sub(1).unwrap_or(total - 1)
+    } else {
+        (index + 1) % total
+    })
 }
 
 #[derive(Default)]
@@ -128,21 +162,14 @@ impl Report {
         self.updating += usize::from(preview.updating);
         self.incomplete += usize::from(preview.incomplete);
         if let Some((excerpt, anchor)) = preview.first {
-            let plus = if preview.truncated { "+" } else { "" };
-            let unit = if preview.total == 1 {
-                "match"
-            } else {
-                "matches"
-            };
-            let caption = format!(
-                "Pane {} · {} · {}{plus} {unit} · {excerpt}",
-                target.pane, target.caption, preview.total
-            );
             self.rows.push(Row {
                 pane: target.pane,
                 window: target.window,
                 order: target.order,
-                caption,
+                caption: target.caption,
+                excerpt,
+                total: preview.total,
+                truncated: preview.truncated,
                 anchor,
             });
         }
@@ -471,9 +498,10 @@ impl Picker {
         let mut results = vec![];
         for (i, row) in self.text.rows.iter().enumerate().skip(first).take(page) {
             let pane = row.pane;
+            let label = row.label();
             let button = Button::new()
-                .automation_name(&row.caption)
-                .is_enabled(!self.text.revealing)
+                .automation_name(&label)
+                .is_enabled(self.text.task.is_none())
                 .horizontal_alignment(HorizontalAlignment::Stretch)
                 .style(if i == self.selected {
                     ButtonStyle::Accent
@@ -481,7 +509,14 @@ impl Picker {
                     ButtonStyle::Subtle
                 })
                 .on_click(ctx.callback(move |_| Message::PaneText(Action::Choose(epoch, pane))))
-                .content(TextBlock::new().text(&row.caption));
+                .content(TextBlock::new().text(&label));
+            let button = if row.total > 1 {
+                button.tooltip_with(title_tools::below(format!(
+                    "{label}\nF3 · Next match    Shift+F3 · Previous match"
+                )))
+            } else {
+                button
+            };
             results.push(KeyedView::new(format!("text-pane-{pane}"), button));
         }
         if self.text.rows.len() > page {
@@ -541,6 +576,71 @@ impl TerminalApp {
         });
     }
 
+    pub(in crate::app) fn step_text_search(
+        &mut self,
+        previous: bool,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(picker) = self
+            .picker
+            .as_ref()
+            .filter(|p| p.mode == Mode::Text && p.text.task.is_none())
+        else {
+            return;
+        };
+        let Some(row) = picker.text.rows.get(picker.selected) else {
+            return;
+        };
+        let Some(index) = adjacent_hit(row.anchor.index(), row.total, previous) else {
+            return;
+        };
+        let pane = row.pane;
+        let Some(range) = &picker.text.range else {
+            return;
+        };
+        let local = row.window == self.registry.window_id();
+        if !range.login_includes(pane)
+            || (local && self.scoped_text_target(pane, range, true).is_none())
+        {
+            self.stale_text_result(pane);
+            return;
+        }
+        let Some(input) = self.registry.pane_input_in_window(row.window, pane) else {
+            self.stale_text_result(pane);
+            return;
+        };
+        let epoch = picker.text.epoch;
+        let anchor = row.anchor.clone();
+        let (stop, cancelled) = oneshot::channel();
+        let (reply, receiver) = oneshot::channel();
+        let task = ctx.spawn_background_with_rejection(
+            move |_| {
+                let result = wait_for_query(
+                    async move {
+                        tokio::time::timeout(PANE_TIMEOUT, receiver)
+                            .await
+                            .ok()?
+                            .ok()?
+                    },
+                    Some(cancelled),
+                )
+                .flatten();
+                Message::PaneText(Action::Stepped(epoch, pane, result.map(Box::new)))
+            },
+            Message::PaneText(Action::Stepped(epoch, pane, None)),
+        );
+        if task.status() != ComponentTaskStatus::Rejected {
+            let _ = input.send(Command::SearchPreviewAt {
+                anchor,
+                index,
+                reply,
+            });
+        }
+        let state = &mut self.picker.as_mut().unwrap().text;
+        state.stop = Some(stop);
+        state.task = Some(task);
+    }
+
     pub(in crate::app) fn refresh_text_search(&mut self, ctx: &ComponentContext<Self>) {
         if let Some(picker) = self.picker.as_ref().filter(|p| p.mode == Mode::Text) {
             self.pane_text_action(Action::Refresh(picker.text.epoch), ctx);
@@ -570,7 +670,7 @@ impl TerminalApp {
                 picker.text.status,
                 picker.selected + 1,
                 picker.text.rows.len(),
-                row.caption
+                row.label()
             ),
             None => picker.text.status.clone(),
         };
@@ -662,6 +762,7 @@ impl TerminalApp {
             | Action::Refresh(e)
             | Action::Unavailable(e)
             | Action::Ready(e, _)
+            | Action::Stepped(e, ..)
             | Action::Choose(e, _)
             | Action::Revealed(e, ..)
             | Action::RemoteFinished(e, ..) => *e == epoch,
@@ -819,8 +920,25 @@ impl TerminalApp {
                 self.announce_text_selection();
                 self.focus_picker_input(0, ctx);
             }
+            Action::Stepped(_, pane, result) => {
+                picker.text.task.take();
+                picker.text.stop.take();
+                if let Some(hit) = result
+                    && picker
+                        .text
+                        .range
+                        .as_ref()
+                        .is_some_and(|r| r.login_includes(pane))
+                    && let Some(row) = picker.text.rows.iter_mut().find(|row| row.pane == pane)
+                {
+                    (row.excerpt, row.anchor) = *hit;
+                    self.announce_text_selection();
+                } else {
+                    self.stale_text_result(pane);
+                }
+            }
             Action::Choose(_, pane) => {
-                if picker.text.revealing {
+                if picker.text.task.is_some() {
                     return;
                 }
                 let Some(row) = picker.text.rows.iter().position(|r| r.pane == pane) else {
@@ -1093,6 +1211,16 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn occurrence_navigation_wraps_inside_one_pane() {
+        assert_eq!(adjacent_hit(0, 0, false), None);
+        assert_eq!(adjacent_hit(0, 1, true), None);
+        assert_eq!(adjacent_hit(0, 3, true), Some(2));
+        assert_eq!(adjacent_hit(2, 3, false), Some(0));
+        assert_eq!(adjacent_hit(1, 3, true), Some(0));
+        assert_eq!(adjacent_hit(1, 3, false), Some(2));
+    }
 
     #[test]
     fn a_late_selection_cannot_replace_an_edit_a_clear_or_a_new_scope() {

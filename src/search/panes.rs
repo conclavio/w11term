@@ -63,6 +63,7 @@ pub struct PaneSearchAnchor {
     cols: usize,
     rows: usize,
     alternate: bool,
+    index: usize,
     matched: Match,
     revisions: Vec<usize>,
 }
@@ -70,6 +71,47 @@ pub struct PaneSearchAnchor {
 impl PaneSearchAnchor {
     pub fn start(&self) -> Point {
         self.matched.start()
+    }
+
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    fn current(&self, terminal: &Terminal, origin: &Arc<()>) -> bool {
+        let screen = terminal.screen();
+        Arc::ptr_eq(origin, &self.origin)
+            && self.cols == screen.physical_cols
+            && self.rows == screen.physical_rows
+            && self.alternate == terminal.is_alt_screen_active()
+            && !terminal.synchronized_output()
+            && hit_rows(terminal, &self.matched).is_some_and(|rows| {
+                rows.map(Line::current_seqno)
+                    .eq(self.revisions.iter().copied())
+            })
+    }
+
+    pub(crate) fn preview_at(
+        self,
+        terminal: &Terminal,
+        origin: &Arc<()>,
+        index: usize,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<(String, Self)> {
+        if index >= LIMIT || index == self.index || cancelled() || !self.current(terminal, origin) {
+            return None;
+        }
+        // If earlier history rolled off, the same ordinal may now mean a
+        // different line. Verify the starting hit as well as the requested hit.
+        let mut hits = PreviewHits {
+            wanted: index,
+            verify: Some((self.index, self.matched)),
+            ..Default::default()
+        };
+        hits.collect(terminal, &self.query, &cancelled);
+        if cancelled() || hits.verify.is_some() {
+            return None;
+        }
+        hits.excerpt(terminal, origin, self.query)
     }
 
     pub(crate) fn prepare_reveal(
@@ -81,20 +123,7 @@ impl PaneSearchAnchor {
         cancelled: impl Fn() -> bool,
     ) -> Option<(Search, usize)> {
         let screen = terminal.screen();
-        if !Arc::ptr_eq(origin, &self.origin)
-            || query != self.query.text
-            || self.cols != screen.physical_cols
-            || self.rows != screen.physical_rows
-            || self.alternate != terminal.is_alt_screen_active()
-            || terminal.synchronized_output()
-            || cancelled()
-        {
-            return None;
-        }
-        if !hit_rows(terminal, &self.matched)?
-            .map(Line::current_seqno)
-            .eq(self.revisions)
-        {
+        if query != self.query.text || cancelled() || !self.current(terminal, origin) {
             return None;
         }
         // Build ordinary Find off to the side. Only the worker that delivers
@@ -141,10 +170,40 @@ impl PaneSearchPreview {
             preview.updating = true;
             return preview;
         }
-        let mut first = None;
-        (preview.truncated, preview.incomplete) = if let Some(pattern) = &query.pattern {
+        let mut hits = PreviewHits::default();
+        (preview.truncated, preview.incomplete) = hits.collect(terminal, &query, &cancelled);
+        preview.total = hits.total;
+        if !cancelled() {
+            preview.first = hits.excerpt(terminal, origin, query);
+        }
+        preview
+    }
+}
+
+#[derive(Default)]
+struct PreviewHits {
+    total: usize,
+    wanted: usize,
+    matched: Option<Match>,
+    verify: Option<(usize, Match)>,
+}
+
+impl PreviewHits {
+    fn collect(
+        &mut self,
+        terminal: &Terminal,
+        query: &PaneSearchQuery,
+        cancelled: impl Fn() -> bool,
+    ) -> (bool, bool) {
+        // The initial search counts every hit. A step can stop as soon as
+        // both the starting and requested occurrences have been seen.
+        let stop_after = self
+            .verify
+            .as_ref()
+            .map(|(index, _)| self.wanted.max(*index) + 1);
+        if let Some(pattern) = &query.pattern {
             scan_regex(terminal, pattern, &cancelled, |cells| {
-                add_preview_hit(&mut preview.total, &mut first, cells.iter())
+                self.add(cells.iter(), stop_after)
             })
         } else {
             (
@@ -153,50 +212,62 @@ impl PaneSearchPreview {
                     &query.text,
                     query.sensitive,
                     &cancelled,
-                    |cells| add_preview_hit(&mut preview.total, &mut first, cells.iter()),
+                    |cells| self.add(cells.iter(), stop_after),
                 ),
                 false,
             )
-        };
-        if let Some(matched) = first
-            && !cancelled()
-        {
-            let mut revisions = Vec::with_capacity(matched.spans.len());
-            let rows = hit_rows(terminal, &matched).unwrap().inspect(|line| {
-                revisions.push(line.current_seqno());
-            });
-            let text = snippet(rows, &matched);
-            let screen = terminal.screen();
-            preview.first = Some((
-                text,
-                PaneSearchAnchor {
-                    origin: Arc::clone(origin),
-                    query,
-                    cols: screen.physical_cols,
-                    rows: screen.physical_rows,
-                    alternate: terminal.is_alt_screen_active(),
-                    matched,
-                    revisions,
-                },
-            ));
         }
-        preview
     }
-}
 
-fn add_preview_hit<'a>(
-    total: &mut usize,
-    first: &mut Option<Match>,
-    cells: impl Iterator<Item = &'a Cell>,
-) -> bool {
-    if *total == LIMIT {
-        return false;
+    fn add<'a>(
+        &mut self,
+        cells: impl Iterator<Item = &'a Cell>,
+        stop_after: Option<usize>,
+    ) -> bool {
+        if self.total == LIMIT {
+            return false;
+        }
+        if self.total == self.wanted {
+            self.matched = Match::from_cells(cells);
+        } else if let Some((index, expected)) = &self.verify
+            && *index == self.total
+        {
+            if Match::from_cells(cells).as_ref() != Some(expected) {
+                return false;
+            }
+            self.verify = None;
+        }
+        self.total += 1;
+        Some(self.total) != stop_after
     }
-    *total += 1;
-    if first.is_none() {
-        *first = Match::from_cells(cells);
+
+    fn excerpt(
+        self,
+        terminal: &Terminal,
+        origin: &Arc<()>,
+        query: PaneSearchQuery,
+    ) -> Option<(String, PaneSearchAnchor)> {
+        let matched = self.matched?;
+        let mut revisions = Vec::with_capacity(matched.spans.len());
+        let rows = hit_rows(terminal, &matched)?.inspect(|line| {
+            revisions.push(line.current_seqno());
+        });
+        let text = snippet(rows, &matched);
+        let screen = terminal.screen();
+        Some((
+            text,
+            PaneSearchAnchor {
+                origin: Arc::clone(origin),
+                query,
+                cols: screen.physical_cols,
+                rows: screen.physical_rows,
+                alternate: terminal.is_alt_screen_active(),
+                index: self.wanted,
+                matched,
+                revisions,
+            },
+        ))
     }
-    true
 }
 
 fn snippet<'a>(rows: impl Iterator<Item = &'a Line>, hit: &Match) -> String {
@@ -273,6 +344,50 @@ mod tests {
 
     fn scan(t: &Terminal, id: &Arc<()>, query: &str) -> PaneSearchPreview {
         PaneSearchPreview::scan(t, id, query.into(), || false)
+    }
+
+    #[test]
+    fn preview_steps_reveal_the_exact_occurrence_for_literals_and_regex() {
+        let id = Arc::new(());
+        let term = screen(8, 7, "first RX-a\r\nsecond RX-b\r\nthird RX-c");
+        for (text, regex) in [("rx-", false), ("rx-[abc]", true)] {
+            let query = PaneSearchQuery::new(text.into(), false, regex).unwrap();
+            let preview = PaneSearchPreview::scan(&term, &id, query, || false);
+            assert_eq!(preview.total, 3);
+            let (_, mut anchor) = preview.first.unwrap();
+            for index in [2, 0, 1] {
+                let (excerpt, next) = anchor.preview_at(&term, &id, index, || false).unwrap();
+                assert_eq!(next.index(), index);
+                assert!(excerpt.contains(["RX-a", "RX-b", "RX-c"][index]));
+                let (find, _) = next
+                    .clone()
+                    .prepare_reveal(&term, &id, text.into(), 0, || false)
+                    .unwrap();
+                assert_eq!(find.selected, Some(index));
+                anchor = next;
+            }
+        }
+    }
+
+    #[test]
+    fn preview_steps_reject_replaced_shifted_and_cancelled_hits() {
+        let id = Arc::new(());
+        let mut term = screen(30, 6, "earlier hit\r\ncurrent hit\r\nlater hit");
+        let (_, first) = scan(&term, &id, "hit").first.unwrap();
+        let (_, middle) = first.clone().preview_at(&term, &id, 1, || false).unwrap();
+        assert!(first.clone().preview_at(&term, &id, 3, || false).is_none());
+        assert!(first.clone().preview_at(&term, &id, 1, || true).is_none());
+        assert!(
+            first
+                .clone()
+                .preview_at(&term, &Arc::new(()), 1, || false)
+                .is_none()
+        );
+        term.advance_bytes("\x1b[1;1H\x1b[2K");
+        // The second row itself is untouched, but no longer the second hit.
+        assert!(middle.current(&term, &id));
+        assert!(middle.preview_at(&term, &id, 0, || false).is_none());
+        assert!(first.preview_at(&term, &id, 1, || false).is_none());
     }
 
     #[test]
