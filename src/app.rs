@@ -4728,7 +4728,11 @@ impl TerminalApp {
                     tooltip.push_str(&status);
                     item = item.automation_item_status(status);
                 }
+                let details_start = tooltip.len();
                 tab_title::append_connections(&mut tooltip, &self.tabs, tab, title.as_ref());
+                if let Some(details) = tooltip[details_start..].strip_prefix('\n') {
+                    item = item.automation_help_text(details);
+                }
                 (tab, item, tooltip)
             })
             .collect::<Vec<_>>();

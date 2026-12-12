@@ -137,7 +137,17 @@ function Check-TabCaption([int]$Pane, [string]$Title, [string]$Ending) {
     }
     $saved = (Control @('list-tabs','--window',"$($session.window_id)")).tabs | Where-Object tab_id -eq $session.tab_id
     if ($saved.title -cne $Title) { throw 'Fitting the visible header modified the underlying tab title' }
+    if ($Pane -eq $remote) {
+        $null = Wait-Until 'accessible help keeps the real profile and SSH destination under a custom name' {
+            (Find-Element $Title $tab -Visible).Current.HelpText -ceq "palette-ssh $([char]0xb7) $endpoint"
+        }
+    }
     $null = Control ($target + @('--reset'))
+    if ($Pane -eq $remote) {
+        $null = Wait-Until 'resetting the caption removes the repeated profile from accessible help' {
+            (Find-Element 'palette-ssh' $tab -Visible).Current.HelpText -ceq $endpoint
+        }
+    }
 }
 
 function Check-SimilarCaptions {
@@ -179,6 +189,8 @@ try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control manifest' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $remote = ((Control @('list')).sessions | Where-Object label -eq 'palette-ssh').id
+    $profile = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'palette-ssh'
+    $endpoint = "$($profile.user)@$($profile.host):$($profile.port)"
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','ready')
     $newTab = Wait-Until 'visible New tab toolbar button' { Find-Element 'New tab' $button -Visible }
     $ink = Get-TitleInk $newTab
@@ -241,6 +253,10 @@ try {
     }
     Wait-Focus $split
     $null = Control @('wait-for-text','--pane',"$split",'--timeout','15','PS ')
+    $null = Wait-Until 'split tab help identifies the focused pane before its neighbor' {
+        $help = (Find-Element 'Palette PowerShell' $tab -Visible).Current.HelpText
+        $help -and $help.StartsWith("Focused pane $split ") -and $help.Contains("`nPane $local ")
+    }
 
     $zoom = 'Zoom pane    Ctrl+Alt+Shift+Z'
     Invoke-NativeMenuAction 'Pane layout' $zoom

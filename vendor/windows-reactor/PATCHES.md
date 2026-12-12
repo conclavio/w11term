@@ -30,6 +30,10 @@ the window.
 The TextBox reconciler applies AcceptsReturn before the initial text value
 so WinUI preserves multiline previews.
 
+`AutomationExt::automation_help_text` sets and clears the native WinUI
+AutomationProperties.HelpText attached property. Tab headers expose connection
+details separately from their names and unread counts.
+
 The TextBox runtime queues changes from the Text dependency property so a
 form submission can consume the latest value before WinUI raises TextChanged.
 

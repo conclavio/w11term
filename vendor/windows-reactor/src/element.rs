@@ -1919,6 +1919,7 @@ pub(crate) struct ElementState {
     canvas_top: Option<f64>,
     automation_name: Option<String>,
     automation_id: Option<String>,
+    automation_help_text: Option<String>,
     automation_item_status: Option<String>,
     automation_heading_level: Option<AutomationHeadingLevel>,
     exit_transition: Option<ExitTransition>,
@@ -2662,6 +2663,15 @@ pub trait AutomationExt: LayoutControl + Sized {
         self
     }
 
+    fn automation_help_text(mut self, value: impl Into<String>) -> Self {
+        Rc::make_mut(
+            self.element_state_mut()
+                .get_or_insert_with(|| Rc::new(ElementState::default())),
+        )
+        .automation_help_text = Some(value.into());
+        self
+    }
+
     fn automation_item_status(mut self, value: impl Into<String>) -> Self {
         Rc::make_mut(
             self.element_state_mut()
@@ -2820,6 +2830,12 @@ pub(crate) fn visit_element_state(
         PropertyId::AutomationId,
         placement
             .and_then(|value| value.automation_id.as_deref())
+            .map(PropertyValueRef::Str),
+    );
+    visit(
+        PropertyId::AutomationHelpText,
+        placement
+            .and_then(|value| value.automation_help_text.as_deref())
             .map(PropertyValueRef::Str),
     );
     visit(
