@@ -107,7 +107,7 @@ function Start-Paste([string]$Route) {
     }
     $raw = $Route -in 'Raw','CtrlAltV'
     $name = if ($raw) { 'Paste raw (no bracketed paste)' } else { 'Paste' }
-    Invoke-TabSubmenuAction 'Clipboard' $name
+    Invoke-TabMenuAction $name -Submenu 'Clipboard'
 }
 function Wait-Prompt([string]$Primary, [string]$Reason) {
     $notice = $pasteNotices[$Reason]

@@ -57,7 +57,7 @@ function Wait-Preview([string]$Text) {
 $app = Start-Process -FilePath $Gui -ArgumentList @('--demo','--cols','100','--profiles',('"' + $profiles + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
-    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Command reference')
+    Invoke-TabMenuAction 'Command reference'
     Set-Field 'Search command reference' 'Get-ChildItem'
     $null = Wait-Until 'offline PowerShell manual is displayed' {
         (Find-Element 'Get-ChildItem') -and (Find-Element "Windows${dot}tldr-pages (CC BY 4.0)")

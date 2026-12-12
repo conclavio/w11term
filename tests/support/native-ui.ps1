@@ -327,15 +327,21 @@ function Find-Element([string]$Name, [System.Windows.Automation.ControlType]$Typ
 function Invoke-Button($Element) {
     $Element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
-function Invoke-TabSubmenuAction([string]$Submenu, [string]$Name) {
+function Invoke-TabMenuAction([string]$Name, [string]$Submenu) {
     $button = [System.Windows.Automation.ControlType]::Button
     $menu = [System.Windows.Automation.ControlType]::MenuItem
     $lastInvoke = [Diagnostics.Stopwatch]::new()
-    $action = Wait-Until "'$Name' in the $Submenu submenu" {
+    $path = if ($Submenu) { "Tab menu > $Submenu" } else { 'Tab menu' }
+    $probe = {
         try {
-            $item = Find-Element $Name $menu -Visible
-            if ($item -and $item.Current.IsEnabled) { return $item }
-            $category = Find-Element $Submenu $menu -Visible
+            # WinUI may scroll the root menu at high DPI. A direct item can
+            # still be invoked through UIA outside the visible scroll area.
+            $item = Find-Element $Name $menu -Visible:([bool]$Submenu)
+            if ($item) {
+                if ($item.Current.IsEnabled) { return $item }
+                return
+            }
+            $category = if ($Submenu) { Find-Element $Submenu $menu -Visible }
             if ($category) {
                 $expand = $category.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
                 if ($expand.Current.ExpandCollapseState -eq 'Collapsed') { $expand.Expand() }
@@ -352,11 +358,18 @@ function Invoke-TabSubmenuAction([string]$Submenu, [string]$Name) {
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
     }
+    try {
+        $action = Wait-Until "'$Name' in $path" $probe
+    } catch {
+        $trigger = Find-Element 'Tab menu' $button
+        $item = Find-Element $Name $menu
+        throw "$_ Trigger enabled=$($trigger.Current.IsEnabled) Offscreen=$($trigger.Current.IsOffscreen) Item=$($item.Current.Name) Enabled=$($item.Current.IsEnabled) Offscreen=$($item.Current.IsOffscreen)"
+    }
     # Retry opening the flyout only. Invoking a command twice could open a
     # second terminal or deliver the same input twice.
     Invoke-Button $action
-    $null = Wait-Until "the $Submenu flyout closes after '$Name'" {
-        !(Find-Element $Name $menu -Visible) -and !(Find-Element $Submenu $menu -Visible) -and
+    $null = Wait-Until "the $path flyout closes after '$Name'" {
+        !(Find-Element $Name $menu -Visible) -and (!$Submenu -or !(Find-Element $Submenu $menu -Visible)) -and
             !(Find-Element 'Settings' $menu -Visible)
     }
 }

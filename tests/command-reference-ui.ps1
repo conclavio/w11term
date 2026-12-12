@@ -329,7 +329,7 @@ try {
         $currentId = ([IO.File]::ReadAllText($selectorPath).TrimEnd() -split '/')[-1]
         ($currentId -ceq $release.Name) -and (Find-Element 'Diagnostics overview panel' -Visible)
     }
-    Invoke-NativeMenuAction 'Tab menu' 'Command reference'
+    Invoke-TabMenuAction 'Command reference'
     $null = Wait-Until 'returning to Command Reference shows the installation result' {
         (Find-Element 'Installed tool bundle portable' -Visible) -and
             !(Find-Element 'Diagnostics overview panel' -Visible)

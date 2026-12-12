@@ -59,7 +59,7 @@ try {
     if (@((Control @('list')).sessions).Count -ne 1) { throw 'Directory reports unexpectedly created a session' }
     Check-DirectoryActions $true $right
     if ($destination -eq 'below') {
-        Invoke-TabSubmenuAction 'Panes' 'Copy current directory'
+        Invoke-TabMenuAction 'Copy current directory' -Submenu 'Panes'
     } else {
         Run-Palette 'Copy current directory'
     }
@@ -74,7 +74,7 @@ try {
         Run-Palette $right
     } else {
         $command = if ($destination -eq 'tab') { 'New tab in current directory' } else { $below }
-        Invoke-TabSubmenuAction 'Panes' $command
+        Invoke-TabMenuAction $command -Submenu 'Panes'
     }
     $child = (Wait-DirectoryChild $original 2 $destination).id
     if ($focusShortcut -and !(Find-Element 'Exit focus mode' $button -Visible)) {

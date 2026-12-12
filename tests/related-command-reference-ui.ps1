@@ -43,7 +43,7 @@ try {
     $window = Wait-InputWindow
     $pane = (Sessions | Where-Object label -ceq 'palette-ssh').id
     Wait-Text $pane 'related-reference-ready'
-    Invoke-NativeMenuAction 'Tab menu' 'Command reference'
+    Invoke-TabMenuAction 'Command reference'
     $field = Wait-Until 'the command reference search field is available' { Find-Element 'Search command reference' $edit }
     $field.GetCurrentPattern($value).SetValue('tidal manifests')
     Select-NativeComboItem 'Matching commands' "Selected shipping guide${dot}Linux"
