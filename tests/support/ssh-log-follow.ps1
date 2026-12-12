@@ -1,3 +1,14 @@
+function Open-LongestLogGap([string]$Duration, [string]$End, [int]$Line) {
+    Set-NativeExpansion 'Longest gaps between matches' $true
+    $scroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until "open $End of longest gap at line $Line" {
+        $link = Find-Element "Open $End of gap 1 at line $Line" ([System.Windows.Automation.ControlType]::Hyperlink)
+        if (!$link -or !$link.Current.IsEnabled -or !(Find-Element $Duration)) { return }
+        if ($link.Current.IsOffscreen) { Move-NativeControlIntoView $link $scroll; return }
+        $link
+    })
+}
+
 function Submit-LogField([string]$Label) {
     $scroll = @{ scroll = $null }
     $null = Wait-Until "keyboard focus in '$Label'" {

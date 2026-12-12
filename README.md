@@ -780,7 +780,7 @@ Highlight a line and choose the bookmark icon beside **Copy log entry** to save 
 
 After finding a match, choose **Save matches…** beside **Find** to write a local UTF-8 report. It includes the SSH endpoint, remote path, search options, and matching lines from every page with their original line numbers. The report uses the selected timestamp format and the snapshot available when the save dialog opens. It records any lines skipped by the 64 KiB search limit.
 
-Choose **Show matches** to browse the captured file's matching lines. Select a line to see its surrounding entries, then choose **Back to matches** to return to the same results page. **Save with context…** includes nearby entries for the whole search. Resuming follow clears the list so a later search uses the new capture.
+Choose **Show matches** to browse the captured file's matching lines. Expand **Longest gaps between matches** to find pauses across the full captured file. Choose either line number to inspect that end of the gap. Select a line to see its surrounding entries, then choose **Back to matches** to return to the same results page. **Save with context…** includes nearby entries for the whole search. Resuming follow clears the list so a later search uses the new capture.
 
 Type a line number next to the displayed range and press **Enter** or choose **Go to line** to highlight that line. An out-of-range number leaves the current page visible and reports the available range. Like paging or searching, jumping to a line pauses follow.
 
@@ -1724,7 +1724,7 @@ Use the **Save log snapshot** button next to **Time range…** to write a UTF-8 
 
 After **Find** returns results, choose **Save matches…** beside the match count to save only the matching lines from the whole search. The text report includes the source, search options, and the line numbers and timestamp format shown in the viewer. This also works when searching a saved snapshot offline.
 
-Choose **Show matches** to browse the matching lines by page in SSH Health or in a saved snapshot. Select a result to open its original log context. **Back to matches** returns to the same results page. Line numbers include earlier dropped entries, and changing the search or timestamp display clears the results.
+Choose **Show matches** to browse the matching lines by page in SSH Health or in a saved snapshot. **Longest gaps between matches** lists up to five positive gaps across all results when the matching lines have usable timestamps. Select a line number to see where the gap started or ended. Untimed matches, backward timestamps and skipped oversized entries interrupt the measurement. Select a result to open its original log context. **Back to matches** returns to the same results page. Line numbers include earlier dropped entries, and changing the search or timestamp display clears the results.
 
 From the results list, **Save with context…** exports the whole search with up to three lines before and after each match. The UTF-8 report labels each row as a match or context and includes overlapping lines once. Surrounding text over 2 KiB is marked as shortened. Matching rows keep their full captured text, and all rows use the selected timestamp display.
 

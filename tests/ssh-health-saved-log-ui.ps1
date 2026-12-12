@@ -188,7 +188,7 @@ try {
         (Find-Element "Matches 1${dash}2 of 2") -and (Find-Element 'Open matching line 1' $button) -and
             (Find-Element 'Open matching line 20001' $button)
     }
-    Click-Snapshot 'Open matching line 1'
+    Open-LongestLogGap '4 min 59 s' 'start' 1
     $null = Wait-Until 'opening a result restores its original log context' {
         (Find-Element "Match 1 of 2${dot}line 1") -and (Find-Element "Lines 1${dash}32 of 20001") -and
             (Read-DisplayedHealthLog $window) -like '*INFO first archived event*'

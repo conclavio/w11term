@@ -7,6 +7,7 @@ pub(super) use crate::app::log_results::{Cursor, Page};
 #[derive(Default)]
 pub(super) struct List {
     pub(super) visible: bool,
+    pub(super) gaps_open: bool,
     pub(super) page: Option<Page>,
     pub(super) request: Option<Pending>,
     pub(super) error: Option<String>,
@@ -21,9 +22,13 @@ pub(super) fn load(
 ) -> Result<Page> {
     Page::read(
         first,
+        match hits {
+            SearchHits::InMemory(_, gaps) => gaps.clone(),
+            SearchHits::Indexed(hits) => hits.gaps.clone(),
+        },
         |cursor, forward| hits.adjacent(cursor, forward),
         |cursors| match (hits, lines) {
-            (SearchHits::InMemory(_), Lines::InMemory(lines)) => cursors
+            (SearchHits::InMemory(..), Lines::InMemory(lines)) => cursors
                 .iter()
                 .map(|&cursor| {
                     let line = lines
@@ -88,12 +93,17 @@ pub(super) fn view(
     if let Some(page) = &results.page {
         let open = dispatch.clone();
         let change_page = dispatch.clone();
+        let expand = dispatch.clone();
         body.push(KeyedView::new(
             "result-page",
             page.view(
-                count,
-                document.snapshot.first,
-                results.request.is_none(),
+                crate::app::log_results::PageState {
+                    count,
+                    dropped: document.snapshot.first,
+                    idle: results.request.is_none(),
+                    gaps_open: results.gaps_open,
+                },
+                ctx.callback(move |expanded| expand(Action::ExpandGaps(expanded))),
                 move |index| open(Action::OpenMatchResult(index)),
                 move |forward| change_page(Action::MatchResultsPage(forward)),
                 ctx,
@@ -119,6 +129,46 @@ pub(super) fn view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gap_links_can_open_another_page_with_the_original_match_byte() -> Result<()> {
+        let text = (0..26)
+            .map(|i| {
+                format!(
+                    "2026-08-01T00:00:{:02}Z 雪 tick",
+                    if i < 23 { i } else { i + 30 }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let snapshot = Snapshot::new(&text);
+        let cancel = TransferCancel::default();
+        let stamps = TimestampFormat::Server;
+        let hits = snapshot.lines.find(
+            &Query {
+                text: "tick".into(),
+                ..Default::default()
+            },
+            stamps,
+            &cancel,
+        )?;
+        let first = load(
+            hits.first().unwrap(),
+            &hits,
+            &snapshot.lines,
+            stamps,
+            &cancel,
+        )?;
+        let cursor = first
+            .cursor(23)
+            .expect("gap endpoint outside the first page");
+        assert_eq!(cursor.index, 23);
+        assert_eq!(cursor.line, 23);
+        assert_eq!(cursor.byte, "2026-08-01T00:00:53Z 雪 ".len());
+        assert_eq!(hits.adjacent(cursor, false).unwrap().line, 22);
+        assert!(first.cursor(17).is_none());
+        Ok(())
+    }
 
     #[test]
     fn pages_matching_lines_in_order_and_returns_to_the_same_page() -> Result<()> {

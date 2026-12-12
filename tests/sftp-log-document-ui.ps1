@@ -357,6 +357,13 @@ try {
         (Find-Element "Matches 1${dash}12 of 9997") -and (Find-Element 'Open matching line 2' $button) -and
             !(Find-Element 'Open matching line 1' $button)
     }
+    Open-LongestLogGap '1 min 15 s' 'end' 5000
+    $null = Wait-Until 'the gap jumps beyond the displayed matches' { Find-Element 'Match on line 5000' }
+    Wait-Log 'heartbeat number 5000'
+    Click 'Back to matches'
+    $null = Wait-Until 'the first page remains available after following a gap link' {
+        (Find-Element "Matches 1${dash}12 of 9997") -and (Find-Element 'Open start of gap 1 at line 4999')
+    }
     Click 'Next results'
     $null = Wait-Until 'the second match results page opens' {
         Find-Element "Matches 13${dash}24 of 9997"

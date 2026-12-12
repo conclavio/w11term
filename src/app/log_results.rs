@@ -7,6 +7,9 @@ use windows_reactor::{
     ScrollViewer, StackPanel, TextBlock, TextTrimming, View, ViewContext,
 };
 
+mod gaps;
+pub(super) use gaps::Gaps;
+
 const ROWS_PER_PAGE: usize = 12;
 const PREVIEW_COLUMNS: usize = 128;
 const PREVIEW_CONTEXT: usize = 20;
@@ -37,6 +40,7 @@ impl Cursor {
 #[derive(Clone)]
 pub struct Page {
     rows: Arc<[Row]>,
+    gaps: Arc<Gaps>,
     previous: Option<Cursor>,
     next: Option<Cursor>,
 }
@@ -46,9 +50,17 @@ pub(super) struct Row {
     preview: String,
 }
 
+pub(super) struct PageState {
+    pub(super) count: usize,
+    pub(super) dropped: usize,
+    pub(super) idle: bool,
+    pub(super) gaps_open: bool,
+}
+
 impl Page {
     pub(super) fn read(
         first: Cursor,
+        gaps: Arc<Gaps>,
         adjacent: impl Fn(Cursor, bool) -> Option<Cursor>,
         read_rows: impl FnOnce(&[Cursor]) -> Result<Vec<Row>>,
     ) -> Result<Self> {
@@ -68,6 +80,7 @@ impl Page {
         let previous = (0..ROWS_PER_PAGE).try_fold(first, |cursor, _| adjacent(cursor, false));
         Ok(Self {
             rows: rows.into(),
+            gaps,
             previous,
             next,
         })
@@ -79,20 +92,27 @@ impl Page {
 
     pub(super) fn cursor(&self, index: usize) -> Option<Cursor> {
         let first = self.rows.first()?.cursor.index;
-        self.rows
-            .get(index.checked_sub(first)?)
+        index
+            .checked_sub(first)
+            .and_then(|offset| self.rows.get(offset))
             .map(|row| row.cursor)
+            .or_else(|| self.gaps.cursor(index))
     }
 
     pub(super) fn view(
         &self,
-        count: usize,
-        dropped: usize,
-        idle: bool,
+        state: PageState,
+        on_gaps: Callback<bool>,
         open: impl Fn(usize) -> Message + Clone + 'static,
         move_page: impl Fn(bool) -> Message + Clone + 'static,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let PageState {
+            count,
+            dropped,
+            idle,
+            gaps_open,
+        } = state;
         let start = self.rows[0].cursor.index + 1;
         let end = start + self.rows.len() - 1;
         let previous = move_page.clone();
@@ -100,6 +120,11 @@ impl Page {
             KeyedView::new(
                 "result-range",
                 TextBlock::new().text(format!("Matches {start}–{end} of {count}")),
+            ),
+            KeyedView::new(
+                "result-gaps",
+                self.gaps
+                    .view(dropped, idle, gaps_open, on_gaps, open.clone(), ctx),
             ),
             KeyedView::new(
                 format!("result-rows-{start}"),

@@ -8099,7 +8099,8 @@ async fn native_sftp_log_document_searches_and_follows() {
     )
     .unwrap();
     for i in 2..9_999 {
-        writeln!(output, "2026-11-29T12:00:00Z heartbeat number {i}").unwrap();
+        let clock = if i < 5_000 { "12:00:00" } else { "12:01:15" };
+        writeln!(output, "2026-11-29T{clock}Z heartbeat number {i}").unwrap();
     }
     writeln!(
         output,

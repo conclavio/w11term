@@ -241,7 +241,7 @@ impl Search {
         }
         writeln!(output, "\nLine\tText")?;
         match (&snapshot.lines, &self.hits) {
-            (Lines::InMemory(lines), SearchHits::InMemory(hits)) => {
+            (Lines::InMemory(lines), SearchHits::InMemory(hits, _)) => {
                 for hit in hits.iter() {
                     let text = lines
                         .get(hit.line)
@@ -270,7 +270,7 @@ impl Search {
     ) -> io::Result<()> {
         let mut report = MatchContext::new(output)?;
         match (&snapshot.lines, &self.hits) {
-            (Lines::InMemory(lines), SearchHits::InMemory(hits)) => {
+            (Lines::InMemory(lines), SearchHits::InMemory(hits, _)) => {
                 let mut hits = hits.iter().peekable();
                 for (line, text) in lines.iter().enumerate() {
                     let matched = hits.next_if(|hit| hit.line == line).is_some();

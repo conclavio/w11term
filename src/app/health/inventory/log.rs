@@ -100,7 +100,14 @@ impl Lines {
     ) -> anyhow::Result<SearchHits> {
         match self {
             Self::InMemory(lines) => {
-                find(lines, query, timestamps, cancel).map(|hits| SearchHits::InMemory(hits.into()))
+                let hits = find(lines, query, timestamps, cancel)?;
+                let mut tracker = crate::app::log_results::Gaps::tracker();
+                for hit in &hits {
+                    anyhow::ensure!(!cancel.is_cancelled(), "Log search cancelled");
+                    tracker.record(hit.line + 1, lines[hit.line].as_bytes());
+                }
+                let gaps = crate::app::log_results::Gaps::finish(tracker, |index| hits[index].byte);
+                Ok(SearchHits::InMemory(hits.into(), gaps))
             }
             Self::Indexed(snapshot) => snapshot
                 .find(query, timestamps, cancel)
@@ -151,6 +158,7 @@ pub enum Action {
     StepOccurrence(usize, bool),
     ShowMatchResults,
     CloseMatchResults,
+    ExpandGaps(bool),
     MatchResultsPage(bool),
     MatchResultsReady(Arc<()>, Result<results::Page, String>),
     OpenMatchResult(usize),
@@ -200,21 +208,21 @@ struct Matches {
 
 #[derive(Clone)]
 pub enum SearchHits {
-    InMemory(Arc<[Hit]>),
+    InMemory(Arc<[Hit]>, Arc<crate::app::log_results::Gaps>),
     Indexed(Arc<disk::Matches>),
 }
 
 impl SearchHits {
     fn len(&self) -> usize {
         match self {
-            Self::InMemory(hits) => hits.len(),
+            Self::InMemory(hits, _) => hits.len(),
             Self::Indexed(hits) => hits.lines.len(),
         }
     }
 
     fn first(&self) -> Option<results::Cursor> {
         let hit = match self {
-            Self::InMemory(hits) => hits.first().copied(),
+            Self::InMemory(hits, _) => hits.first().copied(),
             Self::Indexed(hits) => hits.lines.first().map(Hit::at_line),
         }?;
         Some(results::Cursor {
@@ -226,7 +234,7 @@ impl SearchHits {
 
     fn last(&self) -> Option<results::Cursor> {
         let hit = match self {
-            Self::InMemory(hits) => hits.last().copied(),
+            Self::InMemory(hits, _) => hits.last().copied(),
             Self::Indexed(hits) => hits.lines.last().map(Hit::at_line),
         }?;
         Some(results::Cursor {
@@ -238,7 +246,7 @@ impl SearchHits {
 
     fn adjacent(&self, current: results::Cursor, forward: bool) -> Option<results::Cursor> {
         current.adjacent(forward, |index| match self {
-            Self::InMemory(hits) => hits.get(index).map(|hit| (hit.line, hit.byte)),
+            Self::InMemory(hits, _) => hits.get(index).map(|hit| (hit.line, hit.byte)),
             Self::Indexed(hits) => hits
                 .lines
                 .adjacent(current.line, forward)
@@ -762,6 +770,7 @@ impl Document {
                 }
             }
             Action::CloseMatchResults => self.results.visible = false,
+            Action::ExpandGaps(open) if self.results.visible => self.results.gaps_open = open,
             Action::MatchResultsPage(forward)
                 if self.results.visible && self.results.request.is_none() =>
             {
@@ -1353,10 +1362,10 @@ mod tests {
 
     #[test]
     fn keyboard_match_navigation_wraps_in_both_directions() {
-        let mut matches = Matches::new(SearchHits::InMemory(Arc::from([
-            Hit { line: 3, byte: 1 },
-            Hit { line: 11, byte: 7 },
-        ])));
+        let mut matches = Matches::new(SearchHits::InMemory(
+            Arc::from([Hit { line: 3, byte: 1 }, Hit { line: 11, byte: 7 }]),
+            Default::default(),
+        ));
         assert_eq!(matches.selected.unwrap().line, 3);
         matches.move_to_adjacent(false);
         assert_eq!(matches.selected.unwrap().line, 11);
@@ -1393,7 +1402,7 @@ mod tests {
         };
         let cancel = TransferCancel::default();
         let matching_lines = |query: &Query| {
-            let SearchHits::InMemory(hits) = snapshot
+            let SearchHits::InMemory(hits, _) = snapshot
                 .lines
                 .find(query, TimestampFormat::Windows, &cancel)
                 .unwrap()

@@ -28,6 +28,7 @@ pub enum Action {
     Find { previous: bool },
     ShowMatchResults,
     CloseMatchResults,
+    ExpandGaps(bool),
     MatchResultsPage(bool),
     MatchResultsReady(Result<Arc<ListedMatches>, String>),
     OpenMatchResult(usize),
@@ -73,6 +74,7 @@ pub struct ListedMatches {
 struct Matches {
     lines: MatchLines,
     pattern: regex::Regex,
+    gaps: Arc<log_results::Gaps>,
 }
 
 pub(super) struct Document {
@@ -88,6 +90,7 @@ pub(super) struct Document {
     active_query: Option<Query>,
     match_list: Option<Arc<ListedMatches>>,
     show_match_list: bool,
+    gaps_open: bool,
     timestamps: TimestampFormat,
     working: bool,
     saving: Option<Arc<()>>,
@@ -133,6 +136,7 @@ impl Document {
                 active_query: None,
                 match_list: None,
                 show_match_list: false,
+                gaps_open: false,
                 timestamps: TimestampFormat::default(),
                 working: true,
                 saving: None,
@@ -276,6 +280,7 @@ impl Document {
     }
 
     fn clear_match_list(&mut self) {
+        self.gaps_open = false;
         self.match_list = None;
         self.show_match_list = false;
     }
@@ -512,6 +517,7 @@ impl Document {
                     }
                 }
             }
+            Action::ExpandGaps(open) if self.show_match_list => self.gaps_open = open,
             _ if self.working => return,
             Action::CloseMatchResults => {
                 self.show_match_list = false;
@@ -860,9 +866,15 @@ impl Document {
                             fields.push(KeyedView::new(
                                 "matching-lines",
                                 list.page.view(
-                                    list.matches.lines.len(),
-                                    0,
-                                    ready,
+                                    log_results::PageState {
+                                        count: list.matches.lines.len(),
+                                        dropped: 0,
+                                        idle: ready,
+                                        gaps_open: self.gaps_open,
+                                    },
+                                    context.callback(move |expanded| {
+                                        dispatch(Action::ExpandGaps(expanded))
+                                    }),
                                     move |index| dispatch(Action::OpenMatchResult(index)),
                                     move |forward| dispatch(Action::MatchResultsPage(forward)),
                                     context,
@@ -1066,23 +1078,30 @@ impl ListedMatches {
         } else {
             let pattern = query.compile()?;
             let mut lines = MatchLines::new(snapshot.stats.lines);
-            index.visit_matching_prefix(
-                snapshot.version.bytes,
-                &pattern,
-                timestamps,
-                cancel,
-                |line, _| {
-                    ensure!(
-                        line <= snapshot.stats.lines,
-                        "The log changed during search"
-                    );
-                    lines.insert(line - 1);
-                    Ok(())
-                },
-            )?;
+            let mut gaps = log_results::Gaps::tracker();
+            index.visit_prefix(snapshot.version.bytes, cancel, |line, bytes, clipped| {
+                if clipped {
+                    gaps.interrupt();
+                    return Ok(());
+                }
+                if !pattern.is_match(&timestamps.for_line(&String::from_utf8_lossy(bytes))) {
+                    return Ok(());
+                }
+                ensure!(
+                    line <= snapshot.stats.lines,
+                    "The log changed during search"
+                );
+                lines.insert(line - 1);
+                gaps.record(line, bytes);
+                Ok(())
+            })?;
             let line = lines.first().context("No matching line in this snapshot")?;
             (
-                Arc::new(Matches { lines, pattern }),
+                Arc::new(Matches {
+                    lines,
+                    pattern,
+                    gaps: log_results::Gaps::finish(gaps, |_| 0),
+                }),
                 Cursor {
                     index: 0,
                     line,
@@ -1092,6 +1111,7 @@ impl ListedMatches {
         };
         let page = log_results::Page::read(
             first,
+            matches.gaps.clone(),
             |current, forward| {
                 current.adjacent(forward, |_| {
                     matches

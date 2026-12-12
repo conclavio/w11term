@@ -1,6 +1,7 @@
 use super::{MATCH_CONTEXT, PAGE_LINES, Query, TimestampFormat, results::Cursor};
 use crate::app::{
     log_index::{Index, LINE_LIMIT, MatchLines},
+    log_results::Gaps,
     log_text,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -176,21 +177,22 @@ impl Snapshot {
             .index
             .lock()
             .map_err(|_| anyhow::anyhow!("Log index unavailable"))?;
-        let mut matches = Matches {
-            lines: MatchLines::new(self.len),
-            pattern,
-        };
+        let mut lines = MatchLines::new(self.len);
+        let mut gaps = Gaps::tracker();
         index.visit_lines(0..self.len, LINE_LIMIT, cancel, |line, bytes, clipped| {
-            if !clipped
-                && matches
-                    .pattern
-                    .is_match(&timestamps.for_line(&log_line(bytes)))
-            {
-                matches.lines.insert(line);
+            if clipped {
+                gaps.interrupt();
+            } else if pattern.is_match(&timestamps.for_line(&log_line(bytes))) {
+                lines.insert(line);
+                gaps.record(line + 1, bytes);
             }
             Ok(())
         })?;
-        Ok(matches)
+        Ok(Matches {
+            lines,
+            pattern,
+            gaps: Gaps::finish(gaps, |_| 0),
+        })
     }
 
     pub(super) fn occurrences(
@@ -336,6 +338,7 @@ impl Snapshot {
 pub struct Matches {
     pub(super) lines: MatchLines,
     pub(super) pattern: Regex,
+    pub(super) gaps: Arc<Gaps>,
 }
 
 fn read_page(index: &Index, first: usize, cancel: &TransferCancel) -> Result<Page> {
