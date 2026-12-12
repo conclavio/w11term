@@ -48,6 +48,7 @@ pub enum Action {
     FindProfileSplitRight,
     FindProfileSplitBelow,
     FindClosedTab,
+    FindClosedPane,
     FindCommandHistory,
     Find,
     FindNext,
@@ -239,6 +240,13 @@ pub const BINDINGS: &[Binding] = &[
         FindClosedTab,
         "find_closed_tab",
         "Recently closed tabs",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FindClosedPane,
+        "find_closed_pane",
+        "Recently closed panes…",
         0,
         Mods::NONE,
     ),
@@ -756,6 +764,7 @@ mod tests {
             (FocusPreviousPane, r#"{"focus_previous_pane":"F8"}"#),
             (ReopenClosedTab, r#"{"reopen_closed_tab":"F8"}"#),
             (FindClosedTab, r#"{"find_closed_tab":"F8"}"#),
+            (FindClosedPane, r#"{"find_closed_pane":"F8"}"#),
             (ReopenClosedPane, r#"{"reopen_closed_pane":"F8"}"#),
         ] {
             let mut shortcuts = Shortcuts::default();

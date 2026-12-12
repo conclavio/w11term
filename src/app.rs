@@ -6158,10 +6158,13 @@ impl Component for TerminalApp {
                 self.finish_closed_tab_window(group, &token, opened);
             }
             Message::ReopenClosedPane(Some(id)) => {
-                self.window_error = self
-                    .reopen_closed_pane(id, context)
-                    .err()
-                    .map(|error| format!("Couldn’t reopen pane. {error:#}"));
+                if self
+                    .closed_panes
+                    .back()
+                    .is_some_and(|closed| closed.id == id)
+                {
+                    self.reopen_closed_pane(id, context);
+                }
             }
             Message::ReopenClosedPane(None) => {}
             Message::MoveTab(group, direction) => {
@@ -7529,6 +7532,7 @@ impl Component for TerminalApp {
                 }
                 Shortcut::FindProfileSplit(axis) => self.open_split_profile_search(axis, context),
                 Shortcut::FindClosedTab => self.open_closed_tab_search(context),
+                Shortcut::FindClosedPane => self.open_closed_pane_search(context),
                 Shortcut::FindCommandHistory => self.open_window_command_history(context),
                 Shortcut::FindAllPanes => self.open_text_picker(context),
                 Shortcut::MovePaneToExistingTab => self.open_move_picker(context),

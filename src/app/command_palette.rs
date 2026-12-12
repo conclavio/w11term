@@ -52,6 +52,7 @@ pub(super) enum Search {
     Windows,
     Workspaces,
     ClosedTabs,
+    ClosedPanes,
     CommandHistory,
     RunningCommands,
     Profiles(ProfileDestination),
@@ -89,6 +90,7 @@ impl Search {
                 | Self::Windows
                 | Self::Workspaces
                 | Self::ClosedTabs
+                | Self::ClosedPanes
                 | Self::CommandHistory
                 | Self::Bookmarks(..)
                 | Self::SftpFolders(..)
@@ -122,6 +124,7 @@ impl Search {
             Self::Windows => "Search windows",
             Self::Workspaces => "Search workspaces",
             Self::ClosedTabs => "Search closed tabs",
+            Self::ClosedPanes => "Search closed panes",
             Self::CommandHistory => "Search commands across panes",
             Self::RunningCommands => "Search running commands",
             Self::Profiles(ProfileDestination::Tab) => "Search profiles",
@@ -178,6 +181,8 @@ impl Search {
             Self::Workspaces => "No matching workspaces",
             Self::ClosedTabs if query.trim().is_empty() => "No recently closed tab layouts",
             Self::ClosedTabs => "No matching closed tabs",
+            Self::ClosedPanes if query.trim().is_empty() => "No recently closed split panes",
+            Self::ClosedPanes => "No matching closed panes",
             Self::CommandHistory if query.trim().is_empty() => {
                 "No retained commands in this window"
             }
@@ -321,6 +326,7 @@ pub enum CommandId {
     CloseTabs(Option<bulk_tab_close::Offer>),
     ReopenClosedTab(Option<TabId>),
     ReopenTabFromHistory(TabId),
+    ReopenPaneFromHistory(TabId),
     ReopenClosedPane(Option<TabId>),
     SwapPanes(PaneSwap),
     RotateSplit(PaneRotation),
@@ -677,6 +683,32 @@ impl TerminalApp {
             })
             .collect();
         // Keep newest first among equivalent matches, including an empty search.
+        matches.sort_by_key(|(rank, _)| *rank);
+        matches.into_iter().map(|(_, row)| row).collect()
+    }
+
+    pub(super) fn closed_pane_rows(&self, query: &str) -> Vec<Row> {
+        let pattern = query::Query::names_and_details(query);
+        let mut matches = self
+            .closed_panes
+            .iter()
+            .rev()
+            .filter_map(|pane| {
+                let fields = pane.search_fields();
+                let rank = pattern.rank_text_fields(
+                    fields.iter().map(|(field, fuzzy)| (field.as_str(), *fuzzy)),
+                )?;
+                Some((
+                    rank,
+                    Row {
+                        id: CommandId::ReopenPaneFromHistory(pane.id),
+                        label: pane.name().to_owned(),
+                        chord: pane.detail(),
+                        enabled: true,
+                    },
+                ))
+            })
+            .collect::<Vec<_>>();
         matches.sort_by_key(|(rank, _)| *rank);
         matches.into_iter().map(|(_, row)| row).collect()
     }
@@ -1058,6 +1090,7 @@ impl TerminalApp {
                     // Pane commands absent from the native menu require a different layout or source.
                     let enabled = match shortcut {
                         Shortcut::NewTab | Shortcut::FindWorkspace => true,
+                        Shortcut::FindClosedPane => !self.closed_panes.is_empty(),
                         Shortcut::CloseTab => tab_count > 0 && !self.active_tab_is_pinned(),
                         Shortcut::ClosePane => self.can_close_active_pane(),
                         Shortcut::Find | Shortcut::FindNext | Shortcut::FindPrevious => {
@@ -1400,6 +1433,7 @@ impl TerminalApp {
             }
             CommandId::ReopenClosedTab(group) => Message::ReopenClosedTab(group),
             CommandId::ReopenTabFromHistory(group) => return self.reopen_closed_tab(group, ctx),
+            CommandId::ReopenPaneFromHistory(id) => return self.reopen_closed_pane(id, ctx),
             CommandId::ReopenClosedPane(id) => Message::ReopenClosedPane(id),
             CommandId::FocusPreviousPane(target) => previous_pane::message(target),
             CommandId::PaneColorScheme(pane, scheme) => Message::PaneColorScheme(pane, scheme),
@@ -1672,6 +1706,16 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 r"^production matches the start of a name. ^window\ 2$ matches the window number.",
                 "!logs excludes a term. fleet | admin matches either term.",
                 "Combine the window name with its active tab title. Add Window 2 for an exact window scope.",
+            ],
+        ),
+        Search::ClosedPanes => (
+            "Closed pane search syntax",
+            [
+                "bld matches Build by letters in order.",
+                "'logs matches a literal substring. 'logs' matches a whole word.",
+                "^ops matches the start of a name. :2222$ matches the SSH port.",
+                "!scratch excludes a term. build | logs matches either term.",
+                "Combine a pane name with a tab title, profile or SSH address.",
             ],
         ),
         Search::ClosedTabs => (
@@ -2023,6 +2067,7 @@ pub(super) fn view(
             | Search::Windows
             | Search::Workspaces
             | Search::ClosedTabs
+            | Search::ClosedPanes
             | Search::CommandHistory
             | Search::RunningCommands
             | Search::Profiles(_)
@@ -2047,6 +2092,7 @@ pub(super) fn view(
             Search::Windows => "window",
             Search::Workspaces => "workspace",
             Search::ClosedTabs => "closed tab",
+            Search::ClosedPanes => "closed pane",
             Search::CommandHistory => "command history",
             Search::RunningCommands => "running command",
             Search::GroupRecent(_) => "recent group command",
@@ -2344,6 +2390,7 @@ pub(super) fn view(
                             Search::Tabs => "Previous tabs",
                             Search::Windows => "Previous windows",
                             Search::ClosedTabs => "Previous closed tabs",
+                            Search::ClosedPanes => "Previous closed panes",
                             Search::Workspaces => "Previous workspaces",
                             Search::Profiles(_) => "Previous profiles",
                             _ => "Previous commands",
@@ -2360,6 +2407,7 @@ pub(super) fn view(
                             Search::Tabs => "Next tabs",
                             Search::Windows => "Next windows",
                             Search::ClosedTabs => "Next closed tabs",
+                            Search::ClosedPanes => "Next closed panes",
                             Search::Workspaces => "Next workspaces",
                             Search::Profiles(_) => "Next profiles",
                             _ => "Next commands",
