@@ -423,6 +423,26 @@ try {
         $null = Wait-Until 'a saved SSH profile closes without another prompt' {
             !(Find-Element 'Edit Offline profile' $tabItem) -and !(Find-Element 'Discard and close' $button)
         }
+        Run-Palette ('Find unsaved drafts' + [char]0x2026)
+        $field = Wait-PickerEditor 'Search unsaved drafts' 'find an unsaved profile in another tab'
+        $sourceRow = "Resume SSH profile${dot}New test profile${dot}tab 5"
+        $buildRow = "Resume SSH profile${dot}Build farm${dot}tab 3"
+        $null = Wait-Until 'the edited profile and unsaved new profile remain' {
+            (Find-Element $sourceRow $button) -and (Find-Element $buildRow $button)
+        }
+        if (Find-Element "Resume SSH profile${dot}New test profile copy${dot}tab 6" $button) {
+            throw 'The finder still lists the saved copy'
+        }
+        $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('New test profile')
+        $null = Wait-Until 'filtered to the original profile' { !(Find-Element $buildRow $button) }
+        Invoke-PaletteResult $sourceRow -Enter
+        $null = Wait-Until 'returned to the edited source without starting a login' {
+            $userField = Find-Element 'User' $edit
+            $userField -and $userField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'edited'
+        }
+        if ($listener.Pending() -or @((Control @('list')).sessions).Count -ne $sessions) {
+            throw 'Finding an unsaved profile opened a connection'
+        }
     } finally { $listener.Stop() }
 } finally {
     Close-FixtureApp $app

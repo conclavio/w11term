@@ -14,6 +14,7 @@ pub(super) use recent::RecentActions;
 pub(super) use w11term::search::query;
 
 pub(super) const FIND_TAB_LABEL: &str = "Find tab…";
+const FIND_DRAFTS_LABEL: &str = "Find unsaved drafts…";
 pub(super) const FIND_WINDOW_LABEL: &str = "Find window…";
 pub(super) const FIND_CLOSED_TAB_LABEL: &str = "Recently closed tabs…";
 pub(super) const FIND_COMMAND_HISTORY_LABEL: &str = "Find command history…";
@@ -191,6 +192,7 @@ impl Search {
             Self::Workspaces => "No matching workspaces",
             Self::ClosedTabs if query.trim().is_empty() => "No recently closed tab layouts",
             Self::ClosedTabs => "No matching closed tabs",
+            Self::ReviewedDrafts if query.trim().is_empty() => "No unsaved drafts in this window",
             Self::ReviewedDrafts => "No matching unsaved drafts",
             Self::ClosedPanes if query.trim().is_empty() => "No recently closed split panes",
             Self::ClosedPanes => "No matching closed panes",
@@ -252,6 +254,7 @@ pub enum CommandId {
     OpenSftpFolder(clipboard_paste::Origin, FolderSource, String),
     FindSavedSftpCopies(Option<clipboard_paste::Origin>),
     RecoverOfflineSftpCopies,
+    FindUnsavedDrafts,
     ResumeDraft(TabId, close_review::Draft),
     OpenSavedFileComparison,
     OpenSavedFolderComparison,
@@ -1246,6 +1249,12 @@ impl TerminalApp {
             chord: String::new(),
             enabled: self.can_open_window_dialog(),
         });
+        rows.push(Row {
+            id: CommandId::FindUnsavedDrafts,
+            label: FIND_DRAFTS_LABEL.into(),
+            chord: String::new(),
+            enabled: self.can_open_window_dialog(),
+        });
         if self.can_open_window_dialog() {
             rows.extend(
                 self.tabs
@@ -1853,6 +1862,7 @@ impl TerminalApp {
             CommandId::RecoverOfflineSftpCopies => {
                 Message::OfflineSftpCopies(file_drawer::recent_copies::Action::Show)
             }
+            CommandId::FindUnsavedDrafts => return self.find_unsaved_drafts(ctx),
             CommandId::ResumeDraft(tab, draft) => {
                 return self.resume_draft(tab, draft, ctx);
             }
@@ -2060,7 +2070,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::ReviewedDrafts => (
             "Unsaved drafts",
             [
-                "Only drafts affected by the close request appear here.",
+                "The palette searches this window. A close request shows just the affected drafts.",
                 "Search by filename, profile, form, tab or pane number.",
                 "'conf matches a literal substring. !test excludes a term.",
                 "Enter resumes the selected draft without saving it.",
@@ -3653,6 +3663,31 @@ mod tests {
         assert_eq!(
             found[0].id,
             CommandId::Shortcut(Shortcut::DuplicateTabLayout)
+        );
+    }
+
+    #[test]
+    fn the_draft_finder_is_pinnable_but_individual_form_results_are_temporary() {
+        let mut rows = filter_commands(
+            vec![Row {
+                id: CommandId::FindUnsavedDrafts,
+                label: FIND_DRAFTS_LABEL.into(),
+                chord: String::new(),
+                enabled: true,
+            }],
+            "unsaved drafts",
+        );
+        let pins = PinnedActions::default();
+        assert_eq!(pins.selected_state(&rows[0]), Some(false));
+        rows[0].id = CommandId::ResumeDraft(123, close_review::Draft::SshProfile);
+        assert_eq!(pins.selected_state(&rows[0]), None);
+        assert_eq!(
+            Search::ReviewedDrafts.empty(""),
+            "No unsaved drafts in this window"
+        );
+        assert_eq!(
+            Search::ReviewedDrafts.empty("xyz"),
+            "No matching unsaved drafts"
         );
     }
 

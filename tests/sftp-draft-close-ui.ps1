@@ -33,6 +33,13 @@ try {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $ssh = @(Sessions)[0]
     Wait-Text $ssh.id 'src/trace.rs'
+    $findDrafts = 'Find unsaved drafts' + [char]0x2026
+    Run-Palette $findDrafts
+    $null = Wait-PickerEditor 'Search unsaved drafts' 'open an empty draft finder'
+    $null = Wait-Until 'window has no pending work' { Find-Element 'No unsaved drafts in this window' }
+    Press-Key 27
+    $null = Wait-Until 'dismiss the empty finder' { !(Find-Element 'No unsaved drafts in this window') }
+    Wait-Focus $ssh.id
     Run-Palette 'Pin tab'
     $null = Wait-Until 'pinned SSH tab' { Find-Element 'Pinned: palette-ssh' ([System.Windows.Automation.ControlType]::TabItem) }
     Run-Palette 'Open files here'
@@ -109,6 +116,17 @@ try {
     $partial = 'ssh -J unfinished@'
     $address.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($partial)
     $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Run-Palette $findDrafts
+    $field = Wait-PickerEditor 'Search unsaved drafts' 'find forms and files from PowerShell'
+    $quickRow = 'Resume Quick Connect' + $sep + 'tab 5'
+    $null = Wait-Until 'one form and two files available' {
+        (Find-Element $quickRow $button) -and (Find-Element $firstRow $button) -and (Find-Element $secondRow $button)
+    }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('unfinished@')
+    $null = Wait-Until 'a pending command is not searchable by its contents' { Find-Element 'No matching unsaved drafts' }
+    Press-Key 27
+    $null = Wait-Until 'draft search escaped' { !(Find-Element 'Search unsaved drafts' $edit) }
     Wait-Focus $local
     $null = Request-FixtureClose
     Invoke-Button (Wait-Until 'find pending forms and files' { Find-Element 'Find drafts' $button -Visible })
