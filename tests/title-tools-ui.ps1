@@ -112,19 +112,23 @@ function Wait-CompactTitle([string]$Description) {
     }
 }
 
+function Get-VisibleCaption([string]$Title) {
+    $item = Find-Element $Title $tab -Visible
+    if (!$item) { return }
+    $text = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Text)
+    $child = $item.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $text)
+    if ($child -and !$child.Current.IsOffscreen) { $child.Current.Name }
+}
+
 function Check-TabCaption([int]$Pane, [string]$Title, [string]$Ending) {
     $session = (Control @('list')).sessions | Where-Object id -eq $Pane
     $target = @('rename-tab','--window',"$($session.window_id)",'--tab',"$($session.tab_id)")
     $null = Control ($target + @('--name',$Title))
-    $text = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-        [System.Windows.Automation.ControlType]::Text)
     $null = Wait-Until "full accessible tab name '$Title' with visible ending '$Ending'" {
-        $item = Find-Element $Title $tab -Visible
-        if (!$item) { return }
-        $child = $item.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $text)
-        if (!$child -or $child.Current.IsOffscreen) { return }
-        $label = $child.Current.Name
+        $label = Get-VisibleCaption $Title
+        if (!$label) { return }
         if ($Ending) {
             $label.StartsWith('a') -and $label.Contains([char]0x2026) -and $label.EndsWith($Ending)
         } else {
@@ -134,6 +138,26 @@ function Check-TabCaption([int]$Pane, [string]$Title, [string]$Ending) {
     $saved = (Control @('list-tabs','--window',"$($session.window_id)")).tabs | Where-Object tab_id -eq $session.tab_id
     if ($saved.title -cne $Title) { throw 'Fitting the visible header modified the underlying tab title' }
     $null = Control ($target + @('--reset'))
+}
+
+function Check-SimilarCaptions {
+    $sessions = (Control @('list')).sessions
+    $first = 'root@prod-db-01.conclav.dev'
+    $second = 'root@prod-db-02.conclav.dev'
+    $target = @('rename-tab','--window',"$($sessions[0].window_id)",'--tab')
+    $one = $target + @("$($sessions[0].tab_id)")
+    $two = $target + @("$($sessions[1].tab_id)")
+    $null = Control ($one + @('--name',$first))
+    $null = Wait-Until 'a single long host shows the domain ending' { (Get-VisibleCaption $first) -like '*.dev' }
+    $null = Control ($two + @('--name',$second))
+    $null = Wait-Until 'both similar hostnames show the distinct server number' {
+        (Get-VisibleCaption $first) -like '*01*' -and (Get-VisibleCaption $second) -like '*02*'
+    }
+    $null = Control ($two + @('--reset'))
+    $null = Wait-Until 'the first title returns to its regular form after the other is renamed' {
+        (Get-VisibleCaption $first) -like '*.dev'
+    }
+    $null = Control ($one + @('--reset'))
 }
 
 function Set-TabWidth([string]$Name, [int]$Min, [int]$Max) {
@@ -208,6 +232,7 @@ try {
     Check-TabCaption $local 'admin@west.conclav.io' '.io'
     Check-TabCaption $remote 'admin@west.conclav.io:6792' ':6792'
     Check-TabCaption $local 'dev' ''
+    Check-SimilarCaptions
     Wait-Focus $local
     Click 'Pane layout'
     Click 'Split right    Ctrl+Alt+Shift+Right' $menu

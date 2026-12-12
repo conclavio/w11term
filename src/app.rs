@@ -4684,6 +4684,51 @@ impl TerminalApp {
                 .and_then(text_size::Monitor::current)
                 .unwrap_or(1.0),
         );
+        let items = headers
+            .into_iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                let group = tab.group_id();
+                let pinned = self.tabs.group_is_pinned(group);
+                let title = self.tab_label(tab.id, application_titles);
+                let legacy = progress.get(&group).copied().unwrap_or_default();
+                let program = programs
+                    .get(&group)
+                    .filter(|(_, s)| taskbar::prefer_program(s, legacy));
+                let label = match program {
+                    Some((_, status)) => taskbar::program_tab_header(title.as_ref(), status),
+                    None => taskbar::tab_header(title.as_ref(), legacy),
+                };
+                let mut tooltip = match program {
+                    Some((pane, status)) => taskbar::program_tooltip(&label, *pane, status),
+                    None => label.clone(),
+                };
+                let color = self.effective_tab_color(group, &tab.value.page);
+                let unread = unread_tabs.get(&group).copied().unwrap_or_default();
+                let (header, name) = tab_header_content(label, pinned, color, unread);
+                captions.measure(
+                    index,
+                    header,
+                    &title,
+                    layout.caption_width(tab_count, pinned),
+                );
+                let mut item = TabViewItem::new()
+                    .automation_name(name)
+                    .tag(tab.id.to_string())
+                    .is_closable(!pinned);
+                if unread > 0 {
+                    let noun = if unread == 1 { "alert" } else { "alerts" };
+                    let status = format!("{unread} unread {noun}");
+                    tooltip.push('\n');
+                    tooltip.push_str(&status);
+                    item = item.automation_item_status(status);
+                }
+                tab_title::append_connections(&mut tooltip, &self.tabs, tab, title.as_ref());
+                (tab, item, tooltip)
+            })
+            .collect::<Vec<_>>();
+        let labels = captions.labels();
+        drop(captions);
         let tab_strip = TabView::new()
             .height(44.0)
             .width(layout.tab_width)
@@ -4714,59 +4759,23 @@ impl TerminalApp {
             })
             .collection_slot(
                 TabViewSlot::TabItems,
-                headers.into_iter().enumerate().map(|(index, tab)| {
-                    let group = tab.group_id();
-                    let pinned = self.tabs.group_is_pinned(group);
-                    let title = self.tab_label(tab.id, application_titles);
-                    let legacy = progress.get(&group).copied().unwrap_or_default();
-                    let program = programs
-                        .get(&group)
-                        .filter(|(_, s)| taskbar::prefer_program(s, legacy));
-                    let label = match program {
-                        Some((_, status)) => taskbar::program_tab_header(title.as_ref(), status),
-                        None => taskbar::tab_header(title.as_ref(), legacy),
-                    };
-                    let mut tooltip = match program {
-                        Some((pane, status)) => taskbar::program_tooltip(&label, *pane, status),
-                        None => label.clone(),
-                    };
-                    let color = self.effective_tab_color(group, &tab.value.page);
-                    let unread = unread_tabs.get(&group).copied().unwrap_or_default();
-                    let (header, name) = tab_header_content(label, pinned, color, unread);
-                    let header = captions.visible(
-                        index,
-                        header,
-                        &title,
-                        layout.caption_width(tab_count, pinned),
-                    );
-                    let mut item = TabViewItem::new()
-                        .header(header)
-                        .automation_name(name)
-                        .tag(tab.id.to_string())
-                        .is_closable(!pinned);
-                    if unread > 0 {
-                        let noun = if unread == 1 { "alert" } else { "alerts" };
-                        let status = format!("{unread} unread {noun}");
-                        tooltip.push('\n');
-                        tooltip.push_str(&status);
-                        item = item.automation_item_status(status);
-                    }
-                    tab_title::append_connections(&mut tooltip, &self.tabs, tab, title.as_ref());
-                    KeyedView::new(
-                        group.to_string(),
-                        item.tooltip_with(Tooltip::rich(
-                            TextBlock::new()
-                                .max_width(420.0)
-                                .text_wrapping(TextWrapping::Wrap)
-                                .text(tooltip),
-                        ))
-                        .menu(self.tab_header_menu(
-                            group,
-                            &tab.value.page,
-                            &window_items,
-                        )),
-                    )
-                }),
+                items
+                    .into_iter()
+                    .zip(labels)
+                    .map(|((tab, item, tooltip), header)| {
+                        let group = tab.group_id();
+                        KeyedView::new(
+                            group.to_string(),
+                            item.header(header)
+                                .tooltip_with(Tooltip::rich(
+                                    TextBlock::new()
+                                        .max_width(420.0)
+                                        .text_wrapping(TextWrapping::Wrap)
+                                        .text(tooltip),
+                                ))
+                                .menu(self.tab_header_menu(group, &tab.value.page, &window_items)),
+                        )
+                    }),
             );
         let plus = title_tools::new_tab_button(self.profile_items(), context);
         let more = title_tools::button("Tab menu")
