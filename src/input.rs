@@ -271,6 +271,7 @@ pub enum Shortcut {
     RenameWindow,
     FindWindow,
     FindWorkspace,
+    FindUnsavedDrafts,
     FindProfile,
     QuickConnect,
     NewProfile,
@@ -2082,6 +2083,7 @@ impl State {
                             | Shortcut::FindTab
                             | Shortcut::FindWindow
                             | Shortcut::FindWorkspace
+                            | Shortcut::FindUnsavedDrafts
                             | Shortcut::FindProfile
                             | Shortcut::OpenProfileInNewWindow
                             | Shortcut::FindProfileSplit(_)
@@ -2104,7 +2106,9 @@ impl State {
                                 PickerStage::PaneSearch
                             }
                             Shortcut::FindTab | Shortcut::FindWindow => PickerStage::WindowsOrTabs,
-                            Shortcut::FindWorkspace => PickerStage::SearchSyntax,
+                            Shortcut::FindWorkspace | Shortcut::FindUnsavedDrafts => {
+                                PickerStage::SearchSyntax
+                            }
                             _ => PickerStage::TextSearch,
                         });
                         self.local_held.insert(slot, false);
@@ -2470,6 +2474,7 @@ impl From<Action> for Shortcut {
             Action::RenameWindow => Self::RenameWindow,
             Action::FindWindow => Self::FindWindow,
             Action::FindWorkspace => Self::FindWorkspace,
+            Action::FindUnsavedDrafts => Self::FindUnsavedDrafts,
             Action::FindProfile => Self::FindProfile,
             Action::QuickConnect => Self::QuickConnect,
             Action::NewProfile => Self::NewProfile,
@@ -2791,7 +2796,7 @@ mod tests {
     }
 
     #[test]
-    fn profile_shortcuts_open_once_and_only_finders_capture_enter() {
+    fn profile_and_draft_shortcuts_open_once_and_only_finders_capture_enter() {
         let _scope = WindowScope::default().enter();
         let _keys = preserve_keyboard_state();
         unsafe { SetKeyboardState(&[0; 256]).unwrap() };
@@ -2799,6 +2804,7 @@ mod tests {
         for action in [
             Action::QuickConnect,
             Action::NewProfile,
+            Action::FindUnsavedDrafts,
             Action::FindProfile,
             Action::OpenProfileInNewWindow,
             Action::FindProfileSplitRight,
@@ -2826,7 +2832,12 @@ mod tests {
                 assert!(input.try_recv().is_err());
                 continue;
             }
-            assert!(state.picker == Some(PickerStage::Profiles));
+            let stage = if action == Action::FindUnsavedDrafts {
+                PickerStage::SearchSyntax
+            } else {
+                PickerStage::Profiles
+            };
+            assert!(state.picker == Some(stage));
             assert!(state.handle(&find_key(WM_KEYDOWN, 0x0d, 0x1c, false)));
             assert!(state.handle(&find_key(WM_KEYUP, 0x0d, 0x1c, false)));
             assert_eq!(

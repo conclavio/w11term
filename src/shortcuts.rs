@@ -49,6 +49,7 @@ pub enum Action {
     FindTab,
     FindWindow,
     FindWorkspace,
+    FindUnsavedDrafts,
     FindProfile,
     QuickConnect,
     NewProfile,
@@ -255,6 +256,13 @@ pub const BINDINGS: &[Binding] = &[
         FindWorkspace,
         "find_workspace",
         "Find workspace…",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FindUnsavedDrafts,
+        "find_unsaved_drafts",
+        "Find unsaved drafts…",
         0,
         Mods::NONE,
     ),
@@ -817,12 +825,13 @@ mod tests {
     }
 
     #[test]
-    fn previous_pane_and_reopen_closed_tab_can_return_from_a_utility_tab() {
+    fn navigation_shortcuts_can_return_from_a_utility_tab() {
         let chord: Chord = "F8".parse().unwrap();
         for (action, expected) in [
             (FocusPreviousPane, r#"{"focus_previous_pane":"F8"}"#),
             (ReopenClosedTab, r#"{"reopen_closed_tab":"F8"}"#),
             (FindClosedTab, r#"{"find_closed_tab":"F8"}"#),
+            (FindUnsavedDrafts, r#"{"find_unsaved_drafts":"F8"}"#),
             (FindClosedPane, r#"{"find_closed_pane":"F8"}"#),
             (ReopenClosedPane, r#"{"reopen_closed_pane":"F8"}"#),
         ] {
