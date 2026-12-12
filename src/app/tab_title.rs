@@ -208,20 +208,32 @@ fn pane_destination(live: &LiveTab, title: &str, split: bool) -> Option<String> 
     })
 }
 
-fn append_folder(tooltip: &mut String, pane: &LiveTab) {
+fn folder_preview(pane: &LiveTab) -> Option<String> {
     let frame = pane.session.frames.load();
-    let Some(directory) = frame
-        .reported_directory
-        .as_deref()
-        .and_then(|report| directory_split::Directory::reported(&pane.source, report))
-    else {
-        return;
-    };
-    tooltip.push_str("\nFolder · ");
-    tooltip.push_str(&w11term::diagnostic_text::path_preview(
+    let report = frame.reported_directory.as_deref()?;
+    let directory = directory_split::Directory::reported(&pane.source, report)?;
+    Some(w11term::diagnostic_text::path_preview(
         &directory.display(),
         240,
-    ));
+    ))
+}
+
+fn append_folder(tooltip: &mut String, pane: &LiveTab) {
+    if let Some(folder) = folder_preview(pane) {
+        tooltip.push_str("\nFolder · ");
+        tooltip.push_str(&folder);
+    }
+}
+
+pub(super) fn switcher_detail(tab: &AppTab, title: &str) -> Option<String> {
+    let Page::Terminal(pane) = &tab.page else {
+        return None;
+    };
+    let folder = folder_preview(pane).filter(|path| path != title);
+    match (pane_destination(pane, title, false), folder) {
+        (Some(target), Some(path)) => Some(format!("{target} · {path}")),
+        (target, path) => target.or(path),
+    }
 }
 
 pub(super) fn append_connections(
@@ -594,6 +606,14 @@ mod tests {
         };
         let ssh = format!("{ssh_id} · Build · play@build.example:6792");
         let local = format!("{local_id} · PowerShell · pwsh.exe");
+        assert_eq!(
+            switcher_detail(tabs.get(right).unwrap(), "Workspace").as_deref(),
+            Some(r"PowerShell · pwsh.exe · C:\Local files")
+        );
+        assert_eq!(
+            switcher_detail(tabs.get(left).unwrap(), "Build").as_deref(),
+            Some("play@build.example:6792 · /srv/build")
+        );
         assert_eq!(
             summary(&tabs),
             format!("Workspace\nFocused pane {local}\nFolder · C:\\Local files\nPane {ssh}")
