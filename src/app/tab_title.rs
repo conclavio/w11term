@@ -164,7 +164,7 @@ fn display_label<'a>(
 }
 
 /// A hidden tab still follows its last focused pane. A sibling cannot change
-/// its group's title, and an explicitly named group or pane needs no wake.
+/// its group's title, and explicitly named headers ignore title changes.
 pub(super) fn followed_headers<T>(
     tabs: &Tabs<T>,
     enabled: bool,
@@ -208,6 +208,22 @@ fn pane_destination(live: &LiveTab, title: &str, split: bool) -> Option<String> 
     })
 }
 
+fn append_folder(tooltip: &mut String, pane: &LiveTab) {
+    let frame = pane.session.frames.load();
+    let Some(directory) = frame
+        .reported_directory
+        .as_deref()
+        .and_then(|report| directory_split::Directory::reported(&pane.source, report))
+    else {
+        return;
+    };
+    tooltip.push_str("\nFolder · ");
+    tooltip.push_str(&w11term::diagnostic_text::path_preview(
+        &directory.display(),
+        240,
+    ));
+}
+
 pub(super) fn append_connections(
     tooltip: &mut String,
     tabs: &Tabs<AppTab>,
@@ -224,6 +240,7 @@ pub(super) fn append_connections(
         if let Some(detail) = pane_destination(focused, title, false) {
             let _ = write!(tooltip, "\n{detail}");
         }
+        append_folder(tooltip, focused);
         return;
     };
     // The header holds this tab's last focused leaf, even in a background
@@ -245,6 +262,9 @@ pub(super) fn append_connections(
                 "Pane"
             };
             let _ = write!(tooltip, "\n{prefix} {} · {detail}", pane.session.pane_id);
+            if id == header.id {
+                append_folder(tooltip, pane);
+            }
         }
     }
     if leaves.len() > LIMIT {
@@ -480,6 +500,49 @@ mod tests {
         )
     }
 
+    fn with_report(mut tab: AppTab, report: &str) -> AppTab {
+        let Page::Terminal(pane) = &mut tab.page else {
+            unreachable!()
+        };
+        let mut snapshot = (*pane.session.frames.load()).clone();
+        snapshot.reported_directory = Some(report.into());
+        pane.session.frames = w11term::terminal::FrameStore::new(snapshot);
+        tab
+    }
+
+    #[test]
+    fn tab_hover_only_shows_a_bounded_folder_from_its_own_host() {
+        let hover = |report: &str| {
+            let mut tabs = Tabs::default();
+            tabs.insert(with_report(
+                fixture_pane("Game", ssh_fixture("conclav.dev")),
+                report,
+            ));
+            let mut label = String::from("Game");
+            append_connections(&mut label, &tabs, tabs.headers()[0], "Game");
+            label
+        };
+        let expected = "Game\nplay@conclav.dev:6792";
+        assert_eq!(hover("file://conclav.io/srv/private"), expected);
+        assert_eq!(hover("file:///wrong%0aFolder"), expected);
+        assert_eq!(
+            hover("file://conclav.dev/log%20files/%E2%80%AE"),
+            format!("{expected}\nFolder · /log files/\\u{{202e}}"),
+        );
+        let long = hover(&format!("file:///{}", "雪".repeat(400)));
+        assert!(long.ends_with('…'));
+        assert_eq!(
+            long.lines()
+                .last()
+                .unwrap()
+                .strip_prefix("Folder · ")
+                .unwrap()
+                .chars()
+                .count(),
+            240
+        );
+    }
+
     #[test]
     fn tab_hover_keeps_the_real_destination_under_a_custom_title_and_progress() {
         let mut tabs = Tabs::default();
@@ -498,7 +561,10 @@ mod tests {
     #[test]
     fn tab_hover_follows_focus_in_a_background_zoomed_tab_without_exposing_shell_arguments() {
         let mut tabs = Tabs::default();
-        let left = tabs.insert(fixture_pane("Build", ssh_fixture("build.example")));
+        let left = tabs.insert(with_report(
+            fixture_pane("Build", ssh_fixture("build.example")),
+            "file:///srv/build",
+        ));
         let shell = Source::Local(LocalOptions {
             executable: r"C:\Tools\pwsh.exe".into(),
             args: vec!["-NoLogo".into(), "sensitive-argument".into()],
@@ -510,7 +576,14 @@ mod tests {
             tab_color: Default::default(),
         });
         let right = tabs
-            .split(left, fixture_pane("PowerShell", shell), Axis::Columns)
+            .split(
+                left,
+                with_report(
+                    fixture_pane("PowerShell", shell),
+                    "file:///C:/Local%20files",
+                ),
+                Axis::Columns,
+            )
             .unwrap();
         let ssh_id = tabs.get(left).unwrap().pane_id().unwrap();
         let local_id = tabs.get(right).unwrap().pane_id().unwrap();
@@ -523,14 +596,14 @@ mod tests {
         let local = format!("{local_id} · PowerShell · pwsh.exe");
         assert_eq!(
             summary(&tabs),
-            format!("Workspace\nFocused pane {local}\nPane {ssh}")
+            format!("Workspace\nFocused pane {local}\nFolder · C:\\Local files\nPane {ssh}")
         );
         tabs.select(left);
         assert!(tabs.toggle_zoom());
         tabs.insert(fixture_pane("Other", ssh_fixture("other.example")));
         assert_eq!(
             summary(&tabs),
-            format!("Workspace\nFocused pane {ssh}\nPane {local}")
+            format!("Workspace\nFocused pane {ssh}\nFolder · /srv/build\nPane {local}")
         );
     }
 

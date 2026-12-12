@@ -19,11 +19,20 @@ pub fn approval_multiline_text(text: &str) -> String {
 
 /// Render a bounded, single-line preview without cutting through an escape.
 pub fn approval_text_preview(text: &str, max_chars: usize) -> String {
+    bounded_preview(text, max_chars, true)
+}
+
+/// Keep native Windows separators readable outside approval prompts.
+pub fn path_preview(text: &str, max_chars: usize) -> String {
+    bounded_preview(text, max_chars, false)
+}
+
+fn bounded_preview(text: &str, max_chars: usize, escape_backslashes: bool) -> String {
     let mut preview = String::with_capacity(text.len().min(max_chars));
     let mut remaining = max_chars;
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        let needs_escape = c == '\\' || approval_requires_escape(c);
+        let needs_escape = (escape_backslashes && c == '\\') || approval_requires_escape(c);
         let escape = needs_escape.then(|| c.escape_default());
         let width = escape.as_ref().map_or(1, ExactSizeIterator::len);
         let ellipsis = usize::from(chars.peek().is_some());
