@@ -344,7 +344,11 @@ impl TerminalApp {
         Ok(())
     }
 
-    pub(in crate::app) fn close_user_tab(&mut self, id: TabId, context: &ComponentContext<Self>) {
+    pub(in crate::app) fn close_tab_with_history(
+        &mut self,
+        id: TabId,
+        context: &ComponentContext<Self>,
+    ) {
         let Some(group) = self.tabs.group_id(id) else {
             return;
         };

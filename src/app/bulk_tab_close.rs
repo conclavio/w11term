@@ -157,17 +157,21 @@ impl Offer {
     }
 }
 
-fn count_label(count: usize, noun: &str) -> String {
+pub(super) fn count_label(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
 impl Review {
+    pub(super) fn tab_count(&self) -> usize {
+        self.offer.targets.len()
+    }
+
     // More than one SSH pane in the same tab can have a stashed draft.
     fn has_editor(&self, group: TabId) -> bool {
         self.editors.iter().any(|(id, _)| *id == group)
     }
 
-    fn other_count(&self) -> usize {
+    pub(super) fn other_count(&self) -> usize {
         self.offer
             .targets
             .iter()
@@ -175,7 +179,7 @@ impl Review {
             .count()
     }
 
-    fn dialog_detail(&self) -> String {
+    pub(super) fn dialog_detail(&self) -> String {
         let profiles = self
             .editors
             .iter()
@@ -208,28 +212,11 @@ impl Review {
         detail
     }
 
-    pub(super) fn dialog(self: &Arc<Self>, context: &ViewContext<TerminalApp>) -> View {
-        let review = self.clone();
-        let count = count_label(self.offer.targets.len(), "tab");
-        let mut dialog = ContentDialog::new()
-            .title(format!("Close {count}?"))
-            .secondary_button_text(format!("Close {count}"))
-            .close_button_text("Cancel")
-            .is_open(true)
-            .on_closed(
-                context.callback(move |result| Message::BulkCloseReviewed(review.clone(), result)),
-            );
-        if self.other_count() > 0 {
-            dialog = dialog.primary_button_text("Keep editors");
-        }
-        dialog.content(
-            TextBlock::new()
-                .text(self.dialog_detail())
-                .text_wrapping(TextWrapping::Wrap),
-        )
-    }
-
-    fn accepted(&self, tabs: &Tabs<AppTab>, result: ContentDialogResult) -> Option<Offer> {
+    pub(super) fn accepted(
+        &self,
+        tabs: &Tabs<AppTab>,
+        result: ContentDialogResult,
+    ) -> Option<Offer> {
         if !self.offer.still_matches(tabs) || self.offer.editors(tabs) != self.editors {
             return None;
         }
@@ -261,38 +248,13 @@ impl TerminalApp {
         }
         let editors = offer.editors(&self.tabs);
         if !editors.is_empty() {
-            self.bulk_close_review = Some(Arc::new(Review { offer, editors }));
-            self.keyboard.set_modal(true);
+            self.review_close(close_review::Review::Bulk(Review { offer, editors }));
             return;
         }
         self.close_offered_tabs(offer, context);
     }
 
-    pub(super) fn finish_bulk_close(
-        &mut self,
-        review: Arc<Review>,
-        result: ContentDialogResult,
-        context: &ComponentContext<Self>,
-    ) {
-        if self
-            .bulk_close_review
-            .take_if(|open| Arc::ptr_eq(open, &review))
-            .is_none()
-        {
-            return;
-        }
-        self.keyboard.set_modal(false);
-        if let Some(id) = self.tabs.active_id() {
-            self.connection_ui(id);
-        }
-        if self.can_open_window_dialog()
-            && let Some(offer) = review.accepted(&self.tabs, result)
-        {
-            self.close_offered_tabs(offer, context);
-        }
-    }
-
-    fn close_offered_tabs(&mut self, offer: Offer, context: &ComponentContext<Self>) {
+    pub(super) fn close_offered_tabs(&mut self, offer: Offer, context: &ComponentContext<Self>) {
         let headers = self.tabs.headers();
         let entries: Vec<_> = headers
             .iter()
