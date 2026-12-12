@@ -392,7 +392,7 @@ impl TerminalApp {
             path: source.path.clone(),
             source: original.file.clone(),
             header: original.header.clone(),
-            number: *line,
+            number: Some(*line),
             occurrence: None,
         };
         let requested = report.anchor.instant;

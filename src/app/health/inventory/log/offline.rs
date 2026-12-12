@@ -37,7 +37,7 @@ pub(in crate::app::health) struct Entry {
     pub(in crate::app::health) path: PathBuf,
     pub(in crate::app::health) source: Arc<File>,
     pub(in crate::app::health) header: Header,
-    pub(in crate::app::health) number: usize,
+    pub(in crate::app::health) number: Option<usize>,
     pub(in crate::app::health) occurrence: Option<Position>,
 }
 
@@ -54,13 +54,17 @@ impl Loaded {
 
     fn inspect(entry: Entry, cancel: &TransferCancel) -> anyhow::Result<Self> {
         let file = reopen_snapshot_source(&entry.source)?;
-        let line =
-            NonZeroUsize::new(entry.number).context("The compared entry has no line number")?;
+        let line = entry
+            .number
+            .map(|number| {
+                NonZeroUsize::new(number).context("The compared entry has no line number")
+            })
+            .transpose()?;
         let mut loaded = Self::index(
             entry.path,
             file,
             entry.header,
-            Some(LogLocation::Line(line)),
+            line.map(LogLocation::Line),
             BookmarkOrigin::Snapshot,
             cancel,
         )?;
@@ -871,7 +875,7 @@ mod tests {
                 path: source.path.clone(),
                 source: source.file.clone(),
                 header: source.header.clone(),
-                number: row.occurrences.last[1],
+                number: Some(row.occurrences.last[1]),
                 occurrence: Position::new(
                     &row,
                     1,
@@ -924,7 +928,7 @@ mod tests {
                 path,
                 source: Arc::new(source),
                 header,
-                number: 42,
+                number: Some(42),
                 occurrence: None,
             },
             &TransferCancel::default(),

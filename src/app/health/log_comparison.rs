@@ -41,7 +41,7 @@ pub enum Action {
         include_sources: bool,
     },
     ReviewWithOpenRouter(Arc<()>),
-    InspectEntry(Arc<()>, Expanded, usize),
+    InspectSource(Arc<()>, Option<Expanded>, usize),
     OpenSourceWatch(Arc<()>, usize),
     SourceWatchReady(
         Arc<()>,
@@ -543,7 +543,20 @@ impl Browser {
             } else {
                 View::empty()
             };
-            capture_card(side, capture, original_role, action)
+            let visit = self.visit.clone();
+            let label = format!("Open complete {side} log");
+            let open =
+                title_tools::button(&label)
+                    .is_enabled(idle)
+                    .on_click(ctx.callback(move |_| {
+                        message(Action::InspectSource(visit.clone(), None, index))
+                    }))
+                    .content(
+                        FontIcon::new()
+                            .glyph("\u{e8a5}")
+                            .tooltip_with(title_tools::below(&label)),
+                    );
+            capture_card(side, capture, original_role, open, action)
         };
         let mut rows = vec![
             KeyedView::new(
@@ -787,7 +800,7 @@ impl Browser {
                     .automation_name(name)
                     .is_enabled(self.pending.is_none())
                     .on_click(ctx.callback(move |_| {
-                        message(Action::InspectEntry(visit.clone(), target, side))
+                        message(Action::InspectSource(visit.clone(), Some(target), side))
                     }))
                     .content(label)
             };
@@ -834,37 +847,42 @@ impl Browser {
     fn entry(
         &self,
         visit: &Arc<()>,
-        target: Expanded,
+        target: Option<Expanded>,
         side: usize,
     ) -> Option<inventory::saved_log::Entry> {
-        if !Arc::ptr_eq(&self.visit, visit)
-            || self.pending.is_some()
-            || self.expanded != Some(target)
-        {
+        if !Arc::ptr_eq(&self.visit, visit) || self.pending.is_some() {
             return None;
         }
         let capture = self.model.captures.get(side)?;
-        let row = self
-            .page
-            .rows
-            .get(target.index.checked_sub(self.page.first)?)?;
-        let number = target.lines(row)[side];
-        if number == 0 {
-            return None;
-        }
-        Some(inventory::saved_log::Entry {
+        let mut entry = inventory::saved_log::Entry {
             path: capture.path.clone(),
             source: capture.file.clone(),
             header: capture.header.clone(),
-            number,
-            occurrence: inventory::saved_log::Position::new(
+            number: None,
+            occurrence: None,
+        };
+        if let Some(target) = target {
+            if self.expanded != Some(target) {
+                return None;
+            }
+            let row = self
+                .page
+                .rows
+                .get(target.index.checked_sub(self.page.first)?)?;
+            let number = target.lines(row)[side];
+            if number == 0 {
+                return None;
+            }
+            entry.number = Some(number);
+            entry.occurrence = inventory::saved_log::Position::new(
                 row,
                 side,
                 capture.header.dropped,
                 self.model.grouping.as_deref(),
                 target.last,
-            ),
-        })
+            );
+        }
+        Some(entry)
     }
 
     fn navigate(&mut self, change: Change, ctx: &ComponentContext<TerminalApp>) {
@@ -1068,6 +1086,7 @@ fn capture_card(
     side: &str,
     capture: &Capture,
     original_role: Option<&str>,
+    open: View,
     watch_action: View,
 ) -> View {
     let header = &capture.header;
@@ -1089,7 +1108,15 @@ fn capture_card(
         coverage.push_str(header.shortened_label());
     }
     StackPanel::new().spacing(3.0).children((
-        caption(&format!("{side} · {}", safe_text(&capture.name()))),
+        Grid::new()
+            .columns([GridLength::Auto, GridLength::Star(1.0)])
+            .column_spacing(6.0)
+            .children((
+                open,
+                caption(&format!("{side} · {}", safe_text(&capture.name())))
+                    .grid_column(1)
+                    .vertical_alignment(VerticalAlignment::Center),
+            )),
         original_role.map_or_else(View::empty, |role| {
             caption(&format!("Original verdict side · {role}")).into()
         }),
@@ -1339,7 +1366,7 @@ impl TerminalApp {
                     self.review_log_comparison_with_openrouter(browser.review_evidence(), ctx);
                 }
             }
-            Action::InspectEntry(visit, row, side) => {
+            Action::InspectSource(visit, row, side) => {
                 let Some(saved::ViewState::LogComparison(State::Ready(browser))) =
                     &self.health.saved
                 else {

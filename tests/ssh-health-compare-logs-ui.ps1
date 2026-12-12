@@ -398,6 +398,16 @@ try {
     Enter-OpenDialogPath $picker $bundle
     $null = Wait-Until 'open the comparison bundle file' { [FixtureDialog]::ClickButton($picker, 1) }
     Wait-ReopenedBundle
+    Click-Comparison 'Open complete Before log'
+    $null = Wait-Until 'the swapped Before source comes from the archive after both files moved' {
+        (Find-Element 'SSH after@example:2222') -and
+            (Read-DisplayedHealthLog $window) -like '*special final alert*'
+    }
+    if (Find-Element 'Next occurrence of compared message' $button) {
+        throw 'Opening a full source selected a comparison row'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    Wait-ReopenedBundle
     Set-NativeExpansion 'missing response' $true
     $null = Wait-Until 'open the archived singleton' { Find-Element 'Open After log entry' $button }
     if (Find-Element 'Last occurrence') { throw 'A singleton has no second occurrence to choose' }
@@ -524,6 +534,19 @@ try {
     $null = Wait-Until 'the CLI bundle retains the original raw log text' {
         (Find-Element 'Opened at line 1') -and (Read-DisplayedHealthLog $window) -like '*request 201 failed*'
     }
+    Click-Comparison 'Return to SSH log comparison'
+    $null = Wait-Until 'restored the grouped CLI archive' { Find-Element $cliBundle }
+    [IO.File]::WriteAllText($groupBefore, $header + "same entry`n", $utf8)
+    [IO.File]::WriteAllText($groupAfter, $header.Replace('group@example', 'other@example') + "same entry`n", $utf8)
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$groupBefore,'--compare-with',$groupAfter)
+    $none = "0 new${dot}0 missing${dot}0 frequency changes${dot}1 unchanged"
+    $null = Wait-Until 'two identical log bodies have no changed messages' { Find-Element $none }
+    Click-Comparison 'Open complete After log'
+    $null = Wait-Until 'a log can be inspected without any changed rows' {
+        (Find-Element 'SSH other@example:22') -and (Read-DisplayedHealthLog $window) -like '*same entry*'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    $null = Wait-Until 'Back restores the empty comparison' { Find-Element $none }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Comparing saved logs started a terminal session' }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
