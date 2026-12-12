@@ -178,7 +178,7 @@ function Save-ComparisonDialog([string]$Title, [string]$Destination, [string]$Fo
     $ready = @{ previous = $false }
     $null = Wait-Until "confirm '$Format' and save '$name' in '$Title'" {
         if ((Find-OwnedDialog $Title) -ne $dialog) { return $false }
-        $current = [FixtureDialog]::ConfirmComparisonFilename($dialog, $Destination) -and
+        $current = [FixtureDialog]::ConfirmDialogFilename($dialog, $Destination) -and
             (!$Format -or [FixtureDialog]::SelectFileType($dialog, $Format))
         $confirmed = $current -and $ready.previous
         $ready.previous = $current

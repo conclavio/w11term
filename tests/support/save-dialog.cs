@@ -159,19 +159,21 @@ public static class FixtureDialog {
         return SetCommonDialogFilename(dialog, path, false);
     }
 
-    public static bool ConfirmComparisonFilename(IntPtr dialog, string path) {
+    public static bool ConfirmDialogFilename(IntPtr dialog, string path) {
         return SetCommonDialogFilename(dialog, path, true);
     }
 
     private static bool SetCommonDialogFilename(IntPtr dialog, string path, bool verifyLater) {
-        // The Explorer-style save dialog exposes its File name editor as an
-        // Edit child of the filename ComboBox with control ID 1001 on the Edit.
-        // Its text can change as the dialog initializes or after partial input.
-        const int fileNameEdit = 1001;
+        // The Shell save picker uses edit 1001. The classic Open picker
+        // uses 1148 (cmb13) on both the edit and its enclosing combo.
+        // The address bar can also be an Edit in a ComboBoxEx32.
         bool changed = false;
         EnumChildWindows(dialog, (hwnd, _) => {
-            if (GetDlgCtrlID(hwnd) != fileNameEdit ||
-                !IsControl(hwnd, "Edit") || !IsControl(GetParent(hwnd), "ComboBox")) return true;
+            int id = GetDlgCtrlID(hwnd);
+            if (id != 1001 && id != 1148) return true;
+            IntPtr combo = GetParent(hwnd);
+            if (!IsControl(hwnd, "Edit") || !IsControl(combo, "ComboBox")) return true;
+            if (id == 1148 && (GetDlgCtrlID(combo) != 1148 || WindowClass(GetParent(combo)) != "ComboBoxEx32")) return true;
             string current = EditText(hwnd);
             if (current == path) changed = true;
             else if (current != null) changed = TypeFilename(dialog, hwnd, path) && !verifyLater;

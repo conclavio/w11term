@@ -259,8 +259,16 @@ try {
         throw "$_ Expected owner $window. Manifest request pending=$pending. Visible windows: $visible"
     }
     $manifestPath = Join-Path $State 'Tool review.json'
-    $null = Wait-Until 'enter the full update manifest path' { [FixtureDialog]::SetFilename($manifestDialog, $manifestPath, '') }
-    $null = Wait-Until 'select the update manifest' { [FixtureDialog]::ClickButton($manifestDialog, 1) }
+    # Reproduce a partially populated filename editor after the Shell initializes.
+    $null = Wait-Until 'prepopulate part of the update manifest name' {
+        (Find-OwnedDialog 'Choose SSH tool bundle') -eq $manifestDialog -and
+            [FixtureDialog]::ConfirmDialogFilename($manifestDialog, 'Tool rev')
+    }
+    $null = Wait-Until 'confirm the full path and select the update manifest' {
+        (Find-OwnedDialog 'Choose SSH tool bundle') -eq $manifestDialog -and
+            [FixtureDialog]::ConfirmDialogFilename($manifestDialog, $manifestPath) -and
+            [FixtureDialog]::ClickButton($manifestDialog, 1)
+    }
     $null = Wait-Until 'close the update manifest picker' { !(Find-OwnedDialog 'Choose SSH tool bundle') }
     $manifestId = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'ssh-tool-install-manifest')
