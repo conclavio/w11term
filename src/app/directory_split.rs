@@ -258,7 +258,10 @@ impl LiveTab {
         let Source::Ssh(options) = &self.source else {
             return None;
         };
-        if !self.session.is_direct_ssh_shell() {
+        if self.prompt_id.is_some()
+            || self.session.prompts.current().is_some()
+            || !self.session.is_direct_ssh_shell()
+        {
             return None;
         }
         let generation = self.session.ssh_connection_generation()?;
@@ -341,23 +344,60 @@ impl TerminalApp {
         let Some(id) = self.move_source() else {
             return;
         };
+        match self.shared_ssh_child(id, target) {
+            Ok(child) => self.insert_child(id, child, destination, ctx),
+            Err(error) => self.window_error = Some(error.to_string()),
+        }
+    }
+
+    fn shared_ssh_child(&self, id: TabId, target: SharedSshOrigin) -> anyhow::Result<AppTab> {
         let Some(AppTab {
             label,
             page: Page::Terminal(tab),
         }) = self.tabs.get(id)
         else {
-            return;
+            anyhow::bail!("The source pane is closed.");
         };
-        let Some((_, connection)) = tab
+        let (origin, connection) = tab
             .shared_ssh_login()
-            .filter(|(origin, _)| *origin == target)
-        else {
-            self.window_error = Some("The SSH connection changed. Choose the action again.".into());
-            return;
+            .context("Choose a connected direct SSH shell with no pending prompts.")?;
+        anyhow::ensure!(
+            origin == target,
+            "The SSH connection changed. Choose the action again."
+        );
+        self.ssh_child(label, tab, connection, None)
+            .context("Could not create the SSH shell.")
+    }
+
+    pub(super) fn control_open_ssh_shell(
+        &mut self,
+        pane: u64,
+        generation: u64,
+        axis: Option<Axis>,
+        activate: bool,
+        ctx: &ComponentContext<Self>,
+    ) -> anyhow::Result<serde_json::Value> {
+        let id = self
+            .tab_for_pane(pane)
+            .with_context(|| format!("unknown terminal pane {pane}"))?;
+        let child = self.shared_ssh_child(id, SharedSshOrigin { pane, generation })?;
+        let new_pane = child.pane_id().expect("new terminal has a pane ID");
+        let (tab_id, active) = match axis {
+            Some(axis) => (
+                self.insert_control_split(id, child, axis, activate, ctx)?,
+                activate,
+            ),
+            None => self.insert_control_tab(child, activate, None, ctx),
         };
-        if let Some(child) = self.ssh_child(label, tab, connection, None) {
-            self.insert_child(id, child, destination, ctx);
-        }
+        Ok(serde_json::json!({
+            "source_pane": pane,
+            "source_connection_generation": generation,
+            "pane": new_pane,
+            "tab_id": tab_id,
+            "window_id": self.registry.window_id(),
+            "axis": axis,
+            "active": active,
+        }))
     }
 
     pub(super) fn directory_split_origin(&self) -> Option<Origin> {
@@ -606,7 +646,7 @@ impl TerminalApp {
         } else {
             let session = Session::start_ssh_on_connection(
                 options.clone(),
-                TerminalSize::default(),
+                tab.session.frames.load().size,
                 preferences,
                 connection,
             );

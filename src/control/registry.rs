@@ -570,6 +570,7 @@ mod tests {
                 UiRequest::Open { reply, .. }
                 | UiRequest::Resize { reply, .. }
                 | UiRequest::ClosePane { reply, .. }
+                | UiRequest::OpenSshShell { reply, .. }
                 | UiRequest::SplitPane { reply, .. }
                 | UiRequest::MoveTab { reply, .. }
                 | UiRequest::SelectPaneView { reply, .. }
@@ -989,6 +990,18 @@ mod tests {
             },
         );
         let queued_split = source_ui.try_recv().unwrap();
+        let (reply, shell) = oneshot::channel();
+        one.post_pane_request(
+            5,
+            UiRequest::OpenSshShell {
+                pane: 5,
+                connection_generation: 3,
+                axis: None,
+                activate: false,
+                reply,
+            },
+        );
+        let queued_shell = source_ui.try_recv().unwrap();
         let (reply, selection) = oneshot::channel();
         one.post_pane_request(
             5,
@@ -1030,6 +1043,7 @@ mod tests {
         assert!(one.for_this_window(queued_resize).is_none());
         assert!(one.for_this_window(queued_close).is_none());
         assert!(one.for_this_window(queued_split).is_none());
+        assert!(one.for_this_window(queued_shell).is_none());
         assert!(one.for_this_window(queued_selection).is_none());
         assert!(one.for_this_window(queued_layout).is_none());
         assert!(one.for_this_window(queued_move_tab).is_none());
@@ -1037,6 +1051,7 @@ mod tests {
         assert_eq!(received.await.unwrap().unwrap(), 2);
         assert_eq!(closed.await.unwrap().unwrap(), 2);
         assert_eq!(split.await.unwrap().unwrap(), 2);
+        assert_eq!(shell.await.unwrap().unwrap(), 2);
         assert_eq!(selection.await.unwrap().unwrap(), 2);
         assert_eq!(layout.await.unwrap().unwrap(), 2);
         assert_eq!(moved_tab.await.unwrap().unwrap(), 2);

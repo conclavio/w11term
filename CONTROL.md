@@ -161,6 +161,22 @@ By default the current selection and zoom stay in place. With `--activate`, the 
 
 Direct pipe clients can send `{"verb":"split-pane","pane":42,"profile":"Windows PowerShell","axis":"columns"}`.
 
+`open-ssh-shell --pane ID --connection-generation N [--axis columns|rows] [--activate]` opens another shell on the specified pane's authenticated SSH connection. Omit `--axis` for a new tab in the same window. Use `columns` for a split to the right or `rows` for a split below. Selection and zoom stay in place unless you pass `--activate`, which selects the new shell within its window.
+
+Use a connected direct SSH shell with no pending prompts. Take the generation from `list` or `wait-ssh-connected` for that pane. A stale generation fails before creating a pane. The new shell starts in the account's default directory with its own input, output and scrollback. Closing the source pane leaves the other shells running.
+
+```powershell
+$login = & $ctl --pid 12345 wait-ssh-connected --pane 42 | ConvertFrom-Json
+if (!$login.ok) { throw $login.error }
+$child = & $ctl --pid 12345 open-ssh-shell --pane 42 --connection-generation $login.result.connection_generation | ConvertFrom-Json
+if (!$child.ok) { throw $child.error }
+& $ctl --pid 12345 wait-ssh-connected --pane $child.result.pane --timeout 15
+```
+
+The reply confirms pane creation. It contains `source_pane`, `source_connection_generation`, the new `pane`, `tab_id`, `window_id`, `axis` (null for a tab) and `active`. Wait for the new pane to connect before sending input. If the server refuses the channel or the connection drops, the pane reports the failure without trying another login.
+
+Direct pipe clients can send `{"verb":"open-ssh-shell","pane":42,"connection_generation":7,"axis":"rows"}`.
+
 `move-pane --pane ID --target-pane ID --direction left|right|up|down [--activate]` moves an existing session beside a pane in another tab of the same process. The tab can be in either window. The response includes `pane`, `target_pane`, the destination `window_id` and `tab_id`, `direction`, and `active`. Pane IDs, connections, and scrollback survive the move.
 
 The destination keeps its selection and zoom by default. Use `--activate` to select the moved pane in the destination window. The source selects a surviving pane if its selected pane moves. Desktop focus stays where it is. A move that would empty and close the source window is rejected.

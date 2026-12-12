@@ -3861,6 +3861,32 @@ impl TerminalApp {
         Some(child)
     }
 
+    fn insert_control_tab(
+        &mut self,
+        tab: AppTab,
+        activate: bool,
+        grid: Option<(usize, usize)>,
+        context: &ComponentContext<Self>,
+    ) -> (TabId, bool) {
+        let previous = self.tabs.active_id();
+        let id = self.tabs.insert(tab);
+        if !activate && let Some(previous) = previous {
+            self.tabs.select(previous);
+        }
+        self.sync_selection(context);
+        let active = activate || previous.is_none();
+        if active {
+            if let Some(grid) = grid {
+                self.initial_grid.set(Some(grid));
+                self.windows.borrow_mut().observe_grid(Some(grid));
+            }
+            self.activate(context);
+        } else {
+            self.publish_panes();
+        }
+        (id, active)
+    }
+
     fn control_split_pane(
         &mut self,
         pane: u64,
@@ -3872,7 +3898,6 @@ impl TerminalApp {
         let target = self
             .tab_for_pane(pane)
             .with_context(|| format!("unknown terminal pane {pane}"))?;
-        let tab_id = self.tabs.group_id(target).context("the pane has no tab")?;
         let source = self
             .store
             .catalog()?
@@ -3880,6 +3905,26 @@ impl TerminalApp {
             .with_context(|| format!("unknown profile {profile}"))?;
         let leaf = self.make_live_tab(profile.clone(), source, Some(profile));
         let new_pane = leaf.pane_id().expect("new terminal has a pane ID");
+        let tab_id = self.insert_control_split(target, leaf, axis, activate, context)?;
+        Ok(serde_json::json!({
+            "source_pane": pane,
+            "pane": new_pane,
+            "tab_id": tab_id,
+            "window_id": self.registry.window_id(),
+            "axis": axis,
+            "active": activate,
+        }))
+    }
+
+    fn insert_control_split(
+        &mut self,
+        target: TabId,
+        leaf: AppTab,
+        axis: Axis,
+        activate: bool,
+        context: &ComponentContext<Self>,
+    ) -> anyhow::Result<TabId> {
+        let tab_id = self.tabs.group_id(target).context("the pane has no tab")?;
         if activate {
             self.insert_split(target, leaf, axis, context)
                 .context("could not split the target pane")?;
@@ -3896,14 +3941,7 @@ impl TerminalApp {
                 self.refresh_open_commands();
             }
         }
-        Ok(serde_json::json!({
-            "source_pane": pane,
-            "pane": new_pane,
-            "tab_id": tab_id,
-            "window_id": self.registry.window_id(),
-            "axis": axis,
-            "active": activate,
-        }))
+        Ok(tab_id)
     }
 
     fn resize_split(&mut self, id: TabId, cols: usize, rows: usize) -> anyhow::Result<()> {
@@ -6848,7 +6886,6 @@ impl Component for TerminalApp {
                             as usize,
                         dpi: (96.0 * metrics.scale).round() as u32,
                     };
-                    let previous = self.tabs.active_id();
                     let tab = live_tab_sized(
                         profile.clone(),
                         source,
@@ -6859,26 +6896,18 @@ impl Component for TerminalApp {
                     )
                     .with_profile(Some(profile));
                     let pane = tab.pane_id().expect("new terminal has a pane ID");
-                    self.tabs.insert(tab);
-                    if !activate && let Some(previous) = previous {
-                        self.tabs.select(previous);
-                    }
-                    self.sync_selection(context);
-                    if activate || previous.is_none() {
-                        if explicit_grid {
-                            self.initial_grid.set(Some((cols, rows)));
-                            self.windows.borrow_mut().observe_grid(Some((cols, rows)));
-                        }
-                        self.activate(context);
-                    } else {
-                        self.publish_panes();
-                    }
+                    let (_, active) = self.insert_control_tab(
+                        tab,
+                        activate,
+                        explicit_grid.then_some((cols, rows)),
+                        context,
+                    );
                     Ok(serde_json::json!({
                         "pane": pane,
                         "window_id": self.registry.window_id(),
                         "cols": cols,
                         "rows": rows,
-                        "active": activate || previous.is_none(),
+                        "active": active,
                     }))
                 })();
                 let _ = reply.send(result.map_err(|e| format!("{e:#}")));
@@ -6979,6 +7008,24 @@ impl Component for TerminalApp {
             Message::Control(w11term::control::UiRequest::ClosePane { pane, reply }) => {
                 if !reply.is_closed() {
                     let result = self.control_close_pane(pane, context);
+                    let _ = reply.send(result.map_err(|error| format!("{error:#}")));
+                }
+            }
+            Message::Control(w11term::control::UiRequest::OpenSshShell {
+                pane,
+                connection_generation,
+                axis,
+                activate,
+                reply,
+            }) => {
+                if !reply.is_closed() {
+                    let result = self.control_open_ssh_shell(
+                        pane,
+                        connection_generation,
+                        axis,
+                        activate,
+                        context,
+                    );
                     let _ = reply.send(result.map_err(|error| format!("{error:#}")));
                 }
             }
