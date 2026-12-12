@@ -1756,6 +1756,8 @@ Use `w11term-cli search-ssh-log journal.txt --regex 'request .* failed'` to sear
 
 Use `w11term-cli search-ssh-log pair.w11log --side after 'request failed'` to search one log inside a saved comparison. Change `after` to `before` for the other log. You can search the archive directly even if the original files have moved.
 
+Open a match with `w11term --open-health-log-comparison pair.w11log --side after --line 42`. Use the side and original line number from the search result. **Return to SSH log comparison** takes you back to the pair.
+
 To see the individual requests behind a grouped row, use `w11term-cli search-ssh-log pair.w11log --side after --exact-message 'request * failed'`. The search applies the saved grouping rule to each entry and returns the original request IDs.
 
 In **Diagnostics**, choose **More diagnostic file actions** → **Search saved SSH logs…** and select up to 32 snapshots. Search for text or a regex, optionally within a time window. The timeline merges timestamped hits in chronological order. Select a hit to see nearby lines or open its source at the original line. Use **Save timeline…** or **Save entries…** in the **Export** menu to keep the current batch and its context in a reopenable report.

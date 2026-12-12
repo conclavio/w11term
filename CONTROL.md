@@ -2265,6 +2265,8 @@ Send the time as the optional `at_time` string on a direct control request. Spec
 
 For a reopenable SSH log comparison saved as one `.w11log` file, use `open-diagnostic --window ID --kind health-log-comparison --file PATH` or launch `w11term --open-health-log-comparison PATH`. The control reply reports `comparison: true`. The file includes both original snapshots in the saved Before and After order.
 
+To open a source directly, launch `w11term --open-health-log-comparison pair.w11log --side after --line 42`. Choose `before` or `after` from the saved order. Use the original line number returned by `search-ssh-log`, substitute `--at-time TIME` for a timestamp, or omit both to browse the complete source. **Return to SSH log comparison** restores the pair. Recent diagnostics keeps the archive path.
+
 For a Linux triage comparison bundle, use `open-diagnostic --window ID --kind triage-comparison-bundle --file PATH` or launch `w11term --open-triage-comparison PATH`. The control reply reports `comparison: true`.
 
 #### List and inspect systemd timers

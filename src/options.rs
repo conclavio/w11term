@@ -1,5 +1,6 @@
 use crate::{
     diagnostic_history::{Artifact, Kind as DiagnosticKind},
+    ssh::health::log_snapshot::archive::Side as LogSide,
     syscall_trace::TraceInput,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -1335,6 +1336,11 @@ pub enum DiagnosticLaunch {
         path: PathBuf,
         location: LogLocation,
     },
+    ArchivedHealthLog {
+        path: PathBuf,
+        side: LogSide,
+        location: Option<LogLocation>,
+    },
     Compare {
         before: Artifact,
         after: Artifact,
@@ -1453,10 +1459,36 @@ impl DiagnosticLaunch {
         })
     }
 
-    pub(crate) fn with_log_location(self, location: Option<LogLocation>) -> Result<Self> {
+    pub(crate) fn with_log_location(
+        self,
+        side: Option<LogSide>,
+        location: Option<LogLocation>,
+    ) -> Result<Self> {
+        if let Some(side) = side {
+            let Self::Open(Artifact {
+                kind: DiagnosticKind::HealthLogComparison,
+                paths,
+            }) = self
+            else {
+                bail!("--side requires a saved SSH log comparison archive");
+            };
+            let path = paths
+                .into_iter()
+                .next()
+                .context("Missing the SSH log comparison path")?;
+            return Ok(Self::ArchivedHealthLog {
+                path,
+                side,
+                location,
+            });
+        }
         let Some(location) = location else {
             return Ok(self);
         };
+        ensure!(
+            self.kind() != DiagnosticKind::HealthLogComparison,
+            "Choose --side before or --side after to locate an entry in the comparison"
+        );
         let Self::Open(Artifact {
             kind: DiagnosticKind::HealthLog,
             paths,
@@ -1475,6 +1507,7 @@ impl DiagnosticLaunch {
         match self {
             Self::Open(before) | Self::Compare { before, .. } => before.kind,
             Self::HealthLogAt { .. } => DiagnosticKind::HealthLog,
+            Self::ArchivedHealthLog { .. } => DiagnosticKind::HealthLogComparison,
             Self::SyscallWithReports { .. } => DiagnosticKind::SyscallTrace,
             Self::CpuWithReports { .. } => DiagnosticKind::CpuProfile,
             Self::PacketWithReports { .. } | Self::PacketExcerptFolder(_) => {
@@ -1487,6 +1520,7 @@ impl DiagnosticLaunch {
         matches!(
             self,
             Self::Compare { .. }
+                | Self::ArchivedHealthLog { .. }
                 | Self::Open(Artifact {
                     kind: DiagnosticKind::TriageComparisonBundle
                         | DiagnosticKind::DeploymentComparisonBundle
@@ -1541,6 +1575,7 @@ impl Options {
         let mut capture_reports = DiagnosticReports::default();
         let mut log_line = None;
         let mut log_time = None;
+        let mut log_side = None;
         let mut profile = None;
         let mut workspace_name = None;
         let mut workspace_import = None;
@@ -1631,7 +1666,7 @@ impl Options {
             match arg.as_str() {
                 "--help" | "-h" => {
                     println!(
-                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-triage-comparison PATH\n  w11term --open-health-snapshot PATH [--compare-with PATH]\n  w11term --open-group-health-report PATH [--compare-with PATH]\n  w11term --open-group-health-rollout-setup PATH\n  w11term --open-group-health-check PATH [--compare-with PATH]\n  w11term --open-group-health-watch PATH [--compare-with PATH]\n  w11term --open-group-health-watch-comparison PATH\n  w11term --open-health-comparison PATH\n  w11term --open-health-history PATH [--compare-with PATH]\n  w11term --open-health-history-comparison PATH\n  w11term --open-health-oom-evidence PATH [--compare-with PATH]\n  w11term --open-health-handles PATH [--compare-with PATH]\n  w11term --open-health-process-memory PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history-comparison PATH\n  w11term --open-health-process-memory-comparison PATH\n  w11term --open-health-process-storage-history PATH [--compare-with PATH]\n  w11term --open-health-process-storage-comparison PATH\n  w11term --open-health-log PATH [--compare-with PATH | --line N | --at-time TIME]\n  w11term --open-health-log-comparison PATH\n  w11term --open-health-log-timeline PATH\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
+                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-triage-comparison PATH\n  w11term --open-health-snapshot PATH [--compare-with PATH]\n  w11term --open-group-health-report PATH [--compare-with PATH]\n  w11term --open-group-health-rollout-setup PATH\n  w11term --open-group-health-check PATH [--compare-with PATH]\n  w11term --open-group-health-watch PATH [--compare-with PATH]\n  w11term --open-group-health-watch-comparison PATH\n  w11term --open-health-comparison PATH\n  w11term --open-health-history PATH [--compare-with PATH]\n  w11term --open-health-history-comparison PATH\n  w11term --open-health-oom-evidence PATH [--compare-with PATH]\n  w11term --open-health-handles PATH [--compare-with PATH]\n  w11term --open-health-process-memory PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history-comparison PATH\n  w11term --open-health-process-memory-comparison PATH\n  w11term --open-health-process-storage-history PATH [--compare-with PATH]\n  w11term --open-health-process-storage-comparison PATH\n  w11term --open-health-log PATH [--compare-with PATH | --line N | --at-time TIME]\n  w11term --open-health-log-comparison PATH [--side before|after [--line N | --at-time TIME]]\n  w11term --open-health-log-timeline PATH\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
                     );
                     return Ok(None);
                 }
@@ -1657,6 +1692,10 @@ impl Options {
                         "Too many --compare-with paths"
                     );
                     comparison_paths.push(launch_file_path(&mut args, &arg)?);
+                }
+                "--side" => {
+                    ensure!(log_side.is_none(), "Specify --side only once");
+                    log_side = Some(value(&mut args, &arg)?.parse()?);
                 }
                 "--line" => {
                     ensure!(log_line.is_none(), "Specify --line only once");
@@ -1784,7 +1823,11 @@ impl Options {
         );
         ensure!(
             diagnostic.is_some() || (log_line.is_none() && log_time.is_none()),
-            "--line and --at-time require --open-health-log"
+            "--line and --at-time require --open-health-log or --open-health-log-comparison with --side"
+        );
+        ensure!(
+            diagnostic.is_some() || log_side.is_none(),
+            "--side requires --open-health-log-comparison"
         );
         ensure!(
             diagnostic.is_some() || capture_reports.syscall.iter().all(Option::is_none),
@@ -1797,7 +1840,10 @@ impl Options {
         let diagnostic = diagnostic
             .map(|before| {
                 DiagnosticLaunch::from_paths(before, comparison_paths, capture_reports)?
-                    .with_log_location(LogLocation::from_args(log_line, log_time.as_deref())?)
+                    .with_log_location(
+                        log_side,
+                        LogLocation::from_args(log_line, log_time.as_deref())?,
+                    )
             })
             .transpose()?
             .or_else(|| packet_excerpt_folder.map(DiagnosticLaunch::PacketExcerptFolder));
@@ -2900,6 +2946,71 @@ mod tests {
                 "1",
                 "--line",
                 "2",
+            ],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn startup_opens_an_archived_log_by_saved_side() -> Result<()> {
+        let parse = |args: &[&str]| {
+            Options::parse_from(
+                ["--profiles", "profiles.json"]
+                    .into_iter()
+                    .chain(args.iter().copied())
+                    .map(str::to_owned),
+            )
+        };
+        let archive = "--open-health-log-comparison";
+        let path = "pair.w11log";
+        for (role, side, extra, location) in [
+            ("before", LogSide::Before, &[][..], None),
+            (
+                "after",
+                LogSide::After,
+                &["--line", "42"],
+                NonZeroUsize::new(42).map(LogLocation::Line),
+            ),
+            (
+                "before",
+                LogSide::Before,
+                &["--at-time", "2026-10-05T01:30:00-07:00"],
+                Some(LogLocation::Time("2026-10-05T08:30:00Z".parse()?)),
+            ),
+        ] {
+            let mut args = vec!["--side", role, archive, path];
+            args.extend_from_slice(extra);
+            let launch = parse(&args)?
+                .and_then(|o| o.diagnostic)
+                .context("Missing launch")?;
+            assert_eq!(launch.kind(), DiagnosticKind::HealthLogComparison);
+            assert!(launch.is_comparison());
+            assert_eq!(
+                launch,
+                DiagnosticLaunch::ArchivedHealthLog {
+                    path: std::path::absolute(path)?,
+                    side,
+                    location,
+                }
+            );
+        }
+        for args in [
+            &["--side", "before"][..],
+            &["--open-health-log", "journal.txt", "--side", "after"],
+            &[archive, path, "--line", "4"],
+            &[archive, path, "--side", "left"],
+            &[archive, path, "--side", "before", "--side", "after"],
+            &[
+                archive,
+                path,
+                "--side",
+                "before",
+                "--line",
+                "2",
+                "--at-time",
+                "2026-10-05T08:30:00Z",
             ],
         ] {
             assert!(parse(args).is_err(), "{args:?}");

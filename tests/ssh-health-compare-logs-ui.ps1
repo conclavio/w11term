@@ -548,6 +548,19 @@ try {
     Click-Comparison 'Return to SSH log comparison'
     $null = Wait-Until 'Back restores the empty comparison' { Find-Element $none }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Comparing saved logs started a terminal session' }
+
+    Close-FixtureApp $app
+    $app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log-comparison',('"' + $bundle + '"'),
+          '--side','after','--line','4') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'archived-line.log')
+    $window = Wait-InputWindow
+    $null = Wait-Until 'archive control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $null = Wait-Until 'startup selects the original line in the archived After log' {
+        (Find-Element 'Opened at line 4') -and (Find-Element 'SSH before@example:22') -and
+            (Read-DisplayedHealthLog $window) -like '*missing response*'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    Wait-ReopenedBundle
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening an archived log launched a session' }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

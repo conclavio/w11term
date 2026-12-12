@@ -9,6 +9,7 @@ use w11term::{
     options::LogLocation,
     ssh::health::log_snapshot::{
         Clock, Header, JOURNAL_BOOT_PREFIX, JOURNAL_SEVERITY_PREFIX, Scope,
+        archive::Side,
         bookmarks as saved_bookmarks,
         file::{open_linked_snapshot_file, open_snapshot_file, reopen_snapshot_source},
         text::leading_timestamp,
@@ -25,6 +26,7 @@ enum BookmarkOrigin {
 }
 
 pub struct Loaded {
+    archive: Option<(PathBuf, Box<log_comparison::Browser>)>,
     path: PathBuf,
     header: Header,
     snapshot: Snapshot,
@@ -53,18 +55,26 @@ impl Loaded {
     }
 
     fn inspect(entry: Entry, cancel: &TransferCancel) -> anyhow::Result<Self> {
-        let file = reopen_snapshot_source(&entry.source)?;
         let line = entry
             .number
             .map(|number| {
                 NonZeroUsize::new(number).context("The compared entry has no line number")
             })
             .transpose()?;
+        Self::inspect_at(entry, line.map(LogLocation::Line), cancel)
+    }
+
+    fn inspect_at(
+        entry: Entry,
+        location: Option<LogLocation>,
+        cancel: &TransferCancel,
+    ) -> anyhow::Result<Self> {
+        let file = reopen_snapshot_source(&entry.source)?;
         let mut loaded = Self::index(
             entry.path,
             file,
             entry.header,
-            line.map(LogLocation::Line),
+            location,
             BookmarkOrigin::Snapshot,
             cancel,
         )?;
@@ -150,6 +160,7 @@ impl Loaded {
             from_follow: header.scope == Scope::Retained,
         };
         Ok(Self {
+            archive: None,
             path,
             header,
             snapshot,
@@ -448,6 +459,27 @@ impl TerminalApp {
         self.show_saved_log(
             None,
             move |cancel| Loaded::open(path, location, BookmarkOrigin::Snapshot, cancel),
+            ctx,
+        );
+    }
+
+    pub(in crate::app) fn open_archived_health_log(
+        &mut self,
+        path: PathBuf,
+        side: Side,
+        location: Option<LogLocation>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.show_saved_log(
+            None,
+            move |cancel| {
+                // Keep the comparison and its pinned snapshots alive for the return trip.
+                let (browser, entry) =
+                    log_comparison::Browser::open_archived_entry(path.clone(), side, cancel)?;
+                let mut loaded = Loaded::inspect_at(entry, location, cancel)?;
+                loaded.archive = Some((path, browser));
+                Ok(loaded)
+            },
             ctx,
         );
     }
@@ -800,6 +832,7 @@ impl TerminalApp {
             Ok(Some(loaded)) => {
                 state.bookmark = None;
                 let Loaded {
+                    archive,
                     path,
                     header,
                     snapshot,
@@ -807,8 +840,11 @@ impl TerminalApp {
                     occurrence,
                     bookmarks,
                 } = *loaded;
-                if state.origin.is_none() {
-                    remember = Some(path.clone());
+                if let Some((archive_path, browser)) = archive {
+                    state.origin = Some((ticket, Origin::Comparison(browser)));
+                    remember = Some((DiagnosticKind::HealthLogComparison, archive_path));
+                } else if state.origin.is_none() {
+                    remember = Some((DiagnosticKind::HealthLog, path.clone()));
                 }
                 let mut document = Document::new(snapshot);
                 document.occurrence = occurrence;
@@ -824,8 +860,8 @@ impl TerminalApp {
             Ok(None) => Phase::Failed("Opening the SSH log snapshot was canceled".into()),
             Err(error) => Phase::Failed(error),
         };
-        if let Some(path) = remember {
-            self.remember_diagnostic(DiagnosticKind::HealthLog, [path], ctx);
+        if let Some((kind, path)) = remember {
+            self.remember_diagnostic(kind, [path], ctx);
         }
     }
 }

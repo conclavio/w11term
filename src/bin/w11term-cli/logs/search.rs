@@ -115,11 +115,12 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
             }
             "--clear-grouping" if verb == VERB => options.clear_grouping = true,
             "--side" if verb == VERB => {
-                options.side = Some(match flags.next().map(String::as_str) {
-                    Some("before") => Side::Before,
-                    Some("after") => Side::After,
-                    _ => bail!("--side requires before or after"),
-                });
+                options.side = Some(
+                    flags
+                        .next()
+                        .context("--side requires before or after")?
+                        .parse()?,
+                );
             }
             "--regex" => options.query.regex = true,
             "--match-case" => options.query.match_case = true,

@@ -2967,10 +2967,10 @@ impl Registry {
                         capture: [before_report, after_report],
                     },
                 )?
-                .with_log_location(crate::options::LogLocation::from_args(
-                    line,
-                    at_time.as_deref(),
-                )?)?;
+                .with_log_location(
+                    None,
+                    crate::options::LogLocation::from_args(line, at_time.as_deref())?,
+                )?;
                 let ui = self.window_ui(window_id)?;
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::OpenDiagnostic { launch, reply });

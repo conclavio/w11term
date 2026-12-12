@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::log_text::Query;
+use anyhow::Context;
 use std::path::PathBuf;
 use w11term::{
     diagnostic_history::Kind,
@@ -9,6 +10,7 @@ use w11term::{
         Target,
         log_snapshot::{
             DockerSampleContext, DockerSampleKind, Scope,
+            archive::Side,
             comparison::{
                 Capture, CaptureRequest, CaptureSource, CaptureWatches, Category, Comparison,
                 FirstTiming, Group, JsonRows, RecordedDockerVerdict, Row, Sort, Table,
@@ -318,6 +320,23 @@ pub struct Browser {
 }
 
 impl Browser {
+    pub(super) fn open_archived_entry(
+        path: PathBuf,
+        side: Side,
+        cancel: &TransferCancel,
+    ) -> anyhow::Result<(Box<Self>, inventory::saved_log::Entry)> {
+        let visit = Arc::new(());
+        let browser = Self::open(visit.clone(), Source::Archive(path), cancel)?;
+        let index = match side {
+            Side::Before => 0,
+            Side::After => 1,
+        };
+        let entry = browser
+            .entry(&visit, None, index)
+            .context("Missing the selected SSH log in the comparison")?;
+        Ok((browser, entry))
+    }
+
     pub(super) fn renew_visit(&mut self) {
         self.visit = Arc::new(());
     }

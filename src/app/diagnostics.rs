@@ -645,6 +645,11 @@ impl TerminalApp {
             DiagnosticLaunch::HealthLogAt { path, location } => {
                 self.open_saved_health_log(path, Some(location), ctx)
             }
+            DiagnosticLaunch::ArchivedHealthLog {
+                path,
+                side,
+                location,
+            } => self.open_archived_health_log(path, side, location, ctx),
             DiagnosticLaunch::Compare { before, after } => {
                 self.compare_saved_diagnostics(&before, &after, ctx)
             }

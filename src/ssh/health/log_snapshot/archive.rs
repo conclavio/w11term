@@ -372,11 +372,23 @@ pub fn snapshot_headers(path: &Path) -> Result<[(String, Header); 2]> {
     read_snapshot_headers(&mut input, manifest.sources)
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
     Before,
     After,
+}
+
+impl std::str::FromStr for Side {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "before" => Ok(Self::Before),
+            "after" => Ok(Self::After),
+            _ => anyhow::bail!("--side requires before or after"),
+        }
+    }
 }
 
 #[derive(Serialize)]
