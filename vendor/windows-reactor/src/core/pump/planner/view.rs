@@ -2,7 +2,7 @@
 //! reconciliation and mounting, built on top of `element` and `topology`.
 
 use super::super::*;
-use super::topology::NativeAttachment;
+use super::topology::{NativeAttachment, menu_kind};
 
 fn validate_commands(commands: &[CommandBarCommand]) -> Result<(), PumpError> {
     let mut keys = HashSet::new();
@@ -443,7 +443,7 @@ impl<R: NativeRuntime> Pump<R> {
                 Ok(node)
             }
             ViewKind::Menu { target, menu } => {
-                let NodeKind::Menu(_) = tree.kind(node) else {
+                let NodeKind::Menu(previous_kind) = tree.kind(node) else {
                     return Self::replace_planned_view(
                         tree,
                         node,
@@ -467,16 +467,11 @@ impl<R: NativeRuntime> Pump<R> {
                     plan,
                 )?;
                 let target = Self::native_root(tree, current_target)?;
-                let kind = match tree.kind(target) {
-                    NodeKind::Native(MountedKind::Button) => OwnedMenuKind::ButtonFlyout,
-                    NodeKind::Native(MountedKind::DropDownButton) => {
-                        OwnedMenuKind::DropDownButtonFlyout
-                    }
-                    NodeKind::Native(MountedKind::MenuBarItem) => OwnedMenuKind::MenuBarItem,
-                    NodeKind::Native(MountedKind::TabViewItem) => OwnedMenuKind::TabViewItemContext,
-                    _ => return Err(PumpError::StructureUnsupported),
-                };
-                if kind == OwnedMenuKind::TabViewItemContext
+                let kind = menu_kind(tree.kind(target), menu.button_context)?;
+                if matches!(
+                    kind,
+                    OwnedMenuKind::TabViewItemContext | OwnedMenuKind::ButtonContext
+                ) && kind == previous_kind
                     && previous_target == target
                     && tree.owned_menu(node) == menu.items
                     && tree.owned_callback(node) == &menu.on_click
@@ -903,6 +898,8 @@ impl<R: NativeRuntime> Pump<R> {
             }
             ViewKind::Menu { target, menu } => {
                 if !matches!(tree.kind(node), NodeKind::Menu(_))
+                    || (tree.kind(node) == NodeKind::Menu(OwnedMenuKind::ButtonContext))
+                        != menu.button_context
                     || tree.owned_menu(node) != menu.items
                     || tree.owned_callback(node) != &menu.on_click
                 {
@@ -2039,6 +2036,7 @@ impl<R: NativeRuntime> Pump<R> {
                     current = tree.parent(parent);
                 }
                 validate_menu_items(&menu.items)?;
+                let button_context = menu.button_context;
                 let node = tree.insert_menu(logical_parent, key, OwnedMenuKind::ButtonFlyout, menu);
                 let (_, target_native) = Self::mount_planned_view(
                     tree,
@@ -2052,15 +2050,7 @@ impl<R: NativeRuntime> Pump<R> {
                 let [target] = target_native.as_slice() else {
                     return Err(PumpError::StructureUnsupported);
                 };
-                let kind = match tree.kind(*target) {
-                    NodeKind::Native(MountedKind::Button) => OwnedMenuKind::ButtonFlyout,
-                    NodeKind::Native(MountedKind::DropDownButton) => {
-                        OwnedMenuKind::DropDownButtonFlyout
-                    }
-                    NodeKind::Native(MountedKind::MenuBarItem) => OwnedMenuKind::MenuBarItem,
-                    NodeKind::Native(MountedKind::TabViewItem) => OwnedMenuKind::TabViewItemContext,
-                    _ => return Err(PumpError::StructureUnsupported),
-                };
+                let kind = menu_kind(tree.kind(*target), button_context)?;
                 tree.set_kind(node, NodeKind::Menu(kind));
                 let menu = tree.owned_menu(node).to_vec();
                 plan.push(Command::SetOwnedMenu {

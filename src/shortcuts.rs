@@ -18,6 +18,7 @@ pub enum Action {
     FocusNextUnread,
     FocusPreviousUnread,
     MarkSourceRead,
+    ShowPaneAlerts,
     ResizeLeft,
     ResizeRight,
     ResizeUp,
@@ -148,6 +149,13 @@ pub const BINDINGS: &[Binding] = &[
         MarkSourceRead,
         "mark_source_read",
         "Mark current source read",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        ShowPaneAlerts,
+        "show_pane_alerts",
+        "Show pane alerts",
         0,
         Mods::NONE,
     ),
@@ -509,6 +517,7 @@ impl Action {
                 | SplitBelowOnSshConnection
                 | CopyCurrentDirectory
                 | RenameTab
+                | ShowPaneAlerts
                 | RenamePane
                 | ZoomPane
                 | RotateSplit
@@ -984,6 +993,7 @@ mod tests {
             SwapPaneDown,
             RotateSplit,
             BalancePanes,
+            ShowPaneAlerts,
             SplitRightInCurrentDirectory,
             SplitBelowInCurrentDirectory,
             NewTabInCurrentDirectory,

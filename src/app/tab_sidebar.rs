@@ -33,6 +33,7 @@ pub(super) struct State {
     pub(super) left: Rc<Cell<f32>>,
     captions: RefCell<tab_caption::Captions>,
     expanded: RefCell<BTreeSet<TabId>>,
+    pane_menus: RefCell<BTreeMap<u64, Menu>>,
     selected: Cell<Option<(TabId, usize, Option<TabId>)>>,
     target: ElementRef<Button>,
 }
@@ -43,6 +44,7 @@ impl State {
         self.left.set(if show { WIDTH } else { 0.0 });
         if !show && self.selected.take().is_some() {
             self.captions.take();
+            self.pane_menus.borrow_mut().clear();
         }
     }
 
@@ -85,6 +87,12 @@ impl State {
             .borrow_mut()
             .retain(|&group| Self::split(tabs, group));
         self.visible().then(|| {
+            self.pane_menus.borrow_mut().retain(|&pane, _| {
+                tabs.entries().iter().any(|entry| {
+                    entry.value.pane_id() == Some(pane)
+                        && self.expanded.borrow().contains(&entry.group_id())
+                })
+            });
             self.captions.borrow_mut().prepare(count, scale);
             Rows {
                 state: self,
@@ -200,7 +208,7 @@ impl<'a> Rows<'a> {
             let header = button
                 .content(row_content((index + 1).to_string(), caption, row.detail))
                 .tooltip_with(title_tools::below(tip))
-                .menu(app.tab_header_menu(group, &row.tab.value.page, windows));
+                .button_context_menu(app.tab_header_menu(group, &row.tab.value.page, windows));
             if row.panes.is_empty() {
                 rows.push(KeyedView::new(group.to_string(), header));
                 continue;
@@ -377,11 +385,32 @@ impl State {
         } else {
             (position + 1).to_string()
         };
+        // A shell can change its title while the context menu is open. Reuse
+        // the binding for this session so a refresh leaves the flyout alone.
+        let menu = self
+            .pane_menus
+            .borrow_mut()
+            .entry(pane)
+            .or_insert_with(|| {
+                let label = KeyAction::ShowPaneAlerts.binding().label;
+                Menu::new(
+                    [MenuItem::item("pane-alerts", label)],
+                    ctx.callback(move |choice: String| {
+                        if choice == label {
+                            attention::open_pane(pane)
+                        } else {
+                            Message::ControlIdle
+                        }
+                    }),
+                )
+            })
+            .clone();
         Some(KeyedView::new(
             format!("pane-{leaf}"),
             button
                 .content(row_content(prefix, unread_label(title, unread), detail))
-                .tooltip_with(title_tools::below(tip)),
+                .tooltip_with(title_tools::below(tip))
+                .button_context_menu(menu),
         ))
     }
 }

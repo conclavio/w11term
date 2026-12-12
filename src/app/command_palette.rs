@@ -281,6 +281,7 @@ pub enum CommandId {
     FocusPreviousPane(Option<previous_pane::Target>),
     FocusUnread(bool, Option<attention::FocusTarget>),
     MarkSourceRead(Option<attention::ReadTarget>),
+    ShowPaneAlerts(Option<u64>),
     SaveScrollback(Option<u64>),
     CopyPaneText(Option<u64>),
     ExplainViewport(Option<clipboard_paste::Origin>),
@@ -1497,6 +1498,10 @@ impl TerminalApp {
                     row.enabled = target.is_some();
                     row.id = CommandId::MarkSourceRead(target);
                 }
+                Shortcut::ShowPaneAlerts => {
+                    row.enabled = pane.is_some();
+                    row.id = CommandId::ShowPaneAlerts(pane);
+                }
                 shortcut if let Some(destination) = directory_split::destination(shortcut) => {
                     row.id = CommandId::OpenInDirectory(destination, directory_split.clone());
                 }
@@ -1812,6 +1817,9 @@ impl TerminalApp {
             CommandId::ReopenPaneFromHistory(id) => return self.reopen_closed_pane(id, false, ctx),
             CommandId::ReopenClosedPane(id) => Message::ReopenClosedPane(id),
             CommandId::FocusPreviousPane(target) => previous_pane::message(target),
+            CommandId::ShowPaneAlerts(pane) => {
+                pane.map_or(Message::ControlIdle, attention::open_pane)
+            }
             CommandId::MarkSourceRead(target) => {
                 if let Some(target) = target {
                     self.mark_source_read(target);

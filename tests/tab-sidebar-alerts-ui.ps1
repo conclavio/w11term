@@ -1,9 +1,12 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+. (Join-Path $PSScriptRoot 'support/cursor-cell.ps1')
+. (Join-Path $PSScriptRoot 'support/tab-context.ps1')
 $keymap.interaction = @{tabSidebar=$true; restoreWindowOnTabSwitch=$false}
 $keymap.shortcuts.split_right = 'F13'
 $keymap.shortcuts.mark_source_read = 'F14'
+$keymap.shortcuts.show_pane_alerts = 'F15'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 $dot = " $([char]0xb7) "
 $esc = [string][char]27
@@ -45,19 +48,51 @@ try {
     $null = Wait-Until 'three notices in the inbox' { Find-Element 'Attention inbox, 3 unread' $button }
     Expand-Panes 1
     $null = Wait-Badge $right 'Last focused, zoomed, 1 unread alert'
-    $row = Wait-Badge $left '2 unread alerts'
+    $null = Wait-Badge $left '2 unread alerts'
     Wait-Focus $localPane
-    Invoke-Button $row
+    Show-CursorWindow
+    $gamma = @('Unread','palette-ssh',"Pane $right",'Gamma') -join $dot
+    $alpha = @('Unread','palette-ssh',"Pane $left",'Alpha') -join $dot
+    $beta = @('Unread','palette-ssh',"Pane $left",'Beta') -join $dot
+    $header = "Sidebar tab 1" + $dot + 'palette-ssh'
+    Invoke-Button (Open-Context $header 'Show tab alerts' -SidebarButton)
+    $null = Wait-Until 'sidebar tab context shows alerts from both panes' {
+        (Find-Element $gamma $button) -and (Find-Element $alpha $button) -and (Find-Element 'Mark tab read' $button)
+    }
+    $paneButton = "Sidebar pane $right" + $dot + 'palette-ssh'
+    Invoke-Button (Open-Context $paneButton 'Show pane alerts' -SidebarButton)
+    $null = Wait-Until 'only the chosen pane is visible in the inbox' {
+        (Find-Element $gamma $button) -and !(Find-Element $alpha $button) -and
+            (Find-Element 'Mark pane read' $button) -and (Find-Element 'Attention inbox, 3 unread' $button)
+    }
+    Invoke-Button (Find-Element 'Show all alerts' $button)
+    $null = Wait-Until 'all three alerts are visible again' {
+        (Find-Element $gamma $button) -and (Find-Element $alpha $button) -and (Find-Element $beta $button)
+    }
+    Invoke-Button (Wait-Badge $left '2 unread alerts')
     Wait-Focus $left
     $null = Wait-Badge $left 'Selected, zoomed, 2 unread alerts'
+    if (Find-Element 'Show pane alerts' ([System.Windows.Automation.ControlType]::MenuItem) -Visible) {
+        throw 'Primary click opened a context menu'
+    }
     $null = Control @('zoom-pane','--pane',"$left",'--off')
     $null = Control @('focus-pane','--pane',"$localPane")
     $null = Control @('move-pane','--pane',"$left",'--target-pane',"$localPane",'--direction','left')
     Expand-Panes 2
     Invoke-Button (Wait-Badge $left '2 unread alerts')
     Wait-Focus $left
-    Press-Key 0x7d # Mark only this source read.
-    $null = Wait-Badge $left 'Selected'
+    Run-Palette 'Show pane alerts    F15' -Enter
+    $null = Wait-Until 'the palette follows the moved pane' {
+        (Find-Element $alpha $button) -and (Find-Element $beta $button) -and !(Find-Element $gamma $button)
+    }
+    $filter = Find-Element 'Filter alerts' ([System.Windows.Automation.ControlType]::Edit)
+    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Alpha')
+    Invoke-Button (Wait-Until 'mark one filtered notice read' { Find-Element 'Mark matches read' $button -Visible })
+    Invoke-Button (Wait-Badge $left 'Last focused, 1 unread alert')
+    Wait-Focus $left
+    Press-Key 0x7e # Show pane alerts.
+    Invoke-Button (Wait-Until 'mark the whole pane read' { Find-Element 'Mark pane read' $button -Visible })
+    $null = Wait-Badge $left 'Last focused'
     $null = Wait-Until 'the other pane still has an unread alert' {
         Find-Element 'Attention inbox, 1 unread' $button
     }

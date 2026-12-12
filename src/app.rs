@@ -8059,6 +8059,11 @@ impl Component for TerminalApp {
                         self.mark_source_read(target);
                     }
                 }
+                Shortcut::ShowPaneAlerts => {
+                    if let Some(pane) = self.tabs.active().and_then(AppTab::pane_id) {
+                        self.update(attention::open_pane(pane), context);
+                    }
+                }
                 Shortcut::ZoomPane => self.update(Message::ZoomPane, context),
                 Shortcut::ClosePane => self.update(Message::ClosePane, context),
                 Shortcut::MovePane => self.update(Message::MovePaneToTab, context),

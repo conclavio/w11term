@@ -61,6 +61,11 @@ pub(super) fn set_long_commands(origin: Option<clipboard_paste::Origin>, enabled
 pub enum InboxScope {
     Window,
     Tab(TabId),
+    Pane(u64),
+}
+
+pub(super) fn open_pane(pane: u64) -> Message {
+    Message::Attention(Action::Open(InboxScope::Pane(pane)))
 }
 
 pub enum Action {
@@ -151,6 +156,10 @@ impl TerminalApp {
     fn inbox_includes(&self, scope: InboxScope, target: NoticeTarget) -> bool {
         match scope {
             InboxScope::Window => true,
+            InboxScope::Pane(pane) => {
+                navigation::source(target) == navigation::SourceId::Pane(pane)
+                    && self.tab_for_pane(pane).is_some()
+            }
             InboxScope::Tab(group) => {
                 self.tabs.group_focus(group).is_some()
                     && notice_tab(target, |pane| self.notice_pane_group(pane)) == Some(group)
@@ -189,6 +198,7 @@ impl TerminalApp {
             }
             Action::Open(scope) => {
                 if matches!(scope, InboxScope::Tab(group) if self.tabs.group_focus(group).is_none())
+                    || matches!(scope, InboxScope::Pane(pane) if self.tab_for_pane(pane).is_none())
                 {
                     return;
                 }
@@ -504,6 +514,7 @@ impl TerminalApp {
                     _ if filtered && total > 0 => "No matching alerts",
                     InboxScope::Window => "No bells or notifications",
                     InboxScope::Tab(_) => "No alerts for this tab",
+                    InboxScope::Pane(_) => "No alerts for this pane",
                 })
                 .into()
         } else {
@@ -706,6 +717,20 @@ impl TerminalApp {
                 }),
             ))
         };
+        let scoped = |caption: String, mark: &'static str| {
+            (
+                TextBlock::new()
+                    .text(caption)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+                mark,
+                Button::new()
+                    .on_click(
+                        ctx.callback(|_| Message::Attention(Action::Open(InboxScope::Window))),
+                    )
+                    .content("Show all alerts"),
+            )
+        };
         let (scope_label, mark_read, scope_action) = match scope {
             InboxScope::Window => (
                 View::empty(),
@@ -734,18 +759,23 @@ impl TerminalApp {
                     || "The source tab is closed".into(),
                     |entry| format!("Alerts for {}", self.tab_label(entry, follow_titles)),
                 );
-                (
-                    TextBlock::new()
-                        .text(caption)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .into(),
-                    "Mark tab read",
-                    Button::new()
-                        .on_click(
-                            ctx.callback(|_| Message::Attention(Action::Open(InboxScope::Window))),
+                scoped(caption, "Mark tab read")
+            }
+            InboxScope::Pane(pane) => {
+                let tab = self.tab_for_pane(pane).and_then(|id| self.tabs.get(id));
+                let caption = tab.map_or_else(
+                    || "The source pane is closed".into(),
+                    |tab| {
+                        let name = tab
+                            .pane_name()
+                            .map_or(tab.label.as_str(), |name| name.as_str());
+                        format!(
+                            "Alerts for pane {pane} · {}",
+                            w11term::diagnostic_text::approval_text_preview(name, 128)
                         )
-                        .content("Show all alerts"),
-                )
+                    },
+                );
+                scoped(caption, "Mark pane read")
             }
         };
         Grid::new()

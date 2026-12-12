@@ -691,6 +691,7 @@ impl MenuItem {
 pub struct Menu {
     pub(crate) items: Vec<MenuItem>,
     pub(crate) on_click: Callback<String>,
+    pub(crate) button_context: bool,
 }
 
 impl Menu {
@@ -702,12 +703,19 @@ impl Menu {
         Self {
             items: items.into_iter().collect(),
             on_click: on_click.into_payload_callback(),
+            button_context: false,
         }
     }
 }
 
 /// Adds a context menu to a view.
 pub trait MenuExt: Into<View> + Sized {
+    /// Attach a context flyout while retaining the button's primary click action.
+    fn button_context_menu(self, mut menu: Menu) -> View {
+        menu.button_context = true;
+        self.menu(menu)
+    }
+
     fn menu(self, menu: Menu) -> View {
         View(ViewKind::Menu {
             target: Box::new(self.into().into_kind()),

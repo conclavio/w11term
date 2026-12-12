@@ -27,6 +27,10 @@ header accepts the tab strip in a pointer-interactive region. The runtime
 refreshes its drag regions when the strip width changes independently of
 the window.
 
+The explicit `button_context_menu` attachment uses the same native
+ContextFlyout for sidebar buttons so their main click action still selects
+the tab or pane. Regular button menus keep the primary flyout behavior.
+
 The TextBox reconciler applies AcceptsReturn before the initial text value
 so WinUI preserves multiline previews.
 

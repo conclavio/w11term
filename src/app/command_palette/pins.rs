@@ -83,6 +83,7 @@ impl Row {
             CommandId::FocusUnread(false, _) => "focus_next_unread",
             CommandId::FocusUnread(true, _) => "focus_previous_unread",
             CommandId::MarkSourceRead(_) => "mark_source_read",
+            CommandId::ShowPaneAlerts(_) => KeyAction::ShowPaneAlerts.binding().id,
             CommandId::SaveScrollback(_) => "save_scrollback",
             CommandId::CopyPaneText(_) => "copy_pane_text",
             CommandId::PaneImage(_, text_export::ImageDestination::Clipboard) => "copy_pane_image",

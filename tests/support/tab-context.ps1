@@ -39,8 +39,8 @@ public static class TabContextPointer {
 }
 '@
 
-function Open-Context([string]$Title, [string]$Action) {
-    $tab = [System.Windows.Automation.ControlType]::TabItem
+function Open-Context([string]$Title, [string]$Action, [switch]$SidebarButton) {
+    $tab = if ($SidebarButton) { [System.Windows.Automation.ControlType]::Button } else { [System.Windows.Automation.ControlType]::TabItem }
     $menu = [System.Windows.Automation.ControlType]::MenuItem
     $header = Wait-Until "visible tab '$Title'" { Find-Element $Title $tab -Visible }
     $bounds = $header.Current.BoundingRectangle
@@ -59,7 +59,8 @@ function Open-Context([string]$Title, [string]$Action) {
         $null = Wait-Until "right-click on '$Title' reaches the fixture client area" {
             try {
                 $currentHeader = Find-Element $Title $tab -Visible
-                if (!$currentHeader -or (Find-Element 'Close tab' $menu -Visible)) {
+                if (!$currentHeader -or (Find-Element 'Close tab' $menu -Visible) -or
+                    ($SidebarButton -and (Find-Element 'Show pane alerts' $menu -Visible))) {
                     $layout.Bounds = $null
                     return
                 }
