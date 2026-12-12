@@ -2768,6 +2768,12 @@ try {
         Open-WindowTextSearch $origin $anchor.id $ssh.id $newOwner
         Expect-Focus $origin $anchor.id 'Previewing a remote match leaves the source pane focused'
         $window = $origin
+        Press-Key 0x76 # F7 limits the same query to This window.
+        $null = Wait-Until 'window scope excludes the minimized sibling SSH history' {
+            $rows = @(Get-PickerRows)
+            $rows.Count -eq 1 -and $rows[0] -like "Pane $($anchor.id) *local fleet needle*"
+        }
+        Expect-Focus $origin $anchor.id 'Changing search scope leaves the source pane focused'
         Press-Key 27
         $null = Wait-Until 'Escape closes the cross-window text search' { !(Find-Here $origin 'Find in all panes') }
         Expect-Focus $origin $anchor.id 'Escape keeps the original pane'

@@ -117,6 +117,15 @@ try {
     $all = Find-Edit 'Find in all panes'
     $all.GetCurrentPattern($valuePattern).SetValue($query)
     $null = Wait-Results
+    Select-NativeComboItem 'Pane search scope' 'This tab' -Close
+    Assert-Query (Find-Edit 'Find in all panes') $query
+    $null = Wait-Until 'the active tab contains only the PowerShell hit' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like "Pane $local *local-only Fleet.Target east*"
+    }
+    Select-NativeComboItem 'Pane search scope' 'This window' -Close
+    Assert-Query (Find-Edit 'Find in all panes') $query
+    $null = Wait-Results
     Wait-Focus $local
     if ((Live-Screen $remote) -cne $beforeSsh -or (Live-Screen $local) -cne $beforeLocal) { throw 'Searching changed the live terminal text' }
     Press-Key 27
@@ -179,6 +188,14 @@ try {
     $null = Wait-Results
     (Wait-CheckBox 'Match case in all panes' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
     $null = Find-Edit 'Find in all panes'
+    $null = Wait-Results 1
+    Select-NativeComboItem 'Pane search scope' 'This tab' -Close
+    $null = Wait-Until 'the case-sensitive regex still matches only the active tab' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like "Pane $local *local-only Fleet.Target east*"
+    }
+    Press-Key 0x76 # F7 cycles back to All windows.
+    Assert-Query (Find-Edit 'Find in all panes') $regex
     $null = Wait-Results 1
     Press-Key 13
     Wait-Focus $remote

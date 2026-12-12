@@ -717,7 +717,7 @@ impl Picker {
             Mode::Commands(search) => {
                 command_palette::page_layout(&self.commands, search, app).page_size
             }
-            Mode::Text => Self::text_page_size(app.window_height),
+            Mode::Text => Self::text_page_size(app),
             _ => self.search_layout(app).page_size,
         };
         let current_page = self.selected / page_size;
@@ -2146,7 +2146,8 @@ impl TerminalApp {
             }
             _ if mode.supports_search_syntax() => PickerStage::SearchSyntax,
             Mode::Commands(_) => PickerStage::Commands,
-            _ => PickerStage::Search,
+            Mode::Text => PickerStage::TextSearch,
+            Mode::Placement { .. } => PickerStage::Placement,
         }));
         self.focus_picker_input(0, ctx);
     }

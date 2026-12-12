@@ -7698,6 +7698,7 @@ impl Component for TerminalApp {
                     }
                 }
                 Shortcut::PickerHistoryOption(option) => self.cycle_window_history(option, context),
+                Shortcut::PickerTextScope => self.cycle_text_scope(context),
                 Shortcut::PickerSaveHistory => self.save_window_history(context),
                 Shortcut::PickerToggleFuzzy => self.toggle_picker_fuzzy(context),
                 Shortcut::PaletteToggleAvailable => {
