@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-match.txt'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"find_all_panes":"F6","command_palette":"F7","select_tab_1":"F8","select_tab_2":"F9"}}')
 $profiles = Join-Path $State 'profiles.json'
 $editType = [System.Windows.Automation.ControlType]::Edit
@@ -77,6 +78,24 @@ function Preview-SecondSshMatch {
     }
     Wait-Focus $local
 }
+function Copy-PreviewMatch([string]$Expected, [string]$Pattern) {
+    Invoke-Button (Wait-Until 'the complete occurrence is copyable' {
+        $button = Find-Element 'Copy pane search match' $buttonType -Visible
+        if ($button -and $button.Current.IsEnabled) { $button }
+    })
+    $status = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'pane-search-status')
+    $null = Wait-Until 'copy confirmation after the clipboard write completes' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $node = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $status)
+        $node -and $node.Current.Name -like 'Match copied*'
+    }
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $Expected) {
+        throw "Expected only the original spelling of '$Expected' on the clipboard"
+    }
+    Assert-Query (Find-Edit 'Find in all panes') $Pattern
+    Wait-Focus $local
+}
 function Type-Terminal([string]$Text) {
     foreach ($c in $Text.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
 }
@@ -132,8 +151,15 @@ try {
     $all.GetCurrentPattern($valuePattern).SetValue($query)
     $null = Wait-Results
     Preview-SecondSshMatch
+    Copy-PreviewMatch 'FLEET.TARGET' $query
     Press-Key 0x72 # wrap to the first occurrence
     $null = Wait-Results
+    Copy-PreviewMatch 'Fleet.Target' $query
+    Press-Key 40
+    $null = Wait-Until 'moving the selection clears the previous copy confirmation' {
+        Find-Element '2 matching panes'
+    }
+    Copy-PreviewMatch 'Fleet.Target' $query
     Select-NativeComboItem 'Pane search scope' 'This tab' -Close
     Assert-Query (Find-Edit 'Find in all panes') $query
     $null = Wait-Until 'the active tab contains only the PowerShell hit' {
@@ -205,6 +231,7 @@ try {
     $all.GetCurrentPattern($valuePattern).SetValue($regex)
     $null = Wait-Results
     Preview-SecondSshMatch
+    Copy-PreviewMatch 'FLEET.TARGET south' $regex
     Press-Key 13
     Wait-Focus $remote
     Assert-Query (Find-Edit 'Find in scrollback') $regex

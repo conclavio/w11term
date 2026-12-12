@@ -130,6 +130,7 @@ pub enum Action {
     Stepped(u64, u64, Option<Box<(String, PaneSearchAnchor)>>),
     Invalid(u64, String),
     Choose(u64, u64),
+    Copy(u64, u64, usize),
     Revealed(u64, u64, ScreenId, bool),
     RemoteFinished(u64, u64, bool),
     Unavailable(u64),
@@ -156,6 +157,51 @@ pub(super) struct Row {
 }
 
 impl Row {
+    fn matched_text(&self) -> Option<&str> {
+        self.excerpt.get(self.anchor.excerpt_match()?)
+    }
+
+    fn content(&self) -> View {
+        let runs = match self.anchor.excerpt_match() {
+            Some(span) => vec![
+                RichTextRun::plain(&self.excerpt[..span.start]),
+                RichTextRun {
+                    text: self.excerpt[span.clone()].to_owned(),
+                    is_bold: true,
+                    ..Default::default()
+                },
+                RichTextRun::plain(&self.excerpt[span.end..]),
+            ],
+            None => vec![RichTextRun::plain(&self.excerpt)],
+        };
+        let plus = if self.truncated { "+" } else { "" };
+        let position = format!("{} / {}{plus}", self.anchor.index() + 1, self.total);
+        // Reserve space for the excerpt even when the tab title is long.
+        Grid::new()
+            .columns([
+                GridLength::Star(2.0),
+                GridLength::Auto,
+                GridLength::Star(3.0),
+            ])
+            .column_spacing(10.0)
+            .children((
+                TextBlock::new()
+                    .text(format!("Pane {} · {}", self.pane, self.caption))
+                    .text_trimming(TextTrimming::CharacterEllipsis),
+                TextBlock::new().grid_column(1).text(position),
+                RichTextBlock::new()
+                    .grid_column(2)
+                    .automation_id("pane-search-excerpt")
+                    .is_text_selection_enabled(false)
+                    .text_wrapping(TextWrapping::NoWrap)
+                    .paragraphs(RichText::single_paragraph(
+                        runs.into_iter()
+                            .filter(|r| !r.text.is_empty())
+                            .map(RichTextInline::Run),
+                    )),
+            ))
+    }
+
     fn label(&self) -> String {
         let count = if self.total == 1 {
             "1 match".into()
@@ -327,6 +373,7 @@ pub(super) struct Results {
     pub(super) seeded: bool,
     pub(super) rows: Vec<Row>,
     refresh_pane: Option<u64>,
+    pub(super) copy_notice: Option<&'static str>,
     status: String,
     sensitive: bool,
     regex: bool,
@@ -347,6 +394,7 @@ impl Default for Results {
             seeded: false,
             rows: vec![],
             refresh_pane: None,
+            copy_notice: None,
             status: String::new(),
             sensitive: false,
             regex: false,
@@ -374,6 +422,7 @@ impl Results {
     }
 
     fn cancel(&mut self) {
+        self.copy_notice = None;
         self.stop.take();
         self.remote_lease.take();
         self.revealing = false;
@@ -415,6 +464,13 @@ impl Results {
             .and_then(|pane| self.rows.iter().position(|row| row.pane == pane))
             .unwrap_or(0)
     }
+
+    fn status(&self) -> String {
+        match self.copy_notice {
+            Some(notice) => format!("{notice} · {}", self.status),
+            None => self.status.clone(),
+        }
+    }
 }
 
 impl Drop for Results {
@@ -454,8 +510,20 @@ impl Picker {
     pub(super) fn text_view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
         let epoch = self.text.epoch;
         let instance = self.text.instance;
+        let selected = self.text.rows.get(self.selected);
+        let offered = selected.map(|row| (row.pane, row.anchor.index()));
+        let copy_hint = if selected.is_some_and(|row| row.matched_text().is_none()) {
+            "Match too long to copy from preview"
+        } else {
+            "Copy the highlighted match · Ctrl+Shift+C"
+        };
         let query = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .columns([
+                GridLength::STAR,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+            ])
             .children((
                 TextBox::new()
                     .element_ref(&self.input)
@@ -466,8 +534,22 @@ impl Picker {
                     .on_text_changed(
                         ctx.callback(move |text| Message::PaneText(Action::Edit(instance, text))),
                     ),
-                Button::new()
+                title_tools::button("Copy pane search match")
                     .grid_column(1)
+                    .height(32.0)
+                    .width(32.0)
+                    .is_enabled(
+                        self.text.task.is_none() && selected.and_then(Row::matched_text).is_some(),
+                    )
+                    .on_click(ctx.callback(move |_| {
+                        offered.map_or(Message::ControlIdle, |(pane, index)| {
+                            Message::PaneText(Action::Copy(epoch, pane, index))
+                        })
+                    }))
+                    .content(FontIcon::new().glyph("\u{e8c8}"))
+                    .tooltip_with(title_tools::below(copy_hint)),
+                Button::new()
+                    .grid_column(2)
                     .style(ButtonStyle::Subtle)
                     .is_enabled(self.can_refresh_text())
                     .automation_name("Refresh pane search")
@@ -475,7 +557,7 @@ impl Picker {
                     .content("Refresh")
                     .tooltip_with(title_tools::below("Refresh pane search · F5")),
                 Button::new()
-                    .grid_column(2)
+                    .grid_column(3)
                     .style(ButtonStyle::Subtle)
                     .is_enabled(!self.text.revealing)
                     .automation_name("Close Find in all panes")
@@ -539,19 +621,20 @@ impl Picker {
                 .automation_name(&label)
                 .is_enabled(self.text.task.is_none())
                 .horizontal_alignment(HorizontalAlignment::Stretch)
+                .horizontal_content_alignment(HorizontalAlignment::Stretch)
                 .style(if i == self.selected {
                     ButtonStyle::Accent
                 } else {
                     ButtonStyle::Subtle
                 })
                 .on_click(ctx.callback(move |_| Message::PaneText(Action::Choose(epoch, pane))))
-                .content(TextBlock::new().text(&label));
+                .content(row.content());
             let button = if row.total > 1 {
                 button.tooltip_with(title_tools::below(format!(
                     "{label}\nF3 · Next match    Shift+F3 · Previous match"
                 )))
             } else {
-                button
+                button.tooltip_with(title_tools::below(label))
             };
             results.push(KeyedView::new(format!("text-pane-{pane}"), button));
         }
@@ -578,10 +661,11 @@ impl Picker {
             ));
         }
         let list = StackPanel::new().spacing(4.0).keyed_children(results);
+        let message = self.text.status();
         let status = TextBlock::new()
             .automation_id("pane-search-status")
-            .text(&self.text.status)
-            .automation_name(&self.text.status);
+            .text(&message)
+            .automation_name(&message);
         Self::overlay(
             StackPanel::new()
                 .spacing(6.0)
@@ -610,6 +694,35 @@ impl TerminalApp {
         tab.read_find_selection(selection, ctx, move |target, seed| {
             Message::PaneText(Action::Selection(epoch, origin, target, seed))
         });
+    }
+
+    pub(in crate::app) fn copy_text_match(
+        &mut self,
+        offered: Option<(u64, usize)>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(picker) = self
+            .picker
+            .as_mut()
+            .filter(|p| p.mode == Mode::Text && p.text.task.is_none())
+        else {
+            return;
+        };
+        let Some(row) = picker.text.rows.get(picker.selected) else {
+            return;
+        };
+        if offered.is_some_and(|hit| hit != (row.pane, row.anchor.index())) {
+            return;
+        }
+        // Use the displayed snapshot, including its original case. No fresh
+        // terminal read can substitute a value that the user did not see.
+        picker.text.copy_notice = Some(match row.matched_text() {
+            Some(text) if w11term::clipboard::write(text).is_ok() => "Match copied",
+            Some(_) => "Could not copy match",
+            None => "Match too long to copy from preview",
+        });
+        self.announce_text_selection();
+        self.focus_picker_input(0, ctx);
     }
 
     pub(in crate::app) fn step_text_search(
@@ -673,6 +786,7 @@ impl TerminalApp {
             });
         }
         let state = &mut self.picker.as_mut().unwrap().text;
+        state.copy_notice = None;
         state.stop = Some(stop);
         state.task = Some(task);
     }
@@ -703,12 +817,12 @@ impl TerminalApp {
         let announcement = match picker.text.rows.get(picker.selected) {
             Some(row) => format!(
                 "{}. {} of {}. {}",
-                picker.text.status,
+                picker.text.status(),
                 picker.selected + 1,
                 picker.text.rows.len(),
                 row.label()
             ),
-            None => picker.text.status.clone(),
+            None => picker.text.status(),
         };
         use windows::Win32::UI::Accessibility::{
             NotificationKind_Other, NotificationProcessing_MostRecent, UiaClientsAreListening,
@@ -800,6 +914,7 @@ impl TerminalApp {
             | Action::Ready(e, _)
             | Action::Stepped(e, ..)
             | Action::Choose(e, _)
+            | Action::Copy(e, ..)
             | Action::Revealed(e, ..)
             | Action::RemoteFinished(e, ..) => *e == epoch,
         };
@@ -995,10 +1110,12 @@ impl TerminalApp {
                     self.stale_text_result(pane);
                 }
             }
+            Action::Copy(_, pane, index) => self.copy_text_match(Some((pane, index)), ctx),
             Action::Choose(_, pane) => {
                 if picker.text.task.is_some() {
                     return;
                 }
+                picker.text.copy_notice = None;
                 let Some(row) = picker.text.rows.iter().position(|r| r.pane == pane) else {
                     return;
                 };
