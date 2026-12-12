@@ -150,7 +150,7 @@ The native WinUI tab strip sits in the title bar. Click **+** to open a profile 
 
 Choose **Settings → Interaction → Tab width** to show more of each title with **Wide**, or fit more tabs with **Compact**. **Standard** is the default. The setting applies immediately. The tab strip can still shrink in small windows to leave room for dragging the window and using the caption buttons.
 
-Long tab titles shorten in the middle so you can still see the host ending or port. Hover over a tab for the full title. **Find tab**, screen readers, and the CLI keep the full name.
+Long tab titles shorten in the middle so you can still see the host ending or port. When that would make different titles look identical, w11term tries to show the part that differs, such as `…prod-db-01…` and `…prod-db-02…`. Hover over a tab for the full title. **Find tab**, screen readers, and the CLI keep the full name.
 
 Under **Settings → Interaction → Title bar tools**, **Automatic** adjusts the toolbar to the available space. Choose **Compact** to group tools into a menu next to the inbox even in wide windows, or **Minimal** to keep just **+** and **More**. You can still reach the other tools through **More**.
 

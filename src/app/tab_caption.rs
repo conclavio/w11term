@@ -1,5 +1,6 @@
 //! Fit only the visible TabViewItem header. Names used for navigation,
 //! accessibility, the window caption and tooltips stay intact.
+use std::collections::BTreeMap;
 use unicode_segmentation::UnicodeSegmentation;
 use windows_canvas::{FontWeight, TextFormat, TextLayout, WordWrapping};
 
@@ -7,14 +8,28 @@ use windows_canvas::{FontWeight, TextFormat, TextLayout, WordWrapping};
 pub(super) struct Captions {
     font: Option<TextFormat>,
     size: f32,
-    slots: Vec<Option<Entry>>,
+    slots: Vec<Entry>,
 }
 
+#[derive(Default)]
 struct Entry {
     header: String,
     title_len: usize,
     width: u32,
     visible: String,
+    alternative: Option<(Shared, String)>,
+}
+
+impl Entry {
+    fn title(&self) -> &str {
+        &self.header[self.header.len() - self.title_len..]
+    }
+}
+
+fn fits(font: &TextFormat, width: u32, text: &str) -> bool {
+    TextLayout::new(text, font, 100_000.0, 100.0)
+        .map(|layout| layout.metrics().width_including_trailing_whitespace <= width as f32)
+        .unwrap_or(true)
 }
 
 impl Captions {
@@ -27,41 +42,142 @@ impl Captions {
                 .ok()
                 .map(|font| font.with_word_wrapping(WordWrapping::NoWrap));
         }
-        // Reuse measurements across progress updates and focus changes, keeping
-        // at most one result per open tab even when a shell changes title often.
-        self.slots.resize_with(count, || None);
+        // Keep one cache entry per open tab even when a shell changes title often.
+        self.slots.resize_with(count, Entry::default);
     }
 
-    pub(super) fn visible(
-        &mut self,
-        index: usize,
-        header: String,
-        title: &str,
-        width: u32,
-    ) -> String {
-        let slot = &mut self.slots[index];
-        if let Some(entry) = slot
-            && entry.width == width
-            && entry.title_len == title.len()
-            && entry.header == header
-        {
-            return entry.visible.clone();
+    pub(super) fn measure(&mut self, index: usize, header: String, title: &str, width: u32) {
+        let entry = &mut self.slots[index];
+        if entry.width == width && entry.title_len == title.len() && entry.header == header {
+            return;
         }
-        let (Some(font), Some(prefix)) = (&self.font, header.strip_suffix(title)) else {
-            return header;
+        let visible = match (&self.font, header.strip_suffix(title)) {
+            (Some(font), Some(prefix)) => fit(prefix, title, |text| fits(font, width, text)),
+            _ => header.clone(),
         };
-        let visible = fit(prefix, title, |text| {
-            TextLayout::new(text, font, 100_000.0, 100.0)
-                .map(|layout| layout.metrics().width_including_trailing_whitespace <= width as f32)
-                .unwrap_or(true)
-        });
-        *slot = Some(Entry {
+        *entry = Entry {
             header,
             title_len: title.len(),
             width,
-            visible: visible.clone(),
-        });
-        visible
+            visible,
+            alternative: None,
+        };
+    }
+
+    pub(super) fn labels(&mut self) -> Vec<String> {
+        let mut labels: Vec<_> = self
+            .slots
+            .iter()
+            .map(|entry| entry.visible.clone())
+            .collect();
+        let Some(font) = &self.font else {
+            return labels;
+        };
+        let mut groups = BTreeMap::<&str, Vec<usize>>::new();
+        for (index, entry) in self.slots.iter().enumerate() {
+            if entry.visible != entry.header {
+                groups.entry(&entry.visible).or_default().push(index);
+            }
+        }
+        let collisions: Vec<_> = groups.into_values().filter(|ids| ids.len() > 1).collect();
+        for ids in collisions {
+            let mut titles = ids.iter().map(|&i| self.slots[i].title());
+            let first = titles.next().unwrap();
+            let Some(shared) = Shared::among(first, titles) else {
+                continue;
+            };
+            for i in ids {
+                let entry = &mut self.slots[i];
+                if let Some((previous, label)) = &entry.alternative
+                    && *previous == shared
+                {
+                    labels[i].clone_from(label);
+                    continue;
+                }
+                let prefix = &entry.header[..entry.header.len() - entry.title_len];
+                if let Some(label) =
+                    shared.caption(prefix, entry.title(), |s| fits(font, entry.width, s))
+                {
+                    labels[i] = label;
+                }
+                entry.alternative = Some((shared, labels[i].clone()));
+            }
+        }
+        labels
+    }
+}
+
+/// Byte counts of the common ends, always on whole-grapheme boundaries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Shared {
+    start: usize,
+    end: usize,
+}
+
+impl Shared {
+    fn among<'a>(first: &str, others: impl Iterator<Item = &'a str>) -> Option<Self> {
+        let mut shared = Self {
+            start: first.len(),
+            end: first.len(),
+        };
+        let mut distinct = false;
+        for title in others.filter(|&s| s != first) {
+            distinct = true;
+            let a = first.graphemes(true);
+            let b = title.graphemes(true);
+            let left = a
+                .clone()
+                .zip(b.clone())
+                .take_while(|(x, y)| x == y)
+                .map(|(s, _)| s.len())
+                .sum();
+            let right = a
+                .rev()
+                .zip(b.rev())
+                .take_while(|(x, y)| x == y)
+                .map(|(s, _)| s.len())
+                .sum();
+            shared.start = shared.start.min(left);
+            shared.end = shared.end.min(right);
+        }
+        distinct.then_some(shared)
+    }
+
+    fn caption(self, prefix: &str, title: &str, fits: impl Fn(&str) -> bool) -> Option<String> {
+        // Prefer the whole host label or path component, then a hyphenated
+        // name part, then just the characters that distinguish this group.
+        let before = &title[..self.start];
+        let after = &title[title.len() - self.end..];
+        for delimiters in ["@./\\: ", "@./\\: -_"] {
+            let start = before
+                .grapheme_indices(true)
+                .rev()
+                .find(|(_, s)| delimiters.contains(*s))
+                .map_or(0, |(i, s)| i + s.len());
+            let end = after
+                .grapheme_indices(true)
+                .find(|(_, s)| delimiters.contains(*s))
+                .map_or(title.len(), |(i, _)| title.len() - self.end + i);
+            if start < end {
+                let left = if start > 0 { "…" } else { "" };
+                let right = if end < title.len() { "…" } else { "" };
+                let candidate = format!("{prefix}{left}{}{right}", &title[start..end]);
+                if fits(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+        // The common prefix and suffix can overlap on the shorter title.
+        let middle = title.get(self.start..title.len() - self.end)?;
+        if middle.is_empty() {
+            return None;
+        }
+        // On a crowded strip even the two omission marks may not fit.
+        // Keep the distinguishing text before spending space on punctuation.
+        [("…", "…"), ("…", ""), ("", "")]
+            .into_iter()
+            .map(|(left, right)| format!("{prefix}{left}{middle}{right}"))
+            .find(|candidate| fits(candidate))
     }
 }
 
@@ -107,6 +223,51 @@ mod tests {
 
     fn limited(prefix: &str, title: &str, limit: usize) -> String {
         fit(prefix, title, |s| s.graphemes(true).count() <= limit)
+    }
+
+    #[test]
+    fn shared_title_ends_reveal_the_host_label_or_the_unique_part() {
+        let first = "root@prod-db-01.conclav.dev";
+        let shared = Shared::among(
+            first,
+            [
+                first,
+                "root@prod-api-02.conclav.dev",
+                "root@prod-db-02.conclav.dev",
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+        assert_eq!(
+            shared.caption("📌 ", first, |_| true).as_deref(),
+            Some("📌 …prod-db-01…")
+        );
+        assert_eq!(
+            shared
+                .caption("", first, |s| s.chars().count() <= 7)
+                .as_deref(),
+            Some("…db-01…")
+        );
+        assert!(shared.caption("", first, |_| false).is_none());
+        assert_eq!(
+            shared
+                .caption("", first, |s| s.chars().count() <= 5)
+                .as_deref(),
+            Some("db-01")
+        );
+        assert!(Shared::among(first, [first, first].into_iter()).is_none());
+    }
+
+    #[test]
+    fn shared_titles_handle_overlapping_ends_and_combining_graphemes() {
+        let prefix = "run-abcabc";
+        let shared = Shared::among(prefix, ["run-abcabcabc"].into_iter()).unwrap();
+        assert!(shared.caption("", prefix, |_| false).is_none());
+        let a = "run/👩‍💻/cafe\u{301}";
+        let b = "run/👩‍🎨/cafe\u{301}";
+        let shared = Shared::among(a, [b].into_iter()).unwrap();
+        assert_eq!(shared.caption("", a, |_| true).as_deref(), Some("…👩‍💻…"));
+        assert_eq!(shared.caption("", b, |_| true).as_deref(), Some("…👩‍🎨…"));
     }
 
     #[test]
