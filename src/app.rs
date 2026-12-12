@@ -1609,6 +1609,7 @@ pub enum Message {
     SavedLogBookmarksRead(Arc<()>, Result<health::log_bookmarks::Lookup, String>),
     WorkspaceSearch(pane_picker::WorkspaceSearchAction),
     PickerChoose(u64),
+    PickerCopyAddress(u64, String),
     PlacePane(TabId, pane_picker::PlacementTarget, Direction),
     PickerFocus(u8),
     PickerFromMenu(Shortcut),
@@ -6383,6 +6384,9 @@ impl Component for TerminalApp {
             }
             Message::WorkspaceSearch(action) => self.workspace_search_action(action, context),
             Message::PickerChoose(pane) => self.choose_picker_pane(pane, context),
+            Message::PickerCopyAddress(pane, address) => {
+                self.copy_picker_address(Some((pane, address)), context)
+            }
             Message::PlacePane(source, target, side) => {
                 self.place_pane(source, target, side, context)
             }
@@ -7682,6 +7686,7 @@ impl Component for TerminalApp {
                 Shortcut::PickerCopyProfileAddress => {
                     self.accept_picker(pane_picker::CommandAction::CopyProfileAddress, context)
                 }
+                Shortcut::PickerCopyPaneAddress => self.copy_picker_address(None, context),
                 Shortcut::PickerSearchHelp => self.toggle_palette_search_help(context),
                 Shortcut::PickerPinAction => self.toggle_palette_pin(None, context),
                 Shortcut::PickerReopenSeparately => {

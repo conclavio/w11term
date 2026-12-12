@@ -195,6 +195,7 @@ struct Choice {
     label: String,
     profile: Option<String>,
     destination: String,
+    copyable_ssh: bool,
     directory: Option<String>,
     tab_number: usize,
     pane_number: usize,
@@ -815,6 +816,18 @@ impl Picker {
         }
     }
 
+    fn selected_address(&self) -> Option<(u64, &str)> {
+        if !matches!(
+            self.mode,
+            Mode::Focus | Mode::Destination { .. } | Mode::HostRoster(_)
+        ) {
+            return None;
+        }
+        let row = self.matches.get(self.selected)?;
+        row.copyable_ssh
+            .then_some((row.pane, row.destination.as_str()))
+    }
+
     fn search_view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
         let moving = matches!(self.mode, Mode::Destination { .. });
         let roster = matches!(self.mode, Mode::HostRoster(_));
@@ -850,8 +863,26 @@ impl Picker {
             true,
             ctx.callback(|_| Message::Shortcut(Shortcut::PickerSearchHelp)),
         );
+        let selected = self.selected_address();
+        let offered = selected.map(|(pane, address)| (pane, address.to_owned()));
+        let copy = command_palette::copy_address_button(
+            "pane",
+            selected.map(|(_, address)| address),
+            ctx.callback(move |_| {
+                offered
+                    .clone()
+                    .map_or(Message::ControlIdle, |(pane, address)| {
+                        Message::PickerCopyAddress(pane, address)
+                    })
+            }),
+        );
         let search = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .columns([
+                GridLength::STAR,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+            ])
             .children((
                 TextBox::new()
                     .element_ref(&self.input)
@@ -872,8 +903,9 @@ impl Picker {
                     })
                     .on_text_changed(ctx.callback(Message::PickerQuery)),
                 help_button,
+                copy,
                 Button::new()
-                    .grid_column(2)
+                    .grid_column(3)
                     .style(ButtonStyle::Subtle)
                     .automation_name("Close pane picker")
                     .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerCancel)))
@@ -1066,6 +1098,8 @@ impl TerminalApp {
                                 group: header.group_id(),
                                 label: label.clone(),
                                 title: String::new(),
+                                copyable_ssh: matches!(&live.source, Source::Ssh(ssh)
+                                    if live_profile::matches_ssh_address(ssh, &destination)),
                                 destination,
                                 directory: None,
                                 profile: live.profile_name.clone(),
@@ -2277,6 +2311,37 @@ impl TerminalApp {
         self.focus_picker_input(0, ctx);
     }
 
+    pub(super) fn copy_picker_address(
+        &mut self,
+        offered: Option<(u64, String)>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some((pane, address)) = self.picker.as_ref().and_then(Picker::selected_address) else {
+            return;
+        };
+        if self.clipboard.is_open()
+            || offered.is_some_and(|(id, text)| id != pane || text != address)
+        {
+            return;
+        }
+        // Refresh against the live filter. If a result disappeared the same
+        // list index can now identify an entirely different SSH destination.
+        let address = address.to_owned();
+        if matches!(
+            self.picker.as_ref().map(|p| p.mode),
+            Some(Mode::HostRoster(_))
+        ) {
+            self.refresh_roster_picker(ctx);
+        } else {
+            self.refresh_window_pane_search(ctx);
+        }
+        if self.picker.as_ref().and_then(Picker::selected_address) == Some((pane, address.as_str()))
+        {
+            self.write_ssh_address(&address);
+        }
+        self.focus_picker_input(0, ctx);
+    }
+
     pub(super) fn choose_picker_pane(&mut self, pane: u64, ctx: &ComponentContext<Self>) {
         // Background panes can reconnect or change folders while the picker is open.
         if self.picker.as_ref().is_some_and(|picker| {
@@ -2436,6 +2501,7 @@ mod tests {
             label: label.into(),
             profile: Some(label.into()),
             destination: destination.into(),
+            copyable_ssh: false,
             directory: None,
             tab_number: 1,
             pane_number: 1,
