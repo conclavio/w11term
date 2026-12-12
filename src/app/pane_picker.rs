@@ -1300,6 +1300,11 @@ impl TerminalApp {
 
     pub(super) fn find_unsaved_drafts(&mut self, ctx: &ComponentContext<Self>) {
         if !self.can_open_window_dialog() {
+            // A prompt can arrive between keydown and dispatch. Release the
+            // input handler's provisional search mode if the picker never opened.
+            if self.picker.is_none() {
+                self.keyboard.set_picker(None);
+            }
             return;
         }
         // Reading editor contents can be expensive. Take the snapshot on

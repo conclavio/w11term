@@ -1,6 +1,8 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+$keymap.shortcuts.find_unsaved_drafts = 'F13'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 
 function Request-FixtureClose {
     $app.Refresh()
@@ -34,7 +36,7 @@ try {
     $ssh = @(Sessions)[0]
     Wait-Text $ssh.id 'src/trace.rs'
     $findDrafts = 'Find unsaved drafts' + [char]0x2026
-    Run-Palette $findDrafts
+    Run-Palette "$findDrafts    F13"
     $null = Wait-PickerEditor 'Search unsaved drafts' 'open an empty draft finder'
     $null = Wait-Until 'window has no pending work' { Find-Element 'No unsaved drafts in this window' }
     Press-Key 27
@@ -117,7 +119,7 @@ try {
     $address.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($partial)
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
-    Run-Palette $findDrafts
+    Press-Key 0x7c # F13 from a terminal
     $field = Wait-PickerEditor 'Search unsaved drafts' 'find forms and files from PowerShell'
     $quickRow = 'Resume Quick Connect' + $sep + 'tab 5'
     $null = Wait-Until 'one form and two files available' {
@@ -137,6 +139,15 @@ try {
     $address = Wait-Until 'recovered Quick Connect form' { Find-Element 'SSH destination' $edit }
     if ($address.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $partial) {
         throw 'Mixed close review lost the unfinished command'
+    }
+    Press-Key 0x7c # F13 from the Quick Connect form
+    $field = Wait-PickerEditor 'Search unsaved drafts' 'return to draft search from a form'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Quick Connect')
+    Invoke-PaletteResult $quickRow -Enter
+    $null = Wait-Until 'the shortcut returns to the same form without submitting it' {
+        $address = Find-Element 'SSH destination' $edit
+        $address -and !(Find-Element 'Search unsaved drafts' $edit) -and
+            $address.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $partial
     }
     Invoke-Button (Wait-Until 'explicitly cancel Quick Connect' { Find-Element 'Cancel' $button })
     $null = Wait-Until 'explicit Cancel dismissed Quick Connect' { !(Find-Element 'SSH destination' $edit) }

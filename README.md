@@ -528,7 +528,7 @@ If a bulk close includes a profile editor, a Quick Connect form or an unsaved SF
 
 Closing a tab or window also checks for changes to SSH and local shell profiles, including unfinished jump hosts, forwarding fields and profile copies. Quick Connect protects entered details, even an unfinished SSH command. Blank and unchanged forms close immediately. A form’s own **Cancel** button discards it directly.
 
-Use **Find unsaved drafts…** in the command palette to check this window for pending files, SSH and local profile edits, and Quick Connect forms. You can pin the finder. Individual results stay out of pins and recent commands. Search by filename, profile, form, tab or pane number. Quick Connect results show the tab number and omit the address and key paths.
+Use **Find unsaved drafts…** in the command palette to check this window for pending files, SSH and local profile edits, and Quick Connect forms. You can pin the finder or assign it a shortcut in **Settings → Keyboard** (`find_unsaved_drafts`, unbound by default). Individual results stay out of pins and recent commands. Search by filename, profile, form, tab or pane number. Quick Connect results show the tab number and omit the address and key paths.
 
 When closing with one draft, **Resume draft** cancels the close and returns directly to its editor. With several, **Find drafts** lists just the files and forms that would be lost. Enter resumes the selected draft and Esc returns to your current tab. Both keep all panes open.
 

@@ -91,7 +91,6 @@ impl Row {
             },
             CommandId::FindSavedSftpCopies(_) => "find_saved_sftp_copies",
             CommandId::RecoverOfflineSftpCopies => "recover_offline_sftp_copies",
-            CommandId::FindUnsavedDrafts => "find_unsaved_drafts",
             CommandId::OpenSavedFileComparison => "open_saved_file_comparison",
             CommandId::OpenSavedFolderComparison => "open_saved_folder_comparison",
             CommandId::OpenDeploymentEvidence => "open_deployment_evidence",
@@ -282,6 +281,22 @@ mod tests {
             rename(5).pin_identity(),
             Some((Kind::Action, "rename_pane"))
         );
+    }
+
+    #[test]
+    fn draft_finder_keeps_its_original_action_key_after_remapping() {
+        let entry = Entry {
+            kind: Kind::Action,
+            key: "find_unsaved_drafts".into(),
+            label: "Find unsaved drafts…".into(),
+        };
+        let finder = Row {
+            id: CommandId::Shortcut(Shortcut::FindUnsavedDrafts),
+            label: entry.label.clone(),
+            chord: "F13".into(),
+            enabled: true,
+        };
+        assert_eq!(unique_match(&[finder], &entry), Some(0));
     }
 
     #[test]

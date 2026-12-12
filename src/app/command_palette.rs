@@ -14,7 +14,6 @@ pub(super) use recent::RecentActions;
 pub(super) use w11term::search::query;
 
 pub(super) const FIND_TAB_LABEL: &str = "Find tab…";
-const FIND_DRAFTS_LABEL: &str = "Find unsaved drafts…";
 pub(super) const FIND_WINDOW_LABEL: &str = "Find window…";
 pub(super) const FIND_CLOSED_TAB_LABEL: &str = "Recently closed tabs…";
 pub(super) const FIND_COMMAND_HISTORY_LABEL: &str = "Find command history…";
@@ -254,7 +253,6 @@ pub enum CommandId {
     OpenSftpFolder(clipboard_paste::Origin, FolderSource, String),
     FindSavedSftpCopies(Option<clipboard_paste::Origin>),
     RecoverOfflineSftpCopies,
-    FindUnsavedDrafts,
     ResumeDraft(TabId, close_review::Draft),
     OpenSavedFileComparison,
     OpenSavedFolderComparison,
@@ -1249,12 +1247,6 @@ impl TerminalApp {
             chord: String::new(),
             enabled: self.can_open_window_dialog(),
         });
-        rows.push(Row {
-            id: CommandId::FindUnsavedDrafts,
-            label: FIND_DRAFTS_LABEL.into(),
-            chord: String::new(),
-            enabled: self.can_open_window_dialog(),
-        });
         if self.can_open_window_dialog() {
             rows.extend(
                 self.tabs
@@ -1356,6 +1348,7 @@ impl TerminalApp {
                     // Pane commands absent from the native menu require a different layout or source.
                     let enabled = match shortcut {
                         Shortcut::NewTab | Shortcut::FindWorkspace => true,
+                        Shortcut::FindUnsavedDrafts => self.can_open_window_dialog(),
                         Shortcut::FindClosedPane => !self.closed_panes.is_empty(),
                         Shortcut::CloseTab => tab_count > 0 && !self.active_tab_is_pinned(),
                         Shortcut::ClosePane => self.can_close_active_pane(),
@@ -1862,7 +1855,6 @@ impl TerminalApp {
             CommandId::RecoverOfflineSftpCopies => {
                 Message::OfflineSftpCopies(file_drawer::recent_copies::Action::Show)
             }
-            CommandId::FindUnsavedDrafts => return self.find_unsaved_drafts(ctx),
             CommandId::ResumeDraft(tab, draft) => {
                 return self.resume_draft(tab, draft, ctx);
             }
@@ -3670,8 +3662,8 @@ mod tests {
     fn the_draft_finder_is_pinnable_but_individual_form_results_are_temporary() {
         let mut rows = filter_commands(
             vec![Row {
-                id: CommandId::FindUnsavedDrafts,
-                label: FIND_DRAFTS_LABEL.into(),
+                id: CommandId::Shortcut(Shortcut::FindUnsavedDrafts),
+                label: KeyAction::FindUnsavedDrafts.binding().label.into(),
                 chord: String::new(),
                 enabled: true,
             }],
