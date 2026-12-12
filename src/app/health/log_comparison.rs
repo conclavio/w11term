@@ -874,6 +874,10 @@ impl Browser {
         }
         let capture = self.model.captures.get(side)?;
         let mut entry = inventory::saved_log::Entry {
+            archive: self
+                .model
+                .archive_path()
+                .map(|path| (path.to_owned(), [Side::Before, Side::After][side])),
             path: capture.path.clone(),
             source: capture.file.clone(),
             header: capture.header.clone(),

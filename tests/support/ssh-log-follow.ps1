@@ -1,3 +1,9 @@
+function Search-LogBookmarks([string]$Query) {
+    Run-PaletteAfterDialog ('Find saved log bookmark' + [char]0x2026)
+    $field = Wait-PickerEditor 'Search saved log bookmarks' 'open the saved log bookmark picker'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
+}
+
 function Read-LiveLogTrace([string]$Trace) {
     $stream = [IO.File]::Open($Trace, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
     $reader = [IO.StreamReader]::new($stream)

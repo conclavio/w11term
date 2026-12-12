@@ -181,7 +181,10 @@ pub(super) enum Purpose {
     },
     OpenLogTimelineSources(PathBuf),
     RelinkLogTimelineSource(PathBuf),
-    LocateSavedLogBookmark(PathBuf),
+    LocateSavedLogBookmark {
+        path: PathBuf,
+        archived: bool,
+    },
     RestoreLogTimelineBundle(PathBuf),
     OpenTriageReport(PathBuf),
     CompareTriageReport(PathBuf),
@@ -452,7 +455,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenLogTimelineSources(_)
                 | Purpose::RelinkLogTimelineSource(_)
-                | Purpose::LocateSavedLogBookmark(_)
+                | Purpose::LocateSavedLogBookmark { .. }
                 | Purpose::RestoreLogTimelineBundle(_)
                 | Purpose::OpenHealthBaseline
                 | Purpose::OpenSshGroupHealth
@@ -539,7 +542,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             Purpose::OpenDiagnostic { .. }
             | Purpose::OpenLogTimelineSources(_)
             | Purpose::RelinkLogTimelineSource(_)
-            | Purpose::LocateSavedLogBookmark(_)
+            | Purpose::LocateSavedLogBookmark { .. }
             | Purpose::OpenHealthHistoryBaseline
             | Purpose::OpenProcessMemoryBaseline
             | Purpose::OpenProcessStorageBaseline => Some("W11TERM_HEALTH_PICKER_SMOKE_DIR"),
@@ -820,11 +823,15 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 None
             }
             Purpose::RelinkLogTimelineSource(ref path)
-            | Purpose::LocateSavedLogBookmark(ref path) => {
-                dialog.SetTitle(if matches!(purpose, Purpose::LocateSavedLogBookmark(_)) {
-                    w!("Locate matching SSH log snapshot")
-                } else {
-                    w!("Locate SSH log snapshot")
+            | Purpose::LocateSavedLogBookmark { ref path, .. } => {
+                dialog.SetTitle(match purpose {
+                    Purpose::LocateSavedLogBookmark { archived: true, .. } => {
+                        w!("Locate matching SSH log comparison")
+                    }
+                    Purpose::LocateSavedLogBookmark { .. } => {
+                        w!("Locate matching SSH log snapshot")
+                    }
+                    _ => w!("Locate SSH log snapshot"),
                 })?;
                 options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 if let Some(folder) = path.parent() {

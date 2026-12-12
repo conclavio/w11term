@@ -584,8 +584,38 @@ try {
         (Find-Element 'Opened at line 4') -and (Find-Element 'SSH before@example:22') -and
             (Read-DisplayedHealthLog $window) -like '*missing response*'
     }
+    Set-NativeExpansion 'Log bookmarks' $true
+    Click-Comparison 'Bookmark highlighted line'
+    $name = Wait-Until 'name the archived bookmark' { Find-Element 'Bookmark name' $edit }
+    $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Lost reply')
+    Click-Comparison 'Save bookmark'
+    $null = Wait-Until 'the archived bookmark is saved' { Find-Element 'Open bookmark line 4' $button }
+    Set-NativeExpansion 'Log bookmarks' $false
     Click-Comparison 'Return to SSH log comparison'
     Wait-ReopenedBundle
+    Rename-Item -LiteralPath $bundle -NewName 'relocated pair.w11log'
+    Copy-Item -LiteralPath $groupBundle -Destination $bundle
+    Search-LogBookmarks 'Lost reply'
+    Click-Comparison "Lost reply    offline-comparison.w11log${dot}After${dot}before@example:22${dot}Line 4"
+    $null = Wait-Until 'a different archive at the old path fails the member digest check' {
+        (Get-NativeTextLabels) -match 'The snapshot changed since this line was bookmarked'
+    }
+    Click-Comparison ('Locate matching comparison' + [char]0x2026)
+    $picker = Wait-OwnedDialog 'Locate matching SSH log comparison'
+    $bundle = Join-Path $State 'relocated pair.w11log'
+    Enter-OpenDialogPath $picker $bundle
+    $null = Wait-Until 'select the relocated archive' { [FixtureDialog]::ClickButton($picker, 1) }
+    $null = Wait-Until 'recovery verifies the same side and original line' {
+        (Find-Element 'Opened at line 4') -and (Find-Element 'SSH before@example:22') -and
+            (Read-DisplayedHealthLog $window) -like '*missing response*'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    Wait-ReopenedBundle
+    Search-LogBookmarks 'relocated pair'
+    Click-Comparison "Lost reply    relocated pair.w11log${dot}After${dot}before@example:22${dot}Line 4"
+    $null = Wait-Until 'the palette reopens the verified archive' {
+        (Find-Element 'Opened at line 4') -and (Find-Element 'SSH before@example:22')
+    }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening an archived log launched a session' }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"

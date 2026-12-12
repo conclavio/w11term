@@ -47,12 +47,6 @@ function Check-LastPage {
     }
 }
 
-function Search-LogBookmarks([string]$Query) {
-    Run-PaletteAfterDialog ('Find saved log bookmark' + [char]0x2026)
-    $field = Wait-PickerEditor 'Search saved log bookmarks' 'open the saved log bookmark picker'
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
-}
-
 function Click-BookmarkFileAction([string]$Name) {
     $scroll = @{ scroll = $null }
     Invoke-Button (Get-NativeMenuAction 'Bookmark files' $Name -Reveal {

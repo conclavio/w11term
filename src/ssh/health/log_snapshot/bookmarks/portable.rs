@@ -167,6 +167,7 @@ mod tests {
         let digest = [44; 32];
         let source = Source {
             path: directory.path().join("local-only.txt"),
+            side: None,
             endpoint: "private@host:22".into(),
             name: "System journal".into(),
         };

@@ -22,6 +22,11 @@ pub(in crate::app::health) use super::occurrences::Position;
 enum BookmarkOrigin {
     Snapshot,
     Bookmark(saved_bookmarks::Digest),
+    Archive {
+        path: PathBuf,
+        side: Side,
+        expected: Option<saved_bookmarks::Digest>,
+    },
     Temporary,
 }
 
@@ -36,6 +41,7 @@ pub struct Loaded {
 }
 
 pub(in crate::app::health) struct Entry {
+    pub(in crate::app::health) archive: Option<(PathBuf, Side)>,
     pub(in crate::app::health) path: PathBuf,
     pub(in crate::app::health) source: Arc<File>,
     pub(in crate::app::health) header: Header,
@@ -54,6 +60,21 @@ impl Loaded {
         Self::index(path, file, header, location, bookmark_origin, cancel)
     }
 
+    fn open_archive(
+        path: PathBuf,
+        side: Side,
+        location: Option<LogLocation>,
+        expected: Option<saved_bookmarks::Digest>,
+        cancel: &TransferCancel,
+    ) -> anyhow::Result<Self> {
+        // Keep the comparison and its pinned snapshots alive for the return trip.
+        let (browser, entry) =
+            log_comparison::Browser::open_archived_entry(path.clone(), side, cancel)?;
+        let mut loaded = Self::inspect_at(entry, location, expected, cancel)?;
+        loaded.archive = Some((path, browser));
+        Ok(loaded)
+    }
+
     fn inspect(entry: Entry, cancel: &TransferCancel) -> anyhow::Result<Self> {
         let line = entry
             .number
@@ -61,23 +82,27 @@ impl Loaded {
                 NonZeroUsize::new(number).context("The compared entry has no line number")
             })
             .transpose()?;
-        Self::inspect_at(entry, line.map(LogLocation::Line), cancel)
+        Self::inspect_at(entry, line.map(LogLocation::Line), None, cancel)
     }
 
     fn inspect_at(
         entry: Entry,
         location: Option<LogLocation>,
+        expected: Option<saved_bookmarks::Digest>,
         cancel: &TransferCancel,
     ) -> anyhow::Result<Self> {
         let file = reopen_snapshot_source(&entry.source)?;
-        let mut loaded = Self::index(
-            entry.path,
-            file,
-            entry.header,
-            location,
-            BookmarkOrigin::Snapshot,
-            cancel,
-        )?;
+        let origin = match entry.archive {
+            Some((path, side)) => BookmarkOrigin::Archive {
+                path,
+                side,
+                expected,
+            },
+            // Live comparisons use display names in place of temporary file paths.
+            None if entry.path.is_relative() => BookmarkOrigin::Temporary,
+            None => BookmarkOrigin::Snapshot,
+        };
+        let mut loaded = Self::index(entry.path, file, entry.header, location, origin, cancel)?;
         loaded.occurrence = entry.occurrence;
         Ok(loaded)
     }
@@ -139,8 +164,9 @@ impl Loaded {
         bookmark_origin: BookmarkOrigin,
         cancel: &TransferCancel,
     ) -> anyhow::Result<Self> {
-        let expected = match bookmark_origin {
-            BookmarkOrigin::Bookmark(digest) => Some(digest),
+        let expected = match &bookmark_origin {
+            BookmarkOrigin::Bookmark(digest) => Some(*digest),
+            BookmarkOrigin::Archive { expected, .. } => *expected,
             _ => None,
         };
         let (disk, entry, digest) = disk::Snapshot::reopen(
@@ -151,8 +177,14 @@ impl Loaded {
             expected,
             cancel,
         )?;
-        let source = (!matches!(bookmark_origin, BookmarkOrigin::Temporary))
-            .then(|| saved_bookmarks::Source::snapshot(path.clone(), &header));
+        let source = match bookmark_origin {
+            BookmarkOrigin::Temporary => None,
+            BookmarkOrigin::Archive { path, side, .. } => Some(saved_bookmarks::Source {
+                side: Some(side),
+                ..saved_bookmarks::Source::snapshot(path, &header)
+            }),
+            _ => Some(saved_bookmarks::Source::snapshot(path.clone(), &header)),
+        };
         let snapshot = Snapshot {
             lines: Lines::Indexed(Arc::new(disk)),
             first: header.dropped,
@@ -297,7 +329,11 @@ impl State {
                             .on_click(ctx.callback(move |_| {
                                 Message::Health(HealthAction::LocateSavedLogBookmark(visit.clone()))
                             }))
-                            .content("Locate matching snapshot…"),
+                            .content(if bookmark.target.side.is_some() {
+                                "Locate matching comparison…"
+                            } else {
+                                "Locate matching snapshot…"
+                            }),
                     ))
                 } else {
                     error.into()
@@ -472,14 +508,7 @@ impl TerminalApp {
     ) {
         self.show_saved_log(
             None,
-            move |cancel| {
-                // Keep the comparison and its pinned snapshots alive for the return trip.
-                let (browser, entry) =
-                    log_comparison::Browser::open_archived_entry(path.clone(), side, cancel)?;
-                let mut loaded = Loaded::inspect_at(entry, location, cancel)?;
-                loaded.archive = Some((path, browser));
-                Ok(loaded)
-            },
+            move |cancel| Loaded::open_archive(path, side, location, None, cancel),
             ctx,
         );
     }
@@ -495,12 +524,22 @@ impl TerminalApp {
             move |cancel| {
                 let line =
                     NonZeroUsize::new(target.line).context("The bookmark has no line number")?;
-                Loaded::open(
-                    target.path.clone(),
-                    Some(LogLocation::Line(line)),
-                    BookmarkOrigin::Bookmark(target.digest),
-                    cancel,
-                )
+                let location = Some(LogLocation::Line(line));
+                match target.side {
+                    Some(side) => Loaded::open_archive(
+                        target.path.clone(),
+                        side,
+                        location,
+                        Some(target.digest),
+                        cancel,
+                    ),
+                    None => Loaded::open(
+                        target.path.clone(),
+                        location,
+                        BookmarkOrigin::Bookmark(target.digest),
+                        cancel,
+                    ),
+                }
                 .with_context(|| format!("Opening bookmarked log {}", target.path.display()))
             },
             ctx,
@@ -542,6 +581,7 @@ impl TerminalApp {
         bookmark.picking = true;
         let visit = visit.clone();
         let previous = bookmark.target.path.clone();
+        let archived = bookmark.target.side.is_some();
         let rejected = located(
             visit.clone(),
             Err("SSH log snapshot picker unavailable".into()),
@@ -550,7 +590,10 @@ impl TerminalApp {
             move |_| {
                 let picked = file_picker::pick(
                     owner,
-                    file_picker::Purpose::LocateSavedLogBookmark(previous),
+                    file_picker::Purpose::LocateSavedLogBookmark {
+                        path: previous,
+                        archived,
+                    },
                 )
                 .map(|picked| picked.map(|selected| selected.path))
                 .map_err(|error| format!("{error:#}"));
@@ -880,6 +923,31 @@ mod tests {
     use std::{fs, io::Write};
 
     #[test]
+    fn archived_bookmark_checks_the_selected_member_before_opening() -> anyhow::Result<()> {
+        use w11term::ssh::health::log_snapshot::comparison::Comparison;
+        let directory = tempfile::tempdir()?;
+        let paths = ["left", "right"].map(|name| directory.path().join(name));
+        let header = "w11term SSH log snapshot\nSSH dev@example:22\nSystem journal\nRecent entries\nOriginal log timestamps\n\n";
+        fs::write(&paths[0], format!("{header}first\n"))?;
+        fs::write(&paths[1], format!("{header}second\n"))?;
+        let cancel = TransferCancel::default();
+        let comparison = Comparison::open(paths, &cancel)?;
+        let archive = directory.path().join("pair.w11log");
+        comparison.write_archive(&mut File::create(&archive)?, [1, 0])?;
+        let error = Loaded::open_archive(
+            archive,
+            Side::Before,
+            Some(LogLocation::Line(NonZeroUsize::MIN)),
+            Some([0; 32]),
+            &cancel,
+        )
+        .err()
+        .context("A replacement log must not open at a stale bookmark")?;
+        assert!(error.to_string().contains("snapshot changed"), "{error:#}");
+        Ok(())
+    }
+
+    #[test]
     fn steps_through_normalized_occurrences_with_original_offsets() -> anyhow::Result<()> {
         use w11term::ssh::health::log_snapshot::comparison::{Category, Comparison};
 
@@ -908,6 +976,7 @@ mod tests {
         let source = &model.captures[1];
         let loaded = Loaded::inspect(
             Entry {
+                archive: None,
                 path: source.path.clone(),
                 source: source.file.clone(),
                 header: source.header.clone(),
@@ -961,6 +1030,7 @@ mod tests {
 
         let loaded = Loaded::inspect(
             Entry {
+                archive: None,
                 path,
                 source: Arc::new(source),
                 header,

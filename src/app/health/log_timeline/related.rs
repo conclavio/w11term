@@ -389,6 +389,7 @@ impl TerminalApp {
             return;
         };
         let entry = Entry {
+            archive: None,
             path: source.path.clone(),
             source: original.file.clone(),
             header: original.header.clone(),

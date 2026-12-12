@@ -2,7 +2,17 @@ use crate::app::{
     command_palette::{CommandId, Row, query::Query},
     diagnostics::safe_text,
 };
-use w11term::ssh::health::log_snapshot::bookmarks::{Catalog, Store, Target};
+use w11term::ssh::health::log_snapshot::{
+    archive::Side,
+    bookmarks::{Catalog, Store, Target},
+};
+
+fn side_label(side: Side) -> &'static str {
+    match side {
+        Side::Before => "Before",
+        Side::After => "After",
+    }
+}
 
 pub struct Lookup {
     catalog: Catalog,
@@ -46,6 +56,7 @@ impl Lookup {
                         (source.endpoint.as_str(), false),
                         (source.name.as_str(), false),
                         (path.as_ref(), false),
+                        (source.side.map_or("", side_label), false),
                         (number.as_str(), false),
                     ]
                     .into_iter(),
@@ -60,15 +71,19 @@ impl Lookup {
             .map(|(_, snapshot, line, label)| {
                 let source = &snapshot.source;
                 let name = source.path.file_name().unwrap_or(source.path.as_os_str());
+                let side = source
+                    .side
+                    .map_or_else(String::new, |side| format!(" · {}", side_label(side)));
                 Row {
                     id: CommandId::OpenSavedLogBookmark(Target {
                         digest: snapshot.digest,
                         path: source.path.clone(),
+                        side: source.side,
                         line,
                     }),
                     label: safe_text(label),
                     chord: format!(
-                        "{} · {} · Line {line}",
+                        "{}{side} · {} · Line {line}",
                         safe_text(&name.to_string_lossy()),
                         safe_text(&source.endpoint)
                     ),
