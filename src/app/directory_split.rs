@@ -9,6 +9,7 @@ use w11term::{
 };
 
 pub(super) const OPEN_EXPLORER: &str = "Open current folder in File Explorer";
+pub(super) const SHARED_TAB: &str = "New tab on this SSH connection";
 pub(super) const SHARED_RIGHT: &str = "Split right on this SSH connection";
 pub(super) const SHARED_BELOW: &str = "Split below on this SSH connection";
 
@@ -18,17 +19,18 @@ pub struct SharedSshOrigin {
     generation: u64,
 }
 
-pub(super) fn shared_axis(label: &str) -> Option<Axis> {
+pub(super) fn shared_destination(label: &str) -> Option<Destination> {
     match label {
-        SHARED_RIGHT => Some(Axis::Columns),
-        SHARED_BELOW => Some(Axis::Rows),
+        SHARED_TAB => Some(Destination::Tab),
+        SHARED_RIGHT => Some(Destination::Split(Axis::Columns)),
+        SHARED_BELOW => Some(Destination::Split(Axis::Rows)),
         _ => None,
     }
 }
 
-pub(super) fn shared_split_message(axis: Axis, origin: Option<SharedSshOrigin>) -> Message {
+pub(super) fn shared_message(destination: Destination, origin: Option<SharedSshOrigin>) -> Message {
     origin.map_or(Message::ControlIdle, |origin| {
-        Message::SplitOnSshConnection(axis, origin)
+        Message::OpenOnSshConnection(destination, origin)
     })
 }
 
@@ -322,16 +324,16 @@ impl LiveTab {
 }
 
 impl TerminalApp {
-    pub(super) fn shared_ssh_split_origin(&self) -> Option<SharedSshOrigin> {
+    pub(super) fn shared_ssh_origin(&self) -> Option<SharedSshOrigin> {
         let Page::Terminal(tab) = &self.tabs.get(self.move_source()?)?.page else {
             return None;
         };
         tab.shared_ssh_login().map(|(origin, _)| origin)
     }
 
-    pub(super) fn split_on_ssh_connection(
+    pub(super) fn open_on_ssh_connection(
         &mut self,
-        axis: Axis,
+        destination: Destination,
         target: SharedSshOrigin,
         ctx: &ComponentContext<Self>,
     ) {
@@ -349,11 +351,11 @@ impl TerminalApp {
             .shared_ssh_login()
             .filter(|(origin, _)| *origin == target)
         else {
-            self.window_error = Some("The SSH connection changed. Select the split again.".into());
+            self.window_error = Some("The SSH connection changed. Choose the action again.".into());
             return;
         };
         if let Some(child) = self.ssh_child(label, tab, connection, None) {
-            let _ = self.insert_split(id, child, axis, ctx);
+            self.insert_child(id, child, destination, ctx);
         }
     }
 
@@ -492,6 +494,16 @@ impl TerminalApp {
         let Some(child) = self.directory_child(id, target) else {
             return;
         };
+        self.insert_child(id, child, destination, ctx);
+    }
+
+    fn insert_child(
+        &mut self,
+        id: TabId,
+        child: AppTab,
+        destination: Destination,
+        ctx: &ComponentContext<Self>,
+    ) {
         match destination {
             Destination::Tab => self.insert_tab(child, ctx),
             Destination::Split(axis) => {
@@ -616,6 +628,28 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_actions_preserve_the_offered_login_and_require_a_live_origin() {
+        let origin = SharedSshOrigin {
+            pane: 5,
+            generation: 9,
+        };
+        for (label, expected) in [
+            (SHARED_TAB, Destination::Tab),
+            (SHARED_RIGHT, Destination::Split(Axis::Columns)),
+            (SHARED_BELOW, Destination::Split(Axis::Rows)),
+        ] {
+            let destination = shared_destination(label).unwrap();
+            assert!(matches!(shared_message(destination, Some(origin)),
+                Message::OpenOnSshConnection(place, target) if place == expected && target == origin));
+            assert!(matches!(
+                shared_message(destination, None),
+                Message::ControlIdle
+            ));
+        }
+        assert_eq!(shared_destination("New tab in current directory"), None);
+    }
 
     #[test]
     fn bash_directory_reports_preserve_encoded_paths_and_clear_an_invalid_location() {

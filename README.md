@@ -432,7 +432,9 @@ Under **Settings → Saved commands**, add a name and a one-line command you reu
 
 Choose **Panes → New tab in current directory** to start another shell in the folder the focused shell reports. The new tab opens at full width and the original pane keeps its running program. To see both shells side by side, choose **Split right in current directory** or **Split below in current directory** from the same menu. All three actions are also available in the command palette and under **Settings → Keyboard**.
 
-From a connected direct SSH pane, choose **Panes → Split on this SSH connection** and pick a direction, or search for the same action in the command palette. The split opens a separate shell in the account's default directory over the current authenticated connection. If the server refuses the channel or the connection drops, the split reports the failure and leaves the pane available. Choose **Restart exited pane** to explicitly start a fresh login.
+From a connected direct SSH pane, choose **Panes → Open on this SSH connection** to open a new tab or split right or below. You can also run **New tab on this SSH connection** from the command palette. Each shell has its own input, output and scrollback and starts in the account's default directory. No working directory report or second login is needed. Closing the original pane leaves the other shells running.
+
+If the server refuses the extra channel or the connection drops, the new pane reports the failure. Choose **Restart exited pane** to explicitly start a fresh login.
 
 In a local PowerShell pane, change to a checkout and use either action to start a separate PowerShell process there. The bundled PowerShell integration reports the folder with OSC 7. Existing prompts can also report a drive path with Windows Terminal’s OSC 9;9, for example `ESC ] 9 ; 9 ; "C:\My Projects" BEL`. Both quoted and unquoted paths work with BEL or ST termination. A reported location such as `Env:` clears the previous directory. [Windows Terminal shell integration](https://learn.microsoft.com/en-us/windows/terminal/tutorials/shell-integration)
 

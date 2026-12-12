@@ -85,6 +85,25 @@ try {
     }
     $null = Control @('send-text','--pane',"$lower",'--no-paste','shared-only-shell/')
     $null = Control @('wait-for-text','--pane',"$lower",'--timeout','15','shared-only-shell/')
+
+    Run-Palette 'New tab on this SSH connection'
+    $newTab = Wait-Until 'a separate tab opens on the existing SSH login' {
+        $pane = (Control @('list')).sessions | Where-Object { $_.active -and $_.id -notin @($original, $other, $lower, $child) }
+        if ($pane -and $pane.tab_id -ne (Get-Pane $lower).tab_id) { $pane.id }
+    }
+    $members = (@($child, $lower, $newTab) | Sort-Object) -join ','
+    if ((Wait-Transport $newTab $members).id -ne $shared.id) { throw 'The new tab opened another SSH login' }
+    $layout = (Control @('get-tab-layout','--pane',"$newTab")).layout
+    if ($layout.Count -ne 1 -or $layout[0].pane -ne $newTab) { throw 'Expected a single shell in the new tab' }
+    $null = Control @('send-text','--pane',"$newTab",'--no-paste','shared-tab-shell/')
+    $null = Control @('wait-for-text','--pane',"$newTab",'--timeout','15','shared-tab-shell/')
+    if ((Control @('get-text','--pane',"$lower")).text.Contains('shared-tab-shell/')) { throw 'Tab input leaked into the source shell' }
+    $null = Control @('close-pane','--pane',"$lower")
+    if ((Wait-Transport $newTab ((@($child, $newTab) | Sort-Object) -join ',')).id -ne $shared.id) {
+        throw 'Closing the source pane replaced the shared login'
+    }
+    $null = Control @('send-text','--pane',"$newTab",'--no-paste','tab-still-live/')
+    $null = Control @('wait-for-text','--pane',"$newTab",'--timeout','15','tab-still-live/')
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {

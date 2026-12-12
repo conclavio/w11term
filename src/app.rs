@@ -1333,7 +1333,7 @@ struct CaretMenuBinding {
     previous: Option<previous_pane::Target>,
     forward: Option<local_forwards::Origin>,
     directory_split: Option<directory_split::Origin>,
-    shared_ssh_split: Option<directory_split::SharedSshOrigin>,
+    shared_ssh: Option<directory_split::SharedSshOrigin>,
     pane: Option<u64>,
     paste: Option<clipboard_paste::Origin>,
     group: Option<TabId>,
@@ -1611,7 +1611,10 @@ pub enum Message {
     AccessibleSelection(crate::accessibility::SelectionRequest),
     SplitPane(Axis, Option<String>),
     OpenInDirectory(directory_split::Destination, directory_split::Origin),
-    SplitOnSshConnection(Axis, directory_split::SharedSshOrigin),
+    OpenOnSshConnection(
+        directory_split::Destination,
+        directory_split::SharedSshOrigin,
+    ),
     OpenExplorer(directory_split::Origin),
     CopyCurrentDirectory(directory_split::Origin),
     DirectoryCopyReady(Arc<()>, Result<String, String>),
@@ -4344,7 +4347,7 @@ impl TerminalApp {
         let closed_group = self.closed_tabs.back().map(|closed| closed.group);
         let closed_pane = self.closed_panes.back().map(|closed| closed.id);
         let forward = self.forward_origin();
-        let shared_ssh_split = self.shared_ssh_split_origin();
+        let shared_ssh = self.shared_ssh_origin();
         let broadcast = self.broadcast_offer();
         let close_other_tabs = self.bulk_close_offer(bulk_tab_close::Scope::Other);
         let close_tabs_right = self.bulk_close_offer(bulk_tab_close::Scope::Right);
@@ -4362,7 +4365,7 @@ impl TerminalApp {
             && binding.closed_pane == closed_pane
             && binding.arrangement == arrangement
             && binding.directory_split == directory_split
-            && binding.shared_ssh_split == shared_ssh_split
+            && binding.shared_ssh == shared_ssh
             && binding.exited == exited
             && binding.pending_ssh == pending_ssh
             && binding.pending_retry == pending_retry
@@ -4407,8 +4410,8 @@ impl TerminalApp {
             directory_split::OPEN_EXPLORER => {
                 directory_split::explorer_message(split_target.as_ref())
             }
-            label if let Some(axis) = directory_split::shared_axis(label) => {
-                directory_split::shared_split_message(axis, shared_ssh_split)
+            label if let Some(destination) = directory_split::shared_destination(label) => {
+                directory_split::shared_message(destination, shared_ssh)
             }
             label if let Some(color) = tab_colors::from_menu(label) => group
                 .map_or(Message::ControlIdle, |group| {
@@ -4500,7 +4503,7 @@ impl TerminalApp {
             closed_pane,
             forward,
             directory_split,
-            shared_ssh_split,
+            shared_ssh,
             pane,
             paste,
             group,
@@ -5220,11 +5223,12 @@ impl TerminalApp {
         if self.tabs.active().is_some_and(
             |tab| matches!(&tab.page, Page::Terminal(tab) if tab.session.is_direct_ssh_shell()),
         ) {
-            let available = self.shared_ssh_split_origin().is_some();
+            let available = self.shared_ssh_origin().is_some();
             items.push(MenuItem::submenu(
-                "split-shared-ssh",
-                "Split on this SSH connection",
+                "open-shared-ssh",
+                "Open on this SSH connection",
                 [
+                    command_menu_item("tab-shared-ssh", directory_split::SHARED_TAB, available),
                     command_menu_item(
                         "split-shared-right",
                         directory_split::SHARED_RIGHT,
@@ -7460,8 +7464,8 @@ impl Component for TerminalApp {
             Message::OpenInDirectory(destination, origin) => {
                 self.open_in_directory(destination, origin, context)
             }
-            Message::SplitOnSshConnection(axis, origin) => {
-                self.split_on_ssh_connection(axis, origin, context);
+            Message::OpenOnSshConnection(destination, origin) => {
+                self.open_on_ssh_connection(destination, origin, context);
             }
             Message::OpenExplorer(origin) => self.open_explorer(origin, context),
             Message::CopyCurrentDirectory(origin) => self.copy_current_directory(origin, context),
