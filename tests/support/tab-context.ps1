@@ -50,11 +50,27 @@ function Open-Context([string]$Title, [string]$Action) {
     $previous = New-Object TabContextPointer+Point
     $savedCursor = [TabContextPointer]::GetPhysicalCursorPos([ref]$previous)
     $priorHit = [TabContextPointer]::DescribeHit($point)
+    # A pin can update the accessible name before WinUI moves the header
+    # and dismisses the old flyout. Require two matching layout samples.
+    $layout = @{ Bounds = $null }
     try {
         $null = Wait-Until "right-click on '$Title' reaches the fixture client area" {
-            $currentHeader = Find-Element $Title $tab -Visible
-            if (!$currentHeader) { return }
-            $currentBounds = $currentHeader.Current.BoundingRectangle
+            try {
+                $currentHeader = Find-Element $Title $tab -Visible
+                if (!$currentHeader -or (Find-Element 'Close tab' $menu -Visible)) {
+                    $layout.Bounds = $null
+                    return
+                }
+                $currentBounds = $currentHeader.Current.BoundingRectangle
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+                $layout.Bounds = $null
+                return
+            }
+            if ($currentBounds.IsEmpty -or !$currentBounds.Equals($layout.Bounds)) {
+                $layout.Bounds = $currentBounds
+                return
+            }
             $point.X = [int]($currentBounds.Left + $currentBounds.Width * 0.35)
             $point.Y = [int]($currentBounds.Top + $currentBounds.Height / 2)
             [TabContextPointer]::RightClick($window, $point)
