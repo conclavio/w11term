@@ -1057,6 +1057,8 @@ Each time you choose **+ → New Profile…**, you get a fresh tab. You can work
 
 Choose **Test connection** beside **Authentication** to try the current SSH settings before saving a new profile, an edit or a duplicate. The test uses the values in the form, even if the profile has no name yet. It checks the jump hosts, verifies the destination and signs in, then disconnects without requesting a shell, running setup tasks or starting forwards. The footer shows the current step and the address of the jump host or destination, then the result. **Cancel test** or edit the connection to stop the attempt. Accepting a new host key still writes to `known_hosts`. For a Windows vault password, testing prompts for the password and leaves the vault unchanged.
 
+From anywhere in the SSH profile editor, choose **Test connection** in the command palette or assign it a shortcut under **Settings → Keyboard**. It starts unassigned. The shortcut only applies to the active SSH profile form, so the same keys still work in a shell.
+
 After a successful test, expand **Verified SSH route** under Authentication to inspect the destination and each jump host. The total setup time is broken down by TCP connection (including DNS) or tunnel, key exchange and authentication. Times include any waits for you to answer prompts. If a step fails, the footer names the step and host, shows the time spent on that step and gives the error.
 
 You can select and copy key fingerprints and review the authentication methods and negotiated algorithms from that login. You can name the profile and change its tab color, color scheme, text size or scrollback limit without interrupting a test or losing the result. Editing the connection or starting another test clears the previous result.

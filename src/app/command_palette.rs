@@ -1349,6 +1349,10 @@ impl TerminalApp {
             .filter(|b| b.action != KeyAction::CommandPalette)
         {
             let shortcut = Shortcut::from(binding.action);
+            if binding.action == KeyAction::TestConnection && self.active_profile_editor().is_none()
+            {
+                continue;
+            }
             let id = CommandId::Shortcut(shortcut);
             let row = match rows.iter_mut().find(|r| r.id == id) {
                 Some(row) => row,
@@ -1382,6 +1386,13 @@ impl TerminalApp {
                 .map(|chord| chord.to_string())
                 .unwrap_or_default();
             match shortcut {
+                Shortcut::TestConnection(_) => {
+                    row.id =
+                        CommandId::Shortcut(Shortcut::TestConnection(self.active_profile_editor()));
+                    row.enabled = self.can_open_window_dialog()
+                        && matches!(self.tabs.active().map(|tab| &tab.page),
+                            Some(Page::NewProfile(draft)) if draft.save_blocker().is_none());
+                }
                 Shortcut::MovePaneToNewWindow => {
                     row.id = CommandId::MovePaneToNewWindow(pane);
                     row.enabled = self.can_detach_pane_to_window();

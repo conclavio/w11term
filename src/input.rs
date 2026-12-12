@@ -103,6 +103,7 @@ struct State {
     keymap: KeyMap,
     switcher_trigger: SwitchTrigger,
     selection: bool,
+    profile_editor: Option<u64>,
     switcher: bool,
     grid: Option<Grid>,
     search: bool,
@@ -277,6 +278,7 @@ pub enum Shortcut {
     FindProfile,
     QuickConnect,
     NewProfile,
+    TestConnection(Option<u64>),
     OpenProfileInNewWindow,
     FindProfileSplit(Axis),
     FindClosedTab,
@@ -583,6 +585,14 @@ impl KeyboardBridge {
         with_input(|i| {
             if let Some(s) = i.borrow_mut().as_mut() {
                 s.selection = selected;
+            }
+        });
+    }
+    pub fn set_profile_editor(&self, id: Option<u64>) {
+        let _native = self.scope.enter();
+        with_input(|i| {
+            if let Some(s) = i.borrow_mut().as_mut() {
+                s.profile_editor = id;
             }
         });
     }
@@ -1398,6 +1408,7 @@ impl State {
                 .expect("unique default bindings"),
             switcher_trigger: SwitchTrigger::Modifier(KeyModifiers::CTRL),
             selection: false,
+            profile_editor: None,
             switcher: false,
             grid: None,
             search: false,
@@ -2044,6 +2055,13 @@ impl State {
                         .resolve_in_find(vk, mods, right_alt)
                         .map(Shortcut::from),
                 }
+            } else if let Some(id) = self.profile_editor.filter(|_| self.target.is_none()) {
+                self.keymap
+                    .resolve_in_profile(vk, mods, right_alt)
+                    .map(|action| match action {
+                        Action::TestConnection => Shortcut::TestConnection(Some(id)),
+                        _ => Shortcut::from(action),
+                    })
             } else {
                 self.keymap
                     .resolve(
@@ -2494,6 +2512,7 @@ impl From<Action> for Shortcut {
             Action::FindProfile => Self::FindProfile,
             Action::QuickConnect => Self::QuickConnect,
             Action::NewProfile => Self::NewProfile,
+            Action::TestConnection => Self::TestConnection(None),
             Action::OpenProfileInNewWindow => Self::OpenProfileInNewWindow,
             Action::FindProfileSplitRight => Self::FindProfileSplit(Axis::Columns),
             Action::FindProfileSplitBelow => Self::FindProfileSplit(Axis::Rows),
@@ -2809,6 +2828,32 @@ mod tests {
         let mut original = RestoreKeys([0; 256]);
         unsafe { GetKeyboardState(&mut original.0).unwrap() };
         original
+    }
+
+    #[test]
+    fn test_connection_shortcut_binds_to_the_active_form_and_ignores_repeat() {
+        let _scope = WindowScope::default().enter();
+        let _keys = preserve_keyboard_state();
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let mut bindings = Shortcuts::default();
+        bindings
+            .set(Action::TestConnection, Some("F2".parse().unwrap()))
+            .unwrap();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            profile_editor: Some(73),
+            keymap: bindings.keymap().unwrap(),
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        for repeated in [false, true] {
+            assert!(state.handle(&find_key(WM_KEYDOWN, 0x71, 0x3c, repeated)));
+        }
+        state.profile_editor = None;
+        assert!(state.handle(&find_key(WM_KEYUP, 0x71, 0x3c, false)));
+        assert!(!state.handle(&find_key(WM_KEYDOWN, 0x71, 0x3c, false)));
+        assert_eq!(*actions.borrow(), [Shortcut::TestConnection(Some(73))]);
+        assert!(state.picker.is_none());
     }
 
     #[test]
