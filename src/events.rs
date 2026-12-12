@@ -180,6 +180,30 @@ pub enum SshConnectionPhase {
     Failed(Arc<str>),
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+enum SshDisconnectWatch {
+    #[default]
+    Off,
+    Armed,
+    AwaitingRecovery,
+}
+
+impl SshDisconnectWatch {
+    fn observe(&mut self, was_connected: bool, connected: bool) -> Option<&'static str> {
+        match (&*self, was_connected, connected) {
+            (Self::Armed, true, false) => {
+                *self = Self::AwaitingRecovery;
+                Some("disconnected")
+            }
+            (Self::AwaitingRecovery, _, true) => {
+                *self = Self::Armed;
+                Some("restored")
+            }
+            _ => None,
+        }
+    }
+}
+
 impl SshConnectionPhase {
     pub(crate) fn as_json(&self) -> Value {
         use serde_json::json;
@@ -241,6 +265,7 @@ struct State {
     group_serial: u64,
     next_prompt: u64,
     notify_long_commands: bool,
+    ssh_disconnect_watch: SshDisconnectWatch,
     ssh_connection_phase: Option<SshConnectionPhase>,
     connected_generation: Option<u64>,
     dotfile_sync: Option<Arc<DotfileSyncReport>>,
@@ -530,6 +555,28 @@ impl Events {
         self.state.lock().unwrap().ssh_connection_phase.clone()
     }
 
+    pub fn ssh_disconnect_notifications(&self) -> bool {
+        self.state.lock().unwrap().ssh_disconnect_watch != SshDisconnectWatch::Off
+    }
+
+    /// A pane setting. Changing connection generations does not disarm it.
+    pub fn set_ssh_disconnect_notifications(&self, enabled: bool) {
+        let mut state = self.state.lock().unwrap();
+        if state.restart_closed
+            || (state.ssh_disconnect_watch != SshDisconnectWatch::Off) == enabled
+        {
+            return;
+        }
+        state.ssh_disconnect_watch = if enabled {
+            SshDisconnectWatch::Armed
+        } else {
+            SshDisconnectWatch::Off
+        };
+        if let Some((_, _, inbox)) = &state.inbox {
+            inbox.refresh();
+        }
+    }
+
     // Hidden tabs do not subscribe to frame changes. Notify live searches
     // after a private prompt appears or clears, without journaling its data.
     pub(crate) fn ssh_prompt_changed(&self) {
@@ -570,7 +617,16 @@ impl Events {
         if state.ssh_connection_phase.as_ref() == Some(&phase) {
             return invalidated;
         }
-        let data = phase.as_json();
+        // A connection can end with a failure or pane exit after the live
+        // generation has already been cleared. Use the last published phase.
+        let was_connected = state.ssh_connection_phase == Some(SshConnectionPhase::Connected);
+        let mut data = phase.as_json();
+        if let Some(alert) = state
+            .ssh_disconnect_watch
+            .observe(was_connected, phase == SshConnectionPhase::Connected)
+        {
+            data["alert"] = alert.into();
+        }
         state.ssh_connection_phase = Some(phase);
         Self::append_locked(state, "ssh-connection", data, EventLinks::default());
         // Refresh open live searches even if the terminal produces no new
@@ -731,6 +787,7 @@ impl Events {
             return false;
         }
         let closed = !std::mem::replace(&mut state.restart_closed, true);
+        state.ssh_disconnect_watch = SshDisconnectWatch::Off;
         state.connected_generation = None;
         let changed = state.ssh_connection_phase.is_some()
             && Self::record_ssh_phase(&mut state, SshConnectionPhase::Disconnected);
@@ -1912,6 +1969,71 @@ mod tests {
         pane.pane_exited(1, Some(SshConnectionPhase::Disconnected), true);
         assert!(inbox.acknowledge_wake().activity_changed);
         assert_eq!(inbox.unread_count(), 0);
+    }
+
+    #[test]
+    fn ssh_alerts_pair_disconnects_and_recoveries_without_repeating_or_leaking_errors() {
+        use SshConnectionPhase::*;
+        let inbox = Inbox::new(|| {});
+        let pane = Events::default();
+        pane.connect_inbox(12, "Loopback", &inbox);
+        assert!(!pane.ssh_disconnect_notifications());
+        pane.set_ssh_disconnect_notifications(true);
+        pane.set_ssh_connection_phase(Connecting);
+        pane.set_ssh_connection_phase(Failed("private setup error".into()));
+        pane.terminal_connected(1, true);
+        assert_eq!(inbox.unread_count(), 0);
+        pane.set_ssh_connection_phase(Disconnected);
+        pane.set_ssh_connection_phase(Disconnected);
+        for attempt in 1..=3 {
+            pane.set_ssh_connection_phase(Reconnecting {
+                attempt: Some(attempt),
+            });
+            pane.set_ssh_connection_phase(Disconnected);
+        }
+        pane.pane_exited(7, Some(Stopped), true);
+        assert_eq!(inbox.unread_count(), 1);
+        assert_eq!(inbox.rows()[0].message, "SSH disconnected");
+        assert!(inbox.acknowledge_wake().flash_taskbar);
+        pane.set_ssh_disconnect_notifications(true);
+        let (commands, _recv) = tokio::sync::mpsc::unbounded_channel();
+        pane.restart_exited(&commands, 7).unwrap();
+        pane.terminal_connected(2, true);
+        pane.terminal_connected(2, true);
+        assert_eq!(inbox.unread_count(), 2);
+        assert_eq!(inbox.rows()[0].message, "SSH connection restored");
+        assert!(!inbox.acknowledge_wake().flash_taskbar);
+        pane.pane_exited(8, Some(Failed("private error".into())), true);
+        assert_eq!(inbox.rows()[0].message, "SSH disconnected");
+        assert_eq!(inbox.unread_count(), 3);
+        let alerts: Vec<_> = pane
+            .since(0)
+            .events
+            .into_iter()
+            .filter_map(|e| e.data["alert"].as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(alerts, ["disconnected", "restored", "disconnected"]);
+    }
+
+    #[test]
+    fn ssh_alerts_ignore_earlier_outages_cancellation_and_window_teardown() {
+        use SshConnectionPhase::*;
+        let inbox = Inbox::new(|| {});
+        let pane = Events::default();
+        pane.connect_inbox(11, "Loopback", &inbox);
+        pane.terminal_connected(1, true);
+        pane.set_ssh_connection_phase(Disconnected);
+        pane.set_ssh_disconnect_notifications(true);
+        pane.terminal_connected(2, true);
+        assert!(inbox.rows().is_empty());
+        pane.set_ssh_connection_phase(Reconnecting { attempt: Some(1) });
+        pane.set_ssh_disconnect_notifications(false);
+        pane.set_ssh_disconnect_notifications(true);
+        pane.terminal_connected(3, true);
+        pane.close_restart();
+        pane.set_ssh_disconnect_notifications(true);
+        assert!(!pane.ssh_disconnect_notifications());
+        assert_eq!(inbox.unread_count(), 1);
     }
 
     #[test]

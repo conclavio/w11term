@@ -20,6 +20,7 @@ try {
     $scale = [FixtureMessages]::GetDpiForWindow($window) / 96.0
     $root.GetCurrentPattern([System.Windows.Automation.TransformPattern]::Pattern).Resize(1130 * $scale, 520 * $scale)
     Send-Remote $remote 'before-drop/'
+    Run-Palette 'Notify on SSH disconnect: Off'
     $generation = (Sessions | Where-Object id -eq $remote).connection_generation
     $sibling = (Control @('split-pane','--pane',"$remote",'--profile','Palette PowerShell','--axis','columns')).pane
     Wait-Text $sibling 'PS '
@@ -55,6 +56,9 @@ try {
     $stopped = Control @('wait-pane-exit','--pane',"$remote",'--timeout','15')
     if (!$stopped.restart_token -or $stopped.ssh_connection.phase -cne 'stopped') { throw 'Menu did not stop the pending SSH login' }
     Wait-Focus $other
+    $null = Wait-Until 'one disconnect alert despite repeated retries and a stop' {
+        Find-Element 'Attention inbox, 1 unread' $button
+    }
     [IO.File]::Delete($hold)
     Invoke-Button (Open-Context $row 'Restart exited pane' -SidebarButton)
     $null = Control @('wait-ssh-connected','--pane',"$remote",'--after-generation',"$generation",'--timeout','15')
@@ -63,6 +67,24 @@ try {
     Type-Line "Write-Output ('still-' + 'local')"
     Wait-Text $other 'still-local'
     Check-History $remote 'before-drop/' 'still-local'
+    $alerts = @((Control @('events','--pane',"$remote")).journal.events | Where-Object {
+        $_.kind -ceq 'ssh-connection' -and $_.data.alert
+    })
+    if (($alerts.data.alert -join ',') -cne 'disconnected,restored') { throw 'Expected a single outage and recovery' }
+    $inbox = Wait-Until 'one additional alert after the successful restart' {
+        Find-Element 'Attention inbox, 2 unread' $button -Visible
+    }
+    Wait-Focus $other
+    Invoke-Button $inbox
+    $prefix = @('Unread','palette-ssh',"Pane $remote",'') -join " $([char]0xb7) "
+    $null = Wait-Until 'the SSH pane owns the disconnect alert' {
+        Find-Element ($prefix + 'SSH disconnected') $button -Visible
+    }
+    Invoke-Button (Wait-Until 'visit the recovered pane' {
+        Find-Element ($prefix + 'SSH connection restored') $button -Visible
+    })
+    Wait-Focus $remote
+    Run-Palette 'Notify on SSH disconnect: On'
 } finally {
     Close-FixtureApp $app
 }

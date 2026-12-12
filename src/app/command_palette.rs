@@ -326,6 +326,7 @@ pub enum CommandId {
     DisconnectSsh(disconnect_ssh::Target),
     Clipboard(Option<clipboard_paste::Origin>, bool),
     LongCommands(Option<clipboard_paste::Origin>, bool),
+    SshDisconnects(Option<u64>, bool),
     WatchOutput(Option<attention::output::Offer>, attention::output::Choice),
     SavedCommand(
         Option<clipboard_paste::Origin>,
@@ -1106,9 +1107,16 @@ impl TerminalApp {
                 row.id = CommandId::PaneImage(pane, destination);
             }
             if let CommandId::Menu(label) = &row.id
-                && let Some(enabled) = attention::long_command_toggle(label)
+                && let Some(enabled) =
+                    attention::notification_toggle(label, attention::LONG_COMMANDS)
             {
                 row.id = CommandId::LongCommands(origin, enabled);
+            }
+            if let CommandId::Menu(label) = &row.id
+                && let Some(enabled) =
+                    attention::notification_toggle(label, attention::SSH_DISCONNECTS)
+            {
+                row.id = CommandId::SshDisconnects(pane, enabled);
             }
             if let CommandId::Menu(label) = &row.id
                 && let Some(choice) = attention::output::choice(label)
@@ -2063,6 +2071,9 @@ impl TerminalApp {
             CommandId::CopySelection(origin) => Message::CopySelection(origin),
             CommandId::LongCommands(origin, enabled) => {
                 attention::set_long_commands(origin, enabled)
+            }
+            CommandId::SshDisconnects(pane, enabled) => {
+                attention::set_ssh_disconnects(pane, enabled)
             }
             CommandId::WatchOutput(offer, choice) => attention::output::message(offer, choice),
             CommandId::Profile(label) => Message::ProfileMenu(label),

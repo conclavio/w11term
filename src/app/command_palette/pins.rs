@@ -12,6 +12,7 @@ impl Row {
         match &self.id {
             CommandId::Menu(label) => menu_toggle_identity(label),
             CommandId::LongCommands(..) => Some((Kind::Menu, attention::LONG_COMMANDS)),
+            CommandId::SshDisconnects(..) => Some((Kind::Menu, attention::SSH_DISCONNECTS)),
             CommandId::Shortcut(Shortcut::Fullscreen) => Some((Kind::Action, "fullscreen")),
             CommandId::Shortcut(Shortcut::FocusMode) => Some((Kind::Action, "focus_mode")),
             CommandId::Shortcut(Shortcut::ToggleTabSidebar) => {

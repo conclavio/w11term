@@ -30,6 +30,7 @@ pub fn menu_toggle_identity(label: &str) -> Option<(Kind, &'static str)> {
         "Remote named sounds",
         "Remote asset synchronization",
         "Notify for long commands",
+        "Notify on SSH disconnect",
     ] {
         if label.strip_prefix(name).is_some_and(|variant| {
             matches!(variant, "" | ": On" | ": Off" | " (select a terminal tab)")

@@ -171,6 +171,12 @@ impl Inbox {
     pub(super) fn receive(&self, pane: u64, source: &Arc<str>, event: &Event, live: bool) {
         let message = match event.kind.as_str() {
             "bell" => "Bell".to_owned(),
+            "ssh-connection" => match event.data["alert"].as_str() {
+                Some("disconnected") => "SSH disconnected",
+                Some("restored") => "SSH connection restored",
+                _ => return,
+            }
+            .to_owned(),
             "pane-output" => "New terminal output".to_owned(),
             "pane-program" => match event.data["status"].as_str().unwrap_or_default() {
                 "needs-approval" => "Program needs approval",
@@ -247,6 +253,9 @@ impl Inbox {
                         | "pane-program",
                     ) => Effect::FlashTaskbar,
                     (true, "notification") if event.data["protocol"] == "kitty" => {
+                        Effect::FlashTaskbar
+                    }
+                    (true, "ssh-connection") if event.data["alert"] == "disconnected" => {
                         Effect::FlashTaskbar
                     }
                     (true, "bell") => Effect::VisualBell(Instant::now()),

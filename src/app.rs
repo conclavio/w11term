@@ -4722,8 +4722,17 @@ impl TerminalApp {
             "Paste raw (no bracketed paste)" => {
                 Message::Clipboard(clipboard_paste::Action::Start(paste, true))
             }
-            label if let Some(enabled) = attention::long_command_toggle(label) => {
+            label
+                if let Some(enabled) =
+                    attention::notification_toggle(label, attention::LONG_COMMANDS) =>
+            {
                 attention::set_long_commands(paste, enabled)
+            }
+            label
+                if let Some(enabled) =
+                    attention::notification_toggle(label, attention::SSH_DISCONNECTS) =>
+            {
+                attention::set_ssh_disconnects(pane, enabled)
             }
             label if let Some(choice) = attention::output::choice(label) => {
                 attention::output::message(output_offer, choice)
@@ -5722,6 +5731,13 @@ impl TerminalApp {
                 ),
                 None => MenuItem::disabled("long-command-notifications", attention::LONG_COMMANDS),
             });
+            if matches!(live.source, Source::Ssh(_)) {
+                items.push(state_menu_item(
+                    "ssh-disconnect-notifications",
+                    attention::SSH_DISCONNECTS,
+                    Some(live.session.events.ssh_disconnect_notifications()),
+                ));
+            }
             items.push(self.output_menu());
             if let Some(menu) = durable_view::pane_menu(live) {
                 items.push(menu);
