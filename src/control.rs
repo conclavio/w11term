@@ -526,6 +526,19 @@ pub enum Request {
         #[serde(default = "default_wait_timeout")]
         timeout_seconds: u64,
     },
+    WaitForActivity {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<crate::events::activity::ActivityKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<crate::events::activity::RequestKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_activity: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<std::num::NonZeroU64>,
+        #[serde(default = "default_wait_timeout")]
+        timeout_seconds: u64,
+    },
     WaitForText {
         pane: u64,
         pattern: String,
@@ -1986,6 +1999,35 @@ impl Registry {
                 }
                 Ok(result)
             }
+            Request::WaitForActivity {
+                pane,
+                state,
+                request,
+                after_activity,
+                connection_generation,
+                timeout_seconds,
+            } => {
+                crate::events::activity::validate_wait(
+                    pane,
+                    state,
+                    request,
+                    after_activity,
+                    timeout_seconds,
+                )?;
+                let target = self.pane(pane)?;
+                let events = Self::pane_events(&target).await?;
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_seconds);
+                let (generation, snapshot) = tokio::select! {
+                    result = events.wait_for_activity(state, request, after_activity, connection_generation.map(|n| n.get()), deadline) => result?,
+                    _ = target.input.closed() => anyhow::bail!("pane is closed"),
+                };
+                Ok(json!({
+                    "pane": pane,
+                    "connection_generation": generation,
+                    "activity_id": snapshot.id,
+                    "activity": snapshot.report,
+                }))
+            }
             Request::WaitForText {
                 pane,
                 pattern,
@@ -3124,7 +3166,8 @@ impl Registry {
                                 "prompt": frame.prompt,
                                 "connection_generation": frame.connection_generation,
                             });
-                            if let Some(report) = activity {
+                            session["activity_id"] = activity.id.into();
+                            if let Some(report) = activity.report {
                                 session["activity"] = json!(report);
                             }
                             if let Some(phase) = connection.phase {
@@ -3655,6 +3698,7 @@ async fn serve(
                         | Request::SshProcessMemorySnapshot { .. }
                         | Request::SshProcessMemoryRecord { .. }
                         | Request::WaitForText { .. }
+                        | Request::WaitForActivity { .. }
                         | Request::WaitCommand { .. }
                         | Request::WaitCommandCapture { .. }
                         | Request::WaitRunningOutput { .. }
@@ -4145,6 +4189,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
                 timeout_seconds, ..
             } => (*timeout_seconds).clamp(1, 3600) + 40,
             Request::WaitForText {
+                timeout_seconds, ..
+            }
+            | Request::WaitForActivity {
                 timeout_seconds, ..
             }
             | Request::WaitForSshLog(WaitForSshLog {

@@ -32,6 +32,8 @@ $listing.result.sessions |
     Select-Object id, label, activity
 ```
 
+Each pane also has an `activity_id`, even when idle. Use it with [wait-for-activity](#waiting-for-pane-activity) to follow changes without polling or switching tabs.
+
 `list-windows` returns the registered windows ordered by `window_id`, including windows with only utility tabs. Each entry has `name` and `active_tab_title` (nullable), `tab_count` including utility tabs, terminal `pane_count`, and `active` for the most recently active window in the process.
 
 `list-tabs --window ID` returns `window_id` and the left-to-right `tabs` array for that window. Each item gives its `tab_id`, displayed `title`, `selected`, `pinned`, `zoomed`, `pane_count`, and remembered `focused_pane`. The effective `color` and explicit `color_override` use the named tab palette. A null override follows the focused pane's profile. A utility tab such as Settings has zero panes and a null `focused_pane`.
@@ -416,6 +418,28 @@ While the pane has an active SSH transport, `inspect` reports `ssh_transport` wi
 `mouse` contains the booleans `click`, `drag` and `motion`, and an `encoding` of `x10`, `utf8`, `sgr` or `sgr-pixels`. `keyboard.encoding` is `xterm`, `csi-u`, `win32` or `kitty`. `keyboard.flags` is the numeric kitty keyboard protocol bitmask, or zero for other encodings.
 
 When xterm modified-key reporting or its alternate format is enabled, `keyboard.modify_other_keys` is the active level from 0 through 3 and `keyboard.format_other_keys` is `xterm-27` or `csi-u`.
+
+## Waiting for pane activity
+
+Use `wait-for-activity` on a connected SSH or local pane. A state filter matches the current report immediately or waits for the first matching change. Only `--state waiting` accepts `--request permission|question|auth`. The timeout defaults to 30 seconds and accepts 1–3600 seconds.
+
+```powershell
+& $ctl --pid 12345 wait-for-activity --pane $pane --state waiting --request permission --timeout 60
+
+# Take a baseline before starting work. Even a brief error can then be observed.
+$session = (& $ctl --pid 12345 list | ConvertFrom-Json).result.sessions | Where-Object id -eq $pane
+# Start work in that pane here.
+& $ctl --pid 12345 wait-for-activity --pane $pane --state error `
+    --after-activity $session.activity_id --connection-generation $session.connection_generation
+```
+
+With `--after-activity N`, the command searches changes strictly after N in order before waiting for new reports. Omit `--state` to get the next change of any kind, including a clear. The result contains `pane`, `connection_generation`, `activity_id` and `activity` (null on a clear). Pass the returned ID to the next wait. A pipe request can look like this.
+
+```json
+{"verb":"wait-for-activity","pane":7,"state":"waiting","request":"auth","after_activity":12,"connection_generation":3,"timeout_seconds":60}
+```
+
+Each pane keeps the last 128 changes to its effective status, separate from the event journal. Repeated identical reports and changes to free-form messages do not advance the cursor. Updates within a single terminal output batch can coalesce. A wait stays on one connection and fails on disconnect or closure. `--connection-generation` also guards against reconnects before the wait starts. A future, expired or previous-connection cursor returns an error. Read `list` again to get a fresh baseline. These reports are program hints. Use `wait-command` for shell command completion.
 
 ## Running command output
 

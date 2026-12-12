@@ -96,6 +96,12 @@ try {
     Assert-ActivityReport $left 'working' 42
     Assert-ActivityReport $right 'paused' 68
     Assert-ActivityReport $local ''
+    $running = Control @('wait-for-activity','--pane',"$left",'--state','working','--timeout','3')
+    $listed = (Control @('list')).sessions | Where-Object id -eq $left
+    if ($running.pane -ne $left -or $running.activity.percent -ne 42 -or
+        $running.activity_id -ne $listed.activity_id -or !$running.connection_generation) {
+        throw 'Wait and list disagree about the running SSH pane'
+    }
     Run-Palette 'Show pane activity    F13' -Enter
     $field = Wait-PickerEditor 'Find pane' 'show pane activity'
     $null = Wait-Until 'editable status filter lists both SSH splits but excludes idle PowerShell' {
@@ -111,12 +117,21 @@ try {
     Assert-ActivityReport $left 'error' 42
     Wait-Activity $right 'Last focused, Paused 68%'
     Set-SshProgress $left '0' "Paused 68% $dot palette-ssh"
+    # Both changes happened before the client began waiting.
+    $failure = Control @('wait-for-activity','--pane',"$left",'--state','error','--timeout','3',
+        '--after-activity',"$($running.activity_id)",'--connection-generation',"$($running.connection_generation)")
+    $clear = Control @('wait-for-activity','--pane',"$left",'--after-activity',"$($failure.activity_id)",'--timeout','3')
+    if ($failure.activity.state -cne 'error' -or $failure.activity.percent -ne 42 -or
+        $null -ne $clear.activity -or $clear.activity_id -le $failure.activity_id) {
+        throw 'Missed an error or its clear on a background SSH pane'
+    }
     Set-SshProgress $right '3' "In progress $dot palette-ssh"
     Assert-ActivityReport $right 'working'
     Set-SshProgress $right '0' 'palette-ssh'
 
     Set-SshProgress $right '1;31' "31% $dot palette-ssh"
     Wait-Activity $right 'Last focused, 31%'
+    $original = Control @('wait-for-activity','--pane',"$right",'--state','working','--timeout','3')
     $null = Control @('send-text','--pane',"$right",'--no-paste','--base64','BA==')
     $null = Wait-Until 'replacement SSH transport for the same pane' {
         $journal = (Control @('events','--pane',"$right",'--since',"$rightBefore",'--timeout','0')).journal
@@ -126,6 +141,10 @@ try {
     Wait-Activity $right 'Last focused'
     Assert-ActivityReport $right ''
     Set-SshProgress $right '1;77' "77% $dot palette-ssh"
+    $stale = & $Cli --pid $app.Id wait-for-activity --pane $right --state working --timeout 3 --after-activity $original.activity_id | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $stale.error -notmatch 'earlier connection') {
+        throw 'A wait crossed an SSH reconnect'
+    }
     Set-SshProgress $right '0' 'palette-ssh'
     Set-SshReport $left '7501;state=working:progress=24' "24% $dot palette-ssh"
     Open-PickerQuery 'is:waiting'
@@ -141,6 +160,10 @@ try {
     Wait-Activity $left '24%'
     Wait-Activity $right 'Last focused, Needs approval'
     Assert-ActivityReport $right 'waiting' -Request 'permission'
+    $approval = Control @('wait-for-activity','--pane',"$right",'--state','waiting','--request','permission','--timeout','3')
+    if ($approval.activity.request -cne 'permission' -or $approval.connection_generation -le $original.connection_generation) {
+        throw 'Wrong approval request or connection generation'
+    }
     Press-Key 27
     $null = Wait-Until 'close the typed search' { !(Find-Element 'Find pane' ([System.Windows.Automation.ControlType]::Edit)) }
     Press-Key 0x7d # F14 opens a fresh search for waiting panes.
@@ -188,6 +211,8 @@ try {
     Type-Line "[Console]::Write([char]27 + ']9;4;1;63' + [char]7)"
     Wait-Header "63% $dot Palette PowerShell"
     Assert-ActivityReport $local 'working' 63
+    $shell = Control @('wait-for-activity','--pane',"$local",'--state','working','--timeout','3')
+    if ($shell.activity.percent -ne 63) { throw 'Missing local PowerShell progress' }
     Type-Line 'exit 23'
     $null = Wait-Until 'local PowerShell exit status' {
         (Control @('get-text','--pane',"$local")).status -eq 'Local process exited with code 23'

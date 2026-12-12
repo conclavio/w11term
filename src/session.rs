@@ -310,7 +310,7 @@ impl Command {
 #[derive(Debug)]
 pub struct PaneDescription {
     pub(crate) frame: Arc<Snapshot>,
-    pub(crate) activity: Option<crate::events::activity::Report>,
+    pub(crate) activity: crate::events::activity::Snapshot,
     pub(crate) connection: crate::events::SshConnectionSnapshot,
     pub(crate) ssh_transport_id: Option<u64>,
 }
@@ -1616,12 +1616,11 @@ async fn run(
                     Some(Command::Frames(reply))=>{let _=reply.send(live_frames.clone());Ok(())},
                     Some(Command::DescribePane(reply)) => {
                         let frame = live_frames.load();
-                        let (progress, program) = events.terminal_activity();
                         let ssh_transport_id = published_ssh.connection_at(frame.connection_generation)
                             .map(|link| link.transport_id());
                         let _ = reply.send(PaneDescription {
                             frame,
-                            activity: crate::events::activity::Report::from_reports(progress, program.as_deref()),
+                            activity: events.activity_snapshot(),
                             connection: events.connection_snapshot(),
                             ssh_transport_id,
                         });

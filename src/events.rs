@@ -226,6 +226,7 @@ struct State {
     recent_sftp_transfers: VecDeque<RecentSftpTransfer>,
     progress: wezterm_term::Progress,
     program_status: Option<Arc<wezterm_term::ProgramStatus>>,
+    activity: activity::History,
     recording: Option<(u64, Arc<Path>)>,
     replay: Option<crate::session::ReplayState>,
     inbox: Option<(u64, Arc<str>, Inbox)>,
@@ -406,6 +407,7 @@ impl State {
 pub struct Events {
     state: Arc<Mutex<State>>,
     changed: Arc<Notify>,
+    activity_changed: Arc<Notify>,
 }
 impl Events {
     pub(crate) fn with_group_prompt_pattern(pattern: Option<GroupPromptPattern>) -> Self {
@@ -415,6 +417,7 @@ impl Events {
                 ..State::default()
             })),
             changed: Arc::new(Notify::new()),
+            activity_changed: Arc::new(Notify::new()),
         }
     }
 
@@ -541,6 +544,9 @@ impl Events {
             return;
         }
         let generation_changed = state.connected_generation.replace(generation) != Some(generation);
+        if generation_changed {
+            state.activity.connected();
+        }
         let phase_changed =
             ssh && Self::record_ssh_phase(&mut state, SshConnectionPhase::Connected);
         drop(state);
@@ -1277,6 +1283,10 @@ impl Events {
             });
             state.progress = progress;
             state.program_status = status;
+            let report = activity::Report::from_reports(progress, state.program_status.as_deref());
+            if state.activity.update(report) {
+                self.activity_changed.notify_waiters();
+            }
             if let Some((_, _, inbox)) = &state.inbox {
                 inbox.activity_changed(alert.is_some());
             }

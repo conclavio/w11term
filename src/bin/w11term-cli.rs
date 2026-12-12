@@ -120,6 +120,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
         };
         match arg.as_str() {
             "find-text"
+            | "wait-for-activity"
             | "wait-for-text"
             | "events"
             | "open"
