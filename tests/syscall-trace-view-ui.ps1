@@ -174,14 +174,16 @@ function Apply-TimeWindow([string]$From, [string]$Through) {
 function Save-Comparison([string]$Destination, [switch]$Json) {
     Click ('Export comparison' + [char]0x2026)
     $dialog = Wait-Until 'owned comparison save dialog' { Find-OwnedDialog 'Save syscall comparison' }
-    if ($Json) {
-        $null = Wait-Until 'select JSON in Save as type' {
-            [FixtureDialog]::SelectFileType($dialog, 'JSON report (*.json)')
-        }
-    }
-    $null = Wait-Until 'enter comparison export path' {
-        [FixtureDialog]::SetFilename($dialog, $Destination, 'syscall-comparison.txt') -or
-            ($Json -and [FixtureDialog]::SetFilename($dialog, $Destination, 'syscall-comparison.json'))
+    $format = if ($Json) { 'JSON report (*.json)' } else { 'Text report (*.txt)' }
+    # Changing the filter can update the Shell's suggested extension after
+    # the combo changes. Recheck both controls on the next dialog turn.
+    $ready = @{ previous = $false }
+    $null = Wait-Until "confirm $format and the comparison export path" {
+        $current = [FixtureDialog]::SelectFileType($dialog, $format) -and
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $Destination)
+        $confirmed = $current -and $ready.previous
+        $ready.previous = $current
+        $confirmed
     }
     $null = Wait-Until 'confirm comparison export' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'comparison save dialog closes' { !(Find-OwnedDialog 'Save syscall comparison') }
@@ -451,8 +453,14 @@ try {
     if ([IO.File]::ReadAllText($report) -cne $saved) { throw 'Export replaced an existing comparison file' }
     $jsonBase = Join-Path $State 'comparison structured report'
     Save-Comparison $jsonBase -Json
-    $null = Wait-Until 'JSON report is published with the selected extension' {
-        [IO.File]::Exists("$jsonBase.json")
+    try {
+        $null = Wait-Until 'JSON report is published with the selected extension' {
+            [IO.File]::Exists("$jsonBase.json")
+        }
+    } catch {
+        $status = @(Get-NativeTextLabels) -match '^(Saved|Could not save) syscall comparison'
+        $outputs = @(Get-ChildItem -LiteralPath $State -Filter 'comparison structured report*' -Name)
+        throw "$_ Export status=[$status] Matching files=[$outputs]"
     }
     $structured = [IO.File]::ReadAllText("$jsonBase.json") | ConvertFrom-Json
     $change = $structured.changes[0]
