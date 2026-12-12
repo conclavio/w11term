@@ -1221,37 +1221,37 @@ impl TerminalApp {
             id: CommandId::RecoverOfflineSftpCopies,
             label: "Recover SFTP copies offline…".into(),
             chord: String::new(),
-            enabled: self.can_show_offline_file_dialog(),
+            enabled: self.can_open_window_dialog(),
         });
         rows.push(Row {
             id: CommandId::OpenSavedFileComparison,
             label: "Open saved file comparison…".into(),
             chord: String::new(),
-            enabled: self.can_show_offline_file_dialog(),
+            enabled: self.can_open_window_dialog(),
         });
         rows.push(Row {
             id: CommandId::OpenSavedFolderComparison,
             label: "Open saved folder comparison…".into(),
             chord: String::new(),
-            enabled: self.can_show_offline_file_dialog(),
+            enabled: self.can_open_window_dialog(),
         });
         rows.push(Row {
             id: CommandId::OpenDeploymentEvidence,
             label: "Open deployment evidence…".into(),
             chord: String::new(),
-            enabled: self.can_show_offline_file_dialog(),
+            enabled: self.can_open_window_dialog(),
         });
         rows.push(Row {
             id: CommandId::CompareDeploymentEvidence,
             label: "Compare deployment evidence…".into(),
             chord: String::new(),
-            enabled: self.can_show_offline_file_dialog(),
+            enabled: self.can_open_window_dialog(),
         });
         rows.push(Row {
             id: CommandId::OpenDeploymentComparisonBundle,
             label: "Open deployment comparison bundle…".into(),
             chord: String::new(),
-            enabled: self.can_show_offline_file_dialog(),
+            enabled: self.can_open_window_dialog(),
         });
         let saved_search_origin = self.sftp_saved_search_origin();
         rows.push(Row {

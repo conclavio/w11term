@@ -1468,6 +1468,7 @@ impl TerminalApp {
         self.tabs.entries().is_empty()
             || self.outgoing.is_some()
             || self.title_editor.is_some()
+            || self.bulk_close_review.is_some()
             || self.clipboard.is_open()
             || self
                 .tabs
