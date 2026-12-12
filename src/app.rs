@@ -1707,6 +1707,7 @@ pub enum Message {
     InspectSshRoute(u64, bool),
     PaletteChoose(command_palette::CommandId, pane_picker::CommandAction),
     PaletteTogglePin(Arc<()>),
+    ToggleSftpFilePin(Arc<()>, command_palette::CommandId),
     PaletteAvailable(Arc<()>, bool),
     PickerQuery(String),
     OpenRunningCommands,
@@ -6663,6 +6664,9 @@ impl Component for TerminalApp {
             Message::HostGroup(action) => self.handle_host_group(action, context),
             Message::PaletteChoose(id, action) => self.choose_command(id, action, context),
             Message::PaletteTogglePin(launch) => self.toggle_palette_pin(Some(&launch), context),
+            Message::ToggleSftpFilePin(launch, id) => {
+                self.pin_picker_file(Some((&launch, &id)), context)
+            }
             Message::PaletteAvailable(launch, enabled) => {
                 self.set_palette_available(Some(&launch), enabled, context);
             }

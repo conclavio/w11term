@@ -219,6 +219,9 @@ impl Search {
             }
             Self::SftpFolders(_, SftpFolderScope::Bookmarks) => "No matching SFTP bookmarks",
             Self::SftpFolders(_, SftpFolderScope::Visited) => "No matching visited folders",
+            Self::SftpFolders(_, SftpFolderScope::RecentFiles) if query.trim().is_empty() => {
+                "No pinned or recent files. Preview a file to add it here."
+            }
             Self::SftpFolders(_, SftpFolderScope::RecentFiles) => "No matching recent SFTP files",
             Self::SftpFolders(_, SftpFolderScope::RecentLogs) => "No matching recent SFTP logs",
             Self::SavedSftpSearches(_) if query.trim().is_empty() => {
@@ -2358,11 +2361,11 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::SftpFolders(_, SftpFolderScope::RecentFiles) => (
             "Recent SFTP file search syntax",
             [
-                "Search the last 32 text and image previews on this SSH connection.",
+                "Search pinned files and the last 32 previews on this SSH connection.",
                 "mnrs matches main.rs by letters in the filename.",
                 "^/srv/ limits the folder. .png$ matches a filename ending in .png.",
                 "!archive excludes a term. conf | cfg matches either term.",
-                "Enter reads the current file and returns to the last selected line if available.",
+                "Enter reads the live file. Ctrl+Enter pins or unpins a location on a saved profile.",
             ],
         ),
         Search::SftpFolders(_, SftpFolderScope::RecentLogs) => (
@@ -2572,7 +2575,13 @@ pub(super) fn page_layout<'a>(
         running.map_or(332.0, pane_picker::Picker::running_controls_height)
     } else if mode.fuzzy_search_label().is_some() {
         192.0
-    } else if matches!(mode, Search::ClosedTabs | Search::ClosedPanes) && !results.rows.is_empty() {
+    } else if matches!(
+        mode,
+        Search::ClosedTabs
+            | Search::ClosedPanes
+            | Search::SftpFolders(_, SftpFolderScope::RecentFiles)
+    ) && !results.rows.is_empty()
+    {
         196.0
     } else if mode == Search::Window {
         234.0
@@ -3339,6 +3348,16 @@ pub(super) fn view(
                 .on_click(picker.palette_pin_callback(ctx))
                 .content(format!("{label}  Ctrl+Enter"))
         })
+    } else if let Some(picker) = &app.picker
+        && let Some(row) = rows.get(selected)
+        && let CommandId::OpenSftpFolder(_, source, _) = &row.id
+        && let Some(label) = source.pin_action()
+    {
+        Button::new()
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .automation_name(label)
+            .on_click(picker.file_pin_callback(ctx, row.id.clone()))
+            .content(format!("{label}  Ctrl+Enter"))
     } else {
         View::empty()
     };

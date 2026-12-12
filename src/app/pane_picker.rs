@@ -681,6 +681,15 @@ impl Picker {
             .clone()
     }
 
+    pub(super) fn file_pin_callback(
+        &self,
+        ctx: &ViewContext<TerminalApp>,
+        id: command_palette::CommandId,
+    ) -> Callback<()> {
+        let launch = self.launch.clone();
+        ctx.callback(move |_| Message::ToggleSftpFilePin(launch.clone(), id.clone()))
+    }
+
     pub(super) fn palette_availability_control(
         &self,
         checked: bool,
@@ -2140,11 +2149,66 @@ impl TerminalApp {
         self.focus_picker_input(0, ctx);
     }
 
+    pub(super) fn pin_picker_file(
+        &mut self,
+        offer: Option<(&Arc<()>, &command_palette::CommandId)>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        use command_palette::CommandId::OpenSftpFolder;
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
+        let Mode::Commands(Search::SftpFolders(origin, SftpFolderScope::RecentFiles)) = picker.mode
+        else {
+            return;
+        };
+        let Some(row) = picker.commands.rows.get(picker.selected) else {
+            return;
+        };
+        let OpenSftpFolder(current, source, path) = &row.id else {
+            return;
+        };
+        if *current != origin
+            || !row.enabled
+            || source.pin_action().is_none()
+            || offer
+                .is_some_and(|(launch, id)| !Arc::ptr_eq(launch, &picker.launch) || *id != row.id)
+        {
+            return;
+        }
+        let folders = self
+            .toggle_sftp_file_pin(origin, source, path)
+            .map_err(|error| format!("{error:#}"));
+        let path = path.clone();
+        self.picker.as_mut().unwrap().sftp_folders = Some(folders);
+        self.refresh_open_commands();
+        let picker = self.picker.as_mut().unwrap();
+        if let Some(index) = picker
+            .commands
+            .rows
+            .iter()
+            .position(|row| matches!(&row.id, OpenSftpFolder(_, _, file) if *file == path))
+        {
+            picker.selected = index;
+        }
+        self.focus_picker_input(0, ctx);
+    }
+
     pub(super) fn toggle_palette_pin(
         &mut self,
         launch: Option<&Arc<()>>,
         ctx: &ComponentContext<Self>,
     ) {
+        if launch.is_none()
+            && self.picker.as_ref().is_some_and(|picker| {
+                matches!(
+                    picker.mode,
+                    Mode::Commands(Search::SftpFolders(_, SftpFolderScope::RecentFiles))
+                )
+            })
+        {
+            return self.pin_picker_file(None, ctx);
+        }
         let Some(picker) = self.picker.as_ref().filter(|picker| {
             picker.mode == Mode::Commands(command_palette::Search::Window)
                 && launch.is_none_or(|launch| Arc::ptr_eq(&picker.launch, launch))
@@ -2533,6 +2597,9 @@ impl TerminalApp {
         self.sync_picker_preview(ctx);
         self.keyboard.set_picker(Some(match mode {
             Mode::Commands(command_palette::Search::Window) => PickerStage::Palette,
+            Mode::Commands(Search::SftpFolders(_, SftpFolderScope::RecentFiles)) => {
+                PickerStage::PinnableSearch
+            }
             Mode::Focus | Mode::Destination { .. } | Mode::HostRoster(_) => PickerStage::PaneSearch,
             Mode::Commands(Search::ClosedTabs | Search::ClosedPanes) => PickerStage::ClosedHistory,
             Mode::Commands(Search::Profiles(_) | Search::RecentAddresses) => PickerStage::Profiles,

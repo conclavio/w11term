@@ -4265,7 +4265,24 @@ impl TerminalApp {
                     self.initial_grid.set(None);
                     crate::input::clear_grid();
                     let label = match source {
-                        FolderSource::RecentFile => {
+                        FolderSource::PinnedFile(profile, expected) => {
+                            let (current, peer) = transfer_profile(generation)
+                                .context("The SSH connection has changed")?;
+                            ensure!(current == profile, "The active SSH profile changed");
+                            let pins = self.store.sftp_file_pins(&profile, &peer)?;
+                            ensure!(
+                                pins.get(&path) == Some(&expected),
+                                "The pinned location changed. Reopen the file picker."
+                            );
+                            let kind = match expected {
+                                w11term::profiles::SftpFilePin::Image => PreviewKind::Image,
+                                w11term::profiles::SftpFilePin::Text { line } => {
+                                    PreviewKind::Text(line)
+                                }
+                            };
+                            return files.browse_document(pane, session, &path, kind, context);
+                        }
+                        FolderSource::RecentFile(_) => {
                             let kind = files
                                 .history
                                 .recent_preview(&path)

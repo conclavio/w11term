@@ -1,5 +1,6 @@
 use super::*;
 use command_palette::{CommandId, Row, query::Query};
+use w11term::profiles::SftpFilePin;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Scope {
@@ -23,8 +24,9 @@ impl Scope {
         match self {
             Self::Bookmarks => tab.profile_name.is_some(),
             Self::RecentFiles => {
-                tab.files.generation == generation
-                    && tab.files.history.recent_files().next().is_some()
+                tab.profile_name.is_some()
+                    || (tab.files.generation == generation
+                        && tab.files.history.recent_files().next().is_some())
             }
             Self::RecentLogs => {
                 tab.files.generation == generation
@@ -41,7 +43,8 @@ impl Scope {
 pub enum FolderSource {
     Bookmark(String),
     Visited,
-    RecentFile,
+    RecentFile(Option<String>),
+    PinnedFile(String, SftpFilePin),
     RecentLog,
 }
 
@@ -50,18 +53,68 @@ impl FolderSource {
         match self {
             Self::Bookmark(_) => Scope::Bookmarks,
             Self::Visited => Scope::Visited,
-            Self::RecentFile => Scope::RecentFiles,
+            Self::RecentFile(_) | Self::PinnedFile(..) => Scope::RecentFiles,
             Self::RecentLog => Scope::RecentLogs,
+        }
+    }
+
+    pub(in crate::app) fn pin_action(&self) -> Option<&'static str> {
+        match self {
+            Self::RecentFile(Some(_)) => Some("Pin file to profile"),
+            Self::PinnedFile(..) => Some("Unpin file"),
+            _ => None,
+        }
+    }
+
+    fn detail(&self) -> String {
+        match self {
+            Self::PinnedFile(_, SftpFilePin::Text { line: Some(line) }) => {
+                format!("Pinned · Line {line}")
+            }
+            Self::PinnedFile(..) => "Pinned".into(),
+            _ => String::new(),
         }
     }
 }
 
 pub(in crate::app) struct Folders {
-    source: FolderSource,
-    paths: Vec<String>,
+    paths: Vec<(String, FolderSource)>,
 }
 
 impl Folders {
+    fn new(source: FolderSource, paths: Vec<String>) -> Self {
+        Self {
+            paths: paths
+                .into_iter()
+                .map(|path| (path, source.clone()))
+                .collect(),
+        }
+    }
+
+    fn recent_files(
+        profile: Option<String>,
+        pins: std::collections::BTreeMap<String, SftpFilePin>,
+        history: Option<&FolderHistory>,
+    ) -> Self {
+        let mut paths = Vec::new();
+        if let Some(name) = &profile {
+            paths.extend(
+                pins.iter().map(|(path, pin)| {
+                    (path.clone(), FolderSource::PinnedFile(name.clone(), *pin))
+                }),
+            );
+        }
+        if let Some(history) = history {
+            paths.extend(
+                history
+                    .recent_files()
+                    .filter(|path| !pins.contains_key(*path))
+                    .map(|path| (path.to_owned(), FolderSource::RecentFile(profile.clone()))),
+            );
+        }
+        Self { paths }
+    }
+
     pub(in crate::app) fn search_rows(
         &self,
         origin: clipboard_paste::Origin,
@@ -71,18 +124,18 @@ impl Folders {
         let mut rows = self
             .paths
             .iter()
-            .filter_map(|path| {
+            .filter_map(|(path, source)| {
                 let name = path.rsplit('/').next().unwrap_or(path);
                 let rank = pattern.rank(name, &name.to_lowercase(), &path.to_lowercase())?;
-                Some((rank, path))
+                Some((rank, (path, source)))
             })
             .collect::<Vec<_>>();
         rows.sort_by_key(|(rank, _)| *rank);
         rows.into_iter()
-            .map(|(_, path)| Row {
-                id: CommandId::OpenSftpFolder(origin, self.source.clone(), path.clone()),
+            .map(|(_, (path, source))| Row {
+                id: CommandId::OpenSftpFolder(origin, source.clone(), path.clone()),
                 label: path.clone(),
-                chord: String::new(),
+                chord: source.detail(),
                 enabled: true,
             })
             .collect()
@@ -133,14 +186,30 @@ impl TerminalApp {
             .filter(|(tab, current)| *current == origin && scope.available(tab, origin.connection))
             .context("The SSH connection or SFTP path list has changed")?;
         let (source, paths) = match scope {
-            Scope::RecentFiles => (
-                FolderSource::RecentFile,
-                tab.files
-                    .history
-                    .recent_files()
-                    .map(str::to_owned)
-                    .collect(),
-            ),
+            Scope::RecentFiles => {
+                let history =
+                    (tab.files.generation == origin.connection).then_some(&tab.files.history);
+                if let Some(profile) = &tab.profile_name {
+                    let connection = tab
+                        .session
+                        .ssh_connection_at(origin.connection)
+                        .context("The SSH connection has changed")?;
+                    match self
+                        .store
+                        .sftp_file_pins(profile, &BookmarkPeer::from_connection(&connection))
+                    {
+                        Ok(pins) => {
+                            return Ok(Folders::recent_files(Some(profile.clone()), pins, history));
+                        }
+                        Err(error) if history.is_none_or(|h| h.recent_files().next().is_none()) => {
+                            return Err(error);
+                        }
+                        // A missing or changed profile must not disable the in-memory history.
+                        Err(_) => {}
+                    }
+                }
+                return Ok(Folders::recent_files(None, Default::default(), history));
+            }
             Scope::RecentLogs => (
                 FolderSource::RecentLog,
                 tab.files.history.recent_logs().map(str::to_owned).collect(),
@@ -164,7 +233,49 @@ impl TerminalApp {
                 (FolderSource::Bookmark(profile), paths)
             }
         };
-        Ok(Folders { source, paths })
+        Ok(Folders::new(source, paths))
+    }
+
+    pub(in crate::app) fn toggle_sftp_file_pin(
+        &self,
+        origin: clipboard_paste::Origin,
+        source: &FolderSource,
+        path: &str,
+    ) -> Result<Folders> {
+        let (tab, _) = self
+            .sftp_folder_context()
+            .filter(|(_, current)| *current == origin)
+            .context("The SSH connection has changed")?;
+        let (profile, pin, save) = match source {
+            FolderSource::RecentFile(Some(profile))
+                if tab.files.generation == origin.connection =>
+            {
+                let pin = match tab.files.history.recent_preview(path) {
+                    Some(PreviewKind::Image) => SftpFilePin::Image,
+                    Some(PreviewKind::Text(line)) => SftpFilePin::Text { line },
+                    _ => bail!("The file is no longer in this connection's history"),
+                };
+                (profile, pin, true)
+            }
+            FolderSource::PinnedFile(profile, pin) => (profile, *pin, false),
+            _ => bail!("Choose a file from a saved SSH profile"),
+        };
+        ensure!(
+            tab.profile_name.as_ref() == Some(profile),
+            "The active SSH profile changed"
+        );
+        let connection = tab
+            .session
+            .ssh_connection_at(origin.connection)
+            .context("The SSH connection has changed")?;
+        self.store.set_sftp_file_pin(
+            profile,
+            &BookmarkPeer::from_connection(&connection),
+            path,
+            pin,
+            save,
+        )?;
+        self.sftp_picker_folders(origin, Scope::RecentFiles)
     }
 }
 
@@ -173,22 +284,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pinned_locations_precede_recent_files_without_duplicates_or_changing_history() {
+        let origin = clipboard_paste::Origin {
+            pane: 3,
+            group: 4,
+            connection: 5,
+        };
+        let mut history = FolderHistory::default();
+        history.viewed_file("/app/log", PreviewKind::Text(None));
+        history.viewed_file("/app/image.png", PreviewKind::Image);
+        let pin = SftpFilePin::Text {
+            line: NonZeroUsize::new(12),
+        };
+        let pins = [("/app/log".into(), pin)].into();
+        let list = Folders::recent_files(Some("test".into()), pins, Some(&history));
+        let rows = list.search_rows(origin, "");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].id,
+            CommandId::OpenSftpFolder(
+                origin,
+                FolderSource::PinnedFile("test".into(), pin),
+                "/app/log".into()
+            )
+        );
+        assert_eq!(rows[0].chord, "Pinned · Line 12");
+        assert_eq!(rows[1].label, "/app/image.png");
+        assert_eq!(
+            history.recent_preview("/app/log"),
+            Some(PreviewKind::Text(None))
+        );
+        assert_eq!(list.search_rows(origin, "img").len(), 1);
+        assert_eq!(FolderSource::RecentFile(None).pin_action(), None);
+    }
+
+    #[test]
     fn recent_log_search_preserves_recency_and_disambiguates_duplicate_names_by_path() {
         let origin = clipboard_paste::Origin {
             pane: 3,
             group: 4,
             connection: 5,
         };
-        let list = Folders {
-            source: FolderSource::RecentLog,
-            paths: [
+        let list = Folders::new(
+            FolderSource::RecentLog,
+            [
                 "/var/log/server.log",
                 "/apps/staging/server.log",
                 "/apps/live/server.log",
             ]
             .map(str::to_owned)
             .to_vec(),
-        };
+        );
         assert_eq!(list.search_rows(origin, "")[0].label, "/var/log/server.log");
         let rows = list.search_rows(origin, "srvl ^/apps/ !staging");
         assert_eq!(rows.len(), 1);
@@ -209,9 +355,9 @@ mod tests {
             group: 3,
             connection: 2,
         };
-        let list = Folders {
-            source: FolderSource::Bookmark("Fleet".into()),
-            paths: [
+        let list = Folders::new(
+            FolderSource::Bookmark("Fleet".into()),
+            [
                 "/",
                 "/build/Pilot's Work",
                 "/build/archive/Pilot's Work",
@@ -220,7 +366,7 @@ mod tests {
             ]
             .map(str::to_owned)
             .to_vec(),
-        };
+        );
         let rows = list.search_rows(origin, "^/build/ pltwrk !archive");
         assert_eq!(rows.len(), 1);
         assert_eq!(

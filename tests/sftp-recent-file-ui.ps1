@@ -68,6 +68,46 @@ try {
     }
     Click 'Close preview'
     $null = Wait-Until 'retain the file in its folder' { Find-Element 'test file.txt' $button }
+    Click 'Close files'
+    $null = Wait-Until 'back to the first terminal' { !(Find-Element 'Close files' $button) }
+    Run-Palette ('Find recent SFTP file' + [char]0x2026) -Enter
+    $recent = Wait-PickerEditor 'Search recent SFTP files' 'pin file'
+    $recent.GetCurrentPattern($value).SetValue('tstfl')
+    Click 'Pin file to profile'
+    $null = Wait-Until 'pin retains the filter, marks the saved line and keeps focus' {
+        (Find-Element 'Unpin file' $button) -and $recent.Current.HasKeyboardFocus -and
+            $recent.GetCurrentPattern($value).Current.Value -ceq 'tstfl'
+    }
+    $catalog = [IO.File]::ReadAllText($profiles)
+    if ($catalog.Contains('old third') -or $catalog.Contains('new third') -or $catalog.Contains('tstfl')) {
+        throw 'The file pin saved preview text or a query.'
+    }
+    Press-Key 27
+    $null = Wait-Until 'back to the shell' { !(Find-Element 'Search recent SFTP files') }
+    [IO.File]::WriteAllText($fixture, "one`ntwo`nchanged again`n")
+    $second = (Control @('open','--profile','palette-ssh','--activate')).pane
+    $null = Control @('wait-for-text','--pane',"$second",'--timeout','15','src/trace.rs')
+    Run-Palette ('Find recent SFTP file' + [char]0x2026) -Enter
+    $null = Wait-PickerEditor 'Search recent SFTP files' 'new pane with no history'
+    $null = Wait-Until 'the same SSH profile offers its pin' { Find-Element 'Unpin file' $button }
+    Press-Key 13
+    $null = Wait-Until 'open new bytes on the second connection at the saved line' {
+        (Find-Element 'Source line 3') -and
+            (Find-Element 'changed again').Current.AutomationId -eq 'sftp-preview-match-line'
+    }
+    Click 'Close preview'
+    $null = Wait-Until 'return to second listing' { Find-Element 'test file.txt' $button }
+    Click 'Close files'
+    $null = Wait-Until 'return to second terminal' { !(Find-Element 'Close files' $button) }
+    Run-Palette ('Find recent SFTP file' + [char]0x2026) -Enter
+    $null = Wait-PickerEditor 'Search recent SFTP files' 'unpin file'
+    Click 'Unpin file'
+    $null = Wait-Until 'unpin keeps the same recent file without reopening it' {
+        (Find-Element 'Pin file to profile' $button) -and
+            (Find-Element '/shell directory/src/test file.txt' $button) -and
+            ![IO.File]::ReadAllText($profiles).Contains('sftp_file_pins')
+    }
+    Press-Key 27
 } finally {
     Close-FixtureApp $app
 }

@@ -682,7 +682,9 @@ Select a regular file and choose **Preview text…** to read it over the pane’
 
 Choose **Copy location** beside the selected line to copy the remote path and line number, such as `/srv/app/src/main.rs:42`. This works for diagnostics, line jumps and search matches. The clipboard receives just the location.
 
-**Find recent SFTP file…** searches the last 32 successful text and image previews in the current SSH pane. Filter by filename or folder, then press **Enter** to read the current remote file and return to the last selected line when available. The list keeps paths, preview types and line numbers in memory. Closing Files keeps the list. Reconnecting or closing the pane clears it.
+**Find recent SFTP file…** searches the last 32 successful text and image previews in the current SSH pane. Filter by filename or folder, then press **Enter** to read the current remote file and return to the last selected line when available. Closing Files keeps the recent list in memory. Reconnecting or closing the pane clears the history.
+
+On a saved SSH profile, choose **Pin file to profile** or press **Ctrl+Enter** in that picker. Pins appear first and keep the line selected when you pinned the file. Opening a pin reads the current remote file. **Unpin file** or **Ctrl+Enter** removes a pin even if the file has disappeared. Each profile can store up to 64 pins per verified SSH destination. Pins store the remote path, preview type and optional line number in `profiles.json`. File contents and searches stay out of the pin. A different host key, account, port or host-key alias has its own list.
 
 Markdown files add **Source** and **Preview**. Both use the same captured file, and **Edit** opens the source text. Preview formats headings, lists, tables, and fenced code. Click the displayed HTTP or HTTPS address to follow a link. Image alt text and embedded HTML are displayed as text.
 

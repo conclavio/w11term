@@ -1,0 +1,214 @@
+//! Explicit remote locations only. The pane's history and the file bytes stay out of the catalog.
+use super::{BookmarkPeer, CatalogEdit, ProfileStore, bookmark_directory};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroUsize,
+};
+
+pub(super) const FIELD: &str = "sftp_file_pins";
+const LIMIT: usize = 64;
+type Pins = BTreeMap<String, SftpFilePin>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "view", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SftpFilePin {
+    Text {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        line: Option<NonZeroUsize>,
+    },
+    Image,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Group {
+    peer: BookmarkPeer,
+    files: Pins,
+}
+
+fn check_path(path: &str) -> Result<()> {
+    ensure!(
+        path.len() <= 4096
+            && !path.contains(['\\', '\u{2028}', '\u{2029}'])
+            && bookmark_directory(path) == Some(path)
+            && path
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| !name.trim().is_empty()),
+        "Choose an absolute SFTP file path without control characters, backslashes or dot components"
+    );
+    Ok(())
+}
+
+fn read(entry: &Value) -> Result<Vec<Group>> {
+    let Some(value) = entry.get(FIELD) else {
+        return Ok(Vec::new());
+    };
+    let groups = Vec::<Group>::deserialize(value).context("Reading pinned SFTP files")?;
+    let mut peers = BTreeSet::new();
+    for group in &groups {
+        ensure!(
+            peers.insert(&group.peer),
+            "Duplicate endpoint in pinned SFTP files"
+        );
+        ensure!(group.files.len() <= LIMIT, "Too many pinned SFTP files");
+        for path in group.files.keys() {
+            check_path(path)?;
+        }
+    }
+    Ok(groups)
+}
+
+impl ProfileStore {
+    pub fn sftp_file_pins(&self, profile: &str, peer: &BookmarkPeer) -> Result<Pins> {
+        let (_, snapshot) = self.inspect(profile)?;
+        peer.check_profile(&snapshot.options)?;
+        Ok(read(&snapshot.raw)?
+            .into_iter()
+            .find(|g| &g.peer == peer)
+            .map(|g| g.files)
+            .unwrap_or_default())
+    }
+
+    pub fn set_sftp_file_pin(
+        &self,
+        profile: &str,
+        peer: &BookmarkPeer,
+        path: &str,
+        pin: SftpFilePin,
+        pinned: bool,
+    ) -> Result<()> {
+        check_path(path)?;
+        self.modify(|profiles, catalog| {
+            let options = catalog
+                .profiles
+                .get(profile)
+                .context("The SSH profile is no longer available")?;
+            peer.check_profile(options)?;
+            let entry = profiles.get_mut(profile).context("Missing SSH profile")?;
+            let mut groups = read(entry)?;
+            let index = groups
+                .iter()
+                .position(|g| &g.peer == peer)
+                .unwrap_or_else(|| {
+                    groups.push(Group {
+                        peer: peer.clone(),
+                        files: Pins::new(),
+                    });
+                    groups.len() - 1
+                });
+            let files = &mut groups[index].files;
+            ensure!(
+                files.get(path).copied() == (!pinned).then_some(pin),
+                "The pinned location changed. Reopen the file picker."
+            );
+            if pinned {
+                ensure!(
+                    files.len() < LIMIT,
+                    "Unpin a file first. This SSH destination has {LIMIT} pins."
+                );
+                files.insert(path.to_owned(), pin);
+            } else {
+                files.remove(path);
+                if files.is_empty() {
+                    groups.remove(index);
+                }
+            }
+            let fields = entry
+                .as_object_mut()
+                .context("The SSH profile must be an object")?;
+            if groups.is_empty() {
+                fields.remove(FIELD);
+            } else {
+                fields.insert(FIELD.into(), serde_json::to_value(groups)?);
+            }
+            Ok(CatalogEdit::default())
+        })?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn peer(fingerprint: &str) -> BookmarkPeer {
+        serde_json::from_value(json!({
+            "host": "test.example", "user": "pilot", "port": 22, "fingerprint": fingerprint
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn file_pins_survive_restart_and_rename_but_never_follow_a_copy_or_changed_host_key()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("profiles.json");
+        let profile = json!({"host":"Test.example","user":"pilot","auth":"none","extra":9});
+        std::fs::write(
+            &path,
+            json!({"profiles":{"work": profile,"other":profile}}).to_string(),
+        )?;
+        let store = ProfileStore::new(path.clone())?;
+        let key = peer("SHA256:original");
+        let other = peer("SHA256:changed");
+        let file = "/srv/夜 shift/demo:4.txt";
+        let pin = SftpFilePin::Text {
+            line: NonZeroUsize::new(7),
+        };
+        store.set_sftp_file_pin("work", &key, file, pin, true)?;
+        let store = ProfileStore::new(path.clone())?;
+        assert_eq!(store.sftp_file_pins("work", &key)?[file], pin);
+        assert!(store.sftp_file_pins("work", &other)?.is_empty());
+        assert!(store.sftp_file_pins("other", &key)?.is_empty());
+        let (_, before) = store.inspect("work")?;
+        store.edit("work", "renamed", &before.options, &before.options)?;
+        let (_, renamed) = store.inspect("renamed")?;
+        store.duplicate(&renamed, "copy", &renamed.options)?;
+        assert!(store.sftp_file_pins("copy", &key)?.is_empty());
+        assert!(
+            store
+                .set_sftp_file_pin("renamed", &key, file, pin, true)
+                .is_err()
+        );
+        assert!(
+            store
+                .set_sftp_file_pin("renamed", &key, file, SftpFilePin::Image, false)
+                .is_err()
+        );
+        assert_eq!(store.sftp_file_pins("renamed", &key)?[file], pin);
+        store.set_sftp_file_pin("renamed", &key, file, pin, false)?;
+        let doc: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+        assert!(doc["profiles"]["renamed"].get(FIELD).is_none());
+        assert_eq!(doc["profiles"]["renamed"]["extra"], 9);
+        Ok(())
+    }
+
+    #[test]
+    fn pins_accept_only_unambiguous_files_and_valid_source_lines() {
+        for invalid in [
+            "/",
+            "src/main.rs",
+            "/srv/",
+            "/a/../b",
+            "/a/./b",
+            "/a//b",
+            "/a\\b",
+            "/a\nb",
+            "/   ",
+            "/a\u{2028}b",
+        ] {
+            assert!(check_path(invalid).is_err(), "{invalid:?}");
+        }
+        assert!(check_path(&format!("/{}", "a".repeat(4096))).is_err());
+        assert!(serde_json::from_value::<SftpFilePin>(json!({"view":"text","line":0})).is_err());
+        assert_eq!(
+            serde_json::from_value::<SftpFilePin>(json!({"view":"text"})).unwrap(),
+            SftpFilePin::Text { line: None }
+        );
+    }
+}

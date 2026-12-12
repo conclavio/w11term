@@ -8259,7 +8259,7 @@ async fn native_sftp_log_selection_reviews_the_path_and_line_before_reading() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "reopens a recent SFTP preview from this connection at the selected line"]
 async fn native_sftp_recent_file_reads_current_bytes_at_the_last_selected_line() {
-    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_connections(false, 2).await else {
         unreachable!()
     };
     let folder = remote.path().join("shell directory/src");
@@ -8275,10 +8275,10 @@ async fn native_sftp_recent_file_reads_current_bytes_at_the_last_selected_line()
     assert_eq!(
         wire.matches("OPEN /shell directory/src/test file.txt")
             .count(),
-        2
+        3
     );
     assert!(!wire.contains("WRITE"));
-    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    assert_eq!(channels.load(Ordering::Relaxed), 4);
     server.abort();
 }
 

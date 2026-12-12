@@ -41,6 +41,7 @@ pub enum PickerStage {
     Profiles,
     WindowsOrTabs,
     SearchSyntax,
+    PinnableSearch,
     Commands,
     ClosedHistory,
     CommandHistory,
@@ -1912,6 +1913,7 @@ impl State {
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
+                        | PickerStage::PinnableSearch
                         | PickerStage::PaneSearch
                         | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
@@ -1919,7 +1921,9 @@ impl State {
                         | PickerStage::FuzzyCommands,
                         0x70,
                     ) if modifiers().is_empty() => Shortcut::PickerSearchHelp,
-                    (PickerStage::Palette, 0x0d) if modifiers() == KeyModifiers::CTRL => {
+                    (PickerStage::Palette | PickerStage::PinnableSearch, 0x0d)
+                        if modifiers() == KeyModifiers::CTRL =>
+                    {
                         Shortcut::PickerPinAction
                     }
                     (PickerStage::Profiles, 0x0d) if modifiers() == KeyModifiers::CTRL => {
@@ -1971,6 +1975,7 @@ impl State {
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
+                        | PickerStage::PinnableSearch
                         | PickerStage::Commands
                         | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
@@ -1989,6 +1994,7 @@ impl State {
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
+                        | PickerStage::PinnableSearch
                         | PickerStage::Commands
                         | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
@@ -2003,6 +2009,7 @@ impl State {
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
+                        | PickerStage::PinnableSearch
                         | PickerStage::Commands
                         | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
@@ -2017,6 +2024,7 @@ impl State {
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
                         | PickerStage::SearchSyntax
+                        | PickerStage::PinnableSearch
                         | PickerStage::Commands
                         | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
@@ -3227,6 +3235,11 @@ mod tests {
     }
 
     #[test]
+    fn file_picker_ctrl_enter_pins_once_and_plain_enter_still_opens() {
+        assert_picker_ctrl_enter(PickerStage::PinnableSearch, Shortcut::PickerPinAction);
+    }
+
+    #[test]
     fn profile_finder_ctrl_enter_edits_once_and_plain_enter_still_launches() {
         assert_picker_ctrl_enter(PickerStage::Profiles, Shortcut::PickerEditProfile);
     }
@@ -3244,6 +3257,7 @@ mod tests {
         keys[VK_CONTROL.0 as usize] = 0x80;
         unsafe { SetKeyboardState(&keys).unwrap() };
         assert!(state.handle(&enter(WM_KEYDOWN, false)));
+        assert!(state.handle(&enter(WM_KEYDOWN, true)));
         state.picker = None;
         unsafe { SetKeyboardState(&[0; 256]).unwrap() };
         assert!(state.handle(&enter(WM_KEYDOWN, true)));
