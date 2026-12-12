@@ -4,6 +4,14 @@ use w11term::workspace::{SavedSource, SshStartup};
 
 pub(super) const SAVE: &str = "Save SSH connection as profile…";
 
+fn quick_connect_address(ssh: &SshOptions) -> Option<String> {
+    // A profile can contain a username or host that Quick Connect cannot
+    // represent unambiguously. Never offer a different destination.
+    let text = profile_query::address(ssh);
+    let parsed = SshOptions::from_destination(&text).ok()?;
+    (parsed.user == ssh.user && parsed.host == ssh.host && parsed.port == ssh.port).then_some(text)
+}
+
 pub(super) fn open(origin: Option<Origin>) -> Message {
     origin.map_or(Message::ControlIdle, |origin| {
         Message::TabTitle(tab_title::Action::SaveProfile(origin))
@@ -30,6 +38,27 @@ fn profile_options(
 }
 
 impl TerminalApp {
+    pub(super) fn copyable_ssh_address(&self, origin: Option<Origin>) -> Option<String> {
+        if self.paste_origin() != Some(origin?) || self.clipboard.is_open() {
+            return None;
+        }
+        let Page::Terminal(live) = &self.tabs.active()?.page else {
+            return None;
+        };
+        let Source::Ssh(ssh) = &live.source else {
+            return None;
+        };
+        quick_connect_address(ssh)
+    }
+
+    pub(super) fn copy_ssh_address(&mut self, origin: Option<Origin>) {
+        if let Some(address) = self.copyable_ssh_address(origin)
+            && let Err(error) = w11term::clipboard::write(&address)
+        {
+            self.window_error = Some(format!("Could not copy SSH address. {error:#}"));
+        }
+    }
+
     pub(super) fn saveable_ssh_origin(&self) -> Option<Origin> {
         let origin = self.paste_origin()?;
         self.unsaved_ssh(origin)?;
@@ -87,6 +116,27 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copied_address_round_trips_without_login_options_or_startup_data() {
+        let mut ssh = SshOptions::from_destination("ops+pilot@[2001:db8::1]:6792").unwrap();
+        ssh.remote_starting_directory = "/srv/private".into();
+        ssh.agent_pipe = Some(r"\\.\pipe\private-agent".parse().unwrap());
+        ssh.host_key_alias = Some("alias".into());
+        assert_eq!(
+            quick_connect_address(&ssh).as_deref(),
+            Some("ops+pilot@[2001:db8::1]:6792")
+        );
+        let mut ssh = SshOptions::from_destination("ops@conclav.dev").unwrap();
+        assert_eq!(
+            quick_connect_address(&ssh).as_deref(),
+            Some("ops@conclav.dev:22")
+        );
+        ssh.user = "ops:private".into();
+        assert!(quick_connect_address(&ssh).is_none());
+        ssh.user = "ops\r\nnext".into();
+        assert!(quick_connect_address(&ssh).is_none());
+    }
 
     #[test]
     fn only_a_directory_for_the_original_account_overrides_the_launch_default() {
