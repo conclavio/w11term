@@ -60,6 +60,29 @@ impl Filter {
 }
 
 impl Query {
+    pub fn has_tab_filters(&self) -> bool {
+        self.groups
+            .iter()
+            .flatten()
+            .any(|term| matches!(term.mode, MatchMode::Tab(_)))
+    }
+
+    /// The final field is the candidate tab title. Report whether a positive
+    /// term matched it so a negated active title alone cannot select a sibling.
+    pub fn rank_window_tab<'a>(
+        &self,
+        state: TabState,
+        fields: impl Iterator<Item = (&'a str, &'a str, bool)>,
+    ) -> Option<(Rank, bool)> {
+        if self.is_empty() {
+            return Some(Default::default());
+        }
+        let mut fields: Vec<_> = fields
+            .map(|(text, folded, fuzzy)| super::Field::new(text, folded, fuzzy))
+            .collect();
+        self.match_fields(&mut fields, None, Some(Subject::Tab(state)))
+    }
+
     /// Rank the same tab state against its caption and each individual pane.
     /// The boolean reports whether the folder explains a positive match.
     pub fn rank_tab<'a>(

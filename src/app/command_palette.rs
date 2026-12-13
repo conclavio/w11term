@@ -449,6 +449,8 @@ pub struct TabAddress {
 #[derive(Default)]
 pub(super) struct CommandResults {
     pub(super) rows: Vec<Row>,
+    // Window identity stays stable when its best matching background tab changes.
+    pub(super) window_matches: BTreeMap<u64, TabId>,
     // Keep the best matching split separate from the stable tab command ID.
     tab_panes: BTreeMap<(u64, TabId), TabPanes>,
     draft_addresses: BTreeMap<(u64, TabId), String>,
@@ -768,10 +770,23 @@ pub(super) fn profile_search_rows(
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct SearchTab {
     pub(super) group: TabId,
-    state: query::TabState,
+    pub(super) state: query::TabState,
     focused: Option<u64>,
     pub(super) title: String,
     draft: Option<tab_title::DraftDestination>,
+}
+
+#[cfg(test)]
+impl SearchTab {
+    pub(super) fn fixture(group: TabId, title: &str) -> Self {
+        Self {
+            group,
+            state: query::TabState::default(),
+            focused: None,
+            title: title.into(),
+            draft: None,
+        }
+    }
 }
 
 struct TabPanes {
@@ -2475,11 +2490,11 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::Windows => (
             "Window search syntax",
             [
-                "Try a name, title, Ctrl+Alt+F8, minimized, drop-down 60%, fullscreen, focus mode or always on top.",
+                "Search any tab title, name, Ctrl+Alt+F8, minimized, drop-down 60%, fullscreen, focus mode or always on top.",
                 "'fleet matches a literal substring. 'build' matches a whole word.",
                 r"^production matches the start of a name. ^window\ 2$ matches the window number.",
                 "!logs excludes a term. fleet | admin matches either term.",
-                "F4 browses the selected window’s tabs. Esc returns. Add Window 2 for an exact window scope.",
+                "Try Window 2 Tab 3, is:unread or color:blue. F4 previews the matching tab. Enter keeps the active tab.",
             ],
         ),
         Search::ClosedPanes => (

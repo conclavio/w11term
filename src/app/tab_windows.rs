@@ -97,37 +97,41 @@ fn moved_pane_reply(
 struct WindowChoice<'a> {
     window: u64,
     name: Option<&'a TabTitle>,
-    active_title: &'a str,
+    tabs: &'a [command_palette::SearchTab],
+    active_group: Option<TabId>,
     summon: Option<Chord>,
     presentation: WindowPresentation,
     minimized: bool,
 }
 
-fn search_windows<'a>(
+fn match_windows<'a>(
     query: &str,
     source: u64,
     windows: impl IntoIterator<Item = WindowChoice<'a>>,
-) -> Vec<command_palette::Row> {
-    let Some((filter, query, pattern)) = command_palette::query::Query::within_window(query) else {
-        return Vec::new();
+) -> command_palette::CommandResults {
+    use command_palette::query::{Query, SearchLevel};
+    let mut results = command_palette::CommandResults::default();
+    let Some((positions, query, pattern)) = Query::by_position(query, SearchLevel::Tab) else {
+        return results;
     };
+    let tab_filter = positions.tab.is_some() || pattern.has_tab_filters();
     let mut matches = Vec::new();
     for WindowChoice {
         window,
         name,
-        active_title,
+        tabs,
+        active_group,
         summon,
         presentation,
         minimized,
     } in windows
     {
-        if filter.is_some_and(|id| id != window) {
+        if positions.window.is_some_and(|id| id != window) {
             continue;
         }
         let label = window_label(window, name);
         let name = name.map_or("", TabTitle::as_str);
         let folded_name = name.to_lowercase();
-        let folded_title = active_title.to_lowercase();
         let shortcut = summon.map_or_else(String::new, String::from);
         let (layout, height, auto_hide) = match presentation.mode {
             WindowMode::Normal => ("", String::new(), ""),
@@ -153,21 +157,54 @@ fn search_windows<'a>(
             ""
         };
         let number = window_label(window, None);
-        let Some(rank) = pattern.rank_fields([
-            (name, &folded_name, true),
-            (active_title, &folded_title, true),
-            (&shortcut, &shortcut.to_ascii_lowercase(), false),
-            (layout, &layout.to_ascii_lowercase(), false),
-            (&height, &height, false),
-            (auto_hide, &auto_hide.to_ascii_lowercase(), false),
-            (visibility, &visibility.to_ascii_lowercase(), false),
-            (focus, &focus.to_ascii_lowercase(), false),
-            (topmost, &topmost.to_ascii_lowercase(), false),
-            (&number, &number.to_lowercase(), false),
-            (&label, &label.to_lowercase(), false),
-        ]) else {
+        let active = tabs
+            .iter()
+            .position(|tab| Some(tab.group) == active_group)
+            .unwrap_or_default();
+        // Keep one result per window and require every tab term to match the
+        // same tab. A window-only match stays on the current selection.
+        let fields = [
+            (name, true),
+            (shortcut.as_str(), false),
+            (layout, false),
+            (height.as_str(), false),
+            (auto_hide, false),
+            (visibility, false),
+            (focus, false),
+            (topmost, false),
+            (number.as_str(), false),
+            (label.as_str(), false),
+        ]
+        .map(|(text, fuzzy)| (text, text.to_lowercase(), fuzzy));
+        let fields = fields
+            .each_ref()
+            .map(|(text, folded, fuzzy)| (*text, folded.as_str(), *fuzzy));
+        let Some((rank, inexact, background, index)) = tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, tab)| {
+                if positions.tab.is_some_and(|n| n != i as u64 + 1)
+                    || (i != active && !tab_filter && pattern.is_empty())
+                {
+                    return None;
+                }
+                let title = tab.title.to_lowercase();
+                let (rank, used_title) = pattern.rank_window_tab(
+                    tab.state,
+                    fields
+                        .into_iter()
+                        .chain([(tab.title.as_str(), title.as_str(), true)]),
+                )?;
+                if i != active && !used_title && !tab_filter {
+                    return None;
+                }
+                Some((rank, title != query, i != active, i))
+            })
+            .min()
+        else {
             continue;
         };
+        let tab = &tabs[index];
         let current = window == source;
         let exact_name = !name.is_empty() && folded_name == query;
         let mut detail = String::new();
@@ -188,12 +225,24 @@ fn search_windows<'a>(
                 detail.push_str(" · ");
             }
         }
-        detail.push_str(active_title);
+        if background || tab_filter {
+            detail.push_str(&format!("Tab {} · ", index + 1));
+            for label in pattern.tab_labels(tab.state) {
+                detail.push_str(label);
+                detail.push_str(" · ");
+            }
+        }
+        detail.push_str(&tab.title);
+        if background {
+            results.window_matches.insert(window, tab.group);
+            detail.push_str(" · Active · ");
+            detail.push_str(&tabs[active].title);
+        }
         if current {
             detail.push_str(" · Current");
         }
         matches.push((
-            (rank, !exact_name, folded_title != query, current),
+            (rank, !exact_name, inexact, background, current),
             command_palette::Row {
                 id: command_palette::CommandId::FocusWindow(window),
                 label,
@@ -203,7 +252,8 @@ fn search_windows<'a>(
         ));
     }
     matches.sort_by_key(|(rank, _)| *rank);
-    matches.into_iter().map(|(_, row)| row).collect()
+    results.rows = matches.into_iter().map(|(_, row)| row).collect();
+    results
 }
 
 thread_local! {
@@ -860,27 +910,21 @@ impl TerminalApp {
         })
     }
 
-    pub(super) fn window_search_rows(&self, query: &str) -> Vec<command_palette::Row> {
+    pub(super) fn window_search_rows(&self, query: &str) -> command_palette::CommandResults {
         WINDOWS.with_borrow(|windows| {
             let choices = windows
                 .iter()
                 .filter(|(_, endpoint)| unsafe { IsWindow(Some(endpoint.hwnd)) }.as_bool())
-                .map(|(&window, endpoint)| {
-                    let title = endpoint
-                        .tabs
-                        .iter()
-                        .find(|tab| Some(tab.group) == endpoint.active_group)
-                        .map_or("Terminal", |tab| tab.title.as_str());
-                    WindowChoice {
-                        window,
-                        name: endpoint.name.as_ref(),
-                        active_title: title,
-                        summon: endpoint.summon,
-                        presentation: endpoint.presentation,
-                        minimized: unsafe { IsIconic(endpoint.hwnd) }.as_bool(),
-                    }
+                .map(|(&window, endpoint)| WindowChoice {
+                    window,
+                    name: endpoint.name.as_ref(),
+                    tabs: &endpoint.tabs,
+                    active_group: endpoint.active_group,
+                    summon: endpoint.summon,
+                    presentation: endpoint.presentation,
+                    minimized: unsafe { IsIconic(endpoint.hwnd) }.as_bool(),
                 });
-            search_windows(query, self.registry.window_id(), choices)
+            match_windows(query, self.registry.window_id(), choices)
         })
     }
 
@@ -2329,15 +2373,91 @@ mod tests {
         assert!(!activate_on_ready(true, false, None, Some(other)));
     }
 
+    use command_palette::SearchTab;
+
+    fn search_windows<'a>(
+        query: &str,
+        source: u64,
+        windows: impl IntoIterator<Item = WindowChoice<'a>>,
+    ) -> Vec<command_palette::Row> {
+        match_windows(query, source, windows).rows
+    }
+
     fn choice<'a>(
-        (window, name, active_title, summon): (u64, Option<&'a TabTitle>, &'a str, Option<Chord>),
+        (window, name, tab, summon): (u64, Option<&'a TabTitle>, &'a SearchTab, Option<Chord>),
     ) -> WindowChoice<'a> {
         WindowChoice {
             window,
             name,
-            active_title,
+            tabs: std::slice::from_ref(tab),
+            active_group: Some(tab.group),
             summon,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn window_search_selects_one_coherent_tab_and_preserves_the_active_title() {
+        let mut tabs = [
+            SearchTab::fixture(17, "conclav.dev"),
+            SearchTab::fixture(31, "Windows PowerShell"),
+            SearchTab::fixture(42, "conclav.io"),
+        ];
+        tabs[0].state.split = true;
+        tabs[0].state.unread = true;
+        tabs[2].state.color = TabColor::Blue;
+        let name = TabTitle::try_from("Production".to_owned()).unwrap();
+        let search = |query| {
+            match_windows(
+                query,
+                1,
+                [WindowChoice {
+                    window: 2,
+                    name: Some(&name),
+                    active_group: Some(31),
+                    tabs: &tabs,
+                    minimized: true,
+                    ..Default::default()
+                }],
+            )
+        };
+        for q in ["", "Window 2", "prod !dev", "minimized pwrsh", "powershell"] {
+            let results = search(q);
+            assert_eq!(results.rows.len(), 1, "{q}");
+            assert!(results.window_matches.is_empty());
+            assert_eq!(results.rows[0].chord, "Minimized · Windows PowerShell");
+        }
+        for q in [
+            "prod .dev$",
+            "Tab 1",
+            "Window 2 clvdev minimized",
+            "conclav",
+            "is:unread is:split",
+        ] {
+            let results = search(q);
+            assert_eq!(results.rows.len(), 1, "{q}");
+            assert_eq!(results.window_matches.get(&2), Some(&17));
+            assert!(results.rows[0].chord.contains("Tab 1 · "));
+            assert!(
+                results.rows[0]
+                    .chord
+                    .ends_with("conclav.dev · Active · Windows PowerShell")
+            );
+        }
+        assert_eq!(search("color:blue").window_matches.get(&2), Some(&42));
+        assert_eq!(
+            search("Tab 3 color:blue").rows[0].chord,
+            "Minimized · Tab 3 · Blue · conclav.io · Active · Windows PowerShell"
+        );
+        for q in [
+            "Tab 2 .dev$",
+            "Window 1 is:split",
+            "is:unread color:blue",
+            ".dev$ .io$",
+            "!powershell",
+            "Tab 10",
+        ] {
+            assert!(search(q).rows.is_empty(), "{q}");
         }
     }
 
@@ -2346,10 +2466,12 @@ mod tests {
         use command_palette::CommandId;
 
         let name = TabTitle::try_from("Production Fleet".to_string()).unwrap();
+        let console = SearchTab::fixture(1, "Local console");
+        let logs = SearchTab::fixture(2, "Build logs");
         let windows = [
-            (1, Some(&name), "Local console", None),
-            (2, Some(&name), "Build logs", None),
-            (12, None, "Build logs", None),
+            (1, Some(&name), &console, None),
+            (2, Some(&name), &logs, None),
+            (12, None, &logs, None),
         ]
         .map(choice);
         let rows = search_windows("fleet BUILD", 1, windows);
@@ -2387,7 +2509,11 @@ mod tests {
         let rows = search_windows(
             "blg",
             1,
-            [(2, None, "Build logs", None), (12, None, "Old blg", None)].map(choice),
+            [
+                (2, None, &logs, None),
+                (12, None, &SearchTab::fixture(3, "Old blg"), None),
+            ]
+            .map(choice),
         );
         assert_eq!(rows[0].id, CommandId::FocusWindow(12));
         assert_eq!(rows[1].id, CommandId::FocusWindow(2));
@@ -2397,10 +2523,11 @@ mod tests {
     fn window_shortcuts_are_searchable_separately_from_the_name_and_title() {
         use command_palette::CommandId;
         let name = TabTitle::try_from("Production".to_string()).unwrap();
+        let ssh = SearchTab::fixture(1, "SSH");
         let windows = [
-            (1, Some(&name), "SSH", Some("Ctrl+Alt+F8".parse().unwrap())),
-            (2, Some(&name), "SSH", Some("Ctrl+Alt+F9".parse().unwrap())),
-            (3, None, "SSH", None),
+            (1, Some(&name), &ssh, Some("Ctrl+Alt+F8".parse().unwrap())),
+            (2, Some(&name), &ssh, Some("Ctrl+Alt+F9".parse().unwrap())),
+            (3, None, &ssh, None),
         ]
         .map(choice);
         let rows = search_windows("^production$ ^ctrl+alt+f8$ ^ssh$", 1, windows);
@@ -2417,9 +2544,10 @@ mod tests {
 
     #[test]
     fn window_picker_matches_focus_mode_and_always_on_top_independently() {
+        let tabs = [SearchTab::fixture(1, "Logs")];
         let choice = |window, focus_mode, always_on_top| WindowChoice {
             window,
-            active_title: "Logs",
+            tabs: &tabs,
             presentation: WindowPresentation {
                 mode: WindowMode::Fullscreen,
                 focus_mode,
@@ -2453,21 +2581,22 @@ mod tests {
 
     #[test]
     fn find_minimized_windows_by_mode_height_and_auto_hide() {
+        let tabs = [SearchTab::fixture(1, "SSH")];
         let windows = [
             WindowChoice {
                 window: 1,
-                active_title: "SSH",
+                tabs: &tabs,
                 ..Default::default()
             },
             WindowChoice {
                 window: 2,
-                active_title: "SSH",
+                tabs: &tabs,
                 presentation: WindowMode::Fullscreen.into(),
                 ..Default::default()
             },
             WindowChoice {
                 window: 3,
-                active_title: "SSH",
+                tabs: &tabs,
                 presentation: WindowMode::DropDown {
                     height_percent: 37,
                     auto_hide: true,

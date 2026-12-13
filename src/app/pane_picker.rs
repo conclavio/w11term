@@ -1999,7 +1999,9 @@ impl TerminalApp {
                         self.tab_search_rows(terms, &filter)
                     });
             }
-            Mode::Commands(command_palette::Search::Windows) => self.window_search_rows(query),
+            Mode::Commands(command_palette::Search::Windows) => {
+                return self.window_search_rows(query);
+            }
             Mode::Commands(Search::TabPosition(source)) => {
                 let titles = self
                     .appearance
@@ -2383,7 +2385,13 @@ impl TerminalApp {
             }
             if action == CommandAction::Browse {
                 if let command_palette::CommandId::FocusWindow(window) = id {
-                    self.show_window_tabs(window, ctx);
+                    let preview = commands.window_matches.get(&window).copied();
+                    if preview != picker.commands.window_matches.get(&window).copied() {
+                        self.refresh_open_commands();
+                        self.focus_picker_input(0, ctx);
+                        return;
+                    }
+                    self.show_window_tabs(window, preview, ctx);
                 } else {
                     let address = commands.draft_address(&id);
                     if address != picker.commands.draft_address(&id) {

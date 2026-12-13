@@ -15,7 +15,12 @@ impl Picker {
 }
 
 impl TerminalApp {
-    pub(super) fn show_window_tabs(&mut self, window: u64, ctx: &ComponentContext<Self>) {
+    pub(super) fn show_window_tabs(
+        &mut self,
+        window: u64,
+        preview: Option<TabId>,
+        ctx: &ComponentContext<Self>,
+    ) {
         let Some((_, active)) = self.window_tabs(window) else {
             self.refresh_open_commands();
             self.focus_picker_input(0, ctx);
@@ -30,7 +35,12 @@ impl TerminalApp {
             help: std::mem::take(&mut picker.palette_search_help),
         });
         picker.mode = Mode::Commands(Search::Tabs);
-        self.load_navigation_rows(active.map(|group| CommandId::FocusTab(window, group)), ctx);
+        self.load_navigation_rows(
+            preview
+                .or(active)
+                .map(|group| CommandId::FocusTab(window, group)),
+            ctx,
+        );
     }
 
     pub(in crate::app) fn return_from_tab_search(&mut self, ctx: &ComponentContext<Self>) -> bool {

@@ -3275,6 +3275,32 @@ try {
         if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Escape restored the destination window' }
 
         Open-WindowSearch $origin ("Window {0} ^minimized$ 'powershell' !source" -f $newOwner) $result
+        $search = Wait-PickerEditor 'Search windows' 'switch to a background title'
+        $backgroundQuery = "Window $newOwner minimized Tab 1 ckpttls is:split"
+        $backgroundMatch = "Window ${newOwner}${separator}Production Fleet    Minimized${separator}Tab 1${separator}Split${separator}Cockpit tools${separator}Active${separator}Destination PowerShell"
+        $search.GetCurrentPattern($valuePattern).SetValue($backgroundQuery)
+        $null = Wait-Until 'a background title and split match in the minimized window' {
+            Find-Here $origin $backgroundMatch
+        }
+        Press-Key 0x73
+        $null = Wait-PickerEditor 'Search tabs' 'browse a window by its hidden tab'
+        $null = Wait-Until 'both tabs stay available after matching a background tab' {
+            (Find-Here $origin $cockpitResult) -and (Find-Here $origin $foregroundResult)
+        }
+        Press-Key 0x73
+        $null = Wait-PickerEditor 'Find pane' 'the matching background tab is selected'
+        $null = Wait-Until 'preview opens directly on the matching split' {
+            $hits = @(Get-PickerRows)
+            $hits.Count -eq 2 -and $hits[0].Contains('Tab 1 / pane 1') -and $hits[1].Contains('Tab 1 / pane 2')
+        }
+        Press-Key 27
+        $null = Wait-PickerEditor 'Search tabs' 'return from the matched pane preview'
+        Press-Key 27
+        $search = Wait-PickerEditor 'Search windows' 'return from the matched tab preview'
+        $null = Wait-Until 'the background query survives both previews without activating the window' {
+            $search.GetCurrentPattern($valuePattern).Current.Value -ceq $backgroundQuery -and
+            (Find-Here $origin $backgroundMatch) -and [TabFixtureWindows]::IsIconic($destination)
+        }
         Press-Key 13
         Expect-Focus $destination $helper.id 'Find window restores the last active PowerShell tab'
         if ([TabFixtureWindows]::IsIconic($destination)) { throw 'The destination did not restore' }
