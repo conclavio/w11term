@@ -93,6 +93,7 @@ pub enum Subject {
         shown: bool,
     },
     HostGroupShownOutput(u64),
+    HostGroupFiles,
     HostGroupDiff {
         submission: u64,
         reference: u64,
@@ -203,6 +204,7 @@ impl Subject {
             Self::HostGroupDiff { .. } => "SSH group differences".into(),
             Self::HostGroupRunDiff { .. } => "SSH group run differences".into(),
             Self::HostGroupRunComparison { .. } => "SSH group run comparison".into(),
+            Self::HostGroupFiles => "SSH group file comparison".into(),
             Self::FolderComparison(_) => "folder comparison".into(),
             Self::SyscallComparison => "syscall comparison".into(),
             Self::SyscallSummaryComparison => "syscall summary comparison".into(),
@@ -360,6 +362,7 @@ impl Subject {
             } => file_picker::Purpose::GroupOutputDiff(format!(
                 "ssh-group-run-diff-{baseline}-to-{run}-pane-{pane}.txt"
             )),
+            Self::HostGroupFiles => file_picker::Purpose::GroupFileComparison,
             Self::HostGroupRunComparison { baseline, run } => {
                 file_picker::Purpose::GroupRunComparison(format!(
                     "ssh-group-run-comparison-{baseline}-to-{run}.json"

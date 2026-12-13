@@ -132,6 +132,7 @@ enum Current {
 struct Offer {
     pane: u64,
     name: String,
+    address: String,
     generation: Option<u64>,
 }
 
@@ -483,6 +484,7 @@ impl TerminalApp {
             .map(|target| Offer {
                 pane: target.pane,
                 name: target.name,
+                address: target.names.address().to_owned(),
                 generation: self
                     .group_transfer_connection(target.pane, direction)
                     .map(|(_, generation)| generation),

@@ -1,5 +1,6 @@
 use super::*;
 mod capture;
+mod export;
 mod follow_up;
 mod results_filter;
 mod verification;
@@ -37,6 +38,7 @@ pub enum Action {
     InspectChange(usize),
     Show(Show),
     UseHosts(BTreeSet<u64>),
+    SaveJson,
     Verify(verification::Action),
     Back,
     Cancel,
@@ -61,6 +63,7 @@ impl Drop for InFlight {
 }
 
 pub struct Report {
+    completed_at: Arc<str>,
     versions: Vec<Snapshot>,
     rows: Vec<Result<usize, String>>,
     pair: Option<[usize; 2]>,
@@ -69,7 +72,11 @@ pub struct Report {
     verify: Box<verification::Verification>,
 }
 
-type Baseline = Arc<[Option<Snapshot>]>;
+#[derive(Clone)]
+struct Baseline {
+    completed_at: Arc<str>,
+    files: Arc<[Option<Snapshot>]>,
+}
 
 struct History {
     first: Baseline,
@@ -119,6 +126,7 @@ impl Report {
                 .map(|other| [first, other])
         });
         Self {
+            completed_at: chrono::Local::now().to_rfc3339().into(),
             versions,
             rows,
             pair,
@@ -134,16 +142,21 @@ impl Report {
 
     fn baseline(&self) -> Baseline {
         if let Some(history) = &self.history {
-            return Arc::clone(&history.first);
+            return history.first.clone();
         }
-        (0..self.rows.len())
+        let files = (0..self.rows.len())
             .map(|row| self.snapshot(row).cloned())
-            .collect()
+            .collect();
+        Baseline {
+            completed_at: self.completed_at.clone(),
+            files,
+        }
     }
 
     fn compare_to_first(mut self, first: Option<Baseline>) -> Self {
         if let Some(first) = first {
             let changes = first
+                .files
                 .iter()
                 .enumerate()
                 .map(|(row, original)| match (original, self.snapshot(row)) {
@@ -167,7 +180,7 @@ impl Report {
         Some([
             (
                 format!("First check · {label}"),
-                history.first[row].as_ref()?.text()?,
+                history.first.files[row].as_ref()?.text()?,
             ),
             (
                 format!("Latest check · {label}"),
@@ -365,7 +378,7 @@ impl PageState {
                         && let Some(first) = report
                             .history
                             .as_ref()
-                            .and_then(|history| history.first[index].as_ref())
+                            .and_then(|history| history.first.files[index].as_ref())
                         && let Some(before) = first.digest()
                     {
                         details.push_str(&format!("\nFirst check  {before}"));
@@ -499,6 +512,17 @@ impl TerminalApp {
         match action {
             Action::Back => page.transfer.view = None,
             Action::UseHosts(offered) => self.use_file_result_hosts(id, offered),
+            Action::SaveJson => {
+                if let Some(export) = view.capture_export()
+                    && self.export.pending.is_none()
+                {
+                    self.begin_text_export(
+                        text_export::Subject::HostGroupFiles,
+                        move |file| export.write_json(file),
+                        ctx,
+                    );
+                }
+            }
             Action::Mode(mode) if view.reading.is_none() && view.report.is_none() => {
                 view.mode = mode;
                 view.notice = None;

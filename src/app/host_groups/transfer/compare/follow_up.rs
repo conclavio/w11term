@@ -113,6 +113,7 @@ mod tests {
                 .map(|pane| Offer {
                     pane,
                     name: format!("Host {pane}"),
+                    address: format!("user@host{pane}:22"),
                     generation: Some(pane * 10),
                 })
                 .collect(),

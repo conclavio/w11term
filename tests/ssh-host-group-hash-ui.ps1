@@ -42,6 +42,7 @@ function Get-FixtureDigest([string]$Path) {
 $stable = Get-FixtureDigest $east
 $other = Get-FixtureDigest $west
 $env:W11TERM_SFTP_PICKER_SMOKE_DIR = $State
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 $approved = Join-Path $State 'approved build.bin'
 [IO.File]::Copy($east, $approved)
 $launch = @('--profiles',('"' + $profiles + '"'),'--profile','East','--tab','West',
@@ -138,6 +139,27 @@ try {
     $null = Wait-Until 'clear expectation' { Find-Element "3 readable files match$($dot)2 unavailable" }
     Set-Field 'Expected SHA-256' $other
     Invoke-NativeMenuAction 'Show comparison results' 'Digest mismatch (3)'
+    Invoke-NativeMenuAction 'Show comparison results' "Save full report as JSON$ellipsis"
+    $dialog = Wait-OwnedDialog 'Save SSH group file comparison as JSON'
+    $null = Wait-Until 'save all host fingerprints' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $reportFile = Join-Path $State 'ssh-group-files.json'
+    $null = Wait-Until 'the report covers filtered and hidden hosts' {
+        if (![IO.File]::Exists($reportFile)) { return }
+        $report = [IO.File]::ReadAllText($reportFile) | ConvertFrom-Json
+        $report.hosts.Count -eq 5
+    }
+    $raw = [IO.File]::ReadAllText($reportFile)
+    $report = $raw | ConvertFrom-Json
+    $row = $report.hosts | Where-Object pane_id -eq ($sessions | Where-Object label -eq 'West').id
+    if ($report.schema_version -ne 1 -or $report.remote_path -ne '/build.bin' -or
+        $report.mode -ne 'sha256' -or $report.expected_sha256 -cne $other -or
+        $report.counts.unavailable -ne 2 -or $report.counts.versions -ne 1 -or
+        $row.first.sha256 -cne $other -or $row.current.sha256 -cne $stable -or
+        $row.change -ne 'changed' -or $row.matches_expected -ne $false -or
+        $row.address -ne "test@127.0.0.1:$($config.West.port)" -or
+        !$report.first_completed_at -or !$report.completed_at -or $raw.Contains('approved build.bin')) {
+        throw 'Export omitted host metadata, changed hashes or included a local path'
+    }
     Click 'Select only these 3 hosts'
     foreach ($name in @('East', 'West', 'North')) {
         $null = Wait-CheckBox $targets[$name] On

@@ -167,6 +167,7 @@ pub(super) enum Purpose {
     OpenProcessStorageBaseline,
     GroupJsonReport(String),
     GroupRunComparison(String),
+    GroupFileComparison,
     FolderComparison,
     SftpTransferHistory,
     GroupOutputExcerpt(String),
@@ -1851,6 +1852,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshHealthHistoryComparisonMarkdown
             | Purpose::GroupJsonReport(_)
             | Purpose::GroupRunComparison(_)
+            | Purpose::GroupFileComparison
             | Purpose::FolderComparison
             | Purpose::SyscallComparison
             | Purpose::SyscallSummaryComparison
@@ -2153,6 +2155,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::GroupJsonReport(suggestion) => (
                         w!("Save SSH group results as JSON"),
                         suggestion.as_str(),
+                        w!("json"),
+                    ),
+                    Purpose::GroupFileComparison => (
+                        w!("Save SSH group file comparison as JSON"),
+                        "ssh-group-files.json",
                         w!("json"),
                     ),
                     Purpose::GroupRunComparison(suggestion) => (

@@ -1,5 +1,7 @@
 use super::*;
 
+const SAVE_JSON: &str = "Save full report as JSON…";
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Show {
     All,
@@ -104,6 +106,7 @@ impl Report {
             revision,
             choices,
             current: self.show,
+            can_export: !self.verify.pending(),
             sender: ctx.sender(),
         });
         Grid::new()
@@ -126,6 +129,7 @@ struct MenuInput {
     revision: u64,
     choices: Vec<(Show, String)>,
     current: Show,
+    can_export: bool,
     sender: LocalSender<Message>,
 }
 
@@ -134,6 +138,7 @@ impl PartialEq for MenuInput {
         self.id == other.id
             && self.revision == other.revision
             && self.current == other.current
+            && self.can_export == other.can_export
             && self.choices == other.choices
     }
 }
@@ -159,13 +164,20 @@ impl Component for ResultsMenu {
         let items = input
             .choices
             .iter()
-            .map(|(choice, label)| MenuItem::item(choice.label(), label.clone()));
+            .map(|(choice, label)| MenuItem::item(choice.label(), label.clone()))
+            .chain([
+                MenuItem::separator("filter-end"),
+                command_menu_item("save-json", SAVE_JSON, input.can_export),
+            ]);
         Button::new()
             .automation_name("Show comparison results")
             .content(format!("{current}  ▾"))
             .menu(Menu::new(
                 items,
                 input.sender.callback(move |label: String| {
+                    if label == SAVE_JSON {
+                        return message(id, revision, Action::SaveJson);
+                    }
                     choices
                         .iter()
                         .find(|(_, text)| *text == label)
