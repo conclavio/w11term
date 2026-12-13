@@ -114,12 +114,22 @@ function Click-Health([string]$Name) {
     }
 }
 
+function Get-HealthChannels([string]$EventName) {
+    # Rust can append the event name, channel digits and newline in separate writes.
+    # Never select a channel from a prefix such as "process-probe 1" for channel 12.
+    $events = [string](Get-Content -LiteralPath $trace -Raw)
+    $pattern = '(?m)^' + [regex]::Escape($EventName) + ' ([0-9]+)\r?\n'
+    foreach ($record in [regex]::Matches($events, $pattern)) {
+        $record.Groups[1].Value
+    }
+}
+
 function Get-Probes {
-    @(Get-Content -LiteralPath $trace | Where-Object { $_ -match '^probe ' })
+    Get-HealthChannels 'probe'
 }
 
 function Get-ProcessProbes {
-    @(Get-Content -LiteralPath $trace | Where-Object { $_ -match '^process-probe ' })
+    Get-HealthChannels 'process-probe'
 }
 
 function Assert-LiveShell([int]$Pane, [string]$Marker) {
@@ -163,7 +173,7 @@ try {
         Get-Probes | Select-Object -First 1
     }
     $shell = @(Get-Content -LiteralPath (Join-Path $fixture 'pty-trace'))[0]
-    if ($first -eq "probe $shell") { throw 'Health reused the shell channel' }
+    if ($first -eq $shell) { throw 'Health reused the shell channel' }
     $null = Wait-Until 'Refresh is disabled while the first sample is held' {
         $refresh = Find-Element 'Refresh SSH Health' $button
         $refresh -and !$refresh.Current.IsEnabled
@@ -392,7 +402,7 @@ try {
     $scanChannel = $scan.Split(' ')[1]
     Click-Health 'Stop disk scan'
     $null = Wait-Until 'Stop closes only the disk scan channel' {
-        (Find-Element 'Disk scan stopped') -and ((Get-Content -LiteralPath $trace) -contains "close $scanChannel")
+        (Find-Element 'Disk scan stopped') -and ((Get-HealthChannels 'close') -contains $scanChannel)
     }
     Click-Health 'Mounts'
     $null = Wait-Until 'the scoped mount list returns without starting a scan' {
@@ -433,20 +443,21 @@ try {
     [IO.File]::WriteAllText($mode, 'hold')
     $beforeClose = @(Get-ProcessProbes).Count
     Set-NativeExpansion 'Memory' $true
-    $started = Wait-Until 'a later Health process scan is held' {
+    $channel = Wait-Until 'a later Health process scan is held' {
         $probes = @(Get-ProcessProbes)
         if ($probes.Count -gt $beforeClose) { $probes[-1] }
     }
-    $channel = $started.Substring('process-probe '.Length)
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
-    $null = Wait-Until 'leaving the SSH pane retires its readings and closes the tool channel' {
+    $null = Wait-Until "leaving the SSH pane closes Health channel $channel" {
+        (Get-HealthChannels 'close') -contains $channel
+    }
+    $null = Wait-Until 'leaving the SSH pane retires its readings' {
         (Find-Element 'Select a connected Linux SSH pane') -and
             !(Find-Element 'Disk I/O') -and
             !(Find-Element '5.0 GiB available of 8.0 GiB') -and
             !(Find-Element "Total CPU history${dot}Peak 25%" -Visible) -and
-            !(Find-Element "RAM used history${dot}Peak 75%") -and
-            ((Get-Content -LiteralPath $trace) -contains "close $channel")
+            !(Find-Element "RAM used history${dot}Peak 75%")
     }
     Click-Health 'Close SSH Health'
     Run-Palette 'SSH Health'
