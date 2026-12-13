@@ -4147,6 +4147,7 @@ impl TerminalApp {
         &mut self,
         pane: u64,
         profile: String,
+        directory: Option<String>,
         axis: Axis,
         activate: bool,
         context: &ComponentContext<Self>,
@@ -4154,11 +4155,7 @@ impl TerminalApp {
         let target = self
             .tab_for_pane(pane)
             .with_context(|| format!("unknown terminal pane {pane}"))?;
-        let source = self
-            .store
-            .catalog()?
-            .source(&profile)
-            .with_context(|| format!("unknown profile {profile}"))?;
+        let source = self.store.catalog()?.launch_source(&profile, directory)?;
         let leaf = self.make_live_tab(profile.clone(), source, Some(profile));
         let new_pane = leaf.pane_id().expect("new terminal has a pane ID");
         let tab_id = self.insert_control_split(target, leaf, axis, activate, context)?;
@@ -4324,15 +4321,16 @@ impl TerminalApp {
     fn control_open_profile_window(
         &self,
         name: String,
+        directory: Option<String>,
         grid: Option<(usize, usize)>,
         reply: tab_windows::WindowReply,
         context: &ComponentContext<Self>,
     ) {
-        let source = match self.store.catalog().and_then(|catalog| {
-            catalog
-                .source(&name)
-                .with_context(|| format!("unknown profile {name}"))
-        }) {
+        let source = match self
+            .store
+            .catalog()
+            .and_then(|catalog| catalog.launch_source(&name, directory))
+        {
             Ok(source) => source,
             Err(error) => {
                 let _ = reply.send(Err(format!("{error:#}")));
@@ -7242,6 +7240,7 @@ impl Component for TerminalApp {
             }
             Message::Control(w11term::control::UiRequest::Open {
                 profile,
+                directory,
                 cols,
                 rows,
                 activate,
@@ -7252,10 +7251,7 @@ impl Component for TerminalApp {
                 }
                 self.refresh_profiles();
                 let result = (|| -> anyhow::Result<serde_json::Value> {
-                    let source = self
-                        .catalog
-                        .source(&profile)
-                        .with_context(|| format!("unknown profile {profile}"))?;
+                    let source = self.catalog.launch_source(&profile, directory)?;
                     let metrics = self.metrics.get();
                     let explicit_grid = cols.is_some() || rows.is_some();
                     anyhow::ensure!(
@@ -7380,11 +7376,12 @@ impl Component for TerminalApp {
             }
             Message::Control(w11term::control::UiRequest::OpenProfileWindow {
                 profile,
+                directory,
                 grid,
                 reply,
             }) => {
                 if !reply.is_closed() {
-                    self.control_open_profile_window(profile, grid, reply, context);
+                    self.control_open_profile_window(profile, directory, grid, reply, context);
                 }
             }
             Message::Control(w11term::control::UiRequest::OpenWorkspaceWindow { name, reply }) => {
@@ -7421,12 +7418,14 @@ impl Component for TerminalApp {
             Message::Control(w11term::control::UiRequest::SplitPane {
                 pane,
                 profile,
+                directory,
                 axis,
                 activate,
                 reply,
             }) => {
                 if !reply.is_closed() {
-                    let result = self.control_split_pane(pane, profile, axis, activate, context);
+                    let result =
+                        self.control_split_pane(pane, profile, directory, axis, activate, context);
                     let _ = reply.send(result.map_err(|error| format!("{error:#}")));
                 }
             }

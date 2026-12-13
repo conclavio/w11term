@@ -593,6 +593,8 @@ pub enum Request {
     Open {
         profile: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         window_id: Option<WindowId>,
         cols: Option<usize>,
         rows: Option<usize>,
@@ -615,6 +617,8 @@ pub enum Request {
     SplitPane {
         pane: u64,
         profile: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<String>,
         axis: Axis,
         #[serde(default)]
         activate: bool,
@@ -817,6 +821,8 @@ pub enum Request {
     ListProfiles,
     OpenProfileWindow {
         profile: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cols: Option<usize>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1145,6 +1151,7 @@ pub enum UiRequest {
     },
     OpenProfileWindow {
         profile: String,
+        directory: Option<String>,
         grid: Option<(usize, usize)>,
         reply: oneshot::Sender<Result<Value, String>>,
     },
@@ -1269,6 +1276,7 @@ pub enum UiRequest {
     },
     Open {
         profile: String,
+        directory: Option<String>,
         cols: Option<usize>,
         rows: Option<usize>,
         activate: bool,
@@ -1289,6 +1297,7 @@ pub enum UiRequest {
     SplitPane {
         pane: u64,
         profile: String,
+        directory: Option<String>,
         axis: Axis,
         activate: bool,
         reply: oneshot::Sender<Result<Value, String>>,
@@ -1681,6 +1690,7 @@ impl Registry {
             }
             Request::Open {
                 profile,
+                directory,
                 window_id,
                 cols,
                 rows,
@@ -1694,6 +1704,7 @@ impl Registry {
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::Open {
                     profile,
+                    directory,
                     cols,
                     rows,
                     activate,
@@ -1744,6 +1755,7 @@ impl Registry {
             Request::SplitPane {
                 pane,
                 profile,
+                directory,
                 axis,
                 activate,
             } => {
@@ -1753,6 +1765,7 @@ impl Registry {
                     UiRequest::SplitPane {
                         pane,
                         profile,
+                        directory,
                         axis,
                         activate,
                         reply,
@@ -3131,6 +3144,7 @@ impl Registry {
             }
             Request::OpenProfileWindow {
                 profile,
+                directory,
                 cols,
                 rows,
             } => {
@@ -3145,6 +3159,7 @@ impl Registry {
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::OpenProfileWindow {
                     profile,
+                    directory,
                     grid,
                     reply,
                 });

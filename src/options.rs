@@ -21,6 +21,7 @@ mod ssh_command;
 mod ssh_destination;
 mod tab_color;
 pub use group_prompt::GroupPromptPattern;
+pub use launch_directory::resolve_launch_directory;
 pub use local::LocalOptions;
 pub use profile_text_size::ProfileTextSize;
 pub use ssh_command::SshCommand;
@@ -2016,7 +2017,7 @@ impl Options {
             );
         }
         if let Some(directory) = directory {
-            source = source.with_launch_directory(launch_directory::argument(directory)?)?;
+            source = source.with_launch_directory(resolve_launch_directory(directory)?)?;
         }
         if let Source::TimedReplay(path) | Source::PausedReplay(path) = &source {
             let size = crate::recorder::TimedReplay::read_initial_size(path)?;

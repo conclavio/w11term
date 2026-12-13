@@ -25,6 +25,44 @@ function Confirm-LocalFolder([int]$Pane, [string]$Expected) {
     }
 }
 
+function Reject-LaunchDirectory([string[]]$Command) {
+    $reply = & $Cli --pid $app.Id @Command | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $reply.ok -or $reply.error -notlike '*directory*') {
+        throw "Expected directory rejection for $Command. Got $($reply.error)"
+    }
+}
+
+function Confirm-ControlFolders($Ssh) {
+    $selected = (Sessions | Where-Object active).id
+    $split = @('split-pane','--pane',"$($Ssh.id)",'--axis','columns','--profile')
+    $open = @('open','--profile','Palette PowerShell')
+    Reject-LaunchDirectory ($split + @('palette-ssh','--directory',$project))
+    Reject-LaunchDirectory ($open + @('--directory','/wrong-platform'))
+    Reject-LaunchDirectory ($open + @('--new-window','--directory',(Join-Path $State 'missing')))
+    if (@(Sessions).Count -ne 2 -or @((Control @('list-windows')).windows).Count -ne 1) {
+        throw 'Invalid folders created a new pane or window'
+    }
+
+    # Resolve the relative argument in the CLI, where the script is running.
+    Push-Location -LiteralPath $project
+    try {
+        $tab = Control ($open + @('--window',"$($Ssh.window_id)",'--directory','.'))
+    } finally { Pop-Location }
+    Confirm-LocalFolder $tab.pane 'one-off-folder'
+    $remote = Control ($split + @('palette-ssh','--directory',"/srv/Split's Folder;#"))
+    Wait-Text $remote.pane 'workspace-command-started'
+    $child = Control ($open + @('--new-window','--directory',$project))
+    Confirm-LocalFolder $child.pane 'one-off-folder'
+    if ($tab.active -or $remote.active -or $remote.tab_id -ne $Ssh.tab_id -or
+        $tab.window_id -ne $Ssh.window_id -or $child.window_id -eq $Ssh.window_id) {
+        throw 'The profile override changed the requested destination or selection'
+    }
+    Wait-Focus $selected
+    $again = Control $open
+    Confirm-LocalFolder $again.pane 'saved-folder'
+    Wait-Focus $selected
+}
+
 foreach ($target in @('local','ssh')) {
     $launch = @('--profiles',('"' + $profiles + '"'),'--cols','144','--rows','32')
     if ($target -eq 'local') {
@@ -43,6 +81,7 @@ foreach ($target in @('local','ssh')) {
             $ssh = Wait-Until 'SSH tab' { Sessions | Where-Object label -eq 'palette-ssh' }
             Wait-Text $ssh.id 'workspace-command-started'
             Confirm-LocalFolder $local.id 'saved-folder'
+            Confirm-ControlFolders $ssh
         }
     } finally {
         Close-FixtureApp $app

@@ -8269,19 +8269,31 @@ async fn native_sftp_opens_a_shell_in_the_bookmarked_directory_on_the_original_t
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "launches PowerShell and SSH in a one-off folder while preserving the extra tab and saved profiles"]
 async fn native_launch_directory_applies_only_to_the_first_shell() {
-    let (Source::Ssh(ssh), remote, opens, server) = fixture_connections(false, 1).await else {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, opens, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
         unreachable!()
     };
     let state = tempfile::tempdir().unwrap();
     let exec = remote.path().join("workspace-exec.bin");
     fs::write(&exec, []).unwrap();
     drive_mixed_gui("launch-directory-ui.ps1", &ssh, state.path());
-    let expected =
-        w11term::workspace::SshStartup::new(&ssh, "/srv/Team's Work;#".into(), String::new())
-            .unwrap()
-            .exec_request();
+    let expected: String = ["/srv/Team's Work;#", "/srv/Split's Folder;#"]
+        .into_iter()
+        .map(|path| {
+            w11term::workspace::SshStartup::new(&ssh, path.into(), String::new())
+                .unwrap()
+                .exec_request()
+        })
+        .collect();
     assert_eq!(fs::read_to_string(exec).unwrap(), expected);
-    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    assert_eq!(opens.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        accepted.load(Ordering::Relaxed),
+        2,
+        "each profile opens a fresh SSH login"
+    );
     server.abort();
 }
 

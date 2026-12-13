@@ -1,11 +1,11 @@
 //! Folder overrides apply to a freshly resolved launch, never to the catalog.
-use super::Source;
+use super::{Profiles, Source};
 use anyhow::{Context, Result, bail, ensure};
 use std::path::Path;
 
 /// Resolve relative Windows paths at the caller, before crossing a process
 /// boundary. POSIX paths must survive unchanged for the SSH and WSL launchers.
-pub(super) fn argument(directory: String) -> Result<String> {
+pub fn resolve_launch_directory(directory: String) -> Result<String> {
     validate(&directory)?;
     let path = Path::new(&directory);
     if directory.starts_with('/') || path.is_absolute() {
@@ -31,6 +31,18 @@ fn validate(directory: &str) -> Result<()> {
         "Expected a nonempty --directory without control characters"
     );
     Ok(())
+}
+
+impl Profiles {
+    pub fn launch_source(&self, profile: &str, directory: Option<String>) -> Result<Source> {
+        let source = self
+            .source(profile)
+            .with_context(|| format!("unknown profile {profile}"))?;
+        match directory {
+            Some(path) => source.with_launch_directory(path),
+            None => Ok(source),
+        }
+    }
 }
 
 impl Source {

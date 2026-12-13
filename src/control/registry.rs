@@ -843,6 +843,7 @@ mod tests {
         assert_eq!(panels[1]["active"], true);
         let open = |window_id| Request::Open {
             profile: "fixture".into(),
+            directory: None,
             window_id,
             cols: None,
             rows: None,
@@ -984,6 +985,7 @@ mod tests {
             UiRequest::SplitPane {
                 pane: 5,
                 profile: "desk".into(),
+                directory: None,
                 axis: crate::pane_layout::Axis::Columns,
                 activate: false,
                 reply,

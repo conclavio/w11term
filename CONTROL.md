@@ -61,6 +61,16 @@ Replies include `window_id`, `tab_id`, the explicit `name` (null after reset), a
 
 `open --profile NAME --window ID` opens in that window and returns its `window_id` alongside the pane ID and grid. Omitting `--window` uses the most recently active window. An unknown or closed ID fails. `--activate` selects the newly opened tab in the target window. Pipe requests preserve desktop focus.
 
+Pass `--directory PATH` to `open`, `open --new-window` or `split-pane` to override the starting folder for one launch of a saved profile. The CLI resolves a relative Windows path against its own working directory, so `.` follows the caller even if w11term started elsewhere. Direct pipe clients can set `directory` to an absolute path in `open`, `open-profile-window` or `split-pane`. Omit it to keep the saved setting.
+
+For an interactive named WSL shell or an SSH profile, supply an absolute Linux path. SSH opens a fresh login with the profile's authentication settings and needs POSIX shell and exec support. Use `open-ssh-shell` to reuse an existing connection. Durable and RustMUSH sessions manage their own folders. An invalid path type or unavailable local folder fails before a pane opens. A remote failure to change directories appears in the new session.
+
+```powershell
+& $ctl --pid 12345 open --profile 'Windows PowerShell' --directory .
+& $ctl --pid 12345 open --profile 'PowerShell 7' --new-window --directory 'C:\src\Team project'
+& $ctl --pid 12345 split-pane --pane 42 --profile 'Fleet Ops' --axis columns --directory '/srv/app'
+```
+
 `list-profiles` reads the running instance's profile catalog in the same order as the profile picker. The reply includes `startup_profile` (nullable) and a `profiles` array with `name`, `backend` (`ssh` or `local`), and `pinned`. SSH entries give `host`, `user`, and `port`. Local entries give `wsl_distribution` for interactive WSL profiles, or null. The reply omits authentication settings, executable paths, arguments, and working directories.
 
 `open --profile NAME --new-window [--cols N --rows N]` opens a saved profile in a new window of the same process, preserving desktop focus. The reply has the new `window_id` and `pane`, the initial terminal `cols` and `rows`, and `active: true` for the selected pane within that window. The new window is registered on the same pipe when the reply arrives. With no grid options, the window can restore its saved geometry. Use `list` for the measured grid after window layout. For direct pipe clients, send `{"verb":"open-profile-window","profile":"Fleet Ops","cols":120,"rows":32}`.
@@ -163,7 +173,7 @@ whole import. The original JSON file remains available for use on another machin
 
 `resize` routes to the window that owns the pane, including after a live tab transfer. Closing one window leaves the process pipe and the remaining windows’ sessions accessible.
 
-`split-pane --pane ID --profile NAME --axis columns|rows [--activate]` starts a fresh session to the right of the pane (`columns`) or below it (`rows`). The command targets the pane's current tab and window, including background tabs and panes moved between windows. The reply includes `source_pane`, the new `pane`, `tab_id`, `window_id`, `axis`, and `active`.
+`split-pane --pane ID --profile NAME --axis columns|rows [--directory PATH] [--activate]` starts a fresh session to the right of the pane (`columns`) or below it (`rows`). The command targets the pane's current tab and window, including background tabs and panes moved between windows. The reply includes `source_pane`, the new `pane`, `tab_id`, `window_id`, `axis`, and `active`.
 
 By default the current selection and zoom stay in place. With `--activate`, the owning window selects the new pane and shows the split. The reply's `active` field reports this window-local selection. Desktop focus stays where it is.
 

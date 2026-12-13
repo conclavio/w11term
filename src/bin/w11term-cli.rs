@@ -1952,6 +1952,60 @@ mod tests {
     }
 
     #[test]
+    fn fresh_profile_directories_resolve_at_the_caller_and_keep_posix_paths_literal() {
+        let here = std::env::current_dir().unwrap();
+        let posix = "/srv/Project's $source;#雪";
+        for (args, verb, path) in [
+            (vec!["open", "--window", "1"], "open", "."),
+            (vec!["open", "--new-window"], "open-profile-window", posix),
+            (
+                vec!["split-pane", "--pane", "8", "--axis", "columns"],
+                "split-pane",
+                posix,
+            ),
+        ] {
+            let parse_args = |extra: &[&str]| {
+                parse(
+                    args.iter()
+                        .copied()
+                        .chain(["--profile", "Dev"])
+                        .chain(extra.iter().copied())
+                        .map(str::to_owned),
+                )
+            };
+            let request = parse_args(&["--directory", path]).unwrap().1;
+            let json = serde_json::to_value(request).unwrap();
+            assert_eq!(json["verb"], verb);
+            assert_eq!(
+                json["directory"],
+                if path == "." {
+                    here.to_str().unwrap()
+                } else {
+                    posix
+                }
+            );
+            let decoded: Request = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), json);
+            assert!(
+                serde_json::to_value(parse_args(&[]).unwrap().1)
+                    .unwrap()
+                    .get("directory")
+                    .is_none()
+            );
+            for invalid in [
+                &["--directory"][..],
+                &["--directory", ""],
+                &["--directory", "/bad\npath"],
+                &["--directory", "/tmp", "--directory", "."],
+                &["--current-directory"],
+                &["--command-directory", "2"],
+            ] {
+                assert!(parse_args(invalid).is_err(), "{args:?} {invalid:?}");
+            }
+        }
+    }
+
+    #[test]
     fn ssh_shell_directories_are_literal_or_resolved_in_the_gui() {
         let base = [
             "open-ssh-shell",
