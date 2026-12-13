@@ -5893,6 +5893,7 @@ impl Component for TerminalApp {
         if child_window {
             window_launch.summon_key = None;
             window_launch.drop_down = None;
+            window_launch.drop_down_auto_hide = false;
         }
         let workspace_import = options.workspace_import.as_ref().filter(|_| !child_window);
         let sender = context.sender();
@@ -8269,6 +8270,13 @@ impl Component for TerminalApp {
                     Message::Workspace(workspace_view::WorkspaceAction::Show),
                     context,
                 ),
+                Shortcut::AppActivation(active) => {
+                    let pending = self.windows.borrow_mut().app_activation(active);
+                    if pending {
+                        self.arm_window_tick(context);
+                    }
+                }
+                Shortcut::DropDownAutoHide => self.windows.borrow_mut().auto_hide.toggle(),
                 Shortcut::Fullscreen | Shortcut::DropDown | Shortcut::SetDropDownHeight(_) => {
                     let mut windows = self.windows.borrow_mut();
                     let result = if shortcut == Shortcut::Fullscreen {

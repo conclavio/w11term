@@ -591,13 +591,17 @@ impl TerminalApp {
                         // A pending grid correction must not fight the monitor bounds.
                         self.restore_window();
                         self.window_restored = true;
-                        if let Err(error) = self.windows.borrow_mut().enter_drop_down(height) {
+                        let result = self.windows.borrow_mut().enter_drop_down(height);
+                        if let Err(error) = result {
                             let warning = format!("Couldn’t enter drop-down mode. {error:#}");
                             self.window_error = Some(match self.window_error.take() {
                                 Some(previous) => format!("{previous} · {warning}"),
                                 None => warning,
                             });
                         } else {
+                            if self.window_launch.drop_down_auto_hide {
+                                self.windows.borrow_mut().auto_hide.toggle();
+                            }
                             self.initial_grid.set(None);
                         }
                     }
@@ -661,6 +665,7 @@ impl TerminalApp {
                 }
             }
         }
+        self.windows.borrow_mut().check_auto_hide();
         // The first SetWindowPos can still be clamped by the normal WinUI
         // minimum height. Recheck once after Reactor updates the presenter.
         if already_bound && let Err(error) = self.windows.borrow().refresh_drop_down() {

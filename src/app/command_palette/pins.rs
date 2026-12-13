@@ -16,6 +16,9 @@ impl Row {
             CommandId::Shortcut(Shortcut::Fullscreen) => Some((Kind::Action, "fullscreen")),
             CommandId::Shortcut(Shortcut::FocusMode) => Some((Kind::Action, "focus_mode")),
             CommandId::Shortcut(Shortcut::DropDown) => Some((Kind::Action, "drop_down")),
+            CommandId::Shortcut(Shortcut::DropDownAutoHide) => {
+                Some((Kind::Action, "drop_down_auto_hide"))
+            }
             CommandId::Shortcut(Shortcut::ToggleTabSidebar) => {
                 Some((Kind::Action, KeyAction::ToggleTabSidebar.binding().id))
             }

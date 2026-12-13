@@ -229,6 +229,8 @@ pub enum Shortcut {
     FocusMode,
     DropDown,
     SetDropDownHeight(w11term::options::DropDownHeight),
+    DropDownAutoHide,
+    AppActivation(bool),
     ToggleTabSidebar,
     ExpandSidebarTabs(bool),
     TabSidebarWidth(TabSidebarWidth),
@@ -1208,6 +1210,7 @@ unsafe extern "system" fn window_proc(
     if !matches!(
         message,
         WM_ACTIVATE
+            | WM_ACTIVATEAPP
             | WM_HOTKEY
             | WM_DISPLAYCHANGE
             | WM_SETTINGCHANGE
@@ -1231,6 +1234,15 @@ unsafe extern "system" fn window_proc(
     }
     if message == WM_ACTIVATE {
         window::activated((wparam.0 & 0xffff) != WA_INACTIVE as usize);
+    }
+    if message == WM_ACTIVATEAPP {
+        with_input(|s| {
+            if let Ok(state) = s.try_borrow()
+                && let Some(state) = state.as_ref()
+            {
+                (state.shortcut)(Shortcut::AppActivation(wparam.0 != 0));
+            }
+        });
     }
     if message == WM_CLOSE
         && with_input(|state| {
@@ -2755,6 +2767,7 @@ impl From<Action> for Shortcut {
             Action::CommandPalette => Self::CommandPalette,
             Action::FocusMode => Self::FocusMode,
             Action::DropDown => Self::DropDown,
+            Action::DropDownAutoHide => Self::DropDownAutoHide,
             Action::ToggleTabSidebar => Self::ToggleTabSidebar,
             Action::ExpandSidebarTabs => Self::ExpandSidebarTabs(true),
             Action::CollapseSidebarTabs => Self::ExpandSidebarTabs(false),

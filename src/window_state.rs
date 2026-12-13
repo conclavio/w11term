@@ -1,4 +1,5 @@
 //! Native window placement, temporary layouts and topmost state.
+mod auto_hide;
 mod presentation;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -180,6 +181,7 @@ pub struct Windows {
     pub grid: Option<(usize, usize)>,
     temporary: Option<presentation::Temporary>,
     drop_down_height: w11term::options::DropDownHeight,
+    pub auto_hide: auto_hide::AutoHide,
     focus_mode: bool,
 }
 
@@ -199,6 +201,7 @@ impl Windows {
             profiles,
             temporary: None,
             drop_down_height: Default::default(),
+            auto_hide: Default::default(),
             focus_mode: false,
             grid: None,
         }

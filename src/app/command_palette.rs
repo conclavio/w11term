@@ -1093,6 +1093,17 @@ impl TerminalApp {
                 enabled: self.native_bound,
             },
             Row {
+                id: CommandId::Shortcut(Shortcut::DropDownAutoHide),
+                label: if self.windows.borrow().auto_hide.enabled() {
+                    "Disable drop-down auto-hide"
+                } else {
+                    "Enable drop-down auto-hide"
+                }
+                .into(),
+                chord: String::new(),
+                enabled: self.native_bound,
+            },
+            Row {
                 id: CommandId::Menu(keyboard_settings::SUMMON_SETUP.into()),
                 label: keyboard_settings::SUMMON_SETUP.into(),
                 chord: if can_edit_summon {
