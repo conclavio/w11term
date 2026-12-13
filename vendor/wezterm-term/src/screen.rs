@@ -17,6 +17,12 @@ pub use live_command_output::{
 };
 use multicell_reflow::{multicell_regions, reflow_multicell_rows, ReflowPoint};
 
+#[derive(Clone, Copy)]
+pub(crate) enum CommandText {
+    Input,
+    Output,
+}
+
 /// Horizontal scale of a DEC line rendition relative to the terminal grid.
 pub fn line_width_scale(line: &Line) -> usize {
     if line.is_double_width() || line.is_double_height_top() || line.is_double_height_bottom() {
@@ -342,7 +348,7 @@ impl Screen {
         &mut self,
         end_row: VisibleRowIndex,
         end_col: usize,
-        max_bytes: usize,
+        kind: CommandText,
     ) -> Result<String, &'static str> {
         let (start_row, start_col) = self
             .command_start
@@ -357,6 +363,10 @@ impl Screen {
         }
         // Match the embedding's plain-text clipboard limit. Never silently
         // substitute a partial command or allocate an unbounded second history.
+        let max_bytes = match kind {
+            CommandText::Input => 4096,
+            CommandText::Output => 1024 * 1024,
+        };
         let mut output = String::new();
         for row in start..=end {
             let line = &self.lines[row];
@@ -373,6 +383,15 @@ impl Screen {
                 .skip_while(|c| c.cell_index() < first)
                 .take_while(|c| c.cell_index() < last)
             {
+                if cell.attrs().invisible() {
+                    // Replacing hidden input with blanks could create a
+                    // different command for a future Insert or Save action.
+                    if matches!(kind, CommandText::Input) {
+                        return Err("Command input includes concealed cells");
+                    }
+                    pending_spaces += cell.width();
+                    continue;
+                }
                 // Scrollback lines can be padded to the viewport width.
                 // Drop trailing padding only where a real newline follows.
                 if hard_break && cell.str() == " " {
@@ -391,6 +410,11 @@ impl Screen {
                     return Err("Command output exceeds the 1 MiB clipboard limit");
                 }
                 output.push_str("\r\n");
+            } else if pending_spaces != 0 {
+                if output.len() + pending_spaces > max_bytes {
+                    return Err("Command output exceeds the 1 MiB clipboard limit");
+                }
+                output.extend(std::iter::repeat_n(' ', pending_spaces));
             }
         }
         Ok(output)

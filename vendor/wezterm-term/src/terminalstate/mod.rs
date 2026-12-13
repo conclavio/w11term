@@ -1261,7 +1261,7 @@ impl TerminalState {
                     }
                     let col = self.shell_column();
                     self.screen
-                        .take_command_text(self.cursor.y, col, 4096)
+                        .take_command_text(self.cursor.y, col, CommandText::Input)
                         .ok()
                         .and_then(|mut text| {
                             text.truncate(text.trim_end_matches(['\r', '\n']).len());
@@ -1303,7 +1303,7 @@ impl TerminalState {
                 .remember_command_output(self.next_command_id, (self.cursor.y, col));
             let output = self
                 .screen
-                .take_command_text(self.cursor.y, col, 1024 * 1024);
+                .take_command_text(self.cursor.y, col, CommandText::Output);
             let command = Arc::new(CompletedCommand {
                 id: self.next_command_id,
                 start_token: start.map(|start| start.token),

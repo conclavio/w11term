@@ -1796,6 +1796,41 @@ mod tests {
     }
 
     #[test]
+    fn command_history_and_running_output_preserve_gaps_without_capturing_concealed_text() {
+        let (mut term, _) = engine();
+        term.advance_bytes(
+            "\x1b]133;B\x07show\x1b[8m secret\x1b[28m status\r\n\x1b]133;C\x07\
+             a\x1b[8m雪x\x1b[28mb\x1b[8mhidden\x1b[28m\r\nend\x1b[8mzz\x1b[28m"
+                .as_bytes(),
+        );
+        let live = term.recent_running_command_output().unwrap();
+        assert_eq!(live.lines.len(), 2);
+        assert_eq!(live.lines[0].text, "a   b");
+        assert_eq!(live.lines[1].text, "end");
+        term.advance_bytes(b"\x1b]133;D;1\x07");
+        let entry = term.last_command().unwrap();
+        assert_eq!(entry.command, None);
+        assert_eq!(entry.exit_code, Some(1));
+        assert_eq!(entry.output.as_deref(), Ok("a   b\r\nend  "));
+    }
+
+    #[test]
+    fn command_capture_preserves_explicit_shell_metadata_and_blanks_across_soft_wraps() {
+        let (mut term, _) = engine();
+        let prefix = "x".repeat(term.screen().physical_cols - 1);
+        term.advance_bytes(
+            format!(
+                "\x1b]133;B\x07\x1b[8mhidden\x1b[28m\r\n\x1b]133;C;cmdline_url=reported\x07\
+             {prefix}\x1b[8mabc\x1b[28mtail\x1b]133;D;0\x07"
+            )
+            .as_bytes(),
+        );
+        let entry = term.last_command().unwrap();
+        assert_eq!(entry.command.as_deref(), Some("reported"));
+        assert_eq!(entry.output.as_ref().unwrap(), &format!("{prefix}   tail"));
+    }
+
+    #[test]
     fn reported_command_text_preserves_the_original_utf8_and_line_breaks() {
         let marker = termwiz::escape::osc::OperatingSystemCommand::parse(&[
             b"133",

@@ -111,11 +111,21 @@ impl LiveCommandOutput<'_> {
                     .skip_while(|cell| cell.cell_index() < from)
                     .take_while(|cell| cell.cell_index() < to)
                 {
-                    if text.len() + cell.str().len() > LINE_BYTES {
+                    let concealed = cell.attrs().invisible();
+                    let bytes = if concealed {
+                        cell.width()
+                    } else {
+                        cell.str().len()
+                    };
+                    if text.len() + bytes > LINE_BYTES {
                         shortened = true;
                         break;
                     }
-                    text.push_str(cell.str());
+                    if concealed {
+                        text.extend(std::iter::repeat_n(' ', bytes));
+                    } else {
+                        text.push_str(cell.str());
+                    }
                 }
             }
             let hard_break = index < end_row && !line.last_cell_was_wrapped();

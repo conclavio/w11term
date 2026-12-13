@@ -750,7 +750,11 @@ and the scroll position.
 
 The command comes from the shell’s OSC 133 C `cmdline_url` field when
 available, including whitespace and line breaks. Otherwise it comes from
-visible text between the B and C markers.
+visible text between the B and C markers. When those input cells contain
+concealed text (SGR 8), the fallback command is unavailable. An explicit
+command line reported by the shell remains unchanged. Both running and
+completed output omit concealed cell contents and preserve the column
+spacing between visible characters.
 
 Both `list-commands` and `get-command` include `reported_directory`. This is the
 shell’s file URI from the start of that command, or JSON `null` if unavailable.

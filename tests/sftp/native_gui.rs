@@ -2643,7 +2643,7 @@ async fn native_ssh_command_history_searches_and_copies_the_full_command() {
     let mut stream = format!(
         "\x1b]133;A\x07$ \x1b]133;B\x07visible deployment prompt\r\n\
          \x1b]133;C;cmdline_url={encoded}\x07archived deploy output \x1b[32m[Ångström]\x1b[0m {line}\r\n\
-         \r\nsecond line\r\n\x1b]133;D;17\x07"
+         \r\nsecond\x1b[8msensitive\x1b[28mline\r\n\x1b]133;D;17\x07"
     );
     stream.push_str(concat!(
         "\x1b]633;A\x07$ \x1b]633;B\x07wrapped command\r\n",
