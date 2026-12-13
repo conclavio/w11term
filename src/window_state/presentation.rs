@@ -141,6 +141,10 @@ impl Windows {
             .is_some_and(|saved| saved.mode == Mode::DropDown)
     }
 
+    pub fn drop_down_height(&self) -> DropDownHeight {
+        self.drop_down_height
+    }
+
     pub fn using_drop_down(&self) -> bool {
         self.temporary.is_some_and(|saved| {
             !matches!(

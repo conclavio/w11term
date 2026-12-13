@@ -1436,6 +1436,10 @@ impl TerminalApp {
         self.start_picker(Mode::Commands(command_palette::Search::Windows), ctx);
     }
 
+    pub(super) fn open_drop_down_height(&mut self, ctx: &ComponentContext<Self>) {
+        self.start_picker(Mode::Commands(Search::DropDownHeight), ctx);
+    }
+
     pub(super) fn open_closed_tab_search(&mut self, ctx: &ComponentContext<Self>) {
         self.start_picker(Mode::Commands(command_palette::Search::ClosedTabs), ctx);
     }
@@ -1946,6 +1950,14 @@ impl TerminalApp {
                     });
             }
             Mode::Commands(command_palette::Search::Windows) => self.window_search_rows(query),
+            Mode::Commands(Search::DropDownHeight) => {
+                let windows = self.windows.borrow();
+                command_palette::drop_down::rows(
+                    query,
+                    windows.drop_down_height(),
+                    windows.drop_down(),
+                )
+            }
             Mode::Commands(command_palette::Search::ClosedTabs) => self.closed_tab_rows(query),
             Mode::Commands(Search::RecentAddresses) => self
                 .picker

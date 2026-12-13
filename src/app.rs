@@ -8269,7 +8269,7 @@ impl Component for TerminalApp {
                     Message::Workspace(workspace_view::WorkspaceAction::Show),
                     context,
                 ),
-                Shortcut::Fullscreen | Shortcut::DropDown => {
+                Shortcut::Fullscreen | Shortcut::DropDown | Shortcut::SetDropDownHeight(_) => {
                     let mut windows = self.windows.borrow_mut();
                     let result = if shortcut == Shortcut::Fullscreen {
                         windows.toggle_fullscreen()
@@ -8279,7 +8279,11 @@ impl Component for TerminalApp {
                         {
                             let _ = windows.remember(name);
                         }
-                        windows.toggle_drop_down()
+                        if let Shortcut::SetDropDownHeight(height) = shortcut {
+                            windows.enter_drop_down(height)
+                        } else {
+                            windows.toggle_drop_down()
+                        }
                     };
                     if let Err(error) = result {
                         self.window_error =

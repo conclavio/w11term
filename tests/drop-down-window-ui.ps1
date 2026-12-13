@@ -13,6 +13,12 @@ function Wait-Bounds([string]$Expected, [string]$Reason) {
     }
 }
 
+function Open-HeightPicker {
+    Run-Palette ('Set drop-down height' + [char]0x2026)
+    $field = Wait-PickerEditor 'Drop-down height' 'change the live drop-down height'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh','--tab','"Palette PowerShell"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -60,6 +66,26 @@ try {
     $null = Wait-Until 'restored maximization' { [WindowBounds]::IsZoomed($window) }
     $null = [FixtureMessages]::ShowWindowAsync($window, 9)
     Wait-Bounds $normal 'restore after maximized drop-down'
+
+    $height = Open-HeightPicker
+    $height.SetValue('5')
+    $null = Wait-Until 'partial input explains the range' { Find-Element 'Enter a whole percentage from 25 to 90.' }
+    Press-Key 27
+    $null = Wait-Until 'cancel height' { !(Find-Element 'Drop-down height') }
+    Wait-Bounds $normal 'cancel preserves the original layout'
+    $height = Open-HeightPicker
+    $height.SetValue('37%')
+    $null = Wait-Until 'exact height' { Find-Element '37% of work area' $button -Visible }
+    Press-Key 13
+    $custom = [WindowBounds]::Target($window, 37)
+    Wait-Bounds $custom 'custom height'
+    $height = Open-HeightPicker
+    $null = Wait-Until 'current height is identified' { Find-Element '37% of work area    Current height' $button -Visible }
+    $height.SetValue('50')
+    Invoke-PaletteResult '50% of work area    Default'
+    Wait-Bounds $half 'apply a preset without leaving drop-down mode'
+    Press-Key 0x7c
+    Wait-Bounds $normal 'live sizing retains the original frame'
     Wait-Text $remote 'ready'
     Wait-Text $local 'PS '
     if (@(Sessions).Count -ne 2) { throw 'Changing the layout replaced a shell' }

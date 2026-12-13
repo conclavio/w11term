@@ -228,6 +228,7 @@ pub enum Shortcut {
     Fullscreen,
     FocusMode,
     DropDown,
+    SetDropDownHeight(w11term::options::DropDownHeight),
     ToggleTabSidebar,
     ExpandSidebarTabs(bool),
     TabSidebarWidth(TabSidebarWidth),

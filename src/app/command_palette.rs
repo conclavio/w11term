@@ -7,6 +7,7 @@ use w11term::diagnostic_text::approval_multiline_text;
 use w11term::shortcuts::BINDINGS;
 use w11term::terminal::BookmarkScreen;
 
+pub(super) mod drop_down;
 mod highlight;
 mod pins;
 mod recent;
@@ -51,6 +52,7 @@ pub enum SavedCommandTarget {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Search {
     Window,
+    DropDownHeight,
     Tabs,
     Windows,
     Workspaces,
@@ -127,6 +129,7 @@ impl Search {
     fn placeholder(self) -> &'static str {
         match self {
             Self::Window => "Search commands",
+            Self::DropDownHeight => "Drop-down height",
             Self::Tabs => "Search tabs",
             Self::Windows => "Search windows",
             Self::Workspaces => "Search workspaces",
@@ -179,6 +182,7 @@ impl Search {
 
     fn empty(self, query: &str) -> &'static str {
         match self {
+            Self::DropDownHeight => "Enter a whole percentage from 25 to 90.",
             Self::SavedCommands(_) if query.trim().is_empty() => "Add saved commands in Settings.",
             Self::SavedCommands(_) => "No matching saved commands",
             Self::GroupRecent(_) if query.is_empty() => {
@@ -283,6 +287,7 @@ impl Search {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CommandId {
+    ChooseDropDownHeight,
     UnavailablePin(w11term::palette_pins::Entry),
     FindSftpFolder(SftpFolderScope, Option<clipboard_paste::Origin>),
     OpenSftpFolder(clipboard_paste::Origin, FolderSource, String),
@@ -1078,6 +1083,12 @@ impl TerminalApp {
                     "Enter drop-down mode"
                 }
                 .into(),
+                chord: String::new(),
+                enabled: self.native_bound,
+            },
+            Row {
+                id: CommandId::ChooseDropDownHeight,
+                label: drop_down::LABEL.into(),
                 chord: String::new(),
                 enabled: self.native_bound,
             },
@@ -1918,6 +1929,7 @@ impl TerminalApp {
         }
         let message = match id {
             CommandId::UnavailablePin(_) => return,
+            CommandId::ChooseDropDownHeight => return self.open_drop_down_height(ctx),
             CommandId::FindSavedManuals => return self.open_saved_manual_search(ctx),
             CommandId::FindMatchingProfiles(address) => {
                 return self.find_matching_profiles(Some(&address), ctx);
@@ -3001,6 +3013,7 @@ pub(super) fn view(
                 .element_ref(input)
                 .text(query)
                 .placeholder_text(match mode {
+                    Search::DropDownHeight => "Choose a height or enter 25–90%",
                     Search::Profiles(
                         ProfileDestination::Tab | ProfileDestination::Split { .. },
                     ) => login_hint
@@ -3024,6 +3037,7 @@ pub(super) fn view(
                     Search::Tabs if scoped_window.is_some() => "Back to window search",
                     Search::Tabs => "Close tab search",
                     Search::Windows => "Close window search",
+                    Search::DropDownHeight => "Cancel drop-down height",
                     Search::Workspaces => "Close workspace search",
                     Search::CommandHistory => "Close command history search",
                     Search::RunningCommands
