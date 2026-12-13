@@ -55,6 +55,13 @@ function Set-ChangeFilter([string]$Query) {
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
 }
 
+function Enter-Change {
+    $field = Wait-Until 'change filter' { Find-Element 'Filter changed lines' }
+    $field.SetFocus()
+    $null = Wait-Until 'change filter owns Enter' { $field.Current.HasKeyboardFocus }
+    $null = Press-FocusedKey 13
+}
+
 function Wait-PinnedReference {
     $null = Wait-Until 'the Files drawer identifies the pinned window reference' {
         foreach ($label in (Get-NativeTextLabels) -like "Window reference  $beforeLabel* /shell directory/config.txt") {
@@ -176,7 +183,7 @@ try {
         (Find-Element "Changes 257$($dash)512 of 523") -and
             (Text-In 'Text differences' "+ Current line 257 $dot additional setting 254 [LF]")
     }
-    Click 'Show context'
+    Enter-Change
     $null = Wait-Until 'context starts at the current page' {
         Find-Element "257 of 523 $dot + Current line 257"
     }
@@ -200,7 +207,7 @@ try {
     $null = Wait-Until 'search scans the complete text behind clipped lines' {
         (Find-Element '1 of 523 changed lines match') -and (Text-In 'Text differences' '+ Current line 3')
     }
-    Click 'Show context'
+    Enter-Change
     $null = Wait-Until 'show the entire selected line' {
         Text-In 'Text differences' 'captured past the preview limit [LF]'
     }
@@ -284,14 +291,14 @@ try {
     Wait-WindowDifference
     $mark = [char]0x25b6
     $dot = [char]0xb7
-    Click 'Show context'
+    Enter-Change
     $null = Wait-Until 'the offline reference includes its unchanged header' {
         (Find-Element "1 of 523 $dot Removed line 2") -and
             (Text-In 'Text differences' "1 $dot header [CRLF]") -and
             (Text-In 'Text differences' "$mark 2 $dot pinned on first host [CRLF]") -and
             !(Find-Element 'Previous change' $button).Current.IsEnabled
     }
-    Click 'Next change'
+    Enter-Change
     $null = Wait-Until 'navigate to the other archived snapshot' {
         (Find-Element "2 of 523 $dot Added line 2") -and
             (Text-In 'Text differences' "$mark 2 $dot live on second host [LF]") -and

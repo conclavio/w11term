@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 #[derive(Clone)]
 pub enum Action {
     Go(u64, ChangePosition),
+    Step(u64, bool),
     Filter(String),
 }
 
@@ -16,6 +17,7 @@ struct Filter {
 
 pub(super) struct State {
     pub(super) position: ChangePosition,
+    id: u64,
     revision: u64,
     filter: Option<Filter>,
 }
@@ -24,6 +26,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             position: ChangePosition::FIRST,
+            id: next_comparison_id(),
             revision: 0,
             filter: None,
         }
@@ -31,6 +34,10 @@ impl Default for State {
 }
 
 impl State {
+    pub(super) fn keyboard_field(&self, all: &FileChanges) -> Option<SearchField> {
+        (!all.is_empty()).then_some(SearchField::FileChanges(self.id))
+    }
+
     fn query(&self) -> &str {
         self.filter.as_ref().map_or("", |f| &f.query)
     }
@@ -50,6 +57,13 @@ impl State {
         after: &str,
     ) -> bool {
         match action {
+            Action::Step(id, forward) if id == self.id => {
+                let total = self.visible(all).map_or(0, FileChanges::len);
+                let Some(position) = self.position.step(forward, total) else {
+                    return false;
+                };
+                self.position = position;
+            }
             Action::Go(revision, position)
                 if revision == self.revision
                     && self.visible(all).is_ok_and(|d| position.valid(d.len())) =>
@@ -77,6 +91,7 @@ impl State {
 
     pub(super) fn refreshed(&mut self, all: &FileChanges, before: &str, after: &str) {
         let old = self.filter.take();
+        self.id = next_comparison_id();
         self.position = ChangePosition::FIRST;
         if let Some(old) = old
             && !all.is_empty()
@@ -114,6 +129,7 @@ impl Snapshots<'_> {
             .children((
                 TextBox::new()
                     .automation_name("Filter changed lines")
+                    .automation_id(crate::input::FILE_CHANGE_QUERY_TAG)
                     .placeholder_text("Filter changed lines")
                     .text(state.query())
                     .on_text_changed(context.callback(move |query| filter(Action::Filter(query)))),
@@ -302,6 +318,31 @@ fn pages(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_current_filter_can_step_through_matching_changes() {
+        let (before, after) = ("before\n", "first\nsecond\n");
+        let diff = FileChanges::compare(before, after);
+        let mut state = State::default();
+        let id = state.id;
+        let step = |state: &mut State, forward| {
+            state.update(Action::Step(id, forward), &diff, before, after)
+        };
+        state.update(Action::Filter("second".into()), &diff, before, after);
+        assert!(step(&mut state, true));
+        assert_eq!(state.position, ChangePosition::Context(0));
+        assert!(!step(&mut state, true));
+        state.update(Action::Filter("absent".into()), &diff, before, after);
+        assert!(!step(&mut state, true));
+        state.update(Action::Filter(String::new()), &diff, before, after);
+        assert!(step(&mut state, false));
+        assert_eq!(state.position, ChangePosition::Context(2));
+        assert!(step(&mut state, false));
+        assert_eq!(state.position, ChangePosition::Context(1));
+        state.refreshed(&diff, before, after);
+        assert!(!step(&mut state, true));
+        assert_eq!(state.position, ChangePosition::FIRST);
+    }
 
     #[test]
     fn filters_restore_the_previous_location_and_reject_stale_navigation() {

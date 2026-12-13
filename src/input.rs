@@ -239,6 +239,7 @@ pub enum Shortcut {
     SubmitHealthLog(u64, LogNavigation),
     SubmitFileLog(u64, u64, u64, LogNavigation), // pane, generation, preview, action
     StepFilePreview(u64, u64, u64, bool),        // pane, generation, preview, forward
+    StepFileChanges(u64, bool),                  // comparison, forward
     SubmitLogComparison(u64, bool),              // comparison, grouping
     SubmitFileSearch(u64, u64, u64),
     CloseFileSearch(u64, u64, u64),
@@ -374,6 +375,7 @@ pub enum SearchField {
     Files(u64, u64, u64),    // pane, connection generation, search serial
     FileLog(u64, u64, u64),  // pane, connection generation, preview serial
     FilePreview(u64, u64, u64),
+    FileChanges(u64),
     HealthLog(u64),
     LogComparison(u64),
     HealthInventory,
@@ -386,6 +388,7 @@ enum SearchFieldOwner {
     Files(u64),
     FileLog(u64, u64, u64),
     FilePreview(u64, u64, u64),
+    FileChanges(u64),
     HealthLog(u64),
     LogComparison(u64),
     HealthInventory,
@@ -400,6 +403,7 @@ impl SearchField {
             Self::FilePreview(pane, generation, preview) => {
                 SearchFieldOwner::FilePreview(pane, generation, preview)
             }
+            Self::FileChanges(id) => SearchFieldOwner::FileChanges(id),
             Self::FileLog(pane, generation, preview) => {
                 SearchFieldOwner::FileLog(pane, generation, preview)
             }
@@ -423,6 +427,12 @@ impl SearchField {
             };
             match self {
                 Self::HealthLog(id) => return Some(Shortcut::SubmitHealthLog(id, navigation?)),
+                Self::FileChanges(id) => {
+                    let LogNavigation::Find { previous } = navigation? else {
+                        return None;
+                    };
+                    return Some(Shortcut::StepFileChanges(id, !previous));
+                }
                 Self::FilePreview(pane, generation, preview) => {
                     let LogNavigation::Find { previous } = navigation? else {
                         return None;
@@ -469,6 +479,7 @@ pub const HEALTH_LOG_LINE_TAG: &str = "w11term-health-log-line";
 pub const HEALTH_LOG_TIME_TAG: &str = "w11term-health-log-time";
 pub const FILE_LOG_QUERY_TAG: &str = "sftp-log-query";
 pub const FILE_PREVIEW_QUERY_TAG: &str = "sftp-preview-query";
+pub const FILE_CHANGE_QUERY_TAG: &str = "sftp-file-change-query";
 pub const FILE_LOG_LINE_TAG: &str = "sftp-log-line";
 pub const FILE_LOG_TIME_TAG: &str = "sftp-log-time";
 pub const LOG_COMPARISON_FILTER_TAG: &str = "w11term-log-comparison-filter";
@@ -872,6 +883,7 @@ impl KeyboardBridge {
                 SearchFieldOwner::Files(pane) => file_search_tag(pane),
                 SearchFieldOwner::FileLog(..) => FILE_LOG_QUERY_TAG.into(),
                 SearchFieldOwner::FilePreview(..) => FILE_PREVIEW_QUERY_TAG.into(),
+                SearchFieldOwner::FileChanges(_) => FILE_CHANGE_QUERY_TAG.into(),
                 SearchFieldOwner::HealthLog(_) => HEALTH_LOG_QUERY_TAG.into(),
                 SearchFieldOwner::LogComparison(_) => LOG_COMPARISON_FILTER_TAG.into(),
                 SearchFieldOwner::HealthInventory => HEALTH_INVENTORY_FILTER_TAG.into(),
@@ -1816,7 +1828,11 @@ impl State {
         // fields through the existing local key and composition guards.
         let file_preview = matches!(
             self.search_field,
-            Some(SearchField::FileLog(..) | SearchField::FilePreview(..))
+            Some(
+                SearchField::FileLog(..)
+                    | SearchField::FilePreview(..)
+                    | SearchField::FileChanges(_)
+            )
         );
         if self.modal && !file_preview {
             return false;
@@ -4162,6 +4178,29 @@ mod tests {
             &*actions.borrow(),
             &[Shortcut::StepFilePreview(17, 3, 8, true)]
         );
+        actions.borrow_mut().clear();
+        let changes = SearchField::FileChanges(42);
+        assert_eq!(
+            changes.shortcut(FocusedField::Primary, 0x0d, KeyModifiers::SHIFT),
+            Some(Shortcut::StepFileChanges(42, false))
+        );
+        assert_eq!(
+            changes.shortcut(FocusedField::Primary, 0x0d, KeyModifiers::CTRL),
+            None
+        );
+        assert_eq!(
+            changes.shortcut(FocusedField::Line, 0x0d, KeyModifiers::NONE),
+            None
+        );
+        state.search_field = Some(changes);
+        state.focused_field = None;
+        assert!(!state.handle(&enter(WM_KEYDOWN, false)));
+        state.focused_field = Some(FocusedField::Primary);
+        assert!(state.handle(&enter(WM_KEYDOWN, false)));
+        assert!(state.handle(&enter(WM_KEYDOWN, true)));
+        assert!(state.handle(&enter(WM_CHAR, false)));
+        assert!(state.handle(&enter(WM_KEYUP, false)));
+        assert_eq!(&*actions.borrow(), &[Shortcut::StepFileChanges(42, true)]);
         actions.borrow_mut().clear();
         let preview = SearchField::FileLog(17, 3, 9);
         assert_eq!(

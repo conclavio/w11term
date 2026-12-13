@@ -2018,7 +2018,7 @@ impl FileDrawer {
             .filter(|(preview, _)| self.picking.is_none() && preview.editable())?;
         let path = self.checked_target_path(&preview.target).ok()?;
         Some(WindowReference {
-            id: next_window_reference_id(),
+            id: next_comparison_id(),
             label: format!("{} · {path}", peer.destination_label()),
             path,
             text: Arc::from(text),
@@ -2180,6 +2180,30 @@ impl FileDrawer {
                 Err("Comparison worker unavailable. Try again.".into()),
             )),
         );
+    }
+
+    pub(super) fn preview_change_field(&self) -> Option<SearchField> {
+        let comparison = self.preview.as_ref()?.comparison.as_ref()?;
+        comparison
+            .review
+            .keyboard_field(&comparison.compared_text()?.difference)
+    }
+
+    pub(super) fn preview_change_key(
+        &self,
+        pane: u64,
+        id: u64,
+        forward: bool,
+    ) -> Option<FileAction> {
+        let preview = self.preview.as_ref()?;
+        let comparison = preview.comparison.as_ref()?;
+        Some(FileAction::ReviewComparison(
+            pane,
+            self.generation,
+            preview.serial,
+            comparison.id,
+            comparison_view::Action::Step(id, forward),
+        ))
     }
 
     pub(super) fn review_comparison(

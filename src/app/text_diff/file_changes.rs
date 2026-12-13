@@ -175,6 +175,21 @@ impl ChangePosition {
         }
     }
 
+    pub(in crate::app) fn step(self, forward: bool, total: usize) -> Option<Self> {
+        if !self.valid(total) {
+            return None;
+        }
+        match self {
+            Self::List(start) => Some(Self::Context(if forward {
+                start
+            } else {
+                start.saturating_add(MAX_CHANGED_LINES - 1).min(total - 1)
+            })),
+            Self::Context(_) if forward => self.next(total),
+            Self::Context(_) => self.previous(),
+        }
+    }
+
     pub(in crate::app) fn next(self, total: usize) -> Option<Self> {
         let next = match self {
             Self::List(index) => Self::List(index.checked_add(MAX_CHANGED_LINES)?),

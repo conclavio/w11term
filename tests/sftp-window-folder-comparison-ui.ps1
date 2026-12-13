@@ -99,7 +99,10 @@ try {
         }
     }
     $dot = [char]0xb7
-    Click 'Show context'
+    $filter = Wait-Until 'change filter in the folder text comparison' { Find-Element 'Filter changed lines' }
+    $filter.SetFocus()
+    $null = Wait-Until 'the change filter owns Enter' { $filter.Current.HasKeyboardFocus }
+    $null = Press-FocusedKey 13
     $null = Wait-Until 'folder text context starts on the reference' {
         Find-Element "1 of 2 $dot Removed line 1"
     }

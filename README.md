@@ -762,6 +762,8 @@ File preview diffs, saved comparisons, and the **Compare text** view in folder r
 
 **Filter changed lines** searches the complete text of added and removed lines across all pages. Matching is literal and case-insensitive. Clear the field to return to your earlier position. **Compare again** reapplies the filter to the new comparison. Reports and saved comparisons always include the full result.
 
+With the filter focused, **Enter** opens the first change on the current page and **Shift+Enter** opens the last. Press them again to step forward or backward through the matching changes. Navigation stops at the ends.
+
 **Show context** starts at the first change on the current page. Step through changes across page boundaries to see the full selected line, its original number, and up to two neighboring lines on each side from the corresponding snapshot. **All changes** returns to the page containing that change. Navigation never rereads either file.
 
 Choose **Save full differences…** in a text-preview comparison to save the complete changes between the captured files. The report identifies both sides and includes lines that the preview clips or omits. You can use it for a Windows file, a pane reference, or a reference from another SSH host.

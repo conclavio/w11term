@@ -2221,7 +2221,9 @@ impl TerminalApp {
             .discovery
             .as_ref()
             .and_then(|_| tab.session.durable_state());
-        self.keyboard.watch_search_field(
+        let search_field = if let Some(panel) = &self.saved_file_comparison {
+            panel.keyboard_field()
+        } else {
             tab.discovery
                 .as_ref()
                 .zip(discovery.as_ref())
@@ -2238,8 +2240,9 @@ impl TerminalApp {
                         .keyboard_search(tab.session.pane_id)
                         .filter(|_| prompt_id.is_none() && !self.health.open)
                 })
-                .or(health_filter.filter(|_| prompt_id.is_none())),
-        );
+                .or(health_filter.filter(|_| prompt_id.is_none()))
+        };
+        self.keyboard.watch_search_field(search_field);
         // A browser can pass through Connecting or Failed after Choose. Keep
         // keyboard input local until the verified remote PTY is attached.
         let can_send_keys = prompt_id.is_none()
@@ -3696,7 +3699,11 @@ impl TerminalApp {
             );
             self.keyboard.watch_file_drawer(None);
             self.keyboard
-                .watch_search_field(self.health.inventory_filter(self));
+                .watch_search_field(if let Some(panel) = &self.saved_file_comparison {
+                    panel.keyboard_field()
+                } else {
+                    self.health.inventory_filter(self)
+                });
         }
         self.keyboard
             .set_profile_editor(self.active_profile_editor());
@@ -7954,6 +7961,9 @@ impl Component for TerminalApp {
                 }
                 Shortcut::SubmitHealthLog(id, navigation) => {
                     self.submit_health_log(id, navigation, context)
+                }
+                Shortcut::StepFileChanges(id, forward) => {
+                    self.step_file_changes(id, forward, context)
                 }
                 Shortcut::StepFilePreview(pane, generation, serial, forward) => self.file_action(
                     FileAction::MovePreviewMatch(pane, generation, serial, forward),

@@ -535,7 +535,7 @@ impl From<PreviewKind> for DocumentRequest {
     }
 }
 
-fn next_window_reference_id() -> u64 {
+fn next_comparison_id() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT_REFERENCE: AtomicU64 = AtomicU64::new(1);
     NEXT_REFERENCE.fetch_add(1, Ordering::Relaxed)
@@ -1500,6 +1500,12 @@ fn dialog_filename(remote: &str) -> &str {
 
 impl FileDrawer {
     pub(super) fn keyboard_search(&self, pane: u64) -> Option<SearchField> {
+        if let Some(field) = self
+            .preview_change_field()
+            .or_else(|| self.folder_change_field())
+        {
+            return Some(field);
+        }
         if let Some(serial) = self.log_preview_serial() {
             return Some(SearchField::FileLog(pane, self.generation, serial));
         }

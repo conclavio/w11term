@@ -82,7 +82,7 @@ impl FileDrawer {
         let changed = session.ssh_connection_changes();
         let live = session.ssh_connection_at(self.generation)?;
         Some(Arc::new(WindowFolderReference {
-            id: next_window_reference_id(),
+            id: next_comparison_id(),
             inventory: inventory.clone(),
             peer: BookmarkPeer::from_connection(&live),
             input: session.input.downgrade(),

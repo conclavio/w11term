@@ -134,6 +134,35 @@ impl Drop for Preview {
 }
 
 impl FileDrawer {
+    pub(in crate::app::file_drawer) fn folder_change_field(&self) -> Option<SearchField> {
+        let preview = self.folder_report.as_ref()?.verification.text.as_ref()?;
+        preview
+            .result
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .keyboard_field(&preview.state)
+    }
+
+    pub(in crate::app::file_drawer) fn folder_change_key(
+        &self,
+        pane: u64,
+        id: u64,
+        forward: bool,
+    ) -> Option<FileAction> {
+        let panel = self.folder_report.as_ref()?;
+        let preview = panel.verification.text.as_ref()?;
+        Some(FileAction::FolderReport(
+            pane,
+            self.generation,
+            panel.serial,
+            super::Action::Text(Action::Inspect(
+                preview.ticket.clone(),
+                comparison_view::Action::Step(id, forward),
+            )),
+        ))
+    }
+
     pub(in crate::app::file_drawer) fn prepare_compared_text(
         &mut self,
         pane: u64,

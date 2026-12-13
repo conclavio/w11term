@@ -5769,6 +5769,8 @@ async fn native_sftp_window_reference_compares_two_ssh_panes() {
     }
     let before_wire = before_root.path().join("transfer-trace");
     let after_wire = after_root.path().join("transfer-trace");
+    let keyboard = after_root.path().join("keyboard-input.bin");
+    fs::write(&keyboard, []).unwrap();
     fs::write(&before_wire, []).unwrap();
     fs::write(&after_wire, []).unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -5789,6 +5791,10 @@ async fn native_sftp_window_reference_compares_two_ssh_panes() {
         fs::write(state.path().join(name), path.to_str().unwrap()).unwrap();
     }
     drive_gui("sftp-window-reference-ui.ps1", state.path());
+    assert!(
+        fs::read(&keyboard).unwrap().is_empty(),
+        "comparison input reached the remote shell"
+    );
     assert_eq!(fs::read(after_file).unwrap(), current.as_bytes());
     for (path, reads, alternate_reads) in [(before_wire, 1, 0), (after_wire, 4, 3)] {
         let trace = fs::read_to_string(path).unwrap();

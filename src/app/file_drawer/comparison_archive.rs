@@ -43,6 +43,10 @@ impl Review {
         );
     }
 
+    pub(super) fn keyboard_field(&self, state: &comparison_view::State) -> Option<SearchField> {
+        state.keyboard_field(&self.difference)
+    }
+
     pub(super) fn contents(
         &self,
         identical: &str,
@@ -117,6 +121,14 @@ pub(in crate::app) struct Panel {
 }
 
 impl Panel {
+    pub(in crate::app) fn keyboard_field(&self) -> Option<SearchField> {
+        self.review
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .keyboard_field(&self.state)
+    }
+
     pub(in crate::app) fn dialog(&self, context: &ViewContext<TerminalApp>) -> Option<View> {
         let body = match self.review.as_ref()? {
             Ok(review) => review.view(self, context),
@@ -142,6 +154,40 @@ impl Panel {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn step_file_changes(
+        &mut self,
+        id: u64,
+        forward: bool,
+        context: &ComponentContext<Self>,
+    ) {
+        let expected = Some(SearchField::FileChanges(id));
+        if let Some(panel) = &self.saved_file_comparison {
+            if panel.keyboard_field() == expected {
+                let action = Action::Inspect(
+                    panel.ticket.clone(),
+                    comparison_view::Action::Step(id, forward),
+                );
+                self.saved_file_comparison_action(action, context);
+            }
+            return;
+        }
+        if let Some(AppTab {
+            page: Page::Terminal(tab),
+            ..
+        }) = self.tabs.active()
+            && tab.files.keyboard_search(tab.session.pane_id) == expected
+            && let Some(action) = tab
+                .files
+                .preview_change_key(tab.session.pane_id, id, forward)
+                .or_else(|| {
+                    tab.files
+                        .folder_change_key(tab.session.pane_id, id, forward)
+                })
+        {
+            self.file_action(action, context);
+        }
+    }
+
     pub(in crate::app) fn saved_file_comparison_action(
         &mut self,
         action: Action,
@@ -184,6 +230,7 @@ impl TerminalApp {
                     && Arc::ptr_eq(&panel.ticket, &ticket)
                 {
                     panel.review = result.transpose();
+                    self.keyboard.watch_search_field(panel.keyboard_field());
                     if panel.review.is_none() {
                         self.close_saved_file_comparison();
                     }
@@ -260,6 +307,7 @@ impl TerminalApp {
 
     fn close_saved_file_comparison(&mut self) {
         self.saved_file_comparison = None;
+        self.keyboard.watch_search_field(None);
         self.keyboard.set_modal(false);
         if let Some(id) = self.tabs.active_id() {
             self.connection_ui(id);
