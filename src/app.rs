@@ -6747,6 +6747,9 @@ impl Component for TerminalApp {
                 if let Some(message) = self.pane_text.finish(revision, result) {
                     self.export.status = Some(message);
                 }
+                // The native file dialog can close before its worker posts
+                // completion. A reopened palette must also recover on cancel.
+                self.refresh_open_commands();
             }
             Message::SavedFolderComparison(action) => {
                 self.saved_folder_comparison_action(action, context)

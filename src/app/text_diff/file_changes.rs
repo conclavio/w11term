@@ -2,12 +2,14 @@ use super::{Change, ChangedSections, Edit, LineFormat, MAX_CHANGED_LINES, file_l
 
 /// Consecutive edits on one side share a run. A wholesale replacement of
 /// two large files needs just two runs, even for hundreds of thousands of lines.
+#[derive(PartialEq, Eq)]
 struct Run {
     edit: Edit,
     line: usize,
     len: usize,
 }
 
+#[derive(PartialEq, Eq)]
 pub(in crate::app) struct FileChanges {
     runs: Vec<Run>,
     total: usize,
@@ -16,7 +18,18 @@ pub(in crate::app) struct FileChanges {
 
 impl FileChanges {
     pub(in crate::app) fn compare(before: &str, after: &str) -> Self {
-        let sections = ChangedSections::new(before, after, LineFormat::File);
+        Self::from_sections(ChangedSections::new(before, after, LineFormat::File))
+    }
+
+    pub(in crate::app) fn ignoring_line_endings(before: &str, after: &str) -> Self {
+        Self::from_sections(ChangedSections::new(
+            before,
+            after,
+            LineFormat::PaneWithoutEndings,
+        ))
+    }
+
+    fn from_sections(sections: ChangedSections<'_>) -> Self {
         let mut changes = Self {
             runs: Vec::new(),
             total: 0,
@@ -203,6 +216,25 @@ impl ChangePosition {
 mod tests {
     use super::*;
     use crate::app::text_diff::Difference;
+
+    #[test]
+    fn pane_line_matching_preserves_blank_rows_bom_spaces_and_original_numbers() {
+        let before = "α\r\nnext\rthird\nlast\n";
+        let after = "α\nnext\nthird\r\nlast";
+        assert!(!FileChanges::compare(before, after).is_empty());
+        assert!(FileChanges::ignoring_line_endings(before, after).is_empty());
+        for changed in ["\u{feff}α", "α ", "α\n\n"] {
+            assert!(!FileChanges::ignoring_line_endings("α", changed).is_empty());
+        }
+        let inserted = "α\nextra\nnext\nthird\r\nlast";
+        let changes = FileChanges::ignoring_line_endings(before, inserted);
+        assert_eq!(changes.len(), 1);
+        let line = &changes.lines(before, inserted, ChangePosition::FIRST)[0];
+        assert_eq!(
+            (line.edit, line.line, line.text.as_str()),
+            (Edit::Added, 2, "extra [LF]")
+        );
+    }
 
     #[test]
     fn filter_reads_original_changed_text_across_pages_and_skips_rendering_and_context() {

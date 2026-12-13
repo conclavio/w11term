@@ -139,6 +139,39 @@ try {
             (Find-Element "Reference$($dot)File$($dot)known good.txt")
     }
     Click 'Close comparison'
+    $unix = Join-Path $State 'unix.txt'
+    $lf = $data.after.text.Replace("`r`n","`n") + "`n"
+    [IO.File]::WriteAllText($unix, $lf, [Text.UTF8Encoding]::new($false))
+    Choose-ReferenceFile $unix
+    $null = Wait-Until 'LF transcript loaded' { Find-Element "Pane text reference set$($dot)File$($dot)unix.txt" }
+    Run-Palette $compare
+    $toggle = Wait-CheckBox 'Ignore line endings' Off
+    $null = Wait-Until 'exact differences by default' { Find-Element 'Text differences' }
+    $toggle.Toggle()
+    $match = 'The captured text matches when line endings are ignored.'
+    $null = Wait-Until 'the Linux and Windows output matches' { Find-Element $match }
+    $normalized = Join-Path $State 'line changes.txt'
+    Click "Save full differences$ellipsis"
+    Save-Comparison 'Save pane comparison as text' $normalized
+    $text = [IO.File]::ReadAllText($normalized)
+    if (!$text.Contains('Line endings ignored') -or !$text.Contains($match)) {
+        throw 'The text report lost the selected comparison mode'
+    }
+    $unchanged = Join-Path $State 'exact.w11diff'
+    Click "Save reopenable comparison$ellipsis"
+    Save-Comparison 'Save reopenable file comparison' $unchanged
+    $raw = [IO.File]::ReadAllText($unchanged) | ConvertFrom-Json
+    if ($raw.before.text -cne $lf -or $raw.after.text -cne $data.after.text) { throw 'The archive lost original endings' }
+    (Wait-CheckBox 'Ignore line endings' On).Toggle()
+    $null = Wait-Until 'restore exact differences' { (Find-Element 'Text differences') -and !(Find-Element $match) }
+    Click 'Close comparison'
+    Run-PaletteAfterDialog "Open saved file comparison$ellipsis"
+    $dialog = Wait-OwnedDialog 'Open saved file comparison'
+    Enter-OpenDialogPath $dialog $unchanged
+    $null = Wait-Until 'reopen the original snapshots' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-CheckBox 'Ignore line endings' Off
+    $null = Wait-Until 'reopened archive starts in exact mode' { Find-Element 'Text differences' }
+    Click 'Close comparison'
     Run-PaletteAfterDialog 'Clear pane text reference'
     if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Comparison wrote to the clipboard' }
 } catch {

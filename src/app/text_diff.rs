@@ -17,6 +17,7 @@ const MAX_LINE_BYTES: usize = 2048;
 enum LineFormat {
     Output,
     File,
+    PaneWithoutEndings,
 }
 
 // Share file numbering with context navigation, including old-style CR breaks.
@@ -48,14 +49,23 @@ impl LineFormat {
     fn lines(self, text: &str) -> Vec<&str> {
         match self {
             Self::Output => text.split_inclusive('\n').collect(),
-            Self::File => file_lines(text).collect(),
+            Self::File | Self::PaneWithoutEndings => file_lines(text).collect(),
+        }
+    }
+
+    // Only strip the separator for matching. Keep each source slice intact
+    // for line numbering, context navigation and the full text report.
+    fn key(self, line: &str) -> &str {
+        match self {
+            Self::PaneWithoutEndings => line.trim_end_matches(['\r', '\n']),
+            _ => line,
         }
     }
 
     fn describe(self, line: usize, text: &str) -> (&str, &'static str, &'static str) {
         let (mut text, mut ending) = line_parts(text);
         let mut bom = "";
-        if matches!(self, Self::File) {
+        if matches!(self, Self::File | Self::PaneWithoutEndings) {
             if ending.is_empty() {
                 ending = " [CRLF]";
             } else if let Some(body) = text.strip_suffix('\r') {
@@ -106,6 +116,7 @@ struct ChangedSections<'a> {
     before: Vec<&'a str>,
     after: Vec<&'a str>,
     prefix: usize,
+    format: LineFormat,
 }
 
 impl<'a> ChangedSections<'a> {
@@ -115,13 +126,13 @@ impl<'a> ChangedSections<'a> {
         let prefix = before
             .iter()
             .zip(&after)
-            .take_while(|(a, b)| a == b)
+            .take_while(|(a, b)| format.key(a) == format.key(b))
             .count();
         let suffix = before[prefix..]
             .iter()
             .rev()
             .zip(after[prefix..].iter().rev())
-            .take_while(|(a, b)| a == b)
+            .take_while(|(a, b)| format.key(a) == format.key(b))
             .count();
         before.truncate(before.len() - suffix);
         after.truncate(after.len() - suffix);
@@ -129,6 +140,7 @@ impl<'a> ChangedSections<'a> {
             before,
             after,
             prefix,
+            format,
         }
     }
 
@@ -159,7 +171,7 @@ impl<'a> ChangedSections<'a> {
                 .iter()
                 .map(|&line| {
                     let next = ids.len();
-                    *ids.entry(line).or_insert(next)
+                    *ids.entry(self.format.key(line)).or_insert(next)
                 })
                 .collect::<Vec<_>>()
         };
@@ -343,6 +355,23 @@ pub(super) fn write_file_changes(file: impl Write, before: &str, after: &str) ->
         "The file snapshots are identical.",
         LineFormat::File,
     )
+}
+
+pub(super) fn write_pane_changes(
+    file: impl Write,
+    before: &str,
+    after: &str,
+    ignore_endings: bool,
+) -> io::Result<()> {
+    let (message, format) = if ignore_endings {
+        (
+            "The captured text matches when line endings are ignored.",
+            LineFormat::PaneWithoutEndings,
+        )
+    } else {
+        ("The captured text is identical.", LineFormat::File)
+    };
+    write_changes_with(file, before, after, message, format)
 }
 
 fn write_changes_with(

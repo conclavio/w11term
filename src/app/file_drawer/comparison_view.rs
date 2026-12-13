@@ -17,6 +17,7 @@ struct Filter {
 
 pub(super) struct State {
     pub(super) position: ChangePosition,
+    pub(super) ignore_endings: bool,
     id: u64,
     revision: u64,
     filter: Option<Filter>,
@@ -26,6 +27,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             position: ChangePosition::FIRST,
+            ignore_endings: false,
             id: next_comparison_id(),
             revision: 0,
             filter: None,
@@ -92,6 +94,7 @@ impl State {
     pub(super) fn refreshed(&mut self, all: &FileChanges, before: &str, after: &str) {
         let old = self.filter.take();
         self.id = next_comparison_id();
+        self.revision = self.revision.wrapping_add(1);
         self.position = ChangePosition::FIRST;
         if let Some(old) = old
             && !all.is_empty()

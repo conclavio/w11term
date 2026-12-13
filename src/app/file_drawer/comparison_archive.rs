@@ -8,6 +8,7 @@ pub enum Action {
     Open,
     Loaded(Arc<()>, Result<Option<Arc<Review>>, String>),
     Inspect(Arc<()>, comparison_view::Action),
+    IgnoreEndings(Arc<()>, bool),
     Pin(Arc<()>, Side),
     Export(Arc<()>, comparison_export::Format),
     Exported(Arc<()>, Result<Option<PathBuf>, String>),
@@ -17,6 +18,7 @@ pub enum Action {
 pub struct Review {
     pub(super) archive: ComparisonArchive,
     difference: FileChanges,
+    without_endings: Option<FileChanges>,
 }
 
 impl Review {
@@ -26,10 +28,23 @@ impl Review {
 
     pub(super) fn new(archive: ComparisonArchive) -> Arc<Self> {
         let difference = FileChanges::compare(archive.before().1, archive.after().1);
+        // Build both indices on the reader thread. Only offer a switch when
+        // it changes the alignment or the set of changed lines.
+        let without_endings = (archive.is_pane_text() && !difference.is_empty())
+            .then(|| FileChanges::ignoring_line_endings(archive.before().1, archive.after().1))
+            .filter(|changes| *changes != difference);
         Arc::new(Self {
             archive,
             difference,
+            without_endings,
         })
+    }
+
+    fn changes(&self, state: &comparison_view::State) -> &FileChanges {
+        self.without_endings
+            .as_ref()
+            .filter(|_| state.ignore_endings)
+            .unwrap_or(&self.difference)
     }
 
     pub(super) fn inspect(
@@ -39,14 +54,14 @@ impl Review {
     ) {
         state.update(
             action,
-            &self.difference,
+            self.changes(state),
             self.archive.before().1,
             self.archive.after().1,
         );
     }
 
     pub(super) fn keyboard_field(&self, state: &comparison_view::State) -> Option<SearchField> {
-        state.keyboard_field(&self.difference)
+        state.keyboard_field(self.changes(state))
     }
 
     pub(super) fn contents(
@@ -116,7 +131,8 @@ impl Review {
             source(self.archive.before().0, Side::First),
             source(self.archive.after().0, Side::Second),
         ));
-        if self.difference.is_empty() {
+        let difference = self.changes(state);
+        if difference.is_empty() {
             return StackPanel::new()
                 .spacing(6.0)
                 .children((sources, label(identical)));
@@ -125,7 +141,7 @@ impl Review {
             before: self.archive.before().1,
             after: self.archive.after().1,
             labels: ("Removed", "Added"),
-            difference: &self.difference,
+            difference,
             wrap: true,
         }
         .changes(state, inspect, context);
@@ -145,9 +161,28 @@ impl Review {
                 }))
                 .content(label)
         };
+        let mode_ticket = ticket.clone();
+        let mode = if self.without_endings.is_some() {
+            CheckBox::new()
+                .automation_name("Ignore line endings")
+                .is_enabled(!panel.saving)
+                .is_checked(panel.state.ignore_endings)
+                .on_is_checked_changed(context.callback(move |checked| {
+                    Message::SavedFileComparison(Action::IgnoreEndings(
+                        mode_ticket.clone(),
+                        checked,
+                    ))
+                }))
+                .content("Ignore line endings")
+        } else {
+            View::empty()
+        };
         StackPanel::new().spacing(6.0).children((
+            mode,
             self.contents(
-                if self.archive.is_pane_text() {
+                if panel.state.ignore_endings {
+                    "The captured text matches when line endings are ignored."
+                } else if self.archive.is_pane_text() {
                     "The captured text is identical."
                 } else {
                     "The captured files are identical."
@@ -377,6 +412,23 @@ impl TerminalApp {
                     review.inspect(&mut panel.state, action);
                 }
             }
+            Action::IgnoreEndings(ticket, enabled) => {
+                if let Some(panel) = self.saved_file_comparison.as_mut()
+                    && Arc::ptr_eq(&panel.ticket, &ticket)
+                    && !panel.saving
+                    && let Some(Ok(review)) = &panel.review
+                    && review.without_endings.is_some()
+                    && enabled != panel.state.ignore_endings
+                {
+                    panel.state.ignore_endings = enabled;
+                    panel.state.refreshed(
+                        review.changes(&panel.state),
+                        review.archive.before().1,
+                        review.archive.after().1,
+                    );
+                    self.keyboard.watch_search_field(panel.keyboard_field());
+                }
+            }
             Action::Pin(ticket, side) => {
                 if let Some(panel) = self.saved_file_comparison.as_mut()
                     && Arc::ptr_eq(&panel.ticket, &ticket)
@@ -409,6 +461,7 @@ impl TerminalApp {
                     return;
                 };
                 panel.saving = true;
+                let ignore_endings = panel.state.ignore_endings;
                 panel.status = Some("Saving the comparison…".into());
                 let owner = crate::input::window().map(|window| window.0 as usize);
                 let ready = move |result| {
@@ -420,7 +473,12 @@ impl TerminalApp {
                         let result = owner
                             .context("The window is unavailable")
                             .and_then(|owner| {
-                                comparison_export::save_review(owner, format, &review.archive)
+                                comparison_export::save_review(
+                                    owner,
+                                    format,
+                                    &review.archive,
+                                    ignore_endings,
+                                )
                             });
                         ready(result.map_err(|error| format!("{error:#}")))
                     },
