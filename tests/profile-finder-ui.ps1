@@ -110,6 +110,15 @@ try {
 
     $field = Open-ProfileFinder
     $null = Wait-Until 'the initial profile list is paged' { Find-Element 'Next profiles' $button }
+    $field.GetCurrentPattern($value).SetValue('type:ssh auth:none !has:jump ^fleet 01$')
+    $null = Wait-Until 'a keyless destination matches the profile type and the name together' {
+        (Find-Element "Fleet 01${dot}ops@fleet-01.invalid:22    Keyless" $button -Visible) -and
+            !(Find-Element $north $button)
+    }
+    $field.GetCurrentPattern($value).SetValue('type:local auth:none')
+    $null = Wait-Until 'local profiles cannot be matched as keyless SSH logins' {
+        Find-Element 'No matching profiles'
+    }
     $field.GetCurrentPattern($value).SetValue('no matches here')
     $null = Wait-Until 'profile search has an empty state' { Find-Element 'No matching profiles' }
     Press-Key 27
@@ -172,7 +181,7 @@ try {
 
     Run-Palette $findProfile
     $field = Wait-PickerEditor 'Search profiles' 'the palette profile finder'
-    $query = '^palette PLPSH !fleet local'
+    $query = '^palette PLPSH !fleet type:local'
     $field.GetCurrentPattern($value).SetValue($query)
     Press-Key 0x70
     $null = Wait-Until 'profile syntax help retains the current fuzzy result' {
@@ -308,7 +317,11 @@ try {
         (Find-Element 'Edit local profile Palette PowerShell' $button) -and
             !(Find-Element 'Edit profile Fleet North' $button)
     }
-    $profileQuery = "fltnrth ^test@127.0.0.1 :$port" + '$ !local'
+    $filter.GetCurrentPattern($value).SetValue('type:ssh auth:none !has:jump ^fleet 01$')
+    $null = Wait-Until 'Settings uses the same SSH constraints as the picker' {
+        (Find-Element 'Edit profile Fleet 01' $button) -and !(Find-Element 'Edit profile Fleet North' $button)
+    }
+    $profileQuery = "fltnrth ^test@127.0.0.1 :$port" + '$ !local type:ssh !is:pinned'
     $filter.GetCurrentPattern($value).SetValue($profileQuery)
     $null = Wait-Until 'the compound profile query finds only Fleet North' {
         (Find-Element 'Edit profile Fleet North' $button) -and

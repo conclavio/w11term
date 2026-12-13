@@ -5,7 +5,9 @@ use std::{cmp::Reverse, ops::Range};
 
 mod alert;
 mod fuzzy;
+mod profile;
 mod tab;
+pub use profile::ProfileState;
 pub use tab::TabState;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -14,6 +16,7 @@ enum Syntax {
     Runs,
     Tabs,
     Alerts,
+    Profiles,
 }
 
 #[derive(Clone, Copy)]
@@ -21,6 +24,7 @@ enum Subject<'a> {
     Run(u64),
     Tab(TabState),
     Alert(&'a crate::events::Notice),
+    Profile(ProfileState<'a>),
 }
 
 type Rank = (usize, Reverse<i64>);
@@ -63,6 +67,7 @@ enum MatchMode {
     RunId(u64),
     Tab(tab::Filter),
     Alert(alert::Filter),
+    Profile(profile::Filter),
 }
 
 #[derive(Clone, Copy)]
@@ -274,13 +279,21 @@ impl Query {
         &self,
         fields: [(&str, bool); N],
     ) -> [Vec<Range<usize>>; N] {
+        self.highlight_scoped_fields(fields, None)
+    }
+
+    fn highlight_scoped_fields<const N: usize>(
+        &self,
+        fields: [(&str, bool); N],
+        subject: Option<Subject<'_>>,
+    ) -> [Vec<Range<usize>>; N] {
         let mut ranges = [const { Vec::new() }; N];
         let folded = fields.map(|(text, _)| text.to_lowercase());
         let mut fields = std::array::from_fn::<_, N, _>(|index| {
             let (text, abbreviate) = fields[index];
             Field::new(text, &folded[index], abbreviate)
         });
-        let result = self.match_fields(&mut fields, Some(&mut ranges), None);
+        let result = self.match_fields(&mut fields, Some(&mut ranges), subject);
         if result.is_some() {
             ranges
         } else {
@@ -363,7 +376,7 @@ impl Term {
                 excluded,
             };
         }
-        if matches!(syntax, Syntax::Tabs | Syntax::Alerts)
+        if matches!(syntax, Syntax::Tabs | Syntax::Alerts | Syntax::Profiles)
             && token.contains(&(':', false))
             && !token.iter().any(|(_, escaped)| *escaped)
         {
@@ -371,6 +384,7 @@ impl Term {
             let mode = match syntax {
                 Syntax::Tabs => tab::Filter::parse(&text).map(MatchMode::Tab),
                 Syntax::Alerts => alert::Filter::parse(&text).map(MatchMode::Alert),
+                Syntax::Profiles => profile::Filter::parse(&text).map(MatchMode::Profile),
                 _ => None,
             };
             if let Some(mode) = mode {
@@ -430,6 +444,11 @@ impl Term {
                 != self.excluded)
                 .then_some(Match::Constraint);
         }
+        if let MatchMode::Profile(filter) = self.mode {
+            return (matches!(subject, Some(Subject::Profile(state)) if filter.matches(state))
+                != self.excluded)
+                .then_some(Match::Constraint);
+        }
         if let MatchMode::Alert(filter) = self.mode {
             return (matches!(subject,Some(Subject::Alert(row)) if filter.matches(row))
                 != self.excluded)
@@ -467,7 +486,7 @@ impl MatchMode {
             Self::Prefix => field.starts_with(text).then_some(0),
             Self::Suffix => field.strip_suffix(text).map(str::len),
             Self::Whole => (field == text).then_some(0),
-            Self::RunId(_) | Self::Tab(_) | Self::Alert(_) => None,
+            Self::RunId(_) | Self::Tab(_) | Self::Alert(_) | Self::Profile(_) => None,
             Self::Word => field.match_indices(text).find_map(|(start, matched)| {
                 let end = start + matched.len();
                 let word = |c: char| c.is_alphanumeric() || c == '_';

@@ -756,7 +756,7 @@ pub(super) fn profile_search_rows(
     query: &str,
     login: Option<&profile_query::Login>,
 ) -> Vec<Row> {
-    let pattern = query::Query::names_and_details(query);
+    let pattern = query::Query::profiles(query);
     let query = query.trim().to_lowercase();
     let mut matches = Vec::new();
     for name in &catalog.profile_order {
@@ -772,13 +772,14 @@ pub(super) fn profile_search_rows(
         }
         let details = endpoint.as_deref().unwrap_or("Local");
         let folded_name = name.to_lowercase();
-        if let Some(rank) = pattern.rank(name, &folded_name, &details.to_lowercase()) {
+        let state = query::ProfileState::new(catalog, name);
+        if let Some(rank) = pattern.rank_profile(state, name, details) {
             matches.push((
                 (rank, folded_name != query, !folded_name.starts_with(&query)),
                 Row {
                     label: format!("{name}{PROFILE_SEPARATOR}{details}"),
                     id: CommandId::LaunchProfile(destination, name.clone(), endpoint),
-                    chord: String::new(),
+                    chord: pattern.profile_labels(state).join(" · "),
                     enabled: true,
                 },
             ));
@@ -2496,10 +2497,10 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
             "Profile search syntax",
             [
                 "F4 finds open panes. Ctrl+Shift+C copies the SSH address. Ctrl+Enter edits.",
-                "'fleet matches a literal substring. 'north' matches a whole word.",
-                "^fleet matches the start of a name. :2222$ matches the end of an SSH address.",
-                "!staging excludes a term. north | west matches either term.",
-                r"Use \ to escape a space or operator, as in ^fleet\ north$.",
+                "Use type:ssh or type:local, is:pinned, is:startup, has:jump or color:blue.",
+                "Try auth:key, auth:agent, auth:certificate, auth:password, auth:vault, auth:interactive or auth:none.",
+                "^fleet :2222$ !staging matches Fleet names on port 2222 and excludes staging.",
+                "north | west matches either term. 'is:pinned searches for those literal words.",
             ],
         ),
         Search::Tabs => (
@@ -3237,8 +3238,8 @@ pub(super) fn view(
         Search::Window | Search::TitleBar | Search::TabPosition(_) | Search::SavedCommands(_) => {
             Some(query::Query::new(query))
         }
-        Search::Profiles(_)
-        | Search::RecentAddresses
+        Search::Profiles(_) => Some(query::Query::profiles(query)),
+        Search::RecentAddresses
         | Search::Bookmarks(..)
         | Search::SftpFolders(..)
         | Search::SavedSftpSearches(_)
@@ -3300,8 +3301,11 @@ pub(super) fn view(
         let [label_highlights, chord_highlights] =
             pattern.as_ref().map_or_else(Default::default, |query| {
                 if let CommandId::LaunchProfile(_, name, endpoint) = &row.id {
-                    let [mut label, details] =
-                        query.highlights(name, endpoint.as_deref().unwrap_or("Local"));
+                    let [mut label, details] = query.profile_highlights(
+                        query::ProfileState::new(&app.catalog, name),
+                        name,
+                        endpoint.as_deref().unwrap_or("Local"),
+                    );
                     let offset = name.len() + PROFILE_SEPARATOR.len();
                     label.extend(
                         details
@@ -3398,18 +3402,20 @@ pub(super) fn view(
         } else {
             button.content(
                 Grid::new()
-                    .columns(if split_details {
-                        [GridLength::Star(3.0), GridLength::Star(2.0)]
-                    } else {
-                        [GridLength::STAR, GridLength::Auto]
-                    })
+                    .columns(
+                        if split_details || mode.is_profiles() && !row.chord.is_empty() {
+                            [GridLength::Star(3.0), GridLength::Star(2.0)]
+                        } else {
+                            [GridLength::STAR, GridLength::Auto]
+                        },
+                    )
                     .children((
                         highlight::caption(&row.label, label_highlights, 0, trimming),
                         highlight::caption(
                             &row.chord,
                             chord_highlights,
                             1,
-                            if split_details {
+                            if split_details || mode.is_profiles() {
                                 TextTrimming::CharacterEllipsis
                             } else {
                                 TextTrimming::None

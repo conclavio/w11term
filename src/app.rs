@@ -3259,18 +3259,15 @@ impl TerminalApp {
                 ),
             ));
         }
-        let query = command_palette::query::Query::names_and_details(&self.profile_filter);
+        let query = command_palette::query::Query::profiles(&self.profile_filter);
         let has_filter = !query.is_empty();
         let mut rows = Vec::with_capacity(order.len());
         for (index, name) in order.iter().enumerate() {
             let ssh = self.catalog.profiles.get(name);
             let endpoint = ssh.map(profile_query::address);
             let details = endpoint.as_deref().unwrap_or("Local");
-            if has_filter
-                && query
-                    .rank(name, &name.to_lowercase(), &details.to_lowercase())
-                    .is_none()
-            {
+            let state = command_palette::query::ProfileState::new(&self.catalog, name);
+            if has_filter && query.rank_profile(state, name, details).is_none() {
                 continue;
             }
             let edit_name = name.clone();
@@ -3311,7 +3308,11 @@ impl TerminalApp {
                 )
                 .content(FontIcon::new().glyph(pin_glyph))
                 .tooltip_with(title_tools::below(pin_action));
-            let label = format!("{name} · {details}");
+            let mut label = format!("{name} · {details}");
+            for tag in query.profile_labels(state) {
+                label.push_str(" · ");
+                label.push_str(tag);
+            }
             rows.push(KeyedView::new(
                 name.clone(),
                 Grid::new()

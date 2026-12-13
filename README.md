@@ -259,6 +259,10 @@ Under **Settings → Interaction → Title bar tools**, **Automatic** adjusts th
 
 Choose **+ → Find profile…** to search launchable profiles by name or SSH address, including the username and port. Profile names accept abbreviations, and the profile pickers for tabs, windows, and splits support the command palette's search operators. For example, `^fleet :2222$ !staging` finds Fleet profiles at port 2222 and excludes staging. Press **F1** or choose **?** for syntax help. Press Enter to open the selected profile in a new tab or Escape to return without opening anything. Local shell profiles appear alongside SSH profiles. **Find profile…** is also available in the command palette.
 
+In **Find profile** and **Settings → Profiles**, use `type:ssh`, `type:local`, `is:pinned`, `is:startup`, `has:jump` or `color:blue` to narrow the list. For example, `type:ssh !has:jump color:none` finds direct SSH profiles without a tab color.
+
+Filter the destination’s saved login method with `auth:key` (key file), `auth:agent`, `auth:certificate`, `auth:password`, `auth:vault`, `auth:interactive` or `auth:none`. Certificates also match their key file or agent. Try `auth:agent | auth:key has:jump` to find logins through a jump host. Prefix a filter with a single quote to search for its literal text.
+
 Type an abbreviation such as `fltnrth` for **Fleet North**, or combine it with an address term such as `fltnrth 6792`. Literal matches appear first. The same search works when opening a profile in a new window or split.
 
 Run **Find profiles for this SSH address…** from the command palette in an SSH pane, Quick Connect or the SSH profile editor to check for existing profiles before creating another. Only profiles with the same username, host and port appear. Clearing the filter keeps that restriction. **Ctrl+Enter** edits a match, **Enter** opens it with its saved settings, and **Esc** returns to your original pane or draft. Assign a shortcut in **Settings → Keyboard** (`find_matching_ssh_profiles`, unbound by default).
