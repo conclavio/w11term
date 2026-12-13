@@ -1973,15 +1973,8 @@ impl TerminalApp {
                 directory_split::shared_message(destination, target)
             }
             CommandId::OpenExplorer(target) => directory_split::explorer_message(target.as_ref()),
-            CommandId::SaveFolderShortcut(target) => {
-                if let Some((name, path)) = target
-                    .as_ref()
-                    .and_then(|origin| self.shortcut_folder(origin))
-                {
-                    self.save_profile_shortcut(name.into(), Some(path.into()), ctx);
-                }
-                return;
-            }
+            CommandId::SaveFolderShortcut(Some(origin)) => Message::SaveFolderShortcut(origin),
+            CommandId::SaveFolderShortcut(None) => return,
             CommandId::CopyCurrentDirectory(target) => {
                 directory_split::copy_message(target.as_ref())
             }

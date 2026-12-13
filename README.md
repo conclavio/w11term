@@ -1127,6 +1127,8 @@ From a connected SSH profile, choose **Find SFTP bookmark…** in the command pa
 
 On a direct SSH shell, **Open shell here** opens a right-hand split in the directory displayed by the SFTP drawer. You can browse to a folder or reopen a bookmark even when the running shell does not report its working directory. The new shell reuses the authenticated SSH connection, and the original pane keeps its running program and file selection. The server must allow SSH exec and expose the selected path to the shell.
 
+For other layouts, choose **More folder actions → Shell in this folder** and select **New tab**, **Split right** or **Split below**. Each uses the current login and the folder shown in the drawer. When the login matches a saved profile, **Save Windows shortcut…** in the same submenu creates a `.lnk` for that folder. Opening the link starts a fresh SSH login.
+
 Check **Follow shell directory** under **File options** to track later directory changes from that shell. The drawer waits for active transfers and file pickers to finish, then reads the latest reported directory when visible. It ignores invalid and foreign-host reports. Opening a folder manually or revealing a file turns following off for that pane.
 
 **Replace existing files** starts off. Downloads publish the local destination after the transfer completes. An interrupted upload can leave a partial file on the server, and the drawer reports that outcome. A new SSH connection clears the previous directory and overwrite choice.

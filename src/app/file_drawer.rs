@@ -368,6 +368,7 @@ pub(super) struct FileDrawer {
 struct CachedPanel {
     profile: Option<String>,
     shell_ready: bool,
+    shortcut_ready: bool,
     layout: DrawerLayout,
     window_reference: Option<Weak<WindowReference>>,
     window_folder_reference: Option<Weak<WindowFolderReference>>,
@@ -376,6 +377,8 @@ struct CachedPanel {
 
 #[derive(Clone, Copy)]
 struct DrawerViewport<'a> {
+    shell_ready: bool,
+    shortcut_ready: bool,
     layout: DrawerLayout,
     window_reference: Option<&'a Arc<WindowReference>>,
     window_folder_reference: Option<&'a Arc<WindowFolderReference>>,
@@ -2817,11 +2820,12 @@ impl FileDrawer {
         pane: u64,
         ssh: &SshOptions,
         profile: Option<&str>,
-        shell_ready: bool,
         viewport: DrawerViewport<'_>,
         context: &ViewContext<TerminalApp>,
     ) -> View {
         let DrawerViewport {
+            shell_ready,
+            shortcut_ready,
             layout,
             window_reference,
             window_folder_reference,
@@ -2829,6 +2833,7 @@ impl FileDrawer {
         if let Some(cached) = self.cached.borrow().as_ref().filter(|saved| {
             saved.profile.as_deref() == profile
                 && saved.shell_ready == shell_ready
+                && saved.shortcut_ready == shortcut_ready
                 && saved.layout == layout
                 && saved.window_reference.as_ref().map(Weak::as_ptr)
                     == window_reference.map(Arc::as_ptr)
@@ -2841,6 +2846,7 @@ impl FileDrawer {
             *self.cached.borrow_mut() = Some(CachedPanel {
                 profile: profile.map(str::to_owned),
                 shell_ready,
+                shortcut_ready,
                 layout,
                 window_reference: window_reference.map(Arc::downgrade),
                 window_folder_reference: window_folder_reference.map(Arc::downgrade),
@@ -4031,6 +4037,11 @@ impl TerminalApp {
         });
         let shell_ready =
             connection.is_some() && self.drawer_shell_eligible(tab, tab.files.generation);
+        let shortcut_ready = shell_ready
+            && self.can_save_profile_shortcut()
+            && self
+                .ssh_shortcut_profile(tab, tab.files.generation)
+                .is_some();
         let layout = DrawerLayout::for_window(self.workspace_width(), self.window_height);
         tab.files.publish_search_focus(tab.session.pane_id, context);
         Grid::new()
@@ -4046,8 +4057,9 @@ impl TerminalApp {
                             tab.session.pane_id,
                             ssh,
                             bookmark_profile,
-                            shell_ready,
                             DrawerViewport {
+                                shell_ready,
+                                shortcut_ready,
                                 layout,
                                 window_reference: self.window_file_reference.as_ref(),
                                 window_folder_reference: self.window_folder_reference.as_ref(),

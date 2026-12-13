@@ -1756,6 +1756,7 @@ pub enum Message {
     AccessibleSelection(crate::accessibility::SelectionRequest),
     SplitPane(Axis, Option<String>),
     OpenInDirectory(directory_split::Destination, directory_split::Origin),
+    SaveFolderShortcut(directory_split::Origin),
     OpenOnSshConnection(
         directory_split::Destination,
         directory_split::SharedSshOrigin,
@@ -7926,6 +7927,11 @@ impl Component for TerminalApp {
                 self.open_on_ssh_connection(destination, origin, context);
             }
             Message::OpenExplorer(origin) => self.open_explorer(origin, context),
+            Message::SaveFolderShortcut(origin) => {
+                if let Some((name, path)) = self.shortcut_folder(&origin) {
+                    self.save_profile_shortcut(name.into(), Some(path.into()), context);
+                }
+            }
             Message::CopyCurrentDirectory(origin) => self.copy_current_directory(origin, context),
             Message::DirectoryCopyReady(request, result) => {
                 self.finish_directory_copy(request, result)

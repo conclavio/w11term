@@ -8311,6 +8311,39 @@ async fn native_sftp_opens_a_shell_in_the_bookmarked_directory_on_the_original_t
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens a listed SFTP folder in a tab, both split directions and a Windows shortcut"]
+async fn native_sftp_folder_shell_menu_reuses_the_live_login_until_shortcut_launch() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, channels, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let target = remote.path().join("Pilot's Work");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("listing.txt"), []).unwrap();
+    let exec = remote.path().join("workspace-exec.bin");
+    fs::write(&exec, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("sftp-folder-shell-menu-ui.ps1", &ssh, state.path());
+    assert_eq!(
+        accepted.load(Ordering::Relaxed),
+        2,
+        "the drawer login and the shortcut login"
+    );
+    assert_eq!(
+        channels.load(Ordering::Relaxed),
+        6,
+        "five shells and one SFTP subsystem"
+    );
+    let expected = w11term::workspace::SshStartup::new(&ssh, "/Pilot's Work".into(), String::new())
+        .unwrap()
+        .exec_request();
+    assert_eq!(fs::read_to_string(exec).unwrap(), expected.repeat(4));
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "launches PowerShell and SSH in a one-off folder while preserving the extra tab and saved profiles"]
 async fn native_launch_directory_applies_only_to_the_first_shell() {
     let accepted = Arc::new(AtomicUsize::new(0));

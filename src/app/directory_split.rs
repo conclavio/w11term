@@ -542,6 +542,17 @@ impl TerminalApp {
         tab.split_directory()
     }
 
+    pub(super) fn ssh_shortcut_profile<'a>(
+        &self,
+        tab: &'a LiveTab,
+        generation: u64,
+    ) -> Option<&'a str> {
+        let name = tab.profile_name.as_deref()?;
+        let saved = self.catalog.profiles.get(name)?;
+        let connection = tab.session.ssh_connection_at(generation)?;
+        (!saved.durable && connection.matches(saved, Some(&tab.session.prompts))).then_some(name)
+    }
+
     /// A shortcut starts a new login, so the current folder must still belong
     /// to the offered pane, connection and saved profile.
     pub(super) fn shortcut_folder<'a>(&'a self, origin: &'a Origin) -> Option<(&'a str, &'a str)> {
@@ -549,16 +560,23 @@ impl TerminalApp {
             return None;
         };
         let name = tab.profile_name.as_deref()?;
-        if tab.copyable_directory().as_ref()? != origin {
+        let current = match origin.drawer {
+            Some(DrawerOrigin::Listing(_))
+                if self.drawer_shell_eligible(tab, origin.generation) =>
+            {
+                tab.files.shell_origin(tab.session.pane_id)?
+            }
+            Some(_) => return None,
+            None => tab.copyable_directory()?,
+        };
+        if &current != origin {
             return None;
         }
         match (&tab.source, &origin.directory) {
-            (Source::Ssh(_), Directory::Ssh(path)) => {
-                let saved = self.catalog.profiles.get(name)?;
-                let connection = tab.session.ssh_connection_at(origin.generation)?;
-                (!saved.durable && connection.matches(saved, Some(&tab.session.prompts)))
-                    .then_some((name, path.as_str()))
-            }
+            (Source::Ssh(_), Directory::Ssh(path)) => Some((
+                self.ssh_shortcut_profile(tab, origin.generation)?,
+                path.as_str(),
+            )),
             (Source::Local(shell), Directory::Local(path)) => {
                 let saved = self.catalog.local.get(name)?;
                 (shell.executable == saved.executable && shell.args == saved.args)
