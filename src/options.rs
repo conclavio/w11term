@@ -1879,8 +1879,7 @@ impl Options {
                     && primary_sources == 1
                     && !list_profiles
                     && !benchmark
-                    && extra_profiles.is_empty()
-                    && directory.is_none()),
+                    && extra_profiles.is_empty()),
             "A Windows profile shortcut requires exactly one --profile"
         );
         let explicit_source =
@@ -1972,7 +1971,7 @@ impl Options {
                     !ssh_override,
                     "A Windows profile shortcut cannot override SSH settings"
                 );
-                source.check_profile_shortcut(&name, &key)?;
+                source.check_profile_shortcut(&name, directory.as_deref(), &key)?;
             }
         } else if directory.is_some() && primary_sources == 0 {
             // An Explorer or command-line folder launch must never inherit an

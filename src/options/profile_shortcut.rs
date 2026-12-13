@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 impl Source {
     /// Detect a reused name or retargeted profile. This is a stale reference
     /// check, not an authentication mechanism. Keep the v1 tuple order stable.
-    pub fn profile_shortcut_key(&self, name: &str) -> Result<String> {
+    pub fn profile_shortcut_key(&self, name: &str, directory: Option<&str>) -> Result<String> {
         let bytes = match self {
             Self::Ssh(ssh) => {
                 let jumps: Vec<_> = ssh
@@ -40,12 +40,24 @@ impl Source {
             }
             _ => bail!("Choose a saved SSH or local profile"),
         };
-        Ok(URL_SAFE_NO_PAD.encode(Sha256::digest(bytes)))
+        let mut digest = Sha256::new();
+        digest.update(bytes);
+        if let Some(path) = directory {
+            // A truncated or expanded shortcut must not silently change folders.
+            digest.update(b"\0directory-v1\0");
+            digest.update(path.as_bytes());
+        }
+        Ok(URL_SAFE_NO_PAD.encode(digest.finalize()))
     }
 
-    pub fn check_profile_shortcut(&self, name: &str, expected: &str) -> Result<()> {
+    pub fn check_profile_shortcut(
+        &self,
+        name: &str,
+        directory: Option<&str>,
+        expected: &str,
+    ) -> Result<()> {
         ensure!(
-            self.profile_shortcut_key(name)? == expected,
+            self.profile_shortcut_key(name, directory)? == expected,
             "The destination for profile “{name}” has changed. Review it and save a new Windows shortcut."
         );
         Ok(())
@@ -75,7 +87,24 @@ mod tests {
             )
         };
         let original = parse(&profile, &["--profile", "Ops"]).unwrap().unwrap();
-        let key = original.source.profile_shortcut_key("Ops").unwrap();
+        let key = original.source.profile_shortcut_key("Ops", None).unwrap();
+        let folder = "/srv/a b";
+        let folder_key = original
+            .source
+            .profile_shortcut_key("Ops", Some(folder))
+            .unwrap();
+        for (expected, path, ok) in [
+            (&folder_key, Some(folder), true),
+            (&folder_key, Some("/srv/a"), false),
+            (&folder_key, None, false),
+            (&key, Some(folder), false),
+        ] {
+            let mut guarded = vec!["--expected-profile-key", expected, "--profile", "Ops"];
+            if let Some(path) = path {
+                guarded.extend(["--directory", path]);
+            }
+            assert_eq!(parse(&profile, &guarded).is_ok(), ok);
+        }
         let args = ["--expected-profile-key", &key, "--profile", "Ops"];
         profile["scrollback_lines"] = 5500.into();
         profile["auth"] = "password".into();
@@ -123,7 +152,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .source;
-        let key = source.profile_shortcut_key("Ops").unwrap();
+        let key = source.profile_shortcut_key("Ops", None).unwrap();
         local["args"] = serde_json::json!(["-File", "run.ps1"]);
         assert!(
             parse(

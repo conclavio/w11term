@@ -403,6 +403,7 @@ pub enum CommandId {
         Option<directory_split::SharedSshOrigin>,
     ),
     OpenExplorer(Option<directory_split::Origin>),
+    SaveFolderShortcut(Option<directory_split::Origin>),
     CopyCurrentDirectory(Option<directory_split::Origin>),
     Profile(String),
     LaunchProfile(ProfileDestination, String, Option<String>),
@@ -1415,6 +1416,16 @@ impl TerminalApp {
             chord: String::new(),
             enabled: self.can_save_profile_shortcut() && !self.catalog.profile_order.is_empty(),
         });
+        rows.push(Row {
+            id: CommandId::SaveFolderShortcut(directory_split.clone()),
+            label: "Save Windows shortcut for current folder…".into(),
+            chord: String::new(),
+            enabled: self.can_save_profile_shortcut()
+                && directory_split
+                    .as_ref()
+                    .and_then(|origin| self.shortcut_folder(origin))
+                    .is_some(),
+        });
         let saved_search_origin = self.sftp_saved_search_origin();
         rows.push(Row {
             id: CommandId::FindSavedSftpSearch(saved_search_origin),
@@ -1962,6 +1973,15 @@ impl TerminalApp {
                 directory_split::shared_message(destination, target)
             }
             CommandId::OpenExplorer(target) => directory_split::explorer_message(target.as_ref()),
+            CommandId::SaveFolderShortcut(target) => {
+                if let Some((name, path)) = target
+                    .as_ref()
+                    .and_then(|origin| self.shortcut_folder(origin))
+                {
+                    self.save_profile_shortcut(name.into(), Some(path.into()), ctx);
+                }
+                return;
+            }
             CommandId::CopyCurrentDirectory(target) => {
                 directory_split::copy_message(target.as_ref())
             }
@@ -2185,7 +2205,9 @@ impl TerminalApp {
                             self.open(name.clone(), source, Some(name), ctx);
                         }
                     }
-                    ProfileDestination::WindowsShortcut => self.save_profile_shortcut(name, ctx),
+                    ProfileDestination::WindowsShortcut => {
+                        self.save_profile_shortcut(name, None, ctx)
+                    }
                     ProfileDestination::Window => {
                         if let Some(source) = self.catalog.source(&name)
                             && let Err(error) = self.open_child_window(

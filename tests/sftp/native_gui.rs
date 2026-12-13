@@ -205,6 +205,30 @@ async fn native_profile_shortcuts_open_only_the_selected_shell() {
     server.abort();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "saves project shortcuts from live PowerShell and SSH folders and reopens each in a fresh process"]
+async fn native_folder_shortcuts_reopen_the_reported_shell_directories() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, opens, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    fs::create_dir(remote.path().join("split-inputs")).unwrap();
+    let exec = remote.path().join("workspace-exec.bin");
+    fs::write(&exec, []).unwrap();
+    drive_mixed_gui("folder-shortcuts-ui.ps1", &ssh, state.path());
+    let expected =
+        w11term::workspace::SshStartup::new(&ssh, "/srv/Pilot's Work".into(), String::new())
+            .unwrap()
+            .exec_request();
+    assert_eq!(fs::read_to_string(exec).unwrap(), expected);
+    assert_eq!(opens.load(Ordering::Relaxed), 2);
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
 #[test]
 #[ignore = "compares the read-only File Explorer setting with the offline CLI without installing a shell verb"]
 fn native_explorer_menu_settings_match_the_offline_cli() {

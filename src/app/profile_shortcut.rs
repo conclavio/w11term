@@ -8,7 +8,12 @@ impl TerminalApp {
             && self.can_open_window_dialog()
     }
 
-    pub(super) fn save_profile_shortcut(&mut self, name: String, ctx: &ComponentContext<Self>) {
+    pub(super) fn save_profile_shortcut(
+        &mut self,
+        name: String,
+        directory: Option<String>,
+        ctx: &ComponentContext<Self>,
+    ) {
         if !self.can_save_profile_shortcut() {
             return;
         }
@@ -23,12 +28,17 @@ impl TerminalApp {
         ctx.spawn_background_with_rejection(
             move |scope| {
                 let result = (|| -> anyhow::Result<()> {
-                    let key = source.profile_shortcut_key(&name)?;
-                    let purpose = file_picker::Purpose::WindowsShortcut(shortcut::filename(&name));
+                    let directory = directory.as_deref();
+                    let key = source.profile_shortcut_key(&name, directory)?;
+                    let title = directory
+                        .and_then(|path| std::path::Path::new(path).file_name())
+                        .map(|leaf| format!("{} - {name}", leaf.to_string_lossy()))
+                        .unwrap_or_else(|| name.clone());
+                    let purpose = file_picker::Purpose::WindowsShortcut(shortcut::filename(&title));
                     if let Some(selection) = file_picker::pick(owner, purpose)?
                         && !scope.is_cancelled()
                     {
-                        shortcut::save_profile(&selection.path, &profiles, &name, &key)?;
+                        shortcut::save_profile(&selection.path, &profiles, &name, directory, &key)?;
                     }
                     Ok(())
                 })();

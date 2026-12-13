@@ -144,6 +144,7 @@ impl Row {
                 "split_below_in_current_directory"
             }
             CommandId::OpenExplorer(_) => "open_explorer",
+            CommandId::SaveFolderShortcut(_) => "save_folder_shortcut",
             CommandId::CopyCurrentDirectory(_) => "copy_current_directory",
             CommandId::OpenOnSshConnection(directory_split::Destination::Tab, _) => {
                 "new_tab_on_ssh_connection"

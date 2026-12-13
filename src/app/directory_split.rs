@@ -542,6 +542,37 @@ impl TerminalApp {
         tab.split_directory()
     }
 
+    /// A shortcut starts a new login, so the current folder must still belong
+    /// to the offered pane, connection and saved profile.
+    pub(super) fn shortcut_folder<'a>(&'a self, origin: &'a Origin) -> Option<(&'a str, &'a str)> {
+        let Page::Terminal(tab) = &self.tabs.active()?.page else {
+            return None;
+        };
+        let name = tab.profile_name.as_deref()?;
+        if tab.copyable_directory().as_ref()? != origin {
+            return None;
+        }
+        match (&tab.source, &origin.directory) {
+            (Source::Ssh(_), Directory::Ssh(path)) => {
+                let saved = self.catalog.profiles.get(name)?;
+                let connection = tab.session.ssh_connection_at(origin.generation)?;
+                (!saved.durable && connection.matches(saved, Some(&tab.session.prompts)))
+                    .then_some((name, path.as_str()))
+            }
+            (Source::Local(shell), Directory::Local(path)) => {
+                let saved = self.catalog.local.get(name)?;
+                (shell.executable == saved.executable && shell.args == saved.args)
+                    .then_some((name, path.to_str()?))
+            }
+            (Source::Local(shell), Directory::Wsl(path)) => {
+                let saved = self.catalog.local.get(name)?;
+                (path.starts_with('/') && (shell == saved || shell.matches_wsl_profile(saved)))
+                    .then_some((name, path.as_str()))
+            }
+            _ => None,
+        }
+    }
+
     fn explorer_folder(&self, origin: &Origin) -> Option<explorer::Location> {
         let Page::Terminal(tab) = &self.tabs.active()?.page else {
             return None;

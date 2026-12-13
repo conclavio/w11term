@@ -40,22 +40,32 @@ pub fn save(destination: &Path, profiles: &Path, identity: &WorkspaceIdentity) -
     )
 }
 
-pub fn save_profile(destination: &Path, profiles: &Path, name: &str, key: &str) -> Result<()> {
+pub fn save_profile(
+    destination: &Path,
+    profiles: &Path,
+    name: &str,
+    directory: Option<&str>,
+    key: &str,
+) -> Result<()> {
     let store = ProfileStore::new(profiles.to_owned())?;
-    store
+    let source = store
         .catalog()?
         .source(name)
-        .context("The selected profile is no longer available")?
-        .check_profile_shortcut(name, key)?;
-    let arguments = quoted(&[
+        .context("The selected profile is no longer available")?;
+    source.check_profile_shortcut(name, directory, key)?;
+    let mut args = vec![
         OsStr::new("--expected-profile-key"),
         OsStr::new(key),
         OsStr::new("--profiles"),
         store.path().as_os_str(),
         OsStr::new("--profile"),
         OsStr::new(name),
-    ]);
-    write_link(destination, &std::env::current_exe()?, &arguments)
+    ];
+    if let Some(path) = directory {
+        source.with_launch_directory(path.into())?;
+        args.extend([OsStr::new("--directory"), OsStr::new(path)]);
+    }
+    write_link(destination, &std::env::current_exe()?, &quoted(&args))
 }
 
 fn write_link(destination: &Path, exe: &Path, arguments: &[u16]) -> Result<()> {
@@ -185,15 +195,39 @@ mod tests {
             .unwrap()
             .source(name)
             .unwrap();
-        let key = source.profile_shortcut_key(name).unwrap();
+        let key = source.profile_shortcut_key(name, None).unwrap();
         write("two.example");
-        assert!(save_profile(&destination, &profiles, name, &key).is_err());
+        assert!(save_profile(&destination, &profiles, name, None, &key).is_err());
         assert!(!destination.exists());
         write("one.example");
-        save_profile(&destination, &profiles, name, &key).unwrap();
+        save_profile(&destination, &profiles, name, None, &key).unwrap();
         let options = read_link(&destination, &std::env::current_exe().unwrap());
         assert_eq!(options.initial_profile.as_deref(), Some(name));
         assert_eq!(options.profiles_path, profiles);
+    }
+
+    #[test]
+    fn folder_link_preserves_the_named_wsl_distribution_and_literal_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let profiles = dir.path().join("profiles.json");
+        std::fs::write(&profiles, r#"{"profiles":{"Linux":{"backend":"local","executable":"wsl.exe","args":["-d","Ubuntu","--cd","/old"]}}}"#).unwrap();
+        let source = ProfileStore::new(profiles.clone())
+            .unwrap()
+            .catalog()
+            .unwrap()
+            .source("Linux")
+            .unwrap();
+        let path = r#"/srv/Pilot's "Ops" %USERPROFILE%;雪\"#;
+        let key = source.profile_shortcut_key("Linux", Some(path)).unwrap();
+        let dest = dir.path().join("Folder.lnk");
+        assert!(save_profile(&dest, &profiles, "Linux", Some("/srv"), &key).is_err());
+        assert!(!dest.exists());
+        save_profile(&dest, &profiles, "Linux", Some(path), &key).unwrap();
+        let options = read_link(&dest, &std::env::current_exe().unwrap());
+        let w11term::options::Source::Local(local) = options.source else {
+            panic!("Expected WSL")
+        };
+        assert_eq!(local.args, ["-d", "Ubuntu", "--cd", path]);
     }
 
     fn read_link(destination: &Path, exe: &Path) -> w11term::options::Options {

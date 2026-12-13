@@ -37,11 +37,12 @@ try {
 }
 
 foreach ($name in 'Palette PowerShell','palette-ssh') {
-    $link = $shell.CreateShortcut((Join-Path $State "$name.lnk"))
+    $path = Join-Path $State "$name.lnk"
+    $link = $shell.CreateShortcut($path)
     if (![FixtureDialog]::SameFile($link.TargetPath, $Gui) -or $link.Arguments -match '127\.0\.0\.1|--identity|--auth|NoProfile') {
         throw 'The link did not point at this executable or exposed launch details'
     }
-    $app = Start-Process -FilePath $link.TargetPath -ArgumentList $link.Arguments -WorkingDirectory $link.WorkingDirectory -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'launch.log')
+    $app = Start-Process -FilePath $path -WindowStyle Hidden -PassThru
     try {
         $window = Wait-InputWindow
         $null = Wait-Until 'shortcut control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
