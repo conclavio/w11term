@@ -1,11 +1,24 @@
 use super::*;
+use w11term::sftp::group_file_report::{FileBaseline, FileChange, Report as SavedReport};
 use w11term::sftp::{local_sha256, normalize_sha256};
+
+pub enum Reference {
+    Local(String, String),
+    Saved(FileBaseline),
+}
+
+pub(super) struct Scope {
+    pub(super) path: String,
+    pub(super) addresses: Vec<String>,
+}
 
 pub enum Action {
     Edit(String),
     Pick,
+    PickSaved,
+    ClearSaved,
     Cancel,
-    Loaded(Arc<()>, Result<Option<(String, String)>, String>),
+    Loaded(Arc<()>, Result<Option<Reference>, String>),
 }
 
 #[derive(Default)]
@@ -14,6 +27,7 @@ pub(super) struct Verification {
     normalized: Option<String>,
     origin: Option<String>,
     error: Option<String>,
+    pub(super) saved: Option<FileBaseline>,
     pending: Option<(Arc<()>, InFlight)>,
 }
 
@@ -35,7 +49,7 @@ impl Verification {
 
     fn hint(&self) -> Option<String> {
         if self.pending() {
-            return Some("Choosing and hashing a local file…".into());
+            return Some("Reading a local comparison file…".into());
         }
         if let Some(error) = &self.error {
             return Some(error.clone());
@@ -95,6 +109,7 @@ impl Verification {
         id: TabId,
         revision: u64,
         owner: Option<usize>,
+        scope: Option<Scope>,
         ctx: &ComponentContext<TerminalApp>,
     ) {
         let Some(owner) = owner else {
@@ -115,20 +130,32 @@ impl Verification {
         let rejected = done(Err("The local file reader is unavailable.".into()));
         ctx.spawn_background_with_rejection(
             move |stop| {
-                let read = || -> anyhow::Result<Option<(String, String)>> {
+                let read = || -> anyhow::Result<Option<Reference>> {
                     if stop.is_cancelled() || cancel.is_cancelled() {
                         return Ok(None);
                     }
-                    let Some(selected) =
-                        file_picker::pick(owner, file_picker::Purpose::CompareLocalFile)?
-                    else {
+                    let purpose = if scope.is_some() {
+                        file_picker::Purpose::OpenGroupFileBaseline
+                    } else {
+                        file_picker::Purpose::CompareLocalFile
+                    };
+                    let Some(selected) = file_picker::pick(owner, purpose)? else {
                         return Ok(None);
                     };
                     if stop.is_cancelled() || cancel.is_cancelled() {
                         return Ok(None);
                     }
+                    if let Some(scope) = scope {
+                        let report = SavedReport::open(&selected.path)?;
+                        return Ok(Some(Reference::Saved(
+                            report.into_baseline(&scope.path, &scope.addresses)?,
+                        )));
+                    }
                     let digest = local_sha256(&selected.path, &cancel)?;
-                    Ok(Some((digest, selected.path.display().to_string())))
+                    Ok(Some(Reference::Local(
+                        digest,
+                        selected.path.display().to_string(),
+                    )))
                 };
                 done(read().map_err(|error| format!("Could not check the local file · {error:#}")))
             },
@@ -136,7 +163,7 @@ impl Verification {
         );
     }
 
-    fn loaded(&mut self, token: Arc<()>, result: Result<Option<(String, String)>, String>) {
+    fn loaded(&mut self, token: Arc<()>, result: Result<Option<Reference>, String>) {
         if !self
             .pending
             .as_ref()
@@ -146,7 +173,8 @@ impl Verification {
         }
         self.pending = None;
         match result {
-            Ok(Some((digest, path))) => self.set(digest, Some(path)),
+            Ok(Some(Reference::Local(digest, path))) => self.set(digest, Some(path)),
+            Ok(Some(Reference::Saved(baseline))) => self.saved = Some(baseline),
             Ok(None) => {}
             Err(error) => self.error = Some(error),
         }
@@ -160,12 +188,20 @@ impl Report {
         revision: u64,
         action: Action,
         owner: Option<usize>,
+        scope: impl FnOnce() -> Scope,
         ctx: &ComponentContext<TerminalApp>,
     ) {
         let state = &mut self.verify;
         match action {
             Action::Edit(text) if !state.pending() && text != state.entry => state.set(text, None),
-            Action::Pick if !state.pending() => state.load(id, revision, owner, ctx),
+            Action::Pick if !state.pending() => state.load(id, revision, owner, None, ctx),
+            Action::PickSaved if !state.pending() => {
+                state.load(id, revision, owner, Some(scope()), ctx)
+            }
+            Action::ClearSaved if !state.pending() => {
+                state.saved = None;
+                state.error = None;
+            }
             Action::Cancel => state.pending = None,
             Action::Loaded(token, result) => state.loaded(token, result),
             _ => return,
@@ -177,6 +213,47 @@ impl Report {
 
     pub(super) fn matches_expected(&self, row: usize) -> Option<bool> {
         Some(self.snapshot(row)?.digest()? == self.verify.expected()?)
+    }
+
+    pub(super) fn saved_change(&self, row: usize) -> Option<FileChange> {
+        let previous = self.verify.saved.as_ref()?.files.get(row)?.as_ref();
+        let current = self
+            .snapshot(row)
+            .and_then(|file| Some((file.bytes(), file.digest()?)));
+        Some(FileChange::between(previous, current))
+    }
+
+    pub(super) fn saved_summary(&self) -> Option<String> {
+        let saved = self.verify.saved.as_ref()?;
+        let mut matched = 0;
+        let mut changed = 0;
+        for row in 0..self.rows.len() {
+            match self.saved_change(row) {
+                Some(FileChange::Same) => matched += 1,
+                Some(FileChange::Changed) => changed += 1,
+                _ => {}
+            }
+        }
+        let gaps = self.rows.len() - matched - changed;
+        let at = chrono::DateTime::parse_from_rfc3339(&saved.completed_at)
+            .ok()?
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M:%S %:z")
+            .to_string();
+        Some(format!(
+            "Saved {at} · {matched} unchanged · {changed} changed · {gaps} unverified"
+        ))
+    }
+
+    pub(super) fn describe_saved(&self, row: usize, label: &mut String) {
+        label.push_str(match self.saved_change(row) {
+            Some(FileChange::Same) => " · Matches saved file",
+            Some(FileChange::Changed) => " · Differs from saved file",
+            Some(FileChange::Lost) => " · Only readable in saved report",
+            Some(FileChange::Recovered) => " · Only readable now",
+            Some(FileChange::Unavailable) => " · Unavailable in both reports",
+            None => return,
+        });
     }
 
     pub(super) fn verified_summary(&self) -> Option<String> {
@@ -235,7 +312,10 @@ mod tests {
         verify.set("a".repeat(64), None);
         let ticket = Arc::new(());
         verify.pending = Some((ticket.clone(), InFlight(TransferCancel::default())));
-        verify.loaded(Arc::new(()), Ok(Some(("b".repeat(64), "stale.bin".into()))));
+        verify.loaded(
+            Arc::new(()),
+            Ok(Some(Reference::Local("b".repeat(64), "stale.bin".into()))),
+        );
         assert!(verify.pending());
         verify.loaded(ticket, Ok(None));
         assert!(!verify.pending());

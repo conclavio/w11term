@@ -28,6 +28,12 @@ function Set-Field([string]$Name, [string]$Text) {
     }
     $value.SetValue($Text)
 }
+function Open-Baseline([string]$ReportPath) {
+    Invoke-NativeMenuAction 'Show comparison results' "Compare with saved report$ellipsis"
+    $dialog = Wait-OwnedDialog 'Choose a saved SSH group file report'
+    $null = Wait-Until 'select the saved comparison' { [FixtureDialog]::SetFilename($dialog, $ReportPath, '') }
+    $null = Wait-Until 'accept the saved comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
+}
 
 $east = [IO.File]::ReadAllText((Join-Path $State 'East'))
 $west = [IO.File]::ReadAllText((Join-Path $State 'West'))
@@ -61,6 +67,11 @@ try {
     Run-Palette 'SSH host group'
     Click 'Select shown'
     foreach ($target in $targets.Values) { $null = Wait-CheckBox $target On }
+    $owner = (Control @('list-ssh-groups')).windows | Where-Object { $_.groups.Count -eq 1 }
+    $scope = @('--window', "$($owner.window_id)", '--tab', "$($owner.groups[0].tab_id)")
+    $capture = @('ssh-group-file-snapshot') + $scope + @('--path', '/build.bin', '--timeout', '15')
+    $baseline = Join-Path $State 'prior deployment.json'
+    $null = Control ($capture + @('--output-file', $baseline))
     Invoke-NativeMenuAction 'Roster actions' "Compare file$ellipsis"
     Set-Field 'Remote file path' '/build.bin'
     (Wait-CheckBox 'Compare by SHA-256' Off).Toggle()
@@ -120,6 +131,20 @@ try {
         $labels = (Get-NativeTextLabels) -join ' | '
         $labels.Contains("SHA-256  $other") -and !$labels.Contains("SHA-256  $stable")
     }
+    Open-Baseline $baseline
+    $null = Wait-Until 'the saved report keeps the filter and the local digest comparison' {
+        $labels = (Get-NativeTextLabels) -join ' | '
+        $labels.Contains("3 unchanged$($dot)0 changed$($dot)2 unverified") -and
+        $labels.Contains('Matches saved file') -and $labels.Contains('approved build.bin') -and
+        !$labels.Contains("SHA-256  $stable")
+    }
+    $wrong = Join-Path $State 'different path.json'
+    [IO.File]::WriteAllText($wrong, [IO.File]::ReadAllText($baseline).Replace('/build.bin', '/different.bin'))
+    Open-Baseline $wrong
+    $null = Wait-Until 'a different path cannot replace the last good baseline' {
+        $labels = (Get-NativeTextLabels) -join ' | '
+        $labels.Contains('different remote file') -and $labels.Contains("3 unchanged$($dot)0 changed$($dot)2 unverified")
+    }
     [IO.File]::Copy($east, $west, $true)
     [IO.File]::WriteAllText($approved, 'changed after verification')
     Click 'Compare again'
@@ -129,6 +154,24 @@ try {
         $labels.Contains("Version 1$dot$($targets['West'])$($dot)300000 bytes$($dot)Changed since first check") -and
         $labels.Contains("First check  $other") -and $labels.Contains("SHA-256  $stable") -and
         !(Find-Element "View change on $($targets['West'])" $button)
+    }
+    Invoke-NativeMenuAction 'Show comparison results' 'Changed since saved report (1)'
+    $null = Wait-Until 'only West differs from the saved report after refresh' {
+        $labels = (Get-NativeTextLabels) -join ' | '
+        $labels.Contains("2 unchanged$($dot)1 changed$($dot)2 unverified") -and
+        $labels.Contains('Differs from saved file') -and $labels.Contains("Saved file  $other") -and
+        $labels.Contains($targets['West']) -and !$labels.Contains($targets['North'])
+    }
+    Invoke-NativeMenuAction 'Show comparison results' 'Unverified against saved report (2)'
+    $null = Wait-Until 'unreadable hosts have separate results' {
+        $labels = (Get-NativeTextLabels) -join ' | '
+        $labels.Contains('Unavailable in both reports') -and !$labels.Contains($targets['West'])
+    }
+    Invoke-NativeMenuAction 'Show comparison results' 'Clear saved baseline'
+    $null = Wait-Until 'clearing the saved report keeps the first check' {
+        $labels = (Get-NativeTextLabels) -join ' | '
+        $labels.Contains("First check  $other") -and !$labels.Contains("Saved file  $other") -and
+        $labels.Contains($targets['North'])
     }
     Set-Field 'Expected SHA-256' $other
     $null = Wait-Until 'identical files can all be the wrong build' {
@@ -168,9 +211,6 @@ try {
     $null = Wait-CheckBox $targets['Oversized'] Off
     Click 'Restore draft'
     foreach ($target in $targets.Values) { $null = Wait-CheckBox $target On }
-    $owner = (Control @('list-ssh-groups')).windows | Where-Object { $_.groups.Count -eq 1 }
-    $scope = @('--window', "$($owner.window_id)", '--tab', "$($owner.groups[0].tab_id)")
-    $capture = @('ssh-group-file-snapshot') + $scope + @('--path', '/build.bin', '--timeout', '15')
     $full = (Control $capture).snapshot
     $check = @('check-live-ssh-group-files') + $scope + @('--path', '/build.bin', '--timeout', '15')
     $partial = & $Cli --pid $app.Id @check | ConvertFrom-Json

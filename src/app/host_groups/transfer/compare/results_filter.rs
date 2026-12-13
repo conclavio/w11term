@@ -1,6 +1,9 @@
 use super::*;
+use w11term::sftp::group_file_report::FileChange;
 
 const SAVE_JSON: &str = "Save full report as JSON…";
+const OPEN_BASELINE: &str = "Compare with saved report…";
+const CLEAR_BASELINE: &str = "Clear saved baseline";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Show {
@@ -9,6 +12,8 @@ pub enum Show {
     Matched,
     Mismatch,
     Changes,
+    SavedChanges,
+    Unverified,
     Unavailable,
 }
 
@@ -19,6 +24,7 @@ impl Show {
             Self::Different => report.pair.is_some(),
             Self::Matched | Self::Mismatch => report.verify.expected().is_some(),
             Self::Changes => report.history.is_some(),
+            Self::SavedChanges | Self::Unverified => report.verify.saved.is_some(),
         }
     }
 
@@ -36,6 +42,11 @@ impl Show {
                     Change::Changed | Change::Recovered | Change::Lost
                 )
             }),
+            Self::SavedChanges => report.saved_change(row) == Some(FileChange::Changed),
+            Self::Unverified => matches!(
+                report.saved_change(row),
+                Some(FileChange::Lost | FileChange::Recovered | FileChange::Unavailable)
+            ),
             Self::Unavailable => report.rows[row].is_err(),
         }
     }
@@ -47,6 +58,8 @@ impl Show {
             Self::Matched => "Matches expected",
             Self::Mismatch => "Digest mismatch",
             Self::Changes => "Changed since first check",
+            Self::SavedChanges => "Changed since saved report",
+            Self::Unverified => "Unverified against saved report",
             Self::Unavailable => "Unavailable",
         }
     }
@@ -82,6 +95,7 @@ impl Report {
         &self,
         id: TabId,
         revision: u64,
+        mode: Mode,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let choices = [
@@ -90,6 +104,8 @@ impl Report {
             Show::Mismatch,
             Show::Different,
             Show::Changes,
+            Show::SavedChanges,
+            Show::Unverified,
             Show::Unavailable,
         ]
         .into_iter()
@@ -106,6 +122,7 @@ impl Report {
             revision,
             choices,
             current: self.show,
+            baseline: (mode == Mode::Sha256).then_some(self.verify.saved.is_some()),
             can_export: !self.verify.pending(),
             sender: ctx.sender(),
         });
@@ -129,6 +146,7 @@ struct MenuInput {
     revision: u64,
     choices: Vec<(Show, String)>,
     current: Show,
+    baseline: Option<bool>,
     can_export: bool,
     sender: LocalSender<Message>,
 }
@@ -138,6 +156,7 @@ impl PartialEq for MenuInput {
         self.id == other.id
             && self.revision == other.revision
             && self.current == other.current
+            && self.baseline == other.baseline
             && self.can_export == other.can_export
             && self.choices == other.choices
     }
@@ -165,16 +184,37 @@ impl Component for ResultsMenu {
             .choices
             .iter()
             .map(|(choice, label)| MenuItem::item(choice.label(), label.clone()))
-            .chain([
-                MenuItem::separator("filter-end"),
-                command_menu_item("save-json", SAVE_JSON, input.can_export),
-            ]);
+            .chain([MenuItem::separator("filter-end")])
+            .chain(
+                input
+                    .baseline
+                    .map(|_| command_menu_item("compare-saved", OPEN_BASELINE, input.can_export)),
+            )
+            .chain(
+                (input.baseline == Some(true))
+                    .then(|| command_menu_item("clear-saved", CLEAR_BASELINE, input.can_export)),
+            )
+            .chain([command_menu_item("save-json", SAVE_JSON, input.can_export)]);
         Button::new()
             .automation_name("Show comparison results")
             .content(format!("{current}  ▾"))
             .menu(Menu::new(
                 items,
                 input.sender.callback(move |label: String| {
+                    if label == OPEN_BASELINE {
+                        return message(
+                            id,
+                            revision,
+                            Action::Verify(verification::Action::PickSaved),
+                        );
+                    }
+                    if label == CLEAR_BASELINE {
+                        return message(
+                            id,
+                            revision,
+                            Action::Verify(verification::Action::ClearSaved),
+                        );
+                    }
                     if label == SAVE_JSON {
                         return message(id, revision, Action::SaveJson);
                     }

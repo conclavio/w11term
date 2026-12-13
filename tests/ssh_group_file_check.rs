@@ -42,6 +42,47 @@ fn run(dir: &Path, data: &Value, args: &[&str], code: i32) -> Value {
 }
 
 #[test]
+fn a_saved_baseline_follows_unique_addresses_and_the_latest_file_not_the_pane() {
+    use w11term::sftp::group_file_report::{FileChange, Report};
+    let mut data = fixture();
+    data["hosts"][1]["current"]["sha256"] = json!(OTHER);
+    data["hosts"][1]["matches_expected"] = json!(false);
+    data["hosts"][1]["version"] = json!(2);
+    data["hosts"][1]["change"] = json!("changed");
+    data["counts"]["versions"] = json!(2);
+    let open = |data: &Value| Report::parse(&serde_json::to_vec(data).unwrap()).unwrap();
+    let hosts = ["dev@host2:22".to_string(), "dev@host1:22".to_string()];
+    let baseline = open(&data).into_baseline("/opt/app", &hosts).unwrap();
+    let before = baseline.files[0].as_ref();
+    assert_eq!(
+        FileChange::between(before, Some((3, OTHER))),
+        FileChange::Same
+    );
+    assert_eq!(
+        FileChange::between(before, Some((3, ABC))),
+        FileChange::Changed
+    );
+    assert_eq!(
+        FileChange::between(before, Some((4, OTHER))),
+        FileChange::Changed
+    );
+    assert_eq!(FileChange::between(before, None), FileChange::Lost);
+    assert_eq!(
+        FileChange::between(None, Some((3, OTHER))),
+        FileChange::Recovered
+    );
+    assert_eq!(FileChange::between(None, None), FileChange::Unavailable);
+    assert!(open(&data).into_baseline("/other", &hosts).is_err());
+    assert!(open(&data).into_baseline("/opt/app", &hosts[..1]).is_err());
+    for second in ["dev@host2:22", "dev@host1:23", "ops@host1:22"] {
+        let wrong = [hosts[0].clone(), second.to_owned()];
+        assert!(open(&data).into_baseline("/opt/app", &wrong).is_err());
+    }
+    data["hosts"][1]["address"] = json!("dev@host1:22");
+    assert!(open(&data).into_baseline("/opt/app", &hosts).is_err());
+}
+
+#[test]
 fn checks_the_whole_report_offline_and_can_pin_the_build_and_scope() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();

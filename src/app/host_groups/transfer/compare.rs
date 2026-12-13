@@ -313,7 +313,7 @@ impl PageState {
                 context_label("Enter an absolute path with a filename, such as /etc/hosts.")
             }
             None => context_label(mode.description(count)),
-            Some(report) => report.summary_view(id, revision, ctx),
+            Some(report) => report.summary_view(id, revision, mode, ctx),
         };
         let editor: View = if review {
             let path_field = TextBox::new()
@@ -365,6 +365,9 @@ impl PageState {
                 if let Some(change) = change {
                     label.push_str(change.caption());
                 }
+                if let Some(report) = report {
+                    report.describe_saved(index, &mut label);
+                }
                 let row = if let Some(report) = report
                     && let Some(digest) = report.snapshot(index).and_then(Snapshot::digest)
                 {
@@ -382,6 +385,12 @@ impl PageState {
                         && let Some(before) = first.digest()
                     {
                         details.push_str(&format!("\nFirst check  {before}"));
+                    }
+                    if let Some(saved) = &report.verify.saved
+                        && let Some(file) = &saved.files[index]
+                        && file.sha256 != digest
+                    {
+                        details.push_str(&format!("\nSaved file  {}", file.sha256));
                     }
                     TextBlock::new()
                         .text(details)
@@ -418,6 +427,9 @@ impl PageState {
                     editor,
                     verify.map_or_else(View::empty, |state| state.view(send, ctx)),
                     description,
+                    report
+                        .and_then(Report::saved_summary)
+                        .map_or_else(View::empty, context_label),
                     self.notice.as_ref().map_or_else(View::empty, context_label),
                     selectors,
                     StackPanel::new()
@@ -597,7 +609,17 @@ impl TerminalApp {
             }
             Action::Verify(event) if view.reading.is_none() && view.mode == Mode::Sha256 => {
                 if let Some(report) = &mut view.report {
-                    report.verify_action(id, revision, event, owner, ctx);
+                    report.verify_action(
+                        id,
+                        revision,
+                        event,
+                        owner,
+                        || verification::Scope {
+                            path: view.path.clone(),
+                            addresses: view.hosts.iter().map(|host| host.address.clone()).collect(),
+                        },
+                        ctx,
+                    );
                 }
             }
             Action::Show(show) if view.reading.is_none() => {

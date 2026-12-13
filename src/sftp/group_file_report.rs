@@ -1,4 +1,4 @@
-//! Offline validation of the native SSH file comparison export.
+//! Validation and per-host baselines for SSH file comparison exports.
 use super::{
     TEXT_PREVIEW_MAX_BYTES, normalize_sha256,
     text_preview::{PreviewLimit, read_local_bytes},
@@ -71,7 +71,74 @@ pub struct Fingerprint {
     pub sha256: String,
 }
 
+/// The latest samples from an earlier report, arranged in the current roster's order.
+pub struct FileBaseline {
+    pub completed_at: String,
+    pub files: Vec<Option<Fingerprint>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileChange {
+    Same,
+    Changed,
+    Lost,
+    Recovered,
+    Unavailable,
+}
+
+impl FileChange {
+    pub fn between(previous: Option<&Fingerprint>, current: Option<(u64, &str)>) -> Self {
+        match (previous, current) {
+            (Some(old), Some((bytes, sha256))) if old.bytes == bytes && old.sha256 == sha256 => {
+                Self::Same
+            }
+            (Some(_), Some(_)) => Self::Changed,
+            (Some(_), None) => Self::Lost,
+            (None, Some(_)) => Self::Recovered,
+            (None, None) => Self::Unavailable,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Same => "unchanged",
+            Self::Changed => "changed",
+            Self::Lost => "lost",
+            Self::Recovered => "recovered",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
 impl Report {
+    pub fn into_baseline(self, remote_path: &str, addresses: &[String]) -> Result<FileBaseline> {
+        ensure!(
+            self.remote_path == remote_path,
+            "The saved report is for a different remote file"
+        );
+        let mut saved = BTreeMap::new();
+        for host in self.hosts {
+            ensure!(
+                saved.insert(host.address, host.current).is_none(),
+                "The saved report repeats an SSH address"
+            );
+        }
+        ensure!(
+            addresses.iter().collect::<BTreeSet<_>>().len() == addresses.len(),
+            "Choose only one pane per SSH address to compare with a saved report"
+        );
+        let mismatch = "The saved report must cover exactly the same SSH addresses";
+        ensure!(saved.len() == addresses.len(), "{mismatch}");
+        let files = addresses
+            .iter()
+            .map(|address| saved.remove(address).context(mismatch))
+            .collect::<Result<_>>()?;
+        Ok(FileBaseline {
+            completed_at: self.completed_at,
+            files,
+        })
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         let data = read_local_bytes(path, &LIMIT)?;
         Self::parse(&data)
@@ -166,16 +233,15 @@ impl Report {
                 "Inconsistent file result for pane {}",
                 host.pane_id
             );
-            let change =
-                self.first_completed_at
-                    .as_ref()
-                    .map(|_| match (&host.first, &host.current) {
-                        (Some(a), Some(b)) if a == b => "unchanged",
-                        (Some(_), Some(_)) => "changed",
-                        (Some(_), None) => "lost",
-                        (None, Some(_)) => "recovered",
-                        (None, None) => "unavailable",
-                    });
+            let change = self.first_completed_at.as_ref().map(|_| {
+                FileChange::between(
+                    host.first.as_ref(),
+                    host.current
+                        .as_ref()
+                        .map(|file| (file.bytes, file.sha256.as_str())),
+                )
+                .name()
+            });
             ensure!(
                 host.change.as_deref() == change && (change.is_some() || host.first.is_none()),
                 "Inconsistent file history for pane {}",
