@@ -6,6 +6,8 @@ use w11term::{diagnostic_text::approval_text_preview, sftp::ComparisonArchive, t
 pub enum Operation {
     Use,
     Compare,
+    UseSelection,
+    CompareSelection,
     Clear,
 }
 
@@ -14,6 +16,8 @@ impl Operation {
         match self {
             Self::Use => "use_pane_text_reference",
             Self::Compare => "compare_pane_text",
+            Self::UseSelection => "use_selection_as_pane_text_reference",
+            Self::CompareSelection => "compare_selected_pane_text",
             Self::Clear => "clear_pane_text_reference",
         }
     }
@@ -49,7 +53,8 @@ impl State {
         &self,
         origin: Option<Origin>,
         available: bool,
-    ) -> [(Request, &'static str, bool); 3] {
+        selected: bool,
+    ) -> [(Request, &'static str, bool); 5] {
         let ready = available && origin.is_some() && !self.pending;
         [
             (Operation::Use, "Use visible pane text as reference", ready),
@@ -62,6 +67,16 @@ impl State {
                 Operation::Clear,
                 "Clear pane text reference",
                 self.pending || self.reference.is_some(),
+            ),
+            (
+                Operation::UseSelection,
+                "Use selection as pane text reference",
+                ready && selected,
+            ),
+            (
+                Operation::CompareSelection,
+                "Compare selection with pane text reference",
+                ready && selected && self.reference.is_some(),
             ),
         ]
         .map(|(operation, label, enabled)| {
@@ -81,6 +96,28 @@ impl State {
         self.revision += 1;
         self.pending = true;
         self.revision
+    }
+
+    pub(super) fn selection_request(
+        &self,
+        origin: Origin,
+        compare: bool,
+    ) -> Result<Request, &'static str> {
+        if self.pending {
+            return Err("Waiting for the pane text reference. Try again.");
+        }
+        if compare && self.reference.is_none() {
+            return Err("No pane text reference. Press p to pin this selection first.");
+        }
+        Ok(Request {
+            operation: if compare {
+                Operation::CompareSelection
+            } else {
+                Operation::UseSelection
+            },
+            origin: Some(origin),
+            revision: self.revision,
+        })
     }
 
     fn clear(&mut self) {
@@ -110,12 +147,24 @@ impl State {
     }
 }
 
-fn capture(label: String, frame: &terminal::Snapshot) -> Result<Capture, String> {
-    let text = terminal::comparison_viewport(frame)?;
-    if text.is_empty() {
-        return Err("The viewport contains no visible text.".into());
+enum Input {
+    Viewport(Arc<terminal::Snapshot>),
+    Selection(tokio::sync::oneshot::Receiver<Result<String, &'static str>>),
+}
+
+impl Input {
+    fn capture(self, label: String) -> Result<Capture, String> {
+        let text = match self {
+            Self::Viewport(frame) => terminal::comparison_viewport(&frame)?,
+            Self::Selection(reply) => reply
+                .blocking_recv()
+                .map_err(|_| "The pane closed before reading the selection.")??,
+        };
+        if text.is_empty() {
+            return Err("The viewport contains no visible text.".into());
+        }
+        Ok(Capture { label, text })
     }
-    Ok(Capture { label, text })
 }
 
 impl TerminalApp {
@@ -164,25 +213,58 @@ impl TerminalApp {
             origin.pane,
             approval_text_preview(name, 120)
         );
+        let (label, input) = if matches!(
+            request.operation,
+            Operation::UseSelection | Operation::CompareSelection
+        ) {
+            let trim = self
+                .appearance
+                .read()
+                .unwrap()
+                .interaction
+                .trim_block_selection;
+            let Some(target) = self
+                .terminal_selection(tab, &frame)
+                .and_then(|selection| selection.comparison_target(&frame, trim))
+            else {
+                self.export.status =
+                    Some("The selection is no longer available. Select the text again.".into());
+                return;
+            };
+            let (reply, result) = tokio::sync::oneshot::channel();
+            if tab
+                .session
+                .input
+                .send(Command::CompareSelection(Box::new(target), reply))
+                .is_err()
+            {
+                self.export.status = Some("The pane closed before reading the selection.".into());
+                return;
+            }
+            self.close_copy_mode();
+            (format!("Selection · {label}"), Input::Selection(result))
+        } else {
+            (label, Input::Viewport(frame))
+        };
         self.export.status = None;
         match request.operation {
-            Operation::Use => {
+            Operation::Use | Operation::UseSelection => {
                 let revision = self.pane_text.begin();
                 ctx.spawn_background_with_rejection(
-                    move |_| Message::PaneTextCaptured(revision, capture(label, &frame)),
+                    move |_| Message::PaneTextCaptured(revision, input.capture(label)),
                     Message::PaneTextCaptured(
                         revision,
                         Err("The text reader is unavailable.".into()),
                     ),
                 );
             }
-            Operation::Compare => {
+            Operation::Compare | Operation::CompareSelection => {
                 let Some(reference) = self.pane_text.reference.clone() else {
                     return;
                 };
                 self.inspect_pane_text(
                     move || {
-                        let current = capture(label, &frame).map_err(anyhow::Error::msg)?;
+                        let current = input.capture(label).map_err(anyhow::Error::msg)?;
                         ComparisonArchive::pane_text(
                             (
                                 format!("Reference · {}", reference.label),
@@ -214,11 +296,11 @@ mod tests {
     fn clearing_a_pending_reference_prevents_a_late_capture_from_restoring_it() {
         let mut state = State::default();
         let revision = state.begin();
-        assert!(state.actions(None, false)[2].2);
+        assert!(state.actions(None, false, false)[2].2);
         state.clear();
         assert!(state.finish(revision, Ok(sample())).is_none());
         assert!(state.reference.is_none());
-        assert!(!state.actions(None, false)[2].2);
+        assert!(!state.actions(None, false, false)[2].2);
     }
 
     #[test]

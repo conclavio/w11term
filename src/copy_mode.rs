@@ -26,6 +26,8 @@ pub enum CopyKey {
     Line,
     Block,
     Copy,
+    PinText,
+    CompareText,
     Cancel,
 }
 
@@ -66,6 +68,8 @@ impl CopyKey {
             0x56 if shift => Line,
             0x56 => Character,
             0x52 if !shift => Block,
+            0x50 if !shift => PinText,
+            0x44 if !shift => CompareText,
             0x0d | 0x59 => Copy,
             0x1b => Cancel,
             _ => return None,
@@ -74,7 +78,13 @@ impl CopyKey {
     pub fn repeats(self) -> bool {
         !matches!(
             self,
-            Self::Character | Self::Line | Self::Block | Self::Copy | Self::Cancel
+            Self::Character
+                | Self::Line
+                | Self::Block
+                | Self::Copy
+                | Self::PinText
+                | Self::CompareText
+                | Self::Cancel
         )
     }
 }
@@ -218,20 +228,22 @@ impl CopyMode {
     pub fn instructions(&self) -> &'static str {
         match self.anchor {
             Some((_, Shape::All { .. })) if self.screen.alternate => {
-                "Copy mode · Alternate screen text selected · y or Enter copy · Esc cancel"
+                "Copy mode · Alternate screen text selected · y or Enter copy · p pin · d compare · Esc cancel"
             }
             Some((_, Shape::All { .. })) => {
-                "Copy mode · All retained text selected · y or Enter copy · Esc cancel"
+                "Copy mode · All retained text selected · y or Enter copy · p pin · d compare · Esc cancel"
             }
             None => {
                 "Copy mode · Arrows or hjkl move · w/b/e words · v character · Shift+V line · Ctrl+V or r block · Esc exit"
             }
             Some((_, Shape::Character)) => {
-                "Copy mode · Character selection · y or Enter copy · Esc cancel"
+                "Copy mode · Character selection · y or Enter copy · p pin · d compare · Esc cancel"
             }
-            Some((_, Shape::Line)) => "Copy mode · Line selection · y or Enter copy · Esc cancel",
+            Some((_, Shape::Line)) => {
+                "Copy mode · Line selection · y or Enter copy · p pin · d compare · Esc cancel"
+            }
             Some((_, Shape::Block)) => {
-                "Copy mode · Rectangular selection · y or Enter copy · Esc cancel"
+                "Copy mode · Rectangular selection · y or Enter copy · p pin · d compare · Esc cancel"
             }
         }
     }
@@ -285,7 +297,7 @@ impl CopyMode {
             Character => self.toggle_shape(Shape::Character),
             Line => self.toggle_shape(Shape::Line),
             Block => self.toggle_shape(Shape::Block),
-            Word(_) | Copy | Cancel => return,
+            Word(_) | Copy | PinText | CompareText | Cancel => return,
         }
         self.move_to(self.cursor, frame);
     }
@@ -346,6 +358,23 @@ pub fn selected_text(
     selection: Selection,
     trim_block: bool,
 ) -> Result<String, &'static str> {
+    let lines = selected_rows(
+        terminal,
+        generation,
+        id,
+        selection.anchor.row,
+        selection.end.row,
+    )?;
+    selection.text_from_rows(lines, trim_block, crate::clipboard::MAX_TEXT)
+}
+
+pub(crate) fn selected_rows(
+    terminal: &TerminalState,
+    generation: u64,
+    id: ScreenId,
+    anchor: isize,
+    end: isize,
+) -> Result<impl Iterator<Item = (isize, &wezterm_term::Line)>, &'static str> {
     let screen = terminal.screen();
     if terminal.synchronized_output() {
         return Err("Terminal output is updating; try again after the frame finishes");
@@ -353,8 +382,8 @@ pub fn selected_text(
     if !id.same_coordinates(terminal, generation) {
         return Err("The terminal changed while selecting");
     }
-    let first = selection.anchor.row.min(selection.end.row);
-    let last = selection.anchor.row.max(selection.end.row);
+    let first = anchor.min(end);
+    let last = anchor.max(end);
     let (Some(start), Some(end)) = (
         screen.stable_row_to_phys(first),
         screen.stable_row_to_phys(last),
@@ -364,13 +393,12 @@ pub fn selected_text(
     if id.history_clear_count != screen.history_clear_count() {
         return Err("The terminal changed while selecting");
     }
-    let lines = screen
+    Ok(screen
         .physical_lines()
         .skip(start)
         .take(end - start + 1)
         .enumerate()
-        .map(|(offset, line)| (first + offset as isize, line));
-    selection.text_from_rows(lines, trim_block, crate::clipboard::MAX_TEXT)
+        .map(move |(offset, line)| (first + offset as isize, line)))
 }
 
 #[cfg(test)]
@@ -741,6 +769,17 @@ mod tests {
             None
         );
         assert!(word_target(&t, 0, after_clear, live, WordMotion::NextStart, "").is_some());
+    }
+
+    #[test]
+    fn comparison_keys_are_explicit_single_presses() {
+        for (key, action) in [(0x50, PinText), (0x44, CompareText)] {
+            assert_eq!(CopyKey::from_vk(key, Mods::empty()), Some(action));
+            assert!(!action.repeats());
+            for modifier in [Mods::SHIFT, Mods::CTRL, Mods::ALT, Mods::SUPER] {
+                assert_eq!(CopyKey::from_vk(key, modifier), None);
+            }
+        }
     }
 
     #[test]

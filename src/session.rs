@@ -202,6 +202,10 @@ pub enum Command {
         trim_block: bool,
         reply: tokio::sync::oneshot::Sender<Result<String, &'static str>>,
     },
+    CompareSelection(
+        Box<crate::interaction::ComparisonSelection>,
+        tokio::sync::oneshot::Sender<Result<String, &'static str>>,
+    ),
     ScrollEdge(bool),
     Prompt(isize),
     Search {
@@ -1852,6 +1856,17 @@ async fn run(
                                 target.read(&terminal, connection_generation)
                             };
                             let _ = reply.send(seed);
+                        }
+                        continue;
+                    }
+                    Some(Command::CompareSelection(target, reply)) => {
+                        if !reply.is_closed() {
+                            let result = if playback.as_ref().is_some_and(|reader| reader.in_group) {
+                                Err("Terminal output is updating. Try again after the frame finishes.")
+                            } else {
+                                target.read(&terminal, connection_generation)
+                            };
+                            let _ = reply.send(result);
                         }
                         continue;
                     }

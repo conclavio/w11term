@@ -398,6 +398,32 @@ impl TerminalApp {
                     );
                     break;
                 }
+                CopyKey::PinText | CopyKey::CompareText => {
+                    if mode.state.selection().is_none() {
+                        mode.error = Some("Select text with v, Shift+V or r first.".into());
+                        continue;
+                    }
+                    if self.tabs.active_id() != Some(pane) {
+                        return;
+                    }
+                    let Some(origin) = self
+                        .paste_origin()
+                        .filter(|origin| origin.connection == frame.connection_generation)
+                    else {
+                        return;
+                    };
+                    match self
+                        .pane_text
+                        .selection_request(origin, key == CopyKey::CompareText)
+                    {
+                        Ok(request) => {
+                            drop(active);
+                            self.compare_pane_text_action(request, ctx);
+                            return;
+                        }
+                        Err(reason) => mode.error = Some(reason.into()),
+                    }
+                }
                 CopyKey::Copy => {
                     let Some(selection) = mode.state.selection() else {
                         continue;

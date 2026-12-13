@@ -1445,7 +1445,9 @@ impl TerminalApp {
                     && !tab.browsing_sessions()
                     && tab.session.frames.load().prompt.is_none()
             });
-        for (request, label, enabled) in self.pane_text.actions(origin, capture_available) {
+        for (request, label, enabled) in
+            self.pane_text.actions(origin, capture_available, selection)
+        {
             rows.push(Row {
                 id: CommandId::PaneText(request),
                 label: label.into(),

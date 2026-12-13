@@ -7,6 +7,8 @@ use std::{
     sync::Arc,
 };
 use termwiz::escape::osc::Hyperlink;
+mod comparison;
+pub use comparison::ComparisonSelection;
 mod find;
 pub use find::FindSelection;
 
@@ -346,6 +348,23 @@ impl Selection {
         trim_block: bool,
         limit: usize,
     ) -> Result<String, &'static str> {
+        self.format_rows(
+            lines,
+            trim_block,
+            TextVisibility::All,
+            limit,
+            "Selection exceeds the clipboard size limit",
+        )
+    }
+
+    fn format_rows<'a>(
+        &self,
+        lines: impl Iterator<Item = (isize, &'a wezterm_term::Line)>,
+        trim_block: bool,
+        visibility: TextVisibility,
+        limit: usize,
+        limit_error: &'static str,
+    ) -> Result<String, &'static str> {
         let shape = match (self.block, trim_block) {
             (false, _) => TextShape::Linear,
             (true, true) => TextShape::TrimmedBlock,
@@ -355,9 +374,9 @@ impl Selection {
             lines.filter_map(|(row, line)| Some((line, self.span(row, self.cols)?))),
             self.cols,
             shape,
-            TextVisibility::All,
+            visibility,
             limit,
-            "Selection exceeds the clipboard size limit",
+            limit_error,
         )
     }
 }

@@ -3091,6 +3091,23 @@ async fn native_compare_pane_text_captures_only_the_chosen_snapshots() {
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "selects SSH scrollback for local comparisons with keyboard and UI Automation"]
+async fn native_compare_selected_pane_text_reads_retained_rows_and_keeps_keys_local() {
+    let mut history = String::from("\x1b[2J\x1b[H\x1b[3Jfirst-retained\r\n");
+    for row in 0..80 {
+        history.push_str(&format!("retained row {row}\r\n"));
+    }
+    history
+        .push_str("left-value\r\n\x1b[8mconcealed-field\x1b[28m\r\nright-value\r\nselected-ready");
+    run_palette_fixture(
+        "pane-selected-text-ui.ps1",
+        b"comparison-done",
+        Some(&history),
+    )
+    .await;
+}
+
 async fn run_palette_fixture(script: &str, expected_input: &[u8], history: Option<&str>) {
     let (Source::Ssh(ssh), remote, opens, server) = fixture_connections(false, 1).await else {
         unreachable!()
