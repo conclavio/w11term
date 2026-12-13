@@ -70,9 +70,10 @@ impl Binding {
         context: &ViewContext<TerminalApp>,
     ) -> Self {
         let actions = Rc::clone(&offers);
+        let target = pane.clone();
         let callback = context.callback(move |label: String| {
             Scope::from_label(&label).map_or_else(
-                || Message::TabHeaderMenu(group, pane, label),
+                || Message::TabHeaderMenu(group, target.clone(), label),
                 |scope| scope.action(&actions),
             )
         });
@@ -104,7 +105,7 @@ impl TerminalApp {
                 MenuItem::item("pin", if pinned { UNPIN } else { PIN }),
             ]);
             items.extend(window_items.iter().cloned());
-            if let Some(offer) = binding.pane {
+            if let Some(offer) = &binding.pane {
                 offer.append(live, &mut items);
             }
         }

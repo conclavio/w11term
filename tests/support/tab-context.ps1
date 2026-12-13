@@ -39,6 +39,14 @@ public static class TabContextPointer {
 }
 '@
 
+# The loopback SSH fixture echoes these bytes back to the terminal.
+function Report-TabFolder([int]$Pane, [string]$Uri, [string]$Marker) {
+    $report = [string][char]27 + ']7;' + $Uri + [char]7 + $Marker + [char]13 + [char]10
+    $bytes = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($report))
+    $null = Control @('send-text','--pane',"$Pane",'--no-paste','--base64',$bytes)
+    $null = Control @('wait-for-text','--pane',"$Pane",'--timeout','15',$Marker)
+}
+
 function Open-Context([string]$Title, [string]$Action, [switch]$SidebarButton) {
     $tab = if ($SidebarButton) { [System.Windows.Automation.ControlType]::Button } else { [System.Windows.Automation.ControlType]::TabItem }
     $menu = [System.Windows.Automation.ControlType]::MenuItem

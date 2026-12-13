@@ -45,6 +45,7 @@ try {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $remote = (Wait-Until 'initial SSH shell' { Sessions | Where-Object label -eq 'palette-ssh' }).id
     Wait-Text $remote 'ready'
+    Report-TabFolder $remote 'file://127.0.0.1/srv/Build%20Logs' 'folder-ready'
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $scale = [FixtureMessages]::GetDpiForWindow($window) / 96.0
     $root.GetCurrentPattern([System.Windows.Automation.TransformPattern]::Pattern).Resize(1130 * $scale, 520 * $scale)
@@ -112,6 +113,10 @@ try {
     Invoke-Button (Open-Context $row.Current.Name 'Copy SSH address' -SidebarButton)
     $null = Wait-Until 'copy the hidden SSH destination from its renamed row' {
         (Read-ClipboardFixture) -ceq $address
+    }
+    Invoke-Button (Open-Context $row.Current.Name 'Copy current directory' -SidebarButton)
+    $null = Wait-Until 'copy the hidden SSH folder without unzooming PowerShell' {
+        (Read-ClipboardFixture) -ceq '/srv/Build Logs'
     }
     Wait-Focus $other
     $null = Wait-SidebarPane $localPane 'Palette PowerShell' 'Last focused, zoomed'

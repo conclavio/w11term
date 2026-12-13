@@ -67,14 +67,40 @@ try {
     Wait-Focus $shell
     $peer = $config.profiles.'palette-ssh'
     $address = "$($peer.user)@$($peer.host):$($peer.port)"
-    Invoke-Button (Open-Context 'palette-ssh' 'Copy SSH address')
+    $copyAddress = Open-Context 'palette-ssh' 'Copy SSH address'
+    if (Find-Element 'Copy current directory' $menu -Visible) { throw 'Missing folder was offered' }
+    Invoke-Button $copyAddress
     $null = Wait-Until 'background SSH tab copied its own address' { (Read-ClipboardFixture) -ceq $address }
     Wait-Focus $shell
+    Report-TabFolder $ssh 'file://127.0.0.1/srv/Build%20Logs' 'folder-ready'
+    $null = Wait-Until 'SSH tab shows the decoded path' {
+        (Find-Element 'palette-ssh' $tab -Visible).Current.HelpText -like '*/srv/Build Logs*'
+    }
+    Invoke-Button (Open-Context 'palette-ssh' 'Copy current directory')
+    $null = Wait-Until 'background SSH tab copied its own folder' { (Read-ClipboardFixture) -ceq '/srv/Build Logs' }
+    Wait-Focus $shell
+    Report-TabFolder $ssh 'file://foreign.invalid/srv/no' 'foreign-ready'
+    $null = Wait-Until 'the foreign report clears the old preview' {
+        (Find-Element 'palette-ssh' $tab -Visible).Current.HelpText -ceq $address
+    }
+    $copyAddress = Open-Context 'palette-ssh' 'Copy SSH address'
+    if (Find-Element 'Copy current directory' $menu -Visible) { throw 'Foreign folder was offered' }
+    Invoke-Button $copyAddress
+    $null = Wait-Until 'address still works after a foreign report' { (Read-ClipboardFixture) -ceq $address }
     $null = Control @('focus-pane','--pane',"$ssh")
     Wait-Focus $ssh
     foreach ($ch in 'still-in-ssh'.ToCharArray()) { Post-Key 0x102 ([uint32]$ch) }
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','12','still-in-ssh')
 
+    $command = "[Console]::Write([string][char]27 + ']7;file:///C:/Project%20Root' + [char]7); 'local-' + 'ready'" + [char]13
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($command))
+    $null = Control @('send-text','--pane',"$shell",'--no-paste','--base64',$encoded)
+    $null = Control @('wait-for-text','--pane',"$shell",'--timeout','15','local-ready')
+    Invoke-Button (Open-Context $colored 'Copy current directory')
+    $null = Wait-Until 'renamed PowerShell tab copied a native Windows path' {
+        (Read-ClipboardFixture) -ceq 'C:\Project Root'
+    }
+    Wait-Focus $ssh
     Invoke-Button (Open-Context $colored 'Duplicate tab layout')
     $copy = Wait-Until 'a new local session from the clicked tab is active' {
         $session = (Control @('list')).sessions | Where-Object {

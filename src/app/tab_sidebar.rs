@@ -30,7 +30,7 @@ pub struct Target {
     pane: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum PaneAction {
     Select,
     Zoom,
@@ -185,11 +185,12 @@ impl TerminalApp {
                 self.listed_pane_action(target.leaf, target.pane, action, context)
             }
             PaneAction::Alerts => self.update(attention::open_pane(target.pane), context),
-            _ if target.select(&mut self.tabs, action) => {
-                self.sync_selection(context);
-                self.activate(context);
+            action => {
+                if target.select(&mut self.tabs, action) {
+                    self.sync_selection(context);
+                    self.activate(context);
+                }
             }
-            _ => {}
         }
     }
 
@@ -732,13 +733,14 @@ impl State {
         let binding = if let Some(menu) = menus.get(&target).filter(|menu| menu.offer == offer) {
             menu.callback.clone()
         } else {
+            let offered = offer.clone();
             let callback = ctx.callback(move |choice: String| {
                 let action = match choice.as_str() {
                     "Zoom pane" => PaneAction::Zoom,
                     "Restore panes" => PaneAction::Restore,
                     RENAME_PANE => PaneAction::Rename,
                     label if label == alerts => PaneAction::Alerts,
-                    other => match offer.action(other) {
+                    other => match offered.action(other) {
                         Some(action) => PaneAction::Session(action),
                         None => return Message::ControlIdle,
                     },
@@ -748,7 +750,7 @@ impl State {
             menus.insert(
                 target,
                 PaneMenu {
-                    offer,
+                    offer: offer.clone(),
                     callback: callback.clone(),
                 },
             );

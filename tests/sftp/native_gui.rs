@@ -2881,7 +2881,12 @@ async fn native_window_placement_can_stay_fixed_across_profile_switches() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "browses mixed split panes in a background tab and preserves zoom and the original shells"]
 async fn native_tab_sidebar_selects_zoomed_background_split_panes() {
-    check_mixed_tab_layout("tab-sidebar-panes-ui.ps1", b"sidebar-ssh/", 1).await;
+    check_mixed_tab_layout(
+        "tab-sidebar-panes-ui.ps1",
+        b"\x1b]7;file://127.0.0.1/srv/Build%20Logs\x07folder-ready\r\nsidebar-ssh/",
+        1,
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2922,7 +2927,7 @@ async fn native_tab_header_menu_targets_the_clicked_background_tab() {
     fs::write(&trace, []).unwrap();
     let state = tempfile::tempdir().unwrap();
     drive_mixed_gui("tab-header-context-ui.ps1", &ssh, state.path());
-    assert_eq!(fs::read(trace).unwrap(), b"still-in-ssh-after-close-right");
+    assert_eq!(fs::read(trace).unwrap(), b"\x1b]7;file://127.0.0.1/srv/Build%20Logs\x07folder-ready\r\n\x1b]7;file://foreign.invalid/srv/no\x07foreign-ready\r\nstill-in-ssh-after-close-right");
     assert_eq!(channels.load(Ordering::Relaxed), 1);
     server.abort();
 }

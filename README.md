@@ -198,6 +198,8 @@ Expand a split tab with its chevron to see each pane’s name and destination in
 
 Right-click a tab in the strip or sidebar and choose **Copy SSH address** to copy its focused pane’s Quick Connect destination, including any nondefault port. For a different pane, expand the tab in the sidebar and right-click that pane. Both actions leave focus and zoom alone, even on background tabs.
 
+When a direct SSH, PowerShell or named WSL shell reports its folder, the same menus offer **Copy current directory**. You can copy a path from a hidden split while another pane stays zoomed. If the shell changes folders or reconnects after you open the menu, reopen it to copy the new path.
+
 Use **Show tab sidebar** or **Hide tab sidebar** in the command palette, or click the left chevron to collapse it. These controls save the same preference. You can assign **Toggle tab sidebar** under **Settings → Keyboard** (`toggle_tab_sidebar`, unbound by default).
 
 Drag the right edge of the tab sidebar to resize it. Release the divider to save the width for future windows. While the sidebar is visible, use **Widen tab sidebar** or **Narrow tab sidebar** in the command palette. Each step is 48 logical pixels. **Reset tab sidebar width** restores the default of 240. You can assign shortcuts to all three actions under **Settings → Keyboard**. The saved width ranges from 192 to 480 logical pixels. A smaller window temporarily limits the width to leave at least 800 for the workspace.

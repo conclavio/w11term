@@ -125,6 +125,7 @@ enum DrawerOrigin {
 
 pub(super) struct PendingCopy {
     request: Arc<()>,
+    leaf: TabId,
     origin: Origin,
     clipboard_sequence: u32,
     task: ComponentTask,
@@ -280,6 +281,22 @@ pub(super) fn reported_wsl_directory(report: Option<&str>, distribution: &str) -
 }
 
 impl LiveTab {
+    fn split_directory(&self) -> Option<Origin> {
+        match self.source {
+            Source::Local(_) => self.local_directory_split(),
+            _ => self.ssh_directory_split().map(|(origin, _)| origin),
+        }
+    }
+
+    pub(super) fn copyable_directory(&self) -> Option<Origin> {
+        let frame = self.session.frames.load();
+        frame.reported_directory.as_ref()?;
+        if frame.prompt.is_some() || self.session.prompts.current().is_some() {
+            return None;
+        }
+        self.split_directory()
+    }
+
     fn shared_ssh_login(&self) -> Option<(SharedSshOrigin, ConnectionShare)> {
         let Source::Ssh(options) = &self.source else {
             return None;
@@ -467,10 +484,7 @@ impl TerminalApp {
         let Page::Terminal(tab) = &self.tabs.active()?.page else {
             return None;
         };
-        match tab.source {
-            Source::Local(_) => tab.local_directory_split(),
-            _ => tab.ssh_directory_split().map(|(origin, _)| origin),
-        }
+        tab.split_directory()
     }
 
     fn explorer_folder(&self, origin: &Origin) -> Option<explorer::Location> {
@@ -503,7 +517,25 @@ impl TerminalApp {
     }
 
     pub(super) fn copy_current_directory(&mut self, origin: Origin, ctx: &ComponentContext<Self>) {
-        if self.directory_split_origin().as_ref() != Some(&origin) {
+        if let Some(leaf) = self.tabs.active_id() {
+            self.copy_listed_directory(leaf, origin, ctx);
+        }
+    }
+
+    fn can_copy_directory(&self, leaf: TabId, origin: &Origin) -> bool {
+        let Some(Page::Terminal(live)) = self.tabs.get(leaf).map(|tab| &tab.page) else {
+            return false;
+        };
+        !self.clipboard.is_open() && live.copyable_directory().as_ref() == Some(origin)
+    }
+
+    pub(super) fn copy_listed_directory(
+        &mut self,
+        leaf: TabId,
+        origin: Origin,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if !self.can_copy_directory(leaf, &origin) {
             return;
         }
         self.cancel_directory_copy();
@@ -512,7 +544,7 @@ impl TerminalApp {
             Directory::Local(path) => w11term::clipboard::write(&path.to_string_lossy()),
             Directory::Wsl(path) if path.starts_with('/') => w11term::clipboard::write(path),
             Directory::Wsl(path) => {
-                let Some(Page::Terminal(live)) = self.tabs.active().map(|tab| &tab.page) else {
+                let Some(Page::Terminal(live)) = self.tabs.get(leaf).map(|tab| &tab.page) else {
                     return;
                 };
                 let Source::Local(shell) = &live.source else {
@@ -549,6 +581,7 @@ impl TerminalApp {
                 );
                 self.pending_directory_copy = Some(PendingCopy {
                     request,
+                    leaf,
                     origin,
                     clipboard_sequence,
                     task,
@@ -572,7 +605,7 @@ impl TerminalApp {
             return;
         }
         let copy = self.pending_directory_copy.take().unwrap();
-        if self.directory_split_origin().as_ref() != Some(&copy.origin) {
+        if !self.can_copy_directory(copy.leaf, &copy.origin) {
             return;
         }
         self.directory_copy_result(result.map_err(anyhow::Error::msg).and_then(|path| {
