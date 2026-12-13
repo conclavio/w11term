@@ -60,13 +60,8 @@ try {
     $pane = $session.id
     $cwd = (Control @('sftp','--pane',"$pane",'realpath','.')).sftp.entries[0].filename
     if ($cwd -cne '/tmp') { throw "The guest must start SFTP away from the mount. Reported '$cwd'." }
-    Click 'Tab menu'
-    Invoke-Button (Wait-Until 'enabled shared folders menu item' {
-        $item = Find-Element ('Shared folders' + [char]0x2026) ([System.Windows.Automation.ControlType]::MenuItem)
-        if ($item -and $item.Current.IsEnabled) { $item }
-    })
-    Click ('Add folder' + [char]0x2026)
-    $dialog = Wait-Until 'owned share picker' { Find-OwnedDialog 'Choose a folder to share' }
+    Invoke-TabMenuAction ('Shared folders' + [char]0x2026)
+    $dialog = Open-SharedFolderPicker ('guest-ssh ' + [char]0xb7 + " ${guestUser}@127.0.0.1:$Port")
     Select-DialogItem $dialog $leaf
     $null = Wait-Until 'confirm selected directory' { [FixtureDialog]::ClickButton($dialog, 1) }
     $edit = Wait-Until 'mount name' { Find-Element 'Mount name' ([System.Windows.Automation.ControlType]::Edit) }

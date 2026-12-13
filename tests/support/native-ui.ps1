@@ -162,6 +162,39 @@ function Find-OwnedDialog([string]$Title) {
     $hwnd = [FixtureDialog]::FindOwnedDialog($app.Id, $window, $Title)
     if ($hwnd -ne [IntPtr]::Zero) { return $hwnd }
 }
+function Open-SharedFolderPicker([string]$IdentityLabel) {
+    $add = 'Add folder' + [char]0x2026
+    $button = [System.Windows.Automation.ControlType]::Button
+    $timer = [Diagnostics.Stopwatch]::new()
+    $state = @{ pending = $false; attempts = 0 }
+    try {
+        Wait-Until 'owned folder picker for the verified SSH profile' {
+            $dialog = Find-OwnedDialog 'Choose a folder to share'
+            if ($dialog) { return $dialog }
+            if ($state.pending -or $state.attempts -ge 3) { return }
+            try {
+                if (!(Find-Element $IdentityLabel)) { return }
+                $item = Find-Element $add $button
+                if (!$item) { return }
+                # A disabled Add button means the picker request was accepted.
+                # Only reissue an invocation lost during the WinUI tab transition.
+                if (!$item.Current.IsEnabled) {
+                    if ($timer.IsRunning) { $state.pending = $true }
+                    return
+                }
+                if ($timer.IsRunning -and $timer.ElapsedMilliseconds -lt 500) { return }
+                $timer.Restart()
+                $state.attempts++
+                Invoke-Button $item
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+            }
+        }
+    } catch {
+        $windows = [FixtureDialog]::DescribeWindows($app.Id)
+        throw "$_ Owner $window. Attempts $($state.attempts). Pending $($state.pending). Windows $windows"
+    }
+}
 function Wait-OwnedDialog([string]$Title) {
     try {
         Wait-Until "owned dialog '$Title'" { Find-OwnedDialog $Title }

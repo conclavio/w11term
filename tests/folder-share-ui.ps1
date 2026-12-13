@@ -62,8 +62,7 @@ function Wait-SelectedPath {
     }
 }
 function Pick-Folder([int]$ButtonId, [string]$Item = $leaf) {
-    Click $add
-    $dialog = Wait-Until 'owned native folder picker' { Folder-Dialog }
+    $dialog = Open-SharedFolderPicker $identityLabel
     if ($ButtonId -eq 1) { Select-DialogItem $dialog $Item }
     $null = Wait-Until "folder picker button $ButtonId" { [FixtureDialog]::ClickButton($dialog, $ButtonId) }
     $null = Wait-Until 'folder picker dismissed' { !(Folder-Dialog) }
@@ -278,8 +277,7 @@ for ($launch = 1; $launch -le 3; $launch++) {
             if ($newGrant.Count -ne 1 -or $newGrant[0].PSObject.Properties['writable']) {
                 throw 'Default sharing retained earlier write consent'
             }
-            Click $add
-            $dialog = Wait-Until 'owned picker before disconnect' { Folder-Dialog }
+            $dialog = Open-SharedFolderPicker $identityLabel
             Select-DialogItem $dialog $leaf
             $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64','BA==')
             $stale = 'This folder view has expired. Reopen Shared folders from a connected SSH pane.'

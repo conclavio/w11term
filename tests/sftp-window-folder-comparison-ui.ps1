@@ -44,6 +44,10 @@ try {
     $source = ((Control @('list')).sessions | Where-Object label -eq 'reference-ssh').id
     $null = Control @('wait-for-text','--pane',"$source",'--timeout','15','src/trace.rs')
     Run-Palette 'Open files here'
+    # The first directory listing replaces the folder menu as the drawer opens.
+    $null = Wait-Until 'the reference host listing in Files' {
+        (Find-Element $beforeLabel) -and (Find-Element 'source-only.txt' $button)
+    }
     Invoke-SftpFolderAction ('Set folder as comparison reference' + [char]0x2026) -Comparison
     $null = Wait-Until 'reference inventory captured' {
         (Get-NativeTextLabels) -like 'Captured folder reference*entries'
