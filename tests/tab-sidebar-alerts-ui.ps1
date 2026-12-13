@@ -131,6 +131,13 @@ try {
     $null = Wait-Until 'an exact pane and local date can be combined with text' {
         (Find-Element $beta $button) -and !(Find-Element $gamma $button) -and !(Find-Element $alpha $button)
     }
+    $found = (Control @('list-alerts','--window',"$owner",'--filter',$query.Current.Value,'--after-arrival',"$($alerts[1].arrival_id)")).alerts
+    if ($found.Count -ne 1 -or $found[0].arrival_id -ne $alerts[0].arrival_id -or
+        $found[0].PSObject.Properties['message'] -or $found[0].PSObject.Properties['source']) {
+        throw 'CLI filters should match the same alert as the inbox without returning its text'
+    }
+    $again = (Control @('list-alerts','--window',"$owner",'--pane',"$left",'--after-arrival',"$($found[0].arrival_id)")).alerts
+    if ($again.Count -ne 0) { throw 'The last seen arrival ID was included again' }
     $query.SetValue('type:notification !pane:' + $left)
     $null = Wait-Until 'excluding one split keeps its sibling alert' {
         (Find-Element $gamma $button) -and !(Find-Element $alpha $button) -and !(Find-Element $beta $button)

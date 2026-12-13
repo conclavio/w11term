@@ -104,6 +104,8 @@ pub(super) fn parse(
     let mut success_check = None;
     let mut since = None;
     let mut unread = false;
+    let mut alert_filter = None;
+    let mut after_arrival = None;
     let mut arrival_ids = Vec::new();
     let mut include_text = false;
     let mut event_kind = None;
@@ -483,6 +485,20 @@ pub(super) fn parse(
                     .context("--arrival expects an ID from list-alerts")?;
                 ensure!(!arrival_ids.contains(&id), "provide each --arrival ID once");
                 arrival_ids.push(id);
+            }
+            "--filter" if verb == "list-alerts" => {
+                ensure!(alert_filter.is_none(), "specify --filter only once");
+                let query = value(&mut args)?;
+                ensure!(!query.starts_with("--"), "--filter requires an alert query");
+                alert_filter = Some(query);
+            }
+            "--after-arrival" if verb == "list-alerts" => {
+                ensure!(after_arrival.is_none(), "specify --after-arrival only once");
+                after_arrival = Some(
+                    value(&mut args)?
+                        .parse()
+                        .context("--after-arrival expects an ID from list-alerts")?,
+                );
             }
             "--unread" if verb == "list-alerts" => {
                 ensure!(!unread, "specify --unread only once");
@@ -866,18 +882,17 @@ pub(super) fn parse(
             }
         }
         "list-alerts" => {
-            ensure!(pane != Some(0), "--pane requires a positive integer");
-            ensure!(
-                pane.is_none() || tab_id.is_none(),
-                "choose either --pane or --tab"
-            );
-            Request::ListAlerts {
+            let options = w11term::control::AlertList {
                 window_id: window_id.context("--window is required (from list-windows)")?,
                 pane,
                 tab_id,
                 unread,
                 include_text,
-            }
+                filter: alert_filter,
+                after_arrival,
+            };
+            options.validate()?;
+            Request::ListAlerts(options)
         }
         "list-tabs" => Request::ListTabs {
             window_id: window_id.context("--window is required (from list-windows)")?,

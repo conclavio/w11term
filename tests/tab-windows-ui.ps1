@@ -3171,6 +3171,10 @@ try {
             }
             if ($n -eq 1) { $firstArrival = $alerts[0].arrival_id }
         }
+        $next = (Control @('list-alerts','--window',"$newOwner",'--unread','--filter','type:notification Ping','--after-arrival',"$firstArrival")).alerts
+        if ($next.Count -ne 1 -or $next[0].arrival_id -ne $alerts[0].arrival_id) {
+            throw 'Expected only the newer of two identical notifications in the minimized window'
+        }
         $ack = Control @('mark-alerts-read','--window',"$newOwner",'--arrival',"$firstArrival")
         if ($ack.marked -ne 1) { throw 'Failed to acknowledge the first background alert' }
         $null = Wait-Until 'the sibling search still shows the later notice' {

@@ -1283,27 +1283,84 @@ mod tests {
         assert_eq!(rows[1]["watch_id"], 7);
         assert_eq!(rows[1]["pane"], Value::Null);
         assert_eq!(rows[2]["unread"], false);
-        let pane = registry.list_alerts(1, Some(1), None, true, true).unwrap();
+        let list = |id, pane, tab_id, unread, include_text| {
+            registry.list_alerts(AlertList {
+                window_id: WindowTarget::Id(id),
+                pane,
+                tab_id,
+                unread,
+                include_text,
+                filter: None,
+                after_arrival: None,
+            })
+        };
+        let pane = list(1, Some(1), None, true, true).unwrap();
         let pane = pane["alerts"].as_array().unwrap();
         assert_eq!(pane.len(), 1);
         assert_eq!(pane[0]["source"], "private source");
         assert_eq!(pane[0]["message"], "Hello there");
-        let group = registry.list_alerts(1, None, Some(1), true, false).unwrap();
+        let group = list(1, None, Some(1), true, false).unwrap();
         assert_eq!(group["alerts"], json!([rows[1]]));
         assert_eq!(inbox.unread_count(), 2);
         registry.replace([]);
-        let closed = registry
-            .list_alerts(1, Some(1), None, false, false)
-            .unwrap();
+        let closed = list(1, Some(1), None, false, false).unwrap();
         assert_eq!(closed["alerts"][0]["tab_id"], Value::Null);
         assert_eq!(closed["alerts"][1]["arrival_id"], rows[2]["arrival_id"]);
-        assert!(
-            registry
-                .list_alerts(1, Some(1), Some(11), true, false)
-                .is_err()
+        assert!(list(1, Some(1), Some(11), true, false).is_err());
+        assert!(list(1, None, Some(0), true, false).is_err());
+        assert!(list(2, None, None, true, false).is_err());
+    }
+
+    #[tokio::test]
+    async fn filtered_snapshots_are_exclusive_of_the_cursor_and_keep_text_private() {
+        let registry = Registry::default();
+        let inbox = Inbox::new(|| {});
+        registry.set_inbox(inbox.clone());
+        let events = crate::events::Events::default();
+        events.connect_inbox(7, "Private server", &inbox);
+        events.push("notification", json!({"title":"Build finished"}));
+        let cursor = inbox.rows()[0].arrival_id();
+        events.push("bell", Value::Null);
+        events.push("notification", json!({"title":"Build finished"}));
+        events.push("notification", json!({"title":"Build failed"}));
+        let request = |query: &str| {
+            serde_json::from_value::<Request>(json!({
+                "verb":"list-alerts","window_id":1,"pane":7,"after_arrival":cursor,"filter":query
+            }))
+            .unwrap()
+        };
+        let result = registry
+            .execute(
+                request("type:notification bldfn private !failed"),
+                capture(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["alerts"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            result["alerts"][0]["arrival_id"],
+            inbox.rows()[1].arrival_id()
         );
-        assert!(registry.list_alerts(1, None, Some(0), true, false).is_err());
-        assert!(registry.list_alerts(2, None, None, true, false).is_err());
+        assert!(!result.to_string().contains("Private"));
+        assert!(!result.to_string().contains("Build"));
+        assert_eq!(inbox.unread_count(), 4);
+        for invalid in [
+            "  ".to_owned(),
+            "a".repeat(crate::search::MAX_QUERY_BYTES + 1),
+        ] {
+            assert!(
+                registry
+                    .execute(request(&invalid), capture())
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(
+            serde_json::from_value::<Request>(
+                json!({"verb":"list-alerts","window_id":1,"typo":true})
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]

@@ -261,6 +261,43 @@ impl std::str::FromStr for WindowTarget {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AlertList {
+    pub window_id: WindowTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_text: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_arrival: Option<u64>,
+}
+
+impl AlertList {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.pane.is_none() || self.tab_id.is_none(),
+            "choose either --pane or --tab"
+        );
+        ensure!(
+            self.pane != Some(0) && self.tab_id != Some(0),
+            "pane and tab IDs must be positive"
+        );
+        if let Some(query) = &self.filter {
+            ensure!(!query.trim().is_empty(), "--filter requires an alert query");
+            let max = crate::search::MAX_QUERY_BYTES;
+            ensure!(query.len() <= max, "--filter exceeds {max} UTF-8 bytes");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "verb", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Request {
     SshHealthSnapshot {
@@ -829,17 +866,7 @@ pub enum Request {
         window_id: WindowTarget,
         arrival_ids: Vec<u64>,
     },
-    ListAlerts {
-        window_id: WindowTarget,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pane: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        tab_id: Option<u64>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        unread: bool,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        include_text: bool,
-    },
+    ListAlerts(AlertList),
     OpenCommandReference {
         query: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3199,19 +3226,7 @@ impl Registry {
                 window_id,
                 arrival_ids,
             } => self.mark_alerts_read(self.target_id(window_id)?, &arrival_ids),
-            Request::ListAlerts {
-                window_id,
-                pane,
-                tab_id,
-                unread,
-                include_text,
-            } => self.list_alerts(
-                self.target_id(window_id)?,
-                pane,
-                tab_id,
-                unread,
-                include_text,
-            ),
+            Request::ListAlerts(options) => self.list_alerts(options),
             Request::OpenCommandReference {
                 query,
                 window_id,

@@ -42,16 +42,21 @@ Every pane in `list`, tab in `list-tabs` and window in `list-windows` or `find-w
     Select-Object id, window_id, tab_id, unread_alerts
 ```
 
-`list-alerts --window ID|@NAME [--unread] [--pane ID | --tab ID] [--include-text]` reads a snapshot of the Attention inbox without activating the window, marking anything read or responding to the remote application. The result includes the numeric `window_id` and up to 128 `alerts`, newest first. Use `--unread` to skip acknowledged rows.
+`list-alerts --window ID|@NAME [--unread] [--pane ID | --tab ID] [--filter QUERY] [--after-arrival ID] [--include-text]` reads a snapshot of the Attention inbox without activating the window, marking anything read or responding to the remote application. The result includes the numeric `window_id` and up to 128 `alerts`, newest first. Use `--unread` to skip acknowledged rows.
 
 Each alert includes `timestamp_ms` (Unix milliseconds) and `received_at` (the same instant in RFC 3339 with the Windows client’s local offset). Pane alerts retain the original event time, including events recorded before the inbox attached. Group notices use the time they reached the inbox. Each alert has a process-wide `arrival_id` (zero is valid), `unread`, `kind`, `pane` and `tab_id`. Alerts follow a moved pane and keep their IDs. A closed pane can have retained alerts with a null `tab_id`. Group alerts belong to the group tab and have a null `pane`, even when they identify a `matched_pane`. The `--pane` filter matches only the owner. Use this as a snapshot, since moving a pane can bring older alerts into another window.
 
 The `category` identifies the event type for the inbox filter. Values are `bell`, `notification`, `command`, `ssh`, `sftp`, `output`, `program`, `recording` and `group`. The `kind` describes the destination. Pane and SFTP transfer alerts include their event `sequence`. Group runs, canaries and output checks include `run_id`, output hits add `matched_pane` and `line_id`, group login notices include `sequence` and health watches include `watch_id`. Add `--include-text` only when you want `source` and `message` previews. They may contain sensitive or remote-supplied text. Treat them as display data.
 
 ```powershell
-& $ctl --pid 12345 list-alerts --window "@Build logs" --unread
+& $ctl --pid 12345 list-alerts --window "@Build logs" --unread --filter "type:command !staging"
 & $ctl --pid 12345 list-alerts --window 2 --pane 17 --include-text
+& $ctl --pid 12345 list-alerts --window 2 --after-arrival 9 --filter "type:ssh | type:notification"
 ```
+
+`--filter` uses the inbox search syntax against the recorded source label and message. Combine text with `type:command`, `is:read`, `is:unread`, `pane:17`, `run:3` or local dates like `on:2026-12-13`. The `before:` and `after:` date filters are exclusive. Quote a multiword query as a single argument. The filter is limited to 4096 UTF-8 bytes. Filtering does not enable `--include-text`.
+
+`--after-arrival` excludes the supplied ID and all earlier arrivals. The first result is the newest match. Keep its ID for the next call with the same filters and GUI process. An empty result leaves your saved ID unchanged. If you need older notices moved from another window or marked unread again, omit the cursor. The inbox retains up to 128 notices. Direct clients can send `{"verb":"list-alerts","window_id":2,"filter":"type:ssh","after_arrival":9}`.
 
 `mark-alerts-read --window ID|@NAME --arrival ID [--arrival ID ...]` marks only the specified alerts read. It leaves the window and keyboard focus alone and sends nothing to the remote application. Use the same running instance and the numeric window ID from `list-alerts`. IDs are local to that process and can repeat after a restart.
 

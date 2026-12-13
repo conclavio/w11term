@@ -26,22 +26,11 @@ impl Registry {
         Ok(json!({ "window_id": window_id, "marked": marked }))
     }
 
-    pub(in crate::control) fn list_alerts(
-        &self,
-        window_id: WindowId,
-        pane: Option<u64>,
-        tab_id: Option<u64>,
-        unread: bool,
-        include_text: bool,
-    ) -> Result<Value> {
-        ensure!(
-            pane.is_none() || tab_id.is_none(),
-            "choose either pane or tab_id"
-        );
-        ensure!(
-            pane != Some(0) && tab_id != Some(0),
-            "pane and tab IDs must be positive"
-        );
+    pub(in crate::control) fn list_alerts(&self, options: AlertList) -> Result<Value> {
+        options.validate()?;
+        let window_id = self.target_id(options.window_id)?;
+        let query =
+            crate::search::query::Query::alerts(options.filter.as_deref().unwrap_or_default());
         let (inbox, tabs) = {
             let state = self.state.lock().unwrap();
             let inbox = state.window_inbox(window_id)?;
@@ -55,14 +44,21 @@ impl Registry {
         };
         let mut alerts = Vec::new();
         for notice in inbox.rows() {
-            if unread && !notice.unread {
+            if (options.unread && !notice.unread)
+                || options
+                    .after_arrival
+                    .is_some_and(|id| notice.arrival_id() <= id)
+            {
                 continue;
             }
             let (owner_pane, owner_tab) = match notice.target.source() {
                 NoticeSource::Pane(id) => (Some(id), tabs.get(&id).copied()),
                 NoticeSource::Group(id) => (None, Some(id)),
             };
-            if (pane.is_some() && pane != owner_pane) || (tab_id.is_some() && tab_id != owner_tab) {
+            if (options.pane.is_some() && options.pane != owner_pane)
+                || (options.tab_id.is_some() && options.tab_id != owner_tab)
+                || !query.matches_alert(&notice, &notice.source)
+            {
                 continue;
             }
             let mut row = route(notice.target);
@@ -77,7 +73,7 @@ impl Registry {
             row["unread"] = notice.unread.into();
             row["pane"] = owner_pane.into();
             row["tab_id"] = owner_tab.into();
-            if include_text {
+            if options.include_text {
                 row["source"] = approval_text_preview(&notice.source, 200).into();
                 row["message"] = approval_text_preview(&notice.message, 680).into();
             }
