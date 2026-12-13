@@ -431,6 +431,39 @@ fn erasing_output_invalidates_command_context_and_preserves_the_earlier_jump() {
 }
 
 #[test]
+fn command_in_view_follows_visible_output_spans_and_never_falls_back_offscreen() {
+    let mut term = terminal(18, 3, 32);
+    term.advance_bytes(concat!(
+        "\x1b]133;C\x07start\r\nmiddle\r\nend\r\n\x1b]133;D;9\x07",
+        "gap1\r\ngap2\r\ngap3\r\n",
+        "\x1b]133;C\x07first\x1b]133;D;0\x07\r\n",
+        "\x1b]133;C\x07second\x1b]133;D\x07\r\n"
+    ));
+    let capture = |term: &Terminal, top: isize| {
+        let live = term.screen().visible_row_to_stable_row(0);
+        let mut frame = Snapshot::capture(term, None, 0, live.abs_diff(top), String::new(), 0);
+        frame.connection_generation = 3;
+        frame
+    };
+    let id = |top| capture(&term, top).command_in_view().map(|link| link.id);
+    assert_eq!(id(1), Some(1));
+    assert_eq!(id(2), Some(1));
+    assert_eq!(id(3), None);
+    assert_eq!(id(4), Some(2));
+    assert_eq!(id(5), Some(2));
+    assert_eq!(id(6), Some(3));
+    assert_eq!(capture(&term, 1).command_in_view().unwrap().generation, 3);
+    term.advance_bytes(b"\x1b[?1049h");
+    assert!(capture(&term, 0).command_in_view().is_none());
+    term.advance_bytes(b"\x1b[?1049l\r\none\r\ntwo\r\nthree");
+    assert!(
+        Snapshot::capture(&term, None, 0, 0, String::new(), 0)
+            .command_in_view()
+            .is_none()
+    );
+}
+
+#[test]
 fn command_output_jumps_cover_every_status_without_prompts_or_duplicate_stops() {
     let mut term = terminal(20, 3, 36);
     term.advance_bytes(concat!(
@@ -455,8 +488,8 @@ fn command_output_jumps_cover_every_status_without_prompts_or_duplicate_stops() 
     assert_eq!(jump(&at(1), true), None);
     assert_eq!(jump(&at(1), false), Some(top.abs_diff(2)));
     assert!(Arc::ptr_eq(
-        &at(1).command_output_rows,
-        &live.command_output_rows
+        &at(1).command_output_spans,
+        &live.command_output_spans
     ));
     let target = live.adjacent_command_output(true).unwrap();
     assert_eq!(target.offset(&term, 1), None);

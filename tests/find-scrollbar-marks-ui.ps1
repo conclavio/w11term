@@ -9,7 +9,7 @@ $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_UI_SMOKE = '1'
 $env:W11TERM_SCROLLBAR_SMOKE = $State
 $profiles = Join-Path $State 'profiles.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_left":"F4","focus_right":"F10","find":"F6","next_failed_command":"F9","previous_failed_command":"F8","previous_command_output":"F1","next_command_output":"F2"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_left":"F4","focus_right":"F10","find":"F6","next_failed_command":"F9","previous_failed_command":"F8","previous_command_output":"F1","next_command_output":"F2","inspect_command_in_view":"F13"}}')
 $edit = [System.Windows.Automation.ControlType]::Edit
 $statusId = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty,'find-status')
 
@@ -111,6 +111,14 @@ function Status {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$statusId).Current.Name
 }
+function Confirm-CommandInView([int]$Id, [string]$ExitStatus, [string]$Row) {
+    $button = [System.Windows.Automation.ControlType]::Button
+    $selected = "Selected, Command $Id " + [char]0xb7 + " $ExitStatus"
+    $null = Wait-Until "command history selects $selected" { Find-Element $selected $button }
+    Invoke-Button (Wait-Until 'return from the selected command' { Find-Element 'Return to pane' $button })
+    Wait-Focus $ssh
+    $null = Wait-Until "return preserves $Row" { (Top-Of-Ssh) -ceq $Row }
+}
 function Send-Bytes([int]$Pane, [string]$Data) {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Data))
     $null = Control @('send-text','--pane',"$Pane",'--no-paste','--base64',$encoded)
@@ -141,8 +149,15 @@ try {
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Next command output')
     Invoke-PaletteResult 'Next command output    F2'
     $null = Wait-Until 'the palette finds successful output without a prompt' { (Top-Of-Ssh) -ceq 'line 060 succeeded' }
+    $captures = (Control @('list-commands','--pane',"$ssh")).commands
+    Press-Key 0x7c # F13 opens the older success rather than the latest command.
+    Confirm-CommandInView $captures[2].id 'exit 0' 'line 060 succeeded'
     Press-Key 0x71
     $null = Wait-Until 'the next output includes failures' { (Top-Of-Ssh) -ceq 'line 135 failed' }
+    $field = Open-Palette 'Open command in view'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Open command in view')
+    Invoke-PaletteResult 'Open command in view    F13'
+    Confirm-CommandInView $captures[1].id 'exit 17' 'line 135 failed'
     Press-Key 0x71
     $null = Wait-Until 'a missing exit code still counts as output' { (Top-Of-Ssh) -ceq 'line 155 unknown' }
     foreach ($row in 'line 135 failed','line 060 succeeded','line 040 failed') {

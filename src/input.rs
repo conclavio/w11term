@@ -317,6 +317,7 @@ pub enum Shortcut {
     ClearSelection,
     ClearScrollback,
     ScrollMark(MarkAction),
+    InspectCommand(Option<w11term::events::CommandLink>),
     FindBookmark,
     FindWindowBookmarks,
     Zoom(i32),
@@ -2620,7 +2621,13 @@ impl State {
                             repeat: Some((mods, direction)),
                         });
                     }
-                    if let Shortcut::ScrollMark(action) = shortcut {
+                    if let Shortcut::InspectCommand(_) = shortcut {
+                        if let Some(target) = &self.target
+                            && let Some(link) = target.frames.load().command_in_view()
+                        {
+                            (self.shortcut)(Shortcut::InspectCommand(Some(link)));
+                        }
+                    } else if let Shortcut::ScrollMark(action) = shortcut {
                         // Bind the mark and screen to the pane that owned the keydown.
                         if let Some(target) = &self.target
                             && let Some(command) = action.command(&target.frames.load())
@@ -3011,6 +3018,7 @@ impl From<Action> for Shortcut {
             Action::FindClosedTab => Self::FindClosedTab,
             Action::FindClosedPane => Self::FindClosedPane,
             Action::FindCommandHistory => Self::FindCommandHistory,
+            Action::InspectCommand => Self::InspectCommand(None),
             Action::ToggleBookmark => Self::ScrollMark(MarkAction::Toggle),
             Action::PreviousBookmark => Self::ScrollMark(MarkAction::Bookmark(true)),
             Action::NextBookmark => Self::ScrollMark(MarkAction::Bookmark(false)),

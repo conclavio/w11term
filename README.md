@@ -2324,6 +2324,8 @@ Under **Settings → Keyboard**, assign shortcuts to **Toggle scrollback bookmar
 
 Choose **Previous command output** or **Next command output** from the command palette to step through every retained command that has an output start in scrollback. These actions work even if the shell omits the prompt or exit status. They align the output with the top of the pane where possible, stop at the ends, and affect only the focused pane. Assign keys in **Settings → Keyboard** or use `previous_command_output` and `next_command_output` in the shortcut settings. Both start unassigned.
 
+Choose **Open command in view** in the palette to inspect that output in **Command history**. In scrollback it selects the first visible command, including one whose output began above the top row. At the live edge it selects the newest visible completion. **Return to pane** restores the original scroll position. The optional shortcut is `inspect_command_in_view`.
+
 The alternate screen has no local scrollback. A TUI receives wheel reports when it enables mouse reporting. For other TUIs, **Alternate-screen wheel keys** enables the arrow-key fallback used by pagers. It defaults to on for standard profiles and off in game mode. Shift+wheel scrolls local primary-screen history and has no effect on the alternate screen. Find on the alternate screen searches its current contents. Returning to the primary screen restores its history position.
 
 When you scroll into the middle of a command’s retained output, its command line appears at the top of the pane. Select it to jump to the start of the output. **Settings → Interaction → Show command context in scrollback** controls this behavior and is on by default.

@@ -270,10 +270,25 @@ impl Screen {
 
     /// Retained completed-command IDs and the stable rows where their output starts.
     pub fn command_output_rows(&self) -> impl Iterator<Item = (u64, StableRowIndex)> + '_ {
+        self.command_output_spans()
+            .map(|(id, start, _)| (id, start))
+    }
+
+    /// Retained output starts and their exclusive row limits. An invalidated
+    /// extent still anchors the original start row, as does an empty command.
+    pub fn command_output_spans(
+        &self,
+    ) -> impl Iterator<Item = (u64, StableRowIndex, StableRowIndex)> + '_ {
         self.command_outputs
             .iter()
             .filter(move |command| self.stable_row_to_phys(command.start.0).is_some())
-            .map(|command| (command.id, command.start.0))
+            .map(|command| {
+                let start = command.start.0;
+                let limit = command.end.map_or(start, |(row, col)| {
+                    row.saturating_add(isize::from(col != 0))
+                });
+                (command.id, start, limit.max(start.saturating_add(1)))
+            })
     }
 
     pub(crate) fn command_output_covering(

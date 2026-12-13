@@ -159,6 +159,7 @@ struct SaveDraft {
 
 pub enum Action {
     Open,
+    Inspect(Option<(clipboard_paste::Origin, CommandLink)>),
     InPane(u64, HistoryAction),
     Stepped {
         page: TabId,
@@ -1029,6 +1030,16 @@ impl TerminalApp {
     }
 
     pub(super) fn handle_history(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        if let Action::Inspect(target) = action {
+            if let Some((origin, link)) = target
+                && self.paste_origin() == Some(origin)
+                && link.generation == origin.connection
+                && self.can_open_window_dialog()
+            {
+                self.open_command_history(origin.pane, Some(link), ctx);
+            }
+            return;
+        }
         if let Action::Stepped {
             page,
             link,

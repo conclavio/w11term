@@ -6143,6 +6143,9 @@ impl Component for TerminalApp {
                     Message::PaneFind(paste_origin.get(), shortcut)
                 }
                 Shortcut::SelectAll => Message::SelectAll(paste_origin.get()),
+                Shortcut::InspectCommand(link) => Message::History(
+                    command_history::Action::Inspect(paste_origin.get().zip(link)),
+                ),
                 Shortcut::RenamePane => tab_title::show_pane(
                     paste_origin.get().map(|origin| (origin.pane, origin.group)),
                 ),
@@ -8396,7 +8399,9 @@ impl Component for TerminalApp {
                 }
                 Shortcut::SelectAll => self.select_all(self.paste_origin(), context),
                 // Keyboard input uses the worker receiving the keydown. Menus carry its pane ID.
-                Shortcut::ClearScrollback | Shortcut::ScrollMark(_) => {}
+                Shortcut::ClearScrollback
+                | Shortcut::ScrollMark(_)
+                | Shortcut::InspectCommand(_) => {}
                 Shortcut::CopyKey(key) => self.copy_key(key, context),
                 Shortcut::KeyboardHints => self.open_hints(),
                 Shortcut::HintKey(key) => self.hint_key(key, context),

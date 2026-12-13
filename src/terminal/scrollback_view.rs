@@ -35,7 +35,7 @@ pub(super) fn command_context(
 }
 
 pub(super) struct CommandRows {
-    pub starts: Arc<[(u64, isize)]>,
+    pub spans: Arc<[(u64, isize, isize)]>,
     pub failed: Arc<[isize]>,
 }
 
@@ -49,23 +49,23 @@ pub(super) fn command_rows(
     if let Some(old) = previous
         && Arc::ptr_eq(history, &old.command_history)
         && screen
-            .command_output_rows()
-            .eq(old.command_output_rows.iter().copied())
+            .command_output_spans()
+            .eq(old.command_output_spans.iter().copied())
     {
         return CommandRows {
-            starts: old.command_output_rows.clone(),
+            spans: old.command_output_spans.clone(),
             failed: old.failed_command_rows.clone(),
         };
     }
-    let starts: Arc<[_]> = screen.command_output_rows().collect();
-    let failed = starts
+    let spans: Arc<[_]> = screen.command_output_spans().collect();
+    let failed = spans
         .iter()
-        .filter_map(|&(id, row)| {
+        .filter_map(|&(id, row, _)| {
             let entry = &history[history.binary_search_by_key(&id, |entry| entry.id).ok()?];
             entry.exit_code.is_some_and(|code| code != 0).then_some(row)
         })
         .collect();
-    CommandRows { starts, failed }
+    CommandRows { spans, failed }
 }
 
 pub(super) fn bookmark_rows(
@@ -255,11 +255,39 @@ impl Snapshot {
         })
     }
 
+    /// At the live edge prefer the latest visible completion. In scrollback
+    /// follow the first visible output, even if its start is above the view.
+    pub fn command_in_view(&self) -> Option<crate::events::CommandLink> {
+        if self.alternate || self.prompt.is_some() || self.rows.is_empty() {
+            return None;
+        }
+        let top = self.first_stable_row;
+        let bottom = top.saturating_add_unsigned(self.rows.len());
+        let visible = self
+            .command_output_spans
+            .iter()
+            .copied()
+            .filter(|&(_, start, limit)| start < bottom && top < limit);
+        let (id, _, _) = if self.scroll_offset == 0 {
+            visible.max_by_key(|&(id, _, _)| id)?
+        } else {
+            visible.min_by_key(|&(id, start, _)| (start.max(top), std::cmp::Reverse(id)))?
+        };
+        let link = crate::events::CommandLink {
+            generation: self.connection_generation,
+            id,
+        };
+        self.has_command(link).then_some(link)
+    }
+
     pub fn adjacent_command_output(&self, older: bool) -> Option<ScrollbackTarget> {
         let view = self.scrollback_view()?;
         // Cursor movement can place a later command above an earlier one.
         // Travel in screen order, skipping all starts on the current row.
-        let rows = self.command_output_rows.iter().copied();
+        let rows = self
+            .command_output_spans
+            .iter()
+            .map(|&(id, row, _)| (id, row));
         let (id, row) = if older {
             rows.filter(|&(_, row)| row < view.top)
                 .max_by_key(|&(_, row)| row)?

@@ -89,6 +89,7 @@ pub enum Action {
     NextBookmark,
     PreviousCommandOutput,
     NextCommandOutput,
+    InspectCommand,
     PreviousFailedCommand,
     NextFailedCommand,
     FindBookmark,
@@ -557,6 +558,13 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        InspectCommand,
+        "inspect_command_in_view",
+        "Open command in view",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         PreviousFailedCommand,
         "previous_failed_command",
         "Previous failed command",
@@ -750,6 +758,7 @@ impl Action {
                 | NextBookmark
                 | PreviousCommandOutput
                 | NextCommandOutput
+                | InspectCommand
                 | PreviousFailedCommand
                 | NextFailedCommand
                 | FindBookmark
@@ -1072,6 +1081,7 @@ mod tests {
             NextBookmark,
             PreviousCommandOutput,
             NextCommandOutput,
+            InspectCommand,
             PreviousFailedCommand,
             NextFailedCommand,
             FindBookmark,
