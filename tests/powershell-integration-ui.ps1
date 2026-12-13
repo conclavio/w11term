@@ -183,7 +183,7 @@ try {
             [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
             [System.Windows.Automation.ControlType]::Text)
         $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $text) |
-            Where-Object { $_.Current.Name.StartsWith([string][char]0x2026) -and $_.Current.Name.Contains('remote result [42]') } |
+            Where-Object { (Find-Element 'Output page 3 of 3') -and $_.Current.Name.Contains('remote result [42]') } |
             Select-Object -First 1
     }
     Click 'Back to search results'
