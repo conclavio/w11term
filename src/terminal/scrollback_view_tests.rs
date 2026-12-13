@@ -168,6 +168,21 @@ fn named_bookmarks_survive_joining_and_splitting_a_wrapped_line() {
             assert_eq!(marks[i].label.as_deref(), Some(["first", "second"][i]));
         }
     }
+    term.resize(size());
+    assert!(
+        term.screen_mut()
+            .remove_scrollback_bookmark(original[0].key.id)
+    );
+    assert!(
+        !term
+            .screen_mut()
+            .remove_scrollback_bookmark(original[0].key.id)
+    );
+    term.resize(TerminalSize { cols: 8, ..size() });
+    let remaining = entries(&term);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].key, original[1].key);
+    assert_eq!(remaining[0].label.as_deref(), Some("second"));
 }
 
 #[test]
@@ -341,6 +356,60 @@ async fn worker_publishes_pointer_and_accessibility_scrolls_and_rejects_a_cleare
         true
     ));
     assert_eq!(session.frames.load().first_stable_row, current.oldest);
+}
+
+#[tokio::test]
+async fn cancelled_and_stale_picker_removals_leave_the_current_mark_in_place() {
+    let session = Session::start_configured(Source::Demo, size(), false);
+    let (tx, rx) = oneshot::channel();
+    session.input.send(Command::Capture(tx)).unwrap();
+    rx.await.unwrap();
+    let frame = session.frames.load();
+    let screen = frame.bookmark_screen().unwrap();
+    let mark = frame.bookmark_target().unwrap();
+    let toggle = || {
+        session
+            .input
+            .send(Command::ToggleScrollbackBookmark(mark))
+            .unwrap()
+    };
+    let list = async || {
+        let (reply, rx) = oneshot::channel();
+        session
+            .input
+            .send(Command::ReadScrollbackBookmarks { screen, reply })
+            .unwrap();
+        rx.await.unwrap().unwrap()
+    };
+    let remove = |key, reply| {
+        session
+            .input
+            .send(Command::EditScrollbackBookmark {
+                screen,
+                key,
+                change: crate::session::BookmarkChange::Remove,
+                reply,
+            })
+            .unwrap();
+    };
+    toggle();
+    let old = list().await[0].key;
+    let (tx, rx) = oneshot::channel();
+    drop(rx);
+    remove(old, tx);
+    assert_eq!(list().await[0].key, old);
+    toggle();
+    toggle();
+    let current = list().await[0].key;
+    assert_ne!(old, current);
+    let (tx, rx) = oneshot::channel();
+    remove(old, tx);
+    assert!(!rx.await.unwrap());
+    assert_eq!(list().await[0].key, current);
+    let (tx, rx) = oneshot::channel();
+    remove(current, tx);
+    assert!(rx.await.unwrap());
+    assert!(list().await.is_empty());
 }
 
 #[tokio::test]

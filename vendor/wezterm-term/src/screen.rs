@@ -360,6 +360,20 @@ impl Screen {
         true
     }
 
+    /// Reflow can put several anchors on one row. Picker edits address only one.
+    pub fn remove_scrollback_bookmark(&mut self, id: u64) -> bool {
+        self.retain_bookmark_rows();
+        let Some(index) = self
+            .scrollback_bookmarks
+            .iter()
+            .position(|mark| mark.id == id)
+        else {
+            return false;
+        };
+        self.scrollback_bookmarks.remove(index);
+        true
+    }
+
     pub fn toggle_scrollback_bookmark(&mut self, row: StableRowIndex, col: usize) -> bool {
         const MAX_BOOKMARKS: usize = 256;
         if !self.allow_scrollback || self.stable_row_to_phys(row).is_none() {

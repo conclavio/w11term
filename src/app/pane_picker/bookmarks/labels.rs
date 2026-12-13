@@ -1,10 +1,12 @@
 use super::*;
+use w11term::session::BookmarkChange;
 use w11term::tabs::TabTitle;
 
 pub enum BookmarkLabel {
     Begin(BookmarkKey),
     Edit(Arc<()>, String),
     Save(Arc<()>),
+    Remove(Arc<()>),
     Cancel(Arc<()>),
     Saved(Arc<()>, bool),
 }
@@ -15,7 +17,7 @@ pub(super) struct Editor {
     key: BookmarkKey,
     excerpt: String,
     draft: String,
-    saving: bool,
+    pending: Option<BookmarkChange>,
 }
 
 fn valid_label(text: &str) -> Result<Option<TabTitle>, &'static str> {
@@ -39,8 +41,10 @@ impl Picker {
         let edit = editor.token.clone();
         let save = edit.clone();
         let cancel = edit.clone();
+        let remove = edit.clone();
+        let saving = editor.pending.is_some();
         let valid = valid_label(&editor.draft).is_ok();
-        let hint = if editor.saving {
+        let hint = if saving {
             "Saving…"
         } else if !valid {
             "Use up to 128 characters on one line, without control characters."
@@ -61,31 +65,45 @@ impl Picker {
                     .automation_name("Bookmark name")
                     .placeholder_text("Bookmark name")
                     .text(&editor.draft)
-                    .is_enabled(!editor.saving)
+                    .is_enabled(!saving)
                     .on_text_changed(ctx.callback(move |value| {
                         Message::BookmarkLabel(BookmarkLabel::Edit(edit.clone(), value))
                     })),
                 TextBlock::new()
                     .text(hint)
                     .text_wrapping(TextWrapping::Wrap),
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(6.0)
+                Grid::new()
+                    .columns([
+                        GridLength::Auto,
+                        GridLength::Auto,
+                        GridLength::STAR,
+                        GridLength::Auto,
+                    ])
                     .children((
                         Button::new()
                             .automation_name("Save bookmark name")
-                            .is_enabled(valid && !editor.saving)
+                            .is_enabled(valid && !saving)
                             .on_click(ctx.callback(move |_| {
                                 Message::BookmarkLabel(BookmarkLabel::Save(save.clone()))
                             }))
                             .content("Save name"),
                         Button::new()
+                            .grid_column(1)
+                            .margin(Thickness::new(6.0, 0.0, 0.0, 0.0))
                             .automation_name("Cancel bookmark name")
-                            .is_enabled(!editor.saving)
+                            .is_enabled(!saving)
                             .on_click(ctx.callback(move |_| {
                                 Message::BookmarkLabel(BookmarkLabel::Cancel(cancel.clone()))
                             }))
                             .content("Cancel"),
+                        title_tools::button("Remove scrollback bookmark")
+                            .grid_column(3)
+                            .is_enabled(!saving)
+                            .on_click(ctx.callback(move |_| {
+                                Message::BookmarkLabel(BookmarkLabel::Remove(remove.clone()))
+                            }))
+                            .content(FontIcon::new().glyph("\u{e74d}"))
+                            .tooltip_with(title_tools::below("Remove this bookmark")),
                     )),
             )),
             (width - 32.0).clamp(1.0, 660.0),
@@ -135,7 +153,7 @@ impl TerminalApp {
             key: *key,
             excerpt: entry.excerpt.clone(),
             draft: entry.label.clone().unwrap_or_default(),
-            saving: false,
+            pending: None,
         };
         self.picker.as_mut().unwrap().bookmarks.editor = Some(editor);
         self.keyboard.set_picker(Some(PickerStage::BookmarkName));
@@ -151,6 +169,7 @@ impl TerminalApp {
             BookmarkLabel::Begin(key) => return self.begin_bookmark_name(Some(*key), ctx),
             BookmarkLabel::Edit(token, _)
             | BookmarkLabel::Save(token)
+            | BookmarkLabel::Remove(token)
             | BookmarkLabel::Cancel(token)
             | BookmarkLabel::Saved(token, _) => token,
         };
@@ -163,10 +182,11 @@ impl TerminalApp {
             return;
         };
         match action {
-            BookmarkLabel::Edit(_, value) if !editor.saving => editor.draft = value,
+            BookmarkLabel::Edit(_, value) if editor.pending.is_none() => editor.draft = value,
             BookmarkLabel::Save(_) => self.save_bookmark_name(ctx),
+            BookmarkLabel::Remove(_) => self.submit_bookmark_change(BookmarkChange::Remove, ctx),
             BookmarkLabel::Cancel(_) => self.cancel_bookmark_name(ctx),
-            BookmarkLabel::Saved(_, accepted) if editor.saving => {
+            BookmarkLabel::Saved(_, accepted) if editor.pending.is_some() => {
                 self.finish_name(Some(accepted), ctx)
             }
             _ => {}
@@ -174,14 +194,27 @@ impl TerminalApp {
     }
 
     pub(in crate::app) fn save_bookmark_name(&mut self, ctx: &ComponentContext<Self>) {
+        if let Some(editor) = self
+            .picker
+            .as_ref()
+            .and_then(|p| p.bookmarks.editor.as_ref())
+            && let Ok(label) = valid_label(&editor.draft)
+        {
+            self.submit_bookmark_change(BookmarkChange::Rename(label), ctx);
+        }
+    }
+
+    fn submit_bookmark_change(&mut self, change: BookmarkChange, ctx: &ComponentContext<Self>) {
         let Some(picker) = &self.picker else { return };
         let Mode::Commands(Search::Bookmarks(scope)) = picker.mode else {
             return;
         };
-        let Some(editor) = picker.bookmarks.editor.as_ref().filter(|e| !e.saving) else {
-            return;
-        };
-        let Ok(label) = valid_label(&editor.draft) else {
+        let Some(editor) = picker
+            .bookmarks
+            .editor
+            .as_ref()
+            .filter(|e| e.pending.is_none())
+        else {
             return;
         };
         let Some((_, live, _)) = self.bookmark_frame(scope, editor.target) else {
@@ -202,10 +235,10 @@ impl TerminalApp {
             rejected,
         );
         if task.status() != ComponentTaskStatus::Rejected {
-            let _ = live.session.input.send(Command::RenameScrollbackBookmark {
+            let _ = live.session.input.send(Command::EditScrollbackBookmark {
                 screen: editor.target.screen,
                 key: editor.key,
-                label,
+                change: change.clone(),
                 reply,
             });
         }
@@ -216,7 +249,7 @@ impl TerminalApp {
             .editor
             .as_mut()
             .unwrap()
-            .saving = true;
+            .pending = Some(change);
     }
 
     pub(in crate::app) fn cancel_bookmark_name(&mut self, ctx: &ComponentContext<Self>) {
@@ -224,7 +257,7 @@ impl TerminalApp {
             .picker
             .as_ref()
             .and_then(|p| p.bookmarks.editor.as_ref())
-            .is_some_and(|e| !e.saving)
+            .is_some_and(|e| e.pending.is_none())
         {
             self.finish_name(None, ctx);
         }
@@ -236,17 +269,24 @@ impl TerminalApp {
             return;
         };
         if saved == Some(true) {
-            if let Some(entry) = state
+            if let Some((_, entries)) = state
                 .report
                 .as_mut()
                 .and_then(|report| report.panes.iter_mut().find(|(t, _)| *t == editor.target))
-                .and_then(|(_, entries)| entries.iter_mut().find(|e| e.key == editor.key))
+                && let Some(index) = entries.iter().position(|e| e.key == editor.key)
+                && let Some(change) = editor.pending
             {
-                let name = editor.draft.trim();
-                entry.label = (!name.is_empty()).then(|| name.to_owned());
+                match change {
+                    BookmarkChange::Rename(label) => {
+                        entries[index].label = label.map(|s| s.as_str().to_owned())
+                    }
+                    BookmarkChange::Remove => {
+                        entries.remove(index);
+                    }
+                }
             }
         } else if saved == Some(false) {
-            state.status = Some("Could not name this bookmark. Reopen search to refresh.");
+            state.status = Some("Could not update this bookmark. Reopen search to refresh.");
         }
         self.keyboard.set_picker(Some(PickerStage::Bookmarks));
         self.refresh_open_commands();

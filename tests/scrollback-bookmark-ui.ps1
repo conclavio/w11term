@@ -170,7 +170,7 @@ try {
         ($field.GetCurrentPattern($value).Current.Value -ceq '^deploy omega palette-ssh') -and
             ((Bookmark-Button 'Rollout gate') -like '*Deploy Omega checkpoint*')
     }
-    Invoke-Button (Find-Element 'Name scrollback bookmark')
+    Invoke-Button (Find-Element 'Edit scrollback bookmark')
     $name = Wait-PickerEditor 'Bookmark name' 'edit an existing bookmark'
     if ($name.GetCurrentPattern($value).Current.Value -cne 'Rollout gate') { throw 'Missing saved name' }
     $name.GetCurrentPattern($value).SetValue('Discard me')
@@ -243,6 +243,31 @@ try {
     $null = Wait-Until 'next bookmark shortcut reaches Omega' { (Visible) -like 'Deploy Omega checkpoint*' }
     Press-Key 0x77
     $null = Wait-Until 'previous bookmark shortcut reaches Alpha' { (Visible) -like 'Deploy Alpha checkpoint*' }
+    Press-Key 0x75
+    $field = Wait-PickerEditor $windowPicker 'remove a different pane bookmark'
+    $field.GetCurrentPattern($value).SetValue('markZebra')
+    $null = Wait-Until 'select the local mark from SSH' { (Buttons) -like "*markZebra*Pane $local *" }
+    Press-Key 0x71
+    $null = Wait-PickerEditor 'Bookmark name' 'edit the PowerShell mark'
+    Invoke-Button (Find-Element 'Remove scrollback bookmark')
+    $field = Wait-PickerEditor $windowPicker 'return to the original search after removal'
+    $null = Wait-Until 'remove only the selected result' {
+        ($field.GetCurrentPattern($value).Current.Value -ceq 'markZebra') -and
+            !((Buttons) -like "*markZebra*Pane $local *")
+    }
+    Press-Key 27
+    $null = Wait-Until 'remove without changing panes or scrolling' {
+        !(Find-Element $windowPicker) -and (Visible) -like 'Deploy Alpha checkpoint*'
+    }
+    Press-Key 0x75
+    $null = Wait-PickerEditor $windowPicker 'verify removal against a fresh worker read'
+    $null = Wait-Until 'only the SSH marks remain' {
+        (Bookmark-Button 'Deploy Alpha checkpoint') -and (Bookmark-Button 'Deploy Omega checkpoint') -and
+            !((Buttons) -like "*markZebra*Pane $local *")
+    }
+    Press-Key 27
+    $null = Wait-Until 'bookmark picker closes' { !(Find-Element $windowPicker) }
+    Wait-Focus $pane
     foreach ($c in 'after-bookmark'.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','10','after-bookmark')
 } finally {

@@ -57,6 +57,12 @@ pub struct TextFrame {
     pub updates: FrameStore,
 }
 
+#[derive(Clone, Debug)]
+pub enum BookmarkChange {
+    Rename(Option<crate::tabs::TabTitle>),
+    Remove,
+}
+
 #[derive(Debug)]
 pub enum Command {
     /// Additional keyboard destination, bound to the connection that opted in.
@@ -206,10 +212,10 @@ pub enum Command {
         key: crate::terminal::BookmarkKey,
         reply: tokio::sync::oneshot::Sender<bool>,
     },
-    RenameScrollbackBookmark {
+    EditScrollbackBookmark {
         screen: crate::terminal::BookmarkScreen,
         key: crate::terminal::BookmarkKey,
-        label: Option<crate::tabs::TabTitle>,
+        change: BookmarkChange,
         reply: tokio::sync::oneshot::Sender<bool>,
     },
     ScrollRange(RangeScrollRequest),
@@ -1980,10 +1986,17 @@ async fn run(
                         }
                         Ok(())
                     }
-                    Some(Command::RenameScrollbackBookmark { screen, key, label, reply }) => {
+                    Some(Command::EditScrollbackBookmark { screen, key, change, reply }) => {
                         let valid = screen.offset(&terminal, connection_generation, key).is_some();
                         if reply.send(valid).is_ok() && valid {
-                            terminal.screen_mut().set_scrollback_bookmark_label(key.id, label.map(|s| s.as_str().to_owned()));
+                            match change {
+                                BookmarkChange::Rename(label) => {
+                                    terminal.screen_mut().set_scrollback_bookmark_label(key.id, label.map(|s| s.as_str().to_owned()));
+                                }
+                                BookmarkChange::Remove => {
+                                    presentation.dirty |= terminal.screen_mut().remove_scrollback_bookmark(key.id);
+                                }
+                            }
                         }
                         Ok(())
                     }

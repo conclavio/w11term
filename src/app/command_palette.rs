@@ -3169,7 +3169,7 @@ pub(super) fn view(
             rows.get(selected).map(|row| &row.id)
         {
             let key = *key;
-            title_tools::button("Name scrollback bookmark")
+            title_tools::button("Edit scrollback bookmark")
                 .grid_column(3)
                 .height(32.0)
                 .width(32.0)
@@ -3177,7 +3177,7 @@ pub(super) fn view(
                     Message::BookmarkLabel(pane_picker::BookmarkLabel::Begin(key))
                 }))
                 .content(FontIcon::new().glyph("\u{e70f}"))
-                .tooltip_with(title_tools::below("Name scrollback bookmark · F2"))
+                .tooltip_with(title_tools::below("Name or remove bookmark · F2"))
         } else if let Some((id, action)) = commands.match_offer(selected) {
             let id = id.clone();
             let label = if mode == Search::Windows {
