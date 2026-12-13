@@ -8,8 +8,9 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_UI_SMOKE = '1'
 $env:W11TERM_SCROLLBAR_SMOKE = $State
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard.txt'
 $profiles = Join-Path $State 'profiles.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_left":"F4","focus_right":"F10","find":"F6","next_failed_command":"F9","previous_failed_command":"F8","previous_command_output":"F1","next_command_output":"F2","inspect_command_in_view":"F13"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_left":"F4","focus_right":"F10","find":"F6","next_failed_command":"F9","previous_failed_command":"F8","previous_command_output":"F1","next_command_output":"F2","inspect_command_in_view":"F13","copy_command_in_view":"F14","copy_command_output_in_view":"F15"}}')
 $edit = [System.Windows.Automation.ControlType]::Edit
 $statusId = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty,'find-status')
 
@@ -111,9 +112,9 @@ function Status {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$statusId).Current.Name
 }
-function Confirm-CommandInView([int]$Id, [string]$ExitStatus, [string]$Row) {
+function Confirm-CommandInView([string]$Name, [string]$ExitStatus, [string]$Row) {
     $button = [System.Windows.Automation.ControlType]::Button
-    $selected = "Selected, Command $Id " + [char]0xb7 + " $ExitStatus"
+    $selected = "Selected, $Name " + [char]0xb7 + " $ExitStatus"
     $null = Wait-Until "command history selects $selected" { Find-Element $selected $button }
     Invoke-Button (Wait-Until 'return from the selected command' { Find-Element 'Return to pane' $button })
     Wait-Focus $ssh
@@ -150,14 +151,34 @@ try {
     Invoke-PaletteResult 'Next command output    F2'
     $null = Wait-Until 'the palette finds successful output without a prompt' { (Top-Of-Ssh) -ceq 'line 060 succeeded' }
     $captures = (Control @('list-commands','--pane',"$ssh")).commands
+    Press-Key 0x7d # F14 copies the command reported by the shell.
+    $null = Wait-Until 'copy the visible command line' {
+        [IO.File]::Exists($env:W11TERM_TEST_COPY_FILE) -and
+            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq 'report --all'
+    }
+    $field = Open-Palette 'Copy command output in view'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Copy command output in view')
+    Invoke-PaletteResult 'Copy command output in view    F15'
+    $expected = 'line 060 succeeded' + [char]10 + [char]10 + 'end of output'
+    $null = Wait-Until 'copy the full output with a blank line' {
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE).Replace([string][char]13,'') -ceq $expected
+    }
     Press-Key 0x7c # F13 opens the older success rather than the latest command.
-    Confirm-CommandInView $captures[2].id 'exit 0' 'line 060 succeeded'
+    Confirm-CommandInView 'report --all' 'exit 0' 'line 060 succeeded'
     Press-Key 0x71
     $null = Wait-Until 'the next output includes failures' { (Top-Of-Ssh) -ceq 'line 135 failed' }
+    Press-Key 0x7d # The shell did not report a command here.
     $field = Open-Palette 'Open command in view'
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Open command in view')
     Invoke-PaletteResult 'Open command in view    F13'
-    Confirm-CommandInView $captures[1].id 'exit 17' 'line 135 failed'
+    Confirm-CommandInView "Command $($captures[1].id)" 'exit 17' 'line 135 failed'
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE).Replace([string][char]13,'') -cne $expected) {
+        throw 'A missing command line overwrote the previous copy'
+    }
+    Press-Key 0x7e # F15 still has output to copy.
+    $null = Wait-Until 'copy output from the selected failure' {
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq 'line 135 failed'
+    }
     Press-Key 0x71
     $null = Wait-Until 'a missing exit code still counts as output' { (Top-Of-Ssh) -ceq 'line 155 unknown' }
     foreach ($row in 'line 135 failed','line 060 succeeded','line 040 failed') {

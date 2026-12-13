@@ -229,6 +229,23 @@ pub enum TabSidebarWidth {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InView {
+    Open,
+    CopyCommand,
+    CopyOutput,
+}
+
+impl InView {
+    pub fn action(self) -> Action {
+        match self {
+            Self::Open => Action::InspectCommand,
+            Self::CopyCommand => Action::CopyCommandInView,
+            Self::CopyOutput => Action::CopyCommandOutputInView,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkAction {
     Toggle,
     Bookmark(bool),
@@ -317,7 +334,7 @@ pub enum Shortcut {
     ClearSelection,
     ClearScrollback,
     ScrollMark(MarkAction),
-    InspectCommand(Option<w11term::events::CommandLink>),
+    CommandInView(InView, Option<w11term::events::CommandLink>),
     FindBookmark,
     FindWindowBookmarks,
     Zoom(i32),
@@ -2621,11 +2638,11 @@ impl State {
                             repeat: Some((mods, direction)),
                         });
                     }
-                    if let Shortcut::InspectCommand(_) = shortcut {
+                    if let Shortcut::CommandInView(operation, _) = shortcut {
                         if let Some(target) = &self.target
                             && let Some(link) = target.frames.load().command_in_view()
                         {
-                            (self.shortcut)(Shortcut::InspectCommand(Some(link)));
+                            (self.shortcut)(Shortcut::CommandInView(operation, Some(link)));
                         }
                     } else if let Shortcut::ScrollMark(action) = shortcut {
                         // Bind the mark and screen to the pane that owned the keydown.
@@ -3018,7 +3035,9 @@ impl From<Action> for Shortcut {
             Action::FindClosedTab => Self::FindClosedTab,
             Action::FindClosedPane => Self::FindClosedPane,
             Action::FindCommandHistory => Self::FindCommandHistory,
-            Action::InspectCommand => Self::InspectCommand(None),
+            Action::InspectCommand => Self::CommandInView(InView::Open, None),
+            Action::CopyCommandInView => Self::CommandInView(InView::CopyCommand, None),
+            Action::CopyCommandOutputInView => Self::CommandInView(InView::CopyOutput, None),
             Action::ToggleBookmark => Self::ScrollMark(MarkAction::Toggle),
             Action::PreviousBookmark => Self::ScrollMark(MarkAction::Bookmark(true)),
             Action::NextBookmark => Self::ScrollMark(MarkAction::Bookmark(false)),

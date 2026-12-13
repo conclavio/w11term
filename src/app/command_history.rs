@@ -159,7 +159,7 @@ struct SaveDraft {
 
 pub enum Action {
     Open,
-    Inspect(Option<(clipboard_paste::Origin, CommandLink)>),
+    InView(InView, Option<(clipboard_paste::Origin, CommandLink)>),
     InPane(u64, HistoryAction),
     Stepped {
         page: TabId,
@@ -228,7 +228,29 @@ pub enum CopyPart {
     MatchingLine { start: usize, end: usize },
 }
 
+impl InView {
+    fn copy_part(self) -> Option<CopyPart> {
+        match self {
+            Self::Open => None,
+            Self::CopyCommand => Some(CopyPart::Command),
+            Self::CopyOutput => Some(CopyPart::Output),
+        }
+    }
+
+    pub(super) fn target(self, frame: &Snapshot) -> Option<CommandLink> {
+        let link = frame.command_in_view()?;
+        if let Some(part) = self.copy_part() {
+            part.nonempty_text(frame.command_for_link(link)?)?;
+        }
+        Some(link)
+    }
+}
+
 impl CopyPart {
+    fn nonempty_text(self, entry: &CompletedCommand) -> Option<&str> {
+        self.text(entry).filter(|text| !text.is_empty())
+    }
+
     fn text(self, entry: &CompletedCommand) -> Option<&str> {
         match self {
             Self::Command => entry.command.as_deref(),
@@ -1030,13 +1052,32 @@ impl TerminalApp {
     }
 
     pub(super) fn handle_history(&mut self, action: Action, ctx: &ComponentContext<Self>) {
-        if let Action::Inspect(target) = action {
+        if let Action::InView(operation, target) = action {
             if let Some((origin, link)) = target
                 && self.paste_origin() == Some(origin)
                 && link.generation == origin.connection
                 && self.can_open_window_dialog()
+                && let Some(frame) = self.history_frame(origin.pane)
+                && frame.prompt.is_none()
+                && !frame.alternate
+                && let Some(entry) = frame.command_for_link(link)
             {
-                self.open_command_history(origin.pane, Some(link), ctx);
+                if let Some(part) = operation.copy_part() {
+                    let name = if operation == InView::CopyCommand {
+                        "command"
+                    } else {
+                        "output"
+                    };
+                    self.export.status = Some(match part.nonempty_text(entry) {
+                        Some(text) => match w11term::clipboard::write(text) {
+                            Ok(()) => format!("Copied {name} from capture {}", link.id),
+                            Err(error) => format!("Could not copy {name}. {error:#}"),
+                        },
+                        None => format!("No {name} to copy from capture {}", link.id),
+                    });
+                } else {
+                    self.open_command_history(origin.pane, Some(link), ctx);
+                }
             }
             return;
         }
@@ -2083,6 +2124,34 @@ mod tests {
         frame.command_history = Arc::new(VecDeque::from([entry(1, Ok("new".into()), Some(4))]));
         assert!(old_history.upgrade().is_none());
         assert!(search.output_match(&frame, 1).is_none());
+    }
+
+    #[test]
+    fn copy_in_view_skips_unavailable_and_empty_parts_without_trimming() {
+        let mut entry = CompletedCommand {
+            id: 1,
+            start_token: None,
+            finished_at: std::time::Instant::now(),
+            timing: Default::default(),
+            command: None,
+            reported_directory: None,
+            output: Ok(String::new()),
+            exit_code: Some(0),
+        };
+        assert_eq!(CopyPart::Command.nonempty_text(&entry), None);
+        assert_eq!(CopyPart::Output.nonempty_text(&entry), None);
+        entry.command = Some("  report --all".into());
+        entry.output = Ok("first\n\n  second \n".into());
+        assert_eq!(
+            CopyPart::Command.nonempty_text(&entry),
+            Some("  report --all")
+        );
+        assert_eq!(
+            CopyPart::Output.nonempty_text(&entry),
+            Some("first\n\n  second \n")
+        );
+        entry.output = Err("Unavailable");
+        assert_eq!(CopyPart::Output.nonempty_text(&entry), None);
     }
 
     #[test]

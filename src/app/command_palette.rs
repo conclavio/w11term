@@ -356,7 +356,10 @@ pub enum CommandId {
     Recording(Option<recordings::Choice>),
     ClearScrollback(Option<u64>),
     ScrollMark(Option<clipboard_paste::Origin>, MarkAction),
-    InspectCommand(Option<(clipboard_paste::Origin, w11term::events::CommandLink)>),
+    CommandInView(
+        InView,
+        Option<(clipboard_paste::Origin, w11term::events::CommandLink)>,
+    ),
     FindScrollbackBookmark(BookmarkScope),
     OpenScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen, BookmarkKey),
     FindSavedManuals,
@@ -1718,10 +1721,10 @@ impl TerminalApp {
                 .map(|chord| chord.to_string())
                 .unwrap_or_default();
             match shortcut {
-                Shortcut::InspectCommand(_) => {
-                    let target = origin.zip(frame.as_ref().and_then(|f| f.command_in_view()));
+                Shortcut::CommandInView(operation, _) => {
+                    let target = origin.zip(frame.as_ref().and_then(|f| operation.target(f)));
                     row.enabled = target.is_some();
-                    row.id = CommandId::InspectCommand(target);
+                    row.id = CommandId::CommandInView(operation, target);
                 }
                 Shortcut::ToggleTabSidebar => {
                     row.label = tab_sidebar::command_label(
@@ -2270,8 +2273,8 @@ impl TerminalApp {
                 pane.map_or(Message::ControlIdle, Message::ClearScrollback)
             }
             CommandId::ScrollMark(origin, action) => Message::ScrollMark(origin, action),
-            CommandId::InspectCommand(target) => {
-                Message::History(command_history::Action::Inspect(target))
+            CommandId::CommandInView(operation, target) => {
+                Message::History(command_history::Action::InView(operation, target))
             }
             CommandId::FindScrollbackBookmark(scope) => {
                 return self.open_bookmark_search(scope, ctx);

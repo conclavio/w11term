@@ -90,6 +90,8 @@ pub enum Action {
     PreviousCommandOutput,
     NextCommandOutput,
     InspectCommand,
+    CopyCommandInView,
+    CopyCommandOutputInView,
     PreviousFailedCommand,
     NextFailedCommand,
     FindBookmark,
@@ -565,6 +567,20 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        CopyCommandInView,
+        "copy_command_in_view",
+        "Copy command in view",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        CopyCommandOutputInView,
+        "copy_command_output_in_view",
+        "Copy command output in view",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         PreviousFailedCommand,
         "previous_failed_command",
         "Previous failed command",
@@ -759,6 +775,8 @@ impl Action {
                 | PreviousCommandOutput
                 | NextCommandOutput
                 | InspectCommand
+                | CopyCommandInView
+                | CopyCommandOutputInView
                 | PreviousFailedCommand
                 | NextFailedCommand
                 | FindBookmark
@@ -1082,6 +1100,8 @@ mod tests {
             PreviousCommandOutput,
             NextCommandOutput,
             InspectCommand,
+            CopyCommandInView,
+            CopyCommandOutputInView,
             PreviousFailedCommand,
             NextFailedCommand,
             FindBookmark,

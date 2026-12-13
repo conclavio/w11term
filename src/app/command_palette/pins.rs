@@ -98,7 +98,7 @@ impl Row {
             CommandId::PaneImage(_, text_export::ImageDestination::Clipboard) => "copy_pane_image",
             CommandId::PaneImage(_, text_export::ImageDestination::File) => "save_pane_image",
             CommandId::ClearScrollback(_) => "clear_scrollback",
-            CommandId::InspectCommand(_) => KeyAction::InspectCommand.binding().id,
+            CommandId::CommandInView(operation, _) => operation.action().binding().id,
             CommandId::ScrollMark(_, MarkAction::Toggle) => KeyAction::ToggleBookmark.binding().id,
             CommandId::ScrollMark(_, MarkAction::Bookmark(true)) => {
                 KeyAction::PreviousBookmark.binding().id

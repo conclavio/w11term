@@ -2548,7 +2548,9 @@ async fn native_find_scrollbar_marks_show_the_current_result_and_clear_with_find
         .map(|row| match row {
             20 | 100 | 175 => format!("line {row:03} has a rail-witness"),
             40 | 135 => format!("\x1b]133;C\x07line {row:03} failed\x1b]133;D;17\x07"),
-            60 => format!("\x1b]133;C\x07line {row:03} succeeded\x1b]133;D;0\x07"),
+            60 => format!("\x1b]133;C;cmdline_url=report%20--all\x07line {row:03} succeeded"),
+            61 => String::new(),
+            62 => "end of output\x1b]133;D;0\x07".to_owned(),
             155 => format!("\x1b]133;C\x07line {row:03} unknown\x1b]133;D\x07"),
             _ => format!("line {row:03}"),
         })

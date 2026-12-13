@@ -1,5 +1,5 @@
 use crate::{
-    input::{KeyboardBridge, MarkAction, PickerStage, SearchField, Shortcut},
+    input::{InView, KeyboardBridge, MarkAction, PickerStage, SearchField, Shortcut},
     renderer::{Metrics, PADDING, Renderer, STATUS_HEIGHT},
 };
 use anyhow::Context as _;
@@ -6143,8 +6143,8 @@ impl Component for TerminalApp {
                     Message::PaneFind(paste_origin.get(), shortcut)
                 }
                 Shortcut::SelectAll => Message::SelectAll(paste_origin.get()),
-                Shortcut::InspectCommand(link) => Message::History(
-                    command_history::Action::Inspect(paste_origin.get().zip(link)),
+                Shortcut::CommandInView(operation, link) => Message::History(
+                    command_history::Action::InView(operation, paste_origin.get().zip(link)),
                 ),
                 Shortcut::RenamePane => tab_title::show_pane(
                     paste_origin.get().map(|origin| (origin.pane, origin.group)),
@@ -8401,7 +8401,7 @@ impl Component for TerminalApp {
                 // Keyboard input uses the worker receiving the keydown. Menus carry its pane ID.
                 Shortcut::ClearScrollback
                 | Shortcut::ScrollMark(_)
-                | Shortcut::InspectCommand(_) => {}
+                | Shortcut::CommandInView(..) => {}
                 Shortcut::CopyKey(key) => self.copy_key(key, context),
                 Shortcut::KeyboardHints => self.open_hints(),
                 Shortcut::HintKey(key) => self.hint_key(key, context),
