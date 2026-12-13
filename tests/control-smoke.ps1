@@ -148,6 +148,15 @@ try {
     }
     $literal = Invoke-Control @('find-text','--pane','1','--occurrence','2','task-')
     if ($literal.panes[0].occurrence.match -cne 'TASK-') { throw 'Literal hit lost the original spelling' }
+    $page = (Invoke-Control @('find-text','--pane','1','--regex','--whole-word','--limit','1','task-[0-9]+')).panes[0]
+    if ($page.count -ne 2 -or $page.matches.Count -ne 1 -or $page.matches[0].match -cne 'task-71' -or $page.next_offset -ne 1) {
+        throw 'The first scrollback page lost a match or its continuation'
+    }
+    $lastPage = (Invoke-Control @('find-text','--pane','1','--regex','--limit','8','--offset',"$($page.next_offset)",'task-[0-9]+')).panes[0]
+    if ($lastPage.matches.Count -ne 1 -or $lastPage.matches[0].match -cne 'TASK-84' -or
+        $lastPage.matches[0].number -ne 2 -or $null -ne $lastPage.next_offset) {
+        throw 'The last scrollback page lost the numbered occurrence or did not terminate'
+    }
     $partial = Invoke-Control @('find-text','--pane','1','--whole-word','task-')
     $exact = Invoke-Control @('find-text','--pane','1','--match-case','--whole-word','TASK-84')
     if ($partial.panes[0].count -ne 0 -or $exact.panes[0].count -ne 1) {

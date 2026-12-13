@@ -33,6 +33,7 @@ use windows::Win32::{
 };
 mod command_history;
 mod find;
+pub use find::FindResults;
 mod group_files;
 mod local_forwards;
 mod pane_text;
@@ -1178,6 +1179,10 @@ pub enum Request {
         all_panes: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurrence: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         regex: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -3556,6 +3561,8 @@ impl Registry {
                 pane,
                 all_panes,
                 occurrence,
+                offset,
+                limit,
                 regex,
                 match_case,
                 whole_word,
@@ -3565,7 +3572,8 @@ impl Registry {
                     regex,
                     whole_word,
                 };
-                self.find_text(pattern, pane, all_panes, options, occurrence)
+                let results = FindResults::from_flags(all_panes, occurrence, offset, limit)?;
+                self.find_text(pattern, pane, all_panes, options, results)
                     .await
             }
             Request::ListCommands { pane, status } => self.list_commands(pane, status).await,

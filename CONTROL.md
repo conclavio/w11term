@@ -343,6 +343,16 @@ $found.result.panes | Where-Object { !$_.error -and $_.count -gt 0 }
 $hits = & $ctl --pid 12345 find-text --pane $pane --regex --whole-word --occurrence 2 'task-[0-9]+' | ConvertFrom-Json
 $hits.result.panes[0].occurrence.match
 
+# Fetch a page and follow the next offset while there are more matches.
+$offset = 0
+do {
+    $reply = & $ctl --pid 12345 find-text --pane $pane --limit 16 --offset $offset --whole-word 'error' | ConvertFrom-Json
+    if (-not $reply.ok) { throw $reply.error }
+    $page = $reply.result.panes[0]
+    $page.matches | Select-Object number, row, column, match, excerpt
+    $offset = $page.next_offset
+} while ($null -ne $offset)
+
 & $ctl --pid 12345 screenshot --pane $pane .\frame.png
 & $ctl --pid 12345 save-text --pane $pane .\shell-transcript.txt
 & $ctl --pid 12345 save-text --pane $pane --screen .\live.txt
@@ -1293,6 +1303,10 @@ Add `--whole-word` (JSON `"whole_word": true`) to exclude matches next to a Unic
 The JSON `panes` array is sorted by pane ID. Each row includes `pane`, `tab_id`, `window_id`, `count`, `truncated`, and `first`. A match includes a plain-text `excerpt`, a stable buffer `row` and a zero-based cell `column`. An empty result has a count of zero and `first: null`. A count of 10,000 with `truncated: true` means there are additional matches. The coordinates describe the buffer at search time and can go stale after output, resize or reconnection.
 
 Use `--occurrence N` (JSON `occurrence`, 1 through 10,000) to request a specific match in each pane. Matches are numbered from the oldest retained text toward the bottom of the screen. The same scan returns `first`, `count` and an additional `occurrence` object with `number`, `row`, `column`, `excerpt` and `match`. The `match` field preserves the original spelling and omits the surrounding context. It is null if the match itself exceeds the 16 KiB preview limit. If a pane has fewer than N matches, `occurrence` is null. Without the option the original response shape is unchanged.
+
+For a list of matches from one pane, use `--limit N` (1 through 64) and optionally `--offset M` (0 through 9,999, default 0). The corresponding JSON fields are `limit` and `offset`. The offset skips that many matches. Each entry in `matches` has the same fields as `occurrence` and keeps its one-based number in the full search. The original `first` and `count` still describe the whole search.
+
+Use `next_offset` for the next request. It is null at the end of the retained results, including at the 10,000-match cap. Check `truncated` and, for regexes, `incomplete` to see whether any results were omitted. A page and its count come from one scan. New output, resizing or lost history can change numbering between requests. Paging requires `--pane` and cannot be combined with `--occurrence`.
 
 Successful regex rows also include `incomplete`. It is true when the scan skipped a logical line larger than 64 KiB. An invalid pattern fails the entire request before any panes are searched.
 

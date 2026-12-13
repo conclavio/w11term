@@ -3758,7 +3758,7 @@ mod tests {
             serde_json::json!({"verb":"find-text","pane":7,"all_panes":false,"pattern":"--Some Text"})
         );
         assert!(
-            matches!(request, Request::FindText { pattern, pane: Some(7), all_panes: false, regex: false, match_case: false, whole_word: false, occurrence: None } if pattern == "--Some Text")
+            matches!(request, Request::FindText { pattern, pane: Some(7), all_panes: false, regex: false, match_case: false, whole_word: false, occurrence: None, offset: None, limit: None } if pattern == "--Some Text")
         );
         let (_, words) = parse_args(&[
             "find-text",
@@ -3781,7 +3781,7 @@ mod tests {
         ));
         assert!(matches!(
             parse_args(&["find-text", "--all-panes", "--match-case", "--regex", "--whole-word", "--", "--Err[0-9]+"]).unwrap().1,
-            Request::FindText { pattern, pane: None, all_panes: true, regex: true, match_case: true, whole_word: true, occurrence: None } if pattern == "--Err[0-9]+"
+            Request::FindText { pattern, pane: None, all_panes: true, regex: true, match_case: true, whole_word: true, occurrence: None, .. } if pattern == "--Err[0-9]+"
         ));
         assert!(matches!(
             parse_args(&["find-text","--all-panes","--occurrence","10000","--regex","--","--occurrence"]).unwrap().1,
@@ -3789,6 +3789,52 @@ mod tests {
         ));
         for args in [
             &["find-text", "x"][..],
+            &["find-text", "--pane", "3", "--limit", "0", "x"],
+            &["find-text", "--pane", "3", "--limit", "65", "x"],
+            &["find-text", "--pane", "3", "--offset", "1", "x"],
+            &[
+                "find-text",
+                "--pane",
+                "3",
+                "--limit",
+                "1",
+                "--offset",
+                "10000",
+                "x",
+            ],
+            &[
+                "find-text",
+                "--pane",
+                "3",
+                "--limit",
+                "1",
+                "--offset",
+                "1",
+                "--offset",
+                "1",
+                "x",
+            ],
+            &[
+                "find-text",
+                "--pane",
+                "3",
+                "--limit",
+                "1",
+                "--limit",
+                "1",
+                "x",
+            ],
+            &[
+                "find-text",
+                "--pane",
+                "3",
+                "--limit",
+                "1",
+                "--occurrence",
+                "1",
+                "x",
+            ],
+            &["find-text", "--all-panes", "--limit", "1", "x"],
             &["find-text", "--pane", "7", "--all-panes", "x"],
             &["find-text", "--all-panes", ""],
             &["find-text", "--all-panes", "--regex"],
@@ -3811,6 +3857,20 @@ mod tests {
         ] {
             assert!(parse_args(args).is_err(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn paged_search_serializes_the_zero_based_offset_and_respects_the_option_terminator() {
+        let (_, request) = parse(
+            "find-text --pane 4 --whole-word --offset 9999 --limit 64 -- --limit"
+                .split_ascii_whitespace()
+                .map(str::to_owned),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({"verb":"find-text","pane":4,"all_panes":false,"pattern":"--limit","whole_word":true,"limit":64,"offset":9999})
+        );
     }
 
     #[test]

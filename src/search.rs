@@ -12,6 +12,18 @@ pub mod query;
 pub use panes::{PaneSearchAnchor, PaneSearchPreview, PaneSearchQuery};
 
 const LIMIT: usize = 10_000;
+const PAGE_LIMIT: usize = 64;
+
+/// Bound both the number of retained anchors and the size of a control reply.
+pub(crate) fn match_page(offset: usize, limit: usize) -> Result<std::ops::Range<usize>, String> {
+    if offset >= LIMIT {
+        return Err(format!("--offset must be between 0 and {}", LIMIT - 1));
+    }
+    if !(1..=PAGE_LIMIT).contains(&limit) {
+        return Err(format!("--limit must be between 1 and {PAGE_LIMIT}"));
+    }
+    Ok(offset..(offset + limit).min(LIMIT))
+}
 pub const MAX_QUERY_BYTES: usize = 4096;
 // Buffer one logical line and its cell offsets. Each stored cell contributes
 // at least one byte, so this bound also limits the coordinate map.

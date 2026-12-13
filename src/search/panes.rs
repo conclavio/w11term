@@ -14,6 +14,8 @@ pub struct PaneSearchPreview {
     pub first: Option<(String, PaneSearchAnchor)>,
     /// Additional occurrence requested by the control pipe, if any.
     pub occurrence: Option<(String, PaneSearchAnchor)>,
+    /// A bounded window of occurrences from this same count pass.
+    pub matches: Vec<(String, PaneSearchAnchor)>,
 }
 
 #[derive(Clone, Debug)]
@@ -21,7 +23,8 @@ pub struct PaneSearchQuery {
     text: String,
     options: SearchOptions,
     pattern: Option<Regex>,
-    occurrence: Option<usize>,
+    single: bool,
+    page: Range<usize>,
 }
 
 impl PaneSearchQuery {
@@ -42,7 +45,8 @@ impl PaneSearchQuery {
             text,
             options,
             pattern,
-            occurrence: None,
+            single: false,
+            page: 0..0,
         })
     }
 
@@ -52,7 +56,14 @@ impl PaneSearchQuery {
 
     pub(crate) fn with_occurrence(mut self, number: usize) -> Result<Self, String> {
         super::validate_occurrence(number)?;
-        self.occurrence = Some(number - 1);
+        self.single = true;
+        self.page = number - 1..number;
+        Ok(self)
+    }
+
+    pub fn with_page(mut self, offset: usize, limit: usize) -> Result<Self, String> {
+        self.page = super::match_page(offset, limit)?;
+        self.single = false;
         Ok(self)
     }
 }
@@ -63,7 +74,8 @@ impl From<String> for PaneSearchQuery {
             text,
             options: SearchOptions::default(),
             pattern: None,
-            occurrence: None,
+            single: false,
+            page: 0..0,
         }
     }
 }
@@ -198,23 +210,38 @@ impl PaneSearchPreview {
             preview.updating = true;
             return preview;
         }
-        // Capture both coordinates during the same scan. New terminal
-        // output cannot change the numbering between count and lookup.
+        // Collect just the requested coordinates during the count pass.
+        // Output cannot change the numbering between count and lookup.
         let mut hits = PreviewHits {
-            extra_index: query.occurrence,
+            extra_range: query.page.clone(),
             ..Default::default()
         };
         (preview.truncated, preview.incomplete) = hits.collect(terminal, &query, &cancelled);
         preview.total = hits.total;
         if !cancelled() {
-            if let Some((index, matched)) = hits.extra.take() {
-                preview.occurrence =
-                    PreviewHits::render(terminal, origin, query.clone(), index, matched);
+            if query.page.is_empty() {
+                preview.first = hits.excerpt(terminal, origin, query);
+                return preview;
             }
-            let want_first = query.occurrence == Some(0);
-            preview.first = hits.excerpt(terminal, origin, query);
-            if want_first {
-                preview.occurrence = preview.first.clone();
+            let extra = std::mem::take(&mut hits.extra);
+            preview.first = hits.excerpt(terminal, origin, query.clone());
+            if query.page.contains(&0)
+                && let Some(first) = &preview.first
+            {
+                preview.matches.push(first.clone());
+            }
+            for (index, hit) in extra {
+                if cancelled() {
+                    return Self::default();
+                }
+                if let Some(entry) =
+                    PreviewHits::render(terminal, origin, query.clone(), index, hit)
+                {
+                    preview.matches.push(entry);
+                }
+            }
+            if query.single {
+                preview.occurrence = preview.matches.pop();
             }
         }
         preview
@@ -226,8 +253,8 @@ struct PreviewHits {
     total: usize,
     wanted: usize,
     matched: Option<Match>,
-    extra_index: Option<usize>,
-    extra: Option<(usize, Match)>,
+    extra_range: Range<usize>,
+    extra: Vec<(usize, Match)>,
     verify: Option<(usize, Match)>,
 }
 
@@ -273,8 +300,10 @@ impl PreviewHits {
         }
         if self.total == self.wanted {
             self.matched = Match::from_cells(cells);
-        } else if self.extra_index == Some(self.total) {
-            self.extra = Match::from_cells(cells).map(|hit| (self.total, hit));
+        } else if self.extra_range.contains(&self.total) {
+            if let Some(hit) = Match::from_cells(cells) {
+                self.extra.push((self.total, hit));
+            }
         } else if let Some((index, expected)) = &self.verify
             && *index == self.total
         {
@@ -449,6 +478,32 @@ mod tests {
         assert!(middle.current(&term, &id));
         assert!(middle.preview_at(&term, &id, 0, || false).is_none());
         assert!(first.preview_at(&term, &id, 1, || false).is_none());
+    }
+
+    #[test]
+    fn preview_pages_count_once_and_keep_each_occurrence_revealable() {
+        let term = screen(8, 6, "id=1 id=2 id=3\r\nID=4\r\nid=5");
+        let origin = Arc::new(());
+        for regex in [false, true] {
+            let query = PaneSearchQuery::new("id=".into(), false, regex).unwrap();
+            for (offset, count) in [(0, 3), (1, 3), (4, 1), (5, 0)] {
+                let request = query.clone().with_page(offset, 3).unwrap();
+                let preview = PaneSearchPreview::scan(&term, &origin, request, || false);
+                assert_eq!(preview.total, 5);
+                assert_eq!(preview.matches.len(), count);
+                assert_eq!(preview.first.unwrap().1.index(), 0);
+                assert!(preview.occurrence.is_none());
+                for (i, (text, anchor)) in preview.matches.into_iter().enumerate() {
+                    assert_eq!(anchor.index(), offset + i);
+                    let spelling = if offset + i == 3 { "ID=" } else { "id=" };
+                    assert_eq!(&text[anchor.excerpt_match().unwrap()], spelling);
+                    let (find, _) = anchor
+                        .prepare_reveal(&term, &origin, "id=".into(), 0, || false)
+                        .unwrap();
+                    assert_eq!(find.selected, Some(offset + i));
+                }
+            }
+        }
     }
 
     #[test]

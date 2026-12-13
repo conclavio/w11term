@@ -102,6 +102,8 @@ async fn scrollback_search_reports_every_window_and_distinguishes_an_unavailable
         pane,
         all_panes,
         occurrence: None,
+        offset: None,
+        limit: None,
         regex: false,
         match_case: false,
         whole_word: false,
@@ -190,6 +192,8 @@ async fn scrollback_regex_is_case_configurable_and_reports_incomplete_results() 
                 all_panes: false,
                 pattern: pattern.into(),
                 occurrence: None,
+                offset: None,
+                limit: None,
                 regex,
                 match_case,
                 whole_word,
@@ -201,6 +205,42 @@ async fn scrollback_regex_is_case_configurable_and_reports_incomplete_results() 
     assert_eq!(insensitive["panes"][0]["count"], 2);
     assert_eq!(insensitive["panes"][0]["incomplete"], true);
     assert!(insensitive["panes"][0].get("occurrence").is_none());
+    assert!(insensitive["panes"][0].get("matches").is_none());
+    assert!(insensitive["panes"][0].get("next_offset").is_none());
+    let page = |offset, limit| {
+        registry.execute(
+            Request::FindText {
+                pane: Some(1),
+                all_panes: false,
+                pattern: r"App-\d+".into(),
+                occurrence: None,
+                offset: Some(offset),
+                limit: Some(limit),
+                regex: true,
+                match_case: false,
+                whole_word: true,
+            },
+            capture.clone(),
+        )
+    };
+    let first = page(0, 1).await.unwrap();
+    let row = &first["panes"][0];
+    assert_eq!(row["count"], 2);
+    assert_eq!(row["incomplete"], true);
+    assert_eq!(row["matches"][0]["match"], "App-78");
+    assert_eq!(row["next_offset"], 1);
+    let last = page(1, 64).await.unwrap();
+    let row = &last["panes"][0];
+    assert_eq!(row["first"], insensitive["panes"][0]["first"]);
+    assert_eq!(row["matches"].as_array().unwrap().len(), 1);
+    assert_eq!(row["matches"][0]["number"], 2);
+    assert_eq!(row["matches"][0]["match"], "app-79");
+    assert!(row.get("next_offset").unwrap().is_null());
+    let past = page(2, 2).await.unwrap();
+    assert_eq!(past["panes"][0]["matches"], serde_json::json!([]));
+    assert!(past["panes"][0]["next_offset"].is_null());
+    assert!(page(0, 65).await.is_err());
+    assert!(page(usize::MAX, 1).await.is_err());
     for (number, expected) in [
         (1, Some("App-78")),
         (2, Some("app-79")),
@@ -215,6 +255,8 @@ async fn scrollback_regex_is_case_configurable_and_reports_incomplete_results() 
                     all_panes: false,
                     pattern: r"App-\d+".into(),
                     occurrence: Some(number),
+                    offset: None,
+                    limit: None,
                     regex: true,
                     match_case: false,
                     whole_word: true,
