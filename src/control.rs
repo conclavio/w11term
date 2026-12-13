@@ -36,6 +36,7 @@ mod find;
 mod group_files;
 mod local_forwards;
 mod pane_text;
+pub use pane_text::{PaneTextComparison, PaneTextReference};
 mod registry;
 pub(crate) mod security;
 pub use security::is_elevated;
@@ -1068,6 +1069,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         match_case: bool,
     },
+    ComparePaneText(PaneTextComparison),
     SaveText {
         pane: u64,
         path: PathBuf,
@@ -3524,6 +3526,7 @@ impl Registry {
                     "alternate_screen": frame.alternate,
                 }))
             }
+            Request::ComparePaneText(comparison) => self.compare_pane_text(comparison).await,
             Request::SaveText {
                 pane,
                 path,

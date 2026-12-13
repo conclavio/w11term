@@ -43,9 +43,10 @@ pub struct ClaimedRestart {
     pub(crate) login_permits: Option<Arc<tokio::sync::Semaphore>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TextView {
+    #[default]
     Screen,
     Viewport,
 }

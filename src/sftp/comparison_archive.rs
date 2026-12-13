@@ -13,6 +13,32 @@ const LIMIT: PreviewLimit = PreviewLimit {
     limit: "the 5 MiB file comparison limit",
 };
 
+/// Shared by the Windows viewer and control pipe. Keep CR, LF and CRLF
+/// separators attached to their lines for exact matching and line numbering.
+pub fn comparison_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut start = 0;
+    let mut endings = text.match_indices(['\r', '\n']).peekable();
+    std::iter::from_fn(move || {
+        if start == text.len() {
+            return None;
+        }
+        let end = match endings.next() {
+            Some((index, "\r"))
+                if endings
+                    .next_if(|(next, sep)| *next == index + 1 && *sep == "\n")
+                    .is_some() =>
+            {
+                index + 2
+            }
+            Some((index, _)) => index + 1,
+            None => text.len(),
+        };
+        let line = &text[start..end];
+        start = end;
+        Some(line)
+    })
+}
+
 /// Two captured text previews and their display labels in a self-contained file.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComparisonArchive {

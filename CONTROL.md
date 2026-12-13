@@ -322,6 +322,46 @@ generation from `list` to reject a capture after an SSH reconnect. Full
 history can include text hidden by the application or retained from an
 earlier login in that pane.
 
+## Compare pane text
+
+Use `compare-pane-text` to check the latest committed screen against another
+pane or a known-good UTF-8 file. The reference is `before` and the pane
+selected with `--pane` is `after`. Both panes must be in the same w11term
+process. They can be in separate windows. Neither pane receives input or focus.
+
+```powershell
+& $ctl --pid 12345 save-text --pane 1 --screen .\expected.txt
+& $ctl --pid 12345 compare-pane-text --pane 2 --against-file .\expected.txt --ignore-line-endings --require-match
+& $ctl --pid 12345 compare-pane-text --pane 2 --against-pane 1 --connection-generation 4 --against-connection-generation 7 --save-comparison .\check.w11diff
+```
+
+The default `--screen` ignores the reader's scroll position. Use `--viewport`
+to compare the rows in view. Both modes omit concealed characters and join soft
+wraps. The two sessions supply independent frames, so check the reported frame
+and login generations when correlating updates. The optional login guards
+reject a changed connection on the corresponding side before saving.
+
+Each input must contain visible text and fit in 256 KiB. Exact comparison
+includes line endings. `--ignore-line-endings` treats CR, LF and CRLF alike
+and ignores a missing final newline. Spaces, blank lines and a UTF-8 byte
+order mark still count.
+
+The JSON result contains `matches`, `view`, `ignore_line_endings`, `before`,
+`after` and `first_difference`. Each side reports its byte and line counts.
+The first difference is null for a match or gives a one-based `line` and
+`reason` of `content`, `line-ending`, `missing-line` or `extra-line`. The
+reply omits the text. Add `--save-comparison PATH` to keep both exact captures
+in a new file for **Open saved file comparison…**. Existing files are protected.
+
+By default a completed comparison exits 0. Add `--require-match` for exit 2
+on a difference. A failed capture, read or save exits 1. The exit policy is
+local to the CLI. Raw requests use absolute file paths.
+
+```json
+{"verb":"compare-pane-text","pane":2,"against":{"kind":"pane","pane":1,"connection_generation":7},"connection_generation":4,"view":"screen"}
+{"verb":"compare-pane-text","pane":2,"against":{"kind":"file","path":"C:\\tests\\expected.txt"},"ignore_line_endings":true,"save_comparison":"C:\\tests\\check.w11diff"}
+```
+
 ## Offline command reference
 
 `command-reference QUERY` reads the bundled or cached catalog and private pages without connecting to a w11term instance. Exact lookup prefers the selected platform and falls back to Common. The default platform is Windows. Pass `--search` to match partial command names or task descriptions.

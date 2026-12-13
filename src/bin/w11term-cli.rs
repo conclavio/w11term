@@ -36,6 +36,8 @@ mod logs;
 mod offline;
 #[path = "w11term-cli/packet_capture.rs"]
 mod packet_capture;
+#[path = "w11term-cli/pane_text.rs"]
+mod pane_text;
 #[path = "w11term-cli/sftp.rs"]
 mod sftp_args;
 #[path = "w11term-cli/sftp_folder_capture.rs"]
@@ -68,6 +70,7 @@ struct Invocation {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum SuccessCheck {
     Command,
+    PaneText,
     SshGroup,
     OomEvidence,
     DockerUsageRepeat,
@@ -198,6 +201,17 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                     "invalid options before automation command"
                 );
                 return automation::parse(&arg, args, pid, pane);
+            }
+            pane_text::VERB if verb.is_none() => {
+                ensure!(
+                    !repeated_pid
+                        && pane.is_none()
+                        && payload.is_none()
+                        && path.is_none()
+                        && !no_paste,
+                    "{arg} accepts only one --pid before the command"
+                );
+                return pane_text::parse(pid, args);
             }
             group_files::live::SNAPSHOT if verb.is_none() => {
                 ensure!(
@@ -564,6 +578,7 @@ async fn main() -> ExitCode {
             "\nw11term-cli [--pid PID] preview-linux-triage --pane ID\nw11term-cli [--pid PID] linux-triage --pane ID --connection-generation N --output-file PATH"
         );
         println!("{}", triage::MANY_HELP);
+        println!("{}", pane_text::HELP);
         println!(
             "w11term-cli [--pid PID] ssh-health-snapshot --pane ID [--connection-generation N] [--processes] [--process-io] [--output-file PATH]"
         );
@@ -912,6 +927,13 @@ fn cli_exit_code(reply: &Reply, success_check: Option<SuccessCheck>) -> ExitCode
     let Some(result) = reply.result.as_ref() else {
         return ExitCode::FAILURE;
     };
+    if success_check == SuccessCheck::PaneText {
+        return match result["matches"].as_bool() {
+            Some(true) => ExitCode::SUCCESS,
+            Some(false) => ExitCode::from(2),
+            None => ExitCode::FAILURE,
+        };
+    }
     if success_check == SuccessCheck::Command {
         return if result["exit_code"].as_i64() == Some(0) {
             ExitCode::SUCCESS

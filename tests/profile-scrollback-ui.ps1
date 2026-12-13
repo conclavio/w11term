@@ -164,6 +164,12 @@ try {
         ![IO.File]::ReadAllText($viewPath).Contains($oldest) -or [IO.File]::ReadAllText($viewPath).Contains($ack)) {
         throw 'The viewport export must include the visible oldest row without live output'
     }
+    $compare = @('compare-pane-text','--pane',"$sshPane",'--against-file',$viewPath,'--connection-generation',"$login")
+    $liveCheck = Control $compare
+    $viewCheck = Control ($compare + @('--viewport','--require-match'))
+    if ($liveCheck.matches -or !$viewCheck.matches -or $viewCheck.after.scroll_offset -ne $view.scroll_offset) {
+        throw 'The scrolled reference must match only the saved viewport'
+    }
     $doc = Find-Element ('Terminal ' + [char]0xb7 + ' palette-ssh')
     if (!$doc.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains($oldest)) {
         throw 'Export changed the visible viewport'

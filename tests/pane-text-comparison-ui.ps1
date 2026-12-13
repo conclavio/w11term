@@ -84,6 +84,22 @@ try {
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
     Send-Bytes $local ('function global:prompt { "PS fixture> " }; "build=local-" + "after"' + [char]13)
     $null = Control @('wait-for-text','--pane',"$local",'--regex','--timeout','15','build=local-after *\r?\nPS fixture>')
+    $cliArchive = Join-Path $State 'cli pair.w11diff'
+    $login = (Control @('get-text','--pane',"$ssh")).connection_generation
+    $check = @('compare-pane-text','--pane',"$local",'--against-pane',"$ssh",'--save-comparison',$cliArchive)
+    $stale = & $Cli --pid $app.Id @check --against-connection-generation ($login + 1) | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $stale.ok -or $stale.error -notlike '*connection changed*' -or [IO.File]::Exists($cliArchive)) {
+        throw 'A stale reference login must fail before publishing the comparison'
+    }
+    $pairReport = & $Cli --pid $app.Id @check --against-connection-generation $login --require-match | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$pairReport.ok -or $pairReport.result.matches -or
+        $pairReport.result.before.pane -ne $ssh -or $pairReport.result.after.pane -ne $local -or
+        $pairReport.result.before.connection_generation -ne $login -or
+        $pairReport.result.first_difference.reason -ne 'content' -or
+        ($pairReport | ConvertTo-Json -Depth 8).Contains('changed-after-capture')) {
+        throw 'Expected a difference on the original SSH and local logins without text in the reply'
+    }
+    Wait-Focus $local
     # Compare the current pair directly, without replacing the earlier SSH reference.
     $pair = 'Compare selected pane with active pane'
     Picker-Query 'Palette PowerShell'
@@ -198,6 +214,12 @@ try {
     $unix = Join-Path $State 'unix.txt'
     $lf = $data.after.text.Replace("`r`n","`n") + "`n"
     [IO.File]::WriteAllText($unix, $lf, [Text.UTF8Encoding]::new($false))
+    $fileCheck = @('compare-pane-text','--pane',"$local",'--against-file',$unix)
+    $exact = Control $fileCheck
+    $normalizedCheck = Control ($fileCheck + @('--ignore-line-endings','--require-match'))
+    if ($exact.matches -or $exact.first_difference.reason -ne 'line-ending' -or !$normalizedCheck.matches) {
+        throw 'The CLI must distinguish exact and line-ending-insensitive comparisons'
+    }
     Choose-ReferenceFile $unix
     $null = Wait-Until 'LF transcript loaded' { Find-Element "Pane text reference set$($dot)File$($dot)unix.txt" }
     Run-Palette $compare
@@ -253,6 +275,18 @@ try {
     $null = Wait-Until 'reopen the original snapshots' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-CheckBox 'Ignore line endings' Off
     $null = Wait-Until 'reopened archive starts in exact mode' { Find-Element 'Text differences' }
+    Click 'Close comparison'
+    Run-PaletteAfterDialog "Open saved file comparison$ellipsis"
+    $dialog = Wait-OwnedDialog 'Open saved file comparison'
+    Enter-OpenDialogPath $dialog $cliArchive
+    $null = Wait-Until 'open CLI archive' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'the GUI reads the two original CLI snapshots after both panes changed' {
+        $diff = Read-Differences
+        (Find-Element "Reference$($dot)Pane $ssh$($dot)palette-ssh") -and
+            (Find-Element "Current$($dot)Pane $local$($dot)Palette PowerShell") -and
+            $diff.Contains('changed-after-capture') -and $diff.Contains('build=local-after') -and
+            !$diff.Contains('refreshed-output') -and !$diff.Contains('updated-peer')
+    }
     Click 'Close comparison'
     Run-PaletteAfterDialog 'Clear pane text reference'
     if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Comparison wrote to the clipboard' }

@@ -1,6 +1,9 @@
 use super::*;
 use crate::session::TextView;
 
+mod compare;
+pub use compare::{PaneTextComparison, PaneTextReference};
+
 impl Registry {
     async fn text_frame(
         pane: &Pane,
