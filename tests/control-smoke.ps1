@@ -157,6 +157,12 @@ try {
         $lastPage.matches[0].number -ne 2 -or $null -ne $lastPage.next_offset) {
         throw 'The last scrollback page lost the numbered occurrence or did not terminate'
     }
+    $newest = Invoke-Control @('find-text','--all-panes','--newest-first','--occurrence','2','--regex','--whole-word','task-[0-9]+')
+    $reverse = $newest.panes | Where-Object pane -eq 1
+    if (!$reverse.newest_first -or $reverse.first.row -ne $second.row -or
+        $reverse.occurrence.match -cne 'task-71' -or $reverse.occurrence.number -ne 2) {
+        throw 'Newest-first occurrence did not start at the last SSH match'
+    }
     $partial = Invoke-Control @('find-text','--pane','1','--whole-word','task-')
     $exact = Invoke-Control @('find-text','--pane','1','--match-case','--whole-word','TASK-84')
     if ($partial.panes[0].count -ne 0 -or $exact.panes[0].count -ne 1) {

@@ -337,6 +337,7 @@ if ($screen.result.text -notmatch 'fps=') { throw 'HUD missing' }
 
 & $ctl --pid 12345 find-text --pane $pane 'connection reset'
 & $ctl --pid 12345 find-text --pane $pane --whole-word 'error'
+& $ctl --pid 12345 find-text --pane $pane --newest-first --limit 5 --regex 'error|timeout'
 $found = & $ctl --pid 12345 find-text --all-panes 'connection reset' | ConvertFrom-Json
 $found.result.panes | Where-Object { !$_.error -and $_.count -gt 0 }
 & $ctl --pid 12345 find-text --all-panes --regex --match-case 'ERROR\s+[0-9]+'
@@ -1306,7 +1307,9 @@ Add `--whole-word` (JSON `"whole_word": true`) to exclude matches next to a Unic
 
 The JSON `panes` array is sorted by pane ID. Each row includes `pane`, `tab_id`, `window_id`, `count`, `truncated`, and `first`. A match includes a plain-text `excerpt`, a stable buffer `row` and a zero-based cell `column`. An empty result has a count of zero and `first: null`. A count of 10,000 with `truncated: true` means there are additional matches. The coordinates describe the buffer at search time and can go stale after output, resize or reconnection.
 
-Use `--occurrence N` (JSON `occurrence`, 1 through 10,000) to request a specific match in each pane. Matches are numbered from the oldest retained text toward the bottom of the screen. The same scan returns `first`, `count` and an additional `occurrence` object with `number`, `row`, `column`, `excerpt` and `match`. The `match` field preserves the original spelling and omits the surrounding context. It is null if the match itself exceeds the 16 KiB preview limit. If a pane has fewer than N matches, `occurrence` is null. Without the option the original response shape is unchanged.
+Use `--occurrence N` (JSON `occurrence`, 1 through 10,000) to request a specific match in each pane. By default, matches are numbered from the oldest retained text toward the bottom of the screen. The same scan returns `first`, `count` and an additional `occurrence` object with `number`, `row`, `column`, `excerpt` and `match`. The `match` field preserves the original spelling and omits the surrounding context. It is null if the match itself exceeds the 16 KiB preview limit. If a pane has fewer than N matches, `occurrence` is null. Without the option the original response shape is unchanged.
+
+Use `--newest-first` (JSON `newest_first: true`) to count backwards from the bottom of each pane. The last match on the last matching line is number 1. This applies to `first`, `--occurrence` and pages, even when the oldest 10,000 hits would otherwise hide newer ones. The pane order stays the same. Each result row includes `newest_first: true` in this mode. On a growing log, new hits can shift the offset between requests.
 
 For a list of matches from one pane, use `--limit N` (1 through 64) and optionally `--offset M` (0 through 9,999, default 0). The corresponding JSON fields are `limit` and `offset`. The offset skips that many matches. Each entry in `matches` has the same fields as `occurrence` and keeps its one-based number in the full search. The original `first` and `count` still describe the whole search.
 

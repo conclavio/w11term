@@ -48,6 +48,7 @@ impl Registry {
         all_panes: bool,
         options: SearchOptions,
         results: FindResults,
+        newest_first: bool,
     ) -> Result<Value> {
         ensure!(
             all_panes != pane.is_some(),
@@ -60,7 +61,8 @@ impl Registry {
             crate::search::MAX_QUERY_BYTES
         );
         let query = PaneSearchQuery::with_options(pattern, options)
-            .map_err(|error| anyhow::anyhow!("invalid regular expression: {error}"))?;
+            .map_err(|error| anyhow::anyhow!("invalid regular expression: {error}"))?
+            .with_newest_first(newest_first);
         let query = match results {
             FindResults::Summary => query,
             FindResults::Occurrence(number) => {
@@ -109,6 +111,9 @@ impl Registry {
             row["pane"] = json!(target.id);
             row["tab_id"] = json!(target.tab_id);
             row["window_id"] = json!(window_id);
+            if newest_first {
+                row["newest_first"] = true.into();
+            }
             rows.insert(target.id, row);
         }
         Ok(json!({"panes": rows.into_values().collect::<Vec<_>>()}))

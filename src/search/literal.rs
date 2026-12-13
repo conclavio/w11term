@@ -10,6 +10,7 @@ type Hit<'a> = std::iter::Take<std::collections::vec_deque::Iter<'a, Cell>>;
 /// Return true if the caller stopped the scan (hit limit or cancellation).
 pub(super) fn scan(
     terminal: &Terminal,
+    rows: std::ops::Range<usize>,
     query: &str,
     sensitive: bool,
     whole_word: bool,
@@ -44,7 +45,12 @@ pub(super) fn scan(
     // just one scalar of lookahead, possibly on the next wrapped row.
     let mut words = whole_word.then(|| VecDeque::with_capacity(query.len()));
     let mut pending = None;
-    for (row, line) in screen.physical_lines().enumerate() {
+    for (row, line) in screen
+        .physical_lines()
+        .enumerate()
+        .take(rows.end)
+        .skip(rows.start)
+    {
         if cancelled() {
             return true;
         }

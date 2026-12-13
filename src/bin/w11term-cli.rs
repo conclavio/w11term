@@ -3742,6 +3742,10 @@ mod tests {
     #[test]
     fn find_text_requires_an_explicit_scope_and_keeps_literal_input() {
         let parse_args = |args: &[&str]| parse(args.iter().map(|arg| arg.to_string()));
+        assert!(matches!(
+            parse_args(&["find-text", "--pane", "7", "--newest-first", "--limit", "2", "--", "--newest-first"]).unwrap().1,
+            Request::FindText { pattern, newest_first: true, limit: Some(2), .. } if pattern == "--newest-first"
+        ));
         let (pid, request) = parse_args(&[
             "--pid",
             "42",
@@ -3758,7 +3762,7 @@ mod tests {
             serde_json::json!({"verb":"find-text","pane":7,"all_panes":false,"pattern":"--Some Text"})
         );
         assert!(
-            matches!(request, Request::FindText { pattern, pane: Some(7), all_panes: false, regex: false, match_case: false, whole_word: false, occurrence: None, offset: None, limit: None } if pattern == "--Some Text")
+            matches!(request, Request::FindText { pattern, pane: Some(7), all_panes: false, newest_first: false, regex: false, match_case: false, whole_word: false, occurrence: None, offset: None, limit: None } if pattern == "--Some Text")
         );
         let (_, words) = parse_args(&[
             "find-text",

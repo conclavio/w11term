@@ -11,6 +11,7 @@ pub use copy_match::MatchText;
 mod line_watch;
 pub use line_watch::MatchLocation;
 mod literal;
+mod newest;
 mod panes;
 pub mod query;
 pub use panes::{PaneSearchAnchor, PaneSearchPreview, PaneSearchQuery};
@@ -262,15 +263,21 @@ impl Search {
     fn collect_matches(&mut self, terminal: &Terminal, cancelled: impl Fn() -> bool) {
         self.match_seqno = terminal.current_seqno();
         if let Some(pattern) = &self.compiled {
-            (self.truncated, self.incomplete) = scan_regex(terminal, pattern, cancelled, |cells| {
-                if self.matches.len() == LIMIT {
-                    return false;
-                }
-                if let Some(hit) = Match::from_cells(cells.iter()) {
-                    self.matches.push(hit);
-                }
-                true
-            });
+            (self.truncated, self.incomplete) = scan_regex(
+                terminal,
+                0..terminal.screen().scrollback_rows(),
+                pattern,
+                cancelled,
+                |cells| {
+                    if self.matches.len() == LIMIT {
+                        return false;
+                    }
+                    if let Some(hit) = Match::from_cells(cells.iter()) {
+                        self.matches.push(hit);
+                    }
+                    true
+                },
+            );
         } else {
             self.collect_literal(terminal, cancelled);
         }
@@ -293,6 +300,7 @@ impl Search {
     fn collect_literal(&mut self, terminal: &Terminal, cancelled: impl Fn() -> bool) {
         self.truncated = literal::scan(
             terminal,
+            0..terminal.screen().scrollback_rows(),
             &self.query,
             self.sensitive,
             self.whole_word,
@@ -418,6 +426,7 @@ pub fn compile_regex(query: &str, sensitive: bool) -> Result<Regex, String> {
 /// fabricate an end anchor, a word boundary, or a shorter greedy match.
 fn scan_regex(
     terminal: &Terminal,
+    rows: std::ops::Range<usize>,
     pattern: &Regex,
     cancelled: impl Fn() -> bool,
     mut emit: impl FnMut(&[Cell]) -> bool,
@@ -427,7 +436,12 @@ fn scan_regex(
     let mut cells = Vec::new();
     let mut skip_line = false;
     let mut incomplete = false;
-    for (row, line) in screen.physical_lines().enumerate() {
+    for (row, line) in screen
+        .physical_lines()
+        .enumerate()
+        .take(rows.end)
+        .skip(rows.start)
+    {
         if cancelled() {
             break;
         }

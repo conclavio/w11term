@@ -24,6 +24,7 @@ pub struct PaneSearchQuery {
     options: SearchOptions,
     pattern: Option<Regex>,
     single: bool,
+    newest_first: bool,
     page: Range<usize>,
 }
 
@@ -46,12 +47,18 @@ impl PaneSearchQuery {
             options,
             pattern,
             single: false,
+            newest_first: false,
             page: 0..0,
         })
     }
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub(crate) fn with_newest_first(mut self, enabled: bool) -> Self {
+        self.newest_first = enabled;
+        self
     }
 
     pub(crate) fn with_occurrence(mut self, number: usize) -> Result<Self, String> {
@@ -75,6 +82,7 @@ impl From<String> for PaneSearchQuery {
             options: SearchOptions::default(),
             pattern: None,
             single: false,
+            newest_first: false,
             page: 0..0,
         }
     }
@@ -307,14 +315,46 @@ impl PreviewHits {
             .verify
             .as_ref()
             .map(|(index, _)| (self.wanted.max(*index) + 1).max(self.extra_range.end));
+        if query.newest_first {
+            let take = stop_after.unwrap_or_else(|| (self.wanted + 1).max(self.extra_range.end));
+            let recent = super::newest::scan(
+                terminal,
+                &query.text,
+                query.options,
+                query.pattern.as_ref(),
+                take,
+                cancelled,
+            );
+            self.total = recent.total;
+            for (index, hit) in recent.hits.into_iter().enumerate() {
+                if self
+                    .verify
+                    .as_ref()
+                    .is_some_and(|(at, expected)| index == *at && hit == *expected)
+                {
+                    self.verify = None;
+                }
+                if index == self.wanted {
+                    self.matched = Some(hit);
+                } else if self.extra_range.contains(&index) {
+                    self.extra.push((index, hit));
+                }
+            }
+            return (recent.truncated, recent.incomplete);
+        }
         if let Some(pattern) = &query.pattern {
-            scan_regex(terminal, pattern, &cancelled, |cells| {
-                self.add(cells.iter(), stop_after)
-            })
+            scan_regex(
+                terminal,
+                0..terminal.screen().scrollback_rows(),
+                pattern,
+                &cancelled,
+                |cells| self.add(cells.iter(), stop_after),
+            )
         } else {
             (
                 literal::scan(
                     terminal,
+                    0..terminal.screen().scrollback_rows(),
                     &query.text,
                     query.options.sensitive,
                     query.options.whole_word,
@@ -683,6 +723,79 @@ mod tests {
         let (excerpt, anchor) = preview.first.unwrap();
         assert_eq!(excerpt, format!("{}…", "a".repeat(MAX_QUERY_BYTES * 4)));
         assert_eq!(anchor.excerpt_match(), None);
+    }
+
+    #[test]
+    fn newest_matches_start_after_the_old_cap_and_preserve_same_line_order() {
+        let id = Arc::new(());
+        let mut text = "a ".repeat(LIMIT + 3);
+        text.push_str("\r\nbottom a a");
+        let term = screen(160, 8, &text);
+        for regex in [true, false] {
+            let query = PaneSearchQuery::with_options(
+                "a".into(),
+                SearchOptions {
+                    regex,
+                    whole_word: true,
+                    sensitive: true,
+                },
+            )
+            .unwrap()
+            .with_newest_first(true)
+            .with_page(0, 3)
+            .unwrap();
+            let hits = PaneSearchPreview::scan(&term, &id, query, || false);
+            assert_eq!(hits.total, LIMIT);
+            assert!(hits.truncated);
+            assert_eq!(hits.matches.len(), 3);
+            let last = hits.first.unwrap().1;
+            assert_eq!(last.start().col, 9);
+            assert_eq!(hits.matches[1].1.start().col, 7);
+            assert!(hits.matches[2].1.start().row < last.start().row);
+            let page = last
+                .preview_page(&term, &id, LIMIT - 1, 1, || false)
+                .unwrap();
+            assert_eq!(page[0].1.start(), Point { row: 0, col: 10 });
+        }
+    }
+
+    #[test]
+    fn reverse_blocks_preserve_soft_wraps_and_forward_match_boundaries() {
+        let id = Arc::new(());
+        let text = format!(
+            "aaaaa\r\n{}XFleet.Target\r\n{}",
+            "z".repeat(6),
+            "filler\r\n".repeat(254)
+        );
+        let term = screen(8, 5, &text);
+        for (pattern, regex, word, expected) in [
+            ("aa", false, false, vec![(0, 2), (0, 0)]),
+            ("aa", true, false, vec![(0, 2), (0, 0)]),
+            ("Fleet.Target", false, true, vec![]),
+            ("Fleet.Target", false, false, vec![(1, 7)]),
+            ("XFleet[.]Target$", true, false, vec![(1, 6)]),
+            ("^leet", true, false, vec![]),
+        ] {
+            let query = PaneSearchQuery::with_options(
+                pattern.into(),
+                SearchOptions {
+                    regex,
+                    whole_word: word,
+                    sensitive: true,
+                },
+            )
+            .unwrap()
+            .with_newest_first(true)
+            .with_page(0, 8)
+            .unwrap();
+            let result = PaneSearchPreview::scan(&term, &id, query, || false);
+            let hits: Vec<_> = result
+                .matches
+                .into_iter()
+                .map(|(_, anchor)| (anchor.start().row, anchor.start().col))
+                .collect();
+            assert_eq!(hits, expected, "{pattern}");
+        }
     }
 
     #[test]
