@@ -2685,13 +2685,13 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "Combine a marked phrase with a pane name, profile or SSH address.",
                 "^deploy alpha finds lines starting with Deploy and matching alpha.",
                 "!omega excludes a term. alpha | omega matches either term.",
-                "Enter jumps to the marked line. Esc leaves every pane in place.",
+                "F2 edits a bookmark. F5 refreshes. Enter jumps to the marked line.",
             ],
         ),
         Search::Bookmarks(BookmarkScope::Pane(..)) => (
             "Scrollback bookmark search syntax",
             [
-                "dplalph matches Deploy Alpha by letters in order.",
+                "F2 edits a bookmark. F5 refreshes names, lines and positions.",
                 "'deploy matches a literal substring. 'alpha' matches a whole word.",
                 "^deploy matches the start of the marked line. back$ matches lines in scrollback.",
                 "!omega excludes a term. alpha | omega matches either term.",
@@ -3082,7 +3082,20 @@ pub(super) fn view(
     } else {
         View::empty()
     };
-    let selection_action = if mode == Search::Alerts {
+    let selection_action = if matches!(mode, Search::Bookmarks(_)) {
+        title_tools::button("Refresh bookmark search")
+            .grid_column(2)
+            .height(32.0)
+            .width(32.0)
+            .is_enabled(
+                app.picker
+                    .as_ref()
+                    .is_some_and(pane_picker::Picker::bookmark_search_ready),
+            )
+            .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerRefreshBookmarks)))
+            .content(FontIcon::new().glyph("\u{e72c}"))
+            .tooltip_with(title_tools::below("Refresh bookmark search · F5"))
+    } else if mode == Search::Alerts {
         let offered = rows
             .get(selected)
             .filter(|r| r.enabled)

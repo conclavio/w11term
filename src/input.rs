@@ -358,6 +358,7 @@ pub enum Shortcut {
     PickerAccept,
     PickerAcceptMatch,
     PickerNameBookmark,
+    PickerRefreshBookmarks,
     PickerSaveBookmarkName,
     PickerCancelBookmarkName,
     PickerEditProfile,
@@ -2033,6 +2034,9 @@ impl State {
             if matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
                 let repeat = message.lParam.0 & (1 << 30) != 0;
                 let action = match (stage, vk) {
+                    (PickerStage::Bookmarks, 0x74) if modifiers().is_empty() => {
+                        Shortcut::PickerRefreshBookmarks
+                    }
                     (PickerStage::Bookmarks, 0x71) if modifiers().is_empty() => {
                         Shortcut::PickerNameBookmark
                     }
@@ -4904,6 +4908,19 @@ mod tests {
             }));
         }
         assert_eq!(actions.borrow().as_slice(), &[Shortcut::PickerTextRefresh]);
+        actions.borrow_mut().clear();
+        state.picker = Some(PickerStage::Bookmarks);
+        for (message, repeat) in [(WM_KEYDOWN, false), (WM_KEYDOWN, true), (WM_KEYUP, false)] {
+            assert!(state.handle(&MSG {
+                wParam: WPARAM(0x74),
+                ..down(message, repeat)
+            }));
+        }
+        assert_eq!(
+            actions.borrow().as_slice(),
+            &[Shortcut::PickerRefreshBookmarks]
+        );
+        state.picker = Some(PickerStage::TextSearch);
         actions.borrow_mut().clear();
         for (message, repeat) in [(WM_KEYDOWN, false), (WM_KEYDOWN, true), (WM_KEYUP, false)] {
             assert!(state.handle(&MSG {

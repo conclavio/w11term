@@ -132,6 +132,24 @@ try {
     $null = Wait-Until 'bookmark search closes without scrolling' {
         !(Find-Element $picker) -and (Visible) -ceq $before
     }
+    Press-Key 0x73
+    $field = Wait-PickerEditor $picker 'search before a resize'
+    $field.GetCurrentPattern($value).SetValue('^deploy alpha')
+    $null = Wait-Until 'first search has the Alpha mark' { Bookmark-Button 'Deploy Alpha checkpoint' }
+    $grid = (Control @('list')).sessions | Where-Object id -eq $pane
+    $cols = if ($grid.cols -gt 88) { 84 } else { 92 }
+    $null = Control @('resize','--pane',"$pane",'--cols',"$cols",'--rows',"$($grid.rows)")
+    $null = Wait-Until 'the old coordinates expire' { Find-Element 'The pane changed. Press F5 to refresh bookmarks.' }
+    Press-Key 0x74
+    $field = Wait-PickerEditor $picker 'F5 refreshes the resized pane'
+    $null = Wait-Until 'refresh keeps the query and uses new row coordinates' {
+        ($field.GetCurrentPattern($value).Current.Value -ceq '^deploy alpha') -and
+            (Bookmark-Button 'Deploy Alpha checkpoint') -and !(Bookmark-Button 'Deploy Omega checkpoint')
+    }
+    Press-Key 27
+    $null = Wait-Until 'return to live SSH output after refreshing' {
+        !(Find-Element $picker) -and (Visible) -like '*deploy-stream-ready*'
+    }
 
     $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
     Wait-Focus $local
@@ -169,6 +187,12 @@ try {
     $null = Wait-Until 'the original line still matches alongside its new name' {
         ($field.GetCurrentPattern($value).Current.Value -ceq '^deploy omega palette-ssh') -and
             ((Bookmark-Button 'Rollout gate') -like '*Deploy Omega checkpoint*')
+    }
+    Invoke-Button (Find-Element 'Refresh bookmark search')
+    $field = Wait-PickerEditor $windowPicker 'refresh all panes with the toolbar button'
+    $null = Wait-Until 'window refresh keeps the query and label' {
+        ($field.GetCurrentPattern($value).Current.Value -ceq '^deploy omega palette-ssh') -and
+            (Bookmark-Button 'Refresh bookmark search') -and (Bookmark-Button 'Rollout gate')
     }
     Invoke-Button (Find-Element 'Edit scrollback bookmark')
     $name = Wait-PickerEditor 'Bookmark name' 'edit an existing bookmark'

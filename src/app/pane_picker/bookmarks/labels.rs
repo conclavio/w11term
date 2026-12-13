@@ -132,8 +132,7 @@ impl TerminalApp {
             origin: *origin,
             screen: *screen,
         };
-        if picker.bookmarks.revealing
-            || picker.editing_bookmark()
+        if !picker.bookmark_search_ready()
             || expected.is_some_and(|expected| expected != *key)
             || self.bookmark_frame(scope, target).is_none()
         {
@@ -286,7 +285,7 @@ impl TerminalApp {
                 }
             }
         } else if saved == Some(false) {
-            state.status = Some("Could not update this bookmark. Reopen search to refresh.");
+            state.status = Some("Could not update this bookmark. Press F5 to refresh.");
         }
         self.keyboard.set_picker(Some(PickerStage::Bookmarks));
         self.refresh_open_commands();

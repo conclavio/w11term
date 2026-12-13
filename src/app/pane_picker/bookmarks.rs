@@ -91,6 +91,13 @@ async fn collect(requests: Vec<Request>) -> BookmarkReport {
 }
 
 impl Picker {
+    pub(in crate::app) fn bookmark_search_ready(&self) -> bool {
+        matches!(self.mode, Mode::Commands(Search::Bookmarks(_)))
+            && self.bookmarks.stop.is_none()
+            && !self.bookmarks.revealing
+            && self.bookmarks.editor.is_none()
+    }
+
     pub(in crate::app) fn bookmark_results_expired(&self, pane: u64, frame: &Snapshot) -> bool {
         matches!(self.mode, Mode::Commands(Search::Bookmarks(..)))
             && self.commands.rows.iter().any(|choice| {
@@ -109,7 +116,11 @@ impl Picker {
                 .bookmark_frame(scope, Target { origin, screen })
                 .is_none()
         {
-            return Some("The pane changed. Reopen bookmark search.");
+            return Some(if app.refreshed_scope(scope).is_some() {
+                "The pane changed. Press F5 to refresh bookmarks."
+            } else {
+                "The original pane is unavailable. Reopen bookmark search."
+            });
         }
         self.bookmarks.status
     }
@@ -145,8 +156,46 @@ impl TerminalApp {
         if self.picker.is_some() {
             return;
         }
-        let requests: Vec<_> = self
-            .tabs
+        let requests = self.bookmark_requests(scope);
+        if requests.is_empty() && matches!(scope, BookmarkScope::Pane(..)) {
+            return;
+        }
+        self.start_picker(Mode::Commands(Search::Bookmarks(scope)), ctx);
+        self.read_bookmarks(requests, ctx);
+    }
+
+    // Reflow invalidates row coordinates. Accept a new epoch, never a new
+    // connection, group or pane behind a focused search.
+    fn refreshed_scope(&self, scope: BookmarkScope) -> Option<BookmarkScope> {
+        let BookmarkScope::Pane(origin, _) = scope else {
+            return Some(scope);
+        };
+        let (_, live) = self.search_target(origin.pane)?;
+        let screen = live.session.frames.load().bookmark_screen()?;
+        let current = BookmarkScope::Pane(origin, screen);
+        self.bookmark_frame(current, Target { origin, screen })?;
+        Some(current)
+    }
+
+    pub(in crate::app) fn refresh_bookmarks(&mut self, ctx: &ComponentContext<Self>) {
+        let Some(picker) = self.picker.as_ref().filter(|p| p.bookmark_search_ready()) else {
+            return;
+        };
+        let Mode::Commands(Search::Bookmarks(previous)) = picker.mode else {
+            return;
+        };
+        self.focus_picker_input(0, ctx);
+        let Some(scope) = self.refreshed_scope(previous) else {
+            self.refresh_open_commands();
+            return;
+        };
+        let requests = self.bookmark_requests(scope);
+        self.picker.as_mut().unwrap().mode = Mode::Commands(Search::Bookmarks(scope));
+        self.read_bookmarks(requests, ctx);
+    }
+
+    fn bookmark_requests(&self, scope: BookmarkScope) -> Vec<Request> {
+        self.tabs
             .entries()
             .iter()
             .filter_map(|entry| {
@@ -180,14 +229,15 @@ impl TerminalApp {
                     input: live.session.input.clone(),
                 })
             })
-            .collect();
-        if requests.is_empty() && matches!(scope, BookmarkScope::Pane(..)) {
-            return;
-        }
-        self.start_picker(Mode::Commands(Search::Bookmarks(scope)), ctx);
+            .collect()
+    }
+
+    fn read_bookmarks(&mut self, requests: Vec<Request>, ctx: &ComponentContext<Self>) {
         let picker = self.picker.as_mut().unwrap();
         if requests.is_empty() {
             picker.bookmarks.report = Some(BookmarkReport::default());
+            picker.bookmarks.status = None;
+            self.refresh_open_commands();
             return;
         }
         let launch = picker.launch.clone();
@@ -222,9 +272,9 @@ impl TerminalApp {
         picker.bookmarks.status = match &report {
             Some(report) if !report.incomplete => None,
             Some(report) if !report.panes.is_empty() => {
-                Some("Some panes were unavailable. Reopen search to try again.")
+                Some("Some panes were unavailable. Press F5 to try again.")
             }
-            _ => Some("The bookmarks are unavailable. Reopen bookmark search."),
+            _ => Some("Bookmarks are unavailable. Press F5 to try again."),
         };
         picker.bookmarks.report = report;
         self.refresh_open_commands();
@@ -237,11 +287,7 @@ impl TerminalApp {
         key: BookmarkKey,
         ctx: &ComponentContext<Self>,
     ) {
-        let Some(picker) = self
-            .picker
-            .as_ref()
-            .filter(|p| !p.bookmarks.revealing && p.bookmarks.editor.is_none())
-        else {
+        let Some(picker) = self.picker.as_ref().filter(|p| p.bookmark_search_ready()) else {
             return;
         };
         let Mode::Commands(Search::Bookmarks(scope)) = picker.mode else {
@@ -308,7 +354,7 @@ impl TerminalApp {
             self.focus_picker_leaf(id, ctx);
         } else {
             self.picker.as_mut().unwrap().bookmarks.status =
-                Some("Could not reach this bookmark. Reopen search to refresh.");
+                Some("Could not reach this bookmark. Press F5 to refresh.");
             self.refresh_open_commands();
             self.focus_picker_input(0, ctx);
         }
