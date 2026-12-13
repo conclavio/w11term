@@ -4,6 +4,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 use w11term::options::Options;
+use w11term::shortcuts::Chord;
 use w11term::tabs::TabTitle;
 use w11term::{control::PaneTransfer, tabs::DetachedPane};
 use windows::Win32::{
@@ -40,6 +41,7 @@ struct WindowEndpoint {
     sender: LocalSender<Message>,
     outgoing: Weak<Transfer>,
     name: Option<TabTitle>,
+    summon: Option<Chord>,
     active_group: Option<TabId>,
     tabs: Rc<[command_palette::SearchTab]>,
     panes: Rc<[pane_picker::SearchPane]>,
@@ -91,13 +93,13 @@ fn moved_pane_reply(
 fn search_windows<'a>(
     query: &str,
     source: u64,
-    windows: impl IntoIterator<Item = (u64, Option<&'a TabTitle>, &'a str)>,
+    windows: impl IntoIterator<Item = (u64, Option<&'a TabTitle>, &'a str, Option<Chord>)>,
 ) -> Vec<command_palette::Row> {
     let Some((filter, query, pattern)) = command_palette::query::Query::within_window(query) else {
         return Vec::new();
     };
     let mut matches = Vec::new();
-    for (window, name, active_title) in windows {
+    for (window, name, active_title, summon) in windows {
         if filter.is_some_and(|id| id != window) {
             continue;
         }
@@ -105,10 +107,12 @@ fn search_windows<'a>(
         let name = name.map_or("", TabTitle::as_str);
         let folded_name = name.to_lowercase();
         let folded_title = active_title.to_lowercase();
+        let shortcut = summon.map_or_else(String::new, String::from);
         let number = window_label(window, None);
         let Some(rank) = pattern.rank_fields([
             (name, &folded_name, true),
             (active_title, &folded_title, true),
+            (&shortcut, &shortcut.to_ascii_lowercase(), false),
             (&number, &number.to_lowercase(), false),
             (&label, &label.to_lowercase(), false),
         ]) else {
@@ -116,16 +120,20 @@ fn search_windows<'a>(
         };
         let current = window == source;
         let exact_name = !name.is_empty() && folded_name == query;
+        let mut detail = if shortcut.is_empty() {
+            active_title.to_owned()
+        } else {
+            format!("{shortcut} · {active_title}")
+        };
+        if current {
+            detail.push_str(" · Current");
+        }
         matches.push((
             (rank, !exact_name, folded_title != query, current),
             command_palette::Row {
                 id: command_palette::CommandId::FocusWindow(window),
                 label,
-                chord: if current {
-                    format!("{active_title} · Current")
-                } else {
-                    active_title.to_owned()
-                },
+                chord: detail,
                 enabled: true,
             },
         ));
@@ -595,6 +603,7 @@ impl TerminalApp {
                                 sender: ctx.sender(),
                                 outgoing: Weak::new(),
                                 name: self.window_name.clone(),
+                                summon: self.keyboard.summon_chord(),
                                 active_group,
                                 tabs: tabs.into(),
                                 panes: self.pane_search_entries().into(),
@@ -734,7 +743,7 @@ impl TerminalApp {
                         .iter()
                         .find(|tab| Some(tab.group) == endpoint.active_group)
                         .map_or("Terminal", |tab| tab.title.as_str());
-                    (window, endpoint.name.as_ref(), title)
+                    (window, endpoint.name.as_ref(), title, endpoint.summon)
                 });
             search_windows(query, self.registry.window_id(), choices)
         })
@@ -744,12 +753,17 @@ impl TerminalApp {
         let source = self.registry.window_id();
         let entries = self.tab_search_entries(follow_titles);
         let active_group = self.tabs.active_group_id();
+        let summon = self.keyboard.summon_chord();
         let Some(subscribers) = WINDOWS.with_borrow_mut(|windows| {
             let endpoint = windows.get_mut(&source)?;
-            if endpoint.tabs.as_ref() == entries && endpoint.active_group == active_group {
+            if endpoint.tabs.as_ref() == entries
+                && endpoint.active_group == active_group
+                && endpoint.summon == summon
+            {
                 return None;
             }
             self.publish_control_window(&entries, active_group);
+            endpoint.summon = summon;
             endpoint.tabs = entries.into();
             endpoint.active_group = active_group;
             Some(search_subscribers(windows, source, SearchScope::Tabs))
@@ -859,6 +873,7 @@ impl TerminalApp {
             self.window_name.as_ref().map(TabTitle::as_str),
             selected.map(|tab| tab.title.as_str()),
             tabs.len(),
+            self.keyboard.summon_chord(),
         );
     }
 
@@ -2054,9 +2069,9 @@ mod tests {
 
         let name = TabTitle::try_from("Production Fleet".to_string()).unwrap();
         let windows = [
-            (1, Some(&name), "Local console"),
-            (2, Some(&name), "Build logs"),
-            (12, None, "Build logs"),
+            (1, Some(&name), "Local console", None),
+            (2, Some(&name), "Build logs", None),
+            (12, None, "Build logs", None),
         ];
         let rows = search_windows("fleet BUILD", 1, windows);
         assert_eq!(rows.len(), 1);
@@ -2090,9 +2105,34 @@ mod tests {
         assert_eq!(rows[1].id, CommandId::FocusWindow(1));
         assert_eq!(rows[1].chord, "Local console · Current");
 
-        let rows = search_windows("blg", 1, [(2, None, "Build logs"), (12, None, "Old blg")]);
+        let rows = search_windows(
+            "blg",
+            1,
+            [(2, None, "Build logs", None), (12, None, "Old blg", None)],
+        );
         assert_eq!(rows[0].id, CommandId::FocusWindow(12));
         assert_eq!(rows[1].id, CommandId::FocusWindow(2));
+    }
+
+    #[test]
+    fn window_shortcuts_are_searchable_separately_from_the_name_and_title() {
+        use command_palette::CommandId;
+        let name = TabTitle::try_from("Production".to_string()).unwrap();
+        let windows = [
+            (1, Some(&name), "SSH", Some("Ctrl+Alt+F8".parse().unwrap())),
+            (2, Some(&name), "SSH", Some("Ctrl+Alt+F9".parse().unwrap())),
+            (3, None, "SSH", None),
+        ];
+        let rows = search_windows("^production$ ^ctrl+alt+f8$ ^ssh$", 1, windows);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, CommandId::FocusWindow(1));
+        assert_eq!(rows[0].label, "Window 1 · Production");
+        assert_eq!(rows[0].chord, "Ctrl+Alt+F8 · SSH · Current");
+        let rows = search_windows("window 2 f9", 1, windows);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].chord, "Ctrl+Alt+F9 · SSH");
+        assert!(search_windows("window 3 f9", 1, windows).is_empty());
+        assert_eq!(search_windows("!ctrl+alt", 1, windows).len(), 1);
     }
 
     #[test]

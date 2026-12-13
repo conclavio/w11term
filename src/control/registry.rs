@@ -18,6 +18,7 @@ struct Window {
 struct WindowDetails {
     name: Option<String>,
     active_tab_title: Option<String>,
+    summon_shortcut: Option<crate::shortcuts::Chord>,
     tab_count: usize,
 }
 
@@ -26,6 +27,8 @@ struct WindowListing<'a> {
     window_id: WindowId,
     name: Option<&'a str>,
     active_tab_title: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summon_shortcut: Option<crate::shortcuts::Chord>,
     tab_count: usize,
     pane_count: usize,
     active: bool,
@@ -258,11 +261,13 @@ impl Registry {
         name: Option<&str>,
         active_tab_title: Option<&str>,
         tab_count: usize,
+        summon_shortcut: Option<crate::shortcuts::Chord>,
     ) {
         if let Some(window) = self.state.lock().unwrap().windows.get_mut(&self.id) {
             window.details = Some(WindowDetails {
                 name: name.map(str::to_owned),
                 active_tab_title: active_tab_title.map(str::to_owned),
+                summon_shortcut,
                 tab_count,
             });
         }
@@ -477,6 +482,7 @@ impl Registry {
                     window_id: *id,
                     name: details.name.as_deref(),
                     active_tab_title: details.active_tab_title.as_deref(),
+                    summon_shortcut: details.summon_shortcut,
                     tab_count: details.tab_count,
                     pane_count: pane_counts.get(id).copied().unwrap_or(0),
                     active: active == Some(id),
@@ -884,8 +890,13 @@ mod tests {
         let starting = one.register_window(3, None).unwrap();
         window_control(&one);
         window_control(&two);
-        one.set_window_details(Some("Operations"), Some("Terminal"), 2);
-        two.set_window_details(None, Some("Settings"), 1);
+        one.set_window_details(
+            Some("Operations"),
+            Some("Terminal"),
+            2,
+            Some("Ctrl+Alt+F8".parse().unwrap()),
+        );
+        two.set_window_details(None, Some("Settings"), 1, None);
         one.replace([pane(11), pane(12)]);
         two.activate();
 
@@ -893,7 +904,7 @@ mod tests {
         assert_eq!(
             list,
             json!({"windows":[
-                {"window_id":1,"name":"Operations","active_tab_title":"Terminal","tab_count":2,"pane_count":2,"active":false},
+                {"window_id":1,"name":"Operations","active_tab_title":"Terminal","summon_shortcut":"Ctrl+Alt+F8","tab_count":2,"pane_count":2,"active":false},
                 {"window_id":2,"name":null,"active_tab_title":"Settings","tab_count":1,"pane_count":0,"active":true},
             ]})
         );

@@ -2369,7 +2369,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::Windows => (
             "Window search syntax",
             [
-                "prdflt matches Production Fleet by letters in order.",
+                "Search by name, tab title or shortcut. Try prdflt for Production Fleet or Ctrl+Alt+F8.",
                 "'fleet matches a literal substring. 'build' matches a whole word.",
                 r"^production matches the start of a name. ^window\ 2$ matches the window number.",
                 "!logs excludes a term. fleet | admin matches either term.",

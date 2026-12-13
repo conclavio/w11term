@@ -38,15 +38,30 @@ try {
     }
     Save-Summon 'Ctrl+Alt+Shift+F20'
     $null = Wait-Until 'registered shortcut' { Find-Element 'Ctrl+Alt+Shift+F20' }
+    $listing = Wait-Until 'shortcut in the window listing' {
+        (Control @('list-windows')).windows | Where-Object summon_shortcut -eq 'Ctrl+Alt+Shift+F20'
+    }
     $null = [FixtureMessages]::ShowWindowAsync($window, 7)
     $null = Wait-Until 'minimized window' { [FixtureMessages]::IsIconic($window) }
     Send-Summon
     $null = Wait-Until 'restored window' { ![FixtureMessages]::IsIconic($window) }
+    Run-Palette ('Find window' + [char]0x2026)
+    $search = Wait-PickerEditor 'Search windows' 'search by shortcut'
+    $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('^ctrl+alt+shift+f20$')
+    $dot = ' ' + [char]0xb7 + ' '
+    $result = "Window $($listing.window_id)    Ctrl+Alt+Shift+F20$dot$($listing.active_tab_title)$($dot)Current"
+    $null = Wait-Until "shortcut matches $result" { Find-Element $result $button -Visible }
+    Press-Key 27
+    $null = Wait-Until 'return from window search' { !(Find-Element 'Search windows') }
     $value = Edit-Summon
     if ($value.Current.Value -ne 'Ctrl+Alt+Shift+F20') { throw 'The assigned shortcut was lost' }
     Invoke-Button (Wait-Until 'clear shortcut' { Find-Element 'Clear shortcut' $button })
     $value = Edit-Summon
     if ($value.Current.Value) { throw 'The shortcut was not cleared' }
+    $null = Wait-Until 'cleared shortcut removed from list-windows' {
+        $current = (Control @('list-windows')).windows | Where-Object window_id -eq $listing.window_id
+        $current -and !$current.PSObject.Properties['summon_shortcut']
+    }
     if ($original -cne [IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH)) { throw 'The global shortcut affected saved settings' }
     if ((Sessions | Where-Object label -eq 'palette-ssh').id -ne $pane) { throw 'The SSH session changed' }
     Wait-Text $pane 'ready'
