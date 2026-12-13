@@ -26,6 +26,7 @@ async fn clear_scrollback_keeps_live_rows_cursor_commands_and_recomputes_dirty_f
                 query: "hit".into(),
                 sensitive: true,
                 regex: true,
+                whole_word: false,
             })
             .unwrap();
         // The ordinary 150 ms Find refresh is still pending when Clear arrives.
@@ -129,6 +130,7 @@ async fn clear_scrollback_commits_its_selection_floor_and_find_with_synchronized
                 query: "old".into(),
                 sensitive: false,
                 regex: false,
+                whole_word: false,
             })
             .unwrap();
         let held = feed(&input, "\x1b[?2026h\rpartial").await;

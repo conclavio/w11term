@@ -8,7 +8,11 @@ use std::ops::Range;
 use wezterm_term::{PrintedRun, Screen, Terminal};
 
 enum Pattern {
-    Literal(String, bool),
+    Literal {
+        query: String,
+        sensitive: bool,
+        whole_word: bool,
+    },
     Regex(Regex),
 }
 
@@ -30,7 +34,11 @@ impl Search {
         }
         let pattern = match &self.compiled {
             Some(pattern) => Pattern::Regex(pattern.clone()),
-            None => Pattern::Literal(fold(&self.query, self.sensitive), self.sensitive),
+            None => Pattern::Literal {
+                query: fold(&self.query, self.sensitive),
+                sensitive: self.sensitive,
+                whole_word: self.whole_word,
+            },
         };
         let Some(armed) = events.toggle_match_watch(expected) else {
             return;
@@ -156,7 +164,13 @@ impl Pattern {
                     return None;
                 }
                 let before = text.len();
-                if matches!(self, Self::Literal(_, false)) {
+                if matches!(
+                    self,
+                    Self::Literal {
+                        sensitive: false,
+                        ..
+                    }
+                ) {
                     text.extend(value.chars().flat_map(char::to_lowercase));
                 } else {
                     text.push_str(value);
@@ -180,13 +194,30 @@ impl Pattern {
                 .find_iter(text)
                 .find(|m| !m.is_empty() && m.start() < end && m.end() > fresh)?
                 .range(),
-            Self::Literal(query, _) => {
-                let from = text.ceil_char_boundary(fresh.saturating_sub(query.len() - 1));
-                let index = from + text[from..].find(query)?;
-                if index >= end {
-                    return None;
+            Self::Literal {
+                query, whole_word, ..
+            } => {
+                let mut from = text.ceil_char_boundary(fresh.saturating_sub(query.len() - 1));
+                loop {
+                    let index = from + text[from..].find(query)?;
+                    if index >= end {
+                        return None;
+                    }
+                    let after = index + query.len();
+                    if !whole_word
+                        || (!text[..index]
+                            .chars()
+                            .next_back()
+                            .is_some_and(regex_syntax::is_word_character)
+                            && !text[after..]
+                                .chars()
+                                .next()
+                                .is_some_and(regex_syntax::is_word_character))
+                    {
+                        break index..after;
+                    }
+                    from = text.ceil_char_boundary(index + 1);
                 }
-                index..index + query.len()
             }
         };
         let first = start + row_ends.partition_point(|&end| end <= hit.start);
@@ -218,6 +249,29 @@ mod tests {
         let events = Events::default();
         events.command_stream(Some(7));
         (terminal, events, Search::default())
+    }
+
+    #[test]
+    fn line_watch_honors_whole_words_for_both_search_modes() {
+        for regex in [false, true] {
+            let (mut term, events, mut search) = fixture();
+            search.configure_with_options(
+                "error".into(),
+                crate::search::SearchOptions {
+                    regex,
+                    whole_word: true,
+                    sensitive: false,
+                },
+                &term,
+                0,
+            );
+            search.toggle_watch(&mut term, &events, events.match_watch().unwrap());
+            term.advance_bytes(b"errors error_count\r\n");
+            assert!(events.match_watch().unwrap().armed());
+            term.advance_bytes(b"errors ERROR!\r\n");
+            assert!(!events.match_watch().unwrap().armed());
+            assert_eq!(events.since(0).events.len(), 1);
+        }
     }
 
     #[test]

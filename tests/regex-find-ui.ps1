@@ -91,6 +91,13 @@ try {
     }
 
     Open-Find
+    Set-Query 'Case'
+    $null = Wait-Status '^[1-3] / 3$'
+    Set-Option 'Whole word' $true
+    $null = Wait-Status '^No matches$'
+    Set-Query 'CaseOne'
+    $null = Wait-Status '^[1-3] / 3$'
+    Set-Option 'Whole word' $false
     $query = 'CaseOne-startx{360}-End-[0-9]{2}'
     Set-Query $query
     $null = Wait-Status '^No matches$' # the expression is literal by default
@@ -108,6 +115,12 @@ try {
     $null = Wait-Status "^$initial / 3$"
     Set-Option 'Match case' $true
     $null = Wait-Status '^[12] / 2$'
+    Set-Option 'Whole word' $true
+    Set-Query 'End-[0-9]'
+    $null = Wait-Status '^No matches$'
+    Set-Query $query
+    $null = Wait-Status '^[12] / 2$'
+    Set-Option 'Whole word' $false
     Set-Option 'Regular expression' $false
     $null = Wait-Status '^No matches$'
     Set-Option 'Regular expression' $true

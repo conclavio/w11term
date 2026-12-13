@@ -247,6 +247,7 @@ try {
     $all.GetCurrentPattern($valuePattern).SetValue($regex)
     $null = Wait-Results
     (Wait-CheckBox 'Match case in all panes' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    (Wait-CheckBox 'Whole word in all panes' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
     $null = Find-Edit 'Find in all panes'
     $null = Wait-Results 1
     Select-NativeComboItem 'Pane search scope' 'This profile' -Close
@@ -262,6 +263,7 @@ try {
     $field = Find-Edit 'Find in scrollback'
     Assert-Query $field $regex
     $null = Wait-CheckBox 'Regular expression' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-CheckBox 'Whole word' ([System.Windows.Automation.ToggleState]::On)
     $null = Wait-CheckBox 'Match case' ([System.Windows.Automation.ToggleState]::On)
     Wait-LocalStatus '1 / 1'
 
@@ -272,6 +274,7 @@ try {
     Assert-Query $all $regex
     $null = Wait-CheckBox 'Regular expression in all panes' ([System.Windows.Automation.ToggleState]::On)
     $null = Wait-CheckBox 'Match case in all panes' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-CheckBox 'Whole word in all panes' ([System.Windows.Automation.ToggleState]::On)
     $null = Wait-Results 1
     $all.GetCurrentPattern($valuePattern).SetValue('no-such-regex')
     $null = Wait-Until 'edits stay in the wider search' { Find-Element 'No matching panes' }

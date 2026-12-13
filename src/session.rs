@@ -233,6 +233,7 @@ pub enum Command {
         query: String,
         sensitive: bool,
         regex: bool,
+        whole_word: bool,
     },
     SearchNavigate(isize),
     FindSelection(
@@ -2012,8 +2013,9 @@ async fn run(
                     }
                     Some(Command::ScrollEdge(oldest)) => { if !terminal.is_alt_screen_active() {scroll_offset = if oldest {crate::search::max_offset(&terminal)}else{0};} Ok(()) }
                     Some(Command::Prompt(direction)) => {scroll_offset = crate::search::prompt_offset(&mut terminal,scroll_offset,direction);Ok(())}
-                    Some(Command::Search { query, sensitive, regex }) => {
-                        scroll_offset = search.configure_with_mode(query, sensitive, regex, &terminal, scroll_offset);
+                    Some(Command::Search { query, sensitive, regex, whole_word }) => {
+                        let options = crate::search::SearchOptions { sensitive, regex, whole_word };
+                        scroll_offset = search.configure_with_options(query, options, &terminal, scroll_offset);
                         search_dirty = false;
                         Ok(())
                     }

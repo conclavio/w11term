@@ -54,6 +54,7 @@ pub struct SearchSnapshot {
     pub query: String,
     pub sensitive: bool,
     pub regex: bool,
+    pub whole_word: bool,
     pub error: Option<String>,
     pub incomplete: bool,
     pub total: usize,
@@ -70,6 +71,7 @@ pub struct Search {
     pub query: String,
     sensitive: bool,
     regex: bool,
+    whole_word: bool,
     compiled: Option<Regex>,
     error: Option<String>,
     incomplete: bool,
@@ -85,6 +87,56 @@ struct Cell {
     end: usize,
     point: Point,
     width: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SearchOptions {
+    pub sensitive: bool,
+    pub regex: bool,
+    pub whole_word: bool,
+}
+
+impl SearchOptions {
+    fn compile(self, query: &str) -> Result<Option<Regex>, String> {
+        if query.len() > MAX_QUERY_BYTES {
+            return Err(format!("Search text exceeds {MAX_QUERY_BYTES} UTF-8 bytes"));
+        }
+        if !self.regex || query.is_empty() {
+            return Ok(None);
+        }
+        if !self.whole_word {
+            return compile_regex(query, self.sensitive).map(Some);
+        }
+        // Parse first so a malformed group cannot close the wrapper. A final
+        // extended-mode comment would otherwise eat its closing parenthesis.
+        let parsed = regex_syntax::ast::parse::Parser::new()
+            .parse_with_comments(query)
+            .map_err(|error| {
+                error
+                    .kind()
+                    .to_string()
+                    .chars()
+                    .take(160)
+                    .collect::<String>()
+            })?;
+        let newline = if parsed
+            .comments
+            .last()
+            .is_some_and(|c| c.span.end.offset == query.len())
+        {
+            "\n"
+        } else {
+            ""
+        };
+        // Half boundaries test only the outside characters, so CLI flags
+        // and paths can start or end with punctuation. Keep both assertions
+        // inside the regex engine so it can try a longer alternative.
+        compile_regex(
+            &format!(r"\b{{start-half}}(?:{query}{newline})\b{{end-half}}"),
+            self.sensitive,
+        )
+        .map(Some)
+    }
 }
 
 impl Search {
@@ -106,24 +158,43 @@ impl Search {
         terminal: &Terminal,
         offset: usize,
     ) -> usize {
-        let changed = self.query != query || self.sensitive != sensitive || self.regex != regex;
+        self.configure_with_options(
+            query,
+            SearchOptions {
+                sensitive,
+                regex,
+                whole_word: false,
+            },
+            terminal,
+            offset,
+        )
+    }
+
+    pub fn configure_with_options(
+        &mut self,
+        query: String,
+        options: SearchOptions,
+        terminal: &Terminal,
+        offset: usize,
+    ) -> usize {
+        let changed = self.query != query
+            || self.sensitive != options.sensitive
+            || self.regex != options.regex
+            || self.whole_word != options.whole_word;
         if changed || !self.open {
             self.selected = None;
         }
         self.open = true;
         self.query = query;
-        self.sensitive = sensitive;
-        self.regex = regex;
+        self.sensitive = options.sensitive;
+        self.regex = options.regex;
+        self.whole_word = options.whole_word;
         if changed {
             self.compiled = None;
             self.error = None;
-            if self.query.len() > MAX_QUERY_BYTES {
-                self.error = Some(format!("Search text exceeds {MAX_QUERY_BYTES} UTF-8 bytes"));
-            } else if regex && !self.query.is_empty() {
-                match compile_regex(&self.query, sensitive) {
-                    Ok(pattern) => self.compiled = Some(pattern),
-                    Err(error) => self.error = Some(error),
-                }
+            match options.compile(&self.query) {
+                Ok(pattern) => self.compiled = pattern,
+                Err(error) => self.error = Some(error),
             }
         }
         self.refresh(terminal, offset);
@@ -187,15 +258,22 @@ impl Search {
     }
 
     fn collect_literal(&mut self, terminal: &Terminal, cancelled: impl Fn() -> bool) {
-        self.truncated = literal::scan(terminal, &self.query, self.sensitive, cancelled, |cells| {
-            if self.matches.len() == LIMIT {
-                return false;
-            }
-            if let Some(hit) = Match::from_cells(cells.iter()) {
-                self.matches.push(hit);
-            }
-            true
-        });
+        self.truncated = literal::scan(
+            terminal,
+            &self.query,
+            self.sensitive,
+            self.whole_word,
+            cancelled,
+            |cells| {
+                if self.matches.len() == LIMIT {
+                    return false;
+                }
+                if let Some(hit) = Match::from_cells(cells) {
+                    self.matches.push(hit);
+                }
+                true
+            },
+        );
     }
 
     pub fn navigate(&mut self, direction: isize, terminal: &Terminal, offset: usize) -> usize {
@@ -255,6 +333,7 @@ impl Search {
             query: self.query.clone(),
             sensitive: self.sensitive,
             regex: self.regex,
+            whole_word: self.whole_word,
             error: self.error.clone(),
             incomplete: self.incomplete,
             total: self.matches.len(),
@@ -394,6 +473,100 @@ mod tests {
     use crate::terminal;
     use tokio::sync::mpsc;
     use wezterm_term::TerminalSize;
+    #[test]
+    fn whole_words_match_across_wraps_and_exclude_adjacent_unicode_word_chars() {
+        let term = screen(
+            6,
+            14,
+            "error1 ERROR!\r\n_xerror error_ error界\r\n雪error error\u{301}\r\nx error\r\nerror",
+        );
+        for regex in [false, true] {
+            let mut search = Search::default();
+            let options = SearchOptions {
+                whole_word: true,
+                sensitive: false,
+                regex,
+            };
+            search.configure_with_options("error".into(), options, &term, 0);
+            let hits = search.snapshot(0, 14, false).unwrap();
+            assert!(hits.whole_word && hits.error.is_none());
+            assert_eq!(hits.total, 3);
+            assert_eq!(hits.visible[1].1.spans.len(), 2);
+            search.configure_with_options(
+                "error".into(),
+                SearchOptions {
+                    sensitive: true,
+                    ..options
+                },
+                &term,
+                0,
+            );
+            assert_eq!(search.matches.len(), 2);
+            search.configure_with_mode("error".into(), true, regex, &term, 0);
+            assert!(!search.whole_word && search.matches.len() > 2);
+        }
+    }
+
+    #[test]
+    fn whole_word_search_handles_punctuation_overlaps_and_surrounding_cells() {
+        let term = screen(30, 4, "xa-a-a! --debug=1 x--debug\r\n[雪] 雪人");
+        for regex in [false, true] {
+            let mut search = Search::default();
+            let options = SearchOptions {
+                whole_word: true,
+                sensitive: true,
+                regex,
+            };
+            for (query, col) in [("a-a", 3), ("--debug", 8), ("雪", 1)] {
+                search.configure_with_options(query.into(), options, &term, 0);
+                assert_eq!(search.matches.len(), 1, "{query}");
+                let hit = &search.matches[0];
+                assert_eq!(hit.start().col, col);
+                assert_eq!(
+                    hit.spans[0].1,
+                    col + if query == "雪" { 2 } else { query.len() }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn whole_word_regex_keeps_alternatives_and_extended_comments_scoped() {
+        let term = screen(40, 3, "logs logger xlog");
+        let options = SearchOptions {
+            whole_word: true,
+            regex: true,
+            sensitive: true,
+        };
+        let mut search = Search::default();
+        for pattern in ["log|logs", "(?x) log | logs # trailing comment"] {
+            search.configure_with_options(pattern.into(), options, &term, 0);
+            assert_eq!(search.error, None);
+            assert_eq!(search.matches.len(), 1);
+            assert_eq!(search.matches[0].spans[0].1, 4);
+        }
+        search.configure_with_options("log)|xlog(?:".into(), options, &term, 0);
+        assert!(search.error.is_some() && search.matches.is_empty());
+    }
+
+    #[test]
+    fn long_wrapped_literal_whole_words_keep_the_streaming_search_path() {
+        let input = format!("{} hit tail", "a".repeat(MAX_REGEX_LINE_BYTES + 3));
+        let term = screen(100, 8, &input);
+        let mut search = Search::default();
+        search.configure_with_options(
+            "hit".into(),
+            SearchOptions {
+                whole_word: true,
+                ..Default::default()
+            },
+            &term,
+            0,
+        );
+        assert_eq!(search.matches.len(), 1);
+        assert!(!search.incomplete);
+    }
+
     #[test]
     fn find_marks_share_sorted_start_rows_across_navigation_and_paints() {
         let term = screen(8, 3, "aa aa\r\n.......aa\r\nnone\r\naa aa");

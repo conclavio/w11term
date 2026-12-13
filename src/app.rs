@@ -217,6 +217,7 @@ struct Find {
     query: String,
     sensitive: bool,
     regex: bool,
+    whole_word: bool,
     pending: bool,
     epoch: u64,
     input: ElementRef<TextBox>,
@@ -226,6 +227,7 @@ struct Find {
 pub enum FindOption {
     Case,
     Regex,
+    WholeWord,
 }
 impl LiveTab {
     fn read_find_selection(
@@ -364,6 +366,7 @@ impl Default for Find {
             query: String::new(),
             sensitive: false,
             regex: false,
+            whole_word: false,
             pending: false,
             epoch: 0,
             input: ElementRef::new(),
@@ -372,6 +375,14 @@ impl Default for Find {
     }
 }
 impl Find {
+    fn options(&self) -> w11term::search::SearchOptions {
+        w11term::search::SearchOptions {
+            sensitive: self.sensitive,
+            regex: self.regex,
+            whole_word: self.whole_word,
+        }
+    }
+
     fn same_origin(
         requested: Option<clipboard_paste::Origin>,
         current: Option<clipboard_paste::Origin>,
@@ -385,6 +396,7 @@ impl Find {
         }
         self.query = seed;
         self.regex = false;
+        self.whole_word = false;
         true
     }
 
@@ -392,6 +404,7 @@ impl Find {
         result.query == self.query
             && result.sensitive == self.sensitive
             && result.regex == self.regex
+            && result.whole_word == self.whole_word
     }
 
     fn apply(&mut self, session: &Session) {
@@ -401,6 +414,7 @@ impl Find {
                 query: self.query.clone(),
                 sensitive: self.sensitive,
                 regex: self.regex,
+                whole_word: self.whole_word,
             })
             .is_err();
     }
@@ -2542,6 +2556,14 @@ impl TerminalApp {
     }
     fn find_view(&self, id: TabId, tab: &LiveTab, context: &ViewContext<Self>) -> View {
         let frame = tab.session.frames.load();
+        let scale = self
+            .text_size
+            .as_ref()
+            .and_then(text_size::Monitor::current)
+            .unwrap_or(1.0);
+        let width = (self.width - 16.0).clamp(300.0, 600.0);
+        let wrap_flags = width < 410.0 * scale;
+        let wrap_status = width < 510.0 * scale;
         let origin = self.paste_origin();
         let status = tab.find.status(frame.search.as_ref());
         let watch = tab.session.events.match_watch();
@@ -2574,7 +2596,7 @@ impl TerminalApp {
             .padding(8.0)
             .corner_radius(6.0)
             .background(Color::rgb(40, 42, 48))
-            .width((self.width - 16.0).clamp(300.0, 600.0))
+            .width(width)
             .content(
                 Grid::new()
                     .rows([GridLength::Auto, GridLength::Auto])
@@ -2634,7 +2656,9 @@ impl TerminalApp {
                         Grid::new()
                             .grid_row(1)
                             .grid_column_span(5)
+                            .rows([GridLength::Auto, GridLength::Auto, GridLength::Auto])
                             .columns([
+                                GridLength::Auto,
                                 GridLength::Auto,
                                 GridLength::Auto,
                                 GridLength::STAR,
@@ -2659,14 +2683,27 @@ impl TerminalApp {
                                         Message::FindOption(id, FindOption::Regex, v)
                                     }))
                                     .content("Regex"),
+                                CheckBox::new()
+                                    .grid_row(i32::from(wrap_flags))
+                                    .grid_column(if wrap_flags { 0 } else { 2 })
+                                    .grid_column_span(if wrap_flags { 2 } else { 1 })
+                                    .min_width(0.0)
+                                    .automation_name("Whole word")
+                                    .is_checked(tab.find.whole_word)
+                                    .on_is_checked_changed(context.callback(move |v| {
+                                        Message::FindOption(id, FindOption::WholeWord, v)
+                                    }))
+                                    .content("Whole word"),
                                 TextBlock::new()
-                                    .grid_column(2)
+                                    .grid_row(i32::from(wrap_status) + i32::from(wrap_flags))
+                                    .grid_column(if wrap_status { 0 } else { 3 })
+                                    .grid_column_span(if wrap_status { 5 } else { 1 })
                                     .vertical_alignment(VerticalAlignment::Center)
                                     .automation_id("find-status")
                                     .text(status)
                                     .text_wrapping(TextWrapping::Wrap),
                                 title_tools::button(watch_name)
-                                    .grid_column(3)
+                                    .grid_column(4)
                                     .height(32.0)
                                     .is_enabled(can_watch)
                                     .on_click(
@@ -9428,6 +9465,7 @@ impl Component for TerminalApp {
                     let flag = match option {
                         FindOption::Case => &mut tab.find.sensitive,
                         FindOption::Regex => &mut tab.find.regex,
+                        FindOption::WholeWord => &mut tab.find.whole_word,
                     };
                     if *flag == enabled {
                         return;
@@ -10712,6 +10750,10 @@ mod find_tests {
         };
         assert_eq!(find.status(Some(&result)), "1 / 3");
         for stale in [
+            SearchSnapshot {
+                whole_word: true,
+                ..result.clone()
+            },
             SearchSnapshot {
                 query: "ab".into(),
                 ..result.clone()

@@ -41,6 +41,7 @@ async fn pane_search_previews_and_failed_or_cancelled_choices_preserve_find_and_
                 query: "^end".into(),
                 sensitive: true,
                 regex: true,
+                whole_word: false,
             })
             .unwrap();
     }

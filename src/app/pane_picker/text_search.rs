@@ -5,7 +5,9 @@ use std::sync::{
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use w11term::copy_mode::ScreenId;
-use w11term::search::{MAX_QUERY_BYTES, PaneSearchAnchor, PaneSearchPreview, PaneSearchQuery};
+use w11term::search::{
+    MAX_QUERY_BYTES, PaneSearchAnchor, PaneSearchPreview, PaneSearchQuery, SearchOptions,
+};
 use w11term::ssh::SshTransport;
 
 // Limit the number of terminal workers scanning history at the same time.
@@ -352,8 +354,7 @@ pub struct RemoteReveal {
     range: SearchRange,
     query: String,
     anchor: PaneSearchAnchor,
-    sensitive: bool,
-    regex: bool,
+    options: SearchOptions,
     lease: std::sync::Weak<()>,
     reply: Mutex<Option<oneshot::Sender<bool>>>,
 }
@@ -386,8 +387,7 @@ pub(super) struct Results {
     refresh_pane: Option<u64>,
     pub(super) copy_notice: Option<&'static str>,
     status: String,
-    sensitive: bool,
-    regex: bool,
+    options: SearchOptions,
     task: Option<ComponentTask>,
     stop: Option<oneshot::Sender<()>>,
     remote_lease: Option<Arc<()>>,
@@ -407,8 +407,7 @@ impl Default for Results {
             refresh_pane: None,
             copy_notice: None,
             status: String::new(),
-            sensitive: false,
-            regex: false,
+            options: SearchOptions::default(),
             task: None,
             stop: None,
             remote_lease: None,
@@ -427,8 +426,7 @@ impl Results {
         if !find.open {
             return None;
         }
-        self.sensitive = find.sensitive;
-        self.regex = find.regex;
+        self.options = find.options();
         Some(find.query.clone())
     }
 
@@ -500,21 +498,19 @@ impl Picker {
         Some(Action::Choose(self.text.epoch, row.pane))
     }
 
-    fn stack_text_options(app: &TerminalApp) -> bool {
+    fn text_option_rows(app: &TerminalApp) -> (bool, bool) {
         let scale = app
             .text_size
             .as_ref()
             .and_then(text_size::Monitor::current)
             .unwrap_or(1.0);
-        app.width.min(812.0) < 185.0 + 290.0 * scale
+        let width = app.width.min(812.0);
+        (width < 185.0 + 410.0 * scale, width < 68.0 + 340.0 * scale)
     }
 
     pub(super) fn text_page_size(app: &TerminalApp) -> usize {
-        let extra = if Self::stack_text_options(app) {
-            38.0
-        } else {
-            0.0
-        };
+        let (stacked, wrap_flags) = Self::text_option_rows(app);
+        let extra = 38.0 * (i32::from(stacked) + i32::from(wrap_flags)) as f64;
         ((app.window_height - 205.0 - extra) / 40.0).clamp(1.0, 8.0) as usize
     }
 
@@ -590,31 +586,45 @@ impl Picker {
                     })
             }))
             .tooltip_with(title_tools::below("Change search scope · F7"));
-        let stacked = Self::stack_text_options(app);
-        let flags = StackPanel::new()
+        let (stacked, wrap_flags) = Self::text_option_rows(app);
+        let flags = Grid::new()
             .grid_column(i32::from(!stacked))
             .grid_row(i32::from(stacked))
-            .orientation(Orientation::Horizontal)
-            .spacing(12.0)
+            .columns([GridLength::Auto, GridLength::Auto, GridLength::Auto])
+            .rows([GridLength::Auto, GridLength::Auto])
+            .column_spacing(12.0)
             .children((
                 CheckBox::new()
                     .min_width(0.0)
                     .is_enabled(!self.text.revealing)
                     .automation_name("Match case in all panes")
-                    .is_checked(self.text.sensitive)
+                    .is_checked(self.text.options.sensitive)
                     .on_is_checked_changed(ctx.callback(move |checked| {
                         Message::PaneText(Action::Option(instance, FindOption::Case, checked))
                     }))
                     .content("Match case"),
                 CheckBox::new()
+                    .grid_column(1)
                     .min_width(0.0)
                     .is_enabled(!self.text.revealing)
                     .automation_name("Regular expression in all panes")
-                    .is_checked(self.text.regex)
+                    .is_checked(self.text.options.regex)
                     .on_is_checked_changed(ctx.callback(move |checked| {
                         Message::PaneText(Action::Option(instance, FindOption::Regex, checked))
                     }))
                     .content("Regex"),
+                CheckBox::new()
+                    .grid_column(if wrap_flags { 0 } else { 2 })
+                    .grid_column_span(if wrap_flags { 2 } else { 1 })
+                    .grid_row(i32::from(wrap_flags))
+                    .min_width(0.0)
+                    .is_enabled(!self.text.revealing)
+                    .automation_name("Whole word in all panes")
+                    .is_checked(self.text.options.whole_word)
+                    .on_is_checked_changed(ctx.callback(move |checked| {
+                        Message::PaneText(Action::Option(instance, FindOption::WholeWord, checked))
+                    }))
+                    .content("Whole word"),
             ));
         let options = Grid::new()
             .columns([GridLength::STAR, GridLength::Auto])
@@ -960,8 +970,9 @@ impl TerminalApp {
             }
             Action::Option(_, choice, checked) => {
                 let option = match choice {
-                    FindOption::Case => &mut picker.text.sensitive,
-                    FindOption::Regex => &mut picker.text.regex,
+                    FindOption::Case => &mut picker.text.options.sensitive,
+                    FindOption::Regex => &mut picker.text.options.regex,
+                    FindOption::WholeWord => &mut picker.text.options.whole_word,
                 };
                 if !picker.text.revealing && *option != checked {
                     *option = checked;
@@ -988,8 +999,7 @@ impl TerminalApp {
             }
             Action::Start(_) => {
                 let query = picker.query.clone();
-                let sensitive = picker.text.sensitive;
-                let regex = picker.text.regex;
+                let options = picker.text.options;
                 let range = match picker.text.scope {
                     Scope::All => SearchRange::All,
                     Scope::Window => SearchRange::Window,
@@ -1077,7 +1087,7 @@ impl TerminalApp {
                 state.stop = Some(stop);
                 state.task = Some(ctx.spawn_background_with_rejection(
                     move |_| {
-                        let query = match PaneSearchQuery::new(query, sensitive, regex) {
+                        let query = match PaneSearchQuery::with_options(query, options) {
                             Ok(query) => query,
                             Err(error) => return Message::PaneText(Action::Invalid(epoch, error)),
                         };
@@ -1158,8 +1168,7 @@ impl TerminalApp {
                         range,
                         query,
                         anchor,
-                        sensitive: picker.text.sensitive,
-                        regex: picker.text.regex,
+                        options: picker.text.options,
                         lease: Arc::downgrade(&lease),
                         reply: Mutex::new(Some(reply)),
                     });
@@ -1229,8 +1238,7 @@ impl TerminalApp {
                 picker.text.stop.take();
                 picker.text.task.take();
                 let query = picker.query.clone();
-                let sensitive = picker.text.sensitive;
-                let regex = picker.text.regex;
+                let options = picker.text.options;
                 let Some(range) = picker.text.range.clone() else {
                     return;
                 };
@@ -1246,7 +1254,7 @@ impl TerminalApp {
                     self.focus_picker_input(0, ctx);
                     return;
                 };
-                self.open_text_match(id, query, sensitive, regex, ctx);
+                self.open_text_match(id, query, options, ctx);
             }
             Action::RemoteFinished(_, pane, accepted) => {
                 if picker.text.remote_lease.is_none() {
@@ -1269,8 +1277,7 @@ impl TerminalApp {
         &mut self,
         id: TabId,
         query: String,
-        sensitive: bool,
-        regex: bool,
+        options: SearchOptions,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(Page::Terminal(live)) = self.tabs.get_mut(id).map(|tab| &mut tab.page) else {
@@ -1279,8 +1286,9 @@ impl TerminalApp {
         live.find.epoch += 1;
         live.find.open = true;
         live.find.query = query;
-        live.find.sensitive = sensitive;
-        live.find.regex = regex;
+        live.find.sensitive = options.sensitive;
+        live.find.regex = options.regex;
+        live.find.whole_word = options.whole_word;
         live.find.pending = false;
         self.tabs.select(id);
         self.sync_selection(ctx);
@@ -1349,13 +1357,7 @@ impl TerminalApp {
             (ScreenId::from(live.session.frames.load().as_ref()) == screen).then_some(id)
         });
         let accepted = if let Some((id, hwnd)) = target.zip(self.keyboard.hwnd()) {
-            self.open_text_match(
-                id,
-                request.query.clone(),
-                request.sensitive,
-                request.regex,
-                ctx,
-            );
+            self.open_text_match(id, request.query.clone(), request.options, ctx);
             tab_windows::foreground(hwnd);
             true
         } else {
@@ -1442,18 +1444,20 @@ mod tests {
             query: "fleet[.]雪".into(),
             sensitive: true,
             regex: true,
+            whole_word: true,
             pending: true,
             ..Default::default()
         };
         let mut search = Results::default();
         assert_eq!(search.inherit_open_find(&find), None);
-        assert!(!search.sensitive && !search.regex);
+        assert_eq!(search.options, SearchOptions::default());
         find.open = true;
         assert_eq!(
             search.inherit_open_find(&find).as_deref(),
             Some("fleet[.]雪")
         );
-        assert!(search.sensitive && search.regex && find.pending);
+        assert_eq!(search.options, find.options());
+        assert!(find.pending);
     }
 
     #[test]

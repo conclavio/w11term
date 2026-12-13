@@ -1,4 +1,4 @@
-use super::{Cell, LIMIT, MAX_QUERY_BYTES, Match, Search, compile_regex, literal, scan_regex};
+use super::{Cell, LIMIT, MAX_QUERY_BYTES, Match, Search, SearchOptions, literal, scan_regex};
 use crate::interaction::Point;
 use regex::Regex;
 use std::ops::Range;
@@ -19,20 +19,28 @@ pub struct PaneSearchPreview {
 #[derive(Clone, Debug)]
 pub struct PaneSearchQuery {
     text: String,
-    sensitive: bool,
+    options: SearchOptions,
     pattern: Option<Regex>,
     occurrence: Option<usize>,
 }
 
 impl PaneSearchQuery {
     pub fn new(text: String, sensitive: bool, regex: bool) -> Result<Self, String> {
-        if text.len() > MAX_QUERY_BYTES {
-            return Err(format!("Search text exceeds {MAX_QUERY_BYTES} UTF-8 bytes"));
-        }
-        let pattern = regex.then(|| compile_regex(&text, sensitive)).transpose()?;
+        Self::with_options(
+            text,
+            SearchOptions {
+                sensitive,
+                regex,
+                whole_word: false,
+            },
+        )
+    }
+
+    pub fn with_options(text: String, options: SearchOptions) -> Result<Self, String> {
+        let pattern = options.compile(&text)?;
         Ok(Self {
             text,
-            sensitive,
+            options,
             pattern,
             occurrence: None,
         })
@@ -53,7 +61,7 @@ impl From<String> for PaneSearchQuery {
     fn from(text: String) -> Self {
         Self {
             text,
-            sensitive: false,
+            options: SearchOptions::default(),
             pattern: None,
             occurrence: None,
         }
@@ -150,8 +158,9 @@ impl PaneSearchAnchor {
         let mut search = Search {
             open: true,
             query,
-            sensitive: self.query.sensitive,
-            regex: self.query.pattern.is_some(),
+            sensitive: self.query.options.sensitive,
+            regex: self.query.options.regex,
+            whole_word: self.query.options.whole_word,
             compiled: self.query.pattern,
             alternate: self.alternate,
             ..Search::default()
@@ -244,9 +253,10 @@ impl PreviewHits {
                 literal::scan(
                     terminal,
                     &query.text,
-                    query.sensitive,
+                    query.options.sensitive,
+                    query.options.whole_word,
                     &cancelled,
-                    |cells| self.add(cells.iter(), stop_after),
+                    |cells| self.add(cells, stop_after),
                 ),
                 false,
             )
@@ -439,6 +449,36 @@ mod tests {
         assert!(middle.current(&term, &id));
         assert!(middle.preview_at(&term, &id, 0, || false).is_none());
         assert!(first.preview_at(&term, &id, 1, || false).is_none());
+    }
+
+    #[test]
+    fn pane_preview_and_reveal_share_whole_word_options_and_occurrences() {
+        let term = screen(8, 6, "log_file LOG\r\nxlog log");
+        let id = Arc::new(());
+        for regex in [false, true] {
+            let query = PaneSearchQuery::with_options(
+                "log".into(),
+                SearchOptions {
+                    regex,
+                    sensitive: false,
+                    whole_word: true,
+                },
+            )
+            .unwrap()
+            .with_occurrence(2)
+            .unwrap();
+            let preview = PaneSearchPreview::scan(&term, &id, query, || false);
+            assert_eq!(preview.total, 2);
+            assert_eq!(preview.first.unwrap().1.index(), 0);
+            let (_, anchor) = preview.occurrence.unwrap();
+            assert_eq!(anchor.index(), 1);
+            let (find, _) = anchor
+                .prepare_reveal(&term, &id, "log".into(), 0, || false)
+                .unwrap();
+            assert!(find.whole_word);
+            assert_eq!(find.matches.len(), 2);
+            assert_eq!(find.selected, Some(1));
+        }
     }
 
     #[test]
