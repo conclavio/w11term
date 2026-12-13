@@ -53,6 +53,57 @@ pub struct TextDifference {
     pub reason: &'static str,
 }
 
+/// Comparison keys borrow their original lines. Archives and change reports
+/// can always use the unmodified sources, regardless of the chosen options.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextComparison {
+    pub ignore_line_endings: bool,
+    pub ignore_timestamps: bool,
+}
+
+impl TextComparison {
+    pub fn line_key(self, line: &str) -> (&str, &str) {
+        let body = line.trim_end_matches(['\r', '\n']);
+        let ending = if self.ignore_line_endings {
+            ""
+        } else {
+            &line[body.len()..]
+        };
+        let message = if self.ignore_timestamps {
+            crate::ssh::health::log_snapshot::text::without_timestamp(body)
+        } else {
+            body
+        };
+        (message, ending)
+    }
+
+    pub fn first_difference(self, before: &str, after: &str) -> Option<TextDifference> {
+        let mut first = comparison_lines(before);
+        let mut second = comparison_lines(after);
+        for line in 1usize.. {
+            let reason = match (first.next(), second.next()) {
+                (None, None) => return None,
+                (Some(_), None) => "missing-line",
+                (None, Some(_)) => "extra-line",
+                (Some(left), Some(right)) if left == right => continue,
+                (Some(left), Some(right)) => {
+                    let (left, left_end) = self.line_key(left);
+                    let (right, right_end) = self.line_key(right);
+                    if left != right {
+                        "content"
+                    } else if left_end != right_end {
+                        "line-ending"
+                    } else {
+                        continue;
+                    }
+                }
+            };
+            return Some(TextDifference { line, reason });
+        }
+        None
+    }
+}
+
 /// Report the first differing logical line without putting its contents on
 /// stdout. Exact comparison includes line endings and the final newline.
 pub fn first_text_difference(
@@ -60,27 +111,11 @@ pub fn first_text_difference(
     after: &str,
     ignore_endings: bool,
 ) -> Option<TextDifference> {
-    let mut first = comparison_lines(before);
-    let mut second = comparison_lines(after);
-    for line in 1usize.. {
-        let reason = match (first.next(), second.next()) {
-            (None, None) => return None,
-            (Some(_), None) => "missing-line",
-            (None, Some(_)) => "extra-line",
-            (Some(left), Some(right)) if left == right => continue,
-            (Some(left), Some(right)) => {
-                if left.trim_end_matches(['\r', '\n']) != right.trim_end_matches(['\r', '\n']) {
-                    "content"
-                } else if ignore_endings {
-                    continue;
-                } else {
-                    "line-ending"
-                }
-            }
-        };
-        return Some(TextDifference { line, reason });
+    TextComparison {
+        ignore_line_endings: ignore_endings,
+        ..Default::default()
     }
-    None
+    .first_difference(before, after)
 }
 
 /// Two captured text previews and their display labels in a self-contained file.
@@ -324,6 +359,43 @@ impl ComparisonArchive {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timestamp_matching_keeps_body_spacing_line_numbers_and_endings() {
+        let options = TextComparison {
+            ignore_timestamps: true,
+            ..Default::default()
+        };
+        let left = "[2026-11-01T01:30:00.125-07:00] ready\r\n2026-11-01 01:30:00-0800\t雪\n";
+        assert_eq!(
+            options.first_difference(left, "2026-11-01T09:30:00Z ready\r\n雪\n"),
+            None
+        );
+        for (right, reason) in [
+            ("ready\r\n雪\r", "line-ending"),
+            ("ready\r\n 雪\n", "content"),
+            ("ready\r\n", "missing-line"),
+        ] {
+            assert_eq!(
+                options.first_difference(left, right),
+                Some(TextDifference { line: 2, reason })
+            );
+        }
+        assert_eq!(
+            options.first_difference("2026-10-11T00:00:00Z\r\n", "\r\n"),
+            None
+        );
+        for prefix in [
+            "2026-02-30T00:00:00Z ",
+            "2026-10-11 00:00:00 ",
+            "id=2026-10-11T00:00:00Z ",
+            "[2026-10-11T00:00:00Z ",
+            "2026-10-11T00:00:00Z",
+        ] {
+            let text = format!("{prefix}ready");
+            assert_eq!(options.line_key(&text).0, text);
+        }
+    }
 
     #[test]
     fn archive_round_trips_exact_snapshots_and_source_labels() -> Result<()> {

@@ -227,6 +227,11 @@ try {
     }
     Click 'Close comparison'
     $unix = Join-Path $State 'unix.txt'
+    [IO.File]::WriteAllText($unix, ('2026-12-13T12:34:00Z ' + $data.after.text))
+    $timed = Control @('compare-pane-text','--pane',"$local",'--against-file',$unix,'--ignore-timestamps','--wait','3','--require-match')
+    if (!$timed.matches -or $timed.exact_output_matches -or !$timed.ignore_timestamps -or $timed.wait.timed_out) {
+        throw 'Pane wait and final report must apply the same timestamp settings'
+    }
     $lf = $data.after.text.Replace("`r`n","`n") + "`n"
     [IO.File]::WriteAllText($unix, $lf, [Text.UTF8Encoding]::new($false))
     $fileCheck = @('compare-pane-text','--pane',"$local",'--against-file',$unix)

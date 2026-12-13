@@ -214,6 +214,11 @@ try {
     $null = Wait-Until 'clear the expired reference' { !(Find-Element 'The reference capture is no longer retained.') }
     $expected = Join-Path $State 'private expected output.txt'
     $currentText = ([IO.File]::ReadAllText($cliPair) | ConvertFrom-Json).after.text
+    [IO.File]::WriteAllText($expected, ('[2026-12-13T01:23:45-08:00] ' + $currentText))
+    $timed = Control ($compare + @('--against-file',$expected,'--expect-exit-code','0','--ignore-timestamps','--require-match'))
+    if (!$timed.matches -or !$timed.ignore_timestamps -or $timed.exact_output_matches -or !$timed.exit_codes_match) {
+        throw 'The live comparison did not distinguish equivalent messages from identical bytes'
+    }
     [IO.File]::WriteAllText($expected, $currentText)
     $againstFile = $compare + @('--against-file',$expected,'--require-match')
     $exact = Control ($againstFile + @('--expect-exit-code','0'))

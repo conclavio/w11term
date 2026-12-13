@@ -396,6 +396,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn timestamp_policy_keeps_command_status_and_the_raw_archive() {
+        let (registry, _session) = pane(concat!(
+            "\x1b]133;C;cmdline_url=test\x072026-12-13T01:00:00Z private\x1b]133;D;0\x07\r\n",
+            "\x1b]133;C;cmdline_url=test\x072026-12-13T02:00:00Z private\x1b]133;D;9\x07\r\n",
+        ));
+        let history = execute(&registry, json!({"verb":"list-commands","pane":23}))
+            .await
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("pair.w11diff");
+        let mut request = json!({"verb":"compare-command-output", "pane":23, "id":2,
+            "connection_generation": history["connection_generation"], "against":{"kind":"previous"}});
+        assert_eq!(
+            execute(&registry, request.clone()).await.unwrap()["output_matches"],
+            false
+        );
+        request["ignore_timestamps"] = json!(true);
+        request["save_comparison"] = json!(path);
+        let filtered = execute(&registry, request.clone()).await.unwrap();
+        assert_eq!(filtered["output_matches"], true);
+        assert_eq!(filtered["exact_output_matches"], false);
+        assert_eq!(filtered["matches"], false);
+        assert_eq!(filtered["exit_codes_match"], false);
+        assert!(!filtered.to_string().contains("private"));
+        let pair = crate::sftp::ComparisonArchive::open(&path).unwrap();
+        assert_eq!(pair.before().1, "2026-12-13T01:00:00Z private");
+        assert_eq!(pair.after().1, "2026-12-13T02:00:00Z private");
+        request["save_comparison"] = Value::Null;
+        request["output_only"] = json!(true);
+        request["against"] = json!({"kind":"comparison","path":path,"side":"before"});
+        assert_eq!(execute(&registry, request).await.unwrap()["matches"], true);
+    }
+
+    #[tokio::test]
     async fn compares_a_fresh_run_with_either_saved_command_and_keeps_the_original() {
         use crate::sftp::ComparisonArchive;
         let (registry, _session) = pane(concat!(

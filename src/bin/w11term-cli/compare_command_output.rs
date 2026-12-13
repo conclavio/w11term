@@ -7,7 +7,7 @@ pub(super) const VERB: &str = "compare-command-output";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] compare-command-output --pane ID --connection-generation N --id ID ",
     "(--previous | --previous-success | --against-id ID [--against-pane ID --against-connection-generation N] | --against-comparison PATH --side before|after | --against-file PATH [--expect-exit-code N]) ",
-    "[--ignore-line-endings] [--output-only] [--save-comparison PATH] [--require-match]\n",
+    "[--ignore-line-endings] [--ignore-timestamps] [--output-only] [--save-comparison PATH] [--require-match]\n",
     "Compare retained or saved captures without printing their contents. With --require-match a difference exits 2. Use --output-only to ignore exit codes. For a text file choose --output-only or --expect-exit-code N."
 );
 
@@ -28,6 +28,7 @@ pub(super) fn parse(
     let mut side = None;
     let mut output_only = false;
     let mut ignore_line_endings = false;
+    let mut ignore_timestamps = false;
     let mut save_comparison = None;
     let mut require_match = false;
     while let Some(arg) = args.next() {
@@ -79,6 +80,7 @@ pub(super) fn parse(
                 reference = Some(CommandOutputReference::PreviousSuccess)
             }
             "--ignore-line-endings" if !ignore_line_endings => ignore_line_endings = true,
+            "--ignore-timestamps" if !ignore_timestamps => ignore_timestamps = true,
             "--save-comparison" if save_comparison.is_none() => {
                 save_comparison = Some(std::path::absolute(value()?)?);
             }
@@ -154,6 +156,7 @@ pub(super) fn parse(
             connection_generation,
             against,
             ignore_line_endings,
+            ignore_timestamps,
             output_only,
             save_comparison,
         }),
@@ -172,6 +175,16 @@ mod tests {
                 .split_whitespace()
                 .map(String::from),
         )
+    }
+
+    #[test]
+    fn leading_timestamps_are_opt_in_and_independent_of_endings() {
+        let call_value = |tail: &str| serde_json::to_value(call(tail).unwrap().request).unwrap();
+        assert!(call_value("--previous").get("ignore_timestamps").is_none());
+        let flags = call_value("--previous-success --ignore-timestamps --ignore-line-endings");
+        assert_eq!(flags["ignore_timestamps"], true);
+        assert_eq!(flags["ignore_line_endings"], true);
+        assert!(call("--previous --ignore-timestamps --ignore-timestamps").is_err());
     }
 
     #[test]

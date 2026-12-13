@@ -166,6 +166,54 @@ fn comparison(directory: &Path, args: &[&str], code: i32) -> Value {
 }
 
 #[test]
+fn compares_time_stamped_messages_without_rewriting_the_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let left = "2026-12-13T02:00:00Z private\r\n[2026-12-13T02:00:01Z] done\r\n";
+    let right = "2026-12-13 04:00:00+0200 private\n[2026-12-13T03:00:01Z] done\n";
+    fs::write(dir.join("before.txt"), left).unwrap();
+    fs::write(dir.join("after.txt"), right).unwrap();
+    let reply = comparison(
+        dir,
+        &[
+            "compare-text-files",
+            "before.txt",
+            "after.txt",
+            "--ignore-timestamps",
+            "--require-match",
+            "--save-comparison",
+            "saved.w11diff",
+        ],
+        2,
+    );
+    assert_eq!(reply["first_difference"]["reason"], "line-ending");
+    assert_eq!(reply["ignore_timestamps"], true);
+    let reply = comparison(
+        dir,
+        &[
+            "check-file-comparison",
+            "saved.w11diff",
+            "--ignore-timestamps",
+            "--ignore-line-endings",
+            "--require-match",
+        ],
+        0,
+    );
+    assert_eq!(reply["matches"], true);
+    assert_eq!(reply["exact_output_matches"], false);
+    let exact = comparison(
+        dir,
+        &["check-file-comparison", "saved.w11diff", "--require-match"],
+        2,
+    );
+    assert_eq!(exact["first_difference"]["reason"], "content");
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.join("saved.w11diff")).unwrap()).unwrap();
+    assert_eq!(saved["before"]["text"], left);
+    assert_eq!(saved["after"]["text"], right);
+}
+
+#[test]
 fn rechecks_original_text_offline_after_the_source_files_change() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();

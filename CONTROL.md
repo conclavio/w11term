@@ -432,7 +432,10 @@ reject a changed connection on the corresponding side before saving.
 Each input must contain visible text and fit in 256 KiB. Exact comparison
 includes line endings. `--ignore-line-endings` treats CR, LF and CRLF alike
 and ignores a missing final newline. Spaces, blank lines and a UTF-8 byte
-order mark still count.
+order mark still count. Use `--ignore-timestamps` (pipe field `ignore_timestamps`)
+to skip leading timestamps with explicit time zones, as in `compare-text-files`.
+This option applies to each frame checked during `--wait` and the final result.
+`exact_output_matches` reports whether the original bytes match.
 
 The JSON result contains `matches`, `view`, `ignore_line_endings`, `before`,
 `after` and `first_difference`. Each side reports its byte and line counts.
@@ -519,6 +522,15 @@ to ignore CR, LF, CRLF and a missing final newline. Blank rows and spaces
 still count. When reviewing the archive in Windows, choose **Ignore line
 endings** to repeat that comparison. The viewer shows this option when it
 changes the visible differences.
+
+For timestamped logs, add `--ignore-timestamps` to either command. This skips a
+valid leading timestamp with a time zone, optional surrounding brackets and one
+following space or tab. For example, `[2026-11-01T01:30:00-07:00] ready` matches
+`2026-11-01 01:30:00-0800 ready` or plain `ready`. Embedded times, invalid dates
+and times without a zone remain significant. Line endings are independent.
+`exact_output_matches` reports byte equality even when the selected options
+allow a match. Saved comparisons retain the original text. Pass the flag again
+when rechecking an archive.
 
 A completed check exits 0 unless you add `--require-match`,
 which returns 2 on a difference. Invalid input or an unsuccessful save
@@ -881,6 +893,10 @@ with exit status, timing, line count and byte count. For a saved reference,
 code and counts. It omits the source path and labels. Both forms exclude command lines
 and output text. `first_difference` is null or the first differing line number
 and reason. Use `--ignore-line-endings` to ignore line ending differences.
+Add `--ignore-timestamps` (pipe field `ignore_timestamps`) to compare messages
+without leading zone-qualified timestamps, as in `compare-text-files`.
+`exact_output_matches` checks the original bytes. Both options leave exit
+status checks and the saved output unchanged.
 `matches` normally requires both `output_matches` and `exit_codes_match`. Two missing
 exit codes compare equal and provide no evidence of success.
 

@@ -2,7 +2,7 @@
 //! new output or including the command or its text in the control response.
 use super::*;
 use crate::events::CommandLink;
-use crate::sftp::{ComparisonArchive, PaneTextSide, comparison_lines, first_text_difference};
+use crate::sftp::{ComparisonArchive, PaneTextSide, TextComparison, comparison_lines};
 use wezterm_term::CompletedCommand;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -35,6 +35,8 @@ pub struct CommandOutputComparison {
     pub against: CommandOutputReference,
     #[serde(default)]
     pub ignore_line_endings: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ignore_timestamps: bool,
     #[serde(default)]
     pub output_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,7 +79,7 @@ enum Reference {
 fn compare(
     before: Reference,
     after: Capture,
-    ignore_endings: bool,
+    options: TextComparison,
     output_only: bool,
     save: Option<PathBuf>,
 ) -> Result<Value> {
@@ -118,14 +120,16 @@ fn compare(
             (text, details, same_exit)
         }
     };
-    let first = first_text_difference(left, right, ignore_endings);
+    let first = options.first_difference(left, right);
     let mut report = json!({
         "matches": first.is_none() && (output_only || same_exit == Some(true)),
         "output_matches": first.is_none(),
         "exit_codes_match": same_exit,
         "exit_codes_compared": !output_only,
         "first_difference": first,
-        "ignore_line_endings": ignore_endings,
+        "ignore_line_endings": options.ignore_line_endings,
+        "ignore_timestamps": options.ignore_timestamps,
+        "exact_output_matches": left == right,
         "before": details,
         "after": after.summary(right),
     });
@@ -243,7 +247,10 @@ impl Registry {
             compare(
                 before,
                 after,
-                query.ignore_line_endings,
+                TextComparison {
+                    ignore_line_endings: query.ignore_line_endings,
+                    ignore_timestamps: query.ignore_timestamps,
+                },
                 query.output_only,
                 query.save_comparison,
             )

@@ -29,7 +29,8 @@ use tokio::{
 mod atomic_upload;
 mod comparison_archive;
 pub use comparison_archive::{
-    ComparisonArchive, PaneTextSide, TextDifference, comparison_lines, first_text_difference,
+    ComparisonArchive, PaneTextSide, TextComparison, TextDifference, comparison_lines,
+    first_text_difference,
 };
 pub mod deployment_evidence;
 mod deployment_settings;
