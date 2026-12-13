@@ -4,6 +4,7 @@ use w11term::sftp::{
     GroupUploadFile, GroupUploadSet, TransferProgress, group_download_name, group_download_paths,
 };
 
+pub(super) mod compare;
 mod run;
 use run::{Batch, Item, Outcome, Task};
 
@@ -124,6 +125,7 @@ pub(super) struct State {
 enum Current {
     Review(Review),
     Results(Report),
+    Compare(compare::PageState),
 }
 
 #[derive(Clone)]
@@ -165,6 +167,8 @@ impl Drop for Report {
 
 pub enum Action {
     Open(Direction),
+    OpenComparison(BTreeSet<u64>),
+    Compare(u64, compare::Action),
     Form(u64, Form),
 }
 
@@ -198,6 +202,7 @@ impl State {
         match self.view.as_ref()? {
             Current::Review(review) => Some(review.view(action, ctx)),
             Current::Results(report) => Some(report.view(action, ctx)),
+            Current::Compare(view) => Some(view.view(id, revision, ctx)),
         }
     }
 }
@@ -455,16 +460,24 @@ impl TerminalApp {
         Some((&live.session, generation))
     }
 
-    fn open_host_group_transfer(&mut self, id: TabId, direction: Direction) {
+    fn group_transfer_offers(
+        &mut self,
+        id: TabId,
+        direction: Direction,
+        checked: Option<&BTreeSet<u64>>,
+    ) -> Vec<Offer> {
         if self.host_group_command_target() != Some(id) {
-            return;
+            return Vec::new();
         }
         let roster = self.host_group_targets();
         let Some(page) = self.host_group_mut(id) else {
-            return;
+            return Vec::new();
         };
         let selected = page.selected_shown(&roster);
-        let offers: Vec<_> = roster
+        if checked.is_some_and(|checked| *checked != selected) {
+            return Vec::new();
+        }
+        roster
             .into_iter()
             .filter(|target| selected.contains(&target.pane))
             .map(|target| Offer {
@@ -474,7 +487,11 @@ impl TerminalApp {
                     .group_transfer_connection(target.pane, direction)
                     .map(|(_, generation)| generation),
             })
-            .collect();
+            .collect()
+    }
+
+    fn open_host_group_transfer(&mut self, id: TabId, direction: Direction) {
+        let offers = self.group_transfer_offers(id, direction, None);
         if offers.iter().any(|offer| offer.generation.is_some())
             && let Some(page) = self.host_group_mut(id)
         {
@@ -703,6 +720,8 @@ impl TerminalApp {
     ) {
         match action {
             Action::Open(direction) => self.open_host_group_transfer(id, direction),
+            Action::OpenComparison(checked) => self.review_group_file(id, checked),
+            Action::Compare(revision, action) => self.group_file_action(id, revision, action, ctx),
             Action::Form(revision, Form::Pick) => self.pick_host_group_transfer(id, revision, ctx),
             Action::Form(revision, Form::Start { local, remote }) => {
                 self.start_host_group_transfer(id, revision, local, remote, ctx)

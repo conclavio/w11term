@@ -4471,6 +4471,74 @@ async fn native_ssh_host_group_uploads_to_reviewed_connections() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "compares snapshots across a filtered roster of native SSH panes"]
+async fn native_ssh_host_group_compares_checked_text_snapshots() {
+    let state = tempfile::tempdir().unwrap();
+    let mut profiles = serde_json::Map::new();
+    let mut peers = Vec::new();
+    for (name, text) in [
+        ("Audit East", Some("mode=stable\n")),
+        ("Audit West", Some("mode=debug\n")),
+        ("Audit North", Some("mode=stable\n")),
+        ("Audit Missing", None),
+        ("Audit Stale", Some("mode=hidden\n")),
+        ("Witness", Some("mode=hidden\n")),
+    ] {
+        let stale = name == "Audit Stale";
+        let (Source::Ssh(ssh), root, opens, server) =
+            fixture_connections(false, if stale { 2 } else { 1 }).await
+        else {
+            unreachable!()
+        };
+        if let Some(text) = text {
+            fs::write(root.path().join("server.conf"), text).unwrap();
+        }
+        fs::write(root.path().join("transfer-trace"), []).unwrap();
+        if stale {
+            fs::write(root.path().join("exit-on-eot"), []).unwrap();
+        } else {
+            fs::write(root.path().join("keyboard-input.bin"), []).unwrap();
+        }
+        fs::write(state.path().join(name), root.path().to_str().unwrap()).unwrap();
+        profiles.insert(name.into(), serde_json::to_value(ssh).unwrap());
+        peers.push((name, root, opens, server));
+    }
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": profiles})).unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-host-group-compare-ui.ps1", state.path());
+    for (name, root, opens, server) in peers {
+        let trace = fs::read_to_string(root.path().join("transfer-trace")).unwrap();
+        assert!(!trace.contains("WRITE"), "{name}: {trace}");
+        if matches!(name, "Audit Stale" | "Witness") {
+            assert!(trace.is_empty(), "{name}: {trace}");
+            assert_eq!(
+                opens.load(Ordering::Relaxed),
+                if name == "Witness" { 1 } else { 2 }
+            );
+        } else {
+            let reads = if name == "Audit Missing" { 1 } else { 2 };
+            assert_eq!(
+                trace.matches("OPEN /server.conf").count(),
+                reads,
+                "{name}: {trace}"
+            );
+        }
+        if name != "Audit Stale" {
+            assert!(
+                fs::read(root.path().join("keyboard-input.bin"))
+                    .unwrap()
+                    .is_empty(),
+                "{name}"
+            );
+        }
+        server.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "drives the native SSH group download review, generation checks and cancellation"]
 async fn native_ssh_host_group_downloads_to_distinct_files() {
     let state = tempfile::tempdir().unwrap();
