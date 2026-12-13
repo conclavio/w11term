@@ -270,12 +270,22 @@ mod tests {
         pane.input.send(Command::SetReadOnly(true)).unwrap();
         pane.input.send(Command::ScrollEdge(true)).unwrap();
         let (tx, reply) = oneshot::channel();
-        pane.input.send(Command::ExportText(tx)).unwrap();
+        pane.input
+            .send(Command::ExportText {
+                generation: None,
+                reply: tx,
+            })
+            .unwrap();
         assert_eq!(reply.await.unwrap().unwrap(), text);
         let before = pane.frames.load();
         assert!(before.scroll_offset > 0);
         let (tx, reply) = oneshot::channel();
-        pane.input.send(Command::ExportText(tx)).unwrap();
+        pane.input
+            .send(Command::ExportText {
+                generation: None,
+                reply: tx,
+            })
+            .unwrap();
         assert_eq!(reply.await.unwrap().unwrap(), text);
         let after = pane.frames.load();
         assert_eq!(after.generation, before.generation);

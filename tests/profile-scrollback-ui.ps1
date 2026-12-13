@@ -151,6 +151,23 @@ try {
         if ($doc) { $doc.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains($oldest) }
     }
     if ((Control @('get-text','--pane',"$sshPane")).text.Contains($oldest)) { throw 'get-text returned the scrolled viewport' }
+    $livePath = Join-Path $State 'live-screen.txt'
+    $viewPath = Join-Path $State 'scrolled-view.txt'
+    $login = (Control @('get-text','--pane',"$sshPane")).connection_generation
+    $live = Control @('save-text','--pane',"$sshPane",'--screen','--connection-generation',"$login",$livePath)
+    $view = Control @('save-text','--pane',"$sshPane",'--viewport','--connection-generation',"$login",$viewPath)
+    if ($live.view -ne 'screen' -or $live.scroll_offset -ne 0 -or $live.connection_generation -ne $login -or
+        [IO.File]::ReadAllText($livePath).Contains($oldest) -or ![IO.File]::ReadAllText($livePath).Contains($ack)) {
+        throw 'The live screen export must stay at the prompt while the user reads history'
+    }
+    if ($view.view -ne 'viewport' -or $view.scroll_offset -le 0 -or $view.connection_generation -ne $login -or
+        ![IO.File]::ReadAllText($viewPath).Contains($oldest) -or [IO.File]::ReadAllText($viewPath).Contains($ack)) {
+        throw 'The viewport export must include the visible oldest row without live output'
+    }
+    $doc = Find-Element ('Terminal ' + [char]0xb7 + ' palette-ssh')
+    if (!$doc.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains($oldest)) {
+        throw 'Export changed the visible viewport'
+    }
     $scrolled = Join-Path $State 'scrolled.txt'
     $null = Control @('save-text','--pane',"$sshPane",$scrolled)
     if ([IO.File]::ReadAllText($scrolled) -cne $before) {

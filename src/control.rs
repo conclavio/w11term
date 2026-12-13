@@ -35,6 +35,7 @@ mod command_history;
 mod find;
 mod group_files;
 mod local_forwards;
+mod pane_text;
 mod registry;
 pub(crate) mod security;
 pub use security::is_elevated;
@@ -1070,6 +1071,10 @@ pub enum Request {
     SaveText {
         pane: u64,
         path: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<crate::session::TextView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<NonZeroU64>,
         #[serde(default)]
         overwrite: bool,
     },
@@ -3522,26 +3527,12 @@ impl Registry {
             Request::SaveText {
                 pane,
                 path,
+                view,
+                connection_generation,
                 overwrite,
             } => {
-                ensure!(path.is_absolute(), "save-text path must be absolute");
-                let (reply, snapshot) = oneshot::channel();
-                self.pane(pane)?
-                    .input
-                    .send(Command::ExportText(reply))
-                    .context("pane is closed")?;
-                let text = tokio::time::timeout(TIMEOUT, snapshot)
+                self.save_text(pane, path, view, connection_generation, overwrite)
                     .await
-                    .context("scrollback capture timed out")?
-                    .context("pane closed before capture")?
-                    .map_err(anyhow::Error::msg)?;
-                let bytes = text.len();
-                let saved_path = tokio::task::spawn_blocking(move || {
-                    crate::transcript::save(&path, &text, overwrite)?;
-                    anyhow::Ok(path)
-                })
-                .await??;
-                Ok(json!({"pane":pane,"path":saved_path,"bytes":bytes}))
             }
             Request::Screenshot { pane, path } => {
                 ensure!(path.is_absolute(), "screenshot path must be absolute");

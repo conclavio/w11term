@@ -613,7 +613,15 @@ impl TerminalApp {
                     return;
                 };
                 let (reply, result) = oneshot::channel();
-                if tab.session.input.send(Command::ExportText(reply)).is_err() {
+                if tab
+                    .session
+                    .input
+                    .send(Command::ExportText {
+                        generation: None,
+                        reply,
+                    })
+                    .is_err()
+                {
                     self.export.status = Some(format!(
                         "Pane {pane} has stopped. Its scrollback is unavailable."
                     ));

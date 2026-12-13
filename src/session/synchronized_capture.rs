@@ -200,6 +200,15 @@ async fn fragmented_update_and_control_capture_share_the_committed_frame() {
         assert!(screen["text"].as_str().unwrap().contains("old HUD"));
         assert_eq!(screen["generation"], old.generation);
         assert_eq!(screen["connection_generation"], 0);
+        for view in [TextView::Screen, TextView::Viewport] {
+            let (reply, receive) = tokio::sync::oneshot::channel();
+            input.send(Command::TextFrame { view, reply }).unwrap();
+            let committed = receive.await.unwrap().unwrap();
+            assert_eq!(committed.generation, old.generation);
+            let visible = terminal::export_viewport(&committed).unwrap();
+            assert!(visible.contains("old HUD"));
+            assert!(!visible.contains("new picture"));
+        }
         // The callback inspects the snapshot without writing a PNG. No
         // temporary directory or filesystem access is needed for this capture.
         let image = Box::pin(registry.execute(

@@ -78,7 +78,12 @@ async fn clear_scrollback_keeps_live_rows_cursor_commands_and_recomputes_dirty_f
             .unwrap();
         assert_eq!(result.await.unwrap(), Err("Selected text left scrollback"));
         let (reply, result) = oneshot::channel();
-        input.send(Command::ExportText(reply)).unwrap();
+        input
+            .send(Command::ExportText {
+                generation: None,
+                reply,
+            })
+            .unwrap();
         assert_eq!(
             result.await.unwrap().unwrap(),
             "live A\r\nlive hit\r\nhit updated"

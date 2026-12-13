@@ -43,6 +43,13 @@ pub struct ClaimedRestart {
     pub(crate) login_permits: Option<Arc<tokio::sync::Semaphore>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TextView {
+    Screen,
+    Viewport,
+}
+
 #[derive(Debug)]
 pub enum Command {
     /// Additional keyboard destination, bound to the connection that opted in.
@@ -162,7 +169,14 @@ pub enum Command {
     },
     Capture(tokio::sync::oneshot::Sender<(Snapshot, TerminalSize)>),
     /// Capture immutable UTF-8 text on this worker. The caller owns all file I/O.
-    ExportText(tokio::sync::oneshot::Sender<Result<String, &'static str>>),
+    ExportText {
+        generation: Option<std::num::NonZeroU64>,
+        reply: tokio::sync::oneshot::Sender<Result<String, &'static str>>,
+    },
+    TextFrame {
+        view: TextView,
+        reply: tokio::sync::oneshot::Sender<Result<Arc<Snapshot>, &'static str>>,
+    },
     Resize(TerminalSize),
     Scroll(isize),
     /// Discard only the offscreen rows of the primary buffer on this worker.
@@ -1762,9 +1776,29 @@ async fn run(
                         let _ = reply.send(presentation.capture());
                         Ok(())
                     }
-                    Some(Command::ExportText(reply)) => {
+                    Some(Command::TextFrame { view, reply }) => {
+                        let frame = match view {
+                            TextView::Screen => live_frames.load(),
+                            TextView::Viewport => frames.load(),
+                        };
+                        let result = if prompts.current().is_some() || frame.prompt.is_some() {
+                            Err("Cannot capture text during a credential or trust prompt")
+                        } else if frame.connection_generation != connection_generation {
+                            Err("The pane connection changed before capture")
+                        } else {
+                            Ok(frame)
+                        };
+                        let _ = reply.send(result);
+                        Ok(())
+                    }
+                    Some(Command::ExportText { generation, reply }) => {
                         if !reply.is_closed() {
-                            let _ = reply.send(terminal::export_text(&terminal));
+                            let result = if generation.is_some_and(|g| g.get() != connection_generation) {
+                                Err("The pane connection changed before capture")
+                            } else {
+                                terminal::export_text(&terminal)
+                            };
+                            let _ = reply.send(result);
                         }
                         Ok(())
                     }

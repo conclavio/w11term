@@ -44,10 +44,15 @@ try {
     $null = Wait-Until 'reference pinned' { Find-Element "Pane text reference set$($dot)Pane $remote$($dot)palette-ssh" }
     Run-Palette "Save visible pane text$ellipsis"
     $dialog = Wait-OwnedDialog 'Save visible pane text'
+    $cliPath = Join-Path $State 'cli-view.txt'
+    $export = Control @('save-text','--pane',"$remote",'--viewport',$cliPath)
     $wire = [Text.Encoding]::ASCII.GetBytes([string][char]27 + '[2J' + [char]27 + '[Hafter-opening')
     $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',[Convert]::ToBase64String($wire))
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','after-opening')
     $text = Save-Text $dialog 'viewport.txt' "visible text from pane $remote"
+    if ($text -cne [IO.File]::ReadAllText($cliPath) -or $export.bytes -ne [Text.Encoding]::UTF8.GetByteCount($text)) {
+        throw 'Control pipe and native Save dialog produced different text'
+    }
     if (!$text.Contains('left      right') -or !$text.Contains('ready-to-save') -or
         $text.Contains('secret') -or $text.Contains('outside-viewport') -or $text.Contains('after-opening')) {
         throw 'Viewport was not frozen at invocation or contained concealed or offscreen text'

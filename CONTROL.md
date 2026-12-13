@@ -280,6 +280,8 @@ $hits.result.panes[0].occurrence.match
 
 & $ctl --pid 12345 screenshot --pane $pane .\frame.png
 & $ctl --pid 12345 save-text --pane $pane .\shell-transcript.txt
+& $ctl --pid 12345 save-text --pane $pane --screen .\live.txt
+& $ctl --pid 12345 save-text --pane $pane --viewport .\as-shown.txt
 ```
 
 `send-text` requires `--no-paste`. It sends the supplied bytes directly to the SSH channel or local ConPTY input pipe, with no bracketed-paste delimiters, key encoding, UTF-8 normalization, or escape expansion. `--base64`, `--file`, and `--stdin` accept arbitrary bytes including NUL and invalid UTF-8. The limit is 1 MiB per command. A successful reply acknowledges the write. The receiving program may still be processing it. Use `wait-for-text` to wait for output. A write timeout means delivery is unknown and retrying could duplicate input. Demo and replay panes reject raw input. Writes and SFTP requests during reconnect return errors.
@@ -300,8 +302,25 @@ screen is active it exports that screen’s rows. The reply contains `pane`,
 `path`, and the number of UTF-8 `bytes` written. The CLI resolves the path from
 its working directory and requires `--overwrite` to replace an existing file.
 The parent directory must exist. The file is published atomically after capture.
-Exports over 32 MiB and captures during a pending synchronized update return
-an error. A retry after the update captures the newly committed text.
+Exports over 32 MiB fail. Full history captures also fail during a synchronized
+update. Retry after the update to capture the newly committed text.
+
+Use **one** of these options to export a committed frame instead. Both leave
+the pane's focus and scroll position alone, join soft wraps, omit concealed
+text and trim unused rows at the bottom.
+
+- `--screen` saves the latest committed screen even while you read scrollback.
+- `--viewport` saves the rows currently in view, matching **Save visible pane text…**.
+
+These two modes report `view`, `generation`, `connection_generation`,
+`scroll_offset` and `alternate_screen` alongside the file details. They keep
+the last complete frame during synchronized output. An empty view or an
+active credential or trust prompt fails before writing a file.
+
+For any `save-text` mode, pass `--connection-generation N` with the positive
+generation from `list` to reject a capture after an SSH reconnect. Full
+history can include text hidden by the application or retained from an
+earlier login in that pane.
 
 ## Offline command reference
 
@@ -351,6 +370,8 @@ already started after a text match can still finish.
 {"verb":"get-text","pane":1}
 {"verb":"inspect","pane":1}
 {"verb":"save-text","pane":1,"path":"C:\\tests\\shell-transcript.txt","overwrite":false}
+{"verb":"save-text","pane":1,"view":"screen","connection_generation":2,"path":"C:\\tests\\live.txt"}
+{"verb":"save-text","pane":1,"view":"viewport","path":"C:\\tests\\as-shown.txt"}
 {"verb":"screenshot","pane":1,"path":"C:\\tests\\frame.png"}
 ```
 
