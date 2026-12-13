@@ -4545,7 +4545,9 @@ Insertion requires a fresh OSC 133 input prompt on the same connection. A new pr
 
 Use **Ask a follow-up** and **Review follow-up** to continue. Each reviewed request resends the frozen evidence and the previous questions and replies to the selected model. The app stops adding turns after 12 previous replies or 64 KiB of context. **Edit evidence and start over** creates a new draft from the same evidence.
 
-To share a new result, run your check in the original terminal, return to the analysis tab and choose **Attach latest command output**. This reads the latest completed OSC 133 block from the same pane and connection. Check the exit status and output before sending, especially if you have run several commands. The command line is excluded unless you add it. Edit or redact the new capture separately. IP aliases are local to each capture. **Remove attached output** drops that draft and cancels its approval. The model has no shell access. A normal follow-up reads no new terminal text.
+After running a check, choose **More → OpenRouter → Attach last command output to OpenRouter follow-up** or find it in the command palette. This returns you to the existing conversation and keeps your unsent question. The shortcut requires the same pane and connection, a completed reply and room for an attachment. If the command or conversation changes while you choose it, try again. You can also switch to the analysis tab and choose **Attach latest command output**.
+
+Both actions prepare the latest completed OSC 133 output as a separate editable draft. Check the exit status and output before sending, especially if you ran several commands. The command line stays local unless you choose **Include command line**. Edit or redact the new capture separately. IP aliases are local to each capture. **Remove attached output** drops that draft and cancels its approval. The model has no shell access. A normal follow-up reads no new terminal text.
 
 **Recent analyses** keeps the eight most recent completed conversations in this tab’s memory. **Clear recent analyses** clears that list. Closing the tab discards the current conversation and the list.
 

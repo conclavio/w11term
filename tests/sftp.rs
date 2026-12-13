@@ -4072,6 +4072,11 @@ impl server::Handler for Peer {
                     .write_all(data)?;
             }
             #[cfg(feature = "ui-smoke")]
+            if data == b"\r" && self.root.join("reviewed-command-result.vt").is_file() {
+                s.data(c, fs::read(self.root.join("reviewed-command-result.vt"))?)?;
+                return Ok(());
+            }
+            #[cfg(feature = "ui-smoke")]
             if data == b"\x04" && self.root.join("exit-on-eot").is_file() {
                 s.exit_status_request(c, 23)?;
                 s.eof(c)?;

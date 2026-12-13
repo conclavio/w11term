@@ -1532,6 +1532,8 @@ struct CaretMenuBinding {
     shared_ssh: Option<directory_split::SharedSshOrigin>,
     pane: Option<u64>,
     paste: Option<clipboard_paste::Origin>,
+    last_command: Option<openrouter_assistance::CommandTarget>,
+    follow_up: Option<openrouter_assistance::FollowUpTarget>,
     group: Option<TabId>,
     arrangement: PaneArrangement,
     closed_group: Option<TabId>,
@@ -4851,6 +4853,7 @@ impl TerminalApp {
         let disconnect_ssh = self.disconnect_target();
         let paste = self.paste_origin();
         let last_command = self.last_command_target();
+        let follow_up = self.follow_up_target(last_command);
         let group = self.tabs.active_group_id();
         let mut cached = self.caret_menu_binding.borrow_mut();
         let output_offer = self.output_offer();
@@ -4868,6 +4871,8 @@ impl TerminalApp {
             && binding.forward == forward
             && binding.pane == pane
             && binding.paste == paste
+            && binding.last_command == last_command
+            && binding.follow_up == follow_up
             && binding.recordings == recordings
             && binding.group == group
             && binding.closed_group == closed_group
@@ -4898,6 +4903,10 @@ impl TerminalApp {
             openrouter_assistance::EXPLAIN_LAST => last_command
                 .map_or(Message::ControlIdle, |target| {
                     Message::OpenRouter(openrouter_assistance::Action::ExplainLast(target))
+                }),
+            openrouter_assistance::ATTACH_LAST => follow_up
+                .map_or(Message::ControlIdle, |target| {
+                    Message::OpenRouter(openrouter_assistance::Action::AttachLast(target))
                 }),
             openrouter_assistance::EXPLAIN_VIEWPORT => {
                 paste.map_or(Message::ControlIdle, |origin| {
@@ -5031,6 +5040,8 @@ impl TerminalApp {
             shared_ssh,
             pane,
             paste,
+            last_command,
+            follow_up,
             group,
             arrangement,
             exited,
@@ -5667,6 +5678,11 @@ impl TerminalApp {
                         "openrouter-explain-last",
                         openrouter_assistance::EXPLAIN_LAST,
                         self.last_command_target().is_some(),
+                    ),
+                    command_menu_item(
+                        "openrouter-attach-last",
+                        openrouter_assistance::ATTACH_LAST,
+                        self.follow_up_target(self.last_command_target()).is_some(),
                     ),
                     command_menu_item(
                         "openrouter-explain",

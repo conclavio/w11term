@@ -22,7 +22,15 @@ pub(super) const SAVED: &str = "Saved OpenRouter analyses";
 pub(super) const EXPLAIN: &str = "Explain selected text with OpenRouter";
 pub(super) const EXPLAIN_VIEWPORT: &str = "Explain visible pane with OpenRouter";
 pub(super) const EXPLAIN_LAST: &str = "Explain last command output with OpenRouter";
+pub(super) const ATTACH_LAST: &str = "Attach last command output to OpenRouter follow-up";
 pub type CommandTarget = (clipboard_paste::Origin, u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FollowUpTarget {
+    command: CommandTarget,
+    analysis: TabId,
+    sequence: u64,
+    turns: usize,
+}
 pub(super) const DRAFT: &str = "Draft a Bash command with OpenRouter";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -41,6 +49,7 @@ pub enum Action {
     Show(Task),
     ExplainViewport(clipboard_paste::Origin),
     ExplainLast(CommandTarget),
+    AttachLast(FollowUpTarget),
     InsertCommand(TabId),
     Attach(TabId, u64, u64),
     Detach(TabId),
@@ -377,6 +386,50 @@ impl TerminalApp {
         Some((origin, last.id))
     }
 
+    pub(super) fn follow_up_target(
+        &self,
+        command: Option<CommandTarget>,
+    ) -> Option<FollowUpTarget> {
+        let command = command?;
+        self.tabs.entries().iter().find_map(|tab| {
+            let Page::OpenRouter(page) = &tab.value.page else {
+                return None;
+            };
+            page.follow_up_target(tab.id, command)
+        })
+    }
+
+    fn attach_from_terminal(&mut self, target: FollowUpTarget, ctx: &ComponentContext<Self>) {
+        // Recheck both ends against the menu invocation. Never substitute a
+        // newer command or replace a draft in another conversation.
+        let staged = self
+            .openrouter_viewport()
+            .filter(|(origin, _)| *origin == target.command.0)
+            .is_some_and(|(_, frame)| {
+                let Some(last) = frame
+                    .command_history
+                    .back()
+                    .filter(|entry| entry.id == target.command.1)
+                else {
+                    return false;
+                };
+                self.openrouter_page(target.analysis)
+                    .filter(|page| {
+                        page.follow_up_target(target.analysis, target.command) == Some(target)
+                    })
+                    .is_some_and(|page| page.attach_output(last))
+            });
+        if !staged {
+            self.window_error = Some("The command or conversation changed. Check the latest output and choose the follow-up again.".into());
+            return;
+        }
+        self.set_diagnostics_drawer(None);
+        self.command_reference.close();
+        self.tabs.select(target.analysis);
+        self.sync_selection(ctx);
+        self.activate(ctx);
+    }
+
     pub(super) fn review_command_output(
         &mut self,
         source: Option<TabId>,
@@ -576,7 +629,11 @@ impl TerminalApp {
             return None;
         };
         let frame = tab.session.frames.load();
-        if tab.browsing_sessions() || tab.device_busy || frame.prompt.is_some() {
+        if tab.browsing_sessions()
+            || tab.device_busy
+            || frame.prompt.is_some()
+            || tab.session.prompts.current().is_some()
+        {
             return None;
         }
         let origin = clipboard_paste::Origin {
@@ -616,6 +673,10 @@ impl TerminalApp {
                 self.show_openrouter(*task, evidence, ctx);
                 return;
             }
+            Action::AttachLast(target) => {
+                self.attach_from_terminal(*target, ctx);
+                return;
+            }
             Action::Attach(id, pane, generation) => {
                 if self.tabs.active_id() != Some(*id) {
                     return;
@@ -627,19 +688,15 @@ impl TerminalApp {
                     let frame = live.session.frames.load();
                     (frame.connection_generation == *generation
                         && frame.prompt.is_none()
+                        && live.session.prompts.current().is_none()
                         && !live.device_busy
                         && !live.browsing_sessions())
                     .then_some(frame)
                 });
-                let Some(page) = self.openrouter_page(*id).filter(|p| {
-                    p.pending.is_none()
-                        && matches!(p.library, library::Panel::Closed)
-                        && p.web.is_none()
-                        && p.suggestion.is_none()
-                        && !p.turns.is_empty()
-                        && p.attachment.is_none()
-                        && p.pane == Some((*pane, *generation))
-                }) else {
+                let Some(page) = self
+                    .openrouter_page(*id)
+                    .filter(|p| p.can_attach(*pane, *generation))
+                else {
                     return;
                 };
                 page.review = None;
@@ -650,17 +707,11 @@ impl TerminalApp {
                     );
                     return;
                 };
-                if let Some(entry) = frame.command_history.back()
-                    && let Some(text) = command_history::analysis_excerpt(entry)
+                if !frame
+                    .command_history
+                    .back()
+                    .is_some_and(|entry| page.attach_output(entry))
                 {
-                    page.command = entry
-                        .command
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .map(|s| Zeroizing::new(display_safe(s)));
-                    page.attachment = Some(text.replace("\r\n", "\r").replace('\n', "\r"));
-                    page.status = None;
-                } else {
                     page.status = Some(
                         "No output for the last completed command. Shell integration is required."
                             .into(),
@@ -837,6 +888,42 @@ impl PageState {
 
     fn draft_text(&self) -> &str {
         self.attachment.as_deref().unwrap_or(&self.evidence)
+    }
+
+    fn can_attach(&self, pane: u64, generation: u64) -> bool {
+        self.pending.is_none()
+            && matches!(self.library, library::Panel::Closed)
+            && self.web.is_none()
+            && self.suggestion.is_none()
+            && !self.turns.is_empty()
+            && self.attachment.is_none()
+            && self.pane == Some((pane, generation))
+    }
+
+    fn follow_up_target(&self, analysis: TabId, command: CommandTarget) -> Option<FollowUpTarget> {
+        let (origin, _) = command;
+        self.can_attach(origin.pane, origin.connection)
+            .then_some(FollowUpTarget {
+                command,
+                analysis,
+                sequence: self.sequence,
+                turns: self.turns.len(),
+            })
+    }
+
+    fn attach_output(&mut self, entry: &wezterm_term::CompletedCommand) -> bool {
+        let Some(text) = command_history::analysis_excerpt(entry) else {
+            return false;
+        };
+        self.review = None;
+        self.command = entry
+            .command
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| Zeroizing::new(display_safe(s)));
+        self.attachment = Some(text.replace("\r\n", "\r").replace('\n', "\r"));
+        self.status = None;
+        true
     }
 
     fn detach(&mut self) {
@@ -1996,6 +2083,51 @@ fn triage_preview(report: &TriageReport, selected: Option<usize>) -> String {
 #[cfg(test)]
 mod conversation_tests {
     use super::*;
+
+    #[test]
+    fn follow_up_respects_the_connection_conversation_and_pending_attachment() {
+        let origin = clipboard_paste::Origin {
+            pane: 10,
+            connection: 20,
+            group: 3,
+        };
+        let mut page = PageState::default();
+        page.pane = Some((10, 20));
+        let offer = |p: &PageState| p.follow_up_target(1, (origin, 44));
+        assert!(offer(&page).is_none());
+        let turn = || Turn {
+            question: String::new(),
+            attachment: None,
+            reply: Reply {
+                text: "reply".into(),
+                model: None,
+                truncated: false,
+                usage: None,
+            },
+            formatted: Default::default(),
+        };
+        page.turns.push(turn());
+        let original = offer(&page).unwrap();
+        assert_ne!(page.follow_up_target(1, (origin, 45)), Some(original));
+        for changed in [
+            clipboard_paste::Origin { pane: 11, ..origin },
+            clipboard_paste::Origin {
+                connection: 21,
+                ..origin
+            },
+        ] {
+            assert!(page.follow_up_target(1, (changed, 44)).is_none());
+        }
+        page.attachment = Some("unsent output".into());
+        assert!(offer(&page).is_none());
+        page.detach();
+        page.turns.push(turn());
+        assert_ne!(offer(&page), Some(original));
+        page.branch(0, 1);
+        assert_ne!(offer(&page), Some(original));
+        let _ = page.begin("busy", false);
+        assert!(offer(&page).is_none());
+    }
 
     #[test]
     fn branching_preserves_the_full_path_and_rejects_stale_or_ambiguous_actions() {

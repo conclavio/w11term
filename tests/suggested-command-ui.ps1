@@ -76,6 +76,34 @@ try {
     if ((Control @('get-text','--pane',"$neighbor")).text.Contains('whoami') -or (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE)) {
         throw 'Input leaked to the neighboring pane or clipboard'
     }
+    # Only the test operator supplies Enter. The echo fixture returns canned OSC output.
+    $null = Control @('send-text','--pane',"$ssh",'--no-paste','--base64','DQ==')
+    Wait-Text $ssh 'check-three$'
+    Press-Key 0x76
+    $attach = 'Attach last command output to OpenRouter follow-up'
+    Set-Field 'Search commands' $attach
+    Invoke-PaletteResult $attach
+    $preview = 'OpenRouter request preview'
+    $null = Wait-Until 'a separate editable result without the command or adjacent output' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('fixture-operator') -and $text -notmatch 'whoami|sample data|check-three' -and
+                (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'lifetime of the task?' -and
+                !(Find-Element 'Send reviewed request' $button)
+        }
+    }
+    Click 'Include command line'
+    $null = Wait-Until 'operator includes the command' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('whoami')
+    }
+    Click 'Review follow-up'
+    $null = Wait-Until 'result needs a new review' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'result-approved'), 'approved')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the model received the existing conversation and the reviewed result' {
+        Find-Element 'Attached result received'
+    }
 } finally {
     Close-FixtureApp $app
 }

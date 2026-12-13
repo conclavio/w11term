@@ -27,6 +27,14 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
     // The keyboard fixture normally prints an extra line on every PTY resize.
     // Keep the OSC 133 input position intact while switching tabs.
     fs::write(remote.path().join("quiet-resize"), []).unwrap();
+    fs::write(
+        remote.path().join("reviewed-command-result.vt"),
+        concat!(
+            "\r\n\x1b]133;C;cmdline_url=whoami\x07fixture-operator\r\n",
+            "\x1b]133;D;0\x07\x1b]133;A\x07check-three$ \x1b]133;B\x07",
+        ),
+    )
+    .unwrap();
     fs::write(&wire, []).unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     fs::write(
@@ -34,26 +42,54 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
         listener.local_addr().unwrap().port().to_string(),
     )
     .unwrap();
+    let approval = dir.join("result-approved");
+    let suggestion = "~~~text\nlog data\n~~~\n\n~~~bash\nuptime\n~~~\n\n~~~sh\none\ntwo\n~~~";
     let service = std::thread::spawn(move || {
-        let (mut client, _) = listener.accept().unwrap();
-        client
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let (method, _, body) = receive(&mut client);
-        assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
-        let request: Value = serde_json::from_slice(&body).unwrap();
-        assert!(
-            request["messages"][1]["content"]
-                .as_str()
-                .unwrap()
-                .contains("sample data")
-        );
-        assert!(request.get("tools").is_none());
-        let reply=json!({"choices":[{"message":{"content":"~~~text\nlog data\n~~~\n\n~~~bash\nuptime\n~~~\n\n~~~sh\none\ntwo\n~~~"}}]}).to_string();
-        write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
+        for response in [suggestion, "Attached result received"] {
+            let (mut client, _) = listener.accept().unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let (method, _, body) = receive(&mut client);
+            assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            assert!(
+                request["messages"][1]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("sample data")
+            );
+            assert!(request.get("tools").is_none());
+            if response != suggestion {
+                assert!(
+                    approval.is_file(),
+                    "Sent the result before the operator approved"
+                );
+                let messages = request["messages"].as_array().unwrap();
+                assert_eq!(messages.len(), 5);
+                assert_eq!(
+                    messages[2],
+                    json!({"role":"assistant","content":suggestion})
+                );
+                let extra = messages[3]["content"].as_str().unwrap();
+                assert!(extra.starts_with("Additional quoted terminal evidence"));
+                assert!(
+                    extra.contains("fixture-operator")
+                        && extra.contains("exit 0")
+                        && extra.contains("whoami")
+                );
+                assert!(!extra.contains("check-three") && !extra.contains("sample data"));
+                assert_eq!(
+                    messages[4],
+                    json!({"role":"user","content":"lifetime of the task?"})
+                );
+            }
+            let reply = json!({"choices":[{"message":{"content":response}}]}).to_string();
+            write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();
+        }
     });
     drive_mixed_gui("suggested-command-ui.ps1", &ssh, dir);
     service.join().unwrap();
-    assert_eq!(fs::read(&wire).unwrap(), b"\x1b[200~whoami\x1b[201~");
+    assert_eq!(fs::read(&wire).unwrap(), b"\x1b[200~whoami\x1b[201~\r");
     server.abort();
 }
