@@ -273,6 +273,8 @@ Use `is:open` to find profiles with at least one pane in this process, `is:multi
 
 In a profile picker, press **F2** or select the info icon to inspect the highlighted profile. The preview follows your search and selection. SSH details include the destination, the jump hosts in connection order, the authentication method and host key policy at each hop. Local details show the executable name and any recognized WSL distribution. The preview omits key paths, vault references, arguments and working directories. If the saved connection changes while the preview is open, Enter refreshes it for review before launch. **F1** switches to search help.
 
+Press **F6** in a saved profile picker or use the pin in **F2** details to add or remove the highlighted profile from **New Tab** favorites. The picker stays open and keeps your query. Search for `is:pinned` to review favorites. Unpinning a match removes it from that filtered list immediately.
+
 Click the **2 open** count beside a profile or press **F4** to find its existing panes across windows. Search within those panes and press **Enter** to focus one, or press **Escape** to return to your original profile search. SSH panes must match both the profile name and the saved address. The same controls work when choosing a profile for a new window or split.
 
 Click the pencil beside a result or press **Ctrl+Enter** on the highlighted profile to edit it without opening a session. The finder returns to any unsaved SSH or local profile draft already open in this window. If the SSH address changed on disk while the finder was open, review the refreshed result and choose again.

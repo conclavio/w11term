@@ -1738,6 +1738,7 @@ pub enum Message {
     InspectSshRoute(u64, bool),
     PaletteChoose(command_palette::CommandId, pane_picker::CommandAction),
     PaletteTogglePin(Arc<()>),
+    PickerProfilePin(Arc<()>, command_palette::CommandId, bool),
     ToggleSftpPin(Arc<()>, command_palette::CommandId),
     PaletteAvailable(Arc<()>, bool),
     PickerQuery(String),
@@ -2088,6 +2089,14 @@ fn source_label(source: &Source) -> String {
             format!("{kind} · {}", recording.path().display())
         }
         Source::Ssh(ssh) => format!("{}@{}:{}", ssh.user, ssh.host, ssh.port),
+    }
+}
+
+fn profile_pin_action(name: &str, pinned: bool) -> (String, &'static str) {
+    if pinned {
+        (format!("Unpin {name} from New Tab"), "\u{e77a}")
+    } else {
+        (format!("Pin {name} to New Tab"), "\u{e718}")
     }
 }
 
@@ -3310,11 +3319,7 @@ impl TerminalApp {
                     ))
             };
             let pinned = self.catalog.pinned_profiles.contains(name);
-            let (pin_action, pin_glyph) = if pinned {
-                (format!("Unpin {name} from New Tab"), "\u{e77a}")
-            } else {
-                (format!("Pin {name} to New Tab"), "\u{e718}")
-            };
+            let (pin_action, pin_glyph) = profile_pin_action(name, pinned);
             let pin_name = name.clone();
             let pin = title_tools::button(&pin_action)
                 .is_enabled(self.profile_error.is_none())
@@ -6811,6 +6816,9 @@ impl Component for TerminalApp {
             Message::HostGroup(action) => self.handle_host_group(action, context),
             Message::PaletteChoose(id, action) => self.choose_command(id, action, context),
             Message::PaletteTogglePin(launch) => self.toggle_palette_pin(Some(&launch), context),
+            Message::PickerProfilePin(launch, id, pinned) => {
+                self.toggle_picker_profile_pin(Some((&launch, &id, pinned)), context)
+            }
             Message::ToggleSftpPin(launch, id) => {
                 self.pin_picker_path(Some((&launch, &id)), context)
             }
@@ -8269,6 +8277,7 @@ impl Component for TerminalApp {
                 Shortcut::PickerCopyTabAddress => self.copy_tab_address(None, context),
                 Shortcut::PickerSearchHelp => self.toggle_palette_search_help(context),
                 Shortcut::PickerProfileDetails => self.toggle_profile_details(context),
+                Shortcut::PickerProfilePin => self.toggle_picker_profile_pin(None, context),
                 Shortcut::PickerPinAction => self.toggle_palette_pin(None, context),
                 Shortcut::PickerReopenSeparately => {
                     if let Some(item) = self.picker.as_ref().and_then(|p| p.selected_closed_item())
@@ -8692,7 +8701,10 @@ impl Component for TerminalApp {
                 }
             }
             Message::SetProfilePin(name, pinned) => {
-                match self.store.set_profile_pin(&name, pinned) {
+                match self
+                    .store
+                    .set_profile_pin_if_current(&name, pinned, &self.catalog)
+                {
                     Ok(catalog) => {
                         self.catalog = catalog;
                         self.profile_error = None;

@@ -648,11 +648,40 @@ impl ProfileStore {
     }
 
     pub fn set_profile_pin(&self, name: &str, pinned: bool) -> Result<Profiles> {
+        self.update_profile_pin(name, pinned, None)
+    }
+
+    /// Check the offered profile and pin under the same lock as the write.
+    /// Changes to other profiles do not invalidate the user's selection.
+    pub fn set_profile_pin_if_current(
+        &self,
+        name: &str,
+        pinned: bool,
+        expected: &Profiles,
+    ) -> Result<Profiles> {
+        self.update_profile_pin(name, pinned, Some(expected))
+    }
+
+    fn update_profile_pin(
+        &self,
+        name: &str,
+        pinned: bool,
+        expected: Option<&Profiles>,
+    ) -> Result<Profiles> {
         self.modify(|_, catalog| {
             ensure!(
                 catalog.profiles.contains_key(name) || catalog.local.contains_key(name),
                 "Profile {name} is no longer available"
             );
+            if let Some(expected) = expected {
+                ensure!(
+                    catalog.profiles.get(name) == expected.profiles.get(name)
+                        && catalog.local.get(name) == expected.local.get(name)
+                        && catalog.pinned_profiles.contains(name)
+                            == expected.pinned_profiles.contains(name),
+                    "Profile {name} or its New Tab pin changed"
+                );
+            }
             let mut pins = catalog.pinned_profiles.clone();
             if pinned {
                 pins.insert(name.into());
@@ -2078,6 +2107,39 @@ mod order_tests {
 
     fn disk(store: &ProfileStore) -> Value {
         serde_json::from_slice(&std::fs::read(store.path()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn picker_pin_checks_only_the_offered_profile_and_pin_before_writing() {
+        let (_dir, store) = fixture();
+        let original = store.catalog().unwrap();
+        store.set_profile_pin("Zulu", true).unwrap();
+        let saved = store
+            .set_profile_pin_if_current("Alpha", true, &original)
+            .unwrap();
+        assert!(saved.pinned_profiles.contains("Alpha"));
+        assert!(saved.pinned_profiles.contains("Zulu"));
+        assert!(
+            store
+                .set_profile_pin_if_current("Alpha", false, &original)
+                .is_err()
+        );
+
+        let mut changed = disk(&store);
+        changed["profiles"]["Alpha"]["auth"] = json!("password");
+        changed["profiles"]["Lima"]["args"] = json!(["/d"]);
+        std::fs::write(store.path(), serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert!(
+            store
+                .set_profile_pin_if_current("Alpha", false, &saved)
+                .is_err()
+        );
+        assert!(
+            store
+                .set_profile_pin_if_current("Lima", true, &saved)
+                .is_err()
+        );
+        assert_eq!(disk(&store), changed);
     }
 
     #[test]

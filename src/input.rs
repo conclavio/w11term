@@ -331,6 +331,7 @@ pub enum Shortcut {
     PickerEditProfile,
     PickerBrowse,
     PickerProfileDetails,
+    PickerProfilePin,
     PickerMatchingProfiles,
     PickerCopyProfileAddress,
     PickerCopySftpPath,
@@ -2023,6 +2024,9 @@ impl State {
                     (PickerStage::Profiles, 0x71) if modifiers().is_empty() => {
                         Shortcut::PickerProfileDetails
                     }
+                    (PickerStage::Profiles, 0x75) if modifiers().is_empty() => {
+                        Shortcut::PickerProfilePin
+                    }
                     (PickerStage::Profiles, 0x72) if modifiers().is_empty() => {
                         Shortcut::PickerMatchingProfiles
                     }
@@ -3279,6 +3283,11 @@ mod tests {
         assert!(state.handle(&f2(WM_KEYDOWN, true)));
         assert!(state.handle(&f2(WM_KEYUP, false)));
         assert_eq!(actions.take(), [Shortcut::PickerProfileDetails]);
+        let f6 = |msg, repeat| find_key(msg, 0x75, 0x40, repeat);
+        assert!(state.handle(&f6(WM_KEYDOWN, false)));
+        assert!(state.handle(&f6(WM_KEYDOWN, true)));
+        assert!(state.handle(&f6(WM_KEYUP, false)));
+        assert_eq!(actions.take(), [Shortcut::PickerProfilePin]);
         let f3 = |msg, repeat| find_key(msg, 0x72, 0x3d, repeat);
         assert!(state.handle(&f3(WM_KEYDOWN, false)));
         assert!(state.handle(&f3(WM_KEYDOWN, true)));

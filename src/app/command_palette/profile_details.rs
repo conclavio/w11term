@@ -99,15 +99,19 @@ fn summary(catalog: &Profiles, name: &str, address: Option<&str>) -> Option<Vec<
 }
 
 pub(super) fn view(
-    catalog: &Profiles,
+    app: &TerminalApp,
+    ctx: &ViewContext<TerminalApp>,
     row: Option<&Row>,
     details: &ProfileDetails,
     height: f64,
 ) -> View {
-    let Some(CommandId::LaunchProfile(_, name, address)) = row.map(|r| &r.id) else {
+    let (Some(picker), Some(row)) = (&app.picker, row) else {
         return View::empty();
     };
-    let Some(lines) = summary(catalog, name, address.as_deref()) else {
+    let CommandId::LaunchProfile(_, name, address) = &row.id else {
+        return View::empty();
+    };
+    let Some(lines) = summary(&app.catalog, name, address.as_deref()) else {
         return View::empty();
     };
     let label = if matches!(details, ProfileDetails::Changed(previous) if previous == name) {
@@ -116,7 +120,22 @@ pub(super) fn view(
         "Profile details"
     };
     let heading = format!("{label} · {}", approval_text_preview(name, 120));
-    guide_lines(height, &heading, lines.iter().map(String::as_str))
+    let pinned = app.catalog.pinned_profiles.contains(name);
+    let (action, glyph) = profile_pin_action(name, pinned);
+    Grid::new()
+        .columns([GridLength::STAR, GridLength::Auto])
+        .children((
+            guide_lines(height, &heading, lines.iter().map(String::as_str)),
+            title_tools::button(&action)
+                .grid_column(1)
+                .vertical_alignment(VerticalAlignment::Top)
+                .width(32.0)
+                .height(32.0)
+                .is_enabled(row.enabled && app.profile_error.is_none())
+                .on_click(picker.profile_pin_callback(ctx, row.id.clone(), pinned))
+                .content(FontIcon::new().glyph(glyph))
+                .tooltip_with(title_tools::below(format!("{action} · F6"))),
+        ))
 }
 
 #[cfg(test)]

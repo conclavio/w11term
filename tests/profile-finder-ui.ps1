@@ -153,6 +153,31 @@ try {
     $null = Wait-Until 'the restored authentication method refreshes without connecting' {
         Find-Element "Destination   test@127.0.0.1:${port}${dot}No authentication${dot}Pinned host key"
     }
+    Press-Key 0x75 # F6
+    $field = Wait-Until 'pin the selected SSH profile and retain focus' {
+        $entry = Find-Element 'Search profiles' $edit
+        if ((Find-Element 'Pinned Fleet North to New Tab') -and $entry.Current.HasKeyboardFocus -and
+            $entry.GetCurrentPattern($value).Current.Value -ceq 'fleet north') { $entry }
+    }
+    $saved = Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json
+    if ($saved.pinned_profiles -cnotcontains 'Fleet North') { throw 'F6 did not save the New Tab pin' }
+    $field.GetCurrentPattern($value).SetValue('is:pinned fleet north')
+    $null = Wait-Until 'the pinned filter labels the matching profile' {
+        (Find-Element "${north}    Pinned" $button -Visible) -and !(Find-Element 'Pinned Fleet North to New Tab')
+    }
+    Invoke-Button (Wait-Until 'unpin in the preview' { Find-Element 'Unpin Fleet North from New Tab' $button -Visible })
+    $field = Wait-Until 'unpinning removes the last match without losing the query' {
+        $entry = Find-Element 'Search profiles' $edit
+        if ((Find-Element 'No matching profiles') -and $entry.Current.HasKeyboardFocus -and
+            $entry.GetCurrentPattern($value).Current.Value -ceq 'is:pinned fleet north') { $entry }
+    }
+    $saved = Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json
+    if ($saved.PSObject.Properties['pinned_profiles'] -and $saved.pinned_profiles -ccontains 'Fleet North') {
+        throw 'Unpin did not remove the saved pin'
+    }
+    [IO.File]::WriteAllBytes($profiles, $original)
+    $field.GetCurrentPattern($value).SetValue('fleet north')
+    $null = Wait-Until 'the profile is available to pin again' { Find-Element 'Pin Fleet North to New Tab' $button -Visible }
     Invoke-Button (Wait-Until 'collapse profile details' { Find-Element 'Hide profile details' $button -Visible })
     $null = Wait-Until 'details close without losing the search' {
         (Find-Element 'Show profile details' $button -Visible) -and (Find-Element 'Search profiles' $edit).Current.HasKeyboardFocus

@@ -675,6 +675,7 @@ pub(super) struct Picker {
     palette_pin: std::cell::OnceCell<Callback<()>>,
     pub(super) palette_search_help: bool,
     pub(super) profile_details: ProfileDetails,
+    pub(super) profile_pin_status: Option<String>,
     bookmarks: Option<Result<Vec<BookmarkEntry>, &'static str>>,
     sftp_folders: Option<Result<SftpFolders, String>>,
     saved_sftp_searches: Option<Result<SftpSearchEntries, String>>,
@@ -734,6 +735,16 @@ impl Picker {
                 ctx.callback(move |_| Message::PaletteTogglePin(launch.clone()))
             })
             .clone()
+    }
+
+    pub(super) fn profile_pin_callback(
+        &self,
+        ctx: &ViewContext<TerminalApp>,
+        id: command_palette::CommandId,
+        pinned: bool,
+    ) -> Callback<()> {
+        let launch = self.launch.clone();
+        ctx.callback(move |_| Message::PickerProfilePin(launch.clone(), id.clone(), pinned))
     }
 
     pub(super) fn sftp_pin_callback(
@@ -2282,6 +2293,54 @@ impl TerminalApp {
         self.focus_picker_input(0, ctx);
     }
 
+    pub(super) fn toggle_picker_profile_pin(
+        &mut self,
+        offered: Option<(&Arc<()>, &command_palette::CommandId, bool)>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(picker) = &self.picker else { return };
+        let Some(row) = picker.commands.rows.get(picker.selected) else {
+            return;
+        };
+        let command_palette::CommandId::LaunchProfile(_, name, _) = &row.id else {
+            return;
+        };
+        let pinned = self.catalog.pinned_profiles.contains(name);
+        if self.profile_error.is_some()
+            || !row.enabled
+            || offered.is_some_and(|(launch, id, was_pinned)| {
+                !Arc::ptr_eq(launch, &picker.launch) || *id != row.id || pinned != was_pinned
+            })
+        {
+            return;
+        }
+        let status = match self
+            .store
+            .set_profile_pin_if_current(name, !pinned, &self.catalog)
+        {
+            Ok(catalog) => {
+                let name = w11term::diagnostic_text::approval_text_preview(name, 60);
+                self.catalog = catalog;
+                self.header.borrow_mut().take();
+                self.bind_folder_shares();
+                if pinned {
+                    format!("Removed {name} from New Tab favorites")
+                } else {
+                    format!("Pinned {name} to New Tab")
+                }
+            }
+            Err(_) => {
+                self.refresh_profiles();
+                "Could not update the New Tab pin. Check the profile and try again.".into()
+            }
+        };
+        if let Some(picker) = &mut self.picker {
+            picker.profile_pin_status = Some(status);
+        }
+        self.refresh_open_commands();
+        self.focus_picker_input(0, ctx);
+    }
+
     pub(super) fn toggle_palette_pin(
         &mut self,
         launch: Option<&Arc<()>>,
@@ -2760,6 +2819,7 @@ impl TerminalApp {
             palette_pin: std::cell::OnceCell::new(),
             palette_search_help: false,
             profile_details: ProfileDetails::Hidden,
+            profile_pin_status: None,
             bookmarks: None,
             sftp_folders: None,
             saved_sftp_searches: None,
@@ -2855,6 +2915,7 @@ impl TerminalApp {
             picker._scope_timer = timer;
             picker.commands = rows;
             picker.query = query;
+            picker.profile_pin_status = None;
             picker.selected = 0;
             self.refresh_running_command_output(false);
             return;

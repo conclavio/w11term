@@ -2505,7 +2505,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::Profiles(_) => (
             "Profile search syntax",
             [
-                "F2 shows profile details. F4 finds open panes. Ctrl+Shift+C copies the SSH address. Ctrl+Enter edits.",
+                "F2 shows details. F4 finds open panes. F6 toggles a New Tab pin. Ctrl+Shift+C copies the SSH address. Ctrl+Enter edits.",
                 "Try is:open, is:multiple, is:pinned, is:startup, type:ssh, type:local, has:jump or color:blue.",
                 "Try auth:key, auth:agent, auth:certificate, auth:password, auth:vault, auth:interactive or auth:none.",
                 "^fleet :2222$ !staging matches Fleet names on port 2222 and excludes staging.",
@@ -2858,7 +2858,7 @@ pub(super) struct PageLayout<'a> {
     details: Option<&'a pane_picker::ProfileDetails>,
     pinned_count: usize,
     recent_count: usize,
-    pin_error: Option<&'a str>,
+    pin_status: Option<&'a str>,
     workspace_status: Option<&'a str>,
 }
 
@@ -2911,9 +2911,14 @@ pub(super) fn page_layout<'a>(
         recent_count,
         ..
     } = *results;
-    let pin_error = (mode == Search::Window)
-        .then_some(app.pinned_palette_actions.error.as_deref())
-        .flatten();
+    let pin_status = match mode {
+        Search::Window => app.pinned_palette_actions.error.as_deref(),
+        Search::Profiles(_) => app
+            .picker
+            .as_ref()
+            .and_then(|p| p.profile_pin_status.as_deref()),
+        _ => None,
+    };
     let workspace_status = app
         .picker
         .as_ref()
@@ -2922,7 +2927,7 @@ pub(super) fn page_layout<'a>(
         (true, true) => 66.0,
         (true, false) | (false, true) => 44.0,
         (false, false) => 0.0,
-    } + if pin_error.is_some() { 28.0 } else { 0.0 }
+    } + if pin_status.is_some() { 28.0 } else { 0.0 }
         + if workspace_status.is_some() {
             28.0
         } else {
@@ -2946,7 +2951,7 @@ pub(super) fn page_layout<'a>(
         details,
         pinned_count,
         recent_count,
-        pin_error,
+        pin_status,
         workspace_status,
     }
 }
@@ -2966,7 +2971,7 @@ pub(super) fn view(
         details,
         pinned_count,
         recent_count,
-        pin_error,
+        pin_status,
         workspace_status,
     } = page_layout(commands, mode, app);
     let rows = &commands.rows;
@@ -3309,11 +3314,11 @@ pub(super) fn view(
                 .text_wrapping(TextWrapping::Wrap),
         ));
     }
-    if let Some(error) = pin_error {
+    if let Some(status) = pin_status {
         results.push(KeyedView::new(
             "pin-status",
             TextBlock::new()
-                .text(error)
+                .text(status)
                 .text_wrapping(TextWrapping::Wrap),
         ));
     }
@@ -3832,7 +3837,7 @@ pub(super) fn view(
             search,
             availability,
             if let Some(details) = details {
-                profile_details::view(&app.catalog, rows.get(selected), details, help_height)
+                profile_details::view(app, ctx, rows.get(selected), details, help_height)
             } else if show_help {
                 search_help(help_height, mode)
             } else {
