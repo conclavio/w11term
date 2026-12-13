@@ -11,6 +11,7 @@ pub(super) mod drop_down;
 mod highlight;
 mod pins;
 mod recent;
+pub(super) mod title_bar;
 pub(super) use pins::PinnedActions;
 pub(super) use recent::RecentActions;
 pub(super) use w11term::search::query;
@@ -53,6 +54,7 @@ pub enum SavedCommandTarget {
 pub(super) enum Search {
     Window,
     DropDownHeight,
+    TitleBar,
     Tabs,
     Windows,
     Workspaces,
@@ -130,6 +132,7 @@ impl Search {
         match self {
             Self::Window => "Search commands",
             Self::DropDownHeight => "Drop-down height",
+            Self::TitleBar => "Tab width and title bar",
             Self::Tabs => "Search tabs",
             Self::Windows => "Search windows",
             Self::Workspaces => "Search workspaces",
@@ -183,6 +186,7 @@ impl Search {
     fn empty(self, query: &str) -> &'static str {
         match self {
             Self::DropDownHeight => "Enter a whole percentage from 25 to 90.",
+            Self::TitleBar => "No matching title bar settings",
             Self::SavedCommands(_) if query.trim().is_empty() => "Add saved commands in Settings.",
             Self::SavedCommands(_) => "No matching saved commands",
             Self::GroupRecent(_) if query.is_empty() => {
@@ -288,6 +292,10 @@ impl Search {
 #[derive(Clone, Debug, PartialEq)]
 pub enum CommandId {
     ChooseDropDownHeight,
+    ChooseTitleBar,
+    SetTabWidth(usize),
+    SetTabNumbers(usize),
+    SetToolbarMode(usize),
     UnavailablePin(w11term::palette_pins::Entry),
     FindSftpFolder(SftpFolderScope, Option<clipboard_paste::Origin>),
     OpenSftpFolder(clipboard_paste::Origin, FolderSource, String),
@@ -1091,6 +1099,12 @@ impl TerminalApp {
                 label: drop_down::LABEL.into(),
                 chord: String::new(),
                 enabled: self.native_bound,
+            },
+            Row {
+                id: CommandId::ChooseTitleBar,
+                label: "Tab width and title bar…".into(),
+                chord: String::new(),
+                enabled: true,
             },
             Row {
                 id: CommandId::Shortcut(Shortcut::DropDownAutoHide),
@@ -1941,6 +1955,10 @@ impl TerminalApp {
         let message = match id {
             CommandId::UnavailablePin(_) => return,
             CommandId::ChooseDropDownHeight => return self.open_drop_down_height(ctx),
+            CommandId::ChooseTitleBar => return self.open_title_bar_picker(ctx),
+            CommandId::SetTabWidth(index) => Message::TabWidth(Some(index)),
+            CommandId::SetTabNumbers(index) => Message::TabNumbers(Some(index)),
+            CommandId::SetToolbarMode(index) => Message::ToolbarMode(Some(index)),
             CommandId::FindSavedManuals => return self.open_saved_manual_search(ctx),
             CommandId::FindMatchingProfiles(address) => {
                 return self.find_matching_profiles(Some(&address), ctx);
@@ -3025,6 +3043,7 @@ pub(super) fn view(
                 .text(query)
                 .placeholder_text(match mode {
                     Search::DropDownHeight => "Choose a height or enter 25–90%",
+                    Search::TitleBar => "Search tab width, tab numbers or title bar tools",
                     Search::Profiles(
                         ProfileDestination::Tab | ProfileDestination::Split { .. },
                     ) => login_hint
@@ -3049,6 +3068,7 @@ pub(super) fn view(
                     Search::Tabs => "Close tab search",
                     Search::Windows => "Close window search",
                     Search::DropDownHeight => "Cancel drop-down height",
+                    Search::TitleBar => "Cancel title bar settings",
                     Search::Workspaces => "Close workspace search",
                     Search::CommandHistory => "Close command history search",
                     Search::RunningCommands
@@ -3099,7 +3119,9 @@ pub(super) fn view(
                 ),
         ));
     let pattern = match mode {
-        Search::Window | Search::SavedCommands(_) => Some(query::Query::new(query)),
+        Search::Window | Search::TitleBar | Search::SavedCommands(_) => {
+            Some(query::Query::new(query))
+        }
         Search::Profiles(_)
         | Search::RecentAddresses
         | Search::Bookmarks(..)

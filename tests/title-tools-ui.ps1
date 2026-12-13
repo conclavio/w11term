@@ -200,14 +200,24 @@ function Check-TabNumbers {
 
 function Set-TabWidth([string]$Name, [int]$Min, [int]$Max) {
     Select-NativeComboItem 'Tab width' $Name -Close
-    $null = Wait-Until "$Name tab width applies and persists" {
-        $sshTab = Find-Element 'palette-ssh' $tab -Visible
-        if (!$sshTab) { return }
-        $width = $sshTab.Current.BoundingRectangle.Width / $scale
-        if ($width -lt $Min -or $width -gt $Max) { return }
+    Wait-TabWidth $Name $Min $Max
+}
+
+function Wait-TabWidth([string]$Name, [int]$Min, [int]$Max) {
+    try {
+        $null = Wait-Until "$Name tab width applies and persists" {
+            $sshTab = Find-Element 'palette-ssh' $tab -Visible
+            if (!$sshTab) { return }
+            $width = $sshTab.Current.BoundingRectangle.Width / $scale
+            if ($width -lt $Min -or $width -gt $Max) { return }
+            $settings = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
+            $settings.interaction.tabWidth -ceq $Name.ToLowerInvariant() -and
+                $settings.shortcuts.command_palette -ceq 'F7'
+        }
+    } catch {
         $settings = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
-        $settings.interaction.tabWidth -ceq $Name.ToLowerInvariant() -and
-            $settings.shortcuts.command_palette -ceq 'F7'
+        $sshTab = Find-Element 'palette-ssh' $tab
+        throw "$_, saved $($settings.interaction.tabWidth), shortcut $($settings.shortcuts.command_palette), scale $scale, SSH bounds $($sshTab.Current.BoundingRectangle)"
     }
     Wait-CaptionGap
 }
@@ -367,6 +377,34 @@ try {
     $null = Wait-Until 'a wider title bar restores the individual tools' {
         (Find-Element 'Pane layout' $button -Visible) -and !(Find-Element 'Terminal tools' $button -Visible)
     }
+    $titleLabel = 'Tab width and title bar'
+    $titleCommand = $titleLabel + [char]0x2026
+    $widthPrefix = 'Tab width ' + [char]0xb7 + ' '
+    Run-Palette $titleCommand -Enter
+    $picker = Wait-PickerEditor $titleLabel 'choose a tab width while using SSH'
+    $null = Wait-Until 'the current width is identified' {
+        Find-Element ($widthPrefix + 'Standard    Current') $button
+    }
+    $picker.GetCurrentPattern($value).SetValue('wdth wide')
+    $null = Wait-Until 'only Wide matches the abbreviated width query' {
+        (Find-Element ($widthPrefix + 'Wide') $button) -and !(Find-Element ($widthPrefix + 'Standard    Current') $button)
+    }
+    Press-Key 13
+    $null = Wait-Until 'applying Wide closes the picker' { !(Find-Element $titleLabel $edit) }
+    Wait-Focus $remote
+    # The two terminal tabs share the strip padding until Settings adds a third.
+    Wait-TabWidth 'Wide' 190 206
+    Run-Palette $titleCommand
+    $picker = Wait-PickerEditor $titleLabel 'review the saved width'
+    $null = Wait-Until 'the selected width changed to Wide' {
+        Find-Element ($widthPrefix + 'Wide    Current') $button
+    }
+    $picker.GetCurrentPattern($value).SetValue('compact !tools')
+    $null = Wait-Until 'the Compact width appears' { Find-Element ($widthPrefix + 'Compact') $button }
+    Press-Key 27
+    $null = Wait-Until 'Escape closes the picker' { !(Find-Element $titleLabel $edit) }
+    Wait-Focus $remote
+    Wait-TabWidth 'Wide' 190 206
     Click 'Tab menu'
     Click 'Settings' $menu
     $null = Wait-Until 'Settings opened from More' {

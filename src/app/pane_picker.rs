@@ -1440,6 +1440,10 @@ impl TerminalApp {
         self.start_picker(Mode::Commands(Search::DropDownHeight), ctx);
     }
 
+    pub(super) fn open_title_bar_picker(&mut self, ctx: &ComponentContext<Self>) {
+        self.start_picker(Mode::Commands(Search::TitleBar), ctx);
+    }
+
     pub(super) fn open_closed_tab_search(&mut self, ctx: &ComponentContext<Self>) {
         self.start_picker(Mode::Commands(command_palette::Search::ClosedTabs), ctx);
     }
@@ -1950,6 +1954,10 @@ impl TerminalApp {
                     });
             }
             Mode::Commands(command_palette::Search::Windows) => self.window_search_rows(query),
+            Mode::Commands(Search::TitleBar) => {
+                let appearance = self.appearance.read().unwrap();
+                command_palette::title_bar::rows(query, &appearance.interaction)
+            }
             Mode::Commands(Search::DropDownHeight) => {
                 let windows = self.windows.borrow();
                 command_palette::drop_down::rows(
