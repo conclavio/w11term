@@ -42,6 +42,12 @@ try {
     if ($selection -cne 'this-part') { throw 'Selection export included adjacent cells' }
     Run-PaletteAfterDialog 'Use visible pane text as reference'
     $null = Wait-Until 'reference pinned' { Find-Element "Pane text reference set$($dot)Pane $remote$($dot)palette-ssh" }
+    $baseline = Join-Path $State 'expected output.txt'
+    $response = Join-Path $State 'wait.json'
+    [IO.File]::WriteAllText($baseline, 'after-opening', [Text.UTF8Encoding]::new($false))
+    $arguments = @('--pid',"$($app.Id)",'compare-pane-text','--pane',"$remote",'--against-file',('"' + $baseline + '"'),'--wait','15')
+    $waiting = Start-Process -FilePath $Cli -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $response
+    if ($waiting.WaitForExit(250)) { throw "The wait returned before the pane changed: $([IO.File]::ReadAllText($response))" }
     Run-Palette "Save visible pane text$ellipsis"
     $dialog = Wait-OwnedDialog 'Save visible pane text'
     $cliPath = Join-Path $State 'cli-view.txt'
@@ -49,6 +55,12 @@ try {
     $wire = [Text.Encoding]::ASCII.GetBytes([string][char]27 + '[2J' + [char]27 + '[Hafter-opening')
     $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',[Convert]::ToBase64String($wire))
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','after-opening')
+    if (!$waiting.WaitForExit(18000)) { throw 'The wait did not finish when the SSH peer echoed the expected text' }
+    $match = [IO.File]::ReadAllText($response) | ConvertFrom-Json
+    if (!$match.ok -or !$match.result.matches -or $match.result.wait.timed_out -or
+        $match.result.wait.frames_checked -lt 2 -or $match.result.after.generation -le $export.generation) {
+        throw "The wait must wake on a new matching frame: $([IO.File]::ReadAllText($response))"
+    }
     $text = Save-Text $dialog 'viewport.txt' "visible text from pane $remote"
     if ($text -cne [IO.File]::ReadAllText($cliPath) -or $export.bytes -ne [Text.Encoding]::UTF8.GetByteCount($text)) {
         throw 'Control pipe and native Save dialog produced different text'
@@ -70,4 +82,5 @@ try {
         [Environment]::NewLine + ((Get-NativeTextLabels) -join ' | '))
 } finally {
     Close-FixtureApp $app
+    if ($waiting) { $waiting.Dispose() }
 }

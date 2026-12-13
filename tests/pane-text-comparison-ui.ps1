@@ -91,8 +91,9 @@ try {
     if ($LASTEXITCODE -ne 1 -or $stale.ok -or $stale.error -notlike '*connection changed*' -or [IO.File]::Exists($cliArchive)) {
         throw 'A stale reference login must fail before publishing the comparison'
     }
-    $pairReport = & $Cli --pid $app.Id @check --against-connection-generation $login --require-match | ConvertFrom-Json
+    $pairReport = & $Cli --pid $app.Id @check --against-connection-generation $login --wait 1 | ConvertFrom-Json
     if ($LASTEXITCODE -ne 2 -or !$pairReport.ok -or $pairReport.result.matches -or
+        !$pairReport.result.wait.timed_out -or $pairReport.result.wait.frames_checked -lt 1 -or
         $pairReport.result.before.pane -ne $ssh -or $pairReport.result.after.pane -ne $local -or
         $pairReport.result.before.connection_generation -ne $login -or
         $pairReport.result.first_difference.reason -ne 'content' -or

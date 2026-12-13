@@ -362,6 +362,30 @@ local to the CLI. Raw requests use absolute file paths.
 {"verb":"compare-pane-text","pane":2,"against":{"kind":"file","path":"C:\\tests\\expected.txt"},"ignore_line_endings":true,"save_comparison":"C:\\tests\\check.w11diff"}
 ```
 
+### Wait for a pane to match
+
+Add `--wait SECONDS` (1–3600) to capture the reference once, check the
+target immediately and then wait for committed frame changes on the target.
+The wait works while the pane is in the background. Changing the file or
+the reference pane after capture leaves the expected text unchanged.
+
+```powershell
+& $ctl --pid 12345 compare-pane-text --pane 2 --against-file .\ready.txt --ignore-line-endings --wait 30
+& $ctl --pid 12345 compare-pane-text --pane 2 --against-pane 1 --wait 15 --save-comparison .\observed.w11diff
+```
+
+The wait implies `--require-match`. A match exits 0. If the timeout expires
+with different text, the CLI exits 2 and reports the last observed difference.
+In either case `--save-comparison` saves the frozen reference and that target
+frame. The result adds `wait.timed_out`, `wait.elapsed_ms` and
+`wait.frames_checked`. Rapid updates may coalesce, so the count describes
+the frames checked by this request.
+
+A blank target may fill in while waiting. A target still blank at timeout,
+a closed pane, a changed login or a credential prompt fails with exit 1
+and no saved comparison. Use `wait-ssh-connected` first if a new login is
+still in progress. Raw requests use `"wait_seconds":30`.
+
 ## Offline command reference
 
 `command-reference QUERY` reads the bundled or cached catalog and private pages without connecting to a w11term instance. Exact lookup prefers the selected platform and falls back to Common. The default platform is Windows. Pass `--search` to match partial command names or task descriptions.

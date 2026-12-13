@@ -203,7 +203,7 @@ async fn fragmented_update_and_control_capture_share_the_committed_frame() {
         for view in [TextView::Screen, TextView::Viewport] {
             let (reply, receive) = tokio::sync::oneshot::channel();
             input.send(Command::TextFrame { view, reply }).unwrap();
-            let committed = receive.await.unwrap().unwrap();
+            let committed = receive.await.unwrap().unwrap().frame;
             assert_eq!(committed.generation, old.generation);
             let visible = terminal::export_viewport(&committed).unwrap();
             assert!(visible.contains("old HUD"));

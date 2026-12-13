@@ -2099,6 +2099,8 @@ Choose **Refresh current** to compare the latest visible output from the same se
 
 Scripts can run `w11term-cli compare-pane-text --pane 2 --against-pane 1 --require-match` or use `--against-file expected.txt`. Add `--save-comparison check.w11diff` to inspect both original captures in the Windows viewer. [Pane comparison commands](CONTROL.md#compare-pane-text)
 
+Use `--wait 30` to give the target pane up to 30 seconds to match the original reference. The check wakes on committed frames and keeps the original login. A mismatch at timeout exits 2 and can still supply a comparison for the viewer. [Waiting for a match](CONTROL.md#wait-for-a-pane-to-match)
+
 Pane comparisons start with exact text. When it would change the result, **Ignore line endings** treats LF, CRLF and CR alike and ignores a missing final newline. Blank rows, spaces and byte order marks still count. Text reports follow this choice. Reopenable comparisons always keep the original text and reopen in exact mode.
 
 To reuse either side of a live or saved pane comparison, choose the pin beside its name. A check mark confirms the choice. Close the comparison and compare fresh output against that capture. Pinning leaves the open comparison and its saved file unchanged. You can reuse a saved capture after the original session has closed.

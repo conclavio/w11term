@@ -9,8 +9,8 @@ pub(super) const VERB: &str = "compare-pane-text";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] compare-pane-text --pane ID [--connection-generation N] ",
     "(--against-pane ID [--against-connection-generation N] | --against-file PATH) ",
-    "[--screen | --viewport] [--ignore-line-endings] [--save-comparison PATH] [--require-match]\n",
-    "Compare live screens by default. With --require-match a difference exits 2. Errors exit 1."
+    "[--screen | --viewport] [--ignore-line-endings] [--save-comparison PATH] [--wait SECONDS] [--require-match]\n",
+    "With --wait, freeze the reference and wait for the target to match. --wait implies --require-match. Differences exit 2 when a match is required. Errors exit 1."
 );
 
 pub(super) fn parse(
@@ -24,6 +24,7 @@ pub(super) fn parse(
     let mut login = None;
     let mut view = None;
     let mut save_comparison = None;
+    let mut wait_seconds = None;
     let mut ignore_line_endings = false;
     let mut require_match = false;
     while let Some(arg) = args.next() {
@@ -48,6 +49,11 @@ pub(super) fn parse(
             "--against-connection-generation" if login.is_none() => login = Some(id()?),
             "--screen" if view.is_none() => view = Some(TextView::Screen),
             "--viewport" if view.is_none() => view = Some(TextView::Viewport),
+            "--wait" if wait_seconds.is_none() => {
+                let seconds = id()?.get();
+                ensure!(seconds <= 3600, "--wait must be 1 to 3600 seconds");
+                wait_seconds = Some(seconds);
+            }
             "--save-comparison" if save_comparison.is_none() => {
                 save_comparison = Some(std::path::absolute(value()?)?)
             }
@@ -80,10 +86,12 @@ pub(super) fn parse(
         against,
         view: view.unwrap_or_default(),
         ignore_line_endings,
+        wait_seconds,
         save_comparison,
     });
     let mut invocation = Invocation::new(pid, request);
-    invocation.success_check = require_match.then_some(SuccessCheck::PaneText);
+    invocation.success_check =
+        (require_match || wait_seconds.is_some()).then_some(SuccessCheck::PaneText);
     Ok(invocation)
 }
 
@@ -158,6 +166,20 @@ mod tests {
         ] {
             assert!(invoke(args).is_err(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn wait_requires_a_match_and_a_bounded_timeout() {
+        let call = invoke(&["--wait", "30", "--against-pane", "3"]).unwrap();
+        assert_eq!(call.success_check, Some(SuccessCheck::PaneText));
+        assert_eq!(
+            serde_json::to_value(call.request).unwrap()["wait_seconds"],
+            30
+        );
+        for input in ["0", "-1", "3601", "later"] {
+            assert!(invoke(&["--wait", input, "--against-file", "test.txt"]).is_err());
+        }
+        assert!(invoke(&["--wait", "12", "--wait", "3", "--against-pane", "8"]).is_err());
     }
 
     #[test]

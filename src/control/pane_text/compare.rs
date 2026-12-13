@@ -1,4 +1,5 @@
 use super::*;
+mod wait;
 use crate::{
     diagnostic_text::approval_text_preview,
     sftp::{ComparisonArchive, TransferCancel, comparison_lines, local_preview_text},
@@ -30,6 +31,8 @@ pub struct PaneTextComparison {
     #[serde(default)]
     pub ignore_line_endings: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub save_comparison: Option<PathBuf>,
 }
 
@@ -43,7 +46,6 @@ impl Side {
     fn pane(pane: &Pane, frame: &Snapshot) -> Result<Self> {
         let name = pane.pane_name.as_deref().unwrap_or(&pane.label);
         let text = crate::terminal::comparison_viewport(frame).map_err(anyhow::Error::msg)?;
-        ensure!(!text.is_empty(), "Pane {} has no visible text", pane.id);
         Ok(Self {
             label: format!("Pane {} · {}", pane.id, approval_text_preview(name, 120)),
             text,
@@ -115,6 +117,10 @@ fn report(
     ignore_endings: bool,
     save: Option<PathBuf>,
 ) -> Result<Value> {
+    ensure!(
+        !after.text.is_empty(),
+        "The target pane has no visible text"
+    );
     let first = first_difference(&before.text, &after.text, ignore_endings);
     let mut report = json!({
         "view": view, "matches": first.is_none(), "first_difference": first,
@@ -145,8 +151,13 @@ impl Registry {
             against,
             view,
             ignore_line_endings,
+            wait_seconds,
             save_comparison,
         } = comparison;
+        ensure!(
+            wait_seconds.is_none_or(|s| (1..=3600).contains(&s)),
+            "Wait must be 1 to 3600 seconds"
+        );
         let target = self.pane(pane.get())?;
         let current = Self::text_frame(&target, view, connection_generation);
         // Ask both sessions for their committed frames concurrently. Their
@@ -160,22 +171,41 @@ impl Registry {
                 let reference = self.pane(id.get())?;
                 let (before, after) =
                     tokio::try_join!(Self::text_frame(&reference, view, login), current)?;
-                (Reference::Pane(reference, before), after)
+                (Reference::Pane(reference, before.frame), after)
             }
             PaneTextReference::File { path } => (Reference::File(path), current.await?),
         };
+        let Some(seconds) = wait_seconds else {
+            return tokio::task::spawn_blocking(move || {
+                report(
+                    before.read()?,
+                    Side::pane(&target, &after.frame)?,
+                    view,
+                    ignore_line_endings,
+                    save_comparison,
+                )
+            })
+            .await?;
+        };
+        let (reference, save_comparison) = tokio::task::spawn_blocking(move || {
+            if let Some(path) = &save_comparison {
+                diagnostic_destination(path, "pane comparison")?;
+            }
+            anyhow::Ok((before.read()?, save_comparison))
+        })
+        .await??;
+        let (before, after, outcome) = wait::for_match(
+            &target,
+            after,
+            reference,
+            ignore_line_endings,
+            Duration::from_secs(seconds),
+        )
+        .await?;
         tokio::task::spawn_blocking(move || {
-            let before = match before {
-                Reference::Pane(pane, frame) => Side::pane(&pane, &frame)?,
-                Reference::File(path) => Side::file(&path)?,
-            };
-            report(
-                before,
-                Side::pane(&target, &after)?,
-                view,
-                ignore_line_endings,
-                save_comparison,
-            )
+            let mut result = report(before, after, view, ignore_line_endings, save_comparison)?;
+            result["wait"] = outcome;
+            Ok(result)
         })
         .await?
     }
@@ -184,6 +214,17 @@ impl Registry {
 enum Reference {
     Pane(Pane, Arc<Snapshot>),
     File(PathBuf),
+}
+
+impl Reference {
+    fn read(self) -> Result<Side> {
+        let side = match self {
+            Self::Pane(pane, frame) => Side::pane(&pane, &frame)?,
+            Self::File(path) => Side::file(&path)?,
+        };
+        ensure!(!side.text.is_empty(), "The reference has no visible text");
+        Ok(side)
+    }
 }
 
 #[cfg(test)]

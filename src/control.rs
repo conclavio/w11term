@@ -3771,6 +3771,10 @@ async fn serve(
                         | Request::SshProcessMemorySnapshot { .. }
                         | Request::SshProcessMemoryRecord { .. }
                         | Request::WaitForText { .. }
+                        | Request::ComparePaneText(PaneTextComparison {
+                            wait_seconds: Some(_),
+                            ..
+                        })
                         | Request::WaitForActivity { .. }
                         | Request::WaitCommand { .. }
                         | Request::WaitCommandCapture { .. }
@@ -4265,7 +4269,11 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             Request::CheckSshGroupDeployments {
                 timeout_seconds, ..
             } => (*timeout_seconds).clamp(1, 3600) + 40,
-            Request::WaitForText {
+            Request::ComparePaneText(PaneTextComparison {
+                wait_seconds: Some(timeout_seconds),
+                ..
+            })
+            | Request::WaitForText {
                 timeout_seconds, ..
             }
             | Request::WaitForActivity {

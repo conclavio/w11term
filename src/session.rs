@@ -52,6 +52,12 @@ pub enum TextView {
 }
 
 #[derive(Debug)]
+pub struct TextFrame {
+    pub frame: Arc<Snapshot>,
+    pub updates: FrameStore,
+}
+
+#[derive(Debug)]
 pub enum Command {
     /// Additional keyboard destination, bound to the connection that opted in.
     MirroredKeyboard(MirroredKeyboard),
@@ -176,7 +182,7 @@ pub enum Command {
     },
     TextFrame {
         view: TextView,
-        reply: tokio::sync::oneshot::Sender<Result<Arc<Snapshot>, &'static str>>,
+        reply: tokio::sync::oneshot::Sender<Result<TextFrame, &'static str>>,
     },
     Resize(TerminalSize),
     Scroll(isize),
@@ -1778,16 +1784,17 @@ async fn run(
                         Ok(())
                     }
                     Some(Command::TextFrame { view, reply }) => {
-                        let frame = match view {
-                            TextView::Screen => live_frames.load(),
-                            TextView::Viewport => frames.load(),
+                        let updates = match view {
+                            TextView::Screen => &live_frames,
+                            TextView::Viewport => &frames,
                         };
+                        let frame = updates.load();
                         let result = if prompts.current().is_some() || frame.prompt.is_some() {
                             Err("Cannot capture text during a credential or trust prompt")
                         } else if frame.connection_generation != connection_generation {
                             Err("The pane connection changed before capture")
                         } else {
-                            Ok(frame)
+                            Ok(TextFrame { frame, updates: updates.clone() })
                         };
                         let _ = reply.send(result);
                         Ok(())

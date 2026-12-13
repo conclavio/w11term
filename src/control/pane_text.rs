@@ -1,5 +1,5 @@
 use super::*;
-use crate::session::TextView;
+use crate::session::{TextFrame, TextView};
 
 mod compare;
 pub use compare::{PaneTextComparison, PaneTextReference};
@@ -9,21 +9,21 @@ impl Registry {
         pane: &Pane,
         view: TextView,
         generation: Option<NonZeroU64>,
-    ) -> Result<Arc<Snapshot>> {
+    ) -> Result<TextFrame> {
         let (reply, response) = oneshot::channel();
         pane.input
             .send(Command::TextFrame { view, reply })
             .context("pane is closed")?;
-        let frame = tokio::time::timeout(TIMEOUT, response)
+        let capture = tokio::time::timeout(TIMEOUT, response)
             .await
             .context("text capture timed out")?
             .context("pane closed before capture")?
             .map_err(anyhow::Error::msg)?;
         ensure!(
-            generation.is_none_or(|g| g.get() == frame.connection_generation),
+            generation.is_none_or(|g| g.get() == capture.frame.connection_generation),
             "The pane connection changed before capture"
         );
-        Ok(frame)
+        Ok(capture)
     }
 
     pub(super) async fn save_text(
@@ -39,8 +39,8 @@ impl Registry {
         // A committed view can be formatted off the session thread. Only
         // the terminal worker has access to the full retained history.
         let capture = if let Some(view) = view {
-            let frame = Self::text_frame(&target, view, generation).await?;
-            TextCapture::View(view, frame)
+            let capture = Self::text_frame(&target, view, generation).await?;
+            TextCapture::View(view, capture.frame)
         } else {
             let (reply, snapshot) = oneshot::channel();
             target
