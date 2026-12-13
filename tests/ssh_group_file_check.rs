@@ -257,12 +257,52 @@ fn baseline_checks_allow_distinct_versions_and_require_each_pair_to_be_readable(
 }
 
 #[test]
+fn exact_rosters_require_unique_addresses_and_cover_every_pane() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut report = fixture();
+    let mut args = [
+        "--require-address",
+        "dev@host2:22",
+        "--exact-roster",
+        "--require-address",
+        "dev@host1:22",
+    ];
+    let verdict = run(dir, &report, &args, 0);
+    assert_eq!(verdict["exact_roster"], true);
+    assert_eq!(
+        verdict["required_addresses"],
+        json!(["dev@host1:22", "dev@host2:22"])
+    );
+    args[1] = "dev@host2:2222";
+    assert!(run(dir, &report, &args, 1).is_null());
+    args[1] = "dev@host2:22";
+    let mut third = report["hosts"][0].clone();
+    third["pane_id"] = json!(3);
+    report["hosts"].as_array_mut().unwrap().push(third);
+    report["counts"]["hosts"] = json!(3);
+    report["counts"]["readable"] = json!(3);
+    for address in ["dev@host1:22", "dev@host3:22"] {
+        report["hosts"][2]["address"] = json!(address);
+        assert!(run(dir, &report, &args, 1).is_null());
+        // Minimum coverage still accepts additional addresses and duplicate panes.
+        assert_eq!(run(dir, &report, &args[..2], 0)["complete"], true);
+    }
+}
+
+#[test]
 fn live_file_checks_validate_criteria_and_local_inputs_before_connecting() {
     let temp = tempfile::tempdir().unwrap();
     fs::write(temp.path().join("taken"), "retained").unwrap();
     for (extra, expected) in [
         ("--local-file absent --expected-sha256 bad", "SHA-256"),
         ("--require-unchanged", "Unknown live check option"),
+        (
+            "--exact-roster --require-address dev@east:22",
+            "at least two",
+        ),
+        ("--exact-roster --exact-roster", "Repeated"),
+        ("--require-address --exact-roster", "requires a value"),
         ("--path", "--path requires a value"),
         ("--output-file taken", "already exists"),
         (

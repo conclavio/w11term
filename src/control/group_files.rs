@@ -30,7 +30,7 @@ impl GroupFileCapture {
                 distinct.len() == expected.len()
                     && expected.len() == self.addresses.len()
                     && distinct == self.addresses.iter().collect(),
-                "The checked, shown hosts must match the saved SSH addresses exactly, once each"
+                "The checked, shown hosts must match the required SSH addresses exactly, once each"
             );
         }
         // The first poll submits SFTP jobs. Check the frozen roster before that poll.

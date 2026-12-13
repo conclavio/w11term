@@ -555,7 +555,7 @@ w11term-cli --pid 12345 ssh-group-file-snapshot --window 1 --tab 9 --path /opt/a
 w11term-cli check-ssh-group-files .\ssh-group-files.json --require-path /opt/app --require-address ops@east:22 --require-address ops@west:22 --local-file .\build\app
 ```
 
-Use `--expected-sha256 HEX` or `--local-file PATH` to supply an independent expectation. Without an explicit expectation or baseline, the offline checker uses the recorded digest when present, or requires every readable file to agree. `--require-address` accepts the exact address in a report and can be repeated. `--require-unchanged` also requires a readable first capture for each host and checks it against the latest. `--output-file PATH` writes the verdict to a new JSON file.
+Use `--expected-sha256 HEX` or `--local-file PATH` to supply an independent expectation. Without an explicit expectation or baseline, the offline checker uses the recorded digest when present, or requires every readable file to agree. Repeat `--require-address` to check for specific hosts. Add `--exact-roster` to require exactly those hosts, one pane per address. The live checker verifies this before reading remote files. `--require-unchanged` also requires a readable first capture for each host and checks it against the latest. `--output-file PATH` writes the verdict to a new JSON file.
 
 Use `--baseline prior.json` on either file checker for hosts with intentionally different configurations. Each host must match its own saved file. The live checker requires the exact saved SSH addresses before reading any remote files. [Compare with per-host baselines](CONTROL.md#check-files-against-a-per-host-baseline)
 

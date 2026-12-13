@@ -13,7 +13,8 @@ use w11term::sftp::{
 pub(super) const VERB: &str = "check-ssh-group-files";
 pub(super) const HELP: &str = concat!(
     "w11term-cli check-ssh-group-files REPORT [--expected-sha256 DIGEST | --local-file PATH | --baseline REPORT] ",
-    "[--require-address USER@HOST:PORT]... [--require-path PATH] [--require-unchanged] [--output-file PATH]\n",
+    "[--require-address USER@HOST:PORT]... [--exact-roster] [--require-path PATH] [--require-unchanged] [--output-file PATH]\n",
+    "--exact-roster requires exactly one report row for each named address and no others.\n",
     "Check each host against its saved file, one digest or the other hosts. Reads local files only.\n",
     "Exit 0 for a complete match, 2 for a difference, 1 for invalid or incomplete evidence."
 );
@@ -26,6 +27,7 @@ struct Options<'a> {
     baseline: Option<&'a str>,
     remote: Option<&'a str>,
     required: BTreeSet<&'a str>,
+    exact_roster: bool,
     unchanged: bool,
 }
 
@@ -34,6 +36,11 @@ impl<'a> Options<'a> {
         let mut options = Self::default();
         let mut args = args.iter().map(String::as_str);
         while let Some(flag) = args.next() {
+            if flag == "--exact-roster" {
+                ensure!(!options.exact_roster, "Repeated --exact-roster");
+                options.exact_roster = true;
+                continue;
+            }
             if flag == "--require-unchanged" && !options.unchanged {
                 options.unchanged = true;
                 continue;
@@ -77,7 +84,26 @@ impl<'a> Options<'a> {
                 <= 1,
             "Choose only one of --expected-sha256, --local-file or --baseline"
         );
+        ensure!(
+            !options.exact_roster || options.required.len() >= 2,
+            "--exact-roster requires at least two distinct --require-address values"
+        );
         Ok(options)
+    }
+
+    fn validate_roster(&self, report: &Report) -> Result<()> {
+        if self.exact_roster {
+            let addresses: BTreeSet<_> = report
+                .hosts
+                .iter()
+                .map(|host| host.address.as_str())
+                .collect();
+            ensure!(
+                report.hosts.len() == self.required.len() && addresses == self.required,
+                "The report must contain exactly one host per required SSH address and no other hosts"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -118,6 +144,7 @@ fn write_verdict(
     expectation: Expectation,
     stdout: &mut dyn Write,
 ) -> Result<ExitCode> {
+    options.validate_roster(&report)?;
     let (expected, source, baseline) = match expectation {
         Expectation::Digest(digest, source) => (Some(digest), source, None),
         Expectation::Agreement => (None, "host_agreement", None),
@@ -221,6 +248,10 @@ fn write_verdict(
     });
     if let Some(saved) = baseline {
         result["baseline_completed_at"] = json!(saved.completed_at);
+    }
+    if options.exact_roster {
+        result["exact_roster"] = json!(true);
+        result["required_addresses"] = json!(options.required);
     }
     write_report(stdout, options.output, |output| {
         serde_json::to_writer_pretty(&mut *output, &result)?;

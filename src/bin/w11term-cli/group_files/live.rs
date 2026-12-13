@@ -9,8 +9,8 @@ pub(crate) const CHECK: &str = "check-live-ssh-group-files";
 pub(crate) const CHECK_HELP: &str = concat!(
     "w11term-cli [--pid PID] check-live-ssh-group-files --window ID --tab ID --path /absolute/file ",
     "[--timeout SECONDS] [--expected-sha256 DIGEST | --local-file PATH | --baseline REPORT] ",
-    "[--require-address USER@HOST:PORT]... [--output-file PATH]\n",
-    "Check all shown, checked hosts. A baseline requires the exact saved roster before SFTP reads.\n",
+    "[--require-address USER@HOST:PORT]... [--exact-roster] [--output-file PATH]\n",
+    "Check all shown, checked hosts. --exact-roster or a baseline requires an exact address match before SFTP reads.\n",
     "Exit 0 for a complete match, 2 for a difference, 1 for invalid or incomplete evidence."
 );
 pub(crate) const HELP: &str = concat!(
@@ -103,19 +103,23 @@ async fn check_live(pid: Option<&str>, flags: &[String]) -> Result<ExitCode> {
         .map(std::num::NonZeroU32::get);
     let mut capture = Vec::new();
     let mut criteria = Vec::new();
-    for pair in flags.chunks(2) {
-        let group = match pair[0].as_str() {
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        let group = match flag.as_str() {
+            "--exact-roster" => {
+                criteria.push(flag.clone());
+                continue;
+            }
             "--window" | "--tab" | "--path" | "--timeout" => &mut capture,
             "--expected-sha256" | "--local-file" | "--baseline" | "--require-address"
             | "--output-file" => &mut criteria,
-            _ => bail!("Unknown live check option {}. {CHECK_HELP}", pair[0]),
+            _ => bail!("Unknown live check option {flag}. {CHECK_HELP}"),
         };
-        ensure!(
-            pair.len() == 2 && !pair[1].starts_with("--") && !pair[1].is_empty(),
-            "{} requires a value. {CHECK_HELP}",
-            pair[0]
-        );
-        group.extend_from_slice(pair);
+        let value = flags
+            .next()
+            .filter(|value| !value.starts_with("--") && !value.is_empty())
+            .with_context(|| format!("{flag} requires a value. {CHECK_HELP}"))?;
+        group.extend([flag.clone(), value.clone()]);
     }
     let mut request = parse(capture.into_iter())?;
     let mut options = Options::parse(&criteria)?;
@@ -127,22 +131,32 @@ async fn check_live(pid: Option<&str>, flags: &[String]) -> Result<ExitCode> {
         expected_addresses,
         ..
     } = &mut request
-        && let Expectation::Baseline(saved) = &expected
     {
-        ensure!(
-            saved.remote_path == *path,
-            "The saved report is for a different remote file"
-        );
-        let addresses = saved
-            .hosts
-            .iter()
-            .map(|host| host.address.clone())
-            .collect::<BTreeSet<_>>();
-        ensure!(
-            addresses.len() == saved.hosts.len(),
-            "The saved report repeats an SSH address"
-        );
-        *expected_addresses = Some(addresses.into_iter().collect());
+        if let Expectation::Baseline(saved) = &expected {
+            options.validate_roster(saved)?;
+            ensure!(
+                saved.remote_path == *path,
+                "The saved report is for a different remote file"
+            );
+            let addresses = saved
+                .hosts
+                .iter()
+                .map(|host| host.address.clone())
+                .collect::<BTreeSet<_>>();
+            ensure!(
+                addresses.len() == saved.hosts.len(),
+                "The saved report repeats an SSH address"
+            );
+            *expected_addresses = Some(addresses.into_iter().collect());
+        } else if options.exact_roster {
+            *expected_addresses = Some(
+                options
+                    .required
+                    .iter()
+                    .map(|value| (*value).to_owned())
+                    .collect(),
+            );
+        }
     }
     if let Request::SshGroupFileSnapshot { path, .. } = &request {
         options.remote = Some(path);

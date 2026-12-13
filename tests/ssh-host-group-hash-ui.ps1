@@ -242,8 +242,16 @@ try {
     $errorPath = Join-Path $State 'rejected.txt'
     $arguments = @('--pid', "$($app.Id)") + $check + @('--baseline', ('"' + $baseline + '"'))
     $rejected = Start-Process -FilePath $Cli -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru -RedirectStandardError $errorPath
-    if ($rejected.ExitCode -ne 1 -or ![IO.File]::ReadAllText($errorPath).Contains('match the saved SSH addresses')) {
+    if ($rejected.ExitCode -ne 1 -or ![IO.File]::ReadAllText($errorPath).Contains('match the required SSH addresses')) {
         throw 'A changed roster should stop before any reads'
+    }
+    $eastAddress = "test@127.0.0.1:$($config.East.port)"
+    $westAddress = "test@127.0.0.1:$($config.West.port)"
+    $wrong = @('--exact-roster','--require-address',$eastAddress,'--require-address',"test@127.0.0.1:$($config.North.port)")
+    $arguments = @('--pid', "$($app.Id)") + $check + $wrong
+    $rejected = Start-Process -FilePath $Cli -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru -RedirectStandardError $errorPath
+    if ($rejected.ExitCode -ne 1 -or ![IO.File]::ReadAllText($errorPath).Contains('match the required SSH addresses')) {
+        throw 'An explicit address mismatch should stop before any reads'
     }
     $destination = Join-Path $State 'live comparison.json'
     $save = $capture + @('--output-file', $destination)
@@ -265,8 +273,9 @@ try {
         $paired.expectation_source -ne 'baseline' -or $paired.hosts[0].change_since_baseline -ne 'unchanged') {
         throw 'The pinned two-host baseline should pass'
     }
-    $match = & $Cli --pid $app.Id @check --local-file $east --require-address "test@127.0.0.1:$($config.West.port)" | ConvertFrom-Json
+    $match = & $Cli --pid $app.Id @check --local-file $east --require-address $westAddress --exact-roster --require-address $eastAddress | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $match.status -ne 'passed' -or !$match.complete -or
+        !$match.exact_roster -or $match.required_addresses.Count -ne 2 -or
         $match.expectation_source -ne 'local_file' -or $match.hosts.Count -ne 2 -or
         $match.expected_sha256 -cne $stable -or $match.required_path -ne '/build.bin') {
         throw 'The live build verification did not check both expected binaries'

@@ -1552,6 +1552,10 @@ w11term-cli --pid 12345 check-live-ssh-group-files --window 1 --tab 9 --path /op
 
 `--require-address` checks coverage after capture. Each specified address must be present. The check includes all checked, shown hosts, including additional hosts. The timeout and transfer limits match `ssh-group-file-snapshot`.
 
+Add `--exact-roster` to the example above to allow only East and West. List 2 to 64 distinct `--require-address` values, including each SSH username and port. The GUI checks the selected, visible panes before starting SFTP. A missing host, an extra host or two panes for the same address stops the check with exit 1. Changing the pane order is fine. The CLI checks the returned addresses again. A verdict records `exact_roster` and `required_addresses` when this option is enabled.
+
+The same option works offline with `check-ssh-group-files`. A roster mismatch leaves the verdict file unwritten. If you also give `--baseline`, the saved roster must match the address list too.
+
 The CLI writes a JSON verdict to stdout or a new `--output-file PATH`. A successful check exits 0. A confirmed difference exits 2 even if coverage is incomplete. Incomplete evidence without a confirmed difference exits 1, as do invalid options and capture errors. Check `complete`, `missing_addresses` and the per-host results before treating a failed rollout as fully inventoried. A saved verdict is separate from a snapshot that can be checked again.
 
 ### Check files against a per-host baseline
