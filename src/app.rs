@@ -1423,6 +1423,9 @@ fn bind_tab_action(message: Message, group: Option<TabId>) -> Message {
         Message::Shortcut(Shortcut::MoveTabRight) => group.map_or(Message::ControlIdle, |id| {
             Message::MoveTab(id, Direction::Right)
         }),
+        Message::Shortcut(Shortcut::MoveTabToPosition) => {
+            group.map_or(Message::ControlIdle, Message::ChooseTabPosition)
+        }
         message => message,
     }
 }
@@ -1801,6 +1804,8 @@ pub enum Message {
     ClosedTabWindowFinished(TabId, Arc<()>, bool),
     ReopenClosedPane(Option<TabId>),
     MoveTab(TabId, Direction),
+    ChooseTabPosition(TabId),
+    PlaceTab(w11term::tabs::TabMove),
     SetTabPinned(TabId, bool),
     TabHeaderMenu(TabId, Option<pane_menu::Offer>, String),
     SetTabColor(TabId, Option<TabColor>),
@@ -6695,6 +6700,13 @@ impl Component for TerminalApp {
                 }
             }
             Message::ReopenClosedPane(None) => {}
+            Message::ChooseTabPosition(group) => self.open_tab_positions(group, context),
+            Message::PlaceTab(choice) => {
+                if self.tabs.place_tab(choice) {
+                    self.sync_selection(context);
+                    self.refresh_open_commands();
+                }
+            }
             Message::MoveTab(group, direction) => {
                 if self.tabs.active_group_id() == Some(group)
                     && self.tabs.move_active_tab(direction)
@@ -8461,6 +8473,7 @@ impl Component for TerminalApp {
                 Shortcut::DuplicateTabLayout
                 | Shortcut::DuplicateTabLayoutInNewWindow
                 | Shortcut::RenameTab
+                | Shortcut::MoveTabToPosition
                 | Shortcut::MoveTabLeft
                 | Shortcut::MoveTabRight => {
                     self.update(

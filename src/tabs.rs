@@ -7,6 +7,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub type TabId = u64;
 
+/// A specific move offered by the position picker. Check both ends before
+/// committing since another client can rearrange tabs while it is open.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TabMove {
+    source: TabId,
+    target: TabId,
+    pinned: bool,
+    pub from: usize,
+    pub to: usize,
+}
+
 /// The divider removed when closing one leaf of a split.
 #[derive(Debug)]
 pub struct ClosedPaneLocation {
@@ -1122,6 +1133,53 @@ impl<T> Tabs<T> {
         true
     }
 
+    pub fn can_reposition(&self, id: TabId) -> bool {
+        self.groups.iter().find(|g| g.id == id).is_some_and(|g| {
+            let boundary = self.pinned_group_count();
+            if g.pinned {
+                boundary > 1
+            } else {
+                self.groups.len() - boundary > 1
+            }
+        })
+    }
+
+    pub fn tab_positions(&self, source: TabId) -> Vec<TabMove> {
+        let Some(from) = self.groups.iter().position(|g| g.id == source) else {
+            return Vec::new();
+        };
+        let pinned = self.groups[from].pinned;
+        self.groups
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.pinned == pinned)
+            .map(|(to, g)| TabMove {
+                source,
+                target: g.id,
+                pinned,
+                from,
+                to,
+            })
+            .collect()
+    }
+
+    pub fn place_tab(&mut self, choice: TabMove) -> bool {
+        let matches = |index, id| {
+            self.groups
+                .get(index)
+                .is_some_and(|g: &Group| g.id == id && g.pinned == choice.pinned)
+        };
+        if choice.from == choice.to
+            || !matches(choice.from, choice.source)
+            || !matches(choice.to, choice.target)
+        {
+            return false;
+        }
+        let tab = self.groups.remove(choice.from);
+        self.groups.insert(choice.to, tab);
+        true
+    }
+
     fn active_tab_move(&self, direction: Direction) -> Option<(usize, usize)> {
         let index = self.active_index()?;
         let neighbor = match direction {
@@ -1148,6 +1206,46 @@ impl<T> Tabs<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_tab_positions_preserve_the_active_split_and_refuse_stale_targets() {
+        let mut tabs = Tabs::default();
+        let pinned = tabs.insert("Pin");
+        let a = tabs.insert("SSH");
+        let split = tabs.split(a, "PowerShell", Axis::Columns).unwrap();
+        let b = tabs.insert("Logs");
+        let c = tabs.insert("Settings");
+        tabs.set_group_pinned(pinned, true);
+        tabs.select(split);
+        tabs.set_zoom(split, true);
+        assert!(!tabs.can_reposition(pinned));
+        assert!(tabs.can_reposition(a));
+        let positions = tabs.tab_positions(c);
+        assert_eq!(
+            positions.iter().map(|choice| choice.to).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        let stale = tabs.tab_positions(b)[0];
+        assert!(tabs.place_tab(positions[0]));
+        assert!(!tabs.place_tab(stale));
+        assert_eq!(tabs.active_id(), Some(split));
+        assert!(tabs.zoomed());
+        assert_eq!(tabs.group_at(1), Some(c));
+        let last = tabs.tab_positions(c)[2];
+        assert!(tabs.place_tab(last));
+        assert_eq!(tabs.group_at(3), Some(c));
+        let replaced = tabs.tab_positions(c)[1];
+        let removed = tabs.tab_positions(c)[0];
+        tabs.remove_group(b);
+        tabs.insert("New");
+        assert!(!tabs.place_tab(replaced));
+        assert!(!tabs.place_tab(removed));
+        tabs.set_group_pinned(a, true);
+        let pinned_move = tabs.tab_positions(a)[0];
+        assert!(tabs.place_tab(pinned_move));
+        assert_eq!(tabs.group_at(0), Some(a));
+        assert_eq!(tabs.group_focus(a), Some(split));
+    }
 
     #[test]
     fn tab_color_override_follows_the_group_and_its_layout_recipe() {

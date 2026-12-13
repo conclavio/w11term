@@ -113,6 +113,13 @@ impl TerminalApp {
             items.push(MenuItem::item("attention", SHOW_ALERTS));
             items.push(MenuItem::separator("close-separator"));
         }
+        let action = KeyAction::MoveTabToPosition;
+        items.push(self.binding_menu_enabled(
+            "tab-position",
+            action.binding().label,
+            action,
+            self.tabs.can_reposition(group),
+        ));
         items.push(command_menu_item("close", CLOSE, !pinned));
         items.extend(
             Scope::ALL
@@ -135,6 +142,10 @@ impl TerminalApp {
         let Some(entry) = tab_title::switcher_leaf(&self.tabs.headers(), group) else {
             return;
         };
+        if label.split("    ").next() == Some(KeyAction::MoveTabToPosition.binding().label) {
+            self.open_tab_positions(group, context);
+            return;
+        }
         if label == CLOSE {
             self.close_user_tab(entry, context);
             return;

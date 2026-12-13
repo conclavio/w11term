@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+. (Join-Path $PSScriptRoot 'support/tab-context.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"ssh_health_width":1100,"shortcuts":{"focus_mode":"F14","select_tab_1":"F8","command_palette":"F7","toggle_tab_sidebar":"F15","narrow_tab_sidebar":"F16","widen_tab_sidebar":"F17","reset_tab_sidebar_width":"F18"}}')
@@ -186,6 +187,19 @@ try {
             (Find-Element 'New tab' $button -Visible) -and (Find-Element 'Tab menu' $button -Visible)
     }
     Wait-Focus $ssh
+    $moveLabel = 'Move tab to position' + [char]0x2026
+    $firstLocal = "Sidebar tab 1 $([char]0xb7) $localName"
+    foreach ($move in @(@($localRow,1,'Before',$firstLocal),@($firstLocal,2,'After',$localRow))) {
+        Invoke-Button (Open-Context $move[0] $moveLabel -SidebarButton)
+        $null = Wait-PickerEditor 'Move tab to position' 'reorder the background PowerShell tab'
+        $label = "Tab $($move[1]) $([char]0xb7) $($move[2]) $remoteName"
+        Invoke-Button (Wait-Until "choose $label" { Find-Element $label $button })
+        $null = Wait-Until 'the background tab moved without selecting it' {
+            $row = Find-Element $move[3] $button -Visible
+            $row -and $row.Current.ItemStatus -ne 'Selected' -and !(Find-Element $localName $tab)
+        }
+        Wait-Focus $ssh
+    }
     Invoke-Button (Find-Element $localRow $button -Visible)
     Wait-Focus $localPane
     $null = Wait-Until 'the title bar follows the selected PowerShell tab' {

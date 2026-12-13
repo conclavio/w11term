@@ -94,6 +94,7 @@ pub enum Action {
     PreviousTab,
     MoveTabLeft,
     MoveTabRight,
+    MoveTabToPosition,
     NewTab,
     DuplicateTabLayout,
     DuplicateTabLayoutInNewWindow,
@@ -555,6 +556,13 @@ pub const BINDINGS: &[Binding] = &[
         CTRL_SHIFT,
     ),
     Binding::new(MoveTabLeft, "move_tab_left", "Move tab left", 0, Mods::NONE),
+    Binding::new(
+        MoveTabToPosition,
+        "move_tab_to_position",
+        "Move tab to position…",
+        0,
+        Mods::NONE,
+    ),
     Binding::new(
         MoveTabRight,
         "move_tab_right",

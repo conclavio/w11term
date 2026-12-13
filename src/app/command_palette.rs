@@ -11,6 +11,7 @@ pub(super) mod drop_down;
 mod highlight;
 mod pins;
 mod recent;
+pub(super) mod tab_position;
 pub(super) mod title_bar;
 pub(super) use pins::PinnedActions;
 pub(super) use recent::RecentActions;
@@ -55,6 +56,7 @@ pub(super) enum Search {
     Window,
     DropDownHeight,
     TitleBar,
+    TabPosition(TabId),
     Tabs,
     Windows,
     Workspaces,
@@ -133,6 +135,7 @@ impl Search {
             Self::Window => "Search commands",
             Self::DropDownHeight => "Drop-down height",
             Self::TitleBar => "Tab width and title bar",
+            Self::TabPosition(_) => "Move tab to position",
             Self::Tabs => "Search tabs",
             Self::Windows => "Search windows",
             Self::Workspaces => "Search workspaces",
@@ -187,6 +190,7 @@ impl Search {
         match self {
             Self::DropDownHeight => "Enter a whole percentage from 25 to 90.",
             Self::TitleBar => "No matching title bar settings",
+            Self::TabPosition(_) => "No matching position in this tab’s pinned or unpinned section",
             Self::SavedCommands(_) if query.trim().is_empty() => "Add saved commands in Settings.",
             Self::SavedCommands(_) => "No matching saved commands",
             Self::GroupRecent(_) if query.is_empty() => {
@@ -294,6 +298,7 @@ pub enum CommandId {
     ChooseDropDownHeight,
     ChooseTitleBar,
     SetTabPlacement(usize),
+    PlaceTab(w11term::tabs::TabMove),
     SetTabWidth(usize),
     SetTabNumbers(usize),
     SetToolbarMode(usize),
@@ -1619,6 +1624,12 @@ impl TerminalApp {
                             live.is_some_and(LiveTab::find_available)
                         }
                         Shortcut::NextTab | Shortcut::PreviousTab => tab_count > 1,
+                        Shortcut::MoveTabToPosition => {
+                            self.tabs
+                                .active_group_id()
+                                .is_some_and(|group| self.tabs.can_reposition(group))
+                                && self.can_open_window_dialog()
+                        }
                         Shortcut::Select(index) => index < tab_count,
                         _ => false,
                     };
@@ -1728,6 +1739,7 @@ impl TerminalApp {
                 Shortcut::DuplicateTabLayout
                 | Shortcut::DuplicateTabLayoutInNewWindow
                 | Shortcut::RenameTab
+                | Shortcut::MoveTabToPosition
                 | Shortcut::MoveTabLeft
                 | Shortcut::MoveTabRight => {
                     // A click queued on this row must keep its original tab even
@@ -1958,6 +1970,7 @@ impl TerminalApp {
             CommandId::ChooseDropDownHeight => return self.open_drop_down_height(ctx),
             CommandId::ChooseTitleBar => return self.open_title_bar_picker(ctx),
             CommandId::SetTabPlacement(index) => Message::TabPlacement(Some(index)),
+            CommandId::PlaceTab(choice) => Message::PlaceTab(choice),
             CommandId::SetTabWidth(index) => Message::TabWidth(Some(index)),
             CommandId::SetTabNumbers(index) => Message::TabNumbers(Some(index)),
             CommandId::SetToolbarMode(index) => Message::ToolbarMode(Some(index)),
@@ -3046,6 +3059,7 @@ pub(super) fn view(
                 .placeholder_text(match mode {
                     Search::DropDownHeight => "Choose a height or enter 25–90%",
                     Search::TitleBar => "Search tab width, placement, numbers or title bar tools",
+                    Search::TabPosition(_) => "Tab number, title, first or last",
                     Search::Profiles(
                         ProfileDestination::Tab | ProfileDestination::Split { .. },
                     ) => login_hint
@@ -3071,6 +3085,7 @@ pub(super) fn view(
                     Search::Windows => "Close window search",
                     Search::DropDownHeight => "Cancel drop-down height",
                     Search::TitleBar => "Cancel title bar settings",
+                    Search::TabPosition(_) => "Cancel tab move",
                     Search::Workspaces => "Close workspace search",
                     Search::CommandHistory => "Close command history search",
                     Search::RunningCommands
@@ -3121,7 +3136,7 @@ pub(super) fn view(
                 ),
         ));
     let pattern = match mode {
-        Search::Window | Search::TitleBar | Search::SavedCommands(_) => {
+        Search::Window | Search::TitleBar | Search::TabPosition(_) | Search::SavedCommands(_) => {
             Some(query::Query::new(query))
         }
         Search::Profiles(_)

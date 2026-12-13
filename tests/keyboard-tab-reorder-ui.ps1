@@ -6,6 +6,7 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $keymap = @{ shortcuts = @{
     command_palette='F7'; focus_left='F4'; focus_right='F12'; move_tab_left='F6'; move_tab_right='F10'
+    move_tab_to_position='F13'
     close_tab='F2'; close_pane='F1'
     select_tab_1='F8'; select_tab_2='F9'
 } }
@@ -69,6 +70,34 @@ try {
     Wait-Strip 'Palette PowerShell' 'Settings' 'Palette PowerShell'
     Wait-Focus $localPane
     if ((Shell-Witness 'moved') -cne $shellPid) { throw 'Reordering replaced the PowerShell process' }
+    $position = 'Move tab to position'
+    $dot = " $([char]0xb7) "
+    Press-Key 0x7c
+    $field = Wait-PickerEditor $position 'F13 opens the position picker'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('0')
+    $null = Wait-Until 'an invalid position offers no move' {
+        !(Find-Element ("Tab 2" + $dot + 'After Settings') $button)
+    }
+    Press-Key 27
+    $null = Wait-Until 'Escape cancels the move' { !(Find-Element $position) }
+    Wait-Strip 'Palette PowerShell' 'Settings' 'Palette PowerShell'
+    Run-Palette ($position + [char]0x2026 + '    F13')
+    $field = Wait-PickerEditor $position 'move the split past Settings'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('last')
+    $null = Wait-Until 'last matches the absolute second position' {
+        (Find-Element ("Tab 2" + $dot + 'After Settings') $button) -and
+            !(Find-Element ("Tab 1" + $dot + 'Palette PowerShell    Current') $button)
+    }
+    Press-Key 13
+    Wait-Strip 'Settings' 'Palette PowerShell' 'Palette PowerShell'
+    Wait-Focus $localPane
+    Press-Key 0x7c
+    $field = Wait-PickerEditor $position 'move the split back with its absolute position'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('1')
+    Invoke-Button (Wait-Until 'the first slot precedes Settings' { Find-Element ("Tab 1" + $dot + 'Before Settings') $button })
+    Wait-Strip 'Palette PowerShell' 'Settings' 'Palette PowerShell'
+    Wait-Focus $localPane
+    if ((Shell-Witness 'position') -cne $shellPid) { throw 'The position picker replaced the PowerShell process' }
     $field = Open-Palette 'Move tab left'
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Move tab left')
     $null = Wait-Until 'left edge action disabled in the palette' {
@@ -114,6 +143,7 @@ try {
     Wait-Strip 'Pinned: palette-ssh' 'Settings' 'Pinned: palette-ssh'
     Wait-Focus $ssh
     Press-Key 0x79 # F10 cannot move the pin into unpinned tabs
+    Press-Key 0x7c # no other pinned position is available
     Press-Key 0x71 # F2 cannot close the pinned tab
     Type-Text ';while-pinned'
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','12',';while-pinned')

@@ -1444,6 +1444,12 @@ impl TerminalApp {
         self.start_picker(Mode::Commands(Search::TitleBar), ctx);
     }
 
+    pub(super) fn open_tab_positions(&mut self, group: TabId, ctx: &ComponentContext<Self>) {
+        if self.tabs.can_reposition(group) && self.can_open_window_dialog() {
+            self.start_picker(Mode::Commands(Search::TabPosition(group)), ctx);
+        }
+    }
+
     pub(super) fn open_closed_tab_search(&mut self, ctx: &ComponentContext<Self>) {
         self.start_picker(Mode::Commands(command_palette::Search::ClosedTabs), ctx);
     }
@@ -1954,6 +1960,17 @@ impl TerminalApp {
                     });
             }
             Mode::Commands(command_palette::Search::Windows) => self.window_search_rows(query),
+            Mode::Commands(Search::TabPosition(source)) => {
+                let titles = self
+                    .appearance
+                    .read()
+                    .unwrap()
+                    .interaction
+                    .application_tab_titles;
+                command_palette::tab_position::rows(&self.tabs, source, query, |id| {
+                    self.tab_label(id, titles).into_owned()
+                })
+            }
             Mode::Commands(Search::TitleBar) => {
                 let appearance = self.appearance.read().unwrap();
                 command_palette::title_bar::rows(query, &appearance.interaction)
@@ -2555,6 +2572,7 @@ impl TerminalApp {
                 })
             });
         let selected = selected_tab
+            .or_else(|| commands.rows.iter().position(|row| matches!(row.id, command_palette::CommandId::PlaceTab(choice) if choice.from == choice.to)))
             .or_else(|| matches.iter().position(|row| Some(row.pane) == active))
             .unwrap_or(0);
         let launch = Arc::new(());
