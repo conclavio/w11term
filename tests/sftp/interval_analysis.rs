@@ -1,0 +1,79 @@
+use super::*;
+
+#[test]
+#[ignore = "reviews an offline Health interval and its filtered comparison with a loopback provider"]
+fn native_health_interval_review_freezes_only_the_chosen_measurements() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path();
+    fs::write(dir.join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    let times = ["2026-01-01T00:07:30Z", "2026-01-01T00:07:40Z"];
+    let buckets: Vec<_> = (0..24)
+        .map(|i| {
+            let sample = match i {
+                21 => Some((times[0], 0)),
+                23 => Some((times[1], 85)),
+                _ => None,
+            };
+            json!({
+                "seconds_before_latest_interval": (23 - i) * 5,
+                "last_sampled_at": sample.map(|(time, _)| time),
+                "peaks": sample.map(|(_, cpu)| json!({
+                    "cpu": {"total_percent":cpu, "logical_cpus":[]},
+                    "memory": {"ram_used_percent":65},
+                    "pressure": {"window_seconds":10},
+                    "network": {"interfaces":[{
+                        "name":"private0", "ifindex":2,
+                        "receive_bytes_per_second":1024, "transmit_bytes_per_second":0
+                    }]},
+                    "block_io": {"devices":[]}
+                }))
+            })
+        })
+        .collect();
+    let history = json!({
+        "kind":"w11term-ssh-health-history","schema_version":1,
+        "endpoint":{"host":"private-machine.test","user":"private-user","port":2345},
+        "sampled_at":times[1], "stale":true,"bucket_seconds":5,"buckets":buckets,
+    });
+    fs::write(
+        dir.join("private-health.json"),
+        serde_json::to_vec(&history).unwrap(),
+    )
+    .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    fs::write(
+        dir.join("port"),
+        listener.local_addr().unwrap().port().to_string(),
+    )
+    .unwrap();
+    let approval = dir.join("approved");
+    let server = std::thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        assert!(approval.is_file(), "Request reached provider before review");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (method, _, body) = receive(&mut client);
+        assert_eq!(method, "POST /api/v1/chat/completions HTTP/1.1");
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        let messages = request["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        let task = messages[0]["content"].as_str().unwrap();
+        assert!(task.contains("Individual peaks") && task.contains("pinned baseline"));
+        let evidence = messages[1]["content"].as_str().unwrap();
+        assert!(evidence.contains("Change +85 pp") && evidence.contains("Changes only"));
+        assert!(evidence.contains("Coverage warning") && evidence.contains("10 s before latest"));
+        for hidden in ["private", "RAM used", "Interface", "2026-01", "2345"] {
+            assert!(!evidence.contains(hidden), "{evidence}");
+        }
+        assert_eq!(
+            messages[2],
+            json!({"role":"user","content":"What else should I measure?"})
+        );
+        let reply =
+            json!({"choices":[{"message":{"content":"Interval comparison received"}}]}).to_string();
+        write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+    });
+    super::super::drive_gui("health-interval-analysis-ui.ps1", dir);
+    server.join().unwrap();
+}

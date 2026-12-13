@@ -324,8 +324,8 @@ fn chart_rows<T: 'static>(rows: Arc<[T]>, view: impl Fn(&T) -> View + 'static) -
         .into()
 }
 
-#[derive(Clone, Copy)]
-pub(in crate::app::health) struct Inspection {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Inspection {
     selected: usize,
     baseline: Option<usize>,
     changes_only: bool,
@@ -670,6 +670,31 @@ impl TerminalApp {
             && index < SLOTS
         {
             inspection.selected = index;
+        }
+    }
+
+    pub(in crate::app::health) fn review_saved_health_interval(
+        &mut self,
+        expected: &Arc<()>,
+        offered: Inspection,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.health.open
+            && let Some(saved::ViewState::History(State::Ready {
+                visit,
+                loaded,
+                expanded,
+                inspection,
+                baseline_picker: None,
+                ..
+            })) = &self.health.saved
+            && Arc::ptr_eq(visit, expected)
+            && expanded[0]
+            && *inspection == offered
+            && let Some(text) =
+                interval::review_evidence(&loaded.doc.window, *inspection, loaded.doc.stale)
+        {
+            self.review_health_interval_with_openrouter(text, ctx);
         }
     }
 

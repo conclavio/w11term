@@ -110,6 +110,7 @@ pub enum Action {
     OpenOomBundleJournal(Arc<()>, Option<std::num::NonZeroUsize>),
     OomComparison(oom_comparison::Action),
     SavedHistoryInterval(Arc<()>, usize),
+    ReviewSavedHistoryInterval(Arc<()>, resource_history::saved_view::Inspection),
     SavedIntervalLogs(resource_history::saved_view::LogRequest),
     SavedLogLoaded(
         Arc<()>,
@@ -1096,6 +1097,9 @@ impl TerminalApp {
             Action::OomComparison(action) => self.oom_comparison_action(action, ctx),
             Action::SavedHistoryInterval(visit, interval) => {
                 self.select_saved_health_interval(&visit, interval)
+            }
+            Action::ReviewSavedHistoryInterval(visit, inspection) => {
+                self.review_saved_health_interval(&visit, inspection, ctx)
             }
             Action::SavedIntervalLogs(request) => self.open_health_interval_logs(request),
             Action::SavedLogLoaded(ticket, result) => {

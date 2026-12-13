@@ -511,6 +511,14 @@ impl TerminalApp {
         self.show_openrouter(Task::WatchComparison, Evidence::Text(evidence), ctx);
     }
 
+    pub(super) fn review_health_interval_with_openrouter(
+        &mut self,
+        evidence: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.show_openrouter(Task::HealthInterval, Evidence::Text(evidence), ctx);
+    }
+
     fn show_openrouter(
         &mut self,
         task: Task,
@@ -1529,6 +1537,7 @@ impl PageState {
                         Task::PacketComparison => "Review packet capture changes",
                         Task::LogComparison => "Review SSH log changes",
                         Task::WatchComparison => "Review SSH Health watch changes",
+                        Task::HealthInterval => "Review SSH Health interval readings",
                     },
                 ),
                 KeyedView::new(

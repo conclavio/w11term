@@ -2,8 +2,10 @@ use super::*;
 
 mod compare;
 mod markdown;
+mod review;
 use compare::Readings;
 pub(super) use markdown::Report;
+pub(super) use review::review_evidence;
 
 const SELECTOR: &str = "SSH Health history interval";
 
@@ -70,6 +72,12 @@ pub(super) fn view(
         },
     );
     let interval_visit = visit.clone();
+    let review_visit = visit.clone();
+    let review_label = if baseline.is_some() {
+        "Review interval comparison with OpenRouter…"
+    } else {
+        "Review interval with OpenRouter…"
+    };
     let selector = ComboBox::new()
         .automation_name(SELECTOR)
         .horizontal_alignment(HorizontalAlignment::Stretch)
@@ -82,12 +90,37 @@ pub(super) fn view(
         }));
     StackPanel::new().spacing(5.0).children((
         Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .columns([
+                GridLength::STAR,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+            ])
             .column_spacing(5.0)
             .children((
                 selector,
                 peaks::button(peaks, visit, ctx),
                 baseline_button(baseline.is_some(), current.is_some(), visit, ctx),
+                title_tools::button(review_label)
+                    .grid_column(3)
+                    .width(32.0)
+                    .height(32.0)
+                    .is_enabled(export_idle && current.is_some())
+                    .on_click(ctx.callback(move |_| {
+                        Message::Health(Action::ReviewSavedHistoryInterval(
+                            review_visit.clone(),
+                            inspection,
+                        ))
+                    }))
+                    .content(
+                        FontIcon::new()
+                            .glyph("\u{e8f2}")
+                            .tooltip_with(title_tools::below(if current.is_none() {
+                                "Select an interval with readings first"
+                            } else {
+                                review_label
+                            })),
+                    ),
             )),
         timeline::view(window, inspection, visit, ctx),
         baseline.map_or_else(View::empty, |_| {
