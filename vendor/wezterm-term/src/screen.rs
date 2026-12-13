@@ -122,6 +122,7 @@ enum ReflowAnchor {
     Start(usize),
     End(usize),
     Bookmark,
+    Viewport,
     Cursor,
 }
 
@@ -435,6 +436,7 @@ impl Screen {
         cursor_x: usize,
         cursor_y: PhysRowIndex,
         seqno: SequenceNo,
+        viewport: &mut Option<StableRowIndex>,
     ) -> (usize, PhysRowIndex) {
         let mut rewrapped = VecDeque::new();
         let capacity = physical_rows + self.scrollback_size();
@@ -455,6 +457,18 @@ impl Screen {
                         outputs.push((row, ReflowAnchor::End(index), col));
                     }
                 }
+            }
+        }
+        if let Some(stable) = viewport.take() {
+            if let Some(phys) = self.stable_row_to_phys(stable) {
+                // A bookmark can point into a soft wrap. Keep that cell
+                // at the top even if its physical row splits again.
+                let col = self
+                    .scrollback_bookmarks
+                    .iter()
+                    .find(|&&(row, _)| row == stable)
+                    .map_or(0, |&(_, col)| col);
+                outputs.push((phys, ReflowAnchor::Viewport, col));
             }
         }
         for (row, col) in std::mem::take(&mut self.scrollback_bookmarks) {
@@ -512,6 +526,7 @@ impl Screen {
                     match anchor {
                         Some(ReflowAnchor::Start(index)) => remapped[index].0 = Some((stable, col)),
                         Some(ReflowAnchor::End(index)) => remapped[index].1 = Some((stable, col)),
+                        Some(ReflowAnchor::Viewport) => *viewport = Some(stable),
                         Some(ReflowAnchor::Bookmark) => {
                             self.scrollback_bookmarks.push((stable, col))
                         }
@@ -634,6 +649,7 @@ impl Screen {
                                 remapped[index].0 = Some((row, col))
                             }
                             Some(ReflowAnchor::End(index)) => remapped[index].1 = Some((row, col)),
+                            Some(ReflowAnchor::Viewport) => *viewport = Some(row),
                             Some(ReflowAnchor::Bookmark) => {
                                 self.scrollback_bookmarks.push((row, col))
                             }
@@ -693,6 +709,17 @@ impl Screen {
         seqno: SequenceNo,
         is_conpty: bool,
     ) -> CursorPosition {
+        self.resize_with_viewport(size, cursor, seqno, is_conpty, &mut None)
+    }
+
+    pub(crate) fn resize_with_viewport(
+        &mut self,
+        size: TerminalSize,
+        cursor: CursorPosition,
+        seqno: SequenceNo,
+        is_conpty: bool,
+        viewport: &mut Option<StableRowIndex>,
+    ) -> CursorPosition {
         let physical_rows = size.rows.max(1);
         let physical_cols = size.cols.max(1);
 
@@ -745,7 +772,14 @@ impl Screen {
             // screen (hence the check for allow_scrollback), to avoid
             // conflicting screen updates with full screen apps.
             if self.allow_scrollback {
-                self.rewrap_lines(physical_cols, physical_rows, cursor.x, cursor_phys, seqno)
+                self.rewrap_lines(
+                    physical_cols,
+                    physical_rows,
+                    cursor.x,
+                    cursor_phys,
+                    seqno,
+                    viewport,
+                )
             } else {
                 for line in &mut self.lines {
                     if physical_cols < self.physical_cols {

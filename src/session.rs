@@ -2430,10 +2430,23 @@ fn resize_model(
     size: TerminalSize,
     scroll_offset: &mut usize,
 ) {
-    terminal.resize(size);
+    // Zooming a hidden pane resizes it immediately after a bookmark jump.
+    // A fixed distance from the bottom would move the selected line.
+    let mut top = (*scroll_offset != 0 && !terminal.is_alt_screen_active()).then(|| {
+        terminal
+            .screen()
+            .visible_row_to_stable_row(0)
+            .saturating_sub_unsigned(*scroll_offset)
+    });
+    terminal.resize_with_viewport(size, &mut top);
     terminal.notify_running_shell_output();
     if !terminal.is_alt_screen_active() {
-        *scroll_offset = (*scroll_offset).min(crate::search::max_offset(terminal));
+        let live = terminal.screen().visible_row_to_stable_row(0);
+        *scroll_offset = top
+            .map_or(*scroll_offset, |row| {
+                live.saturating_sub(row).max(0) as usize
+            })
+            .min(crate::search::max_offset(terminal));
     }
 }
 

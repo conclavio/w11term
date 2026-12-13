@@ -13,6 +13,63 @@ fn size() -> TerminalSize {
     }
 }
 
+#[test]
+fn resizing_scrolled_history_keeps_the_marked_cell_and_live_output_at_their_own_anchors() {
+    let (writer, _) = mpsc::unbounded_channel();
+    let mut terminal = crate::terminal::create(size(), writer);
+    terminal.advance_bytes("before\r\nabcdefghijMARK\r\nlong line below the mark\r\none\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix");
+    assert!(terminal.screen_mut().toggle_scrollback_bookmark(1, 10));
+    let mut offset = crate::search::max_offset(&terminal) - 1;
+    for (cols, rows) in [(32, 5), (8, 3), (32, 4)] {
+        resize_model(
+            &mut terminal,
+            TerminalSize {
+                cols,
+                rows,
+                ..size()
+            },
+            &mut offset,
+        );
+        let frame = Snapshot::capture(&terminal, None, 1, offset, String::new(), 0);
+        assert!(frame.rows[0].as_str().contains("MARK"));
+        assert_eq!(
+            frame.scrollback_bookmarks.as_ref(),
+            &[frame.first_stable_row]
+        );
+    }
+    offset = 0;
+    resize_model(&mut terminal, size(), &mut offset);
+    assert_eq!(offset, 0);
+    let live = Snapshot::capture(&terminal, None, 1, offset, String::new(), 0);
+    assert!(live.rows.last().unwrap().as_str().contains("six"));
+}
+
+#[test]
+fn reflow_keeps_an_unmarked_top_row_and_clamps_when_history_is_evicted() {
+    let (writer, _) = mpsc::unbounded_channel();
+    let mut terminal = crate::terminal::create_with_profile(
+        size(),
+        writer,
+        8u32.try_into().unwrap(),
+        Default::default(),
+    );
+    terminal.advance_bytes("start\r\nanchor\r\n123456789012345678901234\r\nA\r\nB\r\nC\r\nD");
+    let mut offset = crate::search::max_offset(&terminal) - 1;
+    resize_model(
+        &mut terminal,
+        TerminalSize { cols: 8, ..size() },
+        &mut offset,
+    );
+    let frame = Snapshot::capture(&terminal, None, 1, offset, String::new(), 0);
+    assert_eq!(frame.rows[0].as_str().trim_end(), "anchor");
+    resize_model(
+        &mut terminal,
+        TerminalSize { cols: 2, ..size() },
+        &mut offset,
+    );
+    assert_eq!(offset, crate::search::max_offset(&terminal));
+}
+
 #[tokio::test(start_paused = true)]
 async fn clear_scrollback_keeps_live_rows_cursor_commands_and_recomputes_dirty_find() {
     with_demo(size(), async |input, frames| {

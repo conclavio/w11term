@@ -291,8 +291,11 @@ impl ScreenOrAlt {
         cursor_alt: CursorPosition,
         seqno: SequenceNo,
         is_conpty: bool,
+        viewport: &mut Option<StableRowIndex>,
     ) -> (CursorPosition, CursorPosition) {
-        let cursor_main = self.screen.resize(size, cursor_main, seqno, is_conpty);
+        let cursor_main =
+            self.screen
+                .resize_with_viewport(size, cursor_main, seqno, is_conpty, viewport);
         let cursor_alt = self.alt_screen.resize(size, cursor_alt, seqno, is_conpty);
         (cursor_main, cursor_alt)
     }
@@ -1724,6 +1727,16 @@ impl TerminalState {
     /// We need to resize both the primary and alt screens, adjusting
     /// the cursor positions of both accordingly.
     pub fn resize(&mut self, size: TerminalSize) {
+        self.resize_with_viewport(size, &mut None);
+    }
+
+    /// Map an optional primary-screen viewport row through the same reflow as
+    /// the cursor and scrollback marks. The caller clamps to retained history.
+    pub fn resize_with_viewport(
+        &mut self,
+        size: TerminalSize,
+        viewport: &mut Option<StableRowIndex>,
+    ) {
         let previous = self
             .report_text_area_resize
             .then(|| self.text_area_dimensions());
@@ -1756,6 +1769,7 @@ impl TerminalState {
             cursor_alt,
             self.seqno,
             self.enable_conpty_quirks,
+            viewport,
         );
         self.top_and_bottom_margins = 0..size.rows as i64;
         self.left_and_right_margins = 0..size.cols;
