@@ -115,14 +115,23 @@ impl TerminalApp {
         }
         let query = tab.find.query.clone();
         let options = tab.find.options();
-        let selected = tab
+        let (newest_first, selected) = tab
             .session
             .frames
             .load()
             .search
             .as_ref()
             .filter(|result| tab.find.matches(result))
-            .and_then(|result| result.selected);
+            .map_or((false, None), |result| {
+                let selected = result.selected.map(|index| {
+                    if result.newest_window {
+                        result.total - 1 - index
+                    } else {
+                        index
+                    }
+                });
+                (result.newest_window, selected)
+            });
         self.start_picker(Mode::Text, ctx);
         let Some(picker) = self.picker.as_mut() else {
             return;
@@ -130,6 +139,7 @@ impl TerminalApp {
         picker.text.scope = Scope::Pane;
         picker.text.pane_origin = Some(origin);
         picker.text.options = options;
+        picker.text.newest_first = newest_first;
         self.edit_text_query(query, ctx);
         let state = &mut self.picker.as_mut().unwrap().text;
         state.initial_match = selected;

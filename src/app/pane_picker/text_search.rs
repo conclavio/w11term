@@ -151,6 +151,7 @@ pub enum Action {
     ),
     Option(u64, FindOption, bool),
     Scope(u64, Scope),
+    Order(u64, bool),
     Start(u64),
     Ready(u64, Report),
     Stepped(u64, u64, usize, Option<Vec<(String, PaneSearchAnchor)>>),
@@ -407,6 +408,8 @@ pub(super) struct Results {
     scope: Scope,
     pane_origin: Option<clipboard_paste::Origin>,
     initial_match: Option<usize>,
+    newest_first: bool,
+    reopen_list: Option<u64>,
     range: Option<SearchRange>,
     pub(super) seeded: bool,
     pub(super) rows: Vec<Row>,
@@ -430,6 +433,8 @@ impl Default for Results {
             scope: Scope::default(),
             pane_origin: None,
             initial_match: None,
+            newest_first: false,
+            reopen_list: None,
             range: None,
             seeded: false,
             rows: vec![],
@@ -511,10 +516,16 @@ impl Results {
             .as_ref()
             .filter(|_| !self.revealing)
             .map(|list| list.status(self.scope == Scope::Pane));
-        let status = current.as_ref().unwrap_or(&self.status);
+        let mut status = current.unwrap_or_else(|| self.status.clone());
+        if self.newest_first {
+            if !status.is_empty() {
+                status.push_str(" · ");
+            }
+            status.push_str("Newest first");
+        }
         match self.copy_notice {
             Some(notice) => format!("{notice} · {status}"),
-            None => status.clone(),
+            None => status,
         }
     }
 }
@@ -546,7 +557,7 @@ impl Picker {
             .and_then(text_size::Monitor::current)
             .unwrap_or(1.0);
         let width = app.width.min(812.0);
-        (width < 185.0 + 410.0 * scale, width < 68.0 + 340.0 * scale)
+        (width < 221.0 + 410.0 * scale, width < 68.0 + 340.0 * scale)
     }
 
     pub(super) fn text_page_size(app: &TerminalApp) -> usize {
@@ -657,6 +668,28 @@ impl Picker {
                     })
             }))
             .tooltip_with(title_tools::below("Change search scope · F7"));
+        let newest = self.text.newest_first;
+        let change_order = if newest {
+            "Show oldest matches first"
+        } else {
+            "Show newest matches first"
+        };
+        let scope = Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(4.0)
+            .children((
+                scope,
+                title_tools::button(change_order)
+                    .grid_column(1)
+                    .width(32.0)
+                    .height(32.0)
+                    .is_enabled(!self.text.revealing)
+                    .on_click(
+                        ctx.callback(move |_| Message::PaneText(Action::Order(instance, !newest))),
+                    )
+                    .content(FontIcon::new().glyph(if newest { "\u{e74a}" } else { "\u{e74b}" }))
+                    .tooltip_with(title_tools::below(format!("{change_order} · F8"))),
+            ));
         let (stacked, wrap_flags) = Self::text_option_rows(app);
         let flags = Grid::new()
             .grid_column(i32::from(!stacked))
@@ -942,6 +975,15 @@ impl TerminalApp {
         self.pane_text_action(Action::Scope(picker.text.instance, next), ctx);
     }
 
+    pub(in crate::app) fn toggle_text_order(&mut self, ctx: &ComponentContext<Self>) {
+        if let Some(picker) = self.picker.as_ref().filter(|p| p.mode == Mode::Text) {
+            self.pane_text_action(
+                Action::Order(picker.text.instance, !picker.text.newest_first),
+                ctx,
+            );
+        }
+    }
+
     pub(in crate::app) fn announce_text_selection(&self) {
         let Some(picker) = self
             .picker
@@ -1008,6 +1050,7 @@ impl TerminalApp {
         picker.text.seeded = false;
         picker.text.rows.clear();
         picker.text.initial_match = None;
+        picker.text.reopen_list = None;
         picker.text.refresh_pane = refresh_pane;
         picker.selected = 0;
         // Preserve the overflow indication, including when the boundary splits a UTF-8 scalar.
@@ -1047,6 +1090,7 @@ impl TerminalApp {
             Action::Close(instance)
             | Action::Edit(instance, _)
             | Action::Option(instance, ..)
+            | Action::Order(instance, _)
             | Action::Scope(instance, _) => *instance == picker.text.instance,
             Action::Selection(e, ..)
             | Action::Start(e)
@@ -1107,6 +1151,26 @@ impl TerminalApp {
                     self.focus_picker_input(0, ctx);
                 }
             }
+            Action::Order(_, newest) => {
+                if !picker.text.revealing && newest != picker.text.newest_first {
+                    picker.text.newest_first = newest;
+                    let pane = picker
+                        .text
+                        .rows
+                        .get(picker.selected)
+                        .map(|row| row.pane)
+                        .or(picker.text.refresh_pane);
+                    let reopen = if picker.text.list.is_some() {
+                        pane
+                    } else {
+                        picker.text.reopen_list
+                    };
+                    let query = picker.query.clone();
+                    self.start_text_query(query, pane, ctx);
+                    self.picker.as_mut().unwrap().text.reopen_list = reopen;
+                    self.focus_picker_input(0, ctx);
+                }
+            }
             Action::Option(_, choice, checked) => {
                 let option = match choice {
                     FindOption::Case => &mut picker.text.options.sensitive,
@@ -1139,6 +1203,7 @@ impl TerminalApp {
             Action::Start(_) => {
                 let query = picker.query.clone();
                 let options = picker.text.options;
+                let newest_first = picker.text.newest_first;
                 let range = match picker.text.scope {
                     Scope::All => SearchRange::All,
                     Scope::Window => SearchRange::Window,
@@ -1233,7 +1298,7 @@ impl TerminalApp {
                 state.task = Some(ctx.spawn_background_with_rejection(
                     move |_| {
                         let query = match PaneSearchQuery::with_options(query, options) {
-                            Ok(query) => query,
+                            Ok(query) => query.with_newest_first(newest_first),
                             Err(error) => return Message::PaneText(Action::Invalid(epoch, error)),
                         };
                         Message::PaneText(
@@ -1255,8 +1320,9 @@ impl TerminalApp {
                     report.closed += count - report.rows.len();
                 }
                 picker.selected = picker.text.set_report(report);
-                if picker.text.scope == Scope::Pane
-                    && let Some(row) = picker.text.rows.first()
+                let reopen = picker.text.reopen_list.take();
+                if let Some(row) = picker.text.rows.get(picker.selected)
+                    && (picker.text.scope == Scope::Pane || reopen == Some(row.pane))
                     && row.total > 1
                 {
                     let index = picker

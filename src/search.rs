@@ -92,6 +92,7 @@ pub struct SearchSnapshot {
     pub bookmark: Option<MatchBookmark>,
     pub matched_text: Option<MatchText>,
     pub truncated: bool,
+    pub newest_window: bool,
     pub visible: Vec<(bool, Match)>,
 }
 #[derive(Default)]
@@ -111,6 +112,7 @@ pub struct Search {
     matched_text: Option<MatchText>,
     selected: Option<usize>,
     truncated: bool,
+    newest_window: bool,
     alternate: bool,
 }
 struct Cell {
@@ -214,6 +216,7 @@ impl Search {
             || self.whole_word != options.whole_word;
         if changed || !self.open {
             self.selected = None;
+            self.newest_window = false;
         }
         self.open = true;
         self.query = query;
@@ -262,7 +265,26 @@ impl Search {
     }
     fn collect_matches(&mut self, terminal: &Terminal, cancelled: impl Fn() -> bool) {
         self.match_seqno = terminal.current_seqno();
-        if let Some(pattern) = &self.compiled {
+        if self.newest_window {
+            let recent = newest::scan(
+                terminal,
+                &self.query,
+                SearchOptions {
+                    sensitive: self.sensitive,
+                    regex: self.regex,
+                    whole_word: self.whole_word,
+                },
+                self.compiled.as_ref(),
+                LIMIT,
+                cancelled,
+            );
+            self.truncated = recent.truncated;
+            self.incomplete = recent.incomplete;
+            self.matches = recent.hits;
+            // Find navigation, visible spans and scrollbar marks all use
+            // screen order, regardless of which end we retained.
+            self.matches.reverse();
+        } else if let Some(pattern) = &self.compiled {
             (self.truncated, self.incomplete) = scan_regex(
                 terminal,
                 0..terminal.screen().scrollback_rows(),
@@ -392,6 +414,7 @@ impl Search {
             bookmark: None,
             matched_text: None,
             truncated: self.truncated,
+            newest_window: self.newest_window,
             visible: visible
                 .enumerate()
                 .map(|(i, m)| (Some(start_index + i) == self.selected, m.clone()))

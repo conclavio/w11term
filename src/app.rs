@@ -465,6 +465,9 @@ impl Find {
                 if result.truncated { "+" } else { "" }
             )
         };
+        if result.truncated && result.newest_window {
+            count.push_str(" · Newest matches");
+        }
         if result.incomplete {
             count.push_str(" · Some long lines were skipped");
         }
@@ -8441,6 +8444,7 @@ impl Component for TerminalApp {
                 Shortcut::PickerCancel => self.cancel_picker(context),
                 Shortcut::PickerHistoryOption(option) => self.cycle_window_history(option, context),
                 Shortcut::PickerTextScope => self.cycle_text_scope(context),
+                Shortcut::PickerTextOrder => self.toggle_text_order(context),
                 Shortcut::PickerTextRefresh => self.refresh_text_search(context),
                 Shortcut::PickerCopyMatch => self.copy_text_match(None, context),
                 Shortcut::PickerCopyAlert => {

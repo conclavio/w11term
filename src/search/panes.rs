@@ -56,7 +56,7 @@ impl PaneSearchQuery {
         &self.text
     }
 
-    pub(crate) fn with_newest_first(mut self, enabled: bool) -> Self {
+    pub fn with_newest_first(mut self, enabled: bool) -> Self {
         self.newest_first = enabled;
         self
     }
@@ -214,6 +214,7 @@ impl PaneSearchAnchor {
             regex: self.query.options.regex,
             whole_word: self.query.options.whole_word,
             compiled: self.query.pattern,
+            newest_window: self.query.newest_first,
             alternate: self.alternate,
             ..Search::default()
         };
@@ -752,6 +753,15 @@ mod tests {
             assert_eq!(last.start().col, 9);
             assert_eq!(hits.matches[1].1.start().col, 7);
             assert!(hits.matches[2].1.start().row < last.start().row);
+            let (mut found, offset) = last
+                .clone()
+                .prepare_reveal(&term, &id, "a".into(), 0, || false)
+                .unwrap();
+            assert!(found.truncated && found.newest_window);
+            assert_eq!(found.selected, Some(LIMIT - 1));
+            assert!(found.match_rows.windows(2).all(|rows| rows[0] < rows[1]));
+            found.refresh(&term, offset);
+            assert_eq!(found.matches[found.selected.unwrap()].start(), last.start());
             let page = last
                 .preview_page(&term, &id, LIMIT - 1, 1, || false)
                 .unwrap();

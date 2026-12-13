@@ -271,7 +271,12 @@ try {
     $null = Wait-Results
     Open-MatchList
     $null = Wait-SshMatches 1 2
-    Press-Key 40
+    Invoke-Button (Find-Element 'Show newest matches first' $buttonType -Visible)
+    $null = Wait-Until 'newest SSH match first in the expanded list' {
+        $rows = @(Get-PickerRows '^Pane [0-9]+ ')
+        $rows.Count -eq 2 -and $rows[0] -clike "Pane $remote *1 of 2 matches*FLEET.TARGET south*" -and
+            $rows[1] -clike "Pane $remote *2 of 2 matches*Fleet.Target north*"
+    }
     Copy-PreviewMatch 'FLEET.TARGET south' $regex
     Press-Key 13
     Wait-Focus $remote
@@ -280,8 +285,14 @@ try {
     Invoke-Button (Find-Element '2 / 2' $buttonType -Visible)
     Assert-Query (Find-Edit 'Find in all panes') $regex
     $null = Wait-SshMatches 1 2
+    $null = Wait-Until 'reopened match list keeps newest first' { Find-Element 'Show oldest matches first' $buttonType -Visible }
     Copy-PreviewMatch 'FLEET.TARGET south' $regex $remote
-    Press-Key 38
+    Press-Key 0x77 # F8 changes order while the picker owns input
+    $null = Wait-Until 'oldest match first again' {
+        $rows = @(Get-PickerRows '^Pane [0-9]+ ')
+        $rows.Count -eq 2 -and $rows[0] -clike "Pane $remote *1 of 2 matches*Fleet.Target north*"
+    }
+    Copy-PreviewMatch 'Fleet.Target north' $regex $remote
     Press-Key 13
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     Wait-LocalStatus '1 / 2'
