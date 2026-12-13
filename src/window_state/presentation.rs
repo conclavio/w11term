@@ -2,6 +2,7 @@
 //! WINDOWPLACEMENT uses workspace coordinates. Only the monitor rectangles
 //! (in screen coordinates) go to SetWindowPos.
 use super::*;
+use w11term::options::DropDownHeight;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -21,13 +22,15 @@ impl Mode {
         }
     }
 
-    fn bounds(self, monitor: &MONITORINFO) -> RECT {
+    fn bounds(self, monitor: &MONITORINFO, height: DropDownHeight) -> RECT {
         match self {
             Self::Fullscreen { .. } => monitor.rcMonitor,
             Self::DropDown => {
                 let work = monitor.rcWork;
+                let available = i64::from(work.bottom) - i64::from(work.top);
+                let pixels = (available * i64::from(height.percent()) / 100).max(1);
                 RECT {
-                    bottom: work.top + ((work.bottom - work.top) / 2).max(1),
+                    bottom: (i64::from(work.top) + pixels) as i32,
                     ..work
                 }
             }
@@ -109,8 +112,8 @@ impl Temporary {
         )
     }
 
-    fn apply(self, hwnd: HWND) -> Result<()> {
-        let bounds = self.mode.bounds(&monitor_info(hwnd)?);
+    fn apply(self, hwnd: HWND, height: DropDownHeight) -> Result<()> {
+        let bounds = self.mode.bounds(&monitor_info(hwnd)?, height);
         unsafe {
             if IsZoomed(hwnd).as_bool() {
                 let mut normal = self.placement;
@@ -138,7 +141,7 @@ impl Windows {
             .is_some_and(|saved| saved.mode == Mode::DropDown)
     }
 
-    pub(super) fn using_drop_down(&self) -> bool {
+    pub fn using_drop_down(&self) -> bool {
         self.temporary.is_some_and(|saved| {
             !matches!(
                 saved.mode,
@@ -150,32 +153,41 @@ impl Windows {
     }
 
     pub fn toggle_fullscreen(&mut self) -> Result<()> {
-        self.set_mode(Mode::toggle_fullscreen(
-            self.temporary.map(|saved| saved.mode),
-        ))
+        self.set_mode(
+            Mode::toggle_fullscreen(self.temporary.map(|saved| saved.mode)),
+            self.drop_down_height,
+        )
     }
 
     pub fn toggle_drop_down(&mut self) -> Result<()> {
-        self.set_mode((!self.drop_down()).then_some(Mode::DropDown))
+        self.set_mode(
+            (!self.drop_down()).then_some(Mode::DropDown),
+            self.drop_down_height,
+        )
     }
 
-    fn set_mode(&mut self, mode: Option<Mode>) -> Result<()> {
+    pub fn enter_drop_down(&mut self, height: DropDownHeight) -> Result<()> {
+        self.set_mode(Some(Mode::DropDown), height)
+    }
+
+    fn set_mode(&mut self, mode: Option<Mode>, height: DropDownHeight) -> Result<()> {
         let hwnd = self.scope.hwnd().context("Window is not ready")?;
         if let Some(mode) = mode {
             let next = match self.temporary {
                 Some(saved) => Temporary { mode, ..saved },
                 None => Temporary::capture(hwnd, mode, self.grid)?,
             };
-            if let Err(error) = next.apply(hwnd) {
+            if let Err(error) = next.apply(hwnd, height) {
                 // A later native call can fail after changing the style.
                 if let Some(previous) = self.temporary {
-                    let _ = previous.apply(hwnd);
+                    let _ = previous.apply(hwnd, self.drop_down_height);
                 } else {
                     let _ = next.restore(hwnd);
                 }
                 return Err(error);
             }
             self.temporary = Some(next);
+            self.drop_down_height = height;
         } else if let Some(saved) = self.temporary {
             saved.restore(hwnd)?;
             self.grid = saved.grid;
@@ -197,7 +209,7 @@ impl Windows {
             }
             GetWindowRect(hwnd, &mut current)?;
         }
-        let bounds = Mode::DropDown.bounds(&monitor_info(hwnd)?);
+        let bounds = Mode::DropDown.bounds(&monitor_info(hwnd)?, self.drop_down_height);
         if current != bounds {
             position(hwnd, bounds, SET_WINDOW_POS_FLAGS::default())?;
         }
@@ -227,14 +239,16 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            Mode::DropDown.bounds(&monitor),
+            Mode::DropDown.bounds(&monitor, DropDownHeight::default()),
             RECT {
                 bottom: 22,
                 ..monitor.rcWork
             }
         );
         let full = Mode::toggle_fullscreen(Some(Mode::DropDown)).unwrap();
-        assert_eq!(full.bounds(&monitor), monitor.rcMonitor);
+        let custom = "60".parse().unwrap();
+        assert_eq!(Mode::DropDown.bounds(&monitor, custom).bottom, 162);
+        assert_eq!(full.bounds(&monitor, custom), monitor.rcMonitor);
         assert_eq!(Mode::toggle_fullscreen(Some(full)), Some(Mode::DropDown));
         assert_eq!(Mode::toggle_fullscreen(Mode::toggle_fullscreen(None)), None);
     }

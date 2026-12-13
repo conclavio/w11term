@@ -586,6 +586,21 @@ impl TerminalApp {
                 Ok(()) => {
                     self.native_bound = true;
                     self.apply_launch_shortcut();
+                    if let Some(height) = self.window_launch.drop_down.take() {
+                        // Capture the normal profile placement before docking.
+                        // A pending grid correction must not fight the monitor bounds.
+                        self.restore_window();
+                        self.window_restored = true;
+                        if let Err(error) = self.windows.borrow_mut().enter_drop_down(height) {
+                            let warning = format!("Couldn’t enter drop-down mode. {error:#}");
+                            self.window_error = Some(match self.window_error.take() {
+                                Some(previous) => format!("{previous} · {warning}"),
+                                None => warning,
+                            });
+                        } else {
+                            self.initial_grid.set(None);
+                        }
+                    }
                     self.refresh_remote_clipboard_focus();
                     let tabs = self.tab_search_entries(
                         self.appearance
@@ -646,6 +661,11 @@ impl TerminalApp {
                 }
             }
         }
+        // The first SetWindowPos can still be clamped by the normal WinUI
+        // minimum height. Recheck once after Reactor updates the presenter.
+        if already_bound && let Err(error) = self.windows.borrow().refresh_drop_down() {
+            log::warn!("Drop-down placement: {error:#}");
+        }
         // Background CLI launches never receive an activation request.
         if self.native_bound
             && let Some(request) = self.child_activation.take()
@@ -675,6 +695,7 @@ impl TerminalApp {
             }
         }
         if self.native_bound
+            && (already_bound || !self.windows.borrow().drop_down())
             && self.child_activation.is_none()
             && self.outgoing.is_none()
             && self.incoming.is_none()

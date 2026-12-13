@@ -179,6 +179,7 @@ pub struct Windows {
     saved_profiles: BTreeMap<String, Placement>,
     pub grid: Option<(usize, usize)>,
     temporary: Option<presentation::Temporary>,
+    drop_down_height: w11term::options::DropDownHeight,
     focus_mode: bool,
 }
 
@@ -197,6 +198,7 @@ impl Windows {
             saved_profiles: profiles.clone(),
             profiles,
             temporary: None,
+            drop_down_height: Default::default(),
             focus_mode: false,
             grid: None,
         }

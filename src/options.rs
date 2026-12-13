@@ -1549,6 +1549,35 @@ impl DiagnosticLaunch {
     }
 }
 
+/// Percentage of the Windows work area occupied by a drop-down terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DropDownHeight(u8);
+
+impl Default for DropDownHeight {
+    fn default() -> Self {
+        Self(50)
+    }
+}
+
+impl DropDownHeight {
+    pub fn percent(self) -> u8 {
+        self.0
+    }
+}
+
+impl std::str::FromStr for DropDownHeight {
+    type Err = anyhow::Error;
+
+    fn from_str(input: &str) -> Result<Self> {
+        let percent = input
+            .parse::<u8>()
+            .ok()
+            .filter(|n| (25..=90).contains(n) && input.bytes().all(|b| b.is_ascii_digit()))
+            .context("Choose a drop-down height between 25 and 90 percent")?;
+        Ok(Self(percent))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Options {
     pub source: Source,
@@ -1566,6 +1595,7 @@ pub struct Options {
     pub extra_profiles: Vec<String>,
     pub window_name: Option<crate::tabs::TabTitle>,
     pub summon_key: Option<crate::shortcuts::Chord>,
+    pub drop_down: Option<DropDownHeight>,
     pub cols: Option<usize>,
     pub rows: Option<usize>,
 }
@@ -1608,6 +1638,7 @@ impl Options {
         let mut extra_profiles = Vec::new();
         let mut window_name = None;
         let mut summon_key = None;
+        let mut drop_down = None;
         let mut cols = None;
         let mut rows = None;
         while let Some(arg) = args.next() {
@@ -1682,7 +1713,7 @@ impl Options {
             match arg.as_str() {
                 "--help" | "-h" => {
                     println!(
-                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --directory PATH   (Windows PowerShell)\n  w11term --profile NAME --directory PATH [--tab NAME]\n  w11term ssh user@host --directory /absolute/path\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --profile NAME [--window-name TITLE] [--summon-key Ctrl+Alt+F8]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-triage-comparison PATH\n  w11term --open-health-snapshot PATH [--compare-with PATH]\n  w11term --open-group-health-report PATH [--compare-with PATH]\n  w11term --open-group-health-rollout-setup PATH\n  w11term --open-group-health-check PATH [--compare-with PATH]\n  w11term --open-group-health-watch PATH [--compare-with PATH]\n  w11term --open-group-health-watch-comparison PATH\n  w11term --open-health-comparison PATH\n  w11term --open-health-history PATH [--compare-with PATH]\n  w11term --open-health-history-comparison PATH\n  w11term --open-health-oom-evidence PATH [--compare-with PATH]\n  w11term --open-health-handles PATH [--compare-with PATH]\n  w11term --open-health-process-memory PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history-comparison PATH\n  w11term --open-health-process-memory-comparison PATH\n  w11term --open-health-process-storage-history PATH [--compare-with PATH]\n  w11term --open-health-process-storage-comparison PATH\n  w11term --open-health-log PATH [--compare-with PATH | --line N | --at-time TIME]\n  w11term --open-health-log-comparison PATH [--side before|after [--line N | --at-time TIME]]\n  w11term --open-health-log-timeline PATH\n  w11term --open-file-comparison PATH\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
+                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --directory PATH   (Windows PowerShell)\n  w11term --profile NAME --directory PATH [--tab NAME]\n  w11term ssh user@host --directory /absolute/path\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --profile NAME [--window-name TITLE] [--summon-key Ctrl+Alt+F8]\n      [--drop-down[=PERCENT]]   (25 to 90, defaults to 50, omit --cols and --rows)\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-triage-comparison PATH\n  w11term --open-health-snapshot PATH [--compare-with PATH]\n  w11term --open-group-health-report PATH [--compare-with PATH]\n  w11term --open-group-health-rollout-setup PATH\n  w11term --open-group-health-check PATH [--compare-with PATH]\n  w11term --open-group-health-watch PATH [--compare-with PATH]\n  w11term --open-group-health-watch-comparison PATH\n  w11term --open-health-comparison PATH\n  w11term --open-health-history PATH [--compare-with PATH]\n  w11term --open-health-history-comparison PATH\n  w11term --open-health-oom-evidence PATH [--compare-with PATH]\n  w11term --open-health-handles PATH [--compare-with PATH]\n  w11term --open-health-process-memory PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history-comparison PATH\n  w11term --open-health-process-memory-comparison PATH\n  w11term --open-health-process-storage-history PATH [--compare-with PATH]\n  w11term --open-health-process-storage-comparison PATH\n  w11term --open-health-log PATH [--compare-with PATH | --line N | --at-time TIME]\n  w11term --open-health-log-comparison PATH [--side before|after [--line N | --at-time TIME]]\n  w11term --open-health-log-timeline PATH\n  w11term --open-file-comparison PATH\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
                     );
                     return Ok(None);
                 }
@@ -1772,6 +1803,14 @@ impl Options {
                     expected_workspace_key = Some(value(&mut args, &arg)?);
                 }
                 "--tab" => extra_profiles.push(value(&mut args, &arg)?),
+                "--drop-down" => {
+                    ensure!(drop_down.is_none(), "Specify --drop-down only once");
+                    drop_down = Some(DropDownHeight::default());
+                }
+                _ if let Some(height) = arg.strip_prefix("--drop-down=") => {
+                    ensure!(drop_down.is_none(), "Specify --drop-down only once");
+                    drop_down = Some(height.parse().context("Invalid --drop-down height")?);
+                }
                 "--window-name" => {
                     ensure!(window_name.is_none(), "Specify --window-name only once");
                     let name = value(&mut args, &arg)?;
@@ -1890,6 +1929,14 @@ impl Options {
             .transpose()?
             .or_else(|| packet_excerpt_folder.map(DiagnosticLaunch::PacketExcerptFolder));
         let workspace_launch = workspace_name.is_some() || workspace_shortcut.is_some();
+        ensure!(
+            drop_down.is_none() || !(benchmark || list_profiles),
+            "--drop-down requires a GUI window"
+        );
+        ensure!(
+            drop_down.is_none() || (cols.is_none() && rows.is_none()),
+            "--drop-down uses the monitor work area. Omit --cols and --rows."
+        );
         ensure!(
             (window_name.is_none() && summon_key.is_none()) || !(benchmark || list_profiles),
             "--window-name and --summon-key require a GUI window"
@@ -2126,6 +2173,7 @@ impl Options {
             extra_profiles,
             window_name,
             summon_key,
+            drop_down,
             cols,
             rows,
         }))
@@ -2146,6 +2194,45 @@ fn value(args: &mut impl Iterator<Item = String>, option: &str) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drop_down_launch_accepts_a_bounded_work_area_percentage_or_half_by_default() {
+        let parse = |args: &[&str]| Options::parse_from(args.iter().copied().map(String::from));
+        let plain = parse(&["--demo"]).unwrap().unwrap();
+        assert_eq!(plain.drop_down, None);
+        let half = parse(&["--drop-down", "--demo"]).unwrap().unwrap();
+        assert_eq!(half.drop_down.unwrap().percent(), 50);
+        assert_eq!(plain.source, half.source);
+        for height in [25, 40, 75, 90] {
+            let launch = parse(&[
+                "--workspace",
+                "Fleet",
+                &format!("--drop-down={height}"),
+                "--summon-key",
+                "Ctrl+Alt+F8",
+            ])
+            .unwrap()
+            .unwrap();
+            assert_eq!(launch.drop_down.unwrap().percent(), height);
+            assert!(launch.summon_key.is_some());
+        }
+        for args in [
+            &["--demo", "--drop-down="][..],
+            &["--demo", "--drop-down=24"],
+            &["--demo", "--drop-down=91"],
+            &["--demo", "--drop-down=5.5"],
+            &["--demo", "--drop-down=+50"],
+            &["--demo", "--drop-down=50%"],
+            &["--drop-down", "--drop-down=40"],
+            &["--drop-down=40", "--drop-down"],
+            &["--drop-down", "--rows", "32"],
+            &["--cols", "100", "--drop-down=60"],
+            &["--drop-down", "--benchmark"],
+            &["--list-profiles", "--drop-down"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+    }
 
     #[test]
     fn window_launch_options_preserve_the_source_and_require_valid_explicit_values() {

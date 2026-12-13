@@ -40,6 +40,7 @@ cargo run -- --profile play-6792
 cargo run -- --profile root --tab play-6789 --tab play-6792
 cargo run -- --workspace "Admin console"
 cargo run -- --workspace "Admin console" --window-name "Operations" --summon-key Ctrl+Alt+F8
+cargo run -- --profile root --window-name "Logs" --drop-down=60 --summon-key Ctrl+Alt+F9
 cargo run -- --profile "Windows PowerShell"
 cargo run -- --directory .
 cargo run -- --profile "PowerShell 7" --directory "C:\src\Team project"
@@ -53,6 +54,8 @@ cargo run -- ssh play@conclav.io --port 6789 --auth none
 To give a Windows shortcut a repeatable window name and system-wide key, add `--window-name "Operations" --summon-key Ctrl+Alt+F8` to its target. Either option works on its own. They apply only when the command creates its initial window. Child windows start with their own defaults, and switching to an existing workspace leaves its name and key alone.
 
 Use **Find window** to search for the name or shortcut. A malformed key fails argument validation. If the key is already assigned, the shell opens with a warning and you can pick a different shortcut in **Settings → Keyboard → Summon this window**. These options leave saved profiles, workspaces and keyboard settings unchanged.
+
+Use `--drop-down` to start in the upper half of the work area, or `--drop-down=60` for the upper 60 percent. Choose a whole percentage from 25 through 90. The monitor determines the terminal grid, so omit `--cols` and `--rows`. **Exit drop-down mode** in the command palette returns to the normal placement. Entering the mode again in that window keeps the chosen height. New windows use their own launch settings.
 
 Use `w11term.exe --directory .` to start the system Windows PowerShell in the caller’s folder, even when a remote profile or workspace normally opens at startup. Choose `--profile NAME` for another shell. A Windows path can be absolute or relative to the caller. The folder applies only to the first shell. Additional `--tab` profiles and the saved catalog keep their settings.
 

@@ -194,6 +194,18 @@ fn native_reference_examples_save_offline_and_require_explicit_shell_submit() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "launches a named SSH drop-down with a global key and an independent PowerShell window"]
+async fn native_drop_down_launch_keeps_the_height_and_the_normal_profile_placement() {
+    let (Source::Ssh(ssh), _remote, opens, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("launch-drop-down-ui.ps1", &ssh, state.path());
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "toggles drop-down, fullscreen and maximized layouts with live SSH and PowerShell"]
 async fn native_drop_down_preserves_shells_and_restores_the_original_window() {
     let (Source::Ssh(ssh), _remote, opens, server) = fixture_connections(false, 1).await else {

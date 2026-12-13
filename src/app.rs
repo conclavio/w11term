@@ -5892,6 +5892,7 @@ impl Component for TerminalApp {
         let window_name = window_launch.window_name.take().filter(|_| !child_window);
         if child_window {
             window_launch.summon_key = None;
+            window_launch.drop_down = None;
         }
         let workspace_import = options.workspace_import.as_ref().filter(|_| !child_window);
         let sender = context.sender();
@@ -8286,6 +8287,11 @@ impl Component for TerminalApp {
                     } else {
                         self.initial_grid.set(None);
                     }
+                    let docked = windows.drop_down();
+                    drop(windows);
+                    if docked {
+                        self.arm_window_tick(context);
+                    }
                     self.invalidator.invalidate();
                 }
                 Shortcut::FocusMode => {
@@ -9392,7 +9398,8 @@ impl Component for TerminalApp {
                 .preserve_focus_on_show(input.preserves_desktop_focus())
                 .constraints(WindowConstraints {
                     min_width: Some(640.0_f64.min(self.client_size.0)),
-                    min_height: Some(360.0_f64.min(self.client_size.1)),
+                    min_height: (!self.windows.borrow().using_drop_down())
+                        .then_some(360.0_f64.min(self.client_size.1)),
                     ..Default::default()
                 }),
         );
