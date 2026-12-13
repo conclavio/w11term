@@ -214,13 +214,17 @@ impl PaneSearchAnchor {
             return None;
         }
         search.selected = Some(search.matches.iter().position(|hit| *hit == self.matched)?);
+        search.capture_match_text(terminal);
         search.update_match_rows(screen.row_epoch());
         let offset = search.reveal(terminal, offset);
         Some((search, offset))
     }
 }
 
-fn hit_rows<'a>(terminal: &'a Terminal, hit: &Match) -> Option<impl Iterator<Item = &'a Line>> {
+pub(super) fn hit_rows<'a>(
+    terminal: &'a Terminal,
+    hit: &Match,
+) -> Option<impl Iterator<Item = &'a Line>> {
     let screen = terminal.screen();
     let first = screen.stable_row_to_phys(hit.start().row)?;
     let last = screen.stable_row_to_phys(hit.spans.last()?.0.row)?;

@@ -6,6 +6,8 @@ use wezterm_term::{SemanticType, Terminal};
 
 mod bookmark;
 pub use bookmark::MatchBookmark;
+mod copy_match;
+pub use copy_match::MatchText;
 mod line_watch;
 pub use line_watch::MatchLocation;
 mod literal;
@@ -87,6 +89,7 @@ pub struct SearchSnapshot {
     pub match_rows: Arc<[isize]>,
     pub selected_row: Option<isize>,
     pub bookmark: Option<MatchBookmark>,
+    pub matched_text: Option<MatchText>,
     pub truncated: bool,
     pub visible: Vec<(bool, Match)>,
 }
@@ -104,6 +107,7 @@ pub struct Search {
     match_rows: Arc<[isize]>,
     match_row_epoch: u64,
     match_seqno: usize,
+    matched_text: Option<MatchText>,
     selected: Option<usize>,
     truncated: bool,
     alternate: bool,
@@ -238,6 +242,7 @@ impl Search {
         if !self.open || self.query.is_empty() || self.error.is_some() {
             self.update_match_rows(terminal.screen().row_epoch());
             self.selected = None;
+            self.matched_text = None;
             return;
         }
         self.collect_matches(terminal, || false);
@@ -252,6 +257,7 @@ impl Search {
             .iter()
             .position(|m| m.start() >= anchor)
             .or_else(|| self.matches.len().checked_sub(1));
+        self.capture_match_text(terminal);
     }
     fn collect_matches(&mut self, terminal: &Terminal, cancelled: impl Fn() -> bool) {
         self.match_seqno = terminal.current_seqno();
@@ -308,6 +314,7 @@ impl Search {
             let n = self.matches.len() as isize;
             self.selected =
                 Some((self.selected.unwrap_or(0) as isize + direction).rem_euclid(n) as usize);
+            self.capture_match_text(terminal);
         }
         self.reveal(terminal, offset)
     }
@@ -340,8 +347,12 @@ impl Search {
         if frame.row_epoch != self.match_row_epoch {
             result.match_rows = Arc::default();
             result.selected_row = None;
-        } else if let Some(screen) = frame.bookmark_screen() {
-            result.bookmark = self.match_bookmark(terminal, screen, frame.connection_generation);
+        } else {
+            result.matched_text = self.current_match_text(terminal);
+            if let Some(screen) = frame.bookmark_screen() {
+                result.bookmark =
+                    self.match_bookmark(terminal, screen, frame.connection_generation);
+            }
         }
         Some(result)
     }
@@ -371,6 +382,7 @@ impl Search {
             match_rows: self.match_rows.clone(),
             selected_row: self.selected.map(|i| self.matches[i].start().row),
             bookmark: None,
+            matched_text: None,
             truncated: self.truncated,
             visible: visible
                 .enumerate()

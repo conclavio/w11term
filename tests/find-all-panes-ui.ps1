@@ -277,6 +277,25 @@ try {
     Wait-Focus $remote
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     Wait-LocalStatus '2 / 2'
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before local copy')
+    Invoke-Button (Wait-Until 'copy the chosen regex hit in focused Find' {
+        $button = Find-Element 'Copy current match' $buttonType -Visible
+        if ($button -and $button.Current.IsEnabled) { $button }
+    })
+    Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Match copied')
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'FLEET.TARGET south') {
+        throw 'Focused Find did not copy the original spelling of the second match'
+    }
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Press-Key 13
+    Wait-LocalStatus '1 / 2'
+    Invoke-Button (Find-Element 'Copy current match' $buttonType -Visible)
+    Wait-LocalStatus ('1 / 2 ' + [char]0xb7 + ' Match copied')
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'Fleet.Target north') {
+        throw 'Focused Find reused a previous match after navigation'
+    }
+    Press-Key 13
+    Wait-LocalStatus '2 / 2'
     Close-LocalFind
     $null = Viewport 'palette-ssh' 'ssh-second FLEET.TARGET south'
     Press-Key 0x78

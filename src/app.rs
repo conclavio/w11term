@@ -61,6 +61,7 @@ mod control_resize;
 mod file_drawer;
 mod file_picker;
 mod find_bookmark;
+mod find_copy;
 mod find_history;
 mod folder_revoke;
 mod folder_shares;
@@ -216,6 +217,7 @@ struct LiveTab {
 }
 struct Find {
     open: bool,
+    copy_notice: Option<(u64, Option<usize>, &'static str)>,
     query: String,
     history: find_history::History,
     sensitive: bool,
@@ -366,6 +368,7 @@ impl Default for Find {
     fn default() -> Self {
         Self {
             open: false,
+            copy_notice: None,
             query: String::new(),
             history: Default::default(),
             sensitive: false,
@@ -464,6 +467,19 @@ impl Find {
         };
         if result.incomplete {
             count.push_str(" · Some long lines were skipped");
+        }
+        if matches!(
+            result.matched_text,
+            Some(w11term::search::MatchText::TooLong)
+        ) {
+            count.push_str(" · Match exceeds the 64 KiB copy limit");
+        } else if let Some((epoch, selected, notice)) = self.copy_notice
+            && epoch == self.epoch
+            && selected == result.selected
+            && result.matched_text.is_some()
+        {
+            count.push_str(" · ");
+            count.push_str(notice);
         }
         count
     }
@@ -1959,6 +1975,7 @@ pub enum Message {
     CopyResult(TabId, u64, Result<(), String>),
     SelectAll(Option<clipboard_paste::Origin>),
     PaneFind(Option<clipboard_paste::Origin>, Shortcut),
+    CopyFind(Option<clipboard_paste::Origin>, u64, Arc<str>),
     BookmarkFind(
         Option<clipboard_paste::Origin>,
         u64,
@@ -2576,8 +2593,8 @@ impl TerminalApp {
             .and_then(text_size::Monitor::current)
             .unwrap_or(1.0);
         let width = (self.width - 16.0).clamp(300.0, 600.0);
-        let wrap_flags = width < 450.0 * scale;
-        let wrap_status = width < 550.0 * scale;
+        let wrap_flags = width < 490.0 * scale;
+        let wrap_status = width < 590.0 * scale;
         let origin = self.paste_origin();
         let status = tab.find.status(frame.search.as_ref());
         let watch = tab.session.events.match_watch();
@@ -2701,7 +2718,6 @@ impl TerminalApp {
                                 CheckBox::new()
                                     .grid_row(i32::from(wrap_flags))
                                     .grid_column(if wrap_flags { 0 } else { 2 })
-                                    .grid_column_span(if wrap_flags { 2 } else { 1 })
                                     .min_width(0.0)
                                     .automation_name("Whole word")
                                     .is_checked(tab.find.whole_word)
@@ -2718,10 +2734,13 @@ impl TerminalApp {
                                     .text(status)
                                     .text_wrapping(TextWrapping::Wrap),
                                 StackPanel::new()
-                                    .grid_column(4)
+                                    .grid_column(if wrap_flags { 1 } else { 4 })
+                                    .grid_column_span(if wrap_flags { 4 } else { 1 })
                                     .grid_row(i32::from(wrap_flags))
+                                    .horizontal_alignment(HorizontalAlignment::Right)
                                     .orientation(Orientation::Horizontal)
                                     .children((
+                                        self.find_copy_button(tab, &frame, context),
                                         self.find_bookmark_button(tab, &frame, context),
                                         title_tools::button(watch_name)
                                             .height(32.0)
@@ -6065,6 +6084,7 @@ impl Component for TerminalApp {
             sender.send(match shortcut {
                 Shortcut::Find
                 | Shortcut::FindMark
+                | Shortcut::FindCopy
                 | Shortcut::FindNext
                 | Shortcut::FindPrevious
                 | Shortcut::FindHistory { .. }
@@ -8575,6 +8595,7 @@ impl Component for TerminalApp {
                 }
                 Shortcut::Find => self.find(false, None, context),
                 Shortcut::FindMark => self.bookmark_find(None, context),
+                Shortcut::FindCopy => self.copy_find_match(None, context),
                 Shortcut::FindNext => self.find(false, Some(1), context),
                 Shortcut::FindPrevious => self.find(false, Some(-1), context),
                 Shortcut::FindHistory { older } => {
@@ -8882,6 +8903,11 @@ impl Component for TerminalApp {
             Message::PasteRaw => self.paste(true, context),
             Message::CopyResult(pane, request, result) => {
                 self.finish_keyboard_copy(pane, request, result, context)
+            }
+            Message::CopyFind(origin, epoch, text) => {
+                if Find::same_origin(origin, self.paste_origin()) {
+                    self.copy_find_match(Some((epoch, text)), context);
+                }
             }
             Message::BookmarkFind(origin, epoch, target) => {
                 if Find::same_origin(origin, self.paste_origin()) {

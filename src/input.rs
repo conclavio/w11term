@@ -323,6 +323,7 @@ pub enum Shortcut {
     Find,
     FindNext,
     FindMark,
+    FindCopy,
     FindPrevious,
     FindHistory { older: bool },
     FindClose,
@@ -2432,6 +2433,11 @@ impl State {
                     (0x0d, KeyModifiers::NONE) => Some(Shortcut::FindNext),
                     (0x0d, KeyModifiers::SHIFT) => Some(Shortcut::FindPrevious),
                     (0x1b, KeyModifiers::NONE) => Some(Shortcut::FindClose),
+                    (0x43, mods)
+                        if mods == (KeyModifiers::CTRL | KeyModifiers::SHIFT) && !right_alt =>
+                    {
+                        Some(Shortcut::FindCopy)
+                    }
                     _ => self
                         .keymap
                         .resolve_in_find(vk, mods, right_alt)
@@ -2485,6 +2491,7 @@ impl State {
                     shortcut,
                     Shortcut::Find
                         | Shortcut::FindMark
+                        | Shortcut::FindCopy
                         | Shortcut::FindNext
                         | Shortcut::FindPrevious
                         | Shortcut::FindHistory { .. }
@@ -3297,6 +3304,38 @@ mod tests {
         let mut original = RestoreKeys([0; 256]);
         unsafe { GetKeyboardState(&mut original.0).unwrap() };
         original
+    }
+
+    #[test]
+    fn find_copy_is_local_once_per_press_and_leaves_ctrl_c_to_the_native_field() {
+        let _scope = WindowScope::default().enter();
+        let _keys = preserve_keyboard_state();
+        let pane = Session::start(Source::Demo);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            target: Some(Target {
+                sender,
+                frames: pane.frames.clone(),
+            }),
+            search: true,
+            find_field_focused: true,
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        let c = |msg, repeated| find_key(msg, 0x43, 0x2e, repeated);
+        let mut keys = [0; 256];
+        keys[VK_CONTROL.0 as usize] = 0x80;
+        unsafe { SetKeyboardState(&keys).unwrap() };
+        assert!(!state.handle(&c(WM_KEYDOWN, false)));
+        assert!(!state.handle(&c(WM_KEYUP, false)));
+        keys[VK_SHIFT.0 as usize] = 0x80;
+        unsafe { SetKeyboardState(&keys).unwrap() };
+        assert!(state.handle(&c(WM_KEYDOWN, false)));
+        assert!(state.handle(&c(WM_KEYDOWN, true)));
+        assert!(state.handle(&c(WM_KEYUP, false)));
+        assert_eq!(*actions.borrow(), [Shortcut::FindCopy]);
+        assert!(input.try_recv().is_err());
     }
 
     #[test]
