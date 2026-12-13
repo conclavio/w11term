@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-matches.txt'
 
 foreach ($platform in 'linux','windows') {
     $pages = Join-Path $env:W11TERM_DATA_DIR "command-reference/pages/$platform"
@@ -78,6 +79,11 @@ try {
         $labels = Get-NativeTextLabels
         !(Picker-Search) -and ($labels -like 'Output match 2 of 2 *') -and
             ($labels | Where-Object { $_.Contains('TRACE-KEY second') -and !$_.StartsWith('Output match') -and !$_.Contains('trace-key first') })
+    }
+    Invoke-NativeMenuAction 'Matching output options' 'Copy all matching output lines'
+    $null = Wait-Until 'copy both scoped matches across the 9000-character gap' {
+        (Read-ClipboardFixture) -ceq ('trace-key first' + [Environment]::NewLine + 'TRACE-KEY second') -and
+            ((Get-NativeTextLabels) -like 'Output match 2 of 2 *')
     }
     Press-Key 0x72
     $null = Wait-Until 'F3 inside the preview wraps to the start of the capture' {

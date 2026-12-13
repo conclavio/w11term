@@ -9,6 +9,7 @@ use wezterm_term::CompletedCommand;
 
 mod assistance;
 mod compare;
+mod matching_lines;
 pub(super) mod navigation;
 pub use compare::Request as CompareRequest;
 
@@ -48,10 +49,11 @@ impl HistoryPage {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum MenuKind {
     Logs,
     Shell,
+    MatchingLines(Option<Box<matching_lines::Offer>>),
     Earlier {
         previous: Option<u64>,
         successful: Option<u64>,
@@ -105,6 +107,9 @@ impl Component for CommandMenuButton {
             link,
             sender,
         } = input.clone();
+        if let MenuKind::MatchingLines(offer) = kind {
+            return matching_lines::menu(pane, link, offer, sender);
+        }
         if let MenuKind::Earlier {
             previous,
             successful,
@@ -161,11 +166,11 @@ pub enum Action {
     Open,
     InView(InView, Option<(clipboard_paste::Origin, CommandLink)>),
     InPane(u64, HistoryAction),
-    Stepped {
+    PreviewReady {
         page: TabId,
         link: CommandLink,
         request: Arc<()>,
-        hit: Option<OutputHit>,
+        result: navigation::PreviewResult,
     },
     OutputShown {
         page: TabId,
@@ -182,7 +187,7 @@ pub enum Action {
 }
 
 pub enum HistoryAction {
-    StepOutput(CommandLink, bool),
+    Preview(CommandLink, navigation::Request),
     Search(String),
     Fuzzy(bool),
     IncludeOutput(bool),
@@ -1081,14 +1086,14 @@ impl TerminalApp {
             }
             return;
         }
-        if let Action::Stepped {
+        if let Action::PreviewReady {
             page,
             link,
             request,
-            hit,
+            result,
         } = action
         {
-            self.finish_history_preview_step(page, link, request, hit);
+            self.finish_history_preview(page, link, request, result, ctx);
             return;
         }
         if let Action::ComparisonReady {
@@ -1167,8 +1172,8 @@ impl TerminalApp {
         if source != pane {
             return;
         }
-        if let HistoryAction::StepOutput(link, previous) = action {
-            self.step_history_preview(id, Some(link), previous, ctx);
+        if let HistoryAction::Preview(link, operation) = action {
+            self.request_history_preview(id, Some(link), operation, ctx);
             return;
         }
         if let HistoryAction::Compare(request) = action {
@@ -1213,7 +1218,7 @@ impl TerminalApp {
         }
         match action {
             HistoryAction::Compare(_)
-            | HistoryAction::StepOutput(..)
+            | HistoryAction::Preview(..)
             | HistoryAction::ReturnToWindowSearch
             | HistoryAction::ToggleSearchHelp => unreachable!(),
             HistoryAction::Search(query) => {

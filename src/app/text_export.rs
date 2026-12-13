@@ -79,6 +79,7 @@ pub enum Subject {
     PaneText(u64),
     PaneSelection(u64),
     PaneReference,
+    CommandMatches(u64, u64),
     CommandOutput {
         pane: u64,
         command: u64,
@@ -195,6 +196,7 @@ impl Subject {
             Self::PaneText(pane) => format!("visible text from pane {pane}"),
             Self::PaneSelection(pane) => format!("selection from pane {pane}"),
             Self::PaneReference => "pane text reference".into(),
+            Self::CommandMatches(pane, _) => format!("matching output lines from pane {pane}"),
             Self::CommandOutput { pane, .. } => format!("command output from pane {pane}"),
             Self::CommandOutputDiff { .. } => "command output differences".into(),
             Self::CommandOutputArchive => "command output comparison".into(),
@@ -330,6 +332,9 @@ impl Subject {
             Self::PaneText(_) => file_picker::Purpose::PaneText,
             Self::PaneSelection(_) => file_picker::Purpose::PaneSelection,
             Self::PaneReference => file_picker::Purpose::PaneReference,
+            Self::CommandMatches(pane, command) => file_picker::Purpose::CommandOutput(format!(
+                "pane-{pane}-command-{command}-matches.txt"
+            )),
             Self::CommandOutput { pane, command } => {
                 file_picker::Purpose::CommandOutput(format!("pane-{pane}-command-{command}.txt"))
             }

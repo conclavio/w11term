@@ -8482,9 +8482,12 @@ impl Component for TerminalApp {
                 Shortcut::PickerHistoryStep { previous } => {
                     self.step_history_output(previous, context)
                 }
-                Shortcut::HistoryStep { page, previous } => {
-                    self.step_history_preview(page, None, previous, context)
-                }
+                Shortcut::HistoryStep { page, previous } => self.request_history_preview(
+                    page,
+                    None,
+                    command_history::navigation::Request::Step(previous),
+                    context,
+                ),
                 Shortcut::PickerTextList => self.toggle_match_list(None, context),
                 Shortcut::PickerSaveHistory => self.save_window_history(context),
                 Shortcut::PickerToggleFuzzy => self.toggle_picker_fuzzy(context),

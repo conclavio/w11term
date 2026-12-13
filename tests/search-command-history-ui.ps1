@@ -57,8 +57,12 @@ function Find-OutputDialog {
         }
     }
 }
-function Pick-Output([string]$Path, [int]$ButtonId, [string]$Suggestion) {
-    Click $saveOutput
+function Pick-Output([string]$Path, [int]$ButtonId, [string]$Suggestion, [switch]$Matches) {
+    if ($Matches) {
+        Invoke-NativeMenuAction 'Matching output options' ('Save matching output lines' + [char]0x2026)
+    } else {
+        Click $saveOutput
+    }
     $dialog = Wait-Until 'save dialog for the selected command' { Find-OutputDialog }
     $null = Wait-Until 'set the output filename' { [FixtureDialog]::SetFilename($dialog, $Path, $Suggestion) }
     $null = Wait-Until 'close the output save dialog' { [FixtureDialog]::ClickButton($dialog, $ButtonId) }
@@ -253,6 +257,17 @@ try {
         $null = Wait-Until 'the clipboard holds one complete matching line without a line ending' {
             [FixtureClipboard]::ContainsNewText($before, 'progress details for finding the final line beyond the preview')
         }
+    }
+    $recentId = ((Control @('list-commands','--pane',"$remote")).commands |
+        Where-Object command -CEQ 'check-status').id
+    $matchPath = Join-Path $State 'matching-output.txt'
+    Pick-Output $matchPath 1 "pane-$remote-command-$recentId-matches.txt" -Matches
+    $expectedLines = (@('progress details for finding the final line beyond the preview') * 150) -join [Environment]::NewLine
+    $null = Wait-Until 'the saved output includes all 150 matching lines and no unrelated lines' {
+        [IO.File]::Exists($matchPath) -and [IO.File]::ReadAllText($matchPath) -ceq $expectedLines
+    }
+    $null = Wait-Until 'export preserves the preview occurrence' {
+        (Get-NativeTextLabels) -like 'Output match 2 of 150 *'
     }
     Click 'Previous output match'
     $null = Wait-Until 'per-pane history steps back to the first match' {
