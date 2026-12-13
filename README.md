@@ -2306,6 +2306,8 @@ When you scroll into the middle of a command’s retained output, its command li
 
 The toolbar stays above the preview as you scroll. **Command** groups manual lookup, insertion and saving a reusable command. **Output** lets you find the original output in the pane or save it. Hover over an icon for its action name.
 
+Choose **Explain output with OpenRouter…** to review the selected command’s exit status and captured output, even after the command scrolls offscreen. The draft omits the command line, directory report and connection details. Output itself can contain sensitive text. Edit or redact the draft before reviewing and sending. Long captures keep the beginning or the area around your search match plus the final lines, with gaps marked. **Back to command history** returns to the filtered history.
+
 Choose **Save output as text…** to write the selected command’s captured output to a UTF-8 file. It uses the same plain text as **Copy output**, including blank lines, and remains available for a read-only source pane.
 
 To compare two captures in the same window, select the first and choose **Use output as reference**. Select a second capture in any pane’s history and choose **Compare with reference**. The view shows both exit statuses and the changed lines with their original line numbers. Choose **Save full differences…** to export all changed lines while both captures are retained.

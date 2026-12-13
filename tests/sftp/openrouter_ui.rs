@@ -14,7 +14,14 @@ async fn native_openrouter_requires_an_explicit_review_and_never_submits_the_rep
     let (Source::Ssh(ssh), remote, _, ssh_server) = fixture_connections(false, 1).await else {
         unreachable!()
     };
-    let mut history = String::from("ssh-offscreen-archive\r\n");
+    let mut history = String::from(concat!(
+        "\x1b]7;file:///private-location\x07",
+        "\x1b]133;A\x07$ \x1b]133;B\x07private baseline\r\n\x1b]133;C\x07",
+        "probe ready\r\nshared context\r\n\x1b]133;D;0\x07",
+        "\x1b]133;A\x07$ \x1b]133;B\x07private retry\r\n\x1b]133;C\x07",
+        "probe failed \x1b[8msecret42\x1b[28mend\r\nshared context\r\n\x1b]133;D;17\x07",
+        "ssh-offscreen-archive\r\n"
+    ));
     for i in 0..180 {
         if i == 90 {
             history.push_str("ssh-visible-issue redact-this-fixture\r\n");
@@ -186,7 +193,7 @@ fn write_packet_capture(path: &Path, timestamps: &[u32]) {
 fn serve(listener: TcpListener, directory: &Path) {
     listener.set_nonblocking(true).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(90);
-    for index in 0..11 {
+    for index in 0..12 {
         let mut client = loop {
             match listener.accept() {
                 Ok((client, _)) => break client,
@@ -330,6 +337,14 @@ fn serve(listener: TcpListener, directory: &Path) {
                 assert!(prompt.contains("quoted diagnostic evidence"));
                 assert!(prompt.contains("shown host number, watch side, and round"));
                 assert!(request.get("tools").is_none());
+            } else if index == 11 {
+                assert_eq!(
+                    text,
+                    "Completed command · exit 17\nCaptured output\nprobe failed         end\nshared context\n"
+                );
+                let prompt = request["messages"][0]["content"].as_str().unwrap();
+                assert!(prompt.contains("completed shell command"));
+                assert!(prompt.contains("quoted terminal evidence"));
             } else {
                 assert_eq!(
                     text,
@@ -399,9 +414,13 @@ fn serve(listener: TcpListener, directory: &Path) {
                 "200 OK",
                 json!({"choices": [{"message": {"content": "reviewed the SSH log comparison"}}]}),
             ),
-            _ => (
+            10 => (
                 "200 OK",
                 json!({"choices": [{"message": {"content": "reviewed the SSH rollout comparison"}}]}),
+            ),
+            _ => (
+                "200 OK",
+                json!({"choices": [{"message": {"content": "reviewed the completed command"}}]}),
             ),
         };
         let body = serde_json::to_string(&reply).unwrap();

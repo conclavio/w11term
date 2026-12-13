@@ -7,6 +7,7 @@ use w11term::saved_commands::{Entry, valid_command_text};
 use w11term::terminal::Snapshot;
 use wezterm_term::CompletedCommand;
 
+mod assistance;
 mod compare;
 pub use compare::Request as CompareRequest;
 
@@ -163,6 +164,7 @@ pub enum HistoryAction {
     Select(u64, u64),
     Copy(u64, u64, CopyPart),
     ExportOutput((u64, u64)),
+    ExplainOutput((u64, u64)),
     ShowOutput((u64, u64)),
     OpenDirectory((u64, u64)),
     OpenShell(CommandLink, directory_split::Destination),
@@ -629,6 +631,15 @@ fn first_matching(
 }
 
 impl HistoryPage {
+    fn preview_match(&self, frame: &Snapshot, entry: &CompletedCommand) -> Option<Range<usize>> {
+        self.search.output_match(frame, entry.id).or_else(|| {
+            self.output_hit.as_ref().and_then(|(link, range)| {
+                (link.generation == frame.connection_generation && link.id == entry.id)
+                    .then(|| range.clone())
+            })
+        })
+    }
+
     fn keep_matching_selection(&mut self, frame: &Snapshot) {
         if !selected_command(frame, self.selected)
             .is_some_and(|entry| self.search.includes(frame, entry, self.status))
@@ -1155,6 +1166,22 @@ impl TerminalApp {
                 self.open_command_history_logs(id, pane, link, destination, ctx);
                 return;
             }
+            HistoryAction::ExplainOutput(target) => {
+                if page.comparison.is_none()
+                    && page.selected == Some(target)
+                    && let Some(entry) = selected_command(&frame, Some(target))
+                        .filter(|entry| page.search.includes(&frame, entry, page.status))
+                    && let Ok(output) = &entry.output
+                    && !output.trim().is_empty()
+                {
+                    let hit = page.preview_match(&frame, entry);
+                    let text = assistance::excerpt(output, &command_status(entry), hit);
+                    self.review_command_output(id, text, ctx);
+                } else {
+                    page.feedback = "No output available for this selection.".into();
+                }
+                return;
+            }
             HistoryAction::LookUpManual(target) => {
                 if page.selected == Some(target)
                     && let Some(text) = selected_command(&frame, Some(target))
@@ -1296,13 +1323,7 @@ impl TerminalApp {
                     ),
             )
         });
-        let preview_hit = selected.and_then(|entry| {
-            page.search.output_match(&frame, entry.id).or_else(|| {
-                page.output_hit.as_ref().and_then(|(link, range)| {
-                    (link.generation == generation && link.id == entry.id).then(|| range.clone())
-                })
-            })
-        });
+        let preview_hit = selected.and_then(|entry| page.preview_match(&frame, entry));
         // Mount a fresh native scroll surface when the matching context moves.
         let preview_key = selected.zip(preview_hit.as_ref()).map_or_else(
             || "output".to_owned(),
@@ -1486,6 +1507,14 @@ impl TerminalApp {
                     "\u{e74e}",
                     export_target,
                     HistoryAction::ExportOutput,
+                ),
+                tool(
+                    "Explain output with OpenRouter…",
+                    "\u{e897}",
+                    selected
+                        .filter(|entry| entry.output.as_ref().is_ok_and(|s| !s.is_empty()))
+                        .map(|entry| (generation, entry.id)),
+                    HistoryAction::ExplainOutput,
                 ),
             ));
         Grid::new()

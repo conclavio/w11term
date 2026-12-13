@@ -157,6 +157,40 @@ function Review-VisibleSshPane {
     $null = Wait-Until 'reviewed viewport response' { Find-Element 'explained the reviewed viewport' }
 }
 
+function Review-CommandOutput {
+    $ssh = (Sessions | Where-Object { $_.label -eq 'palette-ssh' }).id
+    $null = Control @('focus-pane','--pane',"$ssh")
+    Wait-Focus $ssh
+    Run-Palette 'Command history' -Enter
+    Set-Field 'Search command history' 'retry'
+    $entry = 'Selected, private retry ' + [char]0xb7 + ' exit 17'
+    $null = Wait-Until 'the failed SSH command is selected' { Find-Element $entry $button }
+    Click ('Explain output with OpenRouter' + [char]0x2026)
+    $null = Wait-Until 'the draft contains only the selected output and exit status' {
+        $field = Find-Element $preview $edit
+        if ($field -and $field.Current.IsEnabled) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('exit 17') -and $text.Contains('probe failed         end') -and
+                $text -notmatch 'private|secret42|probe ready|palette-ssh|ssh-offscreen-archive'
+        }
+    }
+    Confirm-NoRequest 11
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'the command review is ready' { Find-Element 'Send reviewed request' $button }
+    Confirm-NoRequest 11
+    Click 'Send reviewed request'
+    $null = Wait-Until 'command explanation appears' { Find-Element 'reviewed the completed command' }
+    Click 'Back to command history'
+    $null = Wait-Until 'return restores the selected command and filter' {
+        (Find-Element $entry $button) -and
+            (Find-Element 'Search command history' $edit).GetCurrentPattern($value).Current.Value -ceq 'retry'
+    }
+    Click ('Explain output with OpenRouter' + [char]0x2026)
+    $null = Wait-Until 'next draft has no previous approval' {
+        (Find-Element 'Explain completed command output') -and !(Find-Element 'Send reviewed request' $button)
+    }
+}
+
 function Review-SyscallComparison {
     $working = Join-Path $State 'private working trace.strace'
     $failing = Join-Path $State 'private failing trace.strace'
@@ -635,6 +669,7 @@ try {
     Review-PacketComparison
     Review-LogComparison
     Review-WatchComparison
+    Review-CommandOutput
     Click 'Remove OpenRouter key'
     $null = Wait-Until 'saved key is removed' { Find-Element 'Saved OpenRouter API key removed' }
     if ((Find-Element 'late fixture reply') -or (Test-Path -LiteralPath $credential)) {

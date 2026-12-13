@@ -131,7 +131,8 @@ try {
     $saveAs = 'Save as command' + [char]0x2026
     $null = Wait-Until 'the labeled command and output tools share a single visible row' {
         $previous = $null
-        foreach ($label in @('Look up command manual','Insert command',$saveAs,'Show output in pane',$saveOutput)) {
+        $explain = 'Explain output with OpenRouter' + [char]0x2026
+        foreach ($label in @('Look up command manual','Insert command',$saveAs,'Show output in pane',$saveOutput,$explain)) {
             $tool = Find-Element $label $button -Visible
             if (!$tool) { return }
             $rect = $tool.Current.BoundingRectangle

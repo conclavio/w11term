@@ -37,7 +37,7 @@ pub enum Action {
     Send(TabId),
     Cancel(TabId),
     Copy(TabId),
-    BackToSyscall(TabId),
+    BackToSource(TabId),
     Ready(TabId, Arc<()>, Result<Outcome, String>),
 }
 
@@ -127,7 +127,7 @@ impl ModelPicker {
 
 enum Evidence {
     Text(String),
-    SyscallComparison { source: TabId, text: String },
+    FromTab { source: TabId, text: String },
     MissingSelection,
     Selection(tokio::sync::oneshot::Receiver<Result<String, &'static str>>),
     Viewport(Arc<Snapshot>),
@@ -136,7 +136,7 @@ enum Evidence {
 impl Evidence {
     fn read(self) -> Result<String, &'static str> {
         match self {
-            Self::Text(text) | Self::SyscallComparison { text, .. } => Ok(text),
+            Self::Text(text) | Self::FromTab { text, .. } => Ok(text),
             Self::MissingSelection => {
                 Err("Select terminal text or paste an excerpt into the preview.")
             }
@@ -159,7 +159,7 @@ impl Evidence {
 pub(super) struct PageState {
     loaded: bool,
     task: Option<Task>,
-    syscall_source: Option<TabId>,
+    source_tab: Option<TabId>,
     prefs: Preferences,
     model_picker: Option<ModelPicker>,
     key: Zeroizing<String>,
@@ -210,6 +210,15 @@ impl TerminalApp {
         self.show_openrouter(Task::TriageComparison, Evidence::Text(evidence), ctx);
     }
 
+    pub(super) fn review_command_output(
+        &mut self,
+        source: TabId,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.show_openrouter(Task::CommandOutput, Evidence::FromTab { source, text }, ctx);
+    }
+
     pub(super) fn review_syscall_comparison_with_openrouter(
         &mut self,
         source: TabId,
@@ -218,7 +227,7 @@ impl TerminalApp {
     ) {
         self.show_openrouter(
             Task::SyscallComparison,
-            Evidence::SyscallComparison { source, text },
+            Evidence::FromTab { source, text },
             ctx,
         );
     }
@@ -289,8 +298,8 @@ impl TerminalApp {
         page.review = None;
         page.reply = None;
         page.task = Some(task);
-        page.syscall_source = match &evidence {
-            Evidence::SyscallComparison { source, .. } => Some(*source),
+        page.source_tab = match &evidence {
+            Evidence::FromTab { source, .. } => Some(*source),
             _ => None,
         };
         page.evidence.clear();
@@ -381,18 +390,16 @@ impl TerminalApp {
                 }
                 return;
             }
-            Action::BackToSyscall(id) => {
+            Action::BackToSource(id) => {
                 if self.tabs.active_id() == Some(*id)
-                    && let Some(source) = self
-                        .openrouter_page(*id)
-                        .and_then(|page| page.syscall_source)
+                    && let Some(source) = self.openrouter_page(*id).and_then(|page| page.source_tab)
                 {
                     if self.tabs.get(source).is_some() {
                         self.tabs.select(source);
                         self.sync_selection(ctx);
                         self.activate(ctx);
                     } else if let Some(page) = self.openrouter_page(*id) {
-                        page.status = Some("The source syscall viewer is no longer open.".into());
+                        page.status = Some("The source tab is no longer open.".into());
                     }
                 }
                 return;
@@ -764,6 +771,7 @@ impl PageState {
                 "task",
                 match self.task.unwrap_or(Task::Draft) {
                     Task::Explain => "Explain terminal output",
+                    Task::CommandOutput => "Explain completed command output",
                     Task::Draft => "Describe the Bash task",
                     Task::Triage => "Review Linux performance evidence",
                     Task::TriageComparison => "Review Linux performance changes",
@@ -813,12 +821,16 @@ impl PageState {
                     }),
                 )),
         ));
-        if self.syscall_source.is_some() {
+        if self.source_tab.is_some() {
+            let label = match self.task {
+                Some(Task::SyscallComparison) => "Back to syscall viewer",
+                _ => "Back to command history",
+            };
             fields.insert(
                 1,
                 KeyedView::new(
-                    "return-to-syscall",
-                    button("Back to syscall viewer", true, Action::BackToSyscall),
+                    "return-to-source",
+                    button(label, true, Action::BackToSource),
                 ),
             );
         }
@@ -955,7 +967,7 @@ pub(super) fn clip(text: &str, bytes: usize) -> &str {
     &text[..text.floor_char_boundary(bytes.min(text.len()))]
 }
 
-fn display_safe(text: &str) -> String {
+pub(super) fn display_safe(text: &str) -> String {
     text.chars().fold(String::new(), |mut buffer, c| {
         if (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
             || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
