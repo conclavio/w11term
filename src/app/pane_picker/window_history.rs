@@ -18,6 +18,21 @@ pub(in crate::app) struct WindowHistoryReturn {
     pub(super) selection: (Selection, Option<Box<OutputHit>>),
 }
 
+impl WindowHistoryReturn {
+    pub(in crate::app) fn output_terms(&self, pane: u64, link: CommandLink) -> Option<&str> {
+        (self.selection.0 == (pane, link) && self.selection.1.is_some())
+            .then(|| Here::command_query(&self.query, false).1.trim())
+    }
+
+    pub(in crate::app) fn remember_hit(&mut self, pane: u64, link: CommandLink, hit: &OutputHit) {
+        if self.selection.0 == (pane, link)
+            && let Some(current) = &mut self.selection.1
+        {
+            **current = hit.clone();
+        }
+    }
+}
+
 pub enum Action {
     Edit(Arc<()>, Edit),
     Ready(Arc<()>, Option<Report>),
@@ -303,6 +318,7 @@ impl TerminalApp {
     pub(in crate::app) fn window_history_return(
         &self,
         selection: Selection,
+        hit: Option<&OutputHit>,
     ) -> Option<WindowHistoryReturn> {
         let picker = self.picker.as_ref().filter(|picker| {
             picker.mode == Mode::Commands(command_palette::Search::CommandHistory)
@@ -311,13 +327,8 @@ impl TerminalApp {
             origin: self.tabs.active_id(),
             query: picker.query.clone(),
             options: picker.window_history.options,
-            selection: (
-                selection,
-                picker
-                    .selected_window_command()
-                    .filter(|(target, _)| *target == selection)
-                    .and_then(|(_, hit)| hit),
-            ),
+            // A pointer can open a different row from the keyboard highlight.
+            selection: (selection, hit.cloned().map(Box::new)),
         })
     }
 
@@ -467,15 +478,9 @@ impl TerminalApp {
                 if self.capture_output(reference).is_none() {
                     return;
                 }
-                let search = self.window_history_return(selection);
+                let search = self.window_history_return(selection, hit.as_deref());
                 self.close_picker(ctx);
-                if self.open_command_history_preview(
-                    pane,
-                    Some(link),
-                    hit.map(|hit| hit.range),
-                    search,
-                    ctx,
-                ) {
+                if self.open_command_history_preview(pane, Some(link), hit, search, ctx) {
                     self.handle_history(
                         command_history::Action::InPane(
                             pane,
@@ -510,15 +515,9 @@ impl TerminalApp {
                 let Some(lookup) = self.captured_reference_query(pane, link) else {
                     return;
                 };
-                let search = self.window_history_return(selection);
+                let search = self.window_history_return(selection, hit.as_deref());
                 self.close_picker(ctx);
-                if self.open_command_history_preview(
-                    pane,
-                    Some(link),
-                    hit.map(|hit| hit.range),
-                    search,
-                    ctx,
-                ) {
+                if self.open_command_history_preview(pane, Some(link), hit, search, ctx) {
                     self.open_recorded_reference(lookup, ctx);
                 } else {
                     self.window_error =

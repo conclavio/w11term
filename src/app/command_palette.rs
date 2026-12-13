@@ -2027,8 +2027,8 @@ impl TerminalApp {
             _ => None,
         };
         let history_search = match &id {
-            CommandId::OpenWindowCommand(pane, link, _) => {
-                self.window_history_return((*pane, *link))
+            CommandId::OpenWindowCommand(pane, link, hit) => {
+                self.window_history_return((*pane, *link), hit.as_deref())
             }
             _ => None,
         };
@@ -2201,13 +2201,7 @@ impl TerminalApp {
                 return;
             }
             CommandId::OpenWindowCommand(pane, link, hit) => {
-                if !self.open_command_history_preview(
-                    pane,
-                    Some(link),
-                    hit.map(|hit| hit.range),
-                    history_search,
-                    ctx,
-                ) {
+                if !self.open_command_history_preview(pane, Some(link), hit, history_search, ctx) {
                     self.window_error =
                         Some("That command is no longer retained in its source pane.".into());
                 }

@@ -1,0 +1,284 @@
+use super::*;
+
+// Dense queries can match every byte in a capture. Count in the worker and
+// retain just the neighbors, not a list proportional to the output size.
+pub(in crate::app) fn adjacent(
+    output: &str,
+    query: &str,
+    current: Range<usize>,
+    previous: bool,
+    cancelled: impl Fn() -> bool,
+) -> Option<OutputHit> {
+    if query.is_empty() {
+        return None;
+    }
+    let matcher = output_matcher(query)?;
+    let mut first = None;
+    let mut last = None;
+    let mut chosen = None;
+    let mut total: usize = 0;
+    let mut index = None;
+    for hit in matcher.find_iter(output) {
+        if total.is_multiple_of(1024) && cancelled() {
+            return None;
+        }
+        total += 1;
+        first.get_or_insert(hit.range());
+        if hit.range() == current {
+            index = Some(total);
+            if previous {
+                chosen = last.clone();
+            }
+        } else if !previous && index.is_some() && chosen.is_none() {
+            chosen = Some(hit.range());
+        }
+        last = Some(hit.range());
+    }
+    let index = index?;
+    let (range, position) = if previous {
+        (chosen.or(last)?, if index == 1 { total } else { index - 1 })
+    } else {
+        (
+            chosen.or(first)?,
+            if index == total { 1 } else { index + 1 },
+        )
+    };
+    Some(OutputHit {
+        range,
+        position: Some((position, total)),
+    })
+}
+
+pub(super) struct Step {
+    pub(super) link: CommandLink,
+    request: Arc<()>,
+    from_window: bool,
+    task: ComponentTask,
+}
+
+impl Drop for Step {
+    fn drop(&mut self) {
+        self.task.cancel();
+    }
+}
+
+impl HistoryPage {
+    pub(super) fn preview_hit(
+        &self,
+        frame: &Snapshot,
+        entry: &CompletedCommand,
+    ) -> Option<&OutputHit> {
+        let (link, hit) = self.output_hit.as_ref()?;
+        (link.generation == frame.connection_generation && link.id == entry.id).then_some(hit)
+    }
+}
+
+impl TerminalApp {
+    pub(super) fn history_output_controls(
+        &self,
+        page: &HistoryPage,
+        frame: &Snapshot,
+        entry: &CompletedCommand,
+        range: &Range<usize>,
+        ctx: &ViewContext<Self>,
+    ) -> View {
+        let Ok(text) = &entry.output else {
+            return View::empty();
+        };
+        let link = CommandLink {
+            generation: frame.connection_generation,
+            id: entry.id,
+        };
+        let pane = page.pane;
+        let appearance = self.appearance.read().unwrap();
+        let step = |label: &'static str, glyph: &'static str, key: KeyAction| {
+            let previous = key == KeyAction::FindPrevious;
+            let tip = appearance
+                .shortcuts
+                .get(key.binding())
+                .map_or_else(|| label.to_owned(), |chord| format!("{label} · {chord}"));
+            title_tools::button(label)
+                .grid_column(if previous { 0 } else { 1 })
+                .is_enabled(page.stepping.is_none())
+                .on_click(ctx.callback(move |_| {
+                    Message::History(Action::InPane(
+                        pane,
+                        HistoryAction::StepOutput(link, previous),
+                    ))
+                }))
+                .content(FontIcon::new().glyph(glyph))
+                .tooltip_with(title_tools::below(tip))
+        };
+        let count = page
+            .preview_hit(frame, entry)
+            .and_then(|hit| hit.position)
+            .map_or_else(String::new, |(index, total)| format!(" {index} of {total}"));
+        Grid::new()
+            .columns([GridLength::Auto, GridLength::Auto, GridLength::STAR])
+            .column_spacing(4.0)
+            .children((
+                step("Previous output match", "\u{e70e}", KeyAction::FindPrevious),
+                step("Next output match", "\u{e70d}", KeyAction::FindNext),
+                TextBlock::new()
+                    .grid_column(2)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .text(format!(
+                        "Output match{count} · {}",
+                        output_excerpt(text, range)
+                    ))
+                    .text_trimming(TextTrimming::CharacterEllipsis),
+            ))
+    }
+
+    pub(in crate::app) fn step_history_preview(
+        &mut self,
+        id: TabId,
+        expected: Option<CommandLink>,
+        previous: bool,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.picker.is_some() || self.tabs.active_id() != Some(id) {
+            return;
+        }
+        let Some(Page::CommandHistory(page)) = self.tabs.get(id).map(|tab| &tab.page) else {
+            return;
+        };
+        let Some((generation, command)) = page.selected else {
+            return;
+        };
+        let link = CommandLink {
+            generation,
+            id: command,
+        };
+        if expected.is_some_and(|target| target != link)
+            || page.stepping.is_some()
+            || page.comparison.is_some()
+        {
+            return;
+        }
+        let Some(frame) = self.history_frame(page.pane) else {
+            return;
+        };
+        let Some(entry) = frame.command_for_link(link).cloned() else {
+            return;
+        };
+        let Some(current) = page.preview_match(&frame, &entry) else {
+            return;
+        };
+        // A local search can match the same command. Only advance the saved
+        // window search when the visible occurrence belongs to that search.
+        let from_window = page.search.output_match(&frame, command).is_none();
+        let query = if from_window {
+            let Some(terms) = page
+                .window_search
+                .as_ref()
+                .and_then(|saved| saved.output_terms(page.pane, link))
+            else {
+                return;
+            };
+            terms.to_owned()
+        } else {
+            page.search.query.clone()
+        };
+        let request = Arc::new(());
+        let token = request.clone();
+        let ready = move |hit| {
+            Message::History(Action::Stepped {
+                page: id,
+                link,
+                request: token.clone(),
+                hit,
+            })
+        };
+        let rejected = ready(None);
+        let task = ctx.spawn_background_with_rejection(
+            move |cancel| {
+                ready(entry.output.as_deref().ok().and_then(|text| {
+                    adjacent(text, &query, current, previous, || cancel.is_cancelled())
+                }))
+            },
+            rejected,
+        );
+        let Page::CommandHistory(page) = &mut self.tabs.get_mut(id).unwrap().page else {
+            return;
+        };
+        page.stepping = Some(Step {
+            link,
+            request,
+            from_window,
+            task,
+        });
+    }
+
+    pub(super) fn finish_history_preview_step(
+        &mut self,
+        id: TabId,
+        link: CommandLink,
+        request: Arc<()>,
+        hit: Option<OutputHit>,
+    ) {
+        let Some(Page::CommandHistory(page)) = self.tabs.get(id).map(|tab| &tab.page) else {
+            return;
+        };
+        let pane = page.pane;
+        let Some(step) = page
+            .stepping
+            .as_ref()
+            .filter(|step| Arc::ptr_eq(&step.request, &request))
+        else {
+            return;
+        };
+        let from_window = step.from_window;
+        let retained = self
+            .history_frame(pane)
+            .is_some_and(|frame| frame.has_command(link));
+        let Page::CommandHistory(page) = &mut self.tabs.get_mut(id).unwrap().page else {
+            return;
+        };
+        page.stepping = None;
+        if !retained || !page.shows_command(pane, link) {
+            return;
+        }
+        let Some(hit) = hit else {
+            page.feedback = "Could not move to another match. Try again.".to_owned();
+            return;
+        };
+        if from_window && let Some(saved) = &mut page.window_search {
+            saved.remember_hit(pane, link, &hit);
+        }
+        page.output_hit = Some((link, Box::new(hit)));
+        page.feedback.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_literal_unicode_matches_with_wraparound_and_original_byte_offsets() {
+        let text = "雪 Ä. aX ä. Ä.";
+        let first = text.find("Ä.").unwrap();
+        let second = text.find("ä.").unwrap();
+        let last = text.rfind("Ä.").unwrap();
+        for (start, previous, end, number) in [
+            (first, false, second, 2),
+            (last, false, first, 1),
+            (first, true, last, 3),
+            (second, true, first, 1),
+        ] {
+            let hit = adjacent(text, "ä.", start..start + 3, previous, || false).unwrap();
+            assert_eq!(hit.range, end..end + 3);
+            assert_eq!(hit.position, Some((number, 3)));
+        }
+    }
+
+    #[test]
+    fn refuses_stale_or_cancelled_hits_and_handles_a_single_match() {
+        assert!(adjacent("ababa", "aba", 2..5, false, || false).is_none());
+        assert!(adjacent("aa", "a", 0..1, false, || true).is_none());
+        let hit = adjacent("aaa", "aa", 0..2, true, || false).unwrap();
+        assert_eq!(hit.position, Some((1, 1)));
+        assert_eq!(hit.range, 0..2);
+    }
+}

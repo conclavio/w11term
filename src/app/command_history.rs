@@ -9,6 +9,7 @@ use wezterm_term::CompletedCommand;
 
 mod assistance;
 mod compare;
+pub(super) mod navigation;
 pub use compare::Request as CompareRequest;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,7 +23,8 @@ pub(super) struct HistoryPage {
     selected: Option<(u64, u64)>, // Connection generation and command id.
     search: HistorySearch,
     show_search_help: bool,
-    output_hit: Option<(CommandLink, Range<usize>)>,
+    output_hit: Option<(CommandLink, Box<OutputHit>)>,
+    stepping: Option<navigation::Step>,
     window_search: Option<Box<pane_picker::WindowHistoryReturn>>,
     status: CommandStatus,
     order: HistoryOrder,
@@ -139,6 +141,12 @@ struct SaveDraft {
 pub enum Action {
     Open,
     InPane(u64, HistoryAction),
+    Stepped {
+        page: TabId,
+        link: CommandLink,
+        request: Arc<()>,
+        hit: Option<OutputHit>,
+    },
     OutputShown {
         page: TabId,
         pane: u64,
@@ -154,6 +162,7 @@ pub enum Action {
 }
 
 pub enum HistoryAction {
+    StepOutput(CommandLink, bool),
     Search(String),
     Fuzzy(bool),
     IncludeOutput(bool),
@@ -648,12 +657,9 @@ fn first_matching(
 
 impl HistoryPage {
     fn preview_match(&self, frame: &Snapshot, entry: &CompletedCommand) -> Option<Range<usize>> {
-        self.search.output_match(frame, entry.id).or_else(|| {
-            self.output_hit.as_ref().and_then(|(link, range)| {
-                (link.generation == frame.connection_generation && link.id == entry.id)
-                    .then(|| range.clone())
-            })
-        })
+        self.preview_hit(frame, entry)
+            .map(|hit| hit.range.clone())
+            .or_else(|| self.search.output_match(frame, entry.id))
     }
 
     fn keep_matching_selection(&mut self, frame: &Snapshot) {
@@ -891,7 +897,7 @@ impl TerminalApp {
         &mut self,
         pane: u64,
         target: Option<CommandLink>,
-        output_hit: Option<Range<usize>>,
+        output_hit: Option<Box<OutputHit>>,
         window_search: Option<pane_picker::WindowHistoryReturn>,
         ctx: &ComponentContext<Self>,
     ) -> bool {
@@ -920,6 +926,7 @@ impl TerminalApp {
             search,
             show_search_help: false,
             output_hit: target.zip(output_hit),
+            stepping: None,
             window_search: window_search.map(Box::new),
             status: CommandStatus::All,
             order: HistoryOrder::Newest,
@@ -940,6 +947,16 @@ impl TerminalApp {
     }
 
     pub(super) fn handle_history(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        if let Action::Stepped {
+            page,
+            link,
+            request,
+            hit,
+        } = action
+        {
+            self.finish_history_preview_step(page, link, request, hit);
+            return;
+        }
         if let Action::ComparisonReady {
             page,
             request,
@@ -1016,6 +1033,10 @@ impl TerminalApp {
         if source != pane {
             return;
         }
+        if let HistoryAction::StepOutput(link, previous) = action {
+            self.step_history_preview(id, Some(link), previous, ctx);
+            return;
+        }
         if let HistoryAction::Compare(request) = action {
             self.history_compare(id, pane, request, ctx);
             return;
@@ -1054,9 +1075,11 @@ impl TerminalApp {
                 | HistoryAction::Select(..)
         ) {
             page.output_hit = None;
+            page.stepping = None;
         }
         match action {
             HistoryAction::Compare(_)
+            | HistoryAction::StepOutput(..)
             | HistoryAction::ReturnToWindowSearch
             | HistoryAction::ToggleSearchHelp => unreachable!(),
             HistoryAction::Search(query) => {
@@ -1254,6 +1277,13 @@ impl TerminalApp {
             }
         }
         if page
+            .stepping
+            .as_ref()
+            .is_some_and(|step| !page.shows_command(pane, step.link))
+        {
+            page.stepping = None;
+        }
+        if page
             .save
             .as_ref()
             .is_some_and(|draft| Some(draft.target) != page.selected)
@@ -1340,6 +1370,11 @@ impl TerminalApp {
             )
         });
         let preview_hit = selected.and_then(|entry| page.preview_match(&frame, entry));
+        let navigation = selected
+            .zip(preview_hit.as_ref())
+            .map_or_else(View::empty, |(entry, hit)| {
+                self.history_output_controls(page, &frame, entry, hit, ctx)
+            });
         // Mount a fresh native scroll surface when the matching context moves.
         let preview_key = selected.zip(preview_hit.as_ref()).map_or_else(
             || "output".to_owned(),
@@ -1660,7 +1695,7 @@ impl TerminalApp {
                     .rows([GridLength::Auto, GridLength::STAR])
                     .row_spacing(6.0)
                     .keyed_children([
-                    KeyedView::new("tools", StackPanel::new().spacing(4.0).children((tools, save))),
+                    KeyedView::new("tools", StackPanel::new().spacing(4.0).children((tools, save, navigation))),
                     KeyedView::new(
                         preview_key,
                         ScrollViewer::new().grid_row(1).content(
@@ -1695,6 +1730,7 @@ mod tests {
             search: HistorySearch::default(),
             show_search_help: false,
             output_hit: None,
+            stepping: None,
             window_search: None,
             status: CommandStatus::All,
             order: HistoryOrder::Newest,

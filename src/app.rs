@@ -3827,8 +3827,14 @@ impl TerminalApp {
                     self.health.inventory_filter(self)
                 });
         }
+        let history = self.tabs.active_id().filter(|_| {
+            matches!(
+                self.tabs.active().map(|tab| &tab.page),
+                Some(Page::CommandHistory(_))
+            )
+        });
         self.keyboard
-            .set_profile_editor(self.active_profile_editor());
+            .set_editor_targets(self.active_profile_editor(), history);
         self.keyboard.set_target(target);
         self.sync_ime_surface();
         self.refresh_wheel_panes();
@@ -8384,6 +8390,9 @@ impl Component for TerminalApp {
                 Shortcut::PickerTextStep { previous } => self.step_text_search(previous, context),
                 Shortcut::PickerHistoryStep { previous } => {
                     self.step_history_output(previous, context)
+                }
+                Shortcut::HistoryStep { page, previous } => {
+                    self.step_history_preview(page, None, previous, context)
                 }
                 Shortcut::PickerTextList => self.toggle_match_list(None, context),
                 Shortcut::PickerSaveHistory => self.save_window_history(context),

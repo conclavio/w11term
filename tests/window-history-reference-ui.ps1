@@ -71,13 +71,33 @@ try {
     (Picker-Search).SetFocus()
     Press-Key 13
     $null = Wait-Until 'Enter previews the later occurrence beyond the first 8 KiB' {
-        !(Picker-Search) -and (Get-NativeTextLabels | Where-Object { $_.Contains('TRACE-KEY second') -and !$_.Contains('trace-key first') })
+        $labels = Get-NativeTextLabels
+        !(Picker-Search) -and ($labels -like 'Output match 2 of 2 *') -and
+            ($labels | Where-Object { $_.Contains('TRACE-KEY second') -and !$_.StartsWith('Output match') -and !$_.Contains('trace-key first') })
+    }
+    Press-Key 0x72
+    $null = Wait-Until 'F3 inside the preview wraps to the start of the capture' {
+        $labels = Get-NativeTextLabels
+        ($labels -like 'Output match 1 of 2 *') -and
+            ($labels | Where-Object { $_.StartsWith('trace-key first') -and !$_.Contains('TRACE-KEY second') })
+    }
+    (Wait-CheckBox 'Include command output' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    (Find-Element 'Search command history' $edit).GetCurrentPattern($value).SetValue('key ')
+    $null = Wait-Until 'a different local query starts with its own match' {
+        (Get-NativeTextLabels) -like ("Output match" + $dot + "trace-key first*")
+    }
+    Click 'Next output match'
+    $null = Wait-Until 'the local query can move independently to its second occurrence' {
+        (Get-NativeTextLabels) -like 'Output match 2 of 2 *TRACE-KEY second*'
     }
     Click 'Back to search results'
     $field = Wait-PickerEditor 'Search commands across panes' 'restore the selected output occurrence'
     $null = Wait-Until 'return keeps the specific match and scoped search' {
-        $field.GetCurrentPattern($value).Current.Value -ceq 'ssh:here trace-key' -and (Find-Element $later $button)
+        $field.GetCurrentPattern($value).Current.Value -ceq 'ssh:here trace-key' -and
+            !(Find-Element $later $button) -and (Find-Element 'Previous output match' $button).Current.IsEnabled
     }
+    Click 'Previous output match'
+    $null = Wait-Until 'the restored first match wraps back to the second' { Find-Element $later $button }
     (Picker-Search).GetCurrentPattern($value).SetValue("ssh:here $query")
     $null = Wait-Until 'the same login includes captures in other folders' {
         (Find-Element $older $button) -and (Find-Element $newer $button) -and (Find-Element $success $button)

@@ -109,6 +109,7 @@ struct State {
     switcher_trigger: SwitchTrigger,
     selection: bool,
     profile_editor: Option<u64>,
+    history_page: Option<u64>,
     switcher: bool,
     grid: Option<Grid>,
     search: bool,
@@ -358,6 +359,7 @@ pub enum Shortcut {
     PickerToggleAlertRead,
     PickerTextStep { previous: bool },
     PickerHistoryStep { previous: bool },
+    HistoryStep { page: u64, previous: bool },
     PickerTextList,
     PickerSaveHistory,
     PickerToggleFuzzy,
@@ -732,11 +734,12 @@ impl KeyboardBridge {
             }
         });
     }
-    pub fn set_profile_editor(&self, id: Option<u64>) {
+    pub fn set_editor_targets(&self, profile: Option<u64>, history: Option<u64>) {
         let _native = self.scope.enter();
         with_input(|i| {
             if let Some(s) = i.borrow_mut().as_mut() {
-                s.profile_editor = id;
+                s.profile_editor = profile;
+                s.history_page = history;
             }
         });
     }
@@ -1620,6 +1623,7 @@ impl State {
             switcher_trigger: SwitchTrigger::Modifier(KeyModifiers::CTRL),
             selection: false,
             profile_editor: None,
+            history_page: None,
             switcher: false,
             grid: None,
             search: false,
@@ -2399,6 +2403,19 @@ impl State {
                     .resolve_in_profile(vk, mods, right_alt)
                     .map(|action| match action {
                         Action::TestConnection => Shortcut::TestConnection(Some(id)),
+                        _ => Shortcut::from(action),
+                    })
+            } else if let Some(page) = self.history_page.filter(|_| {
+                self.target.is_none() && !self.drawer_focused && !self.search_field_owns_keys()
+            }) {
+                self.keymap
+                    .resolve_in_find(vk, mods, right_alt)
+                    .filter(|action| *action != Action::Find)
+                    .map(|action| match action {
+                        Action::FindNext | Action::FindPrevious => Shortcut::HistoryStep {
+                            page,
+                            previous: action == Action::FindPrevious,
+                        },
                         _ => Shortcut::from(action),
                     })
             } else {
@@ -3210,6 +3227,37 @@ mod tests {
         let mut original = RestoreKeys([0; 256]);
         unsafe { GetKeyboardState(&mut original.0).unwrap() };
         original
+    }
+
+    #[test]
+    fn preview_navigation_uses_find_bindings_only_on_the_active_history_page() {
+        let _scope = WindowScope::default().enter();
+        let _keys = preserve_keyboard_state();
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let mut bindings = Shortcuts::default();
+        bindings
+            .set(Action::FindNext, Some("F2".parse().unwrap()))
+            .unwrap();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            history_page: Some(73),
+            keymap: bindings.keymap().unwrap(),
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        assert!(!state.handle(&find_key(WM_KEYDOWN, 0x72, 0x3d, false)));
+        assert!(state.handle(&find_key(WM_KEYDOWN, 0x71, 0x3c, false)));
+        assert!(state.handle(&find_key(WM_KEYUP, 0x71, 0x3c, false)));
+        state.history_page = None;
+        assert!(!state.handle(&find_key(WM_KEYDOWN, 0x71, 0x3c, false)));
+        assert_eq!(
+            *actions.borrow(),
+            [Shortcut::HistoryStep {
+                page: 73,
+                previous: false
+            }]
+        );
+        assert!(!state.search);
     }
 
     #[test]

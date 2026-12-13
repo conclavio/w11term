@@ -1,54 +1,4 @@
 use super::*;
-use std::ops::Range;
-
-// Dense queries can match every byte in a capture. Count in the worker and
-// retain just the neighbors, not a list proportional to the output size.
-fn adjacent(
-    output: &str,
-    query: &str,
-    current: Range<usize>,
-    previous: bool,
-    cancelled: impl Fn() -> bool,
-) -> Option<OutputHit> {
-    if query.is_empty() {
-        return None;
-    }
-    let matcher = command_history::output_matcher(query)?;
-    let mut first = None;
-    let mut last = None;
-    let mut chosen = None;
-    let mut total: usize = 0;
-    let mut index = None;
-    for hit in matcher.find_iter(output) {
-        if total.is_multiple_of(1024) && cancelled() {
-            return None;
-        }
-        total += 1;
-        first.get_or_insert(hit.range());
-        if hit.range() == current {
-            index = Some(total);
-            if previous {
-                chosen = last.clone();
-            }
-        } else if !previous && index.is_some() && chosen.is_none() {
-            chosen = Some(hit.range());
-        }
-        last = Some(hit.range());
-    }
-    let index = index?;
-    let (range, position) = if previous {
-        (chosen.or(last)?, if index == 1 { total } else { index - 1 })
-    } else {
-        (
-            chosen.or(first)?,
-            if index == total { 1 } else { index + 1 },
-        )
-    };
-    Some(OutputHit {
-        range,
-        position: Some((position, total)),
-    })
-}
 
 impl Picker {
     pub(super) fn output_match_controls(&self, ctx: &ViewContext<TerminalApp>) -> View {
@@ -102,7 +52,9 @@ impl TerminalApp {
         state.task = Some(ctx.spawn_background_with_rejection(
             move |cancel| {
                 let result = command.output.as_deref().ok().and_then(|text| {
-                    adjacent(text, &query, hit.range, previous, || cancel.is_cancelled())
+                    command_history::navigation::adjacent(text, &query, hit.range, previous, || {
+                        cancel.is_cancelled()
+                    })
                 });
                 Message::WindowHistory(Action::Stepped(request, target, result))
             },
@@ -156,37 +108,5 @@ impl TerminalApp {
         let row = &mut picker.commands.rows[picker.selected];
         row.label = command_history::result_label(&origin, command, Some(&hit));
         row.id = command_palette::CommandId::OpenWindowCommand(pane, link, Some(Box::new(hit)));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn steps_literal_unicode_matches_with_wraparound_and_original_byte_offsets() {
-        let text = "雪 Ä. aX ä. Ä.";
-        let first = text.find("Ä.").unwrap();
-        let second = text.find("ä.").unwrap();
-        let last = text.rfind("Ä.").unwrap();
-        for (start, previous, end, number) in [
-            (first, false, second, 2),
-            (last, false, first, 1),
-            (first, true, last, 3),
-            (second, true, first, 1),
-        ] {
-            let hit = adjacent(text, "ä.", start..start + 3, previous, || false).unwrap();
-            assert_eq!(hit.range, end..end + 3);
-            assert_eq!(hit.position, Some((number, 3)));
-        }
-    }
-
-    #[test]
-    fn refuses_stale_or_cancelled_hits_and_handles_a_single_match() {
-        assert!(adjacent("ababa", "aba", 2..5, false, || false).is_none());
-        assert!(adjacent("aa", "a", 0..1, false, || true).is_none());
-        let hit = adjacent("aaa", "aa", 0..2, true, || false).unwrap();
-        assert_eq!(hit.position, Some((1, 1)));
-        assert_eq!(hit.range, 0..2);
     }
 }

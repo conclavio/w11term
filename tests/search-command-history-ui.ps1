@@ -218,10 +218,27 @@ try {
             if ($candidate.Current.Name.Contains("$word appears only in this output")) { return $candidate }
         }
     }
+    Search 'progress details'
+    $null = Wait-Until 'the output match controls follow a new literal search' {
+        (Get-NativeTextLabels) -like 'Output match *progress details*'
+    }
+    Click 'Next output match'
+    $null = Wait-Until 'per-pane history counts repeated output matches' {
+        (Get-NativeTextLabels) -like 'Output match 2 of 150 *'
+    }
+    Click 'Previous output match'
+    $null = Wait-Until 'per-pane history steps back to the first match' {
+        (Get-NativeTextLabels) -like 'Output match 1 of 150 *'
+    }
+    Search $word
+    $null = Wait-Until 'changing the query clears the old count' {
+        (Get-NativeTextLabels) -like ('Output match' + $dot + '*appears only in this output*')
+    }
     (Wait-CheckBox $fuzzy Off).Toggle()
     $null = Wait-Until 'fuzzy search suspends output-only matches' {
         $outputOption = Find-Element $includeOutput ([System.Windows.Automation.ControlType]::CheckBox)
-        (Find-Element 'No matching commands') -and $outputOption -and !$outputOption.Current.IsEnabled
+        (Find-Element 'No matching commands') -and $outputOption -and !$outputOption.Current.IsEnabled -and
+            !(Find-Element 'Next output match' $button)
     }
     Search 'ckst ^check-status$ !retry'
     $null = Wait-Until 'fuzzy command search keeps the successful status filter' {
