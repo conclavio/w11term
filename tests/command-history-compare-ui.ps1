@@ -61,11 +61,15 @@ try {
     }
     $crossHost = $compare + @('--against-pane',"$before",'--against-id',"$beforeCommand",
         '--against-connection-generation',"$($firstHistory.connection_generation)",'--require-match')
-    $reply = & $Cli --pid $app.Id @crossHost | ConvertFrom-Json
+    $cliPair = Join-Path $State 'saved command output.w11diff'
+    $reply = & $Cli --pid $app.Id @crossHost --save-comparison $cliPair | ConvertFrom-Json
     if ($LASTEXITCODE -ne 2 -or !$reply.ok -or $reply.result.matches -or $reply.result.first_difference.line -ne 2 -or
         $reply.result.before.pane -ne $before -or $reply.result.after.pane -ne $after -or
         ($reply.result | ConvertTo-Json -Depth 5) -match 'old result|new result|check result|unchanged') {
         throw 'Expected a content-free mismatch between the two SSH captures'
+    }
+    if ($reply.result.saved_comparison -ne $cliPair -or ![IO.File]::Exists($cliPair)) {
+        throw 'The mismatch did not publish its comparison archive'
     }
     Wait-Focus $after
     Run-Palette ('Find command history' + $ellipsis)
@@ -156,6 +160,14 @@ try {
         throw "Unexpected exported differences: $($lines -join ' | ')"
     }
 
+    Click "Save both command outputs$ellipsis"
+    $dialog = Wait-Until 'owned command archive save dialog' { Find-OwnedDialog 'Save both command outputs' }
+    $null = Wait-Until 'save the complete pair of outputs' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $guiPair = Join-Path $State 'command-output.w11diff'
+    $null = Wait-Until 'GUI archive is published' { [IO.File]::Exists($guiPair) }
+    if ([IO.File]::ReadAllText($guiPair) -cne [IO.File]::ReadAllText($cliPair)) {
+        throw 'The GUI and CLI saved different captures'
+    }
     Click 'Back to command history'
     Wait-ForHistoryText 'the same search and selection are restored' {
         $field = Find-Element 'Search command history' $edit
@@ -176,6 +188,11 @@ try {
     }
     $null = Control @('close-pane','--pane',"$before")
     $null = Wait-Until 'closing the source invalidates its reference' { Find-Element 'The reference capture is no longer retained.' }
+    $offline = & $Cli check-file-comparison $guiPair | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$offline.ok -or $offline.result.matches -or
+        $offline.result.kind -ne 'pane' -or $offline.result.first_difference.line -ne 2) {
+        throw 'The offline comparison lost the difference after closing the reference pane'
+    }
     $expired = Find-Element 'Compare with reference' $button
     if ($expired.Current.IsEnabled) { throw 'An expired reference was still comparable' }
     Click 'Clear reference'

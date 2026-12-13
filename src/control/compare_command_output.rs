@@ -26,6 +26,8 @@ pub struct CommandOutputComparison {
     pub against: CommandOutputReference,
     #[serde(default)]
     pub ignore_line_endings: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_comparison: Option<PathBuf>,
 }
 
 struct Capture {
@@ -55,12 +57,17 @@ impl Capture {
     }
 }
 
-fn compare(before: Capture, after: Capture, ignore_endings: bool) -> Result<Value> {
+fn compare(
+    before: Capture,
+    after: Capture,
+    ignore_endings: bool,
+    save: Option<PathBuf>,
+) -> Result<Value> {
     let left = before.output()?;
     let right = after.output()?;
     let first = first_text_difference(left, right, ignore_endings);
     let same_exit = before.entry.exit_code == after.entry.exit_code;
-    Ok(json!({
+    let mut report = json!({
         "matches": first.is_none() && same_exit,
         "output_matches": first.is_none(),
         "exit_codes_match": same_exit,
@@ -68,7 +75,17 @@ fn compare(before: Capture, after: Capture, ignore_endings: bool) -> Result<Valu
         "ignore_line_endings": ignore_endings,
         "before": before.summary(left),
         "after": after.summary(right),
-    }))
+    });
+    if let Some(path) = save {
+        crate::ssh::triage::diagnostic_destination(&path, "command comparison")?;
+        let archive = crate::sftp::ComparisonArchive::command_output(
+            (before.pane, before.generation, &before.entry),
+            (after.pane, after.generation, &after.entry),
+        )?;
+        archive.save_new(&path)?;
+        report["saved_comparison"] = json!(path);
+    }
+    Ok(report)
 }
 
 impl Registry {
@@ -138,7 +155,14 @@ impl Registry {
                 }
             }
         };
-        tokio::task::spawn_blocking(move || compare(before, after, query.ignore_line_endings))
-            .await?
+        tokio::task::spawn_blocking(move || {
+            compare(
+                before,
+                after,
+                query.ignore_line_endings,
+                query.save_comparison,
+            )
+        })
+        .await?
     }
 }

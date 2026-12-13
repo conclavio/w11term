@@ -89,6 +89,7 @@ pub enum Subject {
         selected_pane: u64,
         selected: u64,
     },
+    CommandOutputArchive,
     WindowCommandHistory,
     HostGroupResults {
         submission: u64,
@@ -196,6 +197,7 @@ impl Subject {
             Self::PaneReference => "pane text reference".into(),
             Self::CommandOutput { pane, .. } => format!("command output from pane {pane}"),
             Self::CommandOutputDiff { .. } => "command output differences".into(),
+            Self::CommandOutputArchive => "command output comparison".into(),
             Self::WindowCommandHistory => "command history results".into(),
             Self::HostGroupResults { format, shown, .. } => {
                 let scope = if shown { "shown " } else { "" };
@@ -339,6 +341,7 @@ impl Subject {
             } => file_picker::Purpose::CommandOutputDiff(format!(
                 "command-diff-{reference_pane}-{reference}-to-{selected_pane}-{selected}.txt"
             )),
+            Self::CommandOutputArchive => file_picker::Purpose::CommandOutputArchive,
             Self::WindowCommandHistory => file_picker::Purpose::WindowCommandHistory,
             Self::HostGroupResults {
                 submission,

@@ -134,6 +134,36 @@ impl ComparisonArchive {
         self.format == PANE_FORMAT
     }
 
+    /// Keep command lines, endpoint labels and directories out of the file.
+    /// Each tuple carries the source pane, its generation and the frozen run.
+    pub fn command_output(
+        before: (u64, u64, &wezterm_term::CompletedCommand),
+        after: (u64, u64, &wezterm_term::CompletedCommand),
+    ) -> Result<Self> {
+        let side = |name: &str,
+                    (pane, generation, entry): (u64, u64, &wezterm_term::CompletedCommand)|
+         -> Result<_> {
+            let text = entry
+                .output
+                .as_deref()
+                .map_err(|&reason| anyhow::Error::msg(reason))?;
+            ensure!(
+                text.len() <= TEXT_PREVIEW_MAX_BYTES,
+                "Command {} exceeds 256 KiB. Save full differences or export the command separately.",
+                entry.id
+            );
+            let status = entry
+                .exit_code
+                .map_or_else(|| "status unknown".into(), |code| format!("exit {code}"));
+            let label = format!(
+                "{name} · Pane {pane} · Connection {generation} · Capture {} · {status}",
+                entry.id
+            );
+            Ok((label, text.to_owned()))
+        };
+        Self::pane_text(side("Reference", before)?, side("Current", after)?)
+    }
+
     /// Reuse a capture as text only. An imported label is untrusted display
     /// text, never a pane ID or a file path to resolve.
     pub fn pane_reference(
@@ -238,6 +268,31 @@ mod tests {
         );
         assert_eq!(loaded, archive);
         Ok(())
+    }
+
+    #[test]
+    fn command_archive_preserves_blank_lines_and_rejects_oversize_without_clipping() {
+        let mut entry = wezterm_term::CompletedCommand {
+            id: 5,
+            start_token: None,
+            finished_at: std::time::Instant::now(),
+            timing: Default::default(),
+            command: Some("not archived".into()),
+            reported_directory: Some("file:///private".into()),
+            output: Ok("a\r\n\r\n雪\n".into()),
+            exit_code: None,
+        };
+        let archive = ComparisonArchive::command_output((2, 3, &entry), (4, 0, &entry)).unwrap();
+        assert_eq!(
+            archive.before(),
+            (
+                "Reference · Pane 2 · Connection 3 · Capture 5 · status unknown",
+                "a\r\n\r\n雪\n"
+            )
+        );
+        assert_eq!(archive.after().1, "a\r\n\r\n雪\n");
+        entry.output = Ok("x".repeat(TEXT_PREVIEW_MAX_BYTES + 1));
+        assert!(ComparisonArchive::command_output((2, 3, &entry), (4, 0, &entry)).is_err());
     }
 
     #[test]

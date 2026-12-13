@@ -118,6 +118,7 @@ pub(super) enum Purpose {
     PaneImage,
     CommandOutput(String),
     CommandOutputDiff(String),
+    CommandOutputArchive,
     WindowCommandHistory,
     GroupReport(String),
     SshLoginReport(String),
@@ -1860,6 +1861,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::PaneImage
             | Purpose::CommandOutput(_)
             | Purpose::CommandOutputDiff(_)
+            | Purpose::CommandOutputArchive
             | Purpose::WindowCommandHistory
             | Purpose::GroupReport(_)
             | Purpose::SshLoginReport(_)
@@ -1958,6 +1960,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Save command output differences"),
                         suggestion.as_str(),
                         w!("txt"),
+                    ),
+                    Purpose::CommandOutputArchive => (
+                        w!("Save both command outputs"),
+                        "command-output.w11diff",
+                        w!("w11diff"),
                     ),
                     Purpose::WindowCommandHistory => (
                         w!("Save command history results as JSON"),
@@ -2331,6 +2338,14 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     };
                     dialog.SetFileTypes(&[filter])?;
                     options |= FOS_STRICTFILETYPES;
+                }
+                if matches!(purpose, Purpose::CommandOutputArchive) {
+                    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                    dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                        pszName: w!("Saved comparisons (*.w11diff)"),
+                        pszSpec: w!("*.w11diff"),
+                    }])?;
+                    options |= FOS_STRICTFILETYPES | FOS_DONTADDTORECENT;
                 }
                 if matches!(purpose, Purpose::SshLogComparisonArchive) {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;

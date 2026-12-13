@@ -878,6 +878,21 @@ With `--require-match`, a completed comparison exits 0 for a match or 2 for a
 difference. Without the flag, both results exit 0. An unavailable capture,
 changed generation or other error exits 1.
 
+Add `--save-comparison PATH` to keep both full outputs as a reopenable
+`.w11diff` file, including when `--require-match` reports a difference.
+The CLI requires a new path. The pipe accepts an absolute `save_comparison`
+path and returns `saved_comparison` after the file is published. Each side
+can contain up to 256 KiB. Larger captures still support direct comparison
+without an archive. Use `get-command --output-file` to save them separately.
+
+The file contains the original output text, which can be sensitive. Labels
+identify the pane, connection generation, capture ID and reported exit code.
+The file omits separate command, directory and host fields. Open it with
+`w11term --open-file-comparison run.w11diff` or check its text offline
+with `w11term-cli check-file-comparison run.w11diff --require-match`.
+The offline check compares the text only. Use the live comparison's
+`exit_codes_match` field to check the shell statuses.
+
 ```json
 {"verb":"compare-command-output","pane":42,"connection_generation":2,"id":11,"against":{"kind":"previous-success"}}
 {"verb":"compare-command-output","pane":42,"connection_generation":2,"id":11,"against":{"kind":"capture","pane":7,"connection_generation":3,"id":5}}

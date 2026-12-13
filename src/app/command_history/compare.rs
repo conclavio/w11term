@@ -22,6 +22,7 @@ pub enum Request {
     Back(Arc<()>),
     Review(Arc<()>),
     Save(Arc<()>),
+    SaveArchive(Arc<()>),
 }
 
 pub(super) fn earlier_menu(
@@ -202,7 +203,10 @@ impl TerminalApp {
                 );
                 self.review_command_comparison(page, text, ctx);
             }
-            Request::Save(request) => self.save_history_comparison(page, &request, ctx),
+            Request::Save(request) => self.save_history_comparison(page, &request, false, ctx),
+            Request::SaveArchive(request) => {
+                self.save_history_comparison(page, &request, true, ctx)
+            }
             _ => {}
         }
     }
@@ -284,6 +288,7 @@ impl TerminalApp {
         &mut self,
         page: TabId,
         request: &Arc<()>,
+        archive: bool,
         ctx: &ComponentContext<Self>,
     ) {
         if self.export.pending.is_some() {
@@ -304,6 +309,23 @@ impl TerminalApp {
         let Some(after) = self.capture_output(selected) else {
             return;
         };
+        if archive {
+            self.begin_text_export(
+                text_export::Subject::CommandOutputArchive,
+                move |file| {
+                    let pair = w11term::sftp::ComparisonArchive::command_output(
+                        (reference.pane, reference.link.generation, &before),
+                        (selected.pane, selected.link.generation, &after),
+                    )
+                    .map_err(io::Error::other)?;
+                    let mut file = io::BufWriter::new(file);
+                    pair.write(&mut file).map_err(io::Error::other)?;
+                    file.flush()
+                },
+                ctx,
+            );
+            return;
+        }
         let (before_heading, after_heading) = (panel.before.clone(), panel.after.clone());
         self.begin_text_export(
             text_export::Subject::CommandOutputDiff {
@@ -421,10 +443,21 @@ impl TerminalApp {
         let pane = history.pane;
         let request = Arc::clone(&panel.request);
         let save_request = Arc::clone(&panel.request);
+        let archive_request = Arc::clone(&panel.request);
         let review_request = Arc::clone(&panel.request);
         let review_label = "Review command differences with OpenRouter…";
-        let retained = self.capture_output(panel.reference).is_some()
-            && self.capture_output(panel.selected).is_some();
+        let pair = self
+            .capture_output(panel.reference)
+            .zip(self.capture_output(panel.selected));
+        let retained = pair.is_some();
+        let fits = pair.is_some_and(|(before, after)| {
+            [before, after].iter().all(|capture| {
+                capture
+                    .output
+                    .as_ref()
+                    .is_ok_and(|text| text.len() <= w11term::sftp::TEXT_PREVIEW_MAX_BYTES)
+            })
+        });
         let can_review = retained && matches!(panel.result, Some(Ok(_)));
         let can_save = can_review && self.export.pending.is_none();
         Grid::new()
@@ -483,6 +516,22 @@ impl TerminalApp {
                                     ))
                                 }))
                                 .content("Save full differences…"),
+                            title_tools::button("Save both command outputs…")
+                                .is_enabled(can_save && fits)
+                                .on_click(ctx.callback(move |_| {
+                                    Message::History(Action::InPane(
+                                        pane,
+                                        HistoryAction::Compare(Request::SaveArchive(Arc::clone(
+                                            &archive_request,
+                                        ))),
+                                    ))
+                                }))
+                                .content(FontIcon::new().glyph("\u{e792}"))
+                                .tooltip_with(title_tools::below(if retained && !fits {
+                                    "A capture exceeds 256 KiB. Use Save full differences instead."
+                                } else {
+                                    "Save both complete outputs to reopen later (.w11diff)"
+                                })),
                             title_tools::button(review_label)
                                 .is_enabled(can_review)
                                 .on_click(ctx.callback(move |_| {

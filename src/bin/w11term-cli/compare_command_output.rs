@@ -6,7 +6,7 @@ pub(super) const VERB: &str = "compare-command-output";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] compare-command-output --pane ID --connection-generation N --id ID ",
     "(--previous | --previous-success | --against-id ID [--against-pane ID --against-connection-generation N]) ",
-    "[--ignore-line-endings] [--require-match]\n",
+    "[--ignore-line-endings] [--save-comparison PATH] [--require-match]\n",
     "Compare completed captures without printing their contents. With --require-match a difference in text or exit code exits 2."
 );
 
@@ -22,6 +22,7 @@ pub(super) fn parse(
     let mut against_id = None;
     let mut previous = None;
     let mut ignore_line_endings = false;
+    let mut save_comparison = None;
     let mut require_match = false;
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -51,6 +52,9 @@ pub(super) fn parse(
                 previous = Some(CommandOutputReference::PreviousSuccess)
             }
             "--ignore-line-endings" if !ignore_line_endings => ignore_line_endings = true,
+            "--save-comparison" if save_comparison.is_none() => {
+                save_comparison = Some(std::path::absolute(value()?)?);
+            }
             "--require-match" if !require_match => require_match = true,
             _ => bail!("unexpected or repeated {VERB} option {arg}"),
         }
@@ -89,6 +93,7 @@ pub(super) fn parse(
             connection_generation,
             against,
             ignore_line_endings,
+            save_comparison,
         }),
     );
     invocation.success_check = require_match.then_some(SuccessCheck::TextMatch);
@@ -116,6 +121,12 @@ mod tests {
         assert_eq!(invocation.success_check, Some(SuccessCheck::TextMatch));
         let value = serde_json::to_value(invocation.request).unwrap();
         assert_eq!(value["connection_generation"], 0);
+        assert!(value.get("save_comparison").is_none());
+        let save = call("--previous --save-comparison check.w11diff").unwrap();
+        let Request::CompareCommandOutput(query) = save.request else {
+            panic!()
+        };
+        assert!(query.save_comparison.unwrap().is_absolute());
         assert_eq!(
             value["against"],
             serde_json::json!({"kind":"capture","pane":2,"id":9,"connection_generation":8})
@@ -138,6 +149,8 @@ mod tests {
             "--previous --id 4",
             "--previous --connection-generation 1",
             "--previous --require-match --require-match",
+            "--previous --save-comparison",
+            "--previous --save-comparison x --save-comparison y",
         ] {
             assert!(call(option).is_err(), "{option}");
         }

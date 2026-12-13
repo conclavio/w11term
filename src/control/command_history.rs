@@ -357,6 +357,19 @@ mod tests {
         for private in ["build", "same", "different"] {
             assert!(!result.to_string().contains(private));
         }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("test.w11diff");
+        let mut save = request.clone();
+        save["save_comparison"] = json!(path);
+        let saved = execute(&registry, save.clone()).await.unwrap();
+        assert_eq!(saved["saved_comparison"], json!(path));
+        assert!(execute(&registry, save).await.is_err());
+        let archive = crate::sftp::ComparisonArchive::open(&path).unwrap();
+        assert!(archive.is_pane_text());
+        assert!(archive.before().0.ends_with("Capture 2 · exit 7"));
+        assert_eq!(archive.before().1, "different");
+        assert_eq!(archive.after().1, "same");
+        assert!(!std::fs::read_to_string(path).unwrap().contains("build"));
         request["against"] = json!({"kind":"previous-success"});
         let result = execute(&registry, request.clone()).await.unwrap();
         assert_eq!(result["before"]["id"], 1);
