@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/window-bounds.cs')
 $original = [IO.File]::ReadAllText($profiles)
 $ssh = ($original | ConvertFrom-Json).profiles.'palette-ssh'
 $shell = New-Object -ComObject WScript.Shell
@@ -9,7 +10,7 @@ $dot = ' ' + [char]0xb7 + ' '
 $command = 'Save Windows shortcut for profile' + [char]0x2026
 
 $options = @('--demo','--profiles',('"' + $profiles + '"'),'--window-name','Operations',
-    '--summon-key','Ctrl+Alt+Shift+F17','--drop-down=60','--drop-down-auto-hide')
+    '--summon-key','Ctrl+Alt+Shift+F17','--drop-down=60','--drop-down-auto-hide','--focus-mode','--always-on-top')
 $app = Start-Process -FilePath $Gui -ArgumentList $options -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -31,7 +32,7 @@ try {
         Press-Key 13
         $path = Join-Path $State "$name.lnk"
         $dialog = Wait-OwnedDialog 'Save Windows shortcut'
-        foreach ($label in 'Window name (Operations)','Summon key (Ctrl+Alt+Shift+F17)','Drop-down (60%, auto-hide)') {
+        foreach ($label in 'Window name (Operations)','Summon key (Ctrl+Alt+Shift+F17)','Drop-down (60%, auto-hide)','Focus mode','Always on top') {
             $null = Wait-Until "'$label' starts unchecked" {
                 [FixtureDialog]::CheckButtonState($dialog, $label) -eq 0
             }
@@ -65,7 +66,11 @@ foreach ($name in 'Palette PowerShell','palette-ssh') {
                 $owner.mode -cne 'drop_down' -or $owner.height_percent -ne 60 -or !$owner.auto_hide) {
                 throw "The selected options did not reopen with SSH. $($link.Arguments)"
             }
-        } elseif ($owner.name -or $owner.summon_shortcut -or $owner.mode -cne 'normal') {
+            $null = Wait-Until 'shortcut restored both compact chrome and topmost state' {
+                [WindowBounds]::IsTopmost($window) -and (Find-Element 'Exit focus mode' $button -Visible)
+            }
+        } elseif ($owner.name -or $owner.summon_shortcut -or $owner.mode -cne 'normal' -or
+            [WindowBounds]::IsTopmost($window) -or (Find-Element 'Exit focus mode' $button -Visible)) {
             throw 'Unchecked window options affected the local shortcut'
         }
         if (@(Sessions).Count -ne 1) { throw 'Shortcut launched extra sessions' }

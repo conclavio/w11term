@@ -5887,11 +5887,12 @@ impl Component for TerminalApp {
         };
         let child_window = moving || child.is_some();
         // Child launches and live transfers clone the original launch options.
-        // A window identity and its system-wide key belong to the initial HWND.
+        // Window identity, shortcuts and presentation belong to the initial HWND.
         let mut window_launch = options.clone();
         let window_name = window_launch.window_name.take().filter(|_| !child_window);
         if child_window {
             window_launch.summon_key = None;
+            window_launch.window_flags = Default::default();
             window_launch.drop_down = None;
             window_launch.drop_down_auto_hide = false;
         }
@@ -6145,6 +6146,11 @@ impl Component for TerminalApp {
             }
             sender.send(Message::WindowActivation(focused));
         });
+        // Use the requested chrome on the first layout, including explicit cell sizes.
+        let mut windows = crate::window_state::Windows::load();
+        if window_launch.window_flags.focus_mode {
+            windows.toggle_focus_mode();
+        }
         let mut app = Self {
             caret_interval: crate::cursor_blink::system_interval(),
             visual_bell_timer: None,
@@ -6153,7 +6159,7 @@ impl Component for TerminalApp {
             taskbar: RefCell::default(),
             accessible: Default::default(),
             active_group,
-            windows: Rc::new(RefCell::new(crate::window_state::Windows::load())),
+            windows: Rc::new(RefCell::new(windows)),
             window_profile: None,
             window_restored: child_window || options.cols.is_some() || options.rows.is_some(),
             window_name,

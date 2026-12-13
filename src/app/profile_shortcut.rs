@@ -5,6 +5,11 @@ impl TerminalApp {
     pub(super) fn shortcut_window_options(&self) -> shortcut::WindowOptions {
         let windows = self.windows.borrow();
         shortcut::WindowOptions {
+            flags: w11term::options::WindowFlags {
+                focus_mode: windows.focus_mode(),
+                fullscreen: windows.fullscreen(),
+                always_on_top: windows.always_on_top().unwrap_or(false),
+            },
             name: self.window_name.clone(),
             summon: self.keyboard.summon_chord(),
             drop_down: windows

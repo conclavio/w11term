@@ -1,6 +1,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/window-bounds.cs')
 $settings = [IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH)
 $dot = ' ' + [char]0xb7 + ' '
 foreach ($conflict in $true,$false) {
@@ -9,6 +10,7 @@ foreach ($conflict in $true,$false) {
     $profile = if ($conflict) { '"Palette PowerShell"' } else { 'palette-ssh' }
     $arguments = @('--profiles',('"' + $profiles + '"'),'--profile',$profile,
         '--window-name',('"' + $name + '"'),'--summon-key',$key)
+    if (!$conflict) { $arguments += @('--fullscreen','--focus-mode','--always-on-top') }
     $app = Start-Process -FilePath $Gui -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
     try {
         $window = Wait-InputWindow
@@ -30,14 +32,28 @@ foreach ($conflict in $true,$false) {
         } else {
             Wait-Text $pane 'ready'
             if ($owner.summon_shortcut -cne $key) { throw 'The first published window did not have its requested shortcut' }
+            if ($owner.mode -cne 'fullscreen') { throw 'Window did not start in fullscreen' }
+            $null = Wait-Until 'fullscreen covers the monitor and remains topmost' {
+                [WindowBounds]::Read($window) -eq [WindowBounds]::Target($window, 100) -and [WindowBounds]::IsTopmost($window)
+            }
             $child = Control @('open','--profile','Palette PowerShell','--new-window')
             Wait-Text $child.pane 'PS '
             $windows = (Control @('list-windows')).windows
             $next = $windows | Where-Object window_id -ne $owner.window_id
             $original = $windows | Where-Object window_id -eq $owner.window_id
             if ($windows.Count -ne 2 -or !$next -or $next.name -or $next.summon_shortcut -or
+                $next.mode -cne 'normal' -or $original.mode -cne 'fullscreen' -or
                 $original.name -cne $name -or $original.summon_shortcut -cne $key) {
                 throw 'Opening a sibling copied or changed the initial window identity'
+            }
+            Press-Key 0x7a
+            $null = Wait-Until 'F11 restores the compact topmost window' {
+                [WindowBounds]::Read($window) -ne [WindowBounds]::Target($window, 100) -and
+                    [WindowBounds]::IsTopmost($window) -and (Find-Element 'Exit focus mode' $button -Visible)
+            }
+            Invoke-Button (Find-Element 'Exit focus mode' $button -Visible)
+            $null = Wait-Until 'normal title bar after leaving focus mode' {
+                !(Find-Element 'Exit focus mode' $button -Visible) -and (Find-Element 'Tab menu' $button -Visible)
             }
             Wait-Text $pane 'ready'
         }

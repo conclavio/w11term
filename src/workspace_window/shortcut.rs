@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use std::{ffi::OsStr, fs::File, io, os::windows::ffi::OsStrExt, path::Path};
 use w11term::{
-    options::DropDownHeight,
+    options::{DropDownHeight, WindowFlags},
     profiles::ProfileStore,
     shortcuts::Chord,
     tabs::TabTitle,
@@ -36,6 +36,7 @@ pub fn filename(name: &str) -> String {
 
 #[derive(Default)]
 pub struct WindowOptions {
+    pub flags: WindowFlags,
     pub name: Option<TabTitle>,
     pub summon: Option<Chord>,
     pub drop_down: Option<(DropDownHeight, bool)>,
@@ -148,6 +149,15 @@ fn quoted(args: &[&OsStr], window: &WindowOptions) -> Vec<u16> {
         extra.push("--summon-key".into());
         extra.push(chord.to_string());
     }
+    for (selected, flag) in [
+        (window.flags.focus_mode, "--focus-mode"),
+        (window.flags.always_on_top, "--always-on-top"),
+        (window.flags.fullscreen, "--fullscreen"),
+    ] {
+        if selected {
+            extra.push(flag.into());
+        }
+    }
     if let Some((height, auto_hide)) = window.drop_down {
         extra.push(format!("--drop-down={}", height.percent()));
         if auto_hide {
@@ -231,6 +241,11 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let identity = WorkspaceIdentity::Legacy("Night shift".into());
         let window = WindowOptions {
+            flags: WindowFlags {
+                focus_mode: true,
+                always_on_top: true,
+                fullscreen: false,
+            },
             name: Some(TabTitle::try_from(r#"--tab "雪" --profile other \"#.to_string()).unwrap()),
             summon: Some("Ctrl+Alt+F8".parse().unwrap()),
             drop_down: Some(("37".parse().unwrap(), true)),
@@ -240,6 +255,7 @@ mod tests {
         let options = read_link(&destination, &exe);
         assert_eq!(options.workspace_shortcut, Some(identity));
         assert_eq!(options.window_name, window.name);
+        assert_eq!(options.window_flags, window.flags);
         assert_eq!(options.summon_key, window.summon);
         assert_eq!(options.drop_down.unwrap().percent(), 37);
         assert!(options.drop_down_auto_hide);

@@ -51,7 +51,9 @@ cargo run -- ssh user@example.com --port 2222 --host-key SHA256:verified-fingerp
 cargo run -- ssh play@conclav.io --port 6789 --auth none
 ```
 
-When saving a Windows shortcut for a profile, folder, or workspace, check **Window name**, **Summon key**, or **Drop-down** to reuse those settings. The Save dialog offers only settings active in the current window. Each starts unchecked. **Drop-down** includes the height and auto-hide preference. Saving leaves the live window and profile unchanged.
+When saving a Windows shortcut for a profile, folder, or workspace, choose which settings to reuse. The Save dialog offers **Window name**, **Summon key**, **Drop-down**, **Fullscreen**, **Focus mode**, and **Always on top** when active in the current window. Each starts unchecked. **Drop-down** includes the height and auto-hide preference. Saving leaves the live window and profile unchanged.
+
+Use `--focus-mode` for a compact title bar or `--always-on-top` to keep a monitoring window visible above ordinary windows. Either works with `--fullscreen` or a drop-down. For example, `w11term --profile root --focus-mode --fullscreen` starts a compact fullscreen session. Press **F11** to restore the normal window and choose **Exit focus mode** to bring the tabs back. Fullscreen and drop-down are mutually exclusive and use the monitor size, so omit `--cols` and `--rows` with either one.
 
 To set a name and system-wide key manually, add `--window-name "Operations" --summon-key Ctrl+Alt+F8` to its target. Either option works on its own. They apply only when the command creates its initial window. Child windows start with their own defaults, and switching to an existing workspace leaves its name and key alone.
 

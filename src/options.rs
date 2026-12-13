@@ -1578,6 +1578,13 @@ impl std::str::FromStr for DropDownHeight {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WindowFlags {
+    pub focus_mode: bool,
+    pub fullscreen: bool,
+    pub always_on_top: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Options {
     pub source: Source,
@@ -1594,6 +1601,7 @@ pub struct Options {
     pub initial_profile: Option<String>,
     pub extra_profiles: Vec<String>,
     pub window_name: Option<crate::tabs::TabTitle>,
+    pub window_flags: WindowFlags,
     pub summon_key: Option<crate::shortcuts::Chord>,
     pub drop_down: Option<DropDownHeight>,
     pub drop_down_auto_hide: bool,
@@ -1638,6 +1646,7 @@ impl Options {
         let mut smoke_seconds = None;
         let mut extra_profiles = Vec::new();
         let mut window_name = None;
+        let mut window_flags = WindowFlags::default();
         let mut summon_key = None;
         let mut drop_down = None;
         let mut drop_down_auto_hide = false;
@@ -1715,7 +1724,7 @@ impl Options {
             match arg.as_str() {
                 "--help" | "-h" => {
                     println!(
-                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --directory PATH   (Windows PowerShell)\n  w11term --profile NAME --directory PATH [--tab NAME]\n  w11term ssh user@host --directory /absolute/path\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --profile NAME [--window-name TITLE] [--summon-key Ctrl+Alt+F8]\n      [--drop-down[=PERCENT]] [--drop-down-auto-hide]   (25 to 90, defaults to 50, omit --cols and --rows)\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-triage-comparison PATH\n  w11term --open-health-snapshot PATH [--compare-with PATH]\n  w11term --open-group-health-report PATH [--compare-with PATH]\n  w11term --open-group-health-rollout-setup PATH\n  w11term --open-group-health-check PATH [--compare-with PATH]\n  w11term --open-group-health-watch PATH [--compare-with PATH]\n  w11term --open-group-health-watch-comparison PATH\n  w11term --open-health-comparison PATH\n  w11term --open-health-history PATH [--compare-with PATH]\n  w11term --open-health-history-comparison PATH\n  w11term --open-health-oom-evidence PATH [--compare-with PATH]\n  w11term --open-health-handles PATH [--compare-with PATH]\n  w11term --open-health-process-memory PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history-comparison PATH\n  w11term --open-health-process-memory-comparison PATH\n  w11term --open-health-process-storage-history PATH [--compare-with PATH]\n  w11term --open-health-process-storage-comparison PATH\n  w11term --open-health-log PATH [--compare-with PATH | --line N | --at-time TIME]\n  w11term --open-health-log-comparison PATH [--side before|after [--line N | --at-time TIME]]\n  w11term --open-health-log-timeline PATH\n  w11term --open-file-comparison PATH\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
+                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --directory PATH   (Windows PowerShell)\n  w11term --profile NAME --directory PATH [--tab NAME]\n  w11term ssh user@host --directory /absolute/path\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --profile NAME [--window-name TITLE] [--summon-key Ctrl+Alt+F8]\n      [--focus-mode] [--always-on-top] [--fullscreen | --drop-down[=PERCENT] [--drop-down-auto-hide]]\n      (drop-down 25 to 90, default 50. Omit --cols and --rows for fullscreen and drop-down.)\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-triage-comparison PATH\n  w11term --open-health-snapshot PATH [--compare-with PATH]\n  w11term --open-group-health-report PATH [--compare-with PATH]\n  w11term --open-group-health-rollout-setup PATH\n  w11term --open-group-health-check PATH [--compare-with PATH]\n  w11term --open-group-health-watch PATH [--compare-with PATH]\n  w11term --open-group-health-watch-comparison PATH\n  w11term --open-health-comparison PATH\n  w11term --open-health-history PATH [--compare-with PATH]\n  w11term --open-health-history-comparison PATH\n  w11term --open-health-oom-evidence PATH [--compare-with PATH]\n  w11term --open-health-handles PATH [--compare-with PATH]\n  w11term --open-health-process-memory PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history-comparison PATH\n  w11term --open-health-process-memory-comparison PATH\n  w11term --open-health-process-storage-history PATH [--compare-with PATH]\n  w11term --open-health-process-storage-comparison PATH\n  w11term --open-health-log PATH [--compare-with PATH | --line N | --at-time TIME]\n  w11term --open-health-log-comparison PATH [--side before|after [--line N | --at-time TIME]]\n  w11term --open-health-log-timeline PATH\n  w11term --open-file-comparison PATH\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
                     );
                     return Ok(None);
                 }
@@ -1805,6 +1814,15 @@ impl Options {
                     expected_workspace_key = Some(value(&mut args, &arg)?);
                 }
                 "--tab" => extra_profiles.push(value(&mut args, &arg)?),
+                "--focus-mode" | "--fullscreen" | "--always-on-top" => {
+                    let flag = match arg.as_str() {
+                        "--focus-mode" => &mut window_flags.focus_mode,
+                        "--fullscreen" => &mut window_flags.fullscreen,
+                        _ => &mut window_flags.always_on_top,
+                    };
+                    ensure!(!*flag, "Specify {arg} only once");
+                    *flag = true;
+                }
                 "--drop-down-auto-hide" => {
                     ensure!(
                         !drop_down_auto_hide,
@@ -1947,6 +1965,18 @@ impl Options {
         if drop_down_auto_hide {
             drop_down.get_or_insert_with(DropDownHeight::default);
         }
+        ensure!(
+            window_flags == WindowFlags::default() || !(benchmark || list_profiles),
+            "--focus-mode, --fullscreen and --always-on-top require a GUI window"
+        );
+        ensure!(
+            !window_flags.fullscreen || drop_down.is_none(),
+            "Choose either fullscreen or drop-down mode"
+        );
+        ensure!(
+            !window_flags.fullscreen || (cols.is_none() && rows.is_none()),
+            "--fullscreen uses the entire monitor. Omit --cols and --rows."
+        );
         ensure!(
             drop_down.is_none() || !(benchmark || list_profiles),
             "--drop-down requires a GUI window"
@@ -2190,6 +2220,7 @@ impl Options {
             initial_profile,
             extra_profiles,
             window_name,
+            window_flags,
             summon_key,
             drop_down,
             drop_down_auto_hide,
@@ -2213,6 +2244,63 @@ fn value(args: &mut impl Iterator<Item = String>, option: &str) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_views_combine_independent_settings_and_reject_incompatible_layouts() {
+        let parse = |args: &[&str]| Options::parse_from(args.iter().copied().map(String::from));
+        let plain = parse(&["--demo"]).unwrap().unwrap();
+        assert_eq!(plain.window_flags, WindowFlags::default());
+        let all = parse(&["--focus-mode", "--demo", "--always-on-top", "--fullscreen"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(plain.source, all.source);
+        assert_eq!(
+            all.window_flags,
+            WindowFlags {
+                focus_mode: true,
+                fullscreen: true,
+                always_on_top: true
+            }
+        );
+        let compact = parse(&[
+            "--demo",
+            "--focus-mode",
+            "--always-on-top",
+            "--cols",
+            "121",
+            "--rows",
+            "42",
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!((compact.cols, compact.rows), (Some(121), Some(42)));
+        let docked = parse(&[
+            "--demo",
+            "--focus-mode",
+            "--drop-down=40",
+            "--always-on-top",
+        ])
+        .unwrap()
+        .unwrap();
+        assert!(docked.window_flags.focus_mode && docked.window_flags.always_on_top);
+        assert_eq!(docked.drop_down.unwrap().percent(), 40);
+        for flag in ["--fullscreen", "--always-on-top", "--focus-mode"] {
+            for other in [flag, "--list-profiles", "--benchmark"] {
+                assert!(parse(&[flag, other]).is_err(), "{flag} {other}");
+            }
+        }
+        for conflict in [
+            &["--drop-down"][..],
+            &["--drop-down-auto-hide"],
+            &["--drop-down=60"],
+            &["--rows", "30"],
+            &["--cols", "90"],
+        ] {
+            let mut args = vec!["--demo", "--fullscreen"];
+            args.extend_from_slice(conflict);
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+    }
 
     #[test]
     fn auto_hide_requires_explicit_opt_in_and_accepts_either_option_order() {

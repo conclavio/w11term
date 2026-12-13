@@ -601,6 +601,48 @@ impl Transfer {
 }
 
 impl TerminalApp {
+    pub(super) fn launch_warning(&mut self, warning: String) {
+        self.window_error = Some(match self.window_error.take() {
+            Some(previous) => format!("{previous} · {warning}"),
+            None => warning,
+        });
+    }
+
+    fn apply_launch_layout(&mut self) {
+        let flags = self.window_launch.window_flags;
+        if flags.always_on_top {
+            let result = self.windows.borrow().set_always_on_top(true);
+            if let Err(error) = result {
+                self.launch_warning(format!("Couldn’t enable Always on top. {error:#}"));
+            }
+        }
+        let drop_down = self.window_launch.drop_down.take();
+        if !flags.fullscreen && drop_down.is_none() {
+            return;
+        }
+        // Capture the profile placement before applying temporary monitor bounds.
+        self.restore_window();
+        self.window_restored = true;
+        let result = if let Some(height) = drop_down {
+            self.windows.borrow_mut().enter_drop_down(height)
+        } else {
+            self.windows.borrow_mut().toggle_fullscreen()
+        };
+        if let Err(error) = result {
+            let mode = if flags.fullscreen {
+                "fullscreen"
+            } else {
+                "drop-down mode"
+            };
+            self.launch_warning(format!("Couldn’t enter {mode}. {error:#}"));
+        } else {
+            if self.window_launch.drop_down_auto_hide {
+                self.windows.borrow_mut().auto_hide.toggle();
+            }
+            self.initial_grid.set(None);
+        }
+    }
+
     pub(super) fn arm_window_tick(&mut self, ctx: &ComponentContext<Self>) {
         if self.window_timer.is_none() {
             let sender = ctx.sender();
@@ -635,25 +677,7 @@ impl TerminalApp {
                 Ok(()) => {
                     self.native_bound = true;
                     self.apply_launch_shortcut();
-                    if let Some(height) = self.window_launch.drop_down.take() {
-                        // Capture the normal profile placement before docking.
-                        // A pending grid correction must not fight the monitor bounds.
-                        self.restore_window();
-                        self.window_restored = true;
-                        let result = self.windows.borrow_mut().enter_drop_down(height);
-                        if let Err(error) = result {
-                            let warning = format!("Couldn’t enter drop-down mode. {error:#}");
-                            self.window_error = Some(match self.window_error.take() {
-                                Some(previous) => format!("{previous} · {warning}"),
-                                None => warning,
-                            });
-                        } else {
-                            if self.window_launch.drop_down_auto_hide {
-                                self.windows.borrow_mut().auto_hide.toggle();
-                            }
-                            self.initial_grid.set(None);
-                        }
-                    }
+                    self.apply_launch_layout();
                     self.refresh_remote_clipboard_focus();
                     let tabs = self.tab_search_entries(
                         self.appearance

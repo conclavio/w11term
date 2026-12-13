@@ -121,11 +121,7 @@ impl TerminalApp {
         .and_then(|()| self.keyboard.set_summon_chord(Some(chord)));
         if let Err(error) = result {
             // An unavailable key should never prevent the shell from opening.
-            let warning = format!("Window shortcut unavailable. {error}");
-            self.window_error = Some(match self.window_error.take() {
-                Some(previous) => format!("{previous} · {warning}"),
-                None => warning,
-            });
+            self.launch_warning(format!("Window shortcut unavailable. {error}"));
         }
     }
 

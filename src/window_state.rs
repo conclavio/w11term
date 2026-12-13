@@ -234,11 +234,14 @@ impl Windows {
         self.scope.hwnd().map(is_topmost)
     }
     pub fn toggle_always_on_top(&self) -> Result<()> {
+        self.set_always_on_top(!self.always_on_top().context("Window is not ready")?)
+    }
+    pub fn set_always_on_top(&self, enabled: bool) -> Result<()> {
         let hwnd = self.scope.hwnd().context("Window is not ready")?;
-        let order = if is_topmost(hwnd) {
-            HWND_NOTOPMOST
-        } else {
+        let order = if enabled {
             HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
         };
         unsafe {
             SetWindowPos(

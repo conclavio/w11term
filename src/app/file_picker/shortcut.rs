@@ -4,6 +4,9 @@ use windows::core::HSTRING;
 const NAME: u32 = 0x4b20;
 const SUMMON: u32 = 0x4b21;
 const DROP_DOWN: u32 = 0x4b22;
+const FOCUS: u32 = 0x4b23;
+const FULLSCREEN: u32 = 0x4b24;
+const TOPMOST: u32 = 0x4b25;
 
 pub(super) struct Choices {
     controls: IFileDialogCustomize,
@@ -15,7 +18,11 @@ impl Choices {
         dialog: &IFileDialog,
         window: WindowOptions,
     ) -> wincore::Result<Option<Self>> {
-        if window.name.is_none() && window.summon.is_none() && window.drop_down.is_none() {
+        if window.name.is_none()
+            && window.summon.is_none()
+            && window.drop_down.is_none()
+            && window.flags == Default::default()
+        {
             return Ok(None);
         }
         let controls = dialog.cast::<IFileDialogCustomize>()?;
@@ -38,6 +45,15 @@ impl Choices {
                 format!("Drop-down ({}%{suffix})", height.percent()),
             )?;
         }
+        for (enabled, id, label) in [
+            (window.flags.fullscreen, FULLSCREEN, "Fullscreen"),
+            (window.flags.focus_mode, FOCUS, "Focus mode"),
+            (window.flags.always_on_top, TOPMOST, "Always on top"),
+        ] {
+            if enabled {
+                offer(id, label.into())?;
+            }
+        }
         Ok(Some(Self { controls, window }))
     }
 
@@ -57,6 +73,9 @@ impl Choices {
         if selected.drop_down.is_some() && !checked(DROP_DOWN)? {
             selected.drop_down = None;
         }
+        selected.flags.focus_mode = selected.flags.focus_mode && checked(FOCUS)?;
+        selected.flags.fullscreen = selected.flags.fullscreen && checked(FULLSCREEN)?;
+        selected.flags.always_on_top = selected.flags.always_on_top && checked(TOPMOST)?;
         Ok(selected)
     }
 }
