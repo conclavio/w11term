@@ -28,6 +28,7 @@ fn serve_history(listener: TcpListener, root: &Path) {
         "GET /local/api/v1/chats/search?text=cpu+%26+disk&page=1 HTTP/1.1",
         "GET /local/api/v1/chats/history-1 HTTP/1.1",
         "POST /api/v1/chat/completions HTTP/1.1",
+        "POST /local/api/v1/chats/new HTTP/1.1",
     ]
     .iter()
     .enumerate()
@@ -52,7 +53,35 @@ fn serve_history(listener: TcpListener, root: &Path) {
         let (method, headers, body) = receive(&mut client);
         fs::write(root.join(format!("received-{index}")), []).unwrap();
         assert_eq!(&method, expected);
-        if index < 3 {
+        if index == 4 {
+            assert!(headers.contains("authorization: bearer webui-test-7\r\n"));
+            assert!(!headers.contains("w11term-fixture-key"));
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(request["chat"]["title"], "Reviewed copy");
+            assert!(request["chat"].get("id").is_none() && request.get("id").is_none());
+            let history = &request["chat"]["history"];
+            let nodes = &history["messages"];
+            assert_eq!(nodes.as_object().unwrap().len(), 2);
+            let last = &nodes[history["currentId"].as_str().unwrap()];
+            assert_eq!(last["content"], "Selected excerpt reviewed");
+            let first = &nodes[last["parentId"].as_str().unwrap()];
+            assert!(first["parentId"].is_null());
+            let input = first["content"].as_str().unwrap();
+            assert!(input.contains("Which metric first?") && input.contains("**Check the queue**"));
+            for omitted in [
+                "private-question",
+                "discarded-branch",
+                "unrelated-evidence",
+                "unsent-local-draft",
+                "old title",
+                "webui-test-7",
+                "127.0.0.1",
+                "history-1",
+                "Secret title",
+            ] {
+                assert!(!request.to_string().contains(omitted));
+            }
+        } else if index < 3 {
             assert!(headers.contains("authorization: bearer webui-test-7\r\n"));
             assert!(body.is_empty() && !headers.contains("w11term-fixture-key"));
         } else {
@@ -87,6 +116,7 @@ fn serve_history(listener: TcpListener, root: &Path) {
             }
         }
         let reply = match index {
+            4 => json!({"id":"fresh-chat","title":"Reviewed copy"}),
             0 => json!([{"id":"untouched","title":"Unrelated history","updated_at":1760000000}]),
             1 => json!([{"id":"history-1","title":"Secret title"}]),
             2 => json!({"id":"history-1","chat":{"history":{"currentId":"b","messages":{

@@ -4563,6 +4563,14 @@ Check which messages to quote. **Draft with selected messages** starts an editab
 
 **Forget connection…** removes the local Open WebUI connection after confirmation. It leaves your OpenRouter key, saved local analyses and server chats intact.
 
+### Save a new chat on Open WebUI
+
+Under a completed reply choose **Save analysis…** and give the copy a name. **Save protected copy** still writes only to this PC. To create a chat on the configured server instead, choose **Review Open WebUI copy…**. Your Open WebUI key must have permission to create chats.
+
+The review shows the server URL, name, completed questions, evidence, attachments, answers and reported model IDs. Submitted command lines and arguments can appear in this text. Check it carefully. Unsent drafts, alternate paths, undo buffers, provider keys and pane identifiers stay out of the transcript. The copy includes new message IDs and timestamps for the time of export. Message text is limited to 512 KiB.
+
+**Back** discards the review. **Create new Open WebUI chat** submits that copy once to the displayed connection. It does not update a previous chat, ask a model to respond or save another copy on this PC. The server controls access and retention. If delivery is uncertain, check that server’s history before trying again.
+
 ### Capture a Linux CPU profile
 
 In the Windows app, select a connected Linux SSH pane and open **More → Diagnostics → CPU flame graph → Capture from SSH**. Enter a PID, duration, frequency, and unwind mode. You can also choose a process under **Busy processes during triage** in the CPU findings. The list ranks processes by their peak reported `pidstat` interval CPU usage. When no positive interval rows are available, it ranks the observed `top` snapshot rows and labels their source. Choosing a process fills in its PID for review on the same SSH connection. [pidstat manual](https://github.com/sysstat/sysstat/blob/master/man/pidstat.in) · [Procps top manual](https://man7.org/linux/man-pages/man1/top.1.html)

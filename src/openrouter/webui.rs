@@ -1,9 +1,11 @@
 //! Open WebUI chat history is independent of OpenRouter model requests.
 mod connection;
+mod upload;
 use anyhow::{Context, Result, bail, ensure};
 pub use connection::{Server, configured, forget, save};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
+pub use upload::Upload;
 
 #[derive(Deserialize)]
 pub struct Title {
@@ -34,9 +36,13 @@ fn request(
     server: &Server,
     suffix: &str,
     query: Option<(&str, usize)>,
+    body: Option<&[u8]>,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>> {
-    let (base, headers) = connection::credentials(server)?;
+    let (base, mut headers) = connection::credentials(server)?;
+    if body.is_some() {
+        headers.extend("Content-Type: application/json\r\n".encode_utf16());
+    }
     let mut url = base.join("api/v1/chats/")?;
     if !suffix.is_empty() {
         url.path_segments_mut()
@@ -55,7 +61,7 @@ fn request(
         &url,
         crate::https::Request::Json {
             headers: &headers,
-            body: None,
+            body,
         },
         if query.is_some() {
             512 * 1024
@@ -87,6 +93,7 @@ pub fn titles(
         server,
         if query.is_empty() { "" } else { "search" },
         Some((query, page)),
+        None,
         cancelled,
     )?;
     let titles: Vec<Title> = serde_json::from_slice(&bytes)
@@ -104,7 +111,7 @@ pub fn titles(
 
 pub fn open(server: &Server, id: &str, cancelled: impl Fn() -> bool) -> Result<Chat> {
     ensure!(valid_id(id), "Invalid chat identifier");
-    parse_chat(id, &request(server, id, None, cancelled)?)
+    parse_chat(id, &request(server, id, None, None, cancelled)?)
 }
 
 #[derive(Deserialize)]

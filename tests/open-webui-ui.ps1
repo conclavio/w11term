@@ -76,6 +76,30 @@ try {
     Assert-Idle 3
     Click 'Send reviewed request'
     $null = Wait-Until 'reviewed excerpt submitted' { Find-Element 'Selected excerpt reviewed' }
+    Set-Field 'Ask a follow-up' 'unsent-local-draft'
+    Click ('Save analysis' + [char]0x2026)
+    Set-Field 'Analysis name' 'old title'
+    Click ('Review Open WebUI copy' + [char]0x2026)
+    $null = Wait-Until 'the remote copy requires separate approval' { Find-Element 'Create new Open WebUI chat' $button }
+    Assert-Idle 4
+    Click 'Back'
+    Set-Field 'Analysis name' 'Reviewed copy'
+    Click ('Review Open WebUI copy' + [char]0x2026)
+    $null = Wait-Until 'review includes the actual server, name and completed messages only' {
+        $labels = Get-NativeTextLabels
+        ($labels -like "Lab*127.0.0.1:*/local/") -and ($labels -like 'New chat*Reviewed copy') -and
+            ($labels -like '*Which metric first?*Selected excerpt reviewed*') -and
+            !($labels -like '*unsent-local-draft*')
+    }
+    Assert-Idle 4
+    Click 'Create new Open WebUI chat'
+    $null = Wait-Until 'a new remote chat leaves the local draft untouched' {
+        (Find-Element 'Created a new Open WebUI chat on Lab') -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value -ceq 'unsent-local-draft'
+    }
+    if (Test-Path -LiteralPath (Join-Path $env:W11TERM_DATA_DIR 'openrouter-analyses.dpapi')) {
+        throw 'Remote copy also created a local archive'
+    }
     Click 'Model settings'
     Click $history
     Click ('Forget connection' + [char]0x2026)

@@ -1,5 +1,6 @@
 use super::*;
 use w11term::openrouter::saved::{self, Entry, Exchange, Transcript};
+use w11term::openrouter::webui::Upload;
 
 #[derive(Default)]
 pub(super) enum Panel {
@@ -12,6 +13,10 @@ pub(super) enum Panel {
         deleting: Option<u64>,
     },
     Name(String),
+    Export {
+        upload: Box<Upload>,
+        ticket: Arc<()>,
+    },
 }
 
 pub enum Action {
@@ -19,6 +24,8 @@ pub enum Action {
     Name,
     Title(String),
     Save,
+    ReviewExport,
+    Create(Arc<()>),
     Filter(String),
     Open(u64),
     Delete(u64),
@@ -27,6 +34,8 @@ pub enum Action {
 }
 
 pub enum Change {
+    Reviewed(Box<Upload>),
+    Created(String),
     Saved,
     Loaded(Vec<Entry>),
     Deleted(Vec<Entry>),
@@ -100,6 +109,16 @@ impl PageState {
 
     pub(super) fn finish_library(&mut self, change: Change) {
         match change {
+            Change::Reviewed(upload) => {
+                self.library = Panel::Export {
+                    upload,
+                    ticket: Arc::new(()),
+                };
+            }
+            Change::Created(name) => {
+                self.library = Panel::Closed;
+                self.status = Some(format!("Created a new Open WebUI chat on {name}"));
+            }
             Change::Saved => {
                 self.library = Panel::Closed;
                 self.status = Some("Analysis saved for this Windows user".into());
@@ -139,6 +158,34 @@ impl PageState {
             }
             (Panel::Name(name), Action::Title(value)) if *name != value => {
                 *name = value;
+                self.status = None;
+            }
+            (Panel::Name(name), Action::ReviewExport) if !name.trim().is_empty() => {
+                let title = name.clone();
+                let Some(data) = self.completed() else { return };
+                let (ticket, _) = self.begin("Preparing the chat locally…", false);
+                run(ctx, id, ticket, move |_| {
+                    Ok(Outcome::Library(Change::Reviewed(Box::new(
+                        Upload::prepare(&title, data)?,
+                    ))))
+                });
+            }
+            (Panel::Export { ticket, .. }, Action::Create(key)) if Arc::ptr_eq(ticket, &key) => {
+                // Consume the review before dispatch. After a transport failure
+                // the server may already have created the chat.
+                let Panel::Export { upload, .. } = std::mem::take(&mut self.library) else {
+                    return;
+                };
+                self.library = Panel::Name(upload.title().into());
+                let (ticket, _) = self.begin("Creating a new Open WebUI chat…", false);
+                run(ctx, id, ticket, move |stopped| {
+                    let name = approval_text_preview(&upload.server().name, 64);
+                    upload.submit(stopped)?;
+                    Ok(Outcome::Library(Change::Created(name)))
+                });
+            }
+            (Panel::Export { upload, .. }, Action::Cancel) => {
+                self.library = Panel::Name(upload.title().into());
                 self.status = None;
             }
             (Panel::Name(name), Action::Save) if !name.trim().is_empty() => {
@@ -212,10 +259,10 @@ impl PageState {
                 .on_click(ctx.callback(move |_| event(id, action())))
                 .content(label)
         };
-        let heading = if matches!(self.library, Panel::Name(_)) {
-            "Save analysis"
-        } else {
-            SAVED
+        let heading = match self.library {
+            Panel::Name(_) => "Save analysis",
+            Panel::Export { .. } => "Review Open WebUI copy",
+            _ => SAVED,
         };
         let mut fields = vec![KeyedView::new(
             "header",
@@ -225,6 +272,27 @@ impl PageState {
             fields.push(line("status", status));
         }
         match &self.library {
+            Panel::Export { upload, ticket } => {
+                let ticket = ticket.clone();
+                let server = upload.server();
+                fields.extend([
+                    line("destination", format!("{} · {}",approval_text_preview(&server.name,64),server.address)),
+                    line("name",format!("New chat · {}",w11term::diagnostic_text::approval_multiline_text(upload.title()))),
+                    line("retention","This creates a new chat on the displayed server. Its retention and access rules apply. Check the name, messages and model labels below for sensitive information. This action does not ask a model for a reply."),
+                    KeyedView::new("preview",ScrollViewer::new().max_height(380.0).content(
+                        TextBlock::new()
+                            .automation_id("open-webui-export-preview")
+                            .text(upload.preview())
+                            .text_wrapping(TextWrapping::Wrap)
+                            .is_text_selection_enabled(true),
+                    )),
+                    KeyedView::new("actions",StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                        Button::new().is_enabled(idle).on_click(ctx.callback(move |_|event(id,Action::Create(ticket.clone()))))
+                            .content("Create new Open WebUI chat"),
+                        button("Back",true,||Action::Cancel),
+                    ))),
+                ]);
+            }
             Panel::Name(title) => {
                 fields.push(line("details","Save a Windows-protected copy of the reviewed input, questions, attachments and replies on this PC. Unsent edits stay out of the copy."));
                 fields.push(KeyedView::new(
@@ -245,6 +313,11 @@ impl PageState {
                             button("Save protected copy", !title.trim().is_empty(), || {
                                 Action::Save
                             }),
+                            button(
+                                "Review Open WebUI copy…",
+                                !title.trim().is_empty(),
+                                || Action::ReviewExport,
+                            ),
                             button("Cancel", true, || Action::Cancel),
                         )),
                 ));
