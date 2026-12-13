@@ -115,6 +115,23 @@ function Review-VisibleSshPane {
         if ($seed.Contains($excluded)) { throw "The preview included hidden or out-of-view text '$excluded'" }
     }
     Confirm-NoRequest 4
+    Click ('Redact text' + [char]0x2026)
+    Click 'Mask IP addresses'
+    $masked = $seed.Replace('192.0.2.10','ip-1').Replace('2001:db8::1','ip-2')
+    $null = Wait-Until 'IP aliases preserve repeated endpoints and port numbers' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq $masked
+    }
+    Click 'Undo redaction'
+    $null = Wait-Until 'undo IP masking recovers the original SSH preview' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq $seed
+    }
+    Click 'Mask IP addresses'
+    $null = Wait-Until 'reapplying the same IP aliases remains local' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq $masked
+    }
+    Click 'Done redacting'
+    $seed = $masked
+    Confirm-NoRequest 4
     $formatting = 'format=' + [char]0x200b + [char]::ConvertFromUtf32(0xe0061)
     $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace(
         'redact-this-fixture', "[redacted] $formatting" + ' literal=\u{200b}')

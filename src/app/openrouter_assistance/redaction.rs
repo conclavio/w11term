@@ -1,10 +1,13 @@
 use super::*;
 
+mod addresses;
+
 pub enum Edit {
     Toggle,
     Find(String),
     Replacement(String),
     Apply,
+    MaskIps,
     Undo,
 }
 
@@ -17,9 +20,7 @@ pub(super) struct Editor {
 
 impl PageState {
     pub(super) fn redaction_pending(&self) -> bool {
-        self.redaction
-            .as_ref()
-            .is_some_and(|editor| !editor.find.is_empty() || !editor.replacement.is_empty())
+        self.redaction.as_ref().is_some_and(Editor::pending)
     }
 
     pub(super) fn redact(&mut self, edit: Edit) {
@@ -33,6 +34,10 @@ impl PageState {
 }
 
 impl Editor {
+    fn pending(&self) -> bool {
+        !self.find.is_empty() || !self.replacement.is_empty()
+    }
+
     fn replacement(&self) -> &str {
         if self.replacement.is_empty() {
             "[redacted]"
@@ -70,16 +75,25 @@ impl Editor {
         self.undo = None;
     }
 
+    fn replace(&mut self, text: &mut String, edited: String) {
+        *self = Self {
+            undo: Some(Zeroizing::new(std::mem::replace(text, edited))),
+            ..Self::default()
+        };
+    }
+
     fn update(&mut self, text: &mut String, edit: Edit) {
         match edit {
             Edit::Find(value) => self.find = Zeroizing::new(value),
             Edit::Replacement(value) => self.replacement = Zeroizing::new(value),
             Edit::Apply if self.matches(text).is_ok() => {
                 let edited = text.replace(self.find.as_str(), self.replacement());
-                *self = Self {
-                    undo: Some(Zeroizing::new(std::mem::replace(text, edited))),
-                    ..Self::default()
-                };
+                self.replace(text, edited);
+            }
+            Edit::MaskIps if !self.pending() => {
+                if let Ok(Some((edited, _))) = addresses::mask(text) {
+                    self.replace(text, edited);
+                }
             }
             Edit::Undo => {
                 if let Some(mut previous) = self.undo.take() {
@@ -98,13 +112,27 @@ impl Editor {
         idle: bool,
     ) -> KeyedView {
         let matches = self.matches(text);
-        let hint = match matches {
+        let mut hint = match matches {
             Ok(1) => "1 exact match. Replace it or cancel redaction to review.".to_owned(),
             Ok(count) => {
                 format!("{count} exact matches. Replace all or cancel redaction to review.")
             }
             Err(reason) => reason.into(),
         };
+        let mut mask = false;
+        if !self.pending() {
+            match addresses::mask(text) {
+                Ok(Some((_, count))) => {
+                    mask = true;
+                    let noun = if count == 1 { "address" } else { "addresses" };
+                    hint = format!(
+                        "Found {count} distinct IP {noun}. Mask them locally or enter exact text to replace."
+                    );
+                }
+                Err(reason) => hint = reason.into(),
+                Ok(None) => (),
+            }
+        }
         let input = |label: &str, value: &str, change: fn(String) -> Edit| {
             TextBox::new()
                 .automation_name(label)
@@ -136,11 +164,16 @@ impl Editor {
                     .spacing(8.0)
                     .children((
                         Button::new()
-                            .is_enabled(idle && matches.is_ok())
-                            .on_click(
-                                ctx.callback(move |_| message(Action::Redact(id, Edit::Apply))),
-                            )
-                            .content("Replace all"),
+                            .is_enabled(idle && (mask || matches.is_ok()))
+                            .on_click(ctx.callback(move |_| {
+                                let edit = if mask { Edit::MaskIps } else { Edit::Apply };
+                                message(Action::Redact(id, edit))
+                            }))
+                            .content(if mask {
+                                "Mask IP addresses"
+                            } else {
+                                "Replace all"
+                            }),
                         Button::new()
                             .is_enabled(idle && self.undo.is_some())
                             .on_click(

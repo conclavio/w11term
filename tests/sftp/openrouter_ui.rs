@@ -19,6 +19,7 @@ async fn native_openrouter_requires_an_explicit_review_and_never_submits_the_rep
         if i == 90 {
             history.push_str("ssh-visible-issue redact-this-fixture\r\n");
             history.push_str("safe-a\x1b[8msecret42\x1b[28msafe-b\r\n");
+            history.push_str("192.0.2.10:443 [2001:db8::1]:22 192.0.2.10\r\n");
         } else {
             history.push_str(&format!("ssh-output-{i:03}\r\n"));
         }
@@ -225,7 +226,10 @@ fn serve(listener: TcpListener, directory: &Path) {
                 let expected = fs::read_to_string(directory.join("approved-viewport")).unwrap();
                 assert_eq!(text, expected);
                 assert!(text.contains("ssh-visible-issue [redacted]"));
+                assert!(text.contains("ip-1:443 [ip-2]:22 ip-1"));
                 for excluded in [
+                    "192.0.2.10",
+                    "2001:db8::1",
                     "redact-this-fixture",
                     "secret42",
                     "ssh-offscreen-archive",
