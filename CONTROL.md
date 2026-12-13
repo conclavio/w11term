@@ -496,6 +496,9 @@ Use `compare-text-files` to check two saved outputs without a running
 w11term process. Supply the reference first and the observed file second.
 Use `check-file-comparison` to repeat a check from a saved pane or file
 comparison, even after the originals have changed or disappeared.
+For saved command comparisons it checks both the text and the recorded
+exit codes. Add `--output-only` to ignore status differences. Older archives
+without structured exit codes still compare text alone.
 
 ```powershell
 w11term-cli compare-text-files .\expected.txt .\actual.txt --save-comparison .\build.w11diff --require-match
@@ -888,10 +891,14 @@ without an archive. Use `get-command --output-file` to save them separately.
 The file contains the original output text, which can be sensitive. Labels
 identify the pane, connection generation, capture ID and reported exit code.
 The file omits separate command, directory and host fields. Open it with
-`w11term --open-file-comparison run.w11diff` or check its text offline
+`w11term --open-file-comparison run.w11diff` or recheck it offline
 with `w11term-cli check-file-comparison run.w11diff --require-match`.
-The offline check compares the text only. Use the live comparison's
-`exit_codes_match` field to check the shell statuses.
+The offline check uses the saved `command_exit_codes` pair, never the labels.
+It reports `output_matches`, `exit_codes_match` and each side's `exit_code`.
+Two unknown statuses match each other. An unknown status differs from any
+known status. A status-only difference leaves `first_difference` null.
+`exit_codes_compared` is false with `--output-only` or when the pair is
+absent. In the latter case `exit_codes_match` is null.
 
 ```json
 {"verb":"compare-command-output","pane":42,"connection_generation":2,"id":11,"against":{"kind":"previous-success"}}

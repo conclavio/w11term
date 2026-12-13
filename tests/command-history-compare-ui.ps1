@@ -190,6 +190,8 @@ try {
     $null = Wait-Until 'closing the source invalidates its reference' { Find-Element 'The reference capture is no longer retained.' }
     $offline = & $Cli check-file-comparison $guiPair | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$offline.ok -or $offline.result.matches -or
+        !$offline.result.exit_codes_compared -or $offline.result.exit_codes_match -or
+        $offline.result.before.exit_code -ne 5 -or $offline.result.after.exit_code -ne 0 -or
         $offline.result.kind -ne 'pane' -or $offline.result.first_difference.line -ne 2) {
         throw 'The offline comparison lost the difference after closing the reference pane'
     }

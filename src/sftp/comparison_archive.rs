@@ -90,6 +90,9 @@ pub struct ComparisonArchive {
     version: u32,
     before: Snapshot,
     after: Snapshot,
+    // Missing in older archives. A null element is a recorded unknown status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    command_exit_codes: Option<[Option<i32>; 2]>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +106,7 @@ impl ComparisonArchive {
         let archive = Self {
             format: FORMAT.into(),
             version: VERSION,
+            command_exit_codes: None,
             before: Snapshot {
                 label: before.0,
                 text: before.1,
@@ -161,7 +165,13 @@ impl ComparisonArchive {
             );
             Ok((label, text.to_owned()))
         };
-        Self::pane_text(side("Reference", before)?, side("Current", after)?)
+        let mut archive = Self::pane_text(side("Reference", before)?, side("Current", after)?)?;
+        archive.command_exit_codes = Some([before.2.exit_code, after.2.exit_code]);
+        Ok(archive)
+    }
+
+    pub fn command_exit_codes(&self) -> Option<[Option<i32>; 2]> {
+        self.command_exit_codes
     }
 
     /// Reuse a capture as text only. An imported label is untrusted display
@@ -224,6 +234,10 @@ impl ComparisonArchive {
             self.version == VERSION,
             "Unsupported file comparison version {}",
             self.version
+        );
+        ensure!(
+            self.command_exit_codes.is_none() || self.is_pane_text(),
+            "File comparisons cannot contain command exit codes"
         );
         for snapshot in [&self.before, &self.after] {
             ensure!(

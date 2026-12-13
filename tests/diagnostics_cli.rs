@@ -218,6 +218,54 @@ fn rechecks_original_text_offline_after_the_source_files_change() {
 }
 
 #[test]
+fn offline_comparison_checks_command_status_without_parsing_labels() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let archive = w11term::sftp::ComparisonArchive::pane_text(
+        ("private exit 0".into(), String::new()),
+        ("private exit 7".into(), String::new()),
+    )
+    .unwrap();
+    let path = dir.join("runs.w11diff");
+    archive.save_new(&path).unwrap();
+    let check = ["check-file-comparison", "runs.w11diff", "--require-match"];
+    let legacy = comparison(dir, &check, 0);
+    assert_eq!(legacy["matches"], true);
+    assert_eq!(legacy["exit_codes_compared"], false);
+    assert!(legacy["exit_codes_match"].is_null());
+
+    let mut pair = serde_json::to_value(archive).unwrap();
+    for codes in [
+        json!([7, 0]),
+        json!([null, 0]),
+        json!([null, null]),
+        json!([0, 0]),
+    ] {
+        pair["command_exit_codes"] = codes.clone();
+        fs::write(&path, serde_json::to_vec(&pair).unwrap()).unwrap();
+        let equal = codes[0] == codes[1];
+        let exact = comparison(dir, &check, if equal { 0 } else { 2 });
+        assert_eq!(exact["matches"], equal);
+        assert_eq!(exact["exit_codes_compared"], true);
+        assert_eq!(exact["exit_codes_match"], equal);
+        assert_eq!(exact["before"]["exit_code"], codes[0]);
+        assert_eq!(exact["after"]["exit_code"], codes[1]);
+        assert_eq!(exact["output_matches"], true);
+        assert!(exact["first_difference"].is_null());
+        let output = comparison(dir, &[&check[..], &["--output-only"]].concat(), 0);
+        assert_eq!(output["matches"], true);
+        assert_eq!(output["exit_codes_compared"], false);
+        assert_eq!(output["exit_codes_match"], equal);
+    }
+    pair["format"] = json!("w11term-file-comparison");
+    fs::write(&path, serde_json::to_vec(&pair).unwrap()).unwrap();
+    assert_failure(
+        text_command(dir, &check),
+        "cannot contain command exit codes",
+    );
+}
+
+#[test]
 fn checks_pane_archives_without_using_their_labels_and_rejects_bad_inputs() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();

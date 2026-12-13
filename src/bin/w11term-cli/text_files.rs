@@ -22,14 +22,15 @@ pub(super) const COMPARE_HELP: &str = concat!(
 );
 pub(super) const CHECK_VERB: &str = "check-file-comparison";
 pub(super) const CHECK_HELP: &str = concat!(
-    "w11term-cli check-file-comparison PATH [--ignore-line-endings] [--require-match]\n",
-    "Recheck a saved pane or file comparison offline. With --require-match a difference exits 2."
+    "w11term-cli check-file-comparison PATH [--ignore-line-endings] [--output-only] [--require-match]\n",
+    "Recheck saved text and any recorded command exit codes. Use --output-only to ignore exit codes. With --require-match a difference exits 2."
 );
 
 #[derive(Default)]
 struct Options {
     ignore_endings: bool,
     require_match: bool,
+    output_only: bool,
     save: Option<PathBuf>,
 }
 
@@ -47,6 +48,7 @@ fn options(args: &[String], allow_save: bool) -> Result<Options> {
         match arg.as_str() {
             "--ignore-line-endings" if !options.ignore_endings => options.ignore_endings = true,
             "--require-match" if !options.require_match => options.require_match = true,
+            "--output-only" if !allow_save && !options.output_only => options.output_only = true,
             "--save-comparison" if allow_save && options.save.is_none() => {
                 options.save = Some(file_path(
                     args.next().context("--save-comparison requires a path")?,
@@ -91,19 +93,29 @@ fn report(pair: ComparisonArchive, options: Options, out: &mut dyn Write) -> Res
     let before = pair.before().1;
     let after = pair.after().1;
     let difference = first_text_difference(before, after, options.ignore_endings);
+    let codes = pair.command_exit_codes();
+    let same_exit = codes.map(|[left, right]| left == right);
+    let compare_codes = codes.is_some() && !options.output_only;
+    let matches = difference.is_none() && (!compare_codes || same_exit == Some(true));
     let counts = |text: &str| json!({"bytes":text.len(), "lines":comparison_lines(text).count()});
     let mut result = json!({
         "kind": if pair.is_pane_text() {"pane"} else {"file"},
-        "matches": difference.is_none(), "first_difference": difference,
+        "matches": matches, "first_difference": difference,
+        "output_matches": difference.is_none(), "exit_codes_match": same_exit,
+        "exit_codes_compared": compare_codes,
         "ignore_line_endings": options.ignore_endings,
         "before": counts(before), "after": counts(after),
     });
+    if let Some([left, right]) = codes {
+        result["before"]["exit_code"] = json!(left);
+        result["after"]["exit_code"] = json!(right);
+    }
     if let Some(path) = options.save {
         pair.save_new(&path)?;
         result["saved_comparison"] = json!(path);
     }
     offline::write_reply(out, result)?;
-    Ok(if options.require_match && difference.is_some() {
+    Ok(if options.require_match && !matches {
         ExitCode::from(2)
     } else {
         ExitCode::SUCCESS
@@ -119,6 +131,7 @@ mod tests {
         for flags in [
             &["--ignore-line-endings", "--ignore-line-endings"][..],
             &["--require-match", "--require-match"],
+            &["--output-only"],
             &["--save-comparison"],
             &["--save-comparison", "--require-match"],
             &["--save-comparison", "one", "--save-comparison", "two"],
@@ -129,5 +142,6 @@ mod tests {
             assert!(options(&flags, true).is_err());
         }
         assert!(options(&["--save-comparison".into(), "two".into()], false).is_err());
+        assert!(options(&["--output-only".into(), "--output-only".into()], false).is_err());
     }
 }
