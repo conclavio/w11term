@@ -19,6 +19,24 @@ pub enum WindowMode {
     },
 }
 
+/// These switches can coexist with any layout, including fullscreen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct WindowPresentation {
+    #[serde(flatten)]
+    pub mode: WindowMode,
+    pub focus_mode: bool,
+    pub always_on_top: bool,
+}
+
+impl From<WindowMode> for WindowPresentation {
+    fn from(mode: WindowMode) -> Self {
+        Self {
+            mode,
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Default)]
 struct Window {
     workspace: Option<String>,
@@ -32,7 +50,7 @@ struct WindowDetails {
     name: Option<String>,
     active_tab_title: Option<String>,
     summon_shortcut: Option<crate::shortcuts::Chord>,
-    mode: WindowMode,
+    presentation: WindowPresentation,
     tab_count: usize,
 }
 
@@ -44,7 +62,7 @@ struct WindowListing<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     summon_shortcut: Option<crate::shortcuts::Chord>,
     #[serde(flatten)]
-    mode: WindowMode,
+    presentation: WindowPresentation,
     minimized: bool,
     tab_count: usize,
     pane_count: usize,
@@ -59,7 +77,7 @@ impl Window {
             name: details.name.as_deref(),
             active_tab_title: details.active_tab_title.as_deref(),
             summon_shortcut: details.summon_shortcut,
-            mode: details.mode,
+            presentation: details.presentation,
             // The shell can minimize a window without changing the tab snapshot.
             minimized: self.hwnd != 0 && unsafe { IsIconic(HWND(self.hwnd as _)) }.as_bool(),
             tab_count: details.tab_count,
@@ -317,7 +335,7 @@ impl Registry {
         active_tab_title: Option<&str>,
         tab_count: usize,
         summon_shortcut: Option<crate::shortcuts::Chord>,
-        mode: WindowMode,
+        presentation: impl Into<WindowPresentation>,
     ) {
         let mut state = self.state.lock().unwrap();
         if let Some(window) = state.windows.get_mut(&self.id) {
@@ -330,7 +348,7 @@ impl Registry {
                 name: name.map(str::to_owned),
                 active_tab_title: active_tab_title.map(str::to_owned),
                 summon_shortcut,
-                mode,
+                presentation: presentation.into(),
                 tab_count,
             });
             if changed {
@@ -1145,9 +1163,13 @@ mod tests {
             Some("Terminal"),
             2,
             Some("Ctrl+Alt+F8".parse().unwrap()),
-            WindowMode::DropDown {
-                height_percent: 37,
-                auto_hide: true,
+            WindowPresentation {
+                mode: WindowMode::DropDown {
+                    height_percent: 37,
+                    auto_hide: true,
+                },
+                focus_mode: true,
+                always_on_top: true,
             },
         );
         two.set_window_details(None, Some("Settings"), 1, None, WindowMode::Normal);
@@ -1159,15 +1181,17 @@ mod tests {
             list,
             json!({"windows":[
                 {"window_id":1,"name":"Operations","active_tab_title":"Terminal","summon_shortcut":"Ctrl+Alt+F8","tab_count":2,"pane_count":2,"active":false,
-                 "mode":"drop_down","height_percent":37,"auto_hide":true,"minimized":false},
+                 "mode":"drop_down","height_percent":37,"auto_hide":true,"minimized":false,"focus_mode":true,"always_on_top":true},
                 {"window_id":2,"name":null,"active_tab_title":"Settings","tab_count":1,"pane_count":0,"active":true,
-                 "mode":"normal","minimized":false},
+                 "mode":"normal","minimized":false,"focus_mode":false,"always_on_top":false},
             ]})
         );
         one.set_window_details(None, Some("Terminal"), 2, None, WindowMode::Fullscreen);
         let list = one.execute(Request::ListWindows, capture()).await.unwrap();
         let entry = &list["windows"][0];
         assert_eq!(entry["mode"], "fullscreen");
+        assert_eq!(entry["always_on_top"], false);
+        assert_eq!(entry["focus_mode"], false);
         assert!(entry.get("height_percent").is_none());
         assert!(entry.get("auto_hide").is_none());
         two.unregister().unwrap();

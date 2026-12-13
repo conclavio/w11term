@@ -588,6 +588,10 @@ function Test-ProfileInNewWindow {
     $bounds = [TabFixtureWindows]::Bounds($origin)
     Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Always on top: Off    F13')
     $null = Wait-Until 'the source window is topmost' { [TabFixtureWindows]::IsTopmost($origin) }
+    $null = Wait-Until 'only the source window publishes Always on top' {
+        $topmost = @((Control @('list-windows')).windows | Where-Object always_on_top)
+        $topmost.Count -eq 1 -and $topmost[0].window_id -eq $ssh.window_id
+    }
     if ([TabFixtureWindows]::IsTopmost($localWindow) -or [TabFixtureWindows]::IsTopmost($remoteWindow) -or
         [TabFixtureWindows]::Bounds($origin) -cne $bounds -or
         [TabFixtureWindows]::GetForegroundWindow() -ne $origin) {
@@ -695,6 +699,12 @@ function Test-WindowFocusMode([IntPtr]$Sibling) {
         throw "Focus mode changed the native window identity. Title '$([TabFixtureWindows]::Title($origin))'."
     }
     Expect-Focus $origin $ssh.id 'Entering focus mode keeps the active SSH pane'
+    $dot = " $([char]0xb7) "
+    $compactResult = "Window $($ssh.window_id)    Focus mode$($dot)Cockpit tools$($dot)Current"
+    Open-WindowSearch $origin '^focus\ mode$ !always' $compactResult
+    Press-Key 27
+    $null = Wait-Until 'Escape returns to the compact terminal' { !(Find-Here $origin 'Search windows') }
+    Expect-Focus $origin $ssh.id 'Searching by window settings preserves the SSH selection'
     Open-TabSearch $origin 'source powershell' 'Source PowerShell    Tab 2'
     Press-Key 13
     Expect-Focus $origin $anchor.id 'Find tab works with the tab strip hidden'

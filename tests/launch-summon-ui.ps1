@@ -33,6 +33,7 @@ foreach ($conflict in $true,$false) {
             Wait-Text $pane 'ready'
             if ($owner.summon_shortcut -cne $key) { throw 'The first published window did not have its requested shortcut' }
             if ($owner.mode -cne 'fullscreen') { throw 'Window did not start in fullscreen' }
+            if (!$owner.focus_mode -or !$owner.always_on_top) { throw 'The initial launch flags were not published together' }
             $null = Wait-Until 'fullscreen covers the monitor and remains topmost' {
                 [WindowBounds]::Read($window) -eq [WindowBounds]::Target($window, 100) -and [WindowBounds]::IsTopmost($window)
             }
@@ -42,6 +43,8 @@ foreach ($conflict in $true,$false) {
             $next = $windows | Where-Object window_id -ne $owner.window_id
             $original = $windows | Where-Object window_id -eq $owner.window_id
             if ($windows.Count -ne 2 -or !$next -or $next.name -or $next.summon_shortcut -or
+                $next.focus_mode -ne $false -or $next.always_on_top -ne $false -or
+                !$original.focus_mode -or !$original.always_on_top -or
                 $next.mode -cne 'normal' -or $original.mode -cne 'fullscreen' -or
                 $original.name -cne $name -or $original.summon_shortcut -cne $key) {
                 throw 'Opening a sibling copied or changed the initial window identity'
@@ -54,6 +57,10 @@ foreach ($conflict in $true,$false) {
             Invoke-Button (Find-Element 'Exit focus mode' $button -Visible)
             $null = Wait-Until 'normal title bar after leaving focus mode' {
                 !(Find-Element 'Exit focus mode' $button -Visible) -and (Find-Element 'Tab menu' $button -Visible)
+            }
+            $null = Wait-Until 'leaving fullscreen and focus mode preserves the topmost setting' {
+                $current = Control @('find-window','--name',$name)
+                $current.mode -ceq 'normal' -and $current.focus_mode -eq $false -and $current.always_on_top
             }
             Wait-Text $pane 'ready'
         }

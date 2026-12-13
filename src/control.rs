@@ -53,7 +53,9 @@ pub use crate::ssh::triage::syscall_capture::{SyscallFilter, SyscallOptions};
 pub use command_history::{CommandOutputFile, CommandStatus};
 pub use group_files::GroupFileCapture;
 pub use local_forwards::{LocalForwardOperation, LocalForwardReply, LocalForwardTarget};
-pub use registry::{PaneTransfer, Registry, WindowId, WindowMode, native_window_matches};
+pub use registry::{
+    PaneTransfer, Registry, WindowId, WindowMode, WindowPresentation, native_window_matches,
+};
 use security::PipeSecurity;
 pub use sftp_folder_comparison::{
     SFTP_DEPLOYMENT_MAX_TARGETS, SftpDeploymentBatch, SftpDeploymentFindings,
