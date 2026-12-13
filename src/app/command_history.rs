@@ -39,23 +39,45 @@ impl HistoryPage {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum MenuKind {
+    Logs,
+    Shell,
+}
+
+const SHELL_MENU: &str = "Open shell in command directory";
+const SHELL_TARGETS: [(&str, &str, directory_split::Destination); 3] = [
+    ("tab", "New tab", directory_split::Destination::Tab),
+    (
+        "right",
+        "Split right of source pane",
+        directory_split::Destination::Split(Axis::Columns),
+    ),
+    (
+        "below",
+        "Split below source pane",
+        directory_split::Destination::Split(Axis::Rows),
+    ),
+];
+
 #[derive(Clone)]
-struct CommandLogMenu {
+struct CommandMenu {
+    kind: MenuKind,
     pane: u64,
     link: CommandLink,
     sender: LocalSender<Message>,
 }
 
-impl PartialEq for CommandLogMenu {
+impl PartialEq for CommandMenu {
     fn eq(&self, other: &Self) -> bool {
-        self.pane == other.pane && self.link == other.link
+        self.kind == other.kind && self.pane == other.pane && self.link == other.link
     }
 }
 
-struct CommandLogButton;
+struct CommandMenuButton;
 
-impl Component for CommandLogButton {
-    type Input = CommandLogMenu;
+impl Component for CommandMenuButton {
+    type Input = CommandMenu;
     type Message = ();
 
     fn create(_: &Self::Input, _: &ComponentContext<Self>) -> Self {
@@ -63,7 +85,36 @@ impl Component for CommandLogButton {
     }
 
     fn view(&self, input: &Self::Input, _: &mut ViewContext<Self>) -> View {
-        let CommandLogMenu { pane, link, sender } = input.clone();
+        let CommandMenu {
+            kind,
+            pane,
+            link,
+            sender,
+        } = input.clone();
+        if kind == MenuKind::Shell {
+            return title_tools::button(SHELL_MENU)
+                .width(32.0)
+                .height(32.0)
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e710}")
+                        .tooltip_with(title_tools::below(SHELL_MENU)),
+                )
+                .menu(Menu::new(
+                    SHELL_TARGETS.map(|(key, label, _)| MenuItem::item(key, label)),
+                    sender.callback(move |label: String| {
+                        SHELL_TARGETS
+                            .into_iter()
+                            .find(|(_, text, _)| *text == label)
+                            .map_or(Message::ControlIdle, |(_, _, destination)| {
+                                Message::History(Action::InPane(
+                                    pane,
+                                    HistoryAction::OpenShell(link, destination),
+                                ))
+                            })
+                    }),
+                ));
+        }
         let label = "Logs around command…";
         Button::new()
             .style(ButtonStyle::Subtle)
@@ -114,6 +165,7 @@ pub enum HistoryAction {
     ExportOutput((u64, u64)),
     ShowOutput((u64, u64)),
     OpenDirectory((u64, u64)),
+    OpenShell(CommandLink, directory_split::Destination),
     OpenLogs(CommandLink, health::LogDestination),
     LookUpManual((u64, u64)),
     Compare(CompareRequest),
@@ -1091,6 +1143,14 @@ impl TerminalApp {
                 }
                 return;
             }
+            HistoryAction::OpenShell(link, destination) => {
+                if page.shows_command(pane, link)
+                    && let Err(error) = self.open_command_shell(pane, link, destination, ctx)
+                {
+                    self.window_error = Some(error.to_string());
+                }
+                return;
+            }
             HistoryAction::OpenLogs(link, destination) => {
                 self.open_command_history_logs(id, pane, link, destination, ctx);
                 return;
@@ -1308,17 +1368,34 @@ impl TerminalApp {
                     .map(|(path, navigation)| (entry.id, path, navigation.is_some()))
             })
             .map_or_else(View::empty, |(id, path, can_open)| {
+                let link = CommandLink { generation, id };
+                let shell = if self.command_shell_target(pane, link).is_some() {
+                    View::component::<CommandMenuButton>(CommandMenu {
+                        kind: MenuKind::Shell,
+                        pane,
+                        link,
+                        sender: ctx.sender(),
+                    })
+                } else {
+                    View::empty()
+                };
                 StackPanel::new().spacing(4.0).children((
                     TextBlock::new()
                         .text(format!("Working directory · {}", path.display()))
                         .text_wrapping(TextWrapping::Wrap)
                         .is_text_selection_enabled(true),
-                    Button::new()
-                        .is_enabled(can_open)
-                        .on_click(ctx.callback(move |_| {
-                            action(HistoryAction::OpenDirectory((generation, id)))
-                        }))
-                        .content("Open command directory"),
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(4.0)
+                        .children((
+                            Button::new()
+                                .is_enabled(can_open)
+                                .on_click(ctx.callback(move |_| {
+                                    action(HistoryAction::OpenDirectory((generation, id)))
+                                }))
+                                .content("Open command directory"),
+                            shell,
+                        )),
                 ))
             });
         let timing = selected.map_or_else(View::empty, |entry| {
@@ -1334,7 +1411,8 @@ impl TerminalApp {
                     && self.history_log_session(pane, generation).is_some()
             })
             .map_or_else(View::empty, |entry| {
-                View::component::<CommandLogButton>(CommandLogMenu {
+                View::component::<CommandMenuButton>(CommandMenu {
+                    kind: MenuKind::Logs,
                     pane,
                     link: CommandLink {
                         generation,
@@ -1542,6 +1620,34 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_menu_requires_the_same_history_selection_and_connection() {
+        let mut page = HistoryPage {
+            pane: 4,
+            selected: Some((7, 15)),
+            search: HistorySearch::default(),
+            show_search_help: false,
+            output_hit: None,
+            window_search: None,
+            status: CommandStatus::All,
+            order: HistoryOrder::Newest,
+            feedback: String::new(),
+            save: None,
+            showing: None,
+            comparison: None,
+        };
+        let offered = CommandLink {
+            generation: 7,
+            id: 15,
+        };
+        assert!(page.shows_command(4, offered));
+        assert!(!page.shows_command(5, offered));
+        for selection in [None, Some((7, 16)), Some((8, 15))] {
+            page.selected = selection;
+            assert!(!page.shows_command(4, offered));
+        }
+    }
 
     #[test]
     fn slowest_order_keeps_the_status_filter_and_places_unknown_durations_last() {

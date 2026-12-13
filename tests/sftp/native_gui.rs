@@ -2534,6 +2534,44 @@ async fn native_ssh_command_history_searches_and_copies_the_full_command() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "launches shells at recorded SSH and local command directories without repeating the command"]
+async fn native_history_opens_shells_in_the_selected_command_directory() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, opens, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    let exec = remote.path().join("workspace-exec.bin");
+    let input = remote.path().join("keyboard-input.bin");
+    fs::write(&input, []).unwrap();
+    fs::write(&exec, []).unwrap();
+    fs::write(
+        remote.path().join("copy-history.vt"),
+        concat!(
+            "\x1b]7;file://127.0.0.1/srv/Pilot%27s%20Work%3B%23\x07",
+            "\x1b]133;A\x07$ \x1b]133;B\x07build-release\r\n\x1b]133;C\x07result\r\n",
+            "\x1b]7;file:///srv/later\x07\x1b]133;D;0\x07",
+            "\x1b]7;file://other.invalid/srv/invalid\x07",
+            "\x1b]133;A\x07$ \x1b]133;B\x07other-host\r\n\x1b]133;C\x07result\r\n\x1b]133;D;0\x07",
+            "\x1b]7;file:///srv/later\x07history-ready\r\n"
+        ),
+    )
+    .unwrap();
+    drive_mixed_gui("command-history-shell-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    assert_eq!(opens.load(Ordering::Relaxed), 2);
+    let expected =
+        w11term::workspace::SshStartup::new(&ssh, "/srv/Pilot's Work;#".into(), String::new())
+            .unwrap()
+            .exec_request();
+    assert_eq!(fs::read_to_string(exec).unwrap(), expected);
+    assert_eq!(fs::read(input).unwrap(), b"parent-live");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "sorts actual shell captures by duration and checks their native timing details"]
 async fn native_ssh_history_displays_timing_and_sorts_slowest_first() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {

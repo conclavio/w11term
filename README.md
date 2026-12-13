@@ -2211,6 +2211,8 @@ Choose **Show output in pane** to return to the source pane and scroll to where 
 
 When the shell reports a working directory, history shows the path captured at the command’s start. **Open command directory** opens an SSH path in the original pane’s file drawer while its connection is available, or opens a supported local path in File Explorer. A later directory change leaves the saved path intact.
 
+Choose **+** beside **Open command directory** to start a fresh shell there. Pick **New tab**, **Split right of source pane** or **Split below source pane**. The original pane keeps its current directory. This works with live direct SSH sessions, interactive PowerShell and named WSL distributions. SSH uses the original login. The command itself stays in history and never runs automatically.
+
 Command history shows the selected capture’s timestamps in the Windows time zone and the elapsed time observed between shell markers. Choose **Slowest first** under **Command order** to compare commands with measured durations. Captures without a start marker show their finish time and sort after timed commands.
 
 Choose **Insert command** to paste the selected one-line command into its source pane for editing. Press Enter in the shell when you are ready to submit it. The action requires a live, writable shell on the same connection. You can still copy commands that contain line breaks or tabs.

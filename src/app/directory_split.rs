@@ -378,6 +378,32 @@ impl LiveTab {
             _ => self.session.ssh_connection_at(generation).is_some(),
         }
     }
+
+    fn command_shell_directory(&self, link: w11term::events::CommandLink) -> Option<Directory> {
+        let frame = self.session.frames.load();
+        let entry = frame.command_for_link(link)?;
+        if frame.prompt.is_some()
+            || self.prompt_id.is_some()
+            || self.session.prompts.current().is_some()
+        {
+            return None;
+        }
+        let report = entry.reported_directory.as_deref()?;
+        match &self.source {
+            Source::Ssh(_) => {
+                let (origin, connection) = self.shared_ssh_login()?;
+                if origin.generation != link.generation {
+                    return None;
+                }
+                file_drawer::shell_directory(Some(report), &connection.options().host)
+                    .map(Directory::Ssh)
+            }
+            Source::Local(_) if self.can_report_split_directory(link.generation) => {
+                Directory::reported(&self.source, report)
+            }
+            _ => None,
+        }
+    }
 }
 
 impl TerminalApp {
@@ -667,28 +693,11 @@ impl TerminalApp {
         else {
             return None;
         };
-        if let Source::Local(shell) = &tab.source {
+        if matches!(tab.source, Source::Local(_)) {
             if tab.local_directory_split().as_ref() != Some(&target) {
                 return None;
             }
-            let mut shell = match target.directory {
-                Directory::Local(cwd) => LocalOptions {
-                    cwd: Some(cwd),
-                    ..shell.clone()
-                },
-                Directory::Wsl(cwd) => shell.wsl_in_directory(cwd)?,
-                Directory::Ssh(_) => return None,
-            };
-            shell.color_scheme = tab.color_scheme;
-            // Saved local panes carry their full launch settings as well as
-            // their profile name. Keep the new directory out of the catalog.
-            let child = live_tab(
-                label.clone(),
-                Source::Local(shell),
-                self.appearance.read().unwrap().pane_preferences(),
-            )
-            .with_profile(tab.profile_name.clone());
-            return Some(child);
+            return self.local_directory_child(label, tab, target.directory);
         }
         let resolved = if let Some(origin) = &target.drawer {
             if !self.drawer_shell_eligible(tab, target.generation) {
@@ -710,6 +719,84 @@ impl TerminalApp {
             return None;
         };
         self.ssh_child(label, tab, connection, SshLaunch::InDirectory(directory))
+    }
+
+    fn local_directory_child(
+        &self,
+        label: &str,
+        tab: &LiveTab,
+        directory: Directory,
+    ) -> Option<AppTab> {
+        let Source::Local(shell) = &tab.source else {
+            return None;
+        };
+        let mut shell = match directory {
+            Directory::Local(cwd) => LocalOptions {
+                cwd: Some(cwd),
+                ..shell.clone()
+            },
+            Directory::Wsl(cwd) => shell.wsl_in_directory(cwd)?,
+            Directory::Ssh(_) => return None,
+        };
+        shell.color_scheme = tab.color_scheme;
+        // Keep the new directory out of the saved profile.
+        Some(
+            live_tab(
+                label.to_owned(),
+                Source::Local(shell),
+                self.appearance.read().unwrap().pane_preferences(),
+            )
+            .with_profile(tab.profile_name.clone()),
+        )
+    }
+
+    pub(super) fn command_shell_target(
+        &self,
+        pane: u64,
+        link: w11term::events::CommandLink,
+    ) -> Option<(TabId, Directory)> {
+        let id = self.tab_for_pane(pane)?;
+        let Page::Terminal(live) = &self.tabs.get(id)?.page else {
+            return None;
+        };
+        Some((id, live.command_shell_directory(link)?))
+    }
+
+    pub(super) fn open_command_shell(
+        &mut self,
+        pane: u64,
+        link: w11term::events::CommandLink,
+        destination: Destination,
+        ctx: &ComponentContext<Self>,
+    ) -> anyhow::Result<()> {
+        // Resolve the command again at click time. The source pane need
+        // not be active, and its *current* directory may be unrelated.
+        let (id, directory) = self
+            .command_shell_target(pane, link)
+            .context("The command directory or original shell is no longer available.")?;
+        let child = match directory {
+            Directory::Ssh(path) => self.shared_ssh_child(
+                id,
+                SharedSshOrigin {
+                    pane,
+                    generation: link.generation,
+                },
+                Some(SshShellDirectory::Path(path)),
+            )?,
+            directory => {
+                let Some(AppTab {
+                    label,
+                    page: Page::Terminal(tab),
+                }) = self.tabs.get(id)
+                else {
+                    anyhow::bail!("The source pane is closed.");
+                };
+                self.local_directory_child(label, tab, directory)
+                    .context("Could not open a local shell in this directory.")?
+            }
+        };
+        self.insert_child(id, child, destination, ctx);
+        Ok(())
     }
 
     fn ssh_child(
