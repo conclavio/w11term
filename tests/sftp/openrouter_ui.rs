@@ -352,7 +352,11 @@ fn serve(listener: TcpListener, directory: &Path) {
         let (status, reply) = match index {
             0 => (
                 "200 OK",
-                json!({"data": [{"id": "fixture/model", "name": "Fixture"}]}),
+                json!({"data": [
+                    {"id": "alpha/other", "name": "Other"},
+                    {"id": "fixture/model", "name": "Nightly Build"},
+                    {"id": "fixture/small", "name": "Nightly Build"}
+                ]}),
             ),
             1 => {
                 let marker = directory.join("executed-provider-reply");

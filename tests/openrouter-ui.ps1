@@ -531,11 +531,15 @@ try {
     Confirm-NoRequest 0
 
     Click 'Refresh model catalog'
-    $null = Wait-Until 'fixture model catalog loaded' { Find-Element 'Loaded 1 OpenRouter models' }
+    $null = Wait-Until 'fixture model catalog loaded' { Find-Element 'Loaded 3 OpenRouter models' }
     $catalogName = 'OpenRouter model catalog'
     $catalogType = [System.Windows.Automation.ControlType]::ComboBox
     $selection = [System.Windows.Automation.SelectionPattern]::Pattern
-    $modelLabel = 'Fixture ' + [char]0xb7 + ' fixture/model'
+    $modelLabel = 'Nightly Build ' + [char]0xb7 + ' fixture/model'
+    Set-Field 'Filter OpenRouter models' 'nght ^fixture !small'
+    $null = Wait-Until 'name abbreviation and provider filter leave one model' {
+        Find-Element '1 of 3 models'
+    }
     Select-NativeComboItem $catalogName $modelLabel -Close
     $null = Wait-Until 'selecting the catalog model fills its exact ID in the manual field' {
         try {
@@ -549,6 +553,17 @@ try {
             # Selection can remount native elements before the next view is ready.
         }
     }
+    Set-Field 'Filter OpenRouter models' 'no-such-model'
+    $null = Wait-Until 'empty results preserve the explicit model ID' {
+        (Find-Element '0 of 3 models') -and !(Find-Element $catalogName $catalogType).Current.IsEnabled -and
+            (Find-Element 'OpenRouter model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'fixture/model'
+    }
+    Set-Field 'Filter OpenRouter models' ''
+    $null = Wait-Until 'clearing the search restores the same model at its new index' {
+        $picker = Find-Element $catalogName $catalogType
+        (Find-Element '3 of 3 models') -and $picker -and
+            $picker.GetCurrentPattern($selection).Current.GetSelection()[0].Current.Name -ceq $modelLabel
+    }
     Set-Field 'OpenRouter model ID' 'fixture/custom'
     $null = Wait-Until 'a custom model clears the catalog selection' {
         $picker = Find-Element $catalogName $catalogType
@@ -558,6 +573,12 @@ try {
     Click 'Review OpenRouter request'
     $null = Wait-Until 'the request review accepts the custom model' {
         (Find-Element 'Model fixture/custom') -and (Find-Element 'Send reviewed request' $button)
+    }
+    Confirm-NoRequest 1
+    Set-Field 'Filter OpenRouter models' 'alpha'
+    $null = Wait-Until 'filtering does not change the approved custom model' {
+        (Find-Element '1 of 3 models') -and (Find-Element 'Model fixture/custom') -and
+            (Find-Element 'Send reviewed request' $button)
     }
     Confirm-NoRequest 1
     Set-Field 'OpenRouter model ID' 'fixture/model'

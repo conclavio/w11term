@@ -6,6 +6,7 @@ use std::{
 use w11term::{
     diagnostic_text::approval_text_preview,
     openrouter::{self, Model, ModelCatalog, Preferences, Reply, Review, Task},
+    search::query::Query,
     ssh::TriageReport,
     terminal::{Snapshot, export_viewport},
 };
@@ -25,6 +26,7 @@ pub enum Action {
     SaveKey(TabId),
     RemoveKey(TabId),
     Model(TabId, String),
+    FilterModels(TabId, String),
     PickModel(TabId, Arc<[String]>, usize),
     Zdr(TabId, bool),
     SaveSettings(TabId),
@@ -57,33 +59,61 @@ struct Pending {
 }
 
 struct ModelPicker {
+    catalog: Vec<Model>,
+    filter: String,
     control: ComboBox,
     ids: Arc<[String]>,
 }
 
 impl ModelPicker {
-    fn new(models: Vec<Model>) -> Self {
-        let mut labels = Vec::with_capacity(models.len());
-        let mut ids = Vec::with_capacity(models.len());
-        for Model { id, name } in models {
-            let name = approval_text_preview(&name, 120);
+    fn new(mut catalog: Vec<Model>) -> Self {
+        for model in &mut catalog {
+            model.name = approval_text_preview(&model.name, 120);
+        }
+        let mut picker = Self {
+            catalog,
+            filter: String::new(),
+            control: ComboBox::new(),
+            ids: Arc::default(),
+        };
+        picker.filter(String::new());
+        picker
+    }
+
+    fn filter(&mut self, filter: String) {
+        let query = Query::names_and_details(&filter);
+        let mut results: Vec<_> = self
+            .catalog
+            .iter()
+            .filter_map(|model| {
+                let fields = [(model.name.as_str(), true), (model.id.as_str(), true)];
+                let rank = query.rank_text_fields(fields.into_iter())?;
+                Some((rank, model))
+            })
+            .collect();
+        // Catalog order breaks ties, including when the filter is empty.
+        results.sort_by_key(|(rank, _)| *rank);
+        let mut labels = Vec::with_capacity(results.len());
+        let mut ids = Vec::with_capacity(results.len());
+        for (_, Model { id, name }) in results {
             labels.push(if name.is_empty() {
                 id.clone()
             } else {
                 format!("{name} · {id}")
             });
-            ids.push(id);
+            ids.push(id.clone());
         }
-        Self {
-            control: ComboBox::new()
-                .automation_name("OpenRouter model catalog")
-                .items_source(labels),
-            ids: ids.into(),
-        }
+        self.control = ComboBox::new()
+            .automation_name("OpenRouter model catalog")
+            .items_source(labels);
+        // Each filtered list gets a new identity so callbacks from a previous
+        // list can never select the new model at that position.
+        self.ids = ids.into();
+        self.filter = filter;
     }
 
     fn index_of(&self, model: &str) -> Option<usize> {
-        self.ids.binary_search_by(|id| id.as_str().cmp(model)).ok()
+        self.ids.iter().position(|id| id == model)
     }
 
     fn choice(&self, ids: &Arc<[String]>, index: usize) -> Option<String> {
@@ -372,6 +402,7 @@ impl TerminalApp {
             | Action::SaveKey(id)
             | Action::RemoveKey(id)
             | Action::Model(id, _)
+            | Action::FilterModels(id, _)
             | Action::PickModel(id, ..)
             | Action::Zdr(id, _)
             | Action::SaveSettings(id)
@@ -516,6 +547,11 @@ impl PageState {
                 });
             }
             Action::Model(_, model) => self.set_model(model),
+            Action::FilterModels(_, filter) => {
+                if let Some(picker) = self.model_picker.as_mut().filter(|p| p.filter != filter) {
+                    picker.filter(filter);
+                }
+            }
             Action::PickModel(_, ids, index) => {
                 if let Some(model) = self
                     .model_picker
@@ -665,6 +701,30 @@ impl PageState {
             ),
         ];
         if let Some(picker) = &self.model_picker {
+            fields.push(KeyedView::new(
+                "model-search",
+                Grid::new()
+                    .column_spacing(8.0)
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .children((
+                        TextBox::new()
+                            .automation_name("Filter OpenRouter models")
+                            .placeholder_text("Filter models by name or ID")
+                            .text(&picker.filter)
+                            .is_enabled(idle)
+                            .on_text_changed(
+                                ctx.callback(move |query| message(Action::FilterModels(id, query))),
+                            ),
+                        TextBlock::new()
+                            .grid_column(1)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .text(format!(
+                                "{} of {} models",
+                                picker.ids.len(),
+                                picker.catalog.len()
+                            )),
+                    )),
+            ));
             let ids = picker.ids.clone();
             fields.push(KeyedView::new(
                 "model-catalog",
@@ -673,7 +733,7 @@ impl PageState {
                     .control
                     .clone()
                     .selected_index(picker.index_of(&self.prefs.model))
-                    .is_enabled(idle)
+                    .is_enabled(idle && !picker.ids.is_empty())
                     .on_selection_changed(ctx.callback(move |index: Option<usize>| {
                         index.map_or(Message::ControlIdle, |index| {
                             message(Action::PickModel(id, ids.clone(), index))
@@ -959,6 +1019,32 @@ mod model_picker_tests {
             id: id.into(),
             name: "Fixture".into(),
         }
+    }
+
+    #[test]
+    fn model_search_matches_abbreviated_names_and_ids_and_ignores_stale_positions() {
+        let mut picker = ModelPicker::new(vec![
+            model("alpha/base"),
+            Model {
+                id: "beta/large".into(),
+                name: "Nightly Build".into(),
+            },
+            Model {
+                id: "beta/small".into(),
+                name: "Nightly Build".into(),
+            },
+        ]);
+        let unfiltered = picker.ids.clone();
+        picker.filter("nght ^BETA !small".into());
+        assert_eq!(picker.index_of("beta/large"), Some(0));
+        assert_eq!(picker.index_of("alpha/base"), None);
+        assert_eq!(picker.choice(&unfiltered, 0), None);
+        let filtered = picker.ids.clone();
+        picker.filter("missing-model".into());
+        assert!(picker.ids.is_empty());
+        picker.filter(String::new());
+        assert_eq!(picker.ids, unfiltered);
+        assert_eq!(picker.choice(&filtered, 0), None);
     }
 
     #[test]
