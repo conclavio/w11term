@@ -8,7 +8,9 @@ $shell = New-Object -ComObject WScript.Shell
 $dot = ' ' + [char]0xb7 + ' '
 $command = 'Save Windows shortcut for profile' + [char]0x2026
 
-$app = Start-Process -FilePath $Gui -ArgumentList @('--demo','--profiles',('"' + $profiles + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+$options = @('--demo','--profiles',('"' + $profiles + '"'),'--window-name','Operations',
+    '--summon-key','Ctrl+Alt+Shift+F17','--drop-down=60','--drop-down-auto-hide')
+$app = Start-Process -FilePath $Gui -ArgumentList $options -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
@@ -28,6 +30,15 @@ try {
         $null = Wait-Until "picker row for $name" { Find-Element "$name$dot$detail" $button -Visible }
         Press-Key 13
         $path = Join-Path $State "$name.lnk"
+        $dialog = Wait-OwnedDialog 'Save Windows shortcut'
+        foreach ($label in 'Window name (Operations)','Summon key (Ctrl+Alt+Shift+F17)','Drop-down (60%, auto-hide)') {
+            $null = Wait-Until "'$label' starts unchecked" {
+                [FixtureDialog]::CheckButtonState($dialog, $label) -eq 0
+            }
+            if ($name -eq 'palette-ssh') {
+                $null = Wait-Until "include '$label'" { [FixtureDialog]::SetCheckButton($dialog, $label) }
+            }
+        }
         Save-ComparisonDialog 'Save Windows shortcut' $path
         $null = Wait-Until "shortcut for $name" { [IO.File]::Exists($path) }
         if (@(Sessions).Count -ne 1 -or (Sessions).id -ne $initial) { throw 'Saving a shortcut launched a session' }
@@ -48,6 +59,15 @@ foreach ($name in 'Palette PowerShell','palette-ssh') {
         $null = Wait-Until 'shortcut control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
         $pane = Wait-Until "profile $name" { Sessions | Where-Object label -eq $name }
         if ($name -eq 'palette-ssh') { Wait-Text $pane.id 'ready' } else { Wait-Text $pane.id 'PS ' }
+        $owner = (Control @('list-windows')).windows | Where-Object window_id -eq $pane.window_id
+        if ($name -eq 'palette-ssh') {
+            if ($owner.name -cne 'Operations' -or $owner.summon_shortcut -cne 'Ctrl+Alt+Shift+F17' -or
+                $owner.mode -cne 'drop_down' -or $owner.height_percent -ne 60 -or !$owner.auto_hide) {
+                throw "The selected options did not reopen with SSH. $($link.Arguments)"
+            }
+        } elseif ($owner.name -or $owner.summon_shortcut -or $owner.mode -cne 'normal') {
+            throw 'Unchecked window options affected the local shortcut'
+        }
         if (@(Sessions).Count -ne 1) { throw 'Shortcut launched extra sessions' }
     } finally {
         Close-FixtureApp $app

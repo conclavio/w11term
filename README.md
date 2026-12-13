@@ -51,7 +51,9 @@ cargo run -- ssh user@example.com --port 2222 --host-key SHA256:verified-fingerp
 cargo run -- ssh play@conclav.io --port 6789 --auth none
 ```
 
-To give a Windows shortcut a repeatable window name and system-wide key, add `--window-name "Operations" --summon-key Ctrl+Alt+F8` to its target. Either option works on its own. They apply only when the command creates its initial window. Child windows start with their own defaults, and switching to an existing workspace leaves its name and key alone.
+When saving a Windows shortcut for a profile, folder, or workspace, check **Window name**, **Summon key**, or **Drop-down** to reuse those settings. The Save dialog offers only settings active in the current window. Each starts unchecked. **Drop-down** includes the height and auto-hide preference. Saving leaves the live window and profile unchanged.
+
+To set a name and system-wide key manually, add `--window-name "Operations" --summon-key Ctrl+Alt+F8` to its target. Either option works on its own. They apply only when the command creates its initial window. Child windows start with their own defaults, and switching to an existing workspace leaves its name and key alone.
 
 Use **Find window** to search for the name or shortcut. A malformed key fails argument validation. If the key is already assigned, the shell opens with a warning and you can pick a different shortcut in **Settings → Keyboard → Summon this window**. These options leave saved profiles, workspaces and keyboard settings unchanged.
 

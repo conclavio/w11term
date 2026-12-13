@@ -123,6 +123,11 @@ impl TerminalApp {
     ) {
         let owner = self.keyboard.hwnd().map(|window| window.0 as usize);
         let profiles = self.store.path().to_owned();
+        let window = if matches!(action, Action::CreateShortcut) {
+            self.shortcut_window_options()
+        } else {
+            Default::default()
+        };
         let Some(page) = self.workspace_page_mut(id) else {
             return;
         };
@@ -250,7 +255,7 @@ impl TerminalApp {
                     "Choosing a workspace destination…",
                 ),
                 Transfer::Shortcut { filename, .. } => (
-                    file_picker::Purpose::WindowsShortcut(filename.clone()),
+                    file_picker::Purpose::WindowsShortcut(filename.clone(), window),
                     "Choosing where to save the Windows shortcut…",
                 ),
             };
@@ -269,13 +274,13 @@ impl TerminalApp {
         context.spawn_background_with_rejection(
             move |scope| {
                 let result = (|| -> anyhow::Result<_> {
-                    let path = match location {
-                        Location::Provided(path) => path,
+                    let (path, window) = match location {
+                        Location::Provided(path) => (path, Default::default()),
                         Location::Dialog(owner, purpose) => {
                             let Some(selection) = file_picker::pick(owner, purpose)? else {
                                 return Ok(None);
                             };
-                            selection.path
+                            (selection.path, selection.shortcut)
                         }
                     };
                     if scope.is_cancelled() {
@@ -292,7 +297,7 @@ impl TerminalApp {
                         Transfer::Shortcut {
                             profiles, identity, ..
                         } => {
-                            shortcut::save(&path, &profiles, &identity)?;
+                            shortcut::save(&path, &profiles, &identity, &window)?;
                             Outcome::Shortcut(path)
                         }
                     }))

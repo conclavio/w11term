@@ -34,7 +34,8 @@ function Check-ForeignHost {
 
 foreach ($name in 'palette-ssh','Palette PowerShell') {
     $path = Join-Path $State "$name folder.lnk"
-    $arguments = @('--profiles',('"' + $profiles + '"'),'--profile',('"' + $name + '"'))
+    $arguments = @('--profiles',('"' + $profiles + '"'),'--profile',('"' + $name + '"'),
+        '--window-name','Project','--summon-key','Ctrl+Alt+Shift+F17')
     foreach ($reopen in $false,$true) {
         if ($reopen) {
             $link = $shell.CreateShortcut($path)
@@ -65,8 +66,15 @@ foreach ($name in 'palette-ssh','Palette PowerShell') {
             }
             if (!$reopen) {
                 Run-Palette $command
+                $dialog = Wait-OwnedDialog 'Save Windows shortcut'
+                $null = Wait-Until 'include only the window name' {
+                    [FixtureDialog]::SetCheckButton($dialog, 'Window name (Project)')
+                }
                 Save-ComparisonDialog 'Save Windows shortcut' $path
                 $null = Wait-Until 'folder shortcut on disk' { [IO.File]::Exists($path) }
+            } else {
+                $owner = (Control @('list-windows')).windows | Where-Object name -eq 'Project'
+                if (!$owner -or $owner.summon_shortcut) { throw 'Folder shortcut did not respect the selected options' }
             }
             if (@(Sessions).Count -ne 1) { throw 'Unexpected additional session' }
         } finally {

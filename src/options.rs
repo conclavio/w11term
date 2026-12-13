@@ -1820,10 +1820,16 @@ impl Options {
                     ensure!(drop_down.is_none(), "Specify --drop-down only once");
                     drop_down = Some(height.parse().context("Invalid --drop-down height")?);
                 }
-                "--window-name" => {
+                flag if flag == "--window-name" || flag.starts_with("--window-name=") => {
                     ensure!(window_name.is_none(), "Specify --window-name only once");
-                    let name = value(&mut args, &arg)?;
-                    ensure!(!name.starts_with("--"), "--window-name requires a name");
+                    // Shortcuts can carry a user-assigned name beginning with "--".
+                    let name = if let Some(literal) = flag.strip_prefix("--window-name=") {
+                        literal.to_owned()
+                    } else {
+                        let name = value(&mut args, &arg)?;
+                        ensure!(!name.starts_with("--"), "--window-name requires a name");
+                        name
+                    };
                     window_name = Some(
                         crate::tabs::TabTitle::try_from(name)
                             .map_err(|error| anyhow::anyhow!("--window-name: {error}"))?,

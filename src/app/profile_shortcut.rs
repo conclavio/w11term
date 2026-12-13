@@ -2,6 +2,17 @@ use super::*;
 use crate::workspace_window::shortcut;
 
 impl TerminalApp {
+    pub(super) fn shortcut_window_options(&self) -> shortcut::WindowOptions {
+        let windows = self.windows.borrow();
+        shortcut::WindowOptions {
+            name: self.window_name.clone(),
+            summon: self.keyboard.summon_chord(),
+            drop_down: windows
+                .drop_down()
+                .then(|| (windows.drop_down_height(), windows.auto_hide.enabled())),
+        }
+    }
+
     pub(super) fn save_profile_shortcut(
         &mut self,
         name: String,
@@ -18,6 +29,7 @@ impl TerminalApp {
             return;
         };
         let profiles = self.store.path().to_owned();
+        let window = self.shortcut_window_options();
         self.saving_profile_shortcut = true;
         ctx.spawn_background_with_rejection(
             move |scope| {
@@ -28,11 +40,19 @@ impl TerminalApp {
                         .and_then(|path| std::path::Path::new(path).file_name())
                         .map(|leaf| format!("{} - {name}", leaf.to_string_lossy()))
                         .unwrap_or_else(|| name.clone());
-                    let purpose = file_picker::Purpose::WindowsShortcut(shortcut::filename(&title));
+                    let purpose =
+                        file_picker::Purpose::WindowsShortcut(shortcut::filename(&title), window);
                     if let Some(selection) = file_picker::pick(owner, purpose)?
                         && !scope.is_cancelled()
                     {
-                        shortcut::save_profile(&selection.path, &profiles, &name, directory, &key)?;
+                        shortcut::save_profile(
+                            &selection.path,
+                            &profiles,
+                            &name,
+                            directory,
+                            &key,
+                            &selection.shortcut,
+                        )?;
                     }
                     Ok(())
                 })();

@@ -1,4 +1,6 @@
+use crate::workspace_window::shortcut::WindowOptions;
 use anyhow::{Context, Result, anyhow};
+mod shortcut;
 use std::{
     cell::RefCell,
     ffi::OsString,
@@ -65,7 +67,7 @@ pub(super) enum Purpose {
     WorkspaceFile {
         save: bool,
     },
-    WindowsShortcut(String),
+    WindowsShortcut(String, WindowOptions),
     SaveDotfilesBundle {
         current: PathBuf,
         suggestion: String,
@@ -301,6 +303,7 @@ fn local_folder(dialog: &IFileDialog, folder: &Path) -> bool {
 
 pub(super) struct Selection {
     pub path: PathBuf,
+    pub shortcut: WindowOptions,
     pub overwrite: bool,
     pub comparison_format: Option<ComparisonFormat>,
     pub include_log_bookmarks: bool,
@@ -565,6 +568,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::OpenProcessStorageBaseline => Some("W11TERM_HEALTH_PICKER_SMOKE_DIR"),
             _ => None,
         };
+        let mut shortcut_choices = None;
         let cookie = match purpose {
             Purpose::OpenSyscallComparisonSettings(trace_path) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
@@ -1362,7 +1366,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 None
             }
-            Purpose::WindowsShortcut(suggestion) => {
+            Purpose::WindowsShortcut(suggestion, window) => {
+                shortcut_choices = shortcut::Choices::offer(&dialog, window)?;
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 dialog.SetTitle(w!("Save Windows shortcut"))?;
                 dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
@@ -2438,6 +2443,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 .map(|index| {
                     Ok(Selection {
                         path: shell_path(&items.GetItemAt(index)?)?,
+                        shortcut: WindowOptions::default(),
                         overwrite: false,
                         comparison_format: None,
                         include_log_bookmarks: false,
@@ -2477,6 +2483,10 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         };
         Ok(vec![Selection {
             path,
+            shortcut: shortcut_choices
+                .map(shortcut::Choices::selected)
+                .transpose()?
+                .unwrap_or_default(),
             overwrite,
             comparison_format,
             include_log_bookmarks,

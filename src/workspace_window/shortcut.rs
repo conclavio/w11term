@@ -1,7 +1,10 @@
 use anyhow::{Context, Result, ensure};
 use std::{ffi::OsStr, fs::File, io, os::windows::ffi::OsStrExt, path::Path};
 use w11term::{
+    options::DropDownHeight,
     profiles::ProfileStore,
+    shortcuts::Chord,
+    tabs::TabTitle,
     transcript, windows_args,
     workspace::{WorkspaceIdentity, WorkspaceStore},
 };
@@ -31,12 +34,24 @@ pub fn filename(name: &str) -> String {
     format!("w11term - {}.lnk", stem.trim_end_matches([' ', '.']))
 }
 
-pub fn save(destination: &Path, profiles: &Path, identity: &WorkspaceIdentity) -> Result<()> {
+#[derive(Default)]
+pub struct WindowOptions {
+    pub name: Option<TabTitle>,
+    pub summon: Option<Chord>,
+    pub drop_down: Option<(DropDownHeight, bool)>,
+}
+
+pub fn save(
+    destination: &Path,
+    profiles: &Path,
+    identity: &WorkspaceIdentity,
+    window: &WindowOptions,
+) -> Result<()> {
     WorkspaceStore::open()?.name_for_identity(identity)?;
     write_link(
         destination,
         &std::env::current_exe()?,
-        &arguments(profiles, identity),
+        &arguments(profiles, identity, window),
     )
 }
 
@@ -46,6 +61,7 @@ pub fn save_profile(
     name: &str,
     directory: Option<&str>,
     key: &str,
+    window: &WindowOptions,
 ) -> Result<()> {
     let store = ProfileStore::new(profiles.to_owned())?;
     let source = store
@@ -65,7 +81,11 @@ pub fn save_profile(
         source.with_launch_directory(path.into())?;
         args.extend([OsStr::new("--directory"), OsStr::new(path)]);
     }
-    write_link(destination, &std::env::current_exe()?, &quoted(&args))
+    write_link(
+        destination,
+        &std::env::current_exe()?,
+        &quoted(&args, window),
+    )
 }
 
 fn write_link(destination: &Path, exe: &Path, arguments: &[u16]) -> Result<()> {
@@ -106,19 +126,41 @@ fn write_link(destination: &Path, exe: &Path, arguments: &[u16]) -> Result<()> {
     })
 }
 
-fn arguments(profiles: &Path, identity: &WorkspaceIdentity) -> Vec<u16> {
+fn arguments(profiles: &Path, identity: &WorkspaceIdentity, window: &WindowOptions) -> Vec<u16> {
     let id = identity.shortcut_argument();
-    quoted(&[
-        OsStr::new("--profiles"),
-        profiles.as_os_str(),
-        OsStr::new("--switch-workspace-id"),
-        OsStr::new(id.as_ref()),
-    ])
+    quoted(
+        &[
+            OsStr::new("--profiles"),
+            profiles.as_os_str(),
+            OsStr::new("--switch-workspace-id"),
+            OsStr::new(id.as_ref()),
+        ],
+        window,
+    )
 }
 
-fn quoted(args: &[&OsStr]) -> Vec<u16> {
+fn quoted(args: &[&OsStr], window: &WindowOptions) -> Vec<u16> {
+    let mut extra = Vec::new();
+    if let Some(name) = &window.name {
+        extra.push(format!("--window-name={}", name.as_str()));
+    }
+    if let Some(chord) = window.summon {
+        extra.push("--summon-key".into());
+        extra.push(chord.to_string());
+    }
+    if let Some((height, auto_hide)) = window.drop_down {
+        extra.push(format!("--drop-down={}", height.percent()));
+        if auto_hide {
+            extra.push("--drop-down-auto-hide".into());
+        }
+    }
     let mut line = Vec::new();
-    for (index, arg) in args.iter().enumerate() {
+    for (index, arg) in args
+        .iter()
+        .copied()
+        .chain(extra.iter().map(OsStr::new))
+        .enumerate()
+    {
         if index != 0 {
             line.push(u16::from(b' '));
         }
@@ -164,7 +206,7 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let profiles = dir.path().join("Ops configs").join("夜間 profiles.json");
         let identity = WorkspaceIdentity::Legacy(r#"Night shift "Ops"\"#.into());
-        let args = arguments(&profiles, &identity);
+        let args = arguments(&profiles, &identity, &WindowOptions::default());
         write_link(&destination, &exe, &args).unwrap();
         let bytes = std::fs::read(&destination).unwrap();
         assert!(write_link(&destination, &exe, &args).is_err());
@@ -175,6 +217,32 @@ mod tests {
         assert!(options.switch_workspace);
         assert_eq!(options.workspace_shortcut, Some(identity));
         assert_eq!(options.profiles_path, profiles);
+        assert!(
+            options.window_name.is_none()
+                && options.summon_key.is_none()
+                && options.drop_down.is_none()
+        );
+    }
+
+    #[test]
+    fn a_window_name_is_literal_even_when_it_looks_like_more_launch_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("Named workspace.lnk");
+        let exe = std::env::current_exe().unwrap();
+        let identity = WorkspaceIdentity::Legacy("Night shift".into());
+        let window = WindowOptions {
+            name: Some(TabTitle::try_from(r#"--tab "雪" --profile other \"#.to_string()).unwrap()),
+            summon: Some("Ctrl+Alt+F8".parse().unwrap()),
+            drop_down: Some(("37".parse().unwrap(), true)),
+        };
+        let args = arguments(&dir.path().join("catalog.json"), &identity, &window);
+        write_link(&destination, &exe, &args).unwrap();
+        let options = read_link(&destination, &exe);
+        assert_eq!(options.workspace_shortcut, Some(identity));
+        assert_eq!(options.window_name, window.name);
+        assert_eq!(options.summon_key, window.summon);
+        assert_eq!(options.drop_down.unwrap().percent(), 37);
+        assert!(options.drop_down_auto_hide);
     }
 
     #[test]
@@ -197,13 +265,19 @@ mod tests {
             .unwrap();
         let key = source.profile_shortcut_key(name, None).unwrap();
         write("two.example");
-        assert!(save_profile(&destination, &profiles, name, None, &key).is_err());
+        let window = WindowOptions {
+            drop_down: Some((DropDownHeight::default(), false)),
+            ..Default::default()
+        };
+        assert!(save_profile(&destination, &profiles, name, None, &key, &window).is_err());
         assert!(!destination.exists());
         write("one.example");
-        save_profile(&destination, &profiles, name, None, &key).unwrap();
+        save_profile(&destination, &profiles, name, None, &key, &window).unwrap();
         let options = read_link(&destination, &std::env::current_exe().unwrap());
         assert_eq!(options.initial_profile.as_deref(), Some(name));
         assert_eq!(options.profiles_path, profiles);
+        assert_eq!(options.drop_down.unwrap().percent(), 50);
+        assert!(!options.drop_down_auto_hide);
     }
 
     #[test]
@@ -220,9 +294,10 @@ mod tests {
         let path = r#"/srv/Pilot's "Ops" %USERPROFILE%;雪\"#;
         let key = source.profile_shortcut_key("Linux", Some(path)).unwrap();
         let dest = dir.path().join("Folder.lnk");
-        assert!(save_profile(&dest, &profiles, "Linux", Some("/srv"), &key).is_err());
+        let window = WindowOptions::default();
+        assert!(save_profile(&dest, &profiles, "Linux", Some("/srv"), &key, &window).is_err());
         assert!(!dest.exists());
-        save_profile(&dest, &profiles, "Linux", Some(path), &key).unwrap();
+        save_profile(&dest, &profiles, "Linux", Some(path), &key, &window).unwrap();
         let options = read_link(&dest, &std::env::current_exe().unwrap());
         let w11term::options::Source::Local(local) = options.source else {
             panic!("Expected WSL")
