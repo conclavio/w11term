@@ -195,6 +195,18 @@ try {
         $offline.result.kind -ne 'pane' -or $offline.result.first_difference.line -ne 2) {
         throw 'The offline comparison lost the difference after closing the reference pane'
     }
+    $saved = $compare + @('--against-comparison',$guiPair,'--require-match')
+    $same = Control ($saved + @('--side','after'))
+    if (!$same.matches -or !$same.exit_codes_compared -or $same.before.kind -ne 'comparison' -or
+        $same.before.side -ne 'after' -or $same.before.exit_code -ne 0) {
+        throw 'Could not reuse the saved current run as a reference'
+    }
+    $changed = & $Cli --pid $app.Id @saved --side before | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$changed.ok -or $changed.result.matches -or
+        $changed.result.before.exit_code -ne 5 -or $changed.result.first_difference.line -ne 2 -or
+        ($changed.result | ConvertTo-Json -Depth 5) -match 'w11diff|old result|new result|check result|unchanged') {
+        throw 'The saved reference was not available after closing its source SSH pane'
+    }
     $expired = Find-Element 'Compare with reference' $button
     if ($expired.Current.IsEnabled) { throw 'An expired reference was still comparable' }
     Click 'Clear reference'

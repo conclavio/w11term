@@ -2346,6 +2346,8 @@ Scripts can use [`compare-command-output`](CONTROL.md#compare-retained-command-o
 
 After the panes close, run `w11term-cli check-file-comparison run.w11diff --require-match` to check both the output and saved exit codes. Add `--output-only` to check just the text. Older archives without recorded exit codes still use text alone.
 
+To check a new command against a saved result, use `compare-command-output` with `--against-comparison run.w11diff --side after`. Choose `before` to use the original reference instead. Older archives require `--output-only` for this check.
+
 Choose **Show output in pane** to return to the source pane and scroll to where the selected command’s output began. The location follows the text when the pane is resized. If its start has left scrollback, history stays open and you can still copy or save the captured output.
 
 When the shell reports a working directory, history shows the path captured at the command’s start. **Open command directory** opens an SSH path in the original pane’s file drawer while its connection is available, or opens a supported local path in File Explorer. A later directory change leaves the saved path intact.

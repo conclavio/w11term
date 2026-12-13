@@ -144,29 +144,79 @@ impl ComparisonArchive {
         before: (u64, u64, &wezterm_term::CompletedCommand),
         after: (u64, u64, &wezterm_term::CompletedCommand),
     ) -> Result<Self> {
-        let side = |name: &str,
-                    (pane, generation, entry): (u64, u64, &wezterm_term::CompletedCommand)|
-         -> Result<_> {
-            let text = entry
-                .output
-                .as_deref()
-                .map_err(|&reason| anyhow::Error::msg(reason))?;
-            ensure!(
-                text.len() <= TEXT_PREVIEW_MAX_BYTES,
-                "Command {} exceeds 256 KiB. Save full differences or export the command separately.",
-                entry.id
-            );
-            let status = entry
-                .exit_code
-                .map_or_else(|| "status unknown".into(), |code| format!("exit {code}"));
-            let label = format!(
-                "{name} · Pane {pane} · Connection {generation} · Capture {} · {status}",
-                entry.id
-            );
-            Ok((label, text.to_owned()))
-        };
-        let mut archive = Self::pane_text(side("Reference", before)?, side("Current", after)?)?;
+        let mut archive = Self::pane_text(
+            Self::command_snapshot("Reference", before)?,
+            Self::command_snapshot("Current", after)?,
+        )?;
         archive.command_exit_codes = Some([before.2.exit_code, after.2.exit_code]);
+        Ok(archive)
+    }
+
+    fn command_snapshot(
+        name: &str,
+        (pane, generation, entry): (u64, u64, &wezterm_term::CompletedCommand),
+    ) -> Result<(String, String)> {
+        let text = entry
+            .output
+            .as_deref()
+            .map_err(|&reason| anyhow::Error::msg(reason))?;
+        ensure!(
+            text.len() <= TEXT_PREVIEW_MAX_BYTES,
+            "Command {} exceeds 256 KiB. Save full differences or export the command separately.",
+            entry.id
+        );
+        let status = entry
+            .exit_code
+            .map_or_else(|| "status unknown".into(), |code| format!("exit {code}"));
+        let label = format!(
+            "{name} · Pane {pane} · Connection {generation} · Capture {} · {status}",
+            entry.id
+        );
+        Ok((label, text.to_owned()))
+    }
+
+    /// Unlike a screen capture, a command can legitimately produce no text.
+    /// Never use a file's labels to infer command metadata or source identity.
+    pub fn command_side(&self, side: PaneTextSide) -> Result<(&str, Option<i32>)> {
+        ensure!(
+            self.is_pane_text(),
+            "Choose a saved command or pane comparison"
+        );
+        Ok(match side {
+            PaneTextSide::Before => (
+                self.before().1,
+                self.command_exit_codes.and_then(|codes| codes[0]),
+            ),
+            PaneTextSide::After => (
+                self.after().1,
+                self.command_exit_codes.and_then(|codes| codes[1]),
+            ),
+        })
+    }
+
+    pub fn compare_with_command(
+        &self,
+        side: PaneTextSide,
+        after: (u64, u64, &wezterm_term::CompletedCommand),
+    ) -> Result<Self> {
+        let (text, code) = self.command_side(side)?;
+        let name = match side {
+            PaneTextSide::Before => "before",
+            PaneTextSide::After => "after",
+        };
+        let status = match (self.command_exit_codes, code) {
+            (None, _) => "text only".to_owned(),
+            (_, Some(code)) => format!("exit {code}"),
+            (_, None) => "status unknown".to_owned(),
+        };
+        let mut archive = Self::pane_text(
+            (
+                format!("Reference · Saved {name} · {status}"),
+                text.to_owned(),
+            ),
+            Self::command_snapshot("Current", after)?,
+        )?;
+        archive.command_exit_codes = self.command_exit_codes.map(|_| [code, after.2.exit_code]);
         Ok(archive)
     }
 

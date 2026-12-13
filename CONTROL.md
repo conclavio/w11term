@@ -857,6 +857,7 @@ Generation zero is valid. Pick one reference from the following options.
 | `--previous-success` | Most recent earlier run matching those conditions with exit code zero |
 | `--against-id ID` | Specific retained capture on the same pane and connection |
 | `--against-id ID --against-pane P --against-connection-generation N` | Specific retained capture from a separate listing, including a different host |
+| `--against-comparison PATH --side before\|after` | Reference or current capture in an existing command comparison, even after its pane closes |
 
 For automatic selection, two missing directory reports match each other.
 The full command must be present, including its original case and whitespace.
@@ -868,14 +869,25 @@ if (!$history.ok) { throw $history.error }
 $latest = $history.result.commands[0]
 if (!$latest) { throw 'No retained commands' }
 & $ctl --pid 12345 compare-command-output --pane 42 --id $latest.id --connection-generation $history.result.connection_generation --previous-success --require-match
+& $ctl --pid 12345 compare-command-output --pane 42 --id $latest.id --connection-generation $history.result.connection_generation --against-comparison .\known-good.w11diff --side after --require-match --save-comparison .\today.w11diff
 ```
 
-The JSON reply identifies `before` and `after` by pane, generation and command ID,
-with exit status, timing, line count and byte count. It excludes command lines
+The JSON reply identifies live captures by pane, generation and command ID,
+with exit status, timing, line count and byte count. For a saved reference,
+`before` reports `kind: "comparison"`, the selected `side`, its recorded exit
+code and counts. It omits the source path and labels. Both forms exclude command lines
 and output text. `first_difference` is null or the first differing line number
 and reason. Use `--ignore-line-endings` to ignore line ending differences.
-`matches` requires both `output_matches` and `exit_codes_match`. Two missing
+`matches` normally requires both `output_matches` and `exit_codes_match`. Two missing
 exit codes compare equal and provide no evidence of success.
+
+Use `--output-only` to ignore exit codes. The reply still reports any
+known status difference and sets `exit_codes_compared` to false. Older
+command archives and plain pane comparisons have no structured exit codes.
+They require `--output-only`, report a null `exit_codes_match` and produce
+a text-only archive if saved again. File comparisons cannot supply command
+references. For pipe requests, use an absolute path and `"output_only":true`
+when appropriate.
 
 With `--require-match`, a completed comparison exits 0 for a match or 2 for a
 difference. Without the flag, both results exit 0. An unavailable capture,
@@ -903,6 +915,7 @@ absent. In the latter case `exit_codes_match` is null.
 ```json
 {"verb":"compare-command-output","pane":42,"connection_generation":2,"id":11,"against":{"kind":"previous-success"}}
 {"verb":"compare-command-output","pane":42,"connection_generation":2,"id":11,"against":{"kind":"capture","pane":7,"connection_generation":3,"id":5}}
+{"verb":"compare-command-output","pane":42,"connection_generation":2,"id":11,"against":{"kind":"comparison","path":"C:\\checks\\known-good.w11diff","side":"after"}}
 ```
 
 ### Wait for a completed command
