@@ -388,6 +388,7 @@ pub enum Shortcut {
     PickerHistoryOption(HistoryPickerOption),
     PickerTextScope,
     PickerTextOrder,
+    PickerTextContext,
     PickerTextRefresh,
     PickerCopyMatch,
     PickerCopyAlert,
@@ -2271,6 +2272,9 @@ impl State {
                         Shortcut::PickerTextStep {
                             previous: modifiers().contains(KeyModifiers::SHIFT),
                         }
+                    }
+                    (PickerStage::TextSearch, 0x73) if modifiers().is_empty() => {
+                        Shortcut::PickerTextContext
                     }
                     (PickerStage::TextSearch, 0x74) if modifiers().is_empty() => {
                         Shortcut::PickerTextRefresh
@@ -5019,6 +5023,14 @@ mod tests {
             }));
         }
         assert_eq!(actions.borrow().as_slice(), &[Shortcut::PickerTextOrder]);
+        actions.borrow_mut().clear();
+        for (message, repeat) in [(WM_KEYDOWN, false), (WM_KEYDOWN, true), (WM_KEYUP, false)] {
+            assert!(state.handle(&MSG {
+                wParam: WPARAM(0x73),
+                ..down(message, repeat)
+            }));
+        }
+        assert_eq!(actions.borrow().as_slice(), &[Shortcut::PickerTextContext]);
         actions.borrow_mut().clear();
         state.picker = Some(PickerStage::Bookmarks);
         for (message, repeat) in [(WM_KEYDOWN, false), (WM_KEYDOWN, true), (WM_KEYUP, false)] {

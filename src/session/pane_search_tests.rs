@@ -95,6 +95,28 @@ async fn pane_search_previews_and_failed_or_cancelled_choices_preserve_find_and_
     assert_eq!(before.search.as_ref().unwrap().total, 1);
     let anchor = preview(&pane, "hit").await.first.unwrap().1;
     let wrong = preview(&other, "hit").await.first.unwrap().1;
+    for (source, correct) in [(&anchor, true), (&wrong, false)] {
+        let (reply, response) = oneshot::channel();
+        pane.input
+            .send(Command::SearchPreviewContext {
+                anchor: source.clone(),
+                reply,
+            })
+            .unwrap();
+        let lines = response.await.unwrap();
+        if correct {
+            let lines = lines.unwrap();
+            let row = lines
+                .iter()
+                .position(|line| !line.occurrences.is_empty())
+                .unwrap();
+            assert!(lines[row].text.contains("hit here"));
+            assert_eq!(lines[row + 1].text, "second");
+            assert_eq!(lines[row + 2].text, "third");
+        } else {
+            assert!(lines.is_err());
+        }
+    }
     let (reply, response) = oneshot::channel();
     pane.input
         .send(Command::SearchReveal {

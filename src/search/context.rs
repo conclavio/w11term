@@ -45,16 +45,16 @@ fn include(term: &Terminal, lines: &mut Lines, at: usize) -> Range<usize> {
     range
 }
 
-pub(super) fn collect(
+pub(super) fn collect<'a>(
     term: &Terminal,
-    entries: &[(String, PaneSearchAnchor)],
+    entries: impl IntoIterator<Item = &'a PaneSearchAnchor>,
     radius: usize,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<ContextLine>, &'static str> {
     let screen = term.screen();
     let cols = screen.physical_cols;
     let mut lines = Lines::new();
-    for (_, hit) in entries {
+    for hit in entries {
         if cancelled() {
             return Err("Search cancelled");
         }

@@ -11,6 +11,7 @@ use w11term::search::{
 use w11term::ssh::SshTransport;
 
 mod match_list;
+mod surrounding;
 use match_list::MatchList;
 
 // Limit the number of terminal workers scanning history at the same time.
@@ -409,6 +410,7 @@ pub(super) struct Results {
     pane_origin: Option<clipboard_paste::Origin>,
     initial_match: Option<usize>,
     newest_first: bool,
+    show_context: bool,
     reopen_list: Option<u64>,
     range: Option<SearchRange>,
     pub(super) seeded: bool,
@@ -434,6 +436,7 @@ impl Default for Results {
             pane_origin: None,
             initial_match: None,
             newest_first: false,
+            show_context: false,
             reopen_list: None,
             range: None,
             seeded: false,
@@ -514,7 +517,7 @@ impl Results {
         let current = self
             .list
             .as_ref()
-            .filter(|_| !self.revealing)
+            .filter(|_| !self.revealing && !self.show_context)
             .map(|list| list.status(self.scope == Scope::Pane));
         let mut status = current.unwrap_or_else(|| self.status.clone());
         if self.newest_first {
@@ -571,6 +574,12 @@ impl Picker {
         let instance = self.text.instance;
         let selected = self.text_selection();
         let listing = self.text.list.is_some();
+        let previewing = self.text.show_context;
+        let preview_label = if previewing {
+            "Hide surrounding lines"
+        } else {
+            "Show surrounding lines"
+        };
         let list_name = if listing && self.text.scope == Scope::Pane {
             "Close match list"
         } else if listing {
@@ -587,6 +596,7 @@ impl Picker {
         let query = Grid::new()
             .columns([
                 GridLength::STAR,
+                GridLength::Auto,
                 GridLength::Auto,
                 GridLength::Auto,
                 GridLength::Auto,
@@ -614,7 +624,7 @@ impl Picker {
                     )
                     .on_click(ctx.callback(move |_| {
                         if listing {
-                            Message::Shortcut(Shortcut::PickerCancel)
+                            Message::Shortcut(Shortcut::PickerTextList)
                         } else {
                             offered.map_or(Message::ControlIdle, |(pane, index)| {
                                 Message::PaneText(Action::ToggleList(epoch, pane, index))
@@ -637,16 +647,28 @@ impl Picker {
                     }))
                     .content(FontIcon::new().glyph("\u{e8c8}"))
                     .tooltip_with(title_tools::below(copy_hint)),
-                Button::new()
+                title_tools::button(preview_label)
                     .grid_column(3)
-                    .style(ButtonStyle::Subtle)
+                    .width(32.0)
+                    .height(32.0)
+                    .is_enabled(!self.text.revealing && (previewing || selected.is_some()))
+                    .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerTextContext)))
+                    .content(FontIcon::new().glyph(if previewing {
+                        "\u{ed1a}"
+                    } else {
+                        "\u{e7b3}"
+                    }))
+                    .tooltip_with(title_tools::below(format!("{preview_label} · F4"))),
+                title_tools::button("Refresh pane search")
+                    .grid_column(4)
+                    .width(32.0)
+                    .height(32.0)
                     .is_enabled(self.can_refresh_text())
-                    .automation_name("Refresh pane search")
                     .on_click(ctx.callback(move |_| Message::PaneText(Action::Refresh(epoch))))
-                    .content("Refresh")
+                    .content(FontIcon::new().glyph("\u{e72c}"))
                     .tooltip_with(title_tools::below("Refresh pane search · F5")),
                 Button::new()
-                    .grid_column(4)
+                    .grid_column(5)
                     .style(ButtonStyle::Subtle)
                     .is_enabled(!self.text.revealing)
                     .automation_name("Close Find in all panes")
@@ -741,6 +763,9 @@ impl Picker {
         let first = current / page * page;
         let mut results = vec![];
         for (i, row) in rows.iter().enumerate().skip(first).take(page) {
+            if previewing && i != current {
+                continue;
+            }
             let pane = row.pane;
             let index = row.anchor.index();
             let label = row.label();
@@ -757,7 +782,7 @@ impl Picker {
                 .on_click(
                     ctx.callback(move |_| Message::PaneText(Action::Choose(epoch, pane, index))),
                 )
-                .content(row.content(listing));
+                .content(row.content(listing && !previewing));
             let button = if row.total > 1 {
                 button.tooltip_with(title_tools::below(format!(
                     "{label}\nF3 · Next match    Shift+F3 · Previous match"
@@ -767,7 +792,13 @@ impl Picker {
             };
             results.push(KeyedView::new(format!("text-pane-{pane}-{index}"), button));
         }
-        if total > page || rows.len() < total {
+        if previewing {
+            if let Some(row) = selected
+                && self.text.task.is_none()
+            {
+                results.push(self.surrounding_lines(app, row));
+            }
+        } else if total > page || rows.len() < total {
             results.push(KeyedView::new(
                 "pages",
                 StackPanel::new()
@@ -798,7 +829,10 @@ impl Picker {
             ));
         }
         let list = StackPanel::new().spacing(4.0).keyed_children(results);
-        let message = self.text.status();
+        let mut message = self.text.status();
+        if previewing && selected.is_some() && !self.text.revealing {
+            message = format!("Surrounding lines · Esc to return · {message}");
+        }
         let status = TextBlock::new()
             .automation_id("pane-search-status")
             .text(&message)
@@ -1139,6 +1173,7 @@ impl TerminalApp {
             }
             Action::Edit(_, query) => {
                 if query != picker.query {
+                    picker.text.show_context = false;
                     self.edit_text_query(query, ctx);
                 }
             }
@@ -1642,6 +1677,7 @@ impl TerminalApp {
 
     fn stale_text_result(&mut self, pane: u64) {
         let picker = self.picker.as_mut().unwrap();
+        picker.text.show_context = false;
         picker.text.list = None;
         picker.text.rows.retain(|row| row.pane != pane);
         picker.move_by(0);

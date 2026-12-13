@@ -147,6 +147,19 @@ impl PaneSearchAnchor {
             })
     }
 
+    pub(crate) fn context_lines(
+        &self,
+        terminal: &Terminal,
+        origin: &Arc<()>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<super::ContextLine>, &'static str> {
+        if cancelled() || !self.current(terminal, origin) {
+            return Err("The match changed. Refresh to search again.");
+        }
+        super::context::collect(terminal, [self], 2, cancelled)
+            .map_err(|_| "Surrounding lines are unavailable or too long to preview.")
+    }
+
     pub(crate) fn preview_at(
         self,
         terminal: &Terminal,
@@ -273,7 +286,10 @@ impl PaneSearchPreview {
                 result.matches.as_slice()
             };
             result.context = Some(super::context::collect(
-                terminal, entries, radius, cancelled,
+                terminal,
+                entries.iter().map(|(_, hit)| hit),
+                radius,
+                cancelled,
             ));
         }
         result

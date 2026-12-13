@@ -80,6 +80,14 @@ function Preview-SecondSshMatch {
     }
     Wait-Focus $local
 }
+function Wait-ContextLines([string]$Pattern) {
+    $null = Wait-Until "selection context contains $Pattern" {
+        $text = Read-NativeDocumentText (Find-Element 'Surrounding lines')
+        $text -and $text -clike $Pattern
+    }
+    Wait-Focus $local
+    $null = Find-Edit 'Find in all panes'
+}
 function Open-MatchList {
     Invoke-Button (Wait-Until 'list matches in the highlighted pane' {
         $button = Find-Element 'List matches in this pane' $buttonType -Visible
@@ -186,11 +194,30 @@ try {
     $null = Wait-Results
     Preview-SecondSshMatch
     Copy-PreviewMatch 'FLEET.TARGET' $query
+    Press-Key 0x73 # F4 previews just the highlighted session
+    Wait-ContextLines '*SSH history row 103*ssh-second FLEET.TARGET south*SSH history row 107*'
+    Press-Key 40
+    Wait-ContextLines '*local-only Fleet.Target east*local old 1*'
+    Press-Key 38
+    Press-Key 0x72
+    Wait-ContextLines '*SSH history row 10*ssh-first Fleet.Target north*SSH history row 14*'
+    Press-Key 0x72
+    Wait-ContextLines '*SSH history row 103*ssh-second FLEET.TARGET south*SSH history row 107*'
+    Press-Key 27
+    $null = Wait-Until 'Esc restores pane rows at the same occurrence' {
+        !(Find-Element 'Surrounding lines') -and @(Get-PickerRows).Count -eq 2
+    }
     Open-MatchList
     $null = Wait-SshMatches 1 2
     Press-Key 38
-    Copy-PreviewMatch 'Fleet.Target' $query
+    Invoke-Button (Find-Element 'Show surrounding lines' $buttonType -Visible)
+    Wait-ContextLines '*SSH history row 10*ssh-first Fleet.Target north*SSH history row 14*'
     Press-Key 27
+    $null = Wait-SshMatches 1 2
+    Copy-PreviewMatch 'Fleet.Target' $query
+    Press-Key 0x73
+    Wait-ContextLines '*ssh-first Fleet.Target north*'
+    Invoke-Button (Find-Element 'Back to matching panes' $buttonType -Visible)
     $null = Wait-Until 'the original preview survives Back' { Find-Element '2 matching panes' }
     Copy-PreviewMatch 'FLEET.TARGET' $query
     Press-Key 0x72 # wrap to the first occurrence
@@ -280,6 +307,8 @@ try {
             $rows[1] -clike "Pane $remote *2 of 2 matches*Fleet.Target north*"
     }
     Copy-PreviewMatch 'FLEET.TARGET south' $regex
+    Press-Key 0x73
+    Wait-ContextLines '*SSH history row 103*ssh-second FLEET.TARGET south*SSH history row 107*'
     Press-Key 13
     Wait-Focus $remote
     Assert-Query (Find-Edit 'Find in scrollback') $regex

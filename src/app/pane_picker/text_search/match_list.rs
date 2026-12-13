@@ -159,6 +159,7 @@ impl TerminalApp {
             return;
         };
         if picker.text.list.is_some() {
+            picker.text.show_context = false;
             self.cancel_picker(ctx);
             return;
         }
@@ -172,6 +173,7 @@ impl TerminalApp {
         {
             return;
         }
+        picker.text.show_context = false;
         picker.text.list = Some(MatchList::default());
         self.preview_text_at(index, ctx);
         self.focus_picker_input(0, ctx);

@@ -3127,7 +3127,8 @@ impl TerminalApp {
         }
         if self.cancel_running_interrupt_review() {
             self.focus_picker_input(0, ctx);
-        } else if !self.return_from_match_list(ctx)
+        } else if !self.close_text_context(ctx)
+            && !self.return_from_match_list(ctx)
             && !self.return_from_pane_search(ctx)
             && !self.return_from_tab_search(ctx)
             && !self.return_from_recent_profiles(ctx)
