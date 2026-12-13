@@ -238,7 +238,7 @@ impl From<SshShellDirectory> for String {
 
 /// Existing window destinations accept either the original numeric ID or
 /// an explicit name. IDs in replies and requests to the UI remain numeric.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum WindowTarget {
     Id(WindowId),
@@ -276,10 +276,16 @@ pub struct AlertList {
     pub filter: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_arrival: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u64>,
 }
 
 impl AlertList {
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.timeout_seconds.is_none_or(|n| (1..=3600).contains(&n)),
+            "list-alerts timeout must be 1..=3600 seconds"
+        );
         ensure!(
             self.pane.is_none() || self.tab_id.is_none(),
             "choose either --pane or --tab"
@@ -3226,7 +3232,7 @@ impl Registry {
                 window_id,
                 arrival_ids,
             } => self.mark_alerts_read(self.target_id(window_id)?, &arrival_ids),
-            Request::ListAlerts(options) => self.list_alerts(options),
+            Request::ListAlerts(options) => self.list_alerts(options).await,
             Request::OpenCommandReference {
                 query,
                 window_id,
@@ -3993,6 +3999,10 @@ async fn serve(
                             wait_seconds: Some(_),
                             ..
                         })
+                        | Request::ListAlerts(AlertList {
+                            timeout_seconds: Some(_),
+                            ..
+                        })
                         | Request::FindWindow {
                             timeout_seconds: Some(_),
                             ..
@@ -4493,6 +4503,10 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             } => (*timeout_seconds).clamp(1, 3600) + 40,
             Request::ComparePaneText(PaneTextComparison {
                 wait_seconds: Some(timeout_seconds),
+                ..
+            })
+            | Request::ListAlerts(AlertList {
+                timeout_seconds: Some(timeout_seconds),
                 ..
             })
             | Request::FindWindow {

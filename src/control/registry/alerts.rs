@@ -3,6 +3,7 @@
 use super::*;
 use crate::diagnostic_text::approval_text_preview;
 use crate::events::NoticeTarget;
+use crate::search::query::Query;
 
 impl State {
     fn window_inbox(&self, window_id: WindowId) -> Result<Inbox> {
@@ -26,26 +27,52 @@ impl Registry {
         Ok(json!({ "window_id": window_id, "marked": marked }))
     }
 
-    pub(in crate::control) fn list_alerts(&self, options: AlertList) -> Result<Value> {
+    pub(in crate::control) async fn list_alerts(&self, options: AlertList) -> Result<Value> {
         options.validate()?;
-        let window_id = self.target_id(options.window_id)?;
-        let query =
-            crate::search::query::Query::alerts(options.filter.as_deref().unwrap_or_default());
-        let (inbox, tabs) = {
-            let state = self.state.lock().unwrap();
-            let inbox = state.window_inbox(window_id)?;
-            let tabs = state
-                .panes
-                .iter()
-                .filter(|(_, (owner, _))| *owner == window_id)
-                .map(|(&id, (_, pane))| (id, pane.tab_id))
-                .collect::<BTreeMap<_, _>>();
-            (inbox, tabs)
-        };
+        let window_id = self.target_id(options.window_id.clone())?;
+        let query = Query::alerts(options.filter.as_deref().unwrap_or_default());
+        let deadline = options
+            .timeout_seconds
+            .map(|seconds| tokio::time::Instant::now() + Duration::from_secs(seconds));
+        loop {
+            let (inbox, tabs, wait) = {
+                let state = self.state.lock().unwrap();
+                let inbox = state.window_inbox(window_id)?;
+                // Subscribe under the ownership lock and before reading the rows.
+                // A pane move, new arrival or window close cannot slip between
+                // the snapshot and the first poll of changed().
+                let wait = deadline.map(|end| (end, inbox.subscribe()));
+                let tabs = state
+                    .panes
+                    .iter()
+                    .filter(|(_, (owner, _))| *owner == window_id)
+                    .map(|(&id, (_, pane))| (id, pane.tab_id))
+                    .collect::<BTreeMap<_, _>>();
+                (inbox, tabs, wait)
+            };
+            let alerts = options.matching_rows(&inbox, &tabs, &query);
+            if let Some((end, mut changes)) = wait
+                && alerts.is_empty()
+            {
+                let timeout = "timed out waiting for matching alerts";
+                ensure!(tokio::time::Instant::now() < end, "{timeout}");
+                tokio::time::timeout_at(end, changes.changed())
+                    .await
+                    .context(timeout)?
+                    .context("window inbox closed")?;
+            } else {
+                return Ok(json!({ "window_id": window_id, "alerts": alerts }));
+            }
+        }
+    }
+}
+
+impl AlertList {
+    fn matching_rows(&self, inbox: &Inbox, tabs: &BTreeMap<u64, u64>, query: &Query) -> Vec<Value> {
         let mut alerts = Vec::new();
         for notice in inbox.rows() {
-            if (options.unread && !notice.unread)
-                || options
+            if (self.unread && !notice.unread)
+                || self
                     .after_arrival
                     .is_some_and(|id| notice.arrival_id() <= id)
             {
@@ -55,8 +82,8 @@ impl Registry {
                 NoticeSource::Pane(id) => (Some(id), tabs.get(&id).copied()),
                 NoticeSource::Group(id) => (None, Some(id)),
             };
-            if (options.pane.is_some() && options.pane != owner_pane)
-                || (options.tab_id.is_some() && options.tab_id != owner_tab)
+            if (self.pane.is_some() && self.pane != owner_pane)
+                || (self.tab_id.is_some() && self.tab_id != owner_tab)
                 || !query.matches_alert(&notice, &notice.source)
             {
                 continue;
@@ -73,13 +100,13 @@ impl Registry {
             row["unread"] = notice.unread.into();
             row["pane"] = owner_pane.into();
             row["tab_id"] = owner_tab.into();
-            if options.include_text {
+            if self.include_text {
                 row["source"] = approval_text_preview(&notice.source, 200).into();
                 row["message"] = approval_text_preview(&notice.message, 680).into();
             }
             alerts.push(row);
         }
-        Ok(json!({ "window_id": window_id, "alerts": alerts }))
+        alerts
     }
 }
 

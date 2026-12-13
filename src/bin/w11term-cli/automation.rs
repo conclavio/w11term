@@ -431,6 +431,7 @@ pub(super) fn parse(
                         verb,
                         "wait-for-text"
                             | "find-window"
+                            | "list-alerts"
                             | "wait-running-output"
                             | "events"
                             | "wait-ssh-group-run"
@@ -442,7 +443,7 @@ pub(super) fn parse(
             {
                 if pane_wait
                     || group_health
-                    || matches!(verb, "wait-running-output" | "find-window")
+                    || matches!(verb, "wait-running-output" | "find-window" | "list-alerts")
                 {
                     ensure!(timeout.is_none(), "specify --timeout only once");
                 }
@@ -890,6 +891,7 @@ pub(super) fn parse(
                 include_text,
                 filter: alert_filter,
                 after_arrival,
+                timeout_seconds: timeout,
             };
             options.validate()?;
             Request::ListAlerts(options)

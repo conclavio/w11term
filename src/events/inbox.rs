@@ -160,6 +160,7 @@ struct State {
 #[derive(Clone)]
 pub struct Inbox {
     state: Arc<Mutex<State>>,
+    changes: tokio::sync::watch::Sender<()>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -208,8 +209,19 @@ impl Inbox {
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
             state: Default::default(),
+            changes: tokio::sync::watch::channel(()).0,
             wake: Arc::new(wake),
         }
+    }
+
+    /// Independent of the coalesced UI wake. A control client can wait for
+    /// rows even while the window is minimized or a prior wake is pending.
+    pub(crate) fn subscribe(&self) -> tokio::sync::watch::Receiver<()> {
+        self.changes.subscribe()
+    }
+
+    pub(crate) fn notify_change(&self) {
+        let _ = self.changes.send(());
     }
 
     pub(super) fn receive(&self, pane: u64, source: &Arc<str>, event: &Event, live: bool) {
@@ -551,6 +563,7 @@ impl Inbox {
             login_results: details.login_results,
             saved_download: details.saved_download,
         });
+        self.notify_change();
         self.wake_ui(state);
     }
 
@@ -647,6 +660,8 @@ impl Inbox {
             eviction.notify_one();
         }
         drop(dest);
+        self.notify_change();
+        target.notify_change();
         (self.wake)();
         (target.wake)();
     }
@@ -734,6 +749,7 @@ impl Inbox {
         let mut state = self.state.lock().unwrap();
         if let Some(index) = state.rows.iter().position(|row| row.target == target) {
             state.rows.remove(index);
+            self.notify_change();
             self.wake_ui(state);
         }
     }
@@ -749,6 +765,7 @@ impl Inbox {
             .iter_mut()
             .find(|row| row.target == NoticeTarget::Pane { pane, sequence })?;
         row.unread = false;
+        self.notify_change();
         Some(row.clone())
     }
 
@@ -759,6 +776,7 @@ impl Inbox {
         let mut state = self.state.lock().unwrap();
         let row = state.rows.iter_mut().find(|row| row.target == target)?;
         row.unread = false;
+        self.notify_change();
         Some(row.message.clone())
     }
 
@@ -774,6 +792,7 @@ impl Inbox {
             return false;
         };
         row.unread = unread;
+        self.notify_change();
         true
     }
 
@@ -781,6 +800,7 @@ impl Inbox {
         let mut state = self.state.lock().unwrap();
         if let Some(row) = state.rows.iter_mut().find(|row| row.target == target) {
             row.unread = false;
+            self.notify_change();
             return true;
         }
         false
@@ -794,6 +814,7 @@ impl Inbox {
         let row = state.rows.iter_mut().find(|row| row.target == target)?;
         let location = row.saved_download.clone()?;
         row.unread = false;
+        self.notify_change();
         Some(location)
     }
 
@@ -827,6 +848,7 @@ impl Inbox {
             }
         }
         if marked > 0 {
+            self.notify_change();
             self.wake_ui(state);
         }
         Ok(marked)
@@ -839,10 +861,15 @@ impl Inbox {
 
     /// The predicate runs while the inbox is locked.
     pub fn mark_notices_read(&self, mut includes: impl FnMut(&Notice) -> bool) {
+        let mut changed = false;
         for row in &mut self.state.lock().unwrap().rows {
             if row.unread && includes(row) {
                 row.unread = false;
+                changed = true;
             }
+        }
+        if changed {
+            self.notify_change();
         }
     }
 
@@ -851,6 +878,7 @@ impl Inbox {
         for eviction in state.rows.drain(..).filter_map(|notice| notice.eviction) {
             eviction.notify_one();
         }
+        self.notify_change();
     }
 }
 

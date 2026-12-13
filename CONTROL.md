@@ -42,7 +42,7 @@ Every pane in `list`, tab in `list-tabs` and window in `list-windows` or `find-w
     Select-Object id, window_id, tab_id, unread_alerts
 ```
 
-`list-alerts --window ID|@NAME [--unread] [--pane ID | --tab ID] [--filter QUERY] [--after-arrival ID] [--include-text]` reads a snapshot of the Attention inbox without activating the window, marking anything read or responding to the remote application. The result includes the numeric `window_id` and up to 128 `alerts`, newest first. Use `--unread` to skip acknowledged rows.
+`list-alerts --window ID|@NAME [--unread] [--pane ID | --tab ID] [--filter QUERY] [--after-arrival ID] [--include-text] [--timeout SECONDS]` reads a snapshot of the Attention inbox without activating the window, marking anything read or responding to the remote application. The result includes the numeric `window_id` and up to 128 `alerts`, newest first. Use `--unread` to skip acknowledged rows.
 
 Each alert includes `timestamp_ms` (Unix milliseconds) and `received_at` (the same instant in RFC 3339 with the Windows client’s local offset). Pane alerts retain the original event time, including events recorded before the inbox attached. Group notices use the time they reached the inbox. Each alert has a process-wide `arrival_id` (zero is valid), `unread`, `kind`, `pane` and `tab_id`. Alerts follow a moved pane and keep their IDs. A closed pane can have retained alerts with a null `tab_id`. Group alerts belong to the group tab and have a null `pane`, even when they identify a `matched_pane`. The `--pane` filter matches only the owner. Use this as a snapshot, since moving a pane can bring older alerts into another window.
 
@@ -52,7 +52,12 @@ The `category` identifies the event type for the inbox filter. Values are `bell`
 & $ctl --pid 12345 list-alerts --window "@Build logs" --unread --filter "type:command !staging"
 & $ctl --pid 12345 list-alerts --window 2 --pane 17 --include-text
 & $ctl --pid 12345 list-alerts --window 2 --after-arrival 9 --filter "type:ssh | type:notification"
+& $ctl --pid 12345 list-alerts --window 2 --pane 17 --filter type:command --after-arrival 12 --timeout 60
 ```
+
+Without `--timeout`, the command returns immediately, including when the list is empty. With `--timeout` (1–3600 seconds), it returns as soon as any retained alert matches, including a match already present. Combine it with `--after-arrival` to wait for a later alert. A change to read status or a pane moving into the selected tab can also make a retained alert match. The result is a snapshot and short-lived notices can expire before you see them.
+
+The wait resolves the window once. Renaming it keeps the wait on the original window. Closing it or reaching the deadline returns an error. Unrelated activity does not extend the deadline. Direct clients can send `{"verb":"list-alerts","window_id":2,"unread":true,"filter":"type:ssh","timeout_seconds":30}`.
 
 `--filter` uses the inbox search syntax against the recorded source label and message. Combine text with `type:command`, `is:read`, `is:unread`, `pane:17`, `run:3` or local dates like `on:2026-12-13`. The `before:` and `after:` date filters are exclusive. Quote a multiword query as a single argument. The filter is limited to 4096 UTF-8 bytes. Filtering does not enable `--include-text`.
 

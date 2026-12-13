@@ -299,6 +299,9 @@ impl Registry {
             return Ok(());
         };
         clear_tag(window.hwnd, self.id);
+        if let Some(inbox) = &window.inbox {
+            inbox.notify_change();
+        }
         state.notify_name_change();
         state.recent.retain(|w| *w != self.id);
         let State { panes, moving, .. } = &mut *state;
@@ -358,8 +361,10 @@ impl Registry {
     }
 
     pub fn set_inbox(&self, inbox: Inbox) {
-        if let Some(window) = self.state.lock().unwrap().windows.get_mut(&self.id) {
-            window.inbox = Some(inbox);
+        if let Some(window) = self.state.lock().unwrap().windows.get_mut(&self.id)
+            && let Some(old) = window.inbox.replace(inbox)
+        {
+            old.notify_change();
         }
     }
 
@@ -538,10 +543,12 @@ impl Registry {
         if !state.windows.contains_key(&self.id) {
             return;
         }
+        let mut layout_changed = false;
         let State { panes, moving, .. } = &mut *state;
         panes.retain(|id, (owner, old)| {
             if let Some(new) = next.remove(id) {
                 if *owner == self.id || moving.contains_key(id) {
+                    layout_changed |= *owner != self.id || new.tab_id != old.tab_id;
                     *owner = self.id;
                     *old = new;
                     if let Some(detached) = moving.get_mut(id) {
@@ -561,7 +568,12 @@ impl Registry {
             }
             false
         });
+        layout_changed |= !next.is_empty();
         panes.extend(next.into_iter().map(|(id, pane)| (id, (self.id, pane))));
+        // An existing unread notice can start matching --tab after a split moves.
+        if layout_changed && let Some(inbox) = &state.windows[&self.id].inbox {
+            inbox.notify_change();
+        }
     }
 
     pub(super) fn pane(&self, id: u64) -> Result<Pane> {
@@ -1292,23 +1304,146 @@ mod tests {
                 include_text,
                 filter: None,
                 after_arrival: None,
+                timeout_seconds: None,
             })
         };
-        let pane = list(1, Some(1), None, true, true).unwrap();
+        let pane = list(1, Some(1), None, true, true).await.unwrap();
         let pane = pane["alerts"].as_array().unwrap();
         assert_eq!(pane.len(), 1);
         assert_eq!(pane[0]["source"], "private source");
         assert_eq!(pane[0]["message"], "Hello there");
-        let group = list(1, None, Some(1), true, false).unwrap();
+        let group = list(1, None, Some(1), true, false).await.unwrap();
         assert_eq!(group["alerts"], json!([rows[1]]));
         assert_eq!(inbox.unread_count(), 2);
         registry.replace([]);
-        let closed = list(1, Some(1), None, false, false).unwrap();
+        let closed = list(1, Some(1), None, false, false).await.unwrap();
         assert_eq!(closed["alerts"][0]["tab_id"], Value::Null);
         assert_eq!(closed["alerts"][1]["arrival_id"], rows[2]["arrival_id"]);
-        assert!(list(1, Some(1), Some(11), true, false).is_err());
-        assert!(list(1, None, Some(0), true, false).is_err());
-        assert!(list(2, None, None, true, false).is_err());
+        assert!(list(1, Some(1), Some(11), true, false).await.is_err());
+        assert!(list(1, None, Some(0), true, false).await.is_err());
+        assert!(list(2, None, None, true, false).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn alert_wait_tracks_the_original_window_and_excludes_older_notices() {
+        let one = Registry::default();
+        let two = one.register_window(2, None).unwrap();
+        one.set_window_details(Some("Ops"), None, 1, None, WindowMode::Normal);
+        let first = Inbox::new(|| {});
+        let second = Inbox::new(|| {});
+        one.set_inbox(first.clone());
+        two.set_inbox(second.clone());
+        let events = crate::events::Events::default();
+        events.connect_inbox(7, "SSH", &first);
+        events.push("bell", Value::Null);
+        let cursor = first.rows()[0].arrival_id();
+        let request: Request = serde_json::from_value(json!({
+            "verb":"list-alerts", "window_id":{"name":"Ops"}, "after_arrival":cursor,
+            "timeout_seconds":5, "filter":"type:bell"
+        }))
+        .unwrap();
+        let wait = one.execute(request, capture());
+        tokio::pin!(wait);
+        tokio::select! {
+            biased;
+            result = &mut wait => panic!("stale alert matched {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        one.set_window_details(Some("Renamed"), None, 1, None, WindowMode::Normal);
+        two.set_window_details(Some("Ops"), None, 1, None, WindowMode::Normal);
+        let other = crate::events::Events::default();
+        other.connect_inbox(8, "SSH", &second);
+        other.push("bell", Value::Null);
+        events.push("notification", json!({"title":"Bell"}));
+        tokio::select! {
+            biased;
+            result = &mut wait => panic!("unrelated alert matched {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        events.push("bell", Value::Null);
+        let result = wait.await.unwrap();
+        assert_eq!(result["window_id"], 1);
+        assert_eq!(result["alerts"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            result["alerts"][0]["arrival_id"],
+            first.rows()[0].arrival_id()
+        );
+        assert_eq!(first.unread_count(), 3);
+        assert_eq!(second.unread_count(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_for_alerts_observes_scope_and_read_changes_with_one_deadline() {
+        let registry = Registry::default();
+        let inbox = Inbox::new(|| {});
+        registry.set_inbox(inbox.clone());
+        registry.replace([pane(7)]);
+        let events = crate::events::Events::default();
+        events.connect_inbox(7, "SSH", &inbox);
+        events.push("bell", Value::Null);
+        let wait = |filter: &str| {
+            registry.execute(
+                serde_json::from_value(json!({
+                    "verb":"list-alerts", "window_id":1, "tab_id":99,
+                    "timeout_seconds":10, "filter":filter
+                }))
+                .unwrap(),
+                capture(),
+            )
+        };
+        let moved = wait("is:unread");
+        tokio::pin!(moved);
+        tokio::select! {
+            biased;
+            result = &mut moved => panic!("wrong tab matched {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        registry.replace([Pane {
+            tab_id: 99,
+            ..pane(7)
+        }]);
+        assert_eq!(moved.await.unwrap()["alerts"][0]["tab_id"], 99);
+        let read = wait("is:read");
+        tokio::pin!(read);
+        tokio::select! {
+            biased;
+            result = &mut read => panic!("unread alert matched {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        inbox.mark_all_read();
+        assert_eq!(read.await.unwrap()["alerts"][0]["unread"], false);
+        let start = tokio::time::Instant::now();
+        let unmatched = wait("type:group");
+        tokio::pin!(unmatched);
+        tokio::select! {
+            biased;
+            result = &mut unmatched => panic!("unrelated alert matched {result:?}"),
+            _ = tokio::time::sleep(Duration::from_secs(6)) => {}
+        }
+        events.push("bell", Value::Null);
+        assert!(
+            unmatched
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("timed out")
+        );
+        assert_eq!(start.elapsed().as_secs(), 10);
+        let closed = wait("type:group");
+        tokio::pin!(closed);
+        tokio::select! {
+            biased;
+            result = &mut closed => panic!("unrelated alert matched {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        registry.unregister().unwrap();
+        assert!(
+            closed
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("unknown window")
+        );
     }
 
     #[tokio::test]

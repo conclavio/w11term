@@ -3169,7 +3169,26 @@ try {
             if ($alerts.Count -ne $n -or $alerts[0].message -cne 'Ping') {
                 throw 'The unread alert listing disagrees with the minimized window'
             }
-            if ($n -eq 1) { $firstArrival = $alerts[0].arrival_id }
+            if ($n -eq 1) {
+                $firstArrival = $alerts[0].arrival_id
+                $alertPath = Join-Path $State 'next-alert.json'
+                $arrivalWait = Start-Process -FilePath $Cli -WindowStyle Hidden -PassThru -RedirectStandardOutput $alertPath -ArgumentList @(
+                    '--pid',"$($app.Id)",'list-alerts','--window',"$newOwner",'--unread',
+                    '--filter','"type:notification Ping"','--after-arrival',"$firstArrival",'--timeout','10'
+                )
+                # The command pipe remains usable while the other client waits.
+                $snapshot = Control @('list-alerts','--window',"$newOwner",'--unread')
+                if ($snapshot.alerts.Count -ne 1 -or $arrivalWait.HasExited) {
+                    throw 'The alert wait should stay pending through an unrelated snapshot'
+                }
+            }
+        }
+        if (!$arrivalWait.WaitForExit(12000)) { throw 'Waiting for the newer SSH notification did not finish' }
+        $arrivalWait.WaitForExit()
+        $waited = Get-Content -Raw -Encoding UTF8 $alertPath | ConvertFrom-Json
+        if (!$waited.ok -or $waited.result.window_id -ne $newOwner -or $waited.result.alerts.Count -ne 1 -or
+            $waited.result.alerts[0].arrival_id -ne $alerts[0].arrival_id) {
+            throw "Unexpected background alert result $(Get-Content -Raw $alertPath)"
         }
         $next = (Control @('list-alerts','--window',"$newOwner",'--unread','--filter','type:notification Ping','--after-arrival',"$firstArrival")).alerts
         if ($next.Count -ne 1 -or $next[0].arrival_id -ne $alerts[0].arrival_id) {
