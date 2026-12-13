@@ -1,0 +1,98 @@
+//! Read the same bounded Attention inbox used by the window. Only expose
+//! routing IDs and optional display text, never the underlying actions.
+use super::*;
+use crate::diagnostic_text::approval_text_preview;
+use crate::events::NoticeTarget;
+
+impl Registry {
+    pub(in crate::control) fn list_alerts(
+        &self,
+        window_id: WindowId,
+        pane: Option<u64>,
+        tab_id: Option<u64>,
+        unread: bool,
+        include_text: bool,
+    ) -> Result<Value> {
+        ensure!(
+            pane.is_none() || tab_id.is_none(),
+            "choose either pane or tab_id"
+        );
+        ensure!(
+            pane != Some(0) && tab_id != Some(0),
+            "pane and tab IDs must be positive"
+        );
+        let (inbox, tabs) = {
+            let state = self.state.lock().unwrap();
+            let inbox = state
+                .windows
+                .get(&window_id)
+                .with_context(|| format!("unknown window {window_id}"))?
+                .inbox
+                .clone()
+                .context("window inbox is unavailable")?;
+            let tabs = state
+                .panes
+                .iter()
+                .filter(|(_, (owner, _))| *owner == window_id)
+                .map(|(&id, (_, pane))| (id, pane.tab_id))
+                .collect::<BTreeMap<_, _>>();
+            (inbox, tabs)
+        };
+        let mut alerts = Vec::new();
+        for notice in inbox.rows() {
+            if unread && !notice.unread {
+                continue;
+            }
+            let (owner_pane, owner_tab) = match notice.target.source() {
+                NoticeSource::Pane(id) => (Some(id), tabs.get(&id).copied()),
+                NoticeSource::Group(id) => (None, Some(id)),
+            };
+            if (pane.is_some() && pane != owner_pane) || (tab_id.is_some() && tab_id != owner_tab) {
+                continue;
+            }
+            let mut row = route(notice.target);
+            row["arrival_id"] = notice.arrival_id().into();
+            row["unread"] = notice.unread.into();
+            row["pane"] = owner_pane.into();
+            row["tab_id"] = owner_tab.into();
+            if include_text {
+                row["source"] = approval_text_preview(&notice.source, 200).into();
+                row["message"] = approval_text_preview(&notice.message, 680).into();
+            }
+            alerts.push(row);
+        }
+        Ok(json!({ "window_id": window_id, "alerts": alerts }))
+    }
+}
+
+fn route(target: NoticeTarget) -> Value {
+    match target {
+        NoticeTarget::Pane { sequence, .. } => json!({"kind":"pane","sequence":sequence}),
+        NoticeTarget::SftpTransfer { sequence, .. } => {
+            json!({"kind":"sftp-transfer","sequence":sequence})
+        }
+        NoticeTarget::GroupRun { submission, .. } => {
+            json!({"kind":"group-run","run_id":submission})
+        }
+        NoticeTarget::GroupCanary { submission, .. } => {
+            json!({"kind":"group-canary","run_id":submission})
+        }
+        NoticeTarget::GroupOutput {
+            submission,
+            pane,
+            line_id,
+            ..
+        } => {
+            json!({"kind":"group-output","run_id":submission,"matched_pane":pane,"line_id":line_id})
+        }
+        NoticeTarget::GroupOutputMissing { submission, .. } => {
+            json!({"kind":"group-output-missing","run_id":submission})
+        }
+        NoticeTarget::GroupLogins { sequence, .. } => {
+            json!({"kind":"group-logins","sequence":sequence})
+        }
+        NoticeTarget::GroupHealthWatch { watch, .. } => {
+            json!({"kind":"group-health-watch","watch_id":watch})
+        }
+    }
+}

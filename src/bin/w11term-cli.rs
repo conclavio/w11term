@@ -59,7 +59,7 @@ mod triage;
 #[path = "w11term-cli/workspace_file.rs"]
 mod workspace_file;
 
-const HELP: &str = "w11term-cli [--pid PID] list\nw11term-cli [--pid PID] list-windows\nw11term-cli [--pid PID] find-window --name NAME [--timeout SECONDS]\nw11term-cli [--pid PID] list-tabs --window ID|@NAME\nw11term-cli [--pid PID] set-tab-position --window ID|@NAME --tab ID --position N|first|last\nw11term-cli [--pid PID] reorder-tabs --window ID|@NAME --tab ID [--tab ID ...]\nw11term-cli [--pid PID] rename-window --window ID|@NAME (--name NAME | --reset)\nw11term-cli [--pid PID] rename-tab --window ID|@NAME --tab ID (--name NAME | --reset)\nw11term-cli [--pid PID] rename-pane --pane ID (--name NAME | --reset)\nw11term-cli [--pid PID] pin-tab --window ID|@NAME --tab ID (--on | --off)\nw11term-cli [--pid PID] set-tab-color --window ID|@NAME --tab ID (--color NAME | --reset)\nw11term-cli [--pid PID] list-profiles\nw11term-cli [--pid PID] list-workspaces\nw11term-cli [--pid PID] get-workspace --name NAME [--window ID|@NAME]\nw11term-cli [--pid PID] rename-workspace --name OLD --to NEW\nw11term-cli [--pid PID] repair-workspace --window ID|@NAME --name NAME --replace OLD NEW [--replace OLD NEW ...]\nw11term-cli [--pid PID] save-workspace --window ID|@NAME --name NAME\nw11term-cli [--pid PID] open-workspace (--window ID|@NAME [--activate] | --new-window [--window-name TITLE]) --name NAME\nw11term-cli [--pid PID] send-text --pane ID --no-paste [--connection-generation N] [TEXT | --base64 BASE64 | --file PATH | --stdin]\nw11term-cli [--pid PID] get-text --pane ID\nw11term-cli [--pid PID] screenshot --pane ID PATH\nw11term-cli instances\n\nTEXT is literal UTF-8 (no escape interpretation). Use --base64/--file/--stdin for arbitrary bytes.\nControl commands without --pid require exactly one live instance. No command starts a GUI or changes focus.";
+const HELP: &str = "w11term-cli [--pid PID] list\nw11term-cli [--pid PID] list-windows\nw11term-cli [--pid PID] find-window --name NAME [--timeout SECONDS]\nw11term-cli [--pid PID] list-alerts --window ID|@NAME [--unread] [--pane ID | --tab ID] [--include-text]\nw11term-cli [--pid PID] list-tabs --window ID|@NAME\nw11term-cli [--pid PID] set-tab-position --window ID|@NAME --tab ID --position N|first|last\nw11term-cli [--pid PID] reorder-tabs --window ID|@NAME --tab ID [--tab ID ...]\nw11term-cli [--pid PID] rename-window --window ID|@NAME (--name NAME | --reset)\nw11term-cli [--pid PID] rename-tab --window ID|@NAME --tab ID (--name NAME | --reset)\nw11term-cli [--pid PID] rename-pane --pane ID (--name NAME | --reset)\nw11term-cli [--pid PID] pin-tab --window ID|@NAME --tab ID (--on | --off)\nw11term-cli [--pid PID] set-tab-color --window ID|@NAME --tab ID (--color NAME | --reset)\nw11term-cli [--pid PID] list-profiles\nw11term-cli [--pid PID] list-workspaces\nw11term-cli [--pid PID] get-workspace --name NAME [--window ID|@NAME]\nw11term-cli [--pid PID] rename-workspace --name OLD --to NEW\nw11term-cli [--pid PID] repair-workspace --window ID|@NAME --name NAME --replace OLD NEW [--replace OLD NEW ...]\nw11term-cli [--pid PID] save-workspace --window ID|@NAME --name NAME\nw11term-cli [--pid PID] open-workspace (--window ID|@NAME [--activate] | --new-window [--window-name TITLE]) --name NAME\nw11term-cli [--pid PID] send-text --pane ID --no-paste [--connection-generation N] [TEXT | --base64 BASE64 | --file PATH | --stdin]\nw11term-cli [--pid PID] get-text --pane ID\nw11term-cli [--pid PID] screenshot --pane ID PATH\nw11term-cli instances\n\nTEXT is literal UTF-8 (no escape interpretation). Use --base64/--file/--stdin for arbitrary bytes.\nControl commands without --pid require exactly one live instance. No command starts a GUI or changes focus.";
 
 #[derive(Debug)]
 struct Invocation {
@@ -149,6 +149,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "move-pane"
             | "move-tab"
             | "find-window"
+            | "list-alerts"
             | "list-tabs"
             | "reorder-tabs"
             | "set-tab-position"
@@ -1789,6 +1790,7 @@ mod tests {
         for command in [
             "open --profile desk",
             "move-tab --pane 1",
+            "list-alerts",
             "list-tabs",
             "reorder-tabs --tab 1",
             "set-tab-position --tab 1 --position last",
@@ -1992,6 +1994,45 @@ mod tests {
             assert!(
                 serde_json::from_value::<Request>(wire).is_err(),
                 "{position}"
+            );
+        }
+    }
+
+    #[test]
+    fn lists_alerts_only_for_one_explicit_window_and_scope() {
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        for (args, expected) in [
+            (
+                "--window 2",
+                serde_json::json!({"verb":"list-alerts","window_id":2}),
+            ),
+            (
+                "--window @Ops --unread --tab 6",
+                serde_json::json!({"verb":"list-alerts","window_id":{"name":"Ops"},"tab_id":6,"unread":true}),
+            ),
+            (
+                "--window 2 --pane 7 --include-text",
+                serde_json::json!({"verb":"list-alerts","window_id":2,"pane":7,"include_text":true}),
+            ),
+        ] {
+            let (_, request) = parse_line(&format!("list-alerts {args}")).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), expected);
+        }
+        for args in [
+            "",
+            "--unread",
+            "--window 1 --pane 0",
+            "--window 1 --tab 0",
+            "--window 1 --tab 3 --pane 7",
+            "--window 1 --tab 3 --tab 4",
+            "--window 1 --unread --unread",
+            "--window 1 --include-text --include-text",
+            "--window 1 --window 2",
+            "--window 1 --activate",
+        ] {
+            assert!(
+                parse_line(&format!("list-alerts {args}")).is_err(),
+                "{args}"
             );
         }
     }

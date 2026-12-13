@@ -825,6 +825,17 @@ pub enum Request {
     ListTabs {
         window_id: WindowTarget,
     },
+    ListAlerts {
+        window_id: WindowTarget,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab_id: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unread: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_text: bool,
+    },
     OpenCommandReference {
         query: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3180,6 +3191,19 @@ impl Registry {
                 self.tab_order(self.target_id(window_id)?, TabOrder::List)
                     .await
             }
+            Request::ListAlerts {
+                window_id,
+                pane,
+                tab_id,
+                unread,
+                include_text,
+            } => self.list_alerts(
+                self.target_id(window_id)?,
+                pane,
+                tab_id,
+                unread,
+                include_text,
+            ),
             Request::OpenCommandReference {
                 query,
                 window_id,

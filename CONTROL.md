@@ -42,11 +42,22 @@ Every pane in `list`, tab in `list-tabs` and window in `list-windows` or `find-w
     Select-Object id, window_id, tab_id, unread_alerts
 ```
 
+`list-alerts --window ID|@NAME [--unread] [--pane ID | --tab ID] [--include-text]` reads a snapshot of the Attention inbox without activating the window, marking anything read or responding to the remote application. The result includes the numeric `window_id` and up to 128 `alerts`, newest first. Use `--unread` to skip acknowledged rows.
+
+Each alert has a process-wide `arrival_id` (zero is valid), `unread`, `kind`, `pane` and `tab_id`. Alerts follow a moved pane and keep their IDs. A closed pane can have retained alerts with a null `tab_id`. Group alerts belong to the group tab and have a null `pane`, even when they identify a `matched_pane`. The `--pane` filter matches only the owner. Use this as a snapshot, since moving a pane can bring older alerts into another window.
+
+The `kind` describes the destination. Pane and SFTP transfer alerts include their event `sequence`. Group runs, canaries and output checks include `run_id`, output hits add `matched_pane` and `line_id`, group login notices include `sequence` and health watches include `watch_id`. Add `--include-text` only when you want `source` and `message` previews. They may contain sensitive or remote-supplied text. Treat them as display data.
+
+```powershell
+& $ctl --pid 12345 list-alerts --window "@Build logs" --unread
+& $ctl --pid 12345 list-alerts --window 2 --pane 17 --include-text
+```
+
 `list-windows` returns the registered windows ordered by `window_id`, including windows with only utility tabs. Each entry has `name` and `active_tab_title` (nullable), `tab_count` including utility tabs, terminal `pane_count`, and `active` for the most recently active window in the process. Windows with a global shortcut also include `summon_shortcut` (for example, `"Ctrl+Alt+F8"`). Clearing the shortcut removes the field. `mode` is `normal`, `fullscreen`, or `drop_down`. Only `drop_down` includes `height_percent` and `auto_hide`. The `focus_mode` and `always_on_top` booleans are independent of `mode`. For example, a fullscreen window can also hide its tab strip and remain on top. `minimized` reflects the native window at query time. This listing is read-only and never activates a window.
 
 `find-window --name "Build logs" [--timeout SECONDS]` returns one `list-windows` entry directly as `result`, without activating or restoring the window. It matches the exact, case-sensitive window name, ignoring tab titles. An absent name fails immediately unless you specify a timeout of 1 to 3600 seconds to wait for a window to open or be renamed in the running instance. Duplicate names always fail immediately. Use `list-windows` and a numeric ID to disambiguate. A missing GUI still fails immediately. Direct clients can send `{"verb":"find-window","name":"Build logs","timeout_seconds":3}`.
 
-Use `--window "@Build logs"` in place of `--window ID` with `open`, `move-tab`, `list-tabs`, `set-tab-position`, `reorder-tabs`, `rename-window`, `rename-tab`, `pin-tab`, `set-tab-color`, `get-workspace`, `save-workspace`, `repair-workspace` and `open-workspace`. Quote the selector in PowerShell. `"@5"` selects the name `5`, `5` selects ID 5 and `"@@Ops"` selects the name `@Ops`. The name must match exactly one window at dispatch. Missing or ambiguous names fail without falling back to the active window. Use `--window-name` with `--new-window` to create a named window.
+Use `--window "@Build logs"` in place of `--window ID` with `open`, `move-tab`, `list-alerts`, `list-tabs`, `set-tab-position`, `reorder-tabs`, `rename-window`, `rename-tab`, `pin-tab`, `set-tab-color`, `get-workspace`, `save-workspace`, `repair-workspace` and `open-workspace`. Quote the selector in PowerShell. `"@5"` selects the name `5`, `5` selects ID 5 and `"@@Ops"` selects the name `@Ops`. The name must match exactly one window at dispatch. Missing or ambiguous names fail without falling back to the active window. Use `--window-name` with `--new-window` to create a named window.
 
 Direct clients can send `{"verb":"list-tabs","window_id":{"name":"Build logs"}}`. Replies keep numeric IDs. Each request resolves its destination once. To keep targeting the same window across several commands, save the numeric ID from `find-window` and keep using the same `--pid`.
 

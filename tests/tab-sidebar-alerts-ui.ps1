@@ -74,6 +74,13 @@ try {
     }
     Wait-Focus $localPane
     Assert-UnreadCounts 2 1 3 0
+    $owner = (Control @('list-windows')).windows[0].window_id
+    $alerts = (Control @('list-alerts','--window',"$owner",'--unread','--pane',"$left")).alerts
+    if ($alerts.Count -ne 2 -or $alerts[0].pane -ne $left -or
+        $alerts[0].PSObject.Properties['message'] -or $alerts[0].PSObject.Properties['source']) {
+        throw 'Pane listing returned unrelated alerts or unsolicited message text'
+    }
+    Wait-Focus $localPane
     Press-Key 0x80 # F17 opens the unread pane search.
     $search = Wait-PickerEditor 'Find pane' 'shortcut opens unread panes'
     $field = $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
@@ -125,6 +132,13 @@ try {
     Invoke-Button (Wait-Badge $left '2 unread alerts')
     Wait-Focus $left
     Assert-UnreadCounts 2 1 1 2
+    $movedTab = (Sessions | Where-Object id -eq $left).tab_id
+    $moved = (Control @('list-alerts','--window',"$owner",'--tab',"$movedTab",'--unread','--include-text')).alerts
+    if ($moved.Count -ne 2 -or $alerts[0].tab_id -eq $movedTab -or
+        $moved[0].arrival_id -ne $alerts[0].arrival_id -or $moved[1].arrival_id -ne $alerts[1].arrival_id -or
+        $moved[0].message -cne 'Beta' -or $moved[1].message -cne 'Alpha') {
+        throw 'Moving a pane should preserve the identities and order of its notices'
+    }
     Run-Palette 'Show pane alerts    F15' -Enter
     $null = Wait-Until 'the palette follows the moved pane' {
         (Find-Element $alpha $button) -and (Find-Element $beta $button) -and !(Find-Element $gamma $button)
@@ -141,6 +155,10 @@ try {
         Find-Element 'Attention inbox, 1 unread' $button
     }
     Assert-UnreadCounts 0 1 1 0
+    $remaining = (Control @('list-alerts','--window',"$owner",'--unread')).alerts
+    if ($remaining.Count -ne 1 -or $remaining[0].pane -ne $right) {
+        throw 'The CLI unread filter disagrees with the pane badges'
+    }
     Invoke-Button (Wait-Badge $left 'Last focused')
     Wait-Focus $left
     Run-Palette 'Find panes with unread alerts    F17' -Enter

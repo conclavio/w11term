@@ -3165,6 +3165,10 @@ try {
             }
             $peer = (Control @('list-windows')).windows | Where-Object window_id -eq $newOwner
             if ($peer.unread_alerts -ne $n) { throw "Window $newOwner should report $n unread alerts" }
+            $alerts = (Control @('list-alerts','--window',"$newOwner",'--pane',"$($ssh.id)",'--unread','--include-text')).alerts
+            if ($alerts.Count -ne $n -or $alerts[0].message -cne 'Ping') {
+                throw 'The unread alert listing disagrees with the minimized window'
+            }
         }
         $current = Control @('get-text','--pane',"$($ssh.id)")
         if ($current.cols -ne $grid.cols -or $current.rows -ne $grid.rows -or

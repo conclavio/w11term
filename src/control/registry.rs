@@ -4,6 +4,8 @@ use std::collections::BTreeSet;
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
 use windows::core::w;
 
+mod alerts;
+
 pub type WindowId = u64;
 const LEGACY_WINDOW: WindowId = 1;
 
@@ -1203,6 +1205,60 @@ mod tests {
         two.unregister().unwrap();
         let error = one.execute(request(), capture()).await.unwrap_err();
         assert!(error.to_string().contains("unknown window 2"));
+    }
+
+    #[tokio::test]
+    async fn listing_alerts_is_scoped_read_only_and_omits_text_by_default() {
+        let registry = Registry::default();
+        let inbox = Inbox::new(|| {});
+        registry.set_inbox(inbox.clone());
+        registry.set_window_details(Some("Ops"), Some("SSH"), 2, None, WindowMode::Normal);
+        registry.replace([pane(1)]);
+        let events = crate::events::Events::default();
+        events.connect_inbox(1, "private source", &inbox);
+        events.push("bell", Value::Null);
+        inbox.mark_all_read();
+        inbox.group_health_watch_needs_attention(1, 7, "Fleet", "private alert");
+        events.push("notification", json!({"title":"Hello\nthere"}));
+        let request: Request = serde_json::from_value(json!({
+            "verb":"list-alerts","window_id":{"name":"Ops"}
+        }))
+        .unwrap();
+        let listed = registry.execute(request, capture()).await.unwrap();
+        assert_eq!(listed["window_id"], 1);
+        let rows = listed["alerts"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(
+            rows.iter()
+                .all(|row| row.get("source").is_none() && row.get("message").is_none())
+        );
+        assert_eq!(rows[0]["arrival_id"], inbox.rows()[0].arrival_id());
+        assert_eq!(rows[0]["tab_id"], 11);
+        assert_eq!(rows[1]["kind"], "group-health-watch");
+        assert_eq!(rows[1]["watch_id"], 7);
+        assert_eq!(rows[1]["pane"], Value::Null);
+        assert_eq!(rows[2]["unread"], false);
+        let pane = registry.list_alerts(1, Some(1), None, true, true).unwrap();
+        let pane = pane["alerts"].as_array().unwrap();
+        assert_eq!(pane.len(), 1);
+        assert_eq!(pane[0]["source"], "private source");
+        assert_eq!(pane[0]["message"], "Hello there");
+        let group = registry.list_alerts(1, None, Some(1), true, false).unwrap();
+        assert_eq!(group["alerts"], json!([rows[1]]));
+        assert_eq!(inbox.unread_count(), 2);
+        registry.replace([]);
+        let closed = registry
+            .list_alerts(1, Some(1), None, false, false)
+            .unwrap();
+        assert_eq!(closed["alerts"][0]["tab_id"], Value::Null);
+        assert_eq!(closed["alerts"][1]["arrival_id"], rows[2]["arrival_id"]);
+        assert!(
+            registry
+                .list_alerts(1, Some(1), Some(11), true, false)
+                .is_err()
+        );
+        assert!(registry.list_alerts(1, None, Some(0), true, false).is_err());
+        assert!(registry.list_alerts(2, None, None, true, false).is_err());
     }
 
     #[tokio::test]

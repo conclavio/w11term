@@ -44,6 +44,7 @@ pub(super) fn parse(
         || matches!(
             verb,
             "close-pane"
+                | "list-alerts"
                 | "split-pane"
                 | "open-ssh-shell"
                 | "move-pane"
@@ -102,6 +103,8 @@ pub(super) fn parse(
     let mut activity_request = None;
     let mut success_check = None;
     let mut since = None;
+    let mut unread = false;
+    let mut include_text = false;
     let mut event_kind = None;
     let mut after_line = None;
     let mut after_frame = None;
@@ -473,6 +476,14 @@ pub(super) fn parse(
                 );
             }
             "--since" if verb == "events" => since = Some(value(&mut args)?.parse()?),
+            "--unread" if verb == "list-alerts" => {
+                ensure!(!unread, "specify --unread only once");
+                unread = true;
+            }
+            "--include-text" if verb == "list-alerts" => {
+                ensure!(!include_text, "specify --include-text only once");
+                include_text = true;
+            }
             "--kind" if verb == "events" => {
                 ensure!(event_kind.is_none(), "specify --kind only once");
                 let kind = value(&mut args)?;
@@ -673,6 +684,7 @@ pub(super) fn parse(
                         | "get-workspace"
                         | "repair-workspace"
                         | "move-tab"
+                        | "list-alerts"
                         | "list-tabs"
                         | "reorder-tabs"
                         | "set-tab-position"
@@ -690,7 +702,11 @@ pub(super) fn parse(
                     && arg == "--window")
                     || (matches!(
                         verb,
-                        "rename-tab" | "pin-tab" | "set-tab-color" | "set-tab-position"
+                        "rename-tab"
+                            | "pin-tab"
+                            | "set-tab-color"
+                            | "set-tab-position"
+                            | "list-alerts"
                     ) && arg == "--tab")
                     || (group_health && arg != "--run")
                     || matches!(
@@ -828,6 +844,20 @@ pub(super) fn parse(
                 name: TabTitle::try_from(name.context("--name is required")?)
                     .map_err(anyhow::Error::msg)?,
                 timeout_seconds: timeout,
+            }
+        }
+        "list-alerts" => {
+            ensure!(pane != Some(0), "--pane requires a positive integer");
+            ensure!(
+                pane.is_none() || tab_id.is_none(),
+                "choose either --pane or --tab"
+            );
+            Request::ListAlerts {
+                window_id: window_id.context("--window is required (from list-windows)")?,
+                pane,
+                tab_id,
+                unread,
+                include_text,
             }
         }
         "list-tabs" => Request::ListTabs {
