@@ -16,14 +16,27 @@ function Select-FileHint([uint32]$Key, [string]$Expected) {
     Press-Key 0x77 # F8
     $null = Wait-Until 'keyboard hints' { (Get-NativeTextLabels) -like 'Type a hint label*' }
     Press-Key $Key
-    $null = Wait-Until "file actions for $Expected" {
-        (Get-NativeTextLabels) -like $Expected
+    try {
+        $null = Wait-Until "file actions for $Expected" {
+            (Get-NativeTextLabels) -like $Expected
+        }
+    } catch {
+        $current = Control @('get-text','--pane',"$($pane.id)")
+        $hint = (Get-NativeTextLabels) -like '*Esc cancel*'
+        throw "$_ Expected grid $($viewport.cols)x$($viewport.rows), got $($current.cols)x$($current.rows). Hint: '$hint'"
     }
 }
 
 function Close-FileDrawer {
     Invoke-Button (Wait-Until 'close the source folder' { Find-Element 'Close files' $button })
     $null = Wait-Until 'return to the SSH pane' { !(Find-Element 'Close files' $button) }
+    # The drawer can leave the automation tree before the terminal publishes
+    # its full-width frame. A resize dismisses any hints on the narrower grid.
+    $null = Wait-Until 'the original SSH grid after closing Files' {
+        $grid = Control @('get-text','--pane',"$($pane.id)")
+        $grid.cols -eq $viewport.cols -and $grid.rows -eq $viewport.rows -and
+            $grid.text.Contains('src/chart.PNG') -and $grid.text.Contains('src/task runner.py')
+    }
 }
 
 function Check-Chart {
@@ -43,9 +56,10 @@ try {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $pane = (Control @('list')).sessions[0]
     $null = Control @('wait-for-text','--pane',"$($pane.id)",'--timeout','15','src/trace.rs')
-    $null = Wait-Until 'measured viewport with the diagnostic' {
+    $viewport = Wait-Until 'measured viewport with all three diagnostics' {
         $grid = Control @('get-text','--pane',"$($pane.id)")
-        ($grid.cols -ne 80 -or $grid.rows -ne 24) -and $grid.text.Contains('src/task runner.py')
+        if (($grid.cols -ne 80 -or $grid.rows -ne 24) -and $grid.text.Contains('src/trace.rs') -and
+            $grid.text.Contains('src/chart.PNG') -and $grid.text.Contains('src/task runner.py')) { $grid }
     }
     $pane = (Control @('list')).sessions[0]
     Select-FileHint 0x41 'Enter copy*R reveal in SFTP*P preview text*L open log at line 11*src/trace.rs'
