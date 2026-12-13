@@ -52,6 +52,32 @@ try {
             !(Find-Element "${source}${dot}exit 0${dot}git diff" $button)
     }
     (Wait-CheckBox 'Include retained command output' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    (Picker-Search).GetCurrentPattern($value).SetValue('ssh:here trace-key')
+    $null = Wait-Until 'output navigation is available for the selected SSH capture' {
+        Find-Element 'Next output match' $button -Visible
+    }
+    $later = "${source}${dot}exit 0${dot}2 of 2${dot}" + [char]0x2026 + ('x' * 22) + " TRACE-KEY second${dot}test-log"
+    (Picker-Search).SetFocus()
+    Press-Key 0x72
+    $null = Wait-Until 'F3 shows the second output excerpt and the occurrence count' {
+        Find-Element $later $button -Visible
+    }
+    Click 'Next output match'
+    $null = Wait-Until 'next wraps to the first match' {
+        !(Find-Element $later $button) -and (Find-Element 'Previous output match' $button).Current.IsEnabled
+    }
+    Click 'Previous output match'
+    $null = Wait-Until 'previous wraps to the last match' { Find-Element $later $button }
+    (Picker-Search).SetFocus()
+    Press-Key 13
+    $null = Wait-Until 'Enter previews the later occurrence beyond the first 8 KiB' {
+        !(Picker-Search) -and (Get-NativeTextLabels | Where-Object { $_.Contains('TRACE-KEY second') -and !$_.Contains('trace-key first') })
+    }
+    Click 'Back to search results'
+    $field = Wait-PickerEditor 'Search commands across panes' 'restore the selected output occurrence'
+    $null = Wait-Until 'return keeps the specific match and scoped search' {
+        $field.GetCurrentPattern($value).Current.Value -ceq 'ssh:here trace-key' -and (Find-Element $later $button)
+    }
     (Picker-Search).GetCurrentPattern($value).SetValue("ssh:here $query")
     $null = Wait-Until 'the same login includes captures in other folders' {
         (Find-Element $older $button) -and (Find-Element $newer $button) -and (Find-Element $success $button)

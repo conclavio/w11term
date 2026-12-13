@@ -309,7 +309,7 @@ impl HistorySearch {
     }
 }
 
-fn output_matcher(query: &str) -> Option<Regex> {
+pub(super) fn output_matcher(query: &str) -> Option<Regex> {
     RegexBuilder::new(&regex::escape(query))
         .case_insensitive(true)
         .build()
@@ -444,18 +444,11 @@ pub(super) fn window_history_rows(
             generation: capture.frame.connection_generation,
             id: command.id,
         };
-        let status = command_status(command);
-        let caption = command.command.as_deref().map_or_else(
-            || format!("Command {}", command.id),
-            |text| w11term::diagnostic_text::approval_text_preview(text, 120),
-        );
-        let origin = &capture.origin;
-        let label = if let Some((output, hit)) = &output_match {
-            let excerpt = output_excerpt(output, hit);
-            format!("{origin} · {status} · {excerpt} · {caption}")
-        } else {
-            format!("{origin} · {status} · {caption}")
-        };
+        let hit = output_match.map(|(_, range)| OutputHit {
+            range,
+            position: None,
+        });
+        let label = result_label(&capture.origin, command, hit.as_ref());
         let (duration, elapsed) = match options.order {
             HistoryOrder::Newest => (None, String::new()),
             HistoryOrder::Slowest => (
@@ -469,11 +462,7 @@ pub(super) fn window_history_rows(
         rows.push((
             Reverse((duration, command.finished_at, pane, command.id)),
             command_palette::Row {
-                id: command_palette::CommandId::OpenWindowCommand(
-                    pane,
-                    link,
-                    output_match.map(|(_, hit)| hit),
-                ),
+                id: command_palette::CommandId::OpenWindowCommand(pane, link, hit.map(Box::new)),
                 label,
                 chord: elapsed,
                 enabled: true,
@@ -482,6 +471,33 @@ pub(super) fn window_history_rows(
     }
     rows.sort_unstable_by_key(|(order, _)| *order);
     rows.into_iter().map(|(_, row)| row).collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputHit {
+    pub(super) range: Range<usize>,
+    pub(super) position: Option<(usize, usize)>,
+}
+
+pub(super) fn result_label(
+    origin: &str,
+    command: &CompletedCommand,
+    hit: Option<&OutputHit>,
+) -> String {
+    let status = command_status(command);
+    let caption = command.command.as_deref().map_or_else(
+        || format!("Command {}", command.id),
+        |text| w11term::diagnostic_text::approval_text_preview(text, 120),
+    );
+    if let (Ok(output), Some(hit)) = (&command.output, hit) {
+        let excerpt = output_excerpt(output, &hit.range);
+        let position = hit.position.map_or_else(String::new, |(current, total)| {
+            format!("{current} of {total} · ")
+        });
+        format!("{origin} · {status} · {position}{excerpt} · {caption}")
+    } else {
+        format!("{origin} · {status} · {caption}")
+    }
 }
 
 fn output_excerpt(output: &str, hit: &Range<usize>) -> String {
@@ -1960,8 +1976,8 @@ mod tests {
         let command_palette::CommandId::OpenWindowCommand(4, _, Some(hit)) = &row.id else {
             panic!("expected the exact output match in pane 4");
         };
-        assert_eq!(hit.start, "前\u{202e} ".len());
-        assert_eq!(&output[hit.clone()], "pipeline |!");
+        assert_eq!(hit.range.start, "前\u{202e} ".len());
+        assert_eq!(&output[hit.range.clone()], "pipeline |!");
         let no_hit = rows("git log", false, all);
         assert_eq!(
             no_hit[0].label,

@@ -1,11 +1,12 @@
 use super::*;
+use command_history::OutputHit;
 use command_history::{
     HistoryOrder, ORDER_OPTIONS, OutputCapture, STATUS_OPTIONS, WindowHistoryOptions,
 };
-use std::ops::Range;
 use w11term::control::CommandStatus;
 use w11term::events::CommandLink;
 mod export;
+mod matches;
 
 type Selection = (u64, CommandLink);
 
@@ -14,7 +15,7 @@ pub(in crate::app) struct WindowHistoryReturn {
     origin: Option<TabId>,
     pub(super) query: String,
     pub(super) options: WindowHistoryOptions,
-    pub(super) selection: Selection,
+    pub(super) selection: (Selection, Option<Box<OutputHit>>),
 }
 
 pub enum Action {
@@ -24,6 +25,8 @@ pub enum Action {
     Manual(Arc<()>, Selection),
     Compare(Arc<()>, Selection, Option<OutputCapture>),
     ClearReference(Arc<()>, OutputCapture),
+    Step(Arc<()>, Selection, bool),
+    Stepped(Arc<()>, Selection, Option<OutputHit>),
 }
 
 pub enum Edit {
@@ -35,7 +38,7 @@ pub enum Edit {
 
 pub struct Report {
     rows: Vec<command_palette::Row>,
-    selection: Option<Selection>,
+    selection: Option<(Selection, Option<Box<OutputHit>>)>,
 }
 
 #[derive(Default)]
@@ -63,7 +66,7 @@ impl Drop for Search {
 }
 
 impl Picker {
-    fn selected_window_command(&self) -> Option<(Selection, Option<Range<usize>>)> {
+    fn selected_window_command(&self) -> Option<(Selection, Option<Box<OutputHit>>)> {
         let row = self
             .commands
             .rows
@@ -235,6 +238,7 @@ impl Picker {
         });
         let compare_launch = self.launch.clone();
         let tools = StackPanel::new()
+            .grid_column(1)
             .orientation(Orientation::Horizontal)
             .spacing(4.0)
             .horizontal_alignment(HorizontalAlignment::Right)
@@ -264,7 +268,12 @@ impl Picker {
                     .tooltip_with(title_tools::below("Look up command manual")),
                 self.history_export_button(app, ctx),
             ));
-        StackPanel::new().spacing(4.0).children((caption, tools))
+        StackPanel::new().spacing(4.0).children((
+            caption,
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((self.output_match_controls(ctx), tools)),
+        ))
     }
 }
 
@@ -302,7 +311,13 @@ impl TerminalApp {
             origin: self.tabs.active_id(),
             query: picker.query.clone(),
             options: picker.window_history.options,
-            selection,
+            selection: (
+                selection,
+                picker
+                    .selected_window_command()
+                    .filter(|(target, _)| *target == selection)
+                    .and_then(|(_, hit)| hit),
+            ),
         })
     }
 
@@ -381,7 +396,36 @@ impl TerminalApp {
                     .is_none()
                     .then_some("Could not search command history. Edit the query to try again.");
                 if let Some(report) = rows {
-                    picker.set_window_history_rows(report.rows, report.selection);
+                    picker.set_window_history_rows(
+                        report.rows,
+                        report.selection.as_ref().map(|(selection, _)| *selection),
+                    );
+                    if let Some((selection, Some(hit))) = report.selection
+                        && hit.position.is_some()
+                    {
+                        self.apply_history_hit(selection, *hit, ctx);
+                    }
+                }
+            }
+            Action::Step(launch, target, previous)
+                if Arc::ptr_eq(&launch, &picker.launch)
+                    && picker
+                        .selected_window_command()
+                        .is_some_and(|(selection, _)| selection == target) =>
+            {
+                self.step_history_output(previous, ctx);
+            }
+            Action::Stepped(request, target, hit)
+                if picker
+                    .window_history
+                    .request
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &request)) =>
+            {
+                picker.window_history.request = None;
+                picker.window_history.task = None;
+                if let Some(hit) = hit {
+                    self.apply_history_hit(target, hit, ctx);
                 }
             }
             Action::Save(launch)
@@ -425,7 +469,13 @@ impl TerminalApp {
                 }
                 let search = self.window_history_return(selection);
                 self.close_picker(ctx);
-                if self.open_command_history_preview(pane, Some(link), hit, search, ctx) {
+                if self.open_command_history_preview(
+                    pane,
+                    Some(link),
+                    hit.map(|hit| hit.range),
+                    search,
+                    ctx,
+                ) {
                     self.handle_history(
                         command_history::Action::InPane(
                             pane,
@@ -462,7 +512,13 @@ impl TerminalApp {
                 };
                 let search = self.window_history_return(selection);
                 self.close_picker(ctx);
-                if self.open_command_history_preview(pane, Some(link), hit, search, ctx) {
+                if self.open_command_history_preview(
+                    pane,
+                    Some(link),
+                    hit.map(|hit| hit.range),
+                    search,
+                    ctx,
+                ) {
                     self.open_recorded_reference(lookup, ctx);
                 } else {
                     self.window_error =
@@ -503,7 +559,7 @@ impl TerminalApp {
 
     pub(super) fn search_window_history(
         &mut self,
-        selection: Option<Selection>,
+        selection: Option<(Selection, Option<Box<OutputHit>>)>,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(picker) = self.picker.as_ref() else {
@@ -529,7 +585,7 @@ impl TerminalApp {
                 command_history::window_history_rows(candidates, &query, options, &filter, || {
                     false
                 });
-            picker.set_window_history_rows(rows, selection);
+            picker.set_window_history_rows(rows, selection.map(|(selection, _)| selection));
             return;
         }
         picker.commands = CommandResults::default();

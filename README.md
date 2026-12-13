@@ -2372,6 +2372,8 @@ In a pane’s **Command history** view, check **Fuzzy search** to match abbrevia
 
 In **Find command history…**, highlight a result and choose **Look up command manual** to open its capture with an offline manual for the source pane’s platform.
 
+With **Include command output** enabled, use **F3** or **Shift+F3** to step through matches within the highlighted command’s output. The excerpt shows your position and wraps at either end. **Enter** opens the preview near that occurrence. **Back to search results** restores the same occurrence.
+
 To compare two results, select the baseline and press **Ctrl+Enter** or choose **Use output as reference**. Search for another capture in the same window and press **Ctrl+Enter** again to compare. Both search and per-pane history share the reference. **Back to search results** restores the query, filters and selection. Use the **Clear reference** button beside the reference title to start over.
 
 Enable **Fuzzy search** with **F6** to use the command palette’s search operators on commands, working directories, pane names, profiles, and SSH addresses. For example, `^git glg :2290$ !status` finds Git log commands from port 2290 and excludes status matches. **?** or **F1** shows examples. Switch back to literal mode to search retained output. The status and order controls work in both modes.

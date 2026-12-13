@@ -8382,6 +8382,9 @@ impl Component for TerminalApp {
                     self.accept_picker(pane_picker::CommandAction::ToggleAlertRead, context)
                 }
                 Shortcut::PickerTextStep { previous } => self.step_text_search(previous, context),
+                Shortcut::PickerHistoryStep { previous } => {
+                    self.step_history_output(previous, context)
+                }
                 Shortcut::PickerTextList => self.toggle_match_list(None, context),
                 Shortcut::PickerSaveHistory => self.save_window_history(context),
                 Shortcut::PickerToggleFuzzy => self.toggle_picker_fuzzy(context),

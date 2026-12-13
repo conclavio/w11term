@@ -111,10 +111,14 @@ async fn native_selected_terminal_command_resolves_a_subcommand_offline() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens an SSH manual from a PowerShell window-history search and restores its filtered result"]
 async fn native_window_history_opens_the_selected_capture_and_manual() {
+    let repeated = format!(
+        "\x1b]133;B\x07test-log\r\n\x1b]133;C\x07trace-key first\r\n{}\r\nTRACE-KEY second\r\n\x1b]133;D;0\x07",
+        "x".repeat(9000)
+    );
     run_palette_fixture(
         "window-history-reference-ui.ps1",
         b"",
-        Some(concat!(
+        Some(&(repeated + concat!(
             "\x1b]7;file://127.0.0.1/srv/Build%20Logs\x07",
             "\x1b]133;A\x07$ \x1b]133;B\x07git log -5\r\n",
             "\x1b]133;C\x07earlier output audit-token v\u{34f}isible literal=\\u{34f}\r\n\x1b]133;D;5\x07",
@@ -126,7 +130,7 @@ async fn native_window_history_opens_the_selected_capture_and_manual() {
             "\x1b]133;C\x07successful output audit-token\r\n\x1b]133;D;0\x07",
             "\x1b]7;file:///srv/Build%20Logs/\x07",
             "window-history-reference-ready\r\n",
-        )),
+        ))),
     )
     .await;
 }

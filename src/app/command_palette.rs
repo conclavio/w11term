@@ -403,7 +403,7 @@ pub enum CommandId {
     OpenWindowCommand(
         u64,
         w11term::events::CommandLink,
-        Option<std::ops::Range<usize>>,
+        Option<Box<command_history::OutputHit>>,
     ),
     OpenSavedHostGroup(String, Vec<String>),
     ReviewSavedHostGroup(host_groups::LaunchReviewOffer),
@@ -2201,7 +2201,13 @@ impl TerminalApp {
                 return;
             }
             CommandId::OpenWindowCommand(pane, link, hit) => {
-                if !self.open_command_history_preview(pane, Some(link), hit, history_search, ctx) {
+                if !self.open_command_history_preview(
+                    pane,
+                    Some(link),
+                    hit.map(|hit| hit.range),
+                    history_search,
+                    ctx,
+                ) {
                     self.window_error =
                         Some("That command is no longer retained in its source pane.".into());
                 }

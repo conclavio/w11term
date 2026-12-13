@@ -357,6 +357,7 @@ pub enum Shortcut {
     PickerCopyAlert,
     PickerToggleAlertRead,
     PickerTextStep { previous: bool },
+    PickerHistoryStep { previous: bool },
     PickerTextList,
     PickerSaveHistory,
     PickerToggleFuzzy,
@@ -2203,6 +2204,13 @@ impl State {
                         if stage != PickerStage::Placement && modifiers().is_empty() =>
                     {
                         Shortcut::PickerPage(if vk == 0x21 { -1 } else { 1 })
+                    }
+                    (PickerStage::CommandHistory, 0x72)
+                        if (modifiers() - KeyModifiers::SHIFT).is_empty() =>
+                    {
+                        Shortcut::PickerHistoryStep {
+                            previous: modifiers().contains(KeyModifiers::SHIFT),
+                        }
                     }
                     (PickerStage::TextSearch, 0x72)
                         if (modifiers() - KeyModifiers::SHIFT).is_empty() =>
