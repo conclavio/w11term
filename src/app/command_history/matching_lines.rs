@@ -26,30 +26,47 @@ pub(super) fn menu(
 ) -> View {
     const COPY: &str = "Copy all matching output lines";
     const SAVE: &str = "Save matching output lines…";
+    const SHOW: &str = "Show matching output lines";
     title_tools::button("Matching output options")
         .width(20.0)
         .height(32.0)
         .is_enabled(offer.is_some())
         .content(TextBlock::new().text("▾").tooltip_with(title_tools::below(
-            "Copy or save all matching lines from this command",
+            "Browse, copy or save matching lines from this command",
         )))
         .menu(Menu::new(
-            [MenuItem::item("copy", COPY), MenuItem::item("save", SAVE)],
+            [
+                MenuItem::item("browse", SHOW),
+                MenuItem::item("copy", COPY),
+                MenuItem::item("save", SAVE),
+            ],
             sender.callback(move |label: String| {
                 let Some(offer) = offer.clone() else {
                     return Message::ControlIdle;
                 };
-                let destination = match label.as_str() {
-                    COPY => Destination::Copy,
-                    SAVE => Destination::Save,
+                let request = match label.as_str() {
+                    SHOW => navigation::Request::Browse(offer, None),
+                    COPY => navigation::Request::Lines(offer, Destination::Copy),
+                    SAVE => navigation::Request::Lines(offer, Destination::Save),
                     _ => return Message::ControlIdle,
                 };
-                Message::History(Action::InPane(
-                    pane,
-                    HistoryAction::Preview(link, navigation::Request::Lines(offer, destination)),
-                ))
+                Message::History(Action::InPane(pane, HistoryAction::Preview(link, request)))
             }),
         ))
+}
+
+// Return the byte offset and contents of each logical line. A CRLF is one
+// break. Blank lines still count toward the source line numbers.
+pub(super) fn records(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut offset = 0;
+    text.split_inclusive(['\r', '\n']).filter_map(move |part| {
+        let start = offset;
+        offset += part.len();
+        if part == "\n" && start > 0 && text.as_bytes()[start - 1] == b'\r' {
+            return None;
+        }
+        Some((start, part.trim_end_matches(['\r', '\n'])))
+    })
 }
 
 // Each source line contributes at most once. Keep repeated identical records,
@@ -61,7 +78,7 @@ pub(super) fn collect(output: &str, query: &str, cancelled: impl Fn() -> bool) -
     let pattern = output_matcher(query)?;
     let mut text = String::new();
     let mut count = 0;
-    for (index, line) in output.split(['\r', '\n']).enumerate() {
+    for (index, (_, line)) in records(output).enumerate() {
         if index.is_multiple_of(1024) && cancelled() {
             return None;
         }

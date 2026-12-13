@@ -8,6 +8,7 @@ use w11term::terminal::Snapshot;
 use wezterm_term::CompletedCommand;
 
 mod assistance;
+mod browser;
 mod compare;
 mod matching_lines;
 pub(super) mod navigation;
@@ -33,6 +34,7 @@ pub(super) struct HistoryPage {
     show_search_help: bool,
     output_hit: Option<(CommandLink, Box<OutputHit>)>,
     output_page: Option<usize>,
+    browser: Option<Box<browser::Browser>>,
     stepping: Option<navigation::Step>,
     window_search: Option<Box<pane_picker::WindowHistoryReturn>>,
     status: CommandStatus,
@@ -191,6 +193,7 @@ pub enum Action {
 pub enum HistoryAction {
     Preview(CommandLink, navigation::Request),
     OutputPage(pages::Change),
+    Browse(browser::Action),
     Search(String),
     Fuzzy(bool),
     IncludeOutput(bool),
@@ -1022,6 +1025,7 @@ impl TerminalApp {
             show_search_help: false,
             output_hit: target.zip(output_hit),
             output_page: None,
+            browser: None,
             stepping: None,
             window_search: window_search.map(Box::new),
             status: CommandStatus::All,
@@ -1162,6 +1166,10 @@ impl TerminalApp {
             self.request_history_preview(id, Some(link), operation, ctx);
             return;
         }
+        if let HistoryAction::Browse(action) = action {
+            self.browse_output_matches(id, action, ctx);
+            return;
+        }
         if let HistoryAction::Compare(request) = action {
             self.history_compare(id, pane, request, ctx);
             return;
@@ -1206,12 +1214,14 @@ impl TerminalApp {
             page.output_hit = None;
             page.stepping = None;
             page.output_page = None;
+            page.browser = None;
         }
         let previous_selection = page.selected;
         match action {
             HistoryAction::Compare(_)
             | HistoryAction::Preview(..)
             | HistoryAction::OutputPage(..)
+            | HistoryAction::Browse(_)
             | HistoryAction::ReturnToWindowSearch
             | HistoryAction::ToggleSearchHelp => unreachable!(),
             HistoryAction::Search(query) => {
@@ -1418,6 +1428,7 @@ impl TerminalApp {
         }
         if page.selected != previous_selection {
             page.output_page = None;
+            page.browser = None;
         }
         if page
             .stepping
@@ -1754,6 +1765,29 @@ impl TerminalApp {
                 ),
                 earlier,
             ));
+        let (preview_key, body, paging) = if let Some(browser) = &page.browser
+            && selected.is_some_and(|entry| browser.matches(generation, entry))
+        {
+            browser.view(pane, page.stepping.is_some(), ctx)
+        } else {
+            let body = ScrollViewer::new().grid_row(1).content(
+                StackPanel::new().spacing(8.0).children((
+                    TextBlock::new()
+                        .font_size(18.0)
+                        .text(heading)
+                        .text_wrapping(TextWrapping::Wrap),
+                    timing,
+                    log_menu,
+                    directory,
+                    comparison,
+                    TextBlock::new()
+                        .text(preview)
+                        .is_text_selection_enabled(true)
+                        .text_wrapping(TextWrapping::Wrap),
+                )),
+            );
+            (preview_key, body, paging)
+        };
         Grid::new()
             .margin(16.0)
             .row_spacing(8.0)
@@ -1883,27 +1917,10 @@ impl TerminalApp {
                     .rows([GridLength::Auto, GridLength::STAR, GridLength::Auto])
                     .row_spacing(6.0)
                     .keyed_children([
-                    KeyedView::new("tools", StackPanel::new().spacing(4.0).children((tools, save, navigation))),
-                    KeyedView::new(
-                        preview_key,
-                        ScrollViewer::new().grid_row(1).content(
-                            StackPanel::new().spacing(8.0).children((
-                                TextBlock::new()
-                                    .font_size(18.0)
-                                    .text(heading)
-                                    .text_wrapping(TextWrapping::Wrap),
-                                timing,
-                                log_menu,
-                                directory,
-                                comparison,
-                                TextBlock::new()
-                                    .text(preview)
-                                    .is_text_selection_enabled(true)
-                                    .text_wrapping(TextWrapping::Wrap),
-                            )),
-                        ),
-                    ),
-                    KeyedView::new("paging", paging)]),
+                        KeyedView::new("tools", StackPanel::new().spacing(4.0).children((tools, save, navigation))),
+                        KeyedView::new(preview_key, body),
+                        KeyedView::new("paging", paging),
+                    ]),
             ))
     }
 }
@@ -1921,6 +1938,7 @@ mod tests {
             show_search_help: false,
             output_hit: None,
             output_page: None,
+            browser: None,
             stepping: None,
             window_search: None,
             status: CommandStatus::All,

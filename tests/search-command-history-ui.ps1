@@ -288,6 +288,30 @@ try {
     $null = Wait-Until 'per-pane history steps back to the first match' {
         (Get-NativeTextLabels) -like 'Output match 1 of 150 *'
     }
+    $lineText = 'progress details for finding the final line beyond the preview'
+    Invoke-NativeMenuAction 'Matching output options' 'Show matching output lines'
+    $null = Wait-Until 'matching records open on the selected page and omit later pages' {
+        (Find-Element ("Line 1" + $dot + $lineText) $button -Visible) -and
+            !(Find-Element ("Line 33" + $dot + $lineText) $button) -and
+            !(Find-Element 'Previous matching lines' $button).Current.IsEnabled
+    }
+    Click 'Last matching lines'
+    $targetLine = 'Line 129' + $dot + $lineText
+    $null = Wait-Until 'the last page starts at record 129' {
+        (Find-Element $targetLine $button -Visible) -and !(Find-Element 'Next matching lines' $button).Current.IsEnabled
+    }
+    Click $targetLine
+    $null = Wait-Until 'choosing the line moves directly to match 129' {
+        ((Get-NativeTextLabels) -like 'Output match 129 of 150 *') -and !(Find-Element 'Back to output' $button)
+    }
+    Invoke-NativeMenuAction 'Matching output options' 'Show matching output lines'
+    $null = Wait-Until 'reopening finds the page containing the selected line' { Find-Element $targetLine $button -Visible }
+    Click 'First matching lines'
+    $null = Wait-Until 'browse back to the first page' { Find-Element ("Line 1" + $dot + $lineText) $button -Visible }
+    Click 'Back to output'
+    $null = Wait-Until 'leaving the list without choosing another line preserves match 129' {
+        ((Get-NativeTextLabels) -like 'Output match 129 of 150 *') -and !(Find-Element 'Back to output' $button)
+    }
     Search $word
     $null = Wait-Until 'changing the query clears the old count' {
         (Get-NativeTextLabels) -like ('Output match' + $dot + '*appears only in this output*')

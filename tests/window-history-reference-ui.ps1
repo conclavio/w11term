@@ -99,6 +99,16 @@ try {
         (Read-ClipboardFixture) -ceq ('trace-key first' + [Environment]::NewLine + 'TRACE-KEY second') -and
             ((Get-NativeTextLabels) -like 'Output match 2 of 2 *')
     }
+    Invoke-NativeMenuAction 'Matching output options' 'Show matching output lines'
+    Click ('Line 1' + $dot + 'trace-key first')
+    $null = Wait-Until 'select the earlier match in the scoped search' {
+        (Get-NativeTextLabels) -like 'Output match 1 of 2 *'
+    }
+    Invoke-NativeMenuAction 'Matching output options' 'Show matching output lines'
+    Click ('Line 3' + $dot + 'TRACE-KEY second')
+    $null = Wait-Until 'the line number skips the long nonmatching line' {
+        (Get-NativeTextLabels) -like 'Output match 2 of 2 *'
+    }
     Press-Key 0x72
     $null = Wait-Until 'F3 inside the preview wraps to the start of the capture' {
         $labels = Get-NativeTextLabels

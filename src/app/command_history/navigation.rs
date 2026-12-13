@@ -71,10 +71,12 @@ pub(in crate::app) fn adjacent(
 pub enum Request {
     Step(bool),
     Lines(Box<matching_lines::Offer>, matching_lines::Destination),
+    Browse(Box<matching_lines::Offer>, Option<usize>),
 }
 
 pub enum PreviewResult {
     Moved(Option<OutputHit>),
+    Browser(Option<Box<browser::Browser>>),
     Lines(matching_lines::Destination, Option<matching_lines::Lines>),
     Busy,
 }
@@ -249,7 +251,7 @@ impl TerminalApp {
         let Some((query, from_window)) = page.output_query(&frame, link) else {
             return;
         };
-        if let Request::Lines(offer, _) = &operation
+        if let Request::Lines(offer, _) | Request::Browse(offer, _) = &operation
             && (offer.query != query || offer.range != current)
         {
             return;
@@ -279,6 +281,12 @@ impl TerminalApp {
                         destination,
                         output.and_then(|text| matching_lines::collect(text, &query, cancelled)),
                     ),
+                    Request::Browse(offer, page) => {
+                        PreviewResult::Browser(output.and_then(|text| {
+                            browser::scan(text, link, *offer, page, from_window, cancelled)
+                                .map(Box::new)
+                        }))
+                    }
                 })
             },
             rejected,
@@ -334,6 +342,15 @@ impl TerminalApp {
                 page.feedback = "Output search is busy. Try again.".into();
                 return;
             }
+            PreviewResult::Browser(browser) => {
+                if let Some(browser) = browser {
+                    page.browser = Some(browser);
+                    page.feedback.clear();
+                } else {
+                    page.feedback = "Matching lines unavailable. Try again.".into();
+                }
+                return;
+            }
             PreviewResult::Lines(destination, lines) => {
                 if self.tabs.active_id() == Some(id) && self.picker.is_none() {
                     self.deliver_history_lines(id, pane, link, destination, lines, ctx);
@@ -341,12 +358,24 @@ impl TerminalApp {
                 return;
             }
         };
-        if from_window && let Some(saved) = &mut page.window_search {
-            saved.remember_hit(pane, link, &hit);
+        page.jump_to_output_match(link, hit, from_window);
+    }
+}
+
+impl HistoryPage {
+    pub(super) fn jump_to_output_match(
+        &mut self,
+        link: CommandLink,
+        hit: OutputHit,
+        from_window: bool,
+    ) {
+        if from_window && let Some(saved) = &mut self.window_search {
+            saved.remember_hit(self.pane, link, &hit);
         }
-        page.output_hit = Some((link, Box::new(hit)));
-        page.output_page = None;
-        page.feedback.clear();
+        self.output_hit = Some((link, Box::new(hit)));
+        self.output_page = None;
+        self.browser = None;
+        self.feedback.clear();
     }
 }
 
