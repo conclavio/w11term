@@ -18,6 +18,7 @@ async fn native_openrouter_requires_an_explicit_review_and_never_submits_the_rep
     for i in 0..180 {
         if i == 90 {
             history.push_str("ssh-visible-issue redact-this-fixture\r\n");
+            history.push_str("safe-a\x1b[8msecret42\x1b[28msafe-b\r\n");
         } else {
             history.push_str(&format!("ssh-output-{i:03}\r\n"));
         }
@@ -226,6 +227,7 @@ fn serve(listener: TcpListener, directory: &Path) {
                 assert!(text.contains("ssh-visible-issue [redacted]"));
                 for excluded in [
                     "redact-this-fixture",
+                    "secret42",
                     "ssh-offscreen-archive",
                     "ssh-live-tail",
                     "neighbor-private-42",

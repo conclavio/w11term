@@ -7,7 +7,7 @@ use w11term::{
     diagnostic_text::approval_text_preview,
     openrouter::{self, Model, ModelCatalog, Preferences, Reply, Review, Task},
     ssh::TriageReport,
-    terminal::{Snapshot, viewport_text},
+    terminal::{Snapshot, export_viewport},
 };
 use zeroize::Zeroizing;
 
@@ -96,6 +96,7 @@ enum Evidence {
     Text(String),
     SyscallComparison { source: TabId, text: String },
     MissingSelection,
+    Selection(tokio::sync::oneshot::Receiver<Result<String, &'static str>>),
     Viewport(Arc<Snapshot>),
 }
 
@@ -106,8 +107,11 @@ impl Evidence {
             Self::MissingSelection => {
                 Err("Select terminal text or paste an excerpt into the preview.")
             }
+            Self::Selection(reply) => reply
+                .blocking_recv()
+                .map_err(|_| "The pane closed before reading the selection.")?,
             Self::Viewport(frame) => {
-                let text = viewport_text(&frame)
+                let text = export_viewport(&frame)
                     .map_err(|_| "The visible pane exceeds the text capture limit. Select an excerpt to explain.")?;
                 if text.is_empty() {
                     return Err("The visible pane contains no text.");
@@ -256,14 +260,14 @@ impl TerminalApp {
             _ => None,
         };
         page.evidence.clear();
-        let viewport = matches!(evidence, Evidence::Viewport(_));
+        let capture = matches!(evidence, Evidence::Viewport(_) | Evidence::Selection(_));
         let load_settings = !page.loaded;
-        if !viewport && !load_settings {
+        if !capture && !load_settings {
             page.set_evidence(evidence.read());
             return;
         }
-        let status = if viewport {
-            "Preparing visible pane text…"
+        let status = if capture {
+            "Preparing visible terminal text…"
         } else {
             "Loading local OpenRouter settings…"
         };
@@ -277,6 +281,22 @@ impl TerminalApp {
                 evidence: evidence.read(),
             })
         });
+    }
+
+    fn openrouter_selection(&self, origin: clipboard_paste::Origin) -> Option<Evidence> {
+        let tab = self.pane_paste_target(self.tabs.active_id()?, origin)?;
+        let frame = tab.session.frames.load();
+        // Use the visible-only export path, including its checks for changed history rows.
+        let target = self
+            .terminal_selection(tab, &frame)?
+            .comparison_target(&frame, true)?
+            .for_text_file();
+        let (reply, result) = tokio::sync::oneshot::channel();
+        tab.session
+            .input
+            .send(Command::CompareSelection(Box::new(target), reply))
+            .ok()?;
+        Some(Evidence::Selection(result))
     }
 
     pub(super) fn openrouter_viewport(&self) -> Option<(clipboard_paste::Origin, Arc<Snapshot>)> {
@@ -307,8 +327,8 @@ impl TerminalApp {
             Action::Show(task) => {
                 let evidence = if *task == Task::Explain {
                     self.paste_origin()
-                        .and_then(|origin| self.pane_selection_text(origin))
-                        .map_or(Evidence::MissingSelection, Evidence::Text)
+                        .and_then(|origin| self.openrouter_selection(origin))
+                        .unwrap_or(Evidence::MissingSelection)
                 } else {
                     Evidence::Text(String::new())
                 };

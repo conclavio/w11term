@@ -9,6 +9,7 @@ $preview = 'OpenRouter request preview'
 $draft = 'Draft a Bash command with OpenRouter'
 $providerKey = 'sk-or-v1-w11term-fixture'
 $explain = 'Explain visible pane with OpenRouter'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard-write'
 
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name' button" {
@@ -83,6 +84,24 @@ function Review-VisibleSshPane {
     $null = Wait-Until 'scrolling to the middle shows the earlier SSH text' {
         $range.GetVisibleRanges()[0].GetText(-1).Contains('ssh-visible-issue')
     }
+    $visible = $range.GetVisibleRanges()[0]
+    $start = $visible.FindText('safe-a',$false,$false)
+    $end = $visible.FindText('safe-b',$false,$false)
+    $right = [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End
+    $start.MoveEndpointByRange($right,$end,$right)
+    $start.Select()
+    $null = Wait-Until 'selection spans the concealed SSH output' {
+        $selected = $range.GetSelection()[0].GetText(-1)
+        $selected.StartsWith('safe-a') -and $selected.EndsWith('safe-b')
+    }
+    Run-Palette 'Explain selected text with OpenRouter' -Enter
+    $null = Wait-Until 'selection preview preserves spacing and omits concealed cells' {
+        $field = Find-Element $preview $edit
+        $field -and $field.Current.IsEnabled -and $field.GetCurrentPattern($value).Current.Value -ceq 'safe-a        safe-b'
+    }
+    Confirm-NoRequest 4
+    $null = Control @('focus-pane','--pane',"$ssh")
+    Wait-Focus $ssh
     Run-Palette $explain -Enter
     $seed = Wait-Until 'snapshot of the scrolled SSH pane is available to edit' {
         $field = Find-Element $preview $edit
@@ -91,8 +110,9 @@ function Review-VisibleSshPane {
             if ($text.Contains('ssh-visible-issue redact-this-fixture')) { $text }
         }
     }
-    foreach ($excluded in @('ssh-offscreen-archive','ssh-live-tail','neighbor-private-42')) {
-        if ($seed.Contains($excluded)) { throw "The preview included '$excluded' from outside the focused viewport" }
+    if (!$seed.Contains('safe-a        safe-b')) { throw 'The viewport lost the concealed cell spacing' }
+    foreach ($excluded in @('secret42','ssh-offscreen-archive','ssh-live-tail','neighbor-private-42')) {
+        if ($seed.Contains($excluded)) { throw "The preview included hidden or out-of-view text '$excluded'" }
     }
     Confirm-NoRequest 4
     $formatting = 'format=' + [char]0x200b + [char]::ConvertFromUtf32(0xe0061)
