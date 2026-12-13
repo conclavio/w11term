@@ -279,8 +279,25 @@ try {
     Wait-Focus $local
     if (@((Control @('list')).sessions).Count -ne $ids.Count) { throw 'Canceling the split created a pane' }
 
-    Press-Key 0x7e
-    Select-Search "$port FLTNRTH TEST@127.0.0.1" $north 'Search profiles to split right'
+    Press-Key 0x7c # F13 opens the ordinary tab launcher.
+    $field = Wait-PickerEditor 'Search profiles' 'a new tab before changing destination'
+    $routeQuery = '^fleet\ 01$ | fltnrth'
+    $field.GetCurrentPattern($value).SetValue($routeQuery)
+    Press-Key 0x71 # F2
+    $null = Wait-Until 'the first result is selected by default' {
+        (Find-Element "Profile details${dot}Fleet 01") -and (Find-Element $north $button -Visible)
+    }
+    Press-Key 40
+    $null = Wait-Until 'highlight the second SSH result' { Find-Element "Profile details${dot}Fleet North" }
+    Press-Key 0x76 # F7 cycles from tab to window.
+    $field = Wait-PickerEditor 'Search profiles for a new window' 'change destination from tab to window'
+    if ($field.GetCurrentPattern($value).Current.Value -cne $routeQuery) { throw 'F7 changed the profile query' }
+    Press-Key 0x76
+    $field = Wait-PickerEditor 'Search profiles to split right' 'change destination from window to split'
+    if ($field.GetCurrentPattern($value).Current.Value -cne $routeQuery -or
+        !(Find-Element "Profile details${dot}Fleet North")) { throw 'Changing destination lost the selected profile' }
+    if (@((Control @('list')).sessions).Count -ne $ids.Count) { throw 'Changing destination launched a session' }
+    Press-Key 13
     $right = Wait-Until 'SSH opens on the PowerShell tab' {
         ((Control @('list')).sessions | Where-Object {
             $_.label -ceq 'Fleet North' -and $_.active -and $_.tab_id -eq $tabId
@@ -301,7 +318,18 @@ try {
     $null = Wait-Until 'cancel the lower split' { !(Find-Element 'Search profiles to split below' $edit) }
     Wait-Focus $right
     Press-Key 0x7f
-    Select-Search "^palette 'local' !fleet" "Palette PowerShell${dot}Local" 'Search profiles to split below'
+    $field = Wait-PickerEditor 'Search profiles to split below' 'the lower split shortcut'
+    $localQuery = "^palette 'local' !fleet"
+    $field.GetCurrentPattern($value).SetValue($localQuery)
+    $null = Wait-Until 'select the local result for a lower split' {
+        Find-Element "Palette PowerShell${dot}Local" $button -Visible
+    }
+    Select-NativeComboItem 'Open profile in' 'New tab' -Close
+    $null = Wait-PickerEditor 'Search profiles' 'choose a tab from the destination menu'
+    Select-NativeComboItem 'Open profile in' 'Split below' -Close
+    $field = Wait-PickerEditor 'Search profiles to split below' 'return to the lower split from the menu'
+    if ($field.GetCurrentPattern($value).Current.Value -cne $localQuery) { throw 'The destination menu lost the local query' }
+    Press-Key 13
     $below = Wait-Until 'another PowerShell opens below the SSH pane on the same tab' {
         ((Control @('list')).sessions | Where-Object {
             $_.label -ceq 'Palette PowerShell' -and $_.active -and $_.tab_id -eq $tabId -and $_.id -ne $local

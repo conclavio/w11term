@@ -11,6 +11,7 @@ mod here;
 pub(super) use here::{Here, PaneFilter};
 mod open_panes;
 mod open_tabs;
+mod profile_destination;
 mod profile_test;
 mod recent_addresses;
 mod running_commands;

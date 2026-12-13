@@ -1740,6 +1740,11 @@ pub enum Message {
     PaletteTogglePin(Arc<()>),
     PickerProfilePin(Arc<()>, command_palette::CommandId, bool),
     PickerTestProfile(Arc<()>, command_palette::CommandId),
+    PickerDestination(
+        Arc<()>,
+        command_palette::ProfileDestination,
+        command_palette::ProfileDestination,
+    ),
     ToggleSftpPin(Arc<()>, command_palette::CommandId),
     PaletteAvailable(Arc<()>, bool),
     PickerQuery(String),
@@ -6835,6 +6840,9 @@ impl Component for TerminalApp {
             Message::PickerTestProfile(launch, id) => {
                 self.test_picker_profile(Some((&launch, &id)), context)
             }
+            Message::PickerDestination(launch, from, to) => {
+                self.change_profile_destination(Some((&launch, from, to)), context)
+            }
             Message::PickerProfilePin(launch, id, pinned) => {
                 self.toggle_picker_profile_pin(Some((&launch, &id, pinned)), context)
             }
@@ -8298,6 +8306,9 @@ impl Component for TerminalApp {
                 Shortcut::PickerProfileDetails => self.toggle_profile_details(context),
                 Shortcut::PickerTestProfile => self.test_picker_profile(None, context),
                 Shortcut::PickerProfilePin => self.toggle_picker_profile_pin(None, context),
+                Shortcut::PickerCycleProfileDestination => {
+                    self.change_profile_destination(None, context)
+                }
                 Shortcut::PickerPinAction => self.toggle_palette_pin(None, context),
                 Shortcut::PickerReopenSeparately => {
                     if let Some(item) = self.picker.as_ref().and_then(|p| p.selected_closed_item())

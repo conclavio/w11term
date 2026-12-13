@@ -2505,7 +2505,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::Profiles(_) => (
             "Profile search syntax",
             [
-                "F2 shows details. F4 finds open panes. F5 tests SSH sign-in. F6 toggles a New Tab pin. Ctrl+Shift+C copies the SSH address. Ctrl+Enter edits.",
+                "F2 shows details. F4 finds open panes. F5 tests SSH. F6 toggles a pin. F7 changes where to open. Ctrl+Shift+C copies the address. Ctrl+Enter edits.",
                 "Try is:open, is:multiple, is:pinned, is:startup, type:ssh, type:local, has:jump or color:blue.",
                 "Try auth:key, auth:agent, auth:certificate, auth:password, auth:vault, auth:interactive or auth:none.",
                 "Try host:example.org user:ops port:22 via:gateway. Use host:^example.org$ for an exact hostname.",
@@ -2893,6 +2893,8 @@ pub(super) fn page_layout<'a>(
         if narrow_history { 340.0 } else { 268.0 }
     } else if mode == Search::RunningCommands {
         running.map_or(332.0, pane_picker::Picker::running_controls_height)
+    } else if mode.stacks_profile_destination(app.width) {
+        194.0
     } else if mode.fuzzy_search_label().is_some() {
         192.0
     } else if matches!(
@@ -3205,7 +3207,9 @@ pub(super) fn view(
                     Search::TitleBar => "Search tab width, placement, numbers or title bar tools",
                     Search::TabPosition(_) => "Tab number, title, first or last",
                     Search::Profiles(
-                        ProfileDestination::Tab | ProfileDestination::Split { .. },
+                        ProfileDestination::Tab
+                        | ProfileDestination::Window
+                        | ProfileDestination::Split { .. },
                     ) => login_hint
                         .as_deref()
                         .unwrap_or("Search by profile name or SSH address"),
@@ -3280,6 +3284,11 @@ pub(super) fn view(
                     }),
                 ),
         ));
+    let search = if let Some(picker) = &app.picker {
+        picker.with_profile_destination(search, app, ctx)
+    } else {
+        search
+    };
     let pattern = match mode {
         Search::Window | Search::TitleBar | Search::TabPosition(_) | Search::SavedCommands(_) => {
             Some(query::Query::new(query))
