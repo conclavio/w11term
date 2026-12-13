@@ -118,6 +118,21 @@ try {
     Press-Key 13
     $next = ($initial % 3) + 1
     $null = Wait-Status "^$next / 3$"
+    $button = [System.Windows.Automation.ControlType]::Button
+    Invoke-Button (Wait-Until 'open the match list from the Find count' { Find-Element "$next / 3" $button })
+    $list = Wait-PickerEditor 'Find in all panes' 'list Find matches in just the SSH split'
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    if ($list.GetCurrentPattern($value).Current.Value -cne $query) { throw 'Lost the focused regex' }
+    $null = Wait-Until 'three wrapped matches in the SSH pane' {
+        $rows = @(Get-PickerRows '^Pane [0-9]+ ')
+        $rows.Count -eq 3 -and !(($rows | Where-Object { $_ -notlike "Pane $remote *" }))
+    }
+    $list.GetCurrentPattern($value).SetValue('^PS ')
+    $null = Wait-Until 'the PowerShell prompt in the other split is excluded' { Find-Element 'No matching panes' }
+    Press-Key 27
+    $null = Wait-PickerEditor 'Find in scrollback' 'return to the original Find match'
+    $null = Wait-Status "^$next / 3$"
+    Wait-Focus $remote
     Press-Key 0x70 # rebound Find previous
     $null = Wait-Status "^$initial / 3$"
     Press-Key 0x71 # rebound Find next

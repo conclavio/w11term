@@ -324,6 +324,7 @@ pub enum Shortcut {
     FindNext,
     FindMark,
     FindCopy,
+    FindList,
     FindPrevious,
     FindHistory { older: bool },
     FindClose,
@@ -2432,6 +2433,7 @@ impl State {
                 match (vk, mods) {
                     (0x0d, KeyModifiers::NONE) => Some(Shortcut::FindNext),
                     (0x0d, KeyModifiers::SHIFT) => Some(Shortcut::FindPrevious),
+                    (0x0d, KeyModifiers::CTRL) => Some(Shortcut::FindList),
                     (0x1b, KeyModifiers::NONE) => Some(Shortcut::FindClose),
                     (0x43, mods)
                         if mods == (KeyModifiers::CTRL | KeyModifiers::SHIFT) && !right_alt =>
@@ -2492,6 +2494,7 @@ impl State {
                     Shortcut::Find
                         | Shortcut::FindMark
                         | Shortcut::FindCopy
+                        | Shortcut::FindList
                         | Shortcut::FindNext
                         | Shortcut::FindPrevious
                         | Shortcut::FindHistory { .. }
@@ -3304,6 +3307,35 @@ mod tests {
         let mut original = RestoreKeys([0; 256]);
         unsafe { GetKeyboardState(&mut original.0).unwrap() };
         original
+    }
+
+    #[test]
+    fn ctrl_enter_lists_find_matches_once_and_does_not_submit_to_the_shell() {
+        let _scope = WindowScope::default().enter();
+        let _keys = preserve_keyboard_state();
+        let pane = Session::start(Source::Demo);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            target: Some(Target {
+                sender,
+                frames: pane.frames.clone(),
+            }),
+            search: true,
+            find_field_focused: true,
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        let mut keys = [0; 256];
+        keys[VK_CONTROL.0 as usize] = 0x80;
+        unsafe { SetKeyboardState(&keys).unwrap() };
+        let enter = |msg, repeat| find_key(msg, 0x0d, 0x1c, repeat);
+        assert!(state.handle(&enter(WM_KEYDOWN, false)));
+        state.picker = Some(PickerStage::TextSearch);
+        assert!(state.handle(&enter(WM_KEYDOWN, true)));
+        assert!(state.handle(&enter(WM_KEYUP, false)));
+        assert_eq!(*actions.borrow(), [Shortcut::FindList]);
+        assert!(input.try_recv().is_err());
     }
 
     #[test]

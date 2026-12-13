@@ -93,7 +93,7 @@ function Wait-SshMatches([int]$First, [int]$Total) {
             !(($rows | Where-Object { $_ -notlike "Pane $remote *" }))) { $rows.Count }
     }
 }
-function Copy-PreviewMatch([string]$Expected, [string]$Pattern) {
+function Copy-PreviewMatch([string]$Expected, [string]$Pattern, [int]$ExpectedPane = $local) {
     Invoke-Button (Wait-Until 'the complete occurrence is copyable' {
         $button = Find-Element 'Copy pane search match' $buttonType -Visible
         if ($button -and $button.Current.IsEnabled) { $button }
@@ -109,7 +109,7 @@ function Copy-PreviewMatch([string]$Expected, [string]$Pattern) {
         throw "Expected only the original spelling of '$Expected' on the clipboard"
     }
     Assert-Query (Find-Edit 'Find in all panes') $Pattern
-    Wait-Focus $local
+    Wait-Focus $ExpectedPane
 }
 function Type-Terminal([string]$Text) {
     foreach ($c in $Text.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
@@ -276,6 +276,16 @@ try {
     Press-Key 13
     Wait-Focus $remote
     Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Wait-LocalStatus '2 / 2'
+    Invoke-Button (Find-Element '2 / 2' $buttonType -Visible)
+    Assert-Query (Find-Edit 'Find in all panes') $regex
+    $null = Wait-SshMatches 1 2
+    Copy-PreviewMatch 'FLEET.TARGET south' $regex $remote
+    Press-Key 38
+    Press-Key 13
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Wait-LocalStatus '1 / 2'
+    Press-Key 13
     Wait-LocalStatus '2 / 2'
     [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before local copy')
     Invoke-Button (Wait-Until 'copy the chosen regex hit in focused Find' {

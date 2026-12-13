@@ -2597,6 +2597,10 @@ impl TerminalApp {
         let wrap_status = width < 590.0 * scale;
         let origin = self.paste_origin();
         let status = tab.find.status(frame.search.as_ref());
+        let list_matches = frame
+            .search
+            .as_ref()
+            .is_some_and(|result| tab.find.matches(result) && result.total > 1);
         let watch = tab.session.events.match_watch();
         let armed = watch.is_some_and(|watch| watch.armed());
         let watch_name = if armed {
@@ -2725,14 +2729,38 @@ impl TerminalApp {
                                         Message::FindOption(id, FindOption::WholeWord, v)
                                     }))
                                     .content("Whole word"),
-                                TextBlock::new()
-                                    .grid_row(i32::from(wrap_status) + i32::from(wrap_flags))
-                                    .grid_column(if wrap_status { 0 } else { 3 })
-                                    .grid_column_span(if wrap_status { 5 } else { 1 })
-                                    .vertical_alignment(VerticalAlignment::Center)
-                                    .automation_id("find-status")
-                                    .text(status)
-                                    .text_wrapping(TextWrapping::Wrap),
+                                if list_matches {
+                                    Button::new()
+                                        .style(ButtonStyle::Subtle)
+                                        .padding(Thickness::new(5.0, 0.0, 5.0, 0.0))
+                                        .grid_row(i32::from(wrap_status) + i32::from(wrap_flags))
+                                        .grid_column(if wrap_status { 0 } else { 3 })
+                                        .grid_column_span(if wrap_status { 5 } else { 1 })
+                                        .horizontal_alignment(HorizontalAlignment::Left)
+                                        .automation_id("find-status")
+                                        .automation_name(status.clone())
+                                        .on_click(context.callback(move |_| {
+                                            Message::PaneFind(origin, Shortcut::FindList)
+                                        }))
+                                        .content(
+                                            TextBlock::new()
+                                                .text(status)
+                                                .text_wrapping(TextWrapping::Wrap),
+                                        )
+                                        .tooltip_with(title_tools::below(
+                                            "List matches in this pane · Ctrl+Enter",
+                                        ))
+                                } else {
+                                    TextBlock::new()
+                                        .grid_row(i32::from(wrap_status) + i32::from(wrap_flags))
+                                        .grid_column(if wrap_status { 0 } else { 3 })
+                                        .grid_column_span(if wrap_status { 5 } else { 1 })
+                                        .vertical_alignment(VerticalAlignment::Center)
+                                        .automation_id("find-status")
+                                        .text(status)
+                                        .text_wrapping(TextWrapping::Wrap)
+                                        .into()
+                                },
                                 StackPanel::new()
                                     .grid_column(if wrap_flags { 1 } else { 4 })
                                     .grid_column_span(if wrap_flags { 4 } else { 1 })
@@ -6085,6 +6113,7 @@ impl Component for TerminalApp {
                 Shortcut::Find
                 | Shortcut::FindMark
                 | Shortcut::FindCopy
+                | Shortcut::FindList
                 | Shortcut::FindNext
                 | Shortcut::FindPrevious
                 | Shortcut::FindHistory { .. }
@@ -8596,6 +8625,7 @@ impl Component for TerminalApp {
                 Shortcut::Find => self.find(false, None, context),
                 Shortcut::FindMark => self.bookmark_find(None, context),
                 Shortcut::FindCopy => self.copy_find_match(None, context),
+                Shortcut::FindList => self.open_find_list(context),
                 Shortcut::FindNext => self.find(false, Some(1), context),
                 Shortcut::FindPrevious => self.find(false, Some(-1), context),
                 Shortcut::FindHistory { older } => {

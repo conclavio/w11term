@@ -24,15 +24,17 @@ pub enum Scope {
     All,
     Window,
     Tab,
+    Pane,
     Login,
     Profile,
     Folder,
 }
 
-const SCOPES: [(Scope, &str); 6] = [
+const SCOPES: [(Scope, &str); 7] = [
     (Scope::All, "All windows"),
     (Scope::Window, "This window"),
     (Scope::Tab, "This tab"),
+    (Scope::Pane, "This pane"),
     (Scope::Login, "This SSH login"),
     (Scope::Profile, "This profile"),
     (Scope::Folder, "This folder"),
@@ -42,11 +44,15 @@ impl Scope {
     fn options(self, app: &TerminalApp) -> Vec<(Scope, &'static str)> {
         let tab = app.tabs.active();
         let ssh = matches!(tab.map(|t| &t.page), Some(Page::Terminal(t)) if matches!(t.source, Source::Ssh(_)));
-        self.available(
+        let mut choices = self.available(
             ssh,
             tab.and_then(AppTab::profile_name).is_some(),
             tab.is_some_and(here::FolderPanes::available),
-        )
+        );
+        if self != Self::Pane && app.paste_origin().is_none() {
+            choices.retain(|(scope, _)| *scope != Self::Pane);
+        }
+        choices
     }
 
     fn available(self, ssh: bool, named: bool, folder: bool) -> Vec<(Scope, &'static str)> {
@@ -87,6 +93,7 @@ enum SearchRange {
     All,
     Window,
     Tab(TabId),
+    Pane(clipboard_paste::Origin),
     Folder(Arc<here::FolderPanes>),
     Profile {
         name: String,
@@ -110,6 +117,7 @@ impl SearchRange {
             Self::All => true,
             Self::Window => local,
             Self::Tab(active) => local && group == *active,
+            Self::Pane(origin) => local && group == origin.group && pane == origin.pane,
             Self::Profile { name, endpoint } => {
                 profile == Some((name.as_str(), endpoint.as_deref()))
             }
@@ -119,6 +127,7 @@ impl SearchRange {
 
     fn still_in_scope(&self, pane: u64) -> bool {
         match self {
+            Self::Pane(origin) => pane == origin.pane,
             Self::Login { origin, members } => {
                 let login = members.borrow();
                 members.has_changed().is_ok()
@@ -396,6 +405,8 @@ pub(super) struct Results {
     instance: u64,
     epoch: u64,
     scope: Scope,
+    pane_origin: Option<clipboard_paste::Origin>,
+    initial_match: Option<usize>,
     range: Option<SearchRange>,
     pub(super) seeded: bool,
     pub(super) rows: Vec<Row>,
@@ -417,6 +428,8 @@ impl Default for Results {
             instance,
             epoch: instance,
             scope: Scope::default(),
+            pane_origin: None,
+            initial_match: None,
             range: None,
             seeded: false,
             rows: vec![],
@@ -497,7 +510,7 @@ impl Results {
             .list
             .as_ref()
             .filter(|_| !self.revealing)
-            .map(MatchList::status);
+            .map(|list| list.status(self.scope == Scope::Pane));
         let status = current.as_ref().unwrap_or(&self.status);
         match self.copy_notice {
             Some(notice) => format!("{notice} · {status}"),
@@ -547,7 +560,9 @@ impl Picker {
         let instance = self.text.instance;
         let selected = self.text_selection();
         let listing = self.text.list.is_some();
-        let list_name = if listing {
+        let list_name = if listing && self.text.scope == Scope::Pane {
+            "Close match list"
+        } else if listing {
             "Back to matching panes"
         } else {
             "List matches in this pane"
@@ -992,6 +1007,7 @@ impl TerminalApp {
         picker.text.range = None;
         picker.text.seeded = false;
         picker.text.rows.clear();
+        picker.text.initial_match = None;
         picker.text.refresh_pane = refresh_pane;
         picker.selected = 0;
         // Preserve the overflow indication, including when the boundary splits a UTF-8 scalar.
@@ -1022,6 +1038,7 @@ impl TerminalApp {
         action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        let origin = self.paste_origin();
         let Some(picker) = self.picker.as_mut().filter(|p| p.mode == Mode::Text) else {
             return;
         };
@@ -1047,6 +1064,20 @@ impl TerminalApp {
         if !current {
             return;
         }
+        // Keep edits, refreshes and delayed results scoped to the same split
+        // and login that opened the list, even if the connection is replaced.
+        if picker.text.scope == Scope::Pane
+            && (origin.is_none() || origin != picker.text.pane_origin)
+            && !matches!(
+                action,
+                Action::Close(_) | Action::Scope(..) | Action::Revealed(..)
+            )
+        {
+            picker.text.cancel();
+            picker.text.rows.clear();
+            picker.text.status = "Original pane unavailable. Close search or change scope.".into();
+            return;
+        }
         match action {
             Action::Close(_) => self.close_picker(ctx),
             Action::ToggleList(_, pane, index) => self.toggle_match_list(Some((pane, index)), ctx),
@@ -1070,6 +1101,7 @@ impl TerminalApp {
             Action::Scope(_, scope) => {
                 if !picker.text.revealing && scope != picker.text.scope {
                     picker.text.scope = scope;
+                    picker.text.pane_origin = origin;
                     let query = picker.query.clone();
                     self.edit_text_query(query, ctx);
                     self.focus_picker_input(0, ctx);
@@ -1110,6 +1142,12 @@ impl TerminalApp {
                 let range = match picker.text.scope {
                     Scope::All => SearchRange::All,
                     Scope::Window => SearchRange::Window,
+                    Scope::Pane => {
+                        let Some(origin) = picker.text.pane_origin else {
+                            return;
+                        };
+                        SearchRange::Pane(origin)
+                    }
                     Scope::Folder => {
                         let Some(panes) = here::FolderPanes::capture(self) else {
                             self.picker.as_mut().unwrap().text.status =
@@ -1217,6 +1255,20 @@ impl TerminalApp {
                     report.closed += count - report.rows.len();
                 }
                 picker.selected = picker.text.set_report(report);
+                if picker.text.scope == Scope::Pane
+                    && let Some(row) = picker.text.rows.first()
+                    && row.total > 1
+                {
+                    let index = picker
+                        .text
+                        .initial_match
+                        .take()
+                        .unwrap_or(0)
+                        .min(row.total - 1);
+                    picker.text.list = Some(MatchList::default());
+                    self.preview_text_at(index, ctx);
+                    return;
+                }
                 self.announce_text_selection();
             }
             Action::Invalid(_, error) => {
@@ -1487,6 +1539,11 @@ impl TerminalApp {
         local: bool,
     ) -> Option<(TabId, &LiveTab)> {
         let (id, live) = self.search_target(pane)?;
+        if let SearchRange::Pane(expected) = range
+            && self.paste_origin() != Some(*expected)
+        {
+            return None;
+        }
         // Splits can move and profiles can be renamed while a result is on screen.
         let key = live_profile_key(live);
         range
@@ -1616,16 +1673,30 @@ mod tests {
     }
 
     #[test]
+    fn pane_scope_excludes_siblings_other_tabs_and_other_windows() {
+        let range = SearchRange::Pane(clipboard_paste::Origin {
+            pane: 7,
+            group: 4,
+            connection: 1,
+        });
+        assert!(range.includes(7, true, 4, None));
+        assert!(!range.includes(8, true, 4, None));
+        assert!(!range.includes(7, true, 5, None));
+        assert!(!range.includes(7, false, 4, None));
+        assert!(!range.still_in_scope(8));
+    }
+
+    #[test]
     fn search_scope_order_tracks_the_active_source_and_keeps_the_selected_scope() {
-        assert_eq!(Scope::All.available(false, false, false), SCOPES[..3]);
-        assert_eq!(Scope::All.available(true, false, false), SCOPES[..4]);
-        assert_eq!(Scope::All.available(true, true, false), SCOPES[..5]);
+        assert_eq!(Scope::All.available(false, false, false), SCOPES[..4]);
+        assert_eq!(Scope::All.available(true, false, false), SCOPES[..5]);
+        assert_eq!(Scope::All.available(true, true, false), SCOPES[..6]);
         assert_eq!(Scope::All.available(true, true, true), SCOPES);
         let local = Scope::All.available(false, true, false);
-        assert_eq!(Scope::Profile.index(&local), 3);
+        assert_eq!(Scope::Profile.index(&local), 4);
         assert_eq!(Scope::Profile.available(false, false, false), local);
         let reported = Scope::All.available(false, false, true);
-        assert_eq!(Scope::Folder.index(&reported), 3);
+        assert_eq!(Scope::Folder.index(&reported), 4);
         assert_eq!(Scope::Folder.available(false, false, false), reported);
     }
 

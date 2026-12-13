@@ -38,13 +38,18 @@ impl MatchList {
         self.select(index)
     }
 
-    pub(super) fn status(&self) -> String {
+    pub(super) fn status(&self, focused: bool) -> String {
         let Some(row) = self.rows.get(self.selected) else {
             return "Loading matches…".into();
         };
         let more = if row.truncated { "+" } else { "" };
+        let back = if focused {
+            "closes the list"
+        } else {
+            "returns to panes"
+        };
         format!(
-            "Pane {} · {}{more} matches · Esc returns to panes",
+            "Pane {} · {}{more} matches · Esc {back}",
             row.pane, row.total
         )
     }
@@ -91,6 +96,46 @@ impl Picker {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn open_find_list(&mut self, ctx: &ComponentContext<Self>) {
+        if self.picker.is_some() {
+            return;
+        }
+        let Some(origin) = self.paste_origin() else {
+            return;
+        };
+        let Some(AppTab {
+            page: Page::Terminal(tab),
+            ..
+        }) = self.tabs.active()
+        else {
+            return;
+        };
+        if !tab.find.open || !tab.find_available() || tab.find.query.is_empty() {
+            return;
+        }
+        let query = tab.find.query.clone();
+        let options = tab.find.options();
+        let selected = tab
+            .session
+            .frames
+            .load()
+            .search
+            .as_ref()
+            .filter(|result| tab.find.matches(result))
+            .and_then(|result| result.selected);
+        self.start_picker(Mode::Text, ctx);
+        let Some(picker) = self.picker.as_mut() else {
+            return;
+        };
+        picker.text.scope = Scope::Pane;
+        picker.text.pane_origin = Some(origin);
+        picker.text.options = options;
+        self.edit_text_query(query, ctx);
+        let state = &mut self.picker.as_mut().unwrap().text;
+        state.initial_match = selected;
+        state.seeded = true;
+    }
+
     pub(in crate::app) fn toggle_match_list(
         &mut self,
         offered: Option<(u64, usize)>,
@@ -104,7 +149,7 @@ impl TerminalApp {
             return;
         };
         if picker.text.list.is_some() {
-            self.return_from_match_list(ctx);
+            self.cancel_picker(ctx);
             return;
         }
         let Some(row) = picker.text.rows.get(picker.selected) else {
@@ -126,11 +171,12 @@ impl TerminalApp {
         &mut self,
         ctx: &ComponentContext<Self>,
     ) -> bool {
-        let Some(picker) = self
-            .picker
-            .as_mut()
-            .filter(|p| p.mode == Mode::Text && p.text.list.is_some() && !p.text.revealing)
-        else {
+        let Some(picker) = self.picker.as_mut().filter(|p| {
+            p.mode == Mode::Text
+                && p.text.scope != Scope::Pane
+                && p.text.list.is_some()
+                && !p.text.revealing
+        }) else {
             return false;
         };
         picker.text.cancel();
