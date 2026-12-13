@@ -164,6 +164,7 @@ try {
 
     # Open through the caret while ordinary Find owns focus.
     Invoke-Button (Wait-Until 'caret menu' { Find-Element 'Tab menu' $buttonType })
+    Expand-TabCategory 'Find'
     Invoke-Button (Wait-Until 'Find in all panes menu action' { Find-Element ($globalAction + '    F6') })
     $all = Find-Edit 'Find in all panes'
     Assert-Query $all 'local-prior-anchor'

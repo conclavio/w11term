@@ -504,7 +504,7 @@ try {
     Run-Palette 'Enable read-only pane input'
     $null = Wait-Until 'the source pane is read-only' { (Sessions | Where-Object id -eq $remote).read_only }
     Select-NativeTerminalText $endpoint $invalid
-    Invoke-NativeMenuAction 'Tab menu' $selectionAction
+    Invoke-NativeMenuAction 'Tab menu' $selectionAction -Submenu 'SSH & profiles'
     Click ('Select one SSH address with a username. Use an ssh:// address  ' + [char]0xb7 + '  Dismiss')
     Wait-Focus $remote
     Select-NativeTerminalText $endpoint $selected

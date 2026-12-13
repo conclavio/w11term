@@ -260,6 +260,7 @@ public static class WslFixture {
     Click 'Close pane    Ctrl+Alt+Shift+W' $menu
     $null = Wait-Until 'the directory split closes alone' { !(Sessions | Where-Object id -eq $child.id) }
     Click 'Tab menu'
+    Expand-TabCategory 'Tabs'
     Click 'Reopen last closed pane' $menu
     $reopened = Wait-Until 'fresh WSL pane at the same layout position' {
         Sessions | Where-Object { $_.active -and $_.id -ne $right.id -and $_.label -ceq $rightLabel -and $_.tab_id -eq $right.tab_id }

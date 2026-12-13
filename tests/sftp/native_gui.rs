@@ -571,6 +571,10 @@ async fn native_ssh_health_returns_to_the_completed_service_inventory() {
             concat!(
                 "w11term-systemd-services-v1\nloaded\n",
                 "overlay-worker.service loaded active running Overlay worker\n",
+                "z-restarted.service loaded active running Restarted worker\n",
+                "a-once.service loaded active exited One shot\n",
+                "bad.service loaded failed failed Broken worker\n",
+                "starts\noverlay-worker.service 100\nz-restarted.service 200\nbad.service 300\n",
                 "installed\noverlay-worker.service enabled enabled\nend\n",
             ),
         ),

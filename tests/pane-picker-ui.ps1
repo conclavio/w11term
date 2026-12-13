@@ -98,6 +98,7 @@ try {
     Wait-Focus $left
 
     Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' })
+    Expand-TabCategory 'Terminal'
     Invoke-Button (Wait-Until 'inspector menu item' { Find-Element 'Terminal inspector: Off' })
     $null = Wait-Until 'initial primary screen' { Find-Element 'Screen   Primary' }
     $paste = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$([char]27)[?2004h"))

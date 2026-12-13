@@ -37,7 +37,7 @@ try {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $original = Wait-Until 'original SSH pane' { ((Control @('list')).sessions | Where-Object label -eq 'palette-ssh').id }
     $first = Wait-Transport $original "$original"
-    Invoke-NativeMenuAction 'Tab menu' 'Terminal inspector: Off'
+    Invoke-NativeMenuAction 'Tab menu' 'Terminal inspector: Off' -Submenu 'Terminal'
     $null = Wait-Until 'the inspector shows the original transport and its sole member' {
         (Find-Element "SSH transport   #$($first.id)") -and (Find-Element 'Other panes   None')
     }

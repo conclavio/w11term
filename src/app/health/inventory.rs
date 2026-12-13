@@ -539,6 +539,8 @@ pub enum Action {
     OpenContainerRestartPolicy(Arc<()>),
     EditContainerRestartPolicy(Arc<()>, container_restart::Edit),
     ServiceListing(Arc<()>, bool),
+    ServiceStatus(Arc<()>, ServiceStatus),
+    ServiceOrder(Arc<()>, ServiceOrder),
     HostJournal(Arc<()>, HostJournal),
     OpenTimers(Arc<()>),
     OpenServiceTimers(Arc<()>),
@@ -601,7 +603,45 @@ pub enum Data {
     ImageConsumers(Box<DockerImageConsumers>),
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum ServiceStatus {
+    #[default]
+    All,
+    Running,
+    Active,
+    Failed,
+    Inactive,
+    NotLoaded,
+    Other,
+}
+
+impl ServiceStatus {
+    const FILTERS: [Self; 7] = [
+        Self::All,
+        Self::Running,
+        Self::Active,
+        Self::Failed,
+        Self::Inactive,
+        Self::NotLoaded,
+        Self::Other,
+    ];
+
+    fn includes(self, state: Self) -> bool {
+        self == Self::All || self == state || (self == Self::Active && state == Self::Running)
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum ServiceOrder {
+    #[default]
+    Failures,
+    Recent,
+    Name,
+}
+
 pub struct Row {
+    service_status: ServiceStatus,
+    started_us: Option<u64>,
     target: InventoryTarget,
     name: String,
     status: String,
@@ -830,6 +870,19 @@ impl Request {
 
 impl From<Service> for Row {
     fn from(service: Service) -> Self {
+        let started_us = service.runtime.as_ref().and_then(|s| s.started_us);
+        let service_status = match service
+            .runtime
+            .as_ref()
+            .map(|s| (s.active.as_str(), s.sub.as_str()))
+        {
+            Some(("active", "running")) => ServiceStatus::Running,
+            Some(("active", _)) => ServiceStatus::Active,
+            Some(("inactive", _)) => ServiceStatus::Inactive,
+            Some(("failed", _)) => ServiceStatus::Failed,
+            None => ServiceStatus::NotLoaded,
+            _ => ServiceStatus::Other,
+        };
         let (mut status, description) = service.runtime.map_or_else(
             || ("Not loaded".into(), String::new()),
             |state| {
@@ -844,6 +897,8 @@ impl From<Service> for Row {
             status.push_str(&installed);
         }
         Self {
+            service_status,
+            started_us,
             name: service.unit.name().into(),
             target: InventoryTarget::Service(service.unit),
             status,
@@ -868,6 +923,8 @@ impl From<Container> for Row {
                 needs_attention,
             });
         Self {
+            service_status: ServiceStatus::default(),
+            started_us: None,
             name: container.name,
             target: InventoryTarget::Container(container.id),
             status,
@@ -888,6 +945,8 @@ struct JournalScan {
 }
 
 pub(super) struct Browser {
+    service_status: ServiceStatus,
+    service_order: ServiceOrder,
     kind: Kind,
     visit: Arc<()>,
     query: String,
@@ -1053,6 +1112,8 @@ impl Browser {
 
     pub(super) fn new(kind: Kind) -> Self {
         Self {
+            service_status: ServiceStatus::default(),
+            service_order: ServiceOrder::default(),
             kind,
             visit: Arc::new(()),
             query: String::new(),
@@ -1274,6 +1335,7 @@ impl Browser {
     }
 
     fn update_matches(&mut self) {
+        let current = self.kind == Kind::Systemd && !self.lists_journal_services();
         let terms: Vec<_> = self
             .query
             .split_whitespace()
@@ -1284,8 +1346,20 @@ impl Browser {
             .iter()
             .enumerate()
             .filter(|(_, row)| self.includes_row(row) && row.matches_terms(&terms))
+            .filter(|(_, row)| !current || self.service_status.includes(row.service_status))
             .map(|(index, _)| index)
             .collect();
+        if current && self.service_order != ServiceOrder::Failures {
+            self.matches.sort_unstable_by_key(|&index| {
+                let row = &self.rows[index];
+                let stamp = if self.service_order == ServiceOrder::Recent {
+                    row.started_us
+                } else {
+                    None
+                };
+                (std::cmp::Reverse(stamp), row.name.as_str())
+            });
+        }
         self.page = self.page.min(self.matches.len().saturating_sub(1) / PAGE);
     }
 
@@ -1510,6 +1584,21 @@ impl Browser {
         } else {
             self.log_labels().refresh
         }
+    }
+
+    pub(super) fn section(&self) -> Option<Section> {
+        (self.listing()
+            && !self.direct
+            && self.start_range.is_none()
+            && self.inspection.is_none()
+            && self.timers.is_none()
+            && self.compose_projects.is_none()
+            && self.return_browser.is_none()
+            && self.return_label == "Back to Health")
+            .then_some(match self.kind {
+                Kind::Systemd => Section::Services,
+                Kind::Docker => Section::Containers,
+            })
     }
 
     pub(super) fn listing(&self) -> bool {
@@ -1941,13 +2030,16 @@ impl Browser {
         } else {
             format!("Back to {}", labels.plural)
         };
-        let mut body = vec![KeyedView::new(
-            "back",
-            Button::new()
-                .style(ButtonStyle::Subtle)
-                .on_click(ctx.callback(|_| message(Action::Back)))
-                .content(back),
-        )];
+        let mut body = Vec::new();
+        if self.section().is_none() || app.health.section().is_none() {
+            body.push(KeyedView::new(
+                "back",
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .on_click(ctx.callback(|_| message(Action::Back)))
+                    .content(back),
+            ));
+        }
         if !eligible {
             return body;
         }
@@ -2593,6 +2685,54 @@ impl Browser {
                     )),
             ));
             body.push(KeyedView::new("service-list-switch", switch));
+            if !self.lists_journal_services() {
+                let visit = self.visit.clone();
+                let status = ComboBox::new()
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .automation_name("Service status")
+                    .items_source([
+                        "All states",
+                        "Running",
+                        "Active",
+                        "Failed",
+                        "Inactive",
+                        "Not loaded",
+                        "Other",
+                    ])
+                    .selected_index(Some(self.service_status as usize))
+                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                        index
+                            .and_then(|i| ServiceStatus::FILTERS.get(i))
+                            .map_or(Message::ControlIdle, |&state| {
+                                message(Action::ServiceStatus(visit.clone(), state))
+                            })
+                    }));
+                let visit = self.visit.clone();
+                let order = ComboBox::new()
+                    .grid_column(1)
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .automation_name("Service order")
+                    .items_source(["Failures first", "Recent starts", "Name"])
+                    .selected_index(Some(self.service_order as usize))
+                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                        index
+                            .and_then(|i| {
+                                [
+                                    ServiceOrder::Failures,
+                                    ServiceOrder::Recent,
+                                    ServiceOrder::Name,
+                                ]
+                                .get(i)
+                            })
+                            .map_or(Message::ControlIdle, |&order| {
+                                message(Action::ServiceOrder(visit.clone(), order))
+                            })
+                    }));
+                body.push(KeyedView::new("service-options", Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Star(1.1)])
+                    .column_spacing(6.0)
+                    .children((status, order.tooltip("Recent starts includes restarts in this boot. Unknown times sort last.")))));
+            }
         }
         if let Some(IntervalServices::Journal(Some(scan))) = &self.interval_services {
             let status = if scan.capped {
@@ -3459,6 +3599,26 @@ impl TerminalApp {
                     scope.label().into(),
                 );
             }
+            Action::ServiceStatus(ref visit, _) | Action::ServiceOrder(ref visit, _)
+                if Arc::ptr_eq(visit, &browser.visit)
+                    && browser.kind == Kind::Systemd
+                    && browser.listing()
+                    && browser.inspection.is_none()
+                    && browser.timers.is_none()
+                    && !browser.lists_journal_services() =>
+            {
+                match action {
+                    Action::ServiceStatus(_, state) if state != browser.service_status => {
+                        browser.service_status = state
+                    }
+                    Action::ServiceOrder(_, order) if order != browser.service_order => {
+                        browser.service_order = order
+                    }
+                    _ => return,
+                }
+                browser.page = 0;
+                browser.update_matches();
+            }
             Action::ServiceListing(visit, journal)
                 if Arc::ptr_eq(&visit, &browser.visit)
                     && browser.listing()
@@ -3639,6 +3799,8 @@ impl TerminalApp {
                                 .units
                                 .into_iter()
                                 .map(|unit| Row {
+                                    service_status: ServiceStatus::default(),
+                                    started_us: None,
                                     name: unit.name().into(),
                                     target: InventoryTarget::Service(unit),
                                     status: String::new(),

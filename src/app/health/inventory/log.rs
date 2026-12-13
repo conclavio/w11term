@@ -1,4 +1,5 @@
 use super::*;
+mod popout;
 use crate::app::log_navigation::{History, Travel};
 use crate::app::log_text::{self, Query, TimestampFormat};
 use chrono::{DateTime, Utc};
@@ -147,6 +148,7 @@ impl Lines {
 
 #[derive(Clone)]
 pub enum Action {
+    PopOut(String),
     StartFollow,
     Save(SaveKind),
     SaveFiltered(Arc<()>),
@@ -728,6 +730,10 @@ impl Document {
         if !self.matches_visit(visit) {
             return;
         }
+        if let Action::PopOut(name) = action {
+            self.open_snapshot(name, ctx);
+            return;
+        }
         if let Action::PauseFollow(ticket, anchor) = action {
             if self
                 .follow
@@ -1170,6 +1176,16 @@ impl Document {
         if !self.can_search() && self.follow.is_none() {
             body.push(KeyedView::new("log-empty", caption(empty)));
             return body;
+        }
+        if self.snapshot.len() > 0 {
+            body.push(KeyedView::new(
+                "pop-out",
+                button(
+                    "Pop out log snapshot",
+                    true,
+                    Action::PopOut(name.to_owned()),
+                ),
+            ));
         }
         if let Some(index) = self.snapshot.index()
             && index.long_lines > 0

@@ -54,12 +54,22 @@ enum Resource {
     BlockIo,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Overview,
+    Processes,
+    Services,
+    Containers,
+}
+
 pub enum Action {
+    Switch(Section, Section),
     Open,
     Close,
     Poll,
     Refresh,
     Expanded(usize, bool),
+    CorePage(usize),
     Sample(Arc<()>, Result<Box<Snapshot>, String>),
     Disk(disk::Action),
     Inventory(inventory::Action),
@@ -137,7 +147,6 @@ struct Reading {
     core_usage: Arc<[(u32, Option<u8>)]>,
     history: resource_history::Window,
     oom_increase: Option<w11term::ssh::health::OomIncrease>,
-    cores: VirtualSource,
     mounts: disk::MountRows,
     network: Option<network::Rows>,
     block_io: Option<block_io::Rows>,
@@ -146,9 +155,15 @@ struct Reading {
     timestamp: chrono::DateTime<chrono::FixedOffset>,
 }
 
+struct RankedProcess {
+    pid: u32,
+    name: String,
+    value: String,
+}
+
 struct Rankings {
-    cpu: Option<Vec<(String, String)>>,
-    memory: Vec<(String, String)>,
+    cpu: Option<Vec<RankedProcess>>,
+    memory: Vec<RankedProcess>,
     cpu_partial: bool,
     memory_partial: bool,
     process_rows: Arc<[process_list::Row]>,
@@ -169,6 +184,7 @@ pub(super) struct Panel {
     connection: Option<Connection>,
     endpoint: Option<String>,
     expanded: [bool; 6],
+    core_page: usize,
     timer: Option<crate::ui_timer::RetryTimer>,
     pending: Option<Pending>,
     sampling: live_sampling::Schedule,
@@ -537,8 +553,6 @@ impl Reading {
             network.iter().flat_map(network::Rows::measurements),
             block_io.iter().flat_map(block_io::Rows::measurements),
         );
-        let cores =
-            resource_history::core_rows(sample.cores.clone(), sample.window.clone(), previous);
         let rankings = match &snapshot.processes {
             Processes::Sample(sample) => {
                 let previous = before.and_then(|before| match &before.processes {
@@ -550,22 +564,14 @@ impl Reading {
                     ranked
                         .into_iter()
                         .map(|(process, usage)| {
-                            (
-                                process_label(process),
-                                format!("{}.{}% CPU", usage / 10, usage % 10),
-                            )
+                            ranked_process(process, format!("{}.{}%", usage / 10, usage % 10))
                         })
                         .collect()
                 });
                 let memory = sample
                     .top_memory()
                     .into_iter()
-                    .map(|process| {
-                        (
-                            process_label(process),
-                            format!("{} resident", bytes(process.resident_bytes)),
-                        )
-                    })
+                    .map(|process| ranked_process(process, bytes(process.resident_bytes)))
                     .collect();
                 Some(Rankings {
                     cpu,
@@ -602,7 +608,6 @@ impl Reading {
             core_usage: sample.cores,
             history: sample.window,
             oom_increase,
-            cores,
             mounts,
             network,
             block_io,
@@ -613,13 +618,152 @@ impl Reading {
     }
 }
 
-fn process_label(process: &Process) -> String {
-    let name = diagnostics::safe_text(&process.name);
-    if name.is_empty() {
-        format!("PID {}", process.pid)
-    } else {
-        format!("{name} (PID {})", process.pid)
+impl Panel {
+    fn section(&self) -> Option<Section> {
+        if !self.open
+            || self.saved.is_some()
+            || self.handles.is_some()
+            || self.process_inspection.is_some()
+            || self.log_inspection.is_some()
+            || self.command_logs.is_some()
+            || self.device_mounts.is_some()
+        {
+            return None;
+        }
+        if let Some(inventory) = &self.inventory {
+            return inventory.section();
+        }
+        match &self.processes {
+            Some(processes) => processes
+                .inspection()
+                .is_none()
+                .then_some(Section::Processes),
+            None => Some(Section::Overview),
+        }
     }
+}
+
+impl Section {
+    fn tabs(self, connected: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        let tab = |column, section, title: &'static str, name: &'static str| {
+            let active = section == self;
+            let content = if section == Self::Overview {
+                FontIcon::new()
+                    .glyph("\u{e80f}")
+                    .tooltip_with(title_tools::below(name))
+            } else {
+                TextBlock::new()
+                    .text(title)
+                    .font_size(12.0)
+                    .text_trimming(TextTrimming::CharacterEllipsis)
+                    .tooltip_with(title_tools::below(title))
+            };
+            Grid::new().grid_column(column).children((
+                Button::new()
+                    .automation_name(name)
+                    .style(if active {
+                        ButtonStyle::Default
+                    } else {
+                        ButtonStyle::Subtle
+                    })
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .height(34.0)
+                    .padding(Thickness::xy(2.0, 3.0))
+                    .is_enabled(connected || section == Self::Overview)
+                    .on_click(ctx.callback(move |_| Message::Health(Action::Switch(self, section))))
+                    .content(content),
+                if active {
+                    Border::new()
+                        .height(3.0)
+                        .width(22.0)
+                        .corner_radius(1.5)
+                        .vertical_alignment(VerticalAlignment::Bottom)
+                        .background(Color::rgb(137, 195, 240))
+                        .into()
+                } else {
+                    View::empty()
+                },
+            ))
+        };
+        Border::new()
+            .grid_row(1)
+            .margin(Thickness::new(10.0, 0.0, 10.0, 6.0))
+            .corner_radius(6.0)
+            .background(Color::rgb(29, 31, 35))
+            .padding(2.0)
+            .content(
+                Grid::new()
+                    .columns([
+                        GridLength::Pixel(32.0),
+                        GridLength::Star(1.1),
+                        GridLength::STAR,
+                        GridLength::Star(1.15),
+                    ])
+                    .children((
+                        tab(
+                            0,
+                            Self::Overview,
+                            "",
+                            if self == Self::Overview {
+                                "Health overview"
+                            } else {
+                                "Back to Health"
+                            },
+                        ),
+                        tab(1, Self::Processes, "Processes", process_list::TITLE),
+                        tab(2, Self::Services, "Services", "Systemd services"),
+                        tab(3, Self::Containers, "Containers", "Docker containers"),
+                    )),
+            )
+    }
+}
+
+fn ranked_process(process: &Process, value: String) -> RankedProcess {
+    let name = diagnostics::safe_text(&process.name);
+    RankedProcess {
+        pid: process.pid,
+        name: if name.is_empty() { "—".into() } else { name },
+        value,
+    }
+}
+
+fn ranking_row(pid: &str, name: &str, value: &str, header: bool) -> View {
+    let cell = |column, text: &str| {
+        let cell = TextBlock::new()
+            .grid_column(column)
+            .text(text)
+            .font_size(if header { 12.0 } else { 13.0 })
+            .text_trimming(TextTrimming::CharacterEllipsis)
+            .horizontal_alignment(if column == 2 {
+                HorizontalAlignment::Right
+            } else {
+                HorizontalAlignment::Stretch
+            });
+        let cell = if header {
+            cell.font_weight(FontWeight::SEMI_BOLD)
+                .foreground(Color::rgb(181, 201, 222))
+        } else {
+            cell
+        };
+        cell.tooltip_with(title_tools::below(text))
+    };
+    Border::new()
+        .background(if header {
+            Color::rgb(42, 47, 54)
+        } else {
+            Color::rgb(35, 37, 41)
+        })
+        .padding(Thickness::xy(5.0, 4.0))
+        .content(
+            Grid::new()
+                .columns([
+                    GridLength::Pixel(54.0),
+                    GridLength::STAR,
+                    GridLength::Pixel(72.0),
+                ])
+                .column_spacing(4.0)
+                .children((cell(0, pid), cell(1, name), cell(2, value))),
+        )
 }
 
 fn process_ranking(reading: &Reading, cpu: bool) -> View {
@@ -663,8 +807,17 @@ fn process_ranking(reading: &Reading, cpu: bool) -> View {
                 rows.is_empty()
                     .then(|| KeyedView::new("status", caption(status))),
             )
-            .chain(rows.iter().enumerate().map(|(index, (label, value))| {
-                KeyedView::new(index.to_string(), detail(label, value))
+            .chain((!rows.is_empty()).then(|| {
+                KeyedView::new(
+                    "columns",
+                    ranking_row("PID", "Name", if cpu { "CPU %" } else { "RSS" }, true),
+                )
+            }))
+            .chain(rows.iter().map(|row| {
+                KeyedView::new(
+                    row.pid.to_string(),
+                    ranking_row(&row.pid.to_string(), &row.name, &row.value, false),
+                )
             })),
         )
 }
@@ -797,8 +950,33 @@ impl TerminalApp {
                     self.close_empty_diagnostics_window(ctx);
                 }
             }
+            Action::Switch(from, to) if self.health.section() == Some(from) && from != to => {
+                if to != Section::Overview && self.health.connection.is_none() {
+                    return;
+                }
+                if self.health.inventory.take().is_some() {
+                    self.health.refresh_live_sample();
+                }
+                if let Some(processes) = &self.health.processes {
+                    self.health
+                        .process_action(process_list::Action::Back(processes.visit.clone()));
+                }
+                match to {
+                    Section::Overview => (),
+                    Section::Processes => self.health.process_action(process_list::Action::Open),
+                    Section::Services => self.health_inventory_action(
+                        inventory::Action::Open(inventory::Kind::Systemd),
+                        ctx,
+                    ),
+                    Section::Containers => self.health_inventory_action(
+                        inventory::Action::Open(inventory::Kind::Docker),
+                        ctx,
+                    ),
+                }
+            }
             Action::Refresh => self.health.refresh_live_sample(),
             Action::Expanded(index, open) => self.health.set_expanded(index, open),
+            Action::CorePage(page) => self.health.core_page = page,
             Action::Disk(action)
                 if self.health.inventory.is_none() && self.health.processes.is_none() =>
             {
@@ -1174,38 +1352,6 @@ impl TerminalApp {
                 device_mounts.view(health, ctx),
             ));
         } else {
-            let open = |column, label, accessible, action: fn() -> Message| {
-                Button::new()
-                    .grid_column(column)
-                    .automation_name(accessible)
-                    .style(ButtonStyle::Subtle)
-                    .is_enabled(health.connection.is_some())
-                    .horizontal_alignment(HorizontalAlignment::Stretch)
-                    .padding(Thickness::xy(5.0, 4.0))
-                    .on_click(ctx.callback(move |_| action()))
-                    .content(label)
-            };
-            body.push(KeyedView::new(
-                "inventories",
-                Grid::new()
-                    .columns([GridLength::STAR; 3])
-                    .column_spacing(4.0)
-                    .children((
-                        open(0, "Processes", process_list::TITLE, || {
-                            Message::Health(Action::Processes(process_list::Action::Open))
-                        }),
-                        open(1, "Services", "Systemd services", || {
-                            Message::Health(Action::Inventory(inventory::Action::Open(
-                                inventory::Kind::Systemd,
-                            )))
-                        }),
-                        open(2, "Containers", "Docker containers", || {
-                            Message::Health(Action::Inventory(inventory::Action::Open(
-                                inventory::Kind::Docker,
-                            )))
-                        }),
-                    )),
-            ));
             body.extend(sampling_label(health, can_export, true, ctx));
             if let Some(reading) = &health.reading {
                 body.extend(health_resources(
@@ -1232,7 +1378,7 @@ impl TerminalApp {
             body.insert(0, KeyedView::new("baseline-error", caption(error)));
         }
         Grid::new()
-            .rows([GridLength::Auto, GridLength::Star(1.0)])
+            .rows([GridLength::Auto, GridLength::Auto, GridLength::Star(1.0)])
             .children((
                 Grid::new()
                     .margin(10.0)
@@ -1330,8 +1476,11 @@ impl TerminalApp {
                                     .tooltip_with(title_tools::below(close)),
                             ),
                     )),
+                health.section().map_or_else(View::empty, |section| {
+                    section.tabs(health.connection.is_some(), ctx)
+                }),
                 ScrollViewer::new()
-                    .grid_row(1)
+                    .grid_row(2)
                     .margin(Thickness::new(10.0, 0.0, 10.0, 10.0))
                     .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
                     .content(StackPanel::new().spacing(7.0).keyed_children(body)),
@@ -1434,7 +1583,7 @@ fn health_resources(
         expand(Resource::Cpu, "CPU", percent(reading.cpu), &|| {
             StackPanel::new().children((
                 reading.history.cpu_overview(),
-                ItemsRepeater::new().virtual_source(reading.cores.clone()),
+                resource_history::core_rows(reading, health.core_page, ctx),
                 process_ranking(reading, true),
             ))
         }),

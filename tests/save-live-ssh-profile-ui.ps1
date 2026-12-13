@@ -33,6 +33,7 @@ try {
     Send-Remote $first.id 'original-shell-history'
 
     Click 'Tab menu'
+    Expand-TabCategory 'SSH & profiles'
     Click $saveCommand $menu
     (Profile-Name).SetValue('Discarded name')
     Click 'Cancel'
@@ -67,6 +68,7 @@ try {
         throw 'The saved profile did not preserve the live SSH settings'
     }
     Click 'Tab menu'
+    Expand-TabCategory 'SSH & profiles'
     $null = Wait-Until 'save action disabled for the named pane' {
         $control = Find-Element $saveCommand $menu
         $control -and !$control.Current.IsEnabled

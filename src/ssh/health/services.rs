@@ -323,6 +323,7 @@ impl<'a> Journal<'a> {
 
 #[derive(Debug)]
 pub struct RuntimeState {
+    pub started_us: Option<u64>,
     pub load: String,
     pub active: String,
     pub sub: String,
@@ -492,10 +493,24 @@ fn parse(bytes: &[u8]) -> Result<Vec<Service>> {
         lines.next() == Some(HEADER) && lines.next() == Some("loaded"),
         "Missing systemd service list header"
     );
-    let mut services = BTreeMap::new();
+    let mut services: BTreeMap<String, Service> = BTreeMap::new();
+    let mut starts = false;
     for line in lines.by_ref() {
         if line == "installed" {
             return parse_installed(lines, services);
+        }
+        if line == "starts" {
+            starts = true;
+            continue;
+        }
+        if starts {
+            // Units can appear or disappear between the two systemd queries.
+            if let Some((name, stamp)) = line.split_once(' ')
+                && let Some(state) = services.get_mut(name).and_then(|s| s.runtime.as_mut())
+            {
+                state.started_us = stamp.parse().ok().filter(|&t| t > 0);
+            }
+            continue;
         }
         if line.trim().is_empty() {
             continue;
@@ -509,6 +524,7 @@ fn parse(bytes: &[u8]) -> Result<Vec<Service>> {
                 .context("Incomplete systemd service state")
         };
         let runtime = RuntimeState {
+            started_us: None,
             load: required()?,
             active: required()?,
             sub: required()?,
@@ -619,6 +635,7 @@ mod tests {
                 "z.service loaded failed failed Unavailable service\n",
                 "a.service loaded active running Worker process\n",
                 "transient.service loaded inactive dead\n",
+                "starts\na.service 56893478912\ntransient.service 0\nunknown.service 45\n",
                 "installed\na.service enabled enabled\nworker@.service disabled\nend\n",
             )
             .as_bytes(),
@@ -633,6 +650,11 @@ mod tests {
             ]
         );
         assert_eq!(rows[1].installed.as_deref(), Some("enabled"));
+        assert_eq!(
+            rows[1].runtime.as_ref().unwrap().started_us,
+            Some(56893478912)
+        );
+        assert_eq!(rows[2].runtime.as_ref().unwrap().started_us, None);
         assert!(rows[2].installed.is_none());
         assert!(rows[3].runtime.is_none());
         assert!(!rows[3].unit.has_journal());

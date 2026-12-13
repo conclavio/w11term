@@ -85,6 +85,7 @@ function Launch-Window {
 }
 function Open-GroupPage {
     Click 'Tab menu'
+    Expand-TabCategory 'SSH & profiles'
     Invoke-Button (Wait-Until 'SSH host group menu item' {
         Find-Element 'SSH host group' ([System.Windows.Automation.ControlType]::MenuItem)
     })

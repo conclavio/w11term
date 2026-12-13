@@ -28,6 +28,7 @@ function Click([string]$Name) {
 }
 function Share-Menu {
     Click 'Tab menu'
+    Expand-TabCategory 'SSH & profiles'
     Wait-Until 'Shared folders menu item' { Find-Element $menuName ([System.Windows.Automation.ControlType]::MenuItem) }
 }
 function Open-Shares {
@@ -174,6 +175,7 @@ for ($launch = 1; $launch -le 3; $launch++) {
             Open-Shares
         } else {
             Click 'Tab menu'
+            Expand-TabCategory 'SSH & profiles'
             Invoke-Button (Wait-Until 'edit verified active profile' { Find-Element ('Edit current profile' + [char]0x2026) })
             Click $menuName
             $null = Wait-Until 'profile editor opens the original live SSH authority' { Find-Element $identityLabel }

@@ -39,7 +39,7 @@ function Menu-Route([string[]]$Path) {
 function Open-Editor([string]$Action, [string]$Label, [switch]$Palette) {
     if ($Palette) { Run-Palette $Action }
     elseif ($Action -ceq $paneRename) { Menu-Route @('Panes',$Action) }
-    else { Menu-Route @($Action) }
+    else { Menu-Route @('Tabs',$Action) }
     (Wait-Until "$Label edit field" { Find-Element $Label $edit }).GetCurrentPattern($value)
 }
 function Finish-Editor([string]$Action, [string]$Label, [int]$Pane) {

@@ -12,6 +12,7 @@ function Reject-Close([int]$Pane, [string]$Reason) {
 
 function Tab-MenuItem([string]$Name, [switch]$Panes) {
     Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' $button })
+    if (!$Panes) { Expand-TabCategory 'Tabs' }
     $menu = [System.Windows.Automation.ControlType]::MenuItem
     if ($Panes) {
         $item = Wait-Until 'Panes submenu' { Find-Element 'Panes' $menu }

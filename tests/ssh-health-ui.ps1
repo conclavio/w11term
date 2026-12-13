@@ -12,6 +12,31 @@ $diskTrace = Join-Path $fixture 'disk-trace'
 $diskRelease = Join-Path $fixture 'disk-release'
 $tick = [char]9
 
+function Test-ChartEdges([string[]]$Labels) {
+    $first = $null
+    foreach ($label in $Labels) {
+        $chart = Find-Element $label
+        if (!$chart) { return $false }
+        $box = $chart.Current.BoundingRectangle
+        if ($box.Width -le 0) { return $false }
+        if (!$first) { $first = $box }
+        if ([Math]::Abs($box.Left - $first.Left) -gt 2 -or [Math]::Abs($box.Right - $first.Right) -gt 2) { throw "Misaligned $label, $box vs $first" }
+    }
+    return $true
+}
+function Test-RankedRow([string]$ProcessId, [string]$Name, [string]$Metric, [string]$Value) {
+    $cells = foreach ($label in 'PID','Name',$Metric,$ProcessId,$Name,$Value) {
+        $item = Find-Element $label
+        if (!$item -or $item.Current.BoundingRectangle.IsEmpty) { return $false }
+        $item.Current.BoundingRectangle
+    }
+    if (!($cells[3].Left -lt $cells[4].Left -and $cells[4].Left -lt $cells[5].Left -and
+        [Math]::Abs($cells[0].Left - $cells[3].Left) -lt 2 -and
+        [Math]::Abs($cells[1].Left - $cells[4].Left) -lt 2 -and
+        [Math]::Abs($cells[2].Right - $cells[5].Right) -lt 2)) { throw "Misaligned $cells" }
+    return $true
+}
+
 function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced, [switch]$PartialDisk) {
     $sampleTime = if ($Cooled) { '86471.60' } elseif ($Second) { '86466.35' } else { '86461.10' }
     $totalUser = if ($Second -or $Cooled) { 1200 } else { 1000 }
@@ -297,7 +322,8 @@ try {
             (Find-Element "CPU 0 history${dot}Peak 100%")
     }
     $null = Wait-Until 'ranked CPU can exceed one busy logical CPU and reports partial data' {
-        (Find-Element 'checker busy (PID 22)') -and (Find-Element '160.0% CPU') -and
+        (Test-RankedRow '22' 'checker busy' 'CPU %' '160.0%') -and
+            (Test-ChartEdges @("Total CPU history$($dot)Peak 25%","CPU 0 history$($dot)Peak 100%","CPU 7 history$($dot)Peak 0%")) -and
             (Find-Element 'Partial process sample')
     }
     Set-NativeExpansion 'CPU' $false
@@ -315,10 +341,16 @@ try {
     $paging = (Control @('ssh-health-history','--pane',"$remote")).history.buckets |
         Where-Object { $_.peaks.memory.activity.swap_out_millipages_per_second -eq 4000 }
     if (!$paging) { throw 'The retained history lost the measured swap-out peak' }
+    $null = Wait-Until 'memory chart edges align' {
+        Test-ChartEdges @("RAM used history$($dot)Peak 75%","Swap used history$($dot)Peak 75%","Major page faults history$($dot)Peak 20.000 faults/s")
+    }
+    $memoryScroll = @{}
     $null = Wait-Until 'memory ranks by reported RSS while CPU is collapsed' {
-        (Find-Element 'database (PID 33)') -and (Find-Element '500.0 MiB resident') -and
+        Move-NativeControlIntoView (Find-Element 'database') $memoryScroll
+        (Test-RankedRow '33' 'database' 'RSS' '500.0 MiB') -and
             (Find-Element 'Resident memory includes shared pages')
     }
+    if ($memoryScroll.scroll) { $memoryScroll.scroll.SetScrollPercent(-1, 0) }
     Set-NativeExpansion 'Memory' $false
     Set-NativeExpansion 'Pressure stalls' $true
     $null = Wait-Until 'pressure history retains the burst as the current reading falls' {

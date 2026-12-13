@@ -18,6 +18,7 @@ function Open-TitleEditor([string]$Stage, [switch]$FromPalette) {
         Run-Palette $rename
     } else {
         Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' $buttonType -Visible })
+        Expand-TabCategory 'Tabs'
         Invoke-Button (Wait-Until "visible rename menu item ($Stage)" {
             $item = Find-Element $rename $menuItemType -Visible
             if ($item -and $item.Current.IsEnabled) { $item }

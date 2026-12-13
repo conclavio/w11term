@@ -453,14 +453,7 @@ impl Browser {
         can_profile: bool,
         ctx: &ViewContext<TerminalApp>,
     ) -> Vec<KeyedView> {
-        let visit = self.visit.clone();
-        let mut body = vec![KeyedView::new(
-            "back",
-            Button::new()
-                .style(ButtonStyle::Subtle)
-                .on_click(ctx.callback(move |_| message(Action::Back(visit.clone()))))
-                .content("Back to Health"),
-        )];
+        let mut body = Vec::new();
         if !eligible {
             return body;
         }

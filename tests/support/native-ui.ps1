@@ -384,6 +384,10 @@ function Find-Element([string]$Name, [System.Windows.Automation.ControlType]$Typ
 function Invoke-Button($Element) {
     $Element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
+function Expand-TabCategory([string]$Name) {
+    $category = Wait-Until "'$Name' tab menu category" { Find-Element $Name ([System.Windows.Automation.ControlType]::MenuItem) }
+    $category.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+}
 function Invoke-TabMenuAction([string]$Name, [string]$Submenu) {
     Invoke-NativeFlyoutAction 'Tab menu' $Name 'Settings' -Submenu $Submenu -VisibleItem:([bool]$Submenu)
 }
@@ -446,6 +450,7 @@ function Get-NativeMenuAction([string]$TriggerName, [string]$Name, [string]$Subm
         $trigger = Find-Element $TriggerName $button
         throw "$_ Trigger=$($trigger.Current.Name) Enabled=$($trigger.Current.IsEnabled) Offscreen=$($trigger.Current.IsOffscreen) Bounds=$($trigger.Current.BoundingRectangle)"
     }
+    if ($TriggerName -eq 'Tab menu' -and $Submenu -eq 'Move all terminal tabs to another window') { Expand-TabCategory 'Window' }
     if ($Submenu) {
         $category = Wait-Until "'$Submenu' submenu" { Find-Element $Submenu $menu -Visible:$VisibleItem }
         $category.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
@@ -473,8 +478,8 @@ function Get-SftpEntryAction([string]$Name, [switch]$AllowDisabled) {
 function Invoke-SftpEntryAction([string]$Name) {
     Invoke-Button (Get-SftpEntryAction $Name)
 }
-function Invoke-NativeMenuAction([string]$Trigger, [string]$Name) {
-    Invoke-Button (Get-NativeMenuAction $Trigger $Name)
+function Invoke-NativeMenuAction([string]$Trigger, [string]$Name, [string]$Submenu) {
+    Invoke-Button (Get-NativeMenuAction $Trigger $Name -Submenu $Submenu)
 }
 function Find-NativeVerticalScroll($Element) {
     $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
@@ -802,7 +807,7 @@ function Wait-Focus([int]$Pane) {
     }
 }
 function Open-PanePicker([string]$Query) {
-    Invoke-TabMenuAction ('Find pane' + [char]0x2026 + '    Ctrl+Shift+P')
+    Invoke-TabMenuAction ('Find pane' + [char]0x2026 + '    Ctrl+Shift+P') -Submenu 'Find'
     Wait-PickerEditor 'Find pane' "the tab menu item for '$Query'"
 }
 function Open-PickerQuery([string]$Query) {

@@ -5460,222 +5460,266 @@ impl TerminalApp {
             _ => MenuItem::disabled("workspace-startup", "Workspace startup…"),
         };
         vec![
-            self.binding_menu("workspaces", "Workspaces…", KeyAction::Workspaces),
-            MenuItem::item("ssh-host-group", host_groups::LABEL),
-            MenuItem::item("sftp-transfers", sftp_transfers::LABEL),
-            MenuItem::item("active-port-forwards", local_forwards::overview::LABEL),
-            MenuItem::item("inbox", "Attention inbox"),
-            MenuItem::item("settings", "Settings"),
-            self.clipboard_menu(),
-            MenuItem::separator("window-actions"),
             self.binding_menu(
                 "command-palette",
                 "Command palette…",
                 KeyAction::CommandPalette,
             ),
+            self.binding_menu("workspaces", "Workspaces…", KeyAction::Workspaces),
+            MenuItem::item("settings", "Settings"),
+            MenuItem::separator("window-actions"),
+            MenuItem::submenu(
+                "search-actions",
+                "Find",
+                [
+                    self.scrollback_find_item(),
+                    self.binding_menu("pane-picker", "Find pane…", KeyAction::PanePicker),
+                    self.binding_menu(
+                        "find-tab",
+                        command_palette::FIND_TAB_LABEL,
+                        KeyAction::FindTab,
+                    ),
+                    self.binding_menu(
+                        "find-window",
+                        command_palette::FIND_WINDOW_LABEL,
+                        KeyAction::FindWindow,
+                    ),
+                    self.binding_menu(
+                        "find-all-panes",
+                        pane_picker::FIND_TEXT_LABEL,
+                        KeyAction::FindAllPanes,
+                    ),
+                    self.binding_menu(
+                        "find-command-history",
+                        command_palette::FIND_COMMAND_HISTORY_LABEL,
+                        KeyAction::FindCommandHistory,
+                    ),
+                    MenuItem::item(
+                        "find-running-commands",
+                        command_palette::FIND_RUNNING_COMMANDS_LABEL,
+                    ),
+                    self.binding_menu_enabled(
+                        "find-closed-tab",
+                        command_palette::FIND_CLOSED_TAB_LABEL,
+                        KeyAction::FindClosedTab,
+                        !self.closed_tabs.is_empty(),
+                    ),
+                ],
+            ),
+            MenuItem::submenu(
+                "tab-actions",
+                "Tabs",
+                [
+                    self.binding_menu_enabled(
+                        "rename-tab",
+                        tab_title::RENAME_TAB,
+                        KeyAction::RenameTab,
+                        self.move_source().is_some(),
+                    ),
+                    tab_colors::menu(
+                        self.active_terminal_group().is_some(),
+                        self.tabs
+                            .active_group_id()
+                            .and_then(|group| self.tabs.group_color(group)),
+                    ),
+                    command_menu_item(
+                        "pin-tab",
+                        if self.active_tab_is_pinned() {
+                            UNPIN_TAB
+                        } else {
+                            PIN_TAB
+                        },
+                        self.active_terminal_group().is_some(),
+                    ),
+                    self.duplicate_tab_item_for(
+                        self.tabs.active_group_id(),
+                        DuplicateTabDestination::Tab,
+                    ),
+                    self.duplicate_tab_item_for(
+                        self.tabs.active_group_id(),
+                        DuplicateTabDestination::Window,
+                    ),
+                    self.binding_menu_enabled(
+                        "move-tab-left",
+                        "Move tab left",
+                        KeyAction::MoveTabLeft,
+                        self.tabs.can_move_active_tab(Direction::Left),
+                    ),
+                    self.binding_menu_enabled(
+                        "move-tab-right",
+                        "Move tab right",
+                        KeyAction::MoveTabRight,
+                        self.tabs.can_move_active_tab(Direction::Right),
+                    ),
+                    self.binding_menu_enabled(
+                        "reopen_closed_tab",
+                        KeyAction::ReopenClosedTab.binding().label,
+                        KeyAction::ReopenClosedTab,
+                        self.closed_tabs.back().is_some_and(|tab| !tab.is_opening()),
+                    ),
+                    self.binding_menu_enabled(
+                        KeyAction::ReopenClosedPane.binding().id,
+                        KeyAction::ReopenClosedPane.binding().label,
+                        KeyAction::ReopenClosedPane,
+                        !self.closed_panes.is_empty(),
+                    ),
+                    close_item("close-other-tabs", bulk_tab_close::Scope::Other),
+                    close_item("close-tabs-left", bulk_tab_close::Scope::Left),
+                    close_item("close-tabs-right", bulk_tab_close::Scope::Right),
+                ],
+            ),
             self.pane_menu(can_restart, arrangement, directory, previous.is_some()),
-            self.binding_menu(
-                "rename-window",
-                tab_title::RENAME_WINDOW,
-                KeyAction::RenameWindow,
+            MenuItem::submenu(
+                "window-options",
+                "Window",
+                [
+                    self.binding_menu(
+                        "rename-window",
+                        tab_title::RENAME_WINDOW,
+                        KeyAction::RenameWindow,
+                    ),
+                    self.existing_window_menu(true),
+                    state_menu_item(
+                        "fullscreen",
+                        "Fullscreen (F11)",
+                        Some(self.windows.borrow().fullscreen()),
+                    ),
+                    self.binding_menu(
+                        "focus-mode",
+                        if self.windows.borrow().focus_mode() {
+                            "Exit focus mode"
+                        } else {
+                            "Enter focus mode"
+                        },
+                        KeyAction::FocusMode,
+                    ),
+                    self.binding_menu_enabled(
+                        "always-on-top",
+                        always_on_top_label,
+                        KeyAction::AlwaysOnTop,
+                        always_on_top.is_some(),
+                    ),
+                ],
             ),
-            self.existing_window_menu(true),
-            self.binding_menu_enabled(
-                "rename-tab",
-                tab_title::RENAME_TAB,
-                KeyAction::RenameTab,
-                self.move_source().is_some(),
-            ),
-            tab_colors::menu(
-                self.active_terminal_group().is_some(),
-                self.tabs
-                    .active_group_id()
-                    .and_then(|group| self.tabs.group_color(group)),
-            ),
-            command_menu_item(
-                "pin-tab",
-                if self.active_tab_is_pinned() {
-                    UNPIN_TAB
-                } else {
-                    PIN_TAB
-                },
-                self.active_terminal_group().is_some(),
-            ),
-            self.duplicate_tab_item_for(self.tabs.active_group_id(), DuplicateTabDestination::Tab),
-            self.duplicate_tab_item_for(
-                self.tabs.active_group_id(),
-                DuplicateTabDestination::Window,
-            ),
-            close_item("close-other-tabs", bulk_tab_close::Scope::Other),
-            close_item("close-tabs-left", bulk_tab_close::Scope::Left),
-            close_item("close-tabs-right", bulk_tab_close::Scope::Right),
-            self.binding_menu_enabled(
-                "reopen_closed_tab",
-                KeyAction::ReopenClosedTab.binding().label,
-                KeyAction::ReopenClosedTab,
-                self.closed_tabs.back().is_some_and(|tab| !tab.is_opening()),
-            ),
-            self.binding_menu_enabled(
-                "find-closed-tab",
-                command_palette::FIND_CLOSED_TAB_LABEL,
-                KeyAction::FindClosedTab,
-                !self.closed_tabs.is_empty(),
-            ),
-            self.binding_menu_enabled(
-                KeyAction::ReopenClosedPane.binding().id,
-                KeyAction::ReopenClosedPane.binding().label,
-                KeyAction::ReopenClosedPane,
-                !self.closed_panes.is_empty(),
-            ),
-            self.binding_menu_enabled(
-                "move-tab-left",
-                "Move tab left",
-                KeyAction::MoveTabLeft,
-                self.tabs.can_move_active_tab(Direction::Left),
-            ),
-            self.binding_menu_enabled(
-                "move-tab-right",
-                "Move tab right",
-                KeyAction::MoveTabRight,
-                self.tabs.can_move_active_tab(Direction::Right),
-            ),
-            self.scrollback_find_item(),
-            self.binding_menu("pane-picker", "Find pane…", KeyAction::PanePicker),
-            self.binding_menu(
-                "find-tab",
-                command_palette::FIND_TAB_LABEL,
-                KeyAction::FindTab,
-            ),
-            self.binding_menu(
-                "find-window",
-                command_palette::FIND_WINDOW_LABEL,
-                KeyAction::FindWindow,
-            ),
-            self.binding_menu(
-                "find-all-panes",
-                pane_picker::FIND_TEXT_LABEL,
-                KeyAction::FindAllPanes,
-            ),
-            self.binding_menu(
-                "find-command-history",
-                command_palette::FIND_COMMAND_HISTORY_LABEL,
-                KeyAction::FindCommandHistory,
+            self.clipboard_menu(),
+            MenuItem::separator("profile-actions"),
+            MenuItem::item("ssh-health", health::LABEL),
+            MenuItem::submenu(
+                "ssh-options",
+                "SSH & profiles",
+                [
+                    MenuItem::item("ssh-host-group", host_groups::LABEL),
+                    MenuItem::item("new-ssh-group-tab", host_groups::NEW_TAB_LABEL),
+                    MenuItem::item("sftp-transfers", sftp_transfers::LABEL),
+                    MenuItem::item("active-port-forwards", local_forwards::overview::LABEL),
+                    command_menu_item(
+                        "local-forward",
+                        local_forwards::LABEL,
+                        self.forward_origin().is_some(),
+                    ),
+                    command_menu_item(
+                        "shared-folders",
+                        folder_shares::LABEL,
+                        self.tabs
+                            .active()
+                            .and_then(AppTab::pane_id)
+                            .and_then(|pane| self.folder_authority(pane))
+                            .is_some(),
+                    ),
+                    command_menu_item(
+                        "quick-connect-selection",
+                        quick_connect::FROM_SELECTION,
+                        self.active_selection(),
+                    ),
+                    if can_edit {
+                        MenuItem::item("edit-profile", "Edit current profile…")
+                    } else {
+                        MenuItem::disabled("edit-profile", "Edit current profile…")
+                    },
+                    command_menu_item(
+                        "save-live-profile",
+                        save_kind.label(),
+                        self.saveable_profile_origin(save_kind).is_some(),
+                    ),
+                    workspace_startup,
+                    self.discovery_menu(),
+                ],
             ),
             MenuItem::item("command-reference", command_reference::LABEL),
-            MenuItem::item("ssh-health", health::LABEL),
+            MenuItem::submenu(
+                "openrouter-actions",
+                "OpenRouter",
+                [
+                    command_menu_item(
+                        "openrouter-explain-viewport",
+                        openrouter_assistance::EXPLAIN_VIEWPORT,
+                        self.openrouter_viewport().is_some(),
+                    ),
+                    command_menu_item(
+                        "openrouter-explain",
+                        openrouter_assistance::EXPLAIN,
+                        self.active_selection(),
+                    ),
+                    MenuItem::item("openrouter-draft", openrouter_assistance::DRAFT),
+                ],
+            ),
             diagnostics::menu(),
-            MenuItem::item("openrouter-draft", openrouter_assistance::DRAFT),
-            command_menu_item(
-                "openrouter-explain",
-                openrouter_assistance::EXPLAIN,
-                self.active_selection(),
+            MenuItem::submenu(
+                "terminal-actions",
+                "Terminal",
+                [
+                    state_menu_item(
+                        "inspector",
+                        "Terminal inspector",
+                        self.tabs
+                            .active()
+                            .and_then(AppTab::pane_id)
+                            .map(|_| self.show_inspector),
+                    ),
+                    recordings.menu(),
+                    command_menu_item(
+                        "command-reference-selection",
+                        command_reference::SELECTION,
+                        self.active_selection(),
+                    ),
+                    state_menu_item(
+                        "alternate-scroll",
+                        "Alternate-screen wheel keys",
+                        player.as_ref().map(|p| p.alternate_scroll_enabled()),
+                    ),
+                ],
             ),
-            command_menu_item(
-                "openrouter-explain-viewport",
-                openrouter_assistance::EXPLAIN_VIEWPORT,
-                self.openrouter_viewport().is_some(),
-            ),
-            command_menu_item(
-                "command-reference-selection",
-                command_reference::SELECTION,
-                self.active_selection(),
-            ),
-            command_menu_item(
-                "quick-connect-selection",
-                quick_connect::FROM_SELECTION,
-                self.active_selection(),
-            ),
-            MenuItem::item(
-                "find-running-commands",
-                command_palette::FIND_RUNNING_COMMANDS_LABEL,
-            ),
-            MenuItem::item("new-ssh-group-tab", host_groups::NEW_TAB_LABEL),
-            recordings.menu(),
-            workspace_startup,
-            self.discovery_menu(),
-            state_menu_item(
-                "inspector",
-                "Terminal inspector",
-                self.tabs
-                    .active()
-                    .and_then(AppTab::pane_id)
-                    .map(|_| self.show_inspector),
-            ),
-            state_menu_item(
-                "fullscreen",
-                "Fullscreen (F11)",
-                Some(self.windows.borrow().fullscreen()),
-            ),
-            self.binding_menu(
-                "focus-mode",
-                if self.windows.borrow().focus_mode() {
-                    "Exit focus mode"
-                } else {
-                    "Enter focus mode"
-                },
-                KeyAction::FocusMode,
-            ),
-            self.binding_menu_enabled(
-                "always-on-top",
-                always_on_top_label,
-                KeyAction::AlwaysOnTop,
-                always_on_top.is_some(),
-            ),
-            state_menu_item("mute", "Mute", player.as_ref().map(|p| p.mute)),
-            state_menu_item(
-                "game-mode",
-                "Game mode (suppress key repeat)",
-                player.as_ref().map(|p| p.game_mode),
-            ),
-            state_menu_item(
-                "alternate-scroll",
-                "Alternate-screen wheel keys",
-                player.as_ref().map(|p| p.alternate_scroll_enabled()),
-            ),
-            state_menu_item(
-                "remote-sounds",
-                "Remote named sounds",
-                player.as_ref().map(|p| p.remote_sounds_enabled()),
-            ),
-            state_menu_item(
-                "sync-assets",
-                "Remote asset synchronization",
-                player.as_ref().map(|p| p.sync_assets_enabled()),
-            ),
-            MenuItem::separator("profile-actions"),
-            command_menu_item(
-                "local-forward",
-                local_forwards::LABEL,
-                self.forward_origin().is_some(),
-            ),
-            command_menu_item(
-                "shared-folders",
-                folder_shares::LABEL,
-                self.tabs
-                    .active()
-                    .and_then(AppTab::pane_id)
-                    .and_then(|pane| self.folder_authority(pane))
-                    .is_some(),
-            ),
-            if can_edit {
-                MenuItem::item("edit-profile", "Edit current profile…")
-            } else {
-                MenuItem::disabled("edit-profile", "Edit current profile…")
-            },
-            command_menu_item(
-                "save-live-profile",
-                save_kind.label(),
-                self.saveable_profile_origin(save_kind).is_some(),
-            ),
-            command_menu_item(
-                "enroll",
-                "Enroll this device (at game prompt)",
-                device_ready,
-            ),
-            command_menu_item(
-                "forget-device",
-                "Forget this device (revoke game key)",
-                device_ready,
+            MenuItem::submenu(
+                "game-actions",
+                "Game",
+                [
+                    state_menu_item("mute", "Mute", player.as_ref().map(|p| p.mute)),
+                    state_menu_item(
+                        "game-mode",
+                        "Game mode (suppress key repeat)",
+                        player.as_ref().map(|p| p.game_mode),
+                    ),
+                    state_menu_item(
+                        "remote-sounds",
+                        "Remote named sounds",
+                        player.as_ref().map(|p| p.remote_sounds_enabled()),
+                    ),
+                    state_menu_item(
+                        "sync-assets",
+                        "Remote asset synchronization",
+                        player.as_ref().map(|p| p.sync_assets_enabled()),
+                    ),
+                    command_menu_item(
+                        "enroll",
+                        "Enroll this device (at game prompt)",
+                        device_ready,
+                    ),
+                    command_menu_item(
+                        "forget-device",
+                        "Forget this device (revoke game key)",
+                        device_ready,
+                    ),
+                ],
             ),
         ]
     }

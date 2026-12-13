@@ -1256,6 +1256,11 @@ impl TerminalApp {
         let output_offer = self.output_offer();
         let recordings = self.recording_choices();
         menu_rows(
+            vec![MenuItem::item("inbox", "Attention inbox")],
+            false,
+            &mut rows,
+        );
+        menu_rows(
             self.caret_items(
                 exited.is_some(),
                 &arrangement,

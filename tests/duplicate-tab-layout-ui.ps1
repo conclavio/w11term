@@ -40,6 +40,7 @@ try {
     Wait-Zoom $sourceShell.id $sourceSsh.id
 
     Invoke-Button (Wait-Until 'caret' { Find-Element 'Tab menu' $button })
+    Expand-TabCategory 'Tabs'
     Invoke-Button (Wait-Until 'enabled duplicate action in the native menu' {
         $entry = Find-Element $action ([System.Windows.Automation.ControlType]::MenuItem)
         if ($entry -and $entry.Current.IsEnabled) { $entry }
