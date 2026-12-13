@@ -94,6 +94,17 @@ impl DirectorySource {
 }
 
 impl Directory {
+    fn into_local_shell(self, shell: &LocalOptions) -> Option<LocalOptions> {
+        match self {
+            Directory::Local(cwd) => Some(LocalOptions {
+                cwd: Some(cwd),
+                ..shell.clone()
+            }),
+            Directory::Wsl(cwd) => shell.wsl_in_directory(cwd),
+            Directory::Ssh(_) => None,
+        }
+    }
+
     pub(super) fn reported(source: &Source, report: &str) -> Option<Self> {
         DirectorySource::from_source(source)?.decode(report)
     }
@@ -543,7 +554,7 @@ impl TerminalApp {
         tab.split_directory()
     }
 
-    pub(super) fn ssh_shortcut_profile<'a>(
+    pub(super) fn ssh_folder_profile<'a>(
         &self,
         tab: &'a LiveTab,
         generation: u64,
@@ -551,12 +562,18 @@ impl TerminalApp {
         let name = tab.profile_name.as_deref()?;
         let saved = self.catalog.profiles.get(name)?;
         let connection = tab.session.ssh_connection_at(generation)?;
-        (!saved.durable && connection.matches(saved, Some(&tab.session.prompts))).then_some(name)
+        (!saved.durable
+            && !saved.player.rustmush
+            && connection.matches(saved, Some(&tab.session.prompts)))
+        .then_some(name)
     }
 
-    /// A shortcut starts a new login, so the current folder must still belong
-    /// to the offered pane, connection and saved profile.
-    pub(super) fn shortcut_folder<'a>(&'a self, origin: &'a Origin) -> Option<(&'a str, &'a str)> {
+    /// Only persist a folder that still belongs to the offered pane,
+    /// connection, saved profile and (when applicable) SFTP listing.
+    pub(super) fn profile_folder<'a, 'b>(
+        &'a self,
+        origin: &'b Origin,
+    ) -> Option<(&'a str, &'b str)> {
         let Page::Terminal(tab) = &self.tabs.active()?.page else {
             return None;
         };
@@ -575,7 +592,7 @@ impl TerminalApp {
         }
         match (&tab.source, &origin.directory) {
             (Source::Ssh(_), Directory::Ssh(path)) => Some((
-                self.ssh_shortcut_profile(tab, origin.generation)?,
+                self.ssh_folder_profile(tab, origin.generation)?,
                 path.as_str(),
             )),
             (Source::Local(shell), Directory::Local(path)) => {
@@ -589,6 +606,54 @@ impl TerminalApp {
                     .then_some((name, path.as_str()))
             }
             _ => None,
+        }
+    }
+
+    fn folder_copy_draft(&self, origin: Origin) -> anyhow::Result<AppTab> {
+        let (name, _) = self
+            .profile_folder(&origin)
+            .context("The active folder or profile changed.")?;
+        let copy = self.catalog.copy_name(name);
+        let changed = "The saved profile changed. Review it before making a copy.";
+        // Keep the original snapshot intact. Saving the draft will check it again.
+        match origin.directory {
+            Directory::Ssh(path) => {
+                let (_, base) = self.store.inspect_catalog(name)?;
+                anyhow::ensure!(
+                    self.catalog.profiles.get(name) == Some(&base.options),
+                    changed
+                );
+                SshStartup::new(&base.options, path.clone(), String::new())?;
+                Ok(AppTab::ssh_profile_copy(base, copy, Some(path)))
+            }
+            directory => {
+                let base = self.store.inspect_local(name)?;
+                anyhow::ensure!(self.catalog.local.get(name) == Some(&base.options), changed);
+                let shell = directory
+                    .into_local_shell(&base.options)
+                    .context("The local shell changed.")?;
+                Ok(AppTab::local_profile_copy(base, copy, &shell))
+            }
+        }
+    }
+
+    pub(super) fn duplicate_profile_in_folder(
+        &mut self,
+        origin: Origin,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if !self.can_use_profile_catalog() {
+            return;
+        }
+        match self.folder_copy_draft(origin) {
+            Ok(tab) => {
+                self.tabs.insert(tab);
+                self.sync_selection(ctx);
+                self.activate(ctx);
+            }
+            Err(error) => {
+                self.window_error = Some(format!("Couldn’t duplicate profile. {error:#}"))
+            }
         }
     }
 
@@ -799,14 +864,7 @@ impl TerminalApp {
         let Source::Local(shell) = &tab.source else {
             return None;
         };
-        let mut shell = match directory {
-            Directory::Local(cwd) => LocalOptions {
-                cwd: Some(cwd),
-                ..shell.clone()
-            },
-            Directory::Wsl(cwd) => shell.wsl_in_directory(cwd)?,
-            Directory::Ssh(_) => return None,
-        };
+        let mut shell = directory.into_local_shell(shell)?;
         shell.color_scheme = tab.color_scheme;
         // Keep the new directory out of the saved profile.
         Some(
@@ -1042,6 +1100,32 @@ mod tests {
                 "{invalid}"
             );
         }
+    }
+
+    #[test]
+    fn wsl_project_copies_replace_only_the_linux_directory() {
+        let shell: LocalOptions = serde_json::from_value(serde_json::json!({
+            "executable": "wsl.exe",
+            "args": ["-d", "Ubuntu", "--cd", "/old", "-u", "dev"],
+            "cwd": "C:\\keep"
+        }))
+        .unwrap();
+        let copy = Directory::Wsl("/home/dev/Pilot's work".into())
+            .into_local_shell(&shell)
+            .unwrap();
+        assert_eq!(
+            copy.args,
+            [
+                "-d",
+                "Ubuntu",
+                "--cd",
+                "/home/dev/Pilot's work",
+                "-u",
+                "dev"
+            ]
+        );
+        assert_eq!(copy.cwd, shell.cwd);
+        assert_eq!(shell.args[3], "/old");
     }
 
     #[test]

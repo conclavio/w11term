@@ -506,6 +506,20 @@ struct AppTab {
 }
 
 impl AppTab {
+    fn ssh_profile_copy(base: ProfileSnapshot, name: String, folder: Option<String>) -> Self {
+        let label = format!("Duplicate {}", base.name);
+        let mut copy = ProfileDraft::from_options(name, &base.options);
+        copy.origin = DraftOrigin::Copy(base);
+        if let Some(path) = folder {
+            copy.remote_starting_directory = path;
+            copy.expanded.insert(profile_form::Section::Connection);
+        }
+        Self {
+            label,
+            page: Page::NewProfile(Box::new(copy)),
+        }
+    }
+
     fn request_shutdown(&self) {
         if let Page::Terminal(live) = &self.page {
             live.session.request_shutdown();
@@ -1758,6 +1772,7 @@ pub enum Message {
     SplitPane(Axis, Option<String>),
     OpenInDirectory(directory_split::Destination, directory_split::Origin),
     SaveFolderShortcut(directory_split::Origin),
+    DuplicateProfileInFolder(directory_split::Origin),
     OpenOnSshConnection(
         directory_split::Destination,
         directory_split::SharedSshOrigin,
@@ -2123,6 +2138,10 @@ impl TerminalApp {
         self.tabs.active()?.page.connection_test()?;
         self.tabs.active_id()
     }
+    fn can_use_profile_catalog(&self) -> bool {
+        self.profile_error.is_none() && self.can_open_window_dialog()
+    }
+
     fn can_open_window_dialog(&self) -> bool {
         !self.choosing_powershell_folder
             && !self.saving_profile_shortcut
@@ -4438,14 +4457,8 @@ impl TerminalApp {
             return;
         };
         let name = self.catalog.copy_name(&base.name);
-        let copy = ProfileDraft {
-            origin: DraftOrigin::Copy(base.clone()),
-            ..ProfileDraft::from_options(name, &base.options)
-        };
-        self.tabs.insert(AppTab {
-            label: format!("Duplicate {}", base.name),
-            page: Page::NewProfile(Box::new(copy)),
-        });
+        self.tabs
+            .insert(AppTab::ssh_profile_copy(base.clone(), name, None));
         self.sync_selection(context);
         self.activate(context);
     }
@@ -7942,9 +7955,12 @@ impl Component for TerminalApp {
             }
             Message::OpenExplorer(origin) => self.open_explorer(origin, context),
             Message::SaveFolderShortcut(origin) => {
-                if let Some((name, path)) = self.shortcut_folder(&origin) {
+                if let Some((name, path)) = self.profile_folder(&origin) {
                     self.save_profile_shortcut(name.into(), Some(path.into()), context);
                 }
+            }
+            Message::DuplicateProfileInFolder(origin) => {
+                self.duplicate_profile_in_folder(origin, context);
             }
             Message::CopyCurrentDirectory(origin) => self.copy_current_directory(origin, context),
             Message::DirectoryCopyReady(request, result) => {

@@ -5,6 +5,22 @@ use std::{
 };
 use w11term::profiles::{LocalProfileRemoval, LocalProfileSnapshot};
 
+impl AppTab {
+    pub(super) fn local_profile_copy(
+        base: LocalProfileSnapshot,
+        name: String,
+        shell: &LocalOptions,
+    ) -> Self {
+        let label = format!("Duplicate {}", base.name);
+        let mut copy = Draft::from_options(name, shell);
+        copy.origin = DraftOrigin::Copy(base);
+        Self {
+            label,
+            page: Page::LocalProfile(copy),
+        }
+    }
+}
+
 pub(super) struct Draft {
     origin: DraftOrigin<LocalProfileSnapshot>,
     confirm_removal: bool,
@@ -356,14 +372,9 @@ impl TerminalApp {
                 let Some(base) = draft.origin.editing() else {
                     return;
                 };
-                let mut copy =
-                    Draft::from_options(self.catalog.copy_name(&base.name), &base.options);
-                let label = format!("Duplicate {}", base.name);
-                copy.origin = DraftOrigin::Copy(base.clone());
-                self.tabs.insert(AppTab {
-                    label,
-                    page: Page::LocalProfile(copy),
-                });
+                let name = self.catalog.copy_name(&base.name);
+                let copy = AppTab::local_profile_copy(base.clone(), name, &base.options);
+                self.tabs.insert(copy);
                 self.sync_selection(context);
                 self.activate(context);
             }

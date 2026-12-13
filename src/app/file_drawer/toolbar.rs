@@ -14,6 +14,7 @@ enum MenuAction {
     File(FileAction),
     Open(directory_split::Destination, directory_split::Origin),
     SaveShortcut(directory_split::Origin),
+    DuplicateProfile(directory_split::Origin),
 }
 
 impl MenuAction {
@@ -24,6 +25,7 @@ impl MenuAction {
                 Message::OpenInDirectory(*destination, origin.clone())
             }
             Self::SaveShortcut(origin) => Message::SaveFolderShortcut(origin.clone()),
+            Self::DuplicateProfile(origin) => Message::DuplicateProfileInFolder(origin.clone()),
         }
     }
 }
@@ -59,8 +61,11 @@ impl ActionMenu {
         );
         let below = open("shell-below", "Split below", Destination::Split(Axis::Rows));
         let save = "Save Windows shortcut…";
+        let duplicate = "Duplicate profile…";
         let enabled = can_save && target.is_some();
         if let Some(origin) = target.filter(|_| can_save) {
+            self.actions
+                .push((duplicate, MenuAction::DuplicateProfile(origin.clone())));
             self.actions.push((save, MenuAction::SaveShortcut(origin)));
         }
         MenuItem::submenu(
@@ -71,6 +76,7 @@ impl ActionMenu {
                 right,
                 below,
                 MenuItem::separator("shell-link"),
+                command_menu_item("shell-duplicate", duplicate, enabled),
                 command_menu_item("shell-shortcut", save, enabled),
             ],
         )
@@ -318,7 +324,7 @@ impl FileDrawer {
             .shell_ready
             .then(|| self.shell_origin(pane))
             .flatten();
-        let shell = menu.shell_menu(target, viewport.shortcut_ready);
+        let shell = menu.shell_menu(target, viewport.profile_ready);
         let mut item = |key, label, enabled, action| menu.item(key, label, enabled, action);
         let reports = |kind| ShowFolderReport(pane, generation, revision, kind);
         let pinned = viewport.window_folder_reference.map(Arc::downgrade);

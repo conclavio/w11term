@@ -147,6 +147,7 @@ impl Row {
             }
             CommandId::OpenExplorer(_) => "open_explorer",
             CommandId::SaveFolderShortcut(_) => "save_folder_shortcut",
+            CommandId::DuplicateProfileInFolder(_) => "duplicate_profile_in_folder",
             CommandId::CopyCurrentDirectory(_) => "copy_current_directory",
             CommandId::OpenOnSshConnection(directory_split::Destination::Tab, _) => {
                 "new_tab_on_ssh_connection"

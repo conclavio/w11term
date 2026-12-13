@@ -17,7 +17,10 @@ function Wait-Listing {
     }
 }
 function Invoke-FolderShell([string]$Label) {
-    Invoke-Button (Get-NativeMenuAction 'More folder actions' $Label -Submenu 'Shell in this folder')
+    Invoke-Button (Get-NativeMenuAction 'More folder actions' $Label -Submenu 'Shell in this folder' -VisibleItem)
+    $null = Wait-Until "closed folder menu after $Label" {
+        !(Find-Element 'Shell in this folder' ([System.Windows.Automation.ControlType]::MenuItem) -Visible)
+    }
 }
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh','--cols','128','--rows','32') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -28,6 +31,17 @@ try {
     Run-Palette 'SFTP files'
     Click-Entry "Pilot's Work/"
     Click-Entry 'Open folder'
+    Wait-Listing
+    $before = [IO.File]::ReadAllText($profiles)
+    Invoke-FolderShell ('Duplicate profile' + [char]0x2026)
+    $null = Wait-Until 'review the listed folder without a shell directory report' {
+        $field = Find-Element 'Remote starting directory' ([System.Windows.Automation.ControlType]::Edit)
+        $field -and $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $target
+    }
+    Click-Entry 'Cancel'
+    Wait-Focus $source.id
+    Wait-Listing
+    if ([IO.File]::ReadAllText($profiles) -cne $before) { throw 'Cancelling wrote a profile' }
     foreach ($action in 'New tab','Split right','Split below') {
         Wait-Listing
         Invoke-FolderShell $action

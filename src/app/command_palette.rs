@@ -405,6 +405,7 @@ pub enum CommandId {
     ),
     OpenExplorer(Option<directory_split::Origin>),
     SaveFolderShortcut(Option<directory_split::Origin>),
+    DuplicateProfileInFolder(Option<directory_split::Origin>),
     CopyCurrentDirectory(Option<directory_split::Origin>),
     Profile(String),
     LaunchProfile(ProfileDestination, String, Option<String>),
@@ -1423,18 +1424,30 @@ impl TerminalApp {
             id: CommandId::FindProfileForShortcut,
             label: "Save Windows shortcut for profile…".into(),
             chord: String::new(),
-            enabled: self.can_save_profile_shortcut() && !self.catalog.profile_order.is_empty(),
+            enabled: self.can_use_profile_catalog() && !self.catalog.profile_order.is_empty(),
         });
-        rows.push(Row {
-            id: CommandId::SaveFolderShortcut(directory_split.clone()),
-            label: "Save Windows shortcut for current folder…".into(),
-            chord: String::new(),
-            enabled: self.can_save_profile_shortcut()
-                && directory_split
-                    .as_ref()
-                    .and_then(|origin| self.shortcut_folder(origin))
-                    .is_some(),
-        });
+        let profile_folder = self.can_use_profile_catalog()
+            && directory_split
+                .as_ref()
+                .and_then(|origin| self.profile_folder(origin))
+                .is_some();
+        for (id, label) in [
+            (
+                CommandId::SaveFolderShortcut(directory_split.clone()),
+                "Save Windows shortcut for current folder…",
+            ),
+            (
+                CommandId::DuplicateProfileInFolder(directory_split.clone()),
+                "Duplicate profile in current folder…",
+            ),
+        ] {
+            rows.push(Row {
+                id,
+                label: label.into(),
+                chord: String::new(),
+                enabled: profile_folder,
+            });
+        }
         let saved_search_origin = self.sftp_saved_search_origin();
         rows.push(Row {
             id: CommandId::FindSavedSftpSearch(saved_search_origin),
@@ -1984,6 +1997,10 @@ impl TerminalApp {
             CommandId::OpenExplorer(target) => directory_split::explorer_message(target.as_ref()),
             CommandId::SaveFolderShortcut(Some(origin)) => Message::SaveFolderShortcut(origin),
             CommandId::SaveFolderShortcut(None) => return,
+            CommandId::DuplicateProfileInFolder(Some(origin)) => {
+                Message::DuplicateProfileInFolder(origin)
+            }
+            CommandId::DuplicateProfileInFolder(None) => return,
             CommandId::CopyCurrentDirectory(target) => {
                 directory_split::copy_message(target.as_ref())
             }
