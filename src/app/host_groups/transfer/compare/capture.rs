@@ -2,7 +2,7 @@ use super::*;
 use tokio::{sync::mpsc, task::JoinSet};
 use w11term::sftp::{DEFAULT_TIMEOUT, Job, Operation, normalize_sha256};
 
-const HASH_LIMIT: u64 = 64 * 1024 * 1024;
+use w11term::sftp::group_file_report::HASH_LIMIT;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {

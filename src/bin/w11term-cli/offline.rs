@@ -1,7 +1,7 @@
 use super::{
     command_reference, cpu_profile, deployment_evidence, diagnostics, dotfile_profiles, dotfiles,
-    health, logs, packet_capture, sftp_folder_capture, sftp_folder_check, syscall_capture,
-    tool_bundles, triage, workspace_file,
+    group_files, health, logs, packet_capture, sftp_folder_capture, sftp_folder_check,
+    syscall_capture, tool_bundles, triage, workspace_file,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -104,6 +104,9 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             health::watch_evidence::CHECK_HELP,
             health::watch_evidence::check,
         ));
+    }
+    if verb == group_files::VERB {
+        return Some(run_command(args, group_files::HELP, group_files::check));
     }
     if verb == sftp_folder_check::VERB {
         return Some(run_command(

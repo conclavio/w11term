@@ -14,7 +14,7 @@ use w11term::{
 
 // Up to 16 MiB of text per check before deduplication. Keep only the first and latest
 // completed checks. A new check can be cancelled without losing either one.
-const HOST_LIMIT: usize = 64;
+use w11term::sftp::group_file_report::MAX_HOSTS as HOST_LIMIT;
 
 pub(in crate::app::host_groups) fn available(selected: &[Target]) -> bool {
     selected.len() <= HOST_LIMIT

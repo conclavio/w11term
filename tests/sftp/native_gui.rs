@@ -4506,6 +4506,25 @@ async fn native_ssh_host_group_compares_binary_versions() {
     )
     .unwrap();
     drive_gui("ssh-host-group-hash-ui.ps1", state.path());
+    // The app has closed. Check the actual native export without a control pipe.
+    let check = |extra: &[&str], code| {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .current_dir(state.path())
+            .env_remove("LOCALAPPDATA")
+            .args(["check-ssh-group-files", "ssh-group-files.json"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(code), "{result:?}");
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+    };
+    let recorded = check(&[], 2);
+    assert_eq!(recorded["status"], "failed");
+    assert_eq!(recorded["complete"], false);
+    let east = fs::read_to_string(state.path().join("East")).unwrap();
+    let pinned = check(&["--local-file", &east, "--require-path", "/build.bin"], 1);
+    assert_eq!(pinned["status"], "inconclusive");
+    assert_eq!(pinned["hosts"][0]["matches_expected"], true);
     for (name, root, server) in peers {
         let trace = fs::read_to_string(root.path().join("transfer-trace")).unwrap();
         let reads = if matches!(name, "Missing" | "Oversized") {

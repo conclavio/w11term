@@ -157,6 +157,7 @@ mod tests {
         let mut bytes = Vec::new();
         captured.write_json(&mut bytes).unwrap();
         let text = String::from_utf8(bytes).unwrap();
+        w11term::sftp::group_file_report::Report::parse(text.as_bytes()).unwrap();
         for sensitive in ["\"abc\"", "old secret", "private error content"] {
             assert!(!text.contains(sensitive));
         }

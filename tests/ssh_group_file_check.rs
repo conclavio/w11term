@@ -1,0 +1,156 @@
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+
+const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+const OTHER: &str = "abababababababababababababababababababababababababababababababab";
+
+fn fixture() -> Value {
+    let file = json!({"bytes": 3, "sha256": ABC});
+    let host = |id: usize| {
+        json!({
+            "pane_id": id, "display_name": format!("Host {id}"), "address": format!("dev@host{id}:22"),
+            "reviewed_generation": 1, "status": "readable", "version": 1,
+            "current": file, "first": file, "matches_expected": true, "change": "unchanged"
+        })
+    };
+    json!({
+        "kind": "ssh-group-file-comparison", "schema_version": 1, "mode": "sha256",
+        "remote_path": "/opt/app", "expected_sha256": ABC,
+        "completed_at": "2026-01-02T03:04:05-08:00", "first_completed_at": "2026-01-01T03:04:05-08:00",
+        "counts": {"hosts": 2, "readable": 2, "unavailable": 0, "versions": 1},
+        "hosts": [host(1), host(2)]
+    })
+}
+
+fn run(dir: &Path, data: &Value, args: &[&str], code: i32) -> Value {
+    fs::write(dir.join("report.json"), serde_json::to_vec(data).unwrap()).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+        .current_dir(dir)
+        .env_remove("LOCALAPPDATA")
+        .env("W11TERM_DATA_DIR", dir)
+        .args(["check-ssh-group-files", "report.json"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(code), "{result:?}");
+    if result.stdout.is_empty() {
+        assert!(!result.stderr.is_empty());
+        return Value::Null;
+    }
+    assert!(result.stderr.is_empty(), "{result:?}");
+    serde_json::from_slice(&result.stdout).unwrap()
+}
+
+#[test]
+fn checks_the_whole_report_offline_and_can_pin_the_build_and_scope() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let report = fixture();
+    fs::write(dir.join("build"), "abc").unwrap();
+    let result = run(
+        dir,
+        &report,
+        &[
+            "--require-unchanged",
+            "--require-path",
+            "/opt/app",
+            "--require-address",
+            "dev@host1:22",
+            "--require-address",
+            "dev@host2:22",
+            "--local-file",
+            "build",
+        ],
+        0,
+    );
+    assert_eq!(result["status"], "passed");
+    assert_eq!(result["expectation_source"], "local_file");
+    assert_eq!(result["expected_sha256"], ABC);
+    assert_eq!(
+        run(dir, &report, &["--require-path", "/wrong"], 1)["path_matches"],
+        false
+    );
+    assert_eq!(
+        run(dir, &report, &["--require-address", "dev@other:22"], 1)["missing_addresses"],
+        json!(["dev@other:22"])
+    );
+    let result = run(
+        dir,
+        &report,
+        &[
+            "--expected-sha256",
+            &OTHER.to_uppercase(),
+            "--output-file",
+            "result.json",
+        ],
+        2,
+    );
+    assert_eq!(result["ok"], true);
+    let file = fs::read(dir.join("result.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&file).unwrap();
+    assert_eq!(saved["status"], "failed");
+    assert_eq!(saved["hosts"][0]["matches_expected"], false);
+    assert!(run(dir, &report, &["--output-file", "result.json"], 1).is_null());
+    assert_eq!(file, fs::read(dir.join("result.json")).unwrap());
+}
+
+#[test]
+fn distinguishes_changed_mixed_and_unavailable_files_from_complete_evidence() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut data = fixture();
+    data["hosts"][1]["first"]["sha256"] = json!(OTHER);
+    data["hosts"][1]["change"] = json!("changed");
+    assert_eq!(run(dir, &data, &[], 0)["expectation_source"], "report");
+    assert_eq!(
+        run(dir, &data, &["--require-unchanged"], 2)["hosts"][1]["unchanged"],
+        false
+    );
+    data["mode"] = json!("text");
+    data["expected_sha256"] = Value::Null;
+    for host in data["hosts"].as_array_mut().unwrap() {
+        host["matches_expected"] = Value::Null;
+    }
+    data["hosts"][1]["current"]["sha256"] = json!(OTHER);
+    data["hosts"][1]["change"] = json!("unchanged");
+    data["hosts"][1]["version"] = json!(2);
+    data["counts"]["versions"] = json!(2);
+    assert_eq!(run(dir, &data, &[], 2)["versions"], 2);
+    data["hosts"][1]["current"] = Value::Null;
+    data["hosts"][1]["version"] = Value::Null;
+    data["hosts"][1]["status"] = json!("unavailable");
+    data["hosts"][1]["change"] = json!("lost");
+    data["counts"] = json!({"hosts":2,"readable":1,"unavailable":1,"versions":1});
+    assert_eq!(run(dir, &data, &[], 1)["status"], "inconclusive");
+}
+
+#[test]
+fn rejects_inconsistent_evidence_and_conflicting_options_before_writing() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    for (pointer, value) in [
+        ("/schema_version", json!(2)),
+        ("/counts/hosts", json!(1)),
+        ("/hosts/0/status", json!("unavailable")),
+        ("/hosts/1/pane_id", json!(1)),
+        ("/hosts/0/current/sha256", json!("truncated")),
+        ("/hosts/0/current/bytes", json!(999_999_999)),
+        ("/hosts/0/matches_expected", json!(false)),
+        ("/hosts/1/change", json!("changed")),
+        ("/hosts/1/version", json!(2)),
+    ] {
+        let mut report = fixture();
+        *report.pointer_mut(pointer).unwrap() = value;
+        assert!(run(dir, &report, &["--output-file", "out.json"], 1).is_null());
+        assert!(!dir.join("out.json").exists());
+    }
+    assert!(
+        run(
+            dir,
+            &fixture(),
+            &["--local-file", "file", "--expected-sha256", ABC],
+            1
+        )
+        .is_null()
+    );
+}

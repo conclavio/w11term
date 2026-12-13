@@ -22,6 +22,8 @@ mod diagnostics;
 mod dotfile_profiles;
 #[path = "w11term-cli/dotfiles.rs"]
 mod dotfiles;
+#[path = "w11term-cli/group_files.rs"]
+mod group_files;
 #[path = "w11term-cli/health.rs"]
 mod health;
 #[path = "w11term-cli/local_forwards.rs"]
@@ -653,6 +655,7 @@ async fn main() -> ExitCode {
         println!("{}", deployment_evidence::EXTRACT_RUN_HELP);
         println!("{}", deployment_evidence::COMPARE_HELP);
         println!("{}", sftp_folder_check::HELP);
+        println!("{}", group_files::HELP);
         println!("{}", sftp_folder_check::SAVE_POLICY_HELP);
         println!("{}", triage::COMPARE_HELP);
         println!("{}", triage::COMPARE_BATCHES_HELP);
