@@ -1,6 +1,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-path.txt'
 $project = "/Pilot's Work"
 $menu = 'More folder actions'
 function Click-Item([string]$Label) {
@@ -69,14 +70,21 @@ try {
     }
 
     # Simulate removing the bookmark in another window while the result is selected.
-    Find-Project
-    $catalog = [IO.File]::ReadAllText($profiles) | ConvertFrom-Json
+    $original = [IO.File]::ReadAllText($profiles)
+    $catalog = $original | ConvertFrom-Json
     $catalog.profiles.'palette-ssh'.PSObject.Properties.Remove('sftp_bookmarks')
-    [IO.File]::WriteAllText($profiles, ($catalog | ConvertTo-Json -Depth 16))
-    Click-Item 'Open folder in new shell tab'
-    $null = Wait-Until 'reject a removed bookmark' { Find-Element 'This folder is no longer in the list. Reopen the search.' }
-    Press-Key 27
-    Wait-Focus $pane
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'untouched')
+    foreach ($action in 'Copy selected remote path','Open folder in new shell tab') {
+        [IO.File]::WriteAllText($profiles, $original)
+        Find-Project
+        [IO.File]::WriteAllText($profiles, ($catalog | ConvertTo-Json -Depth 16))
+        Click-Item $action
+        $null = Wait-Until 'reject a removed bookmark' { Find-Element 'This path is no longer in the list. Reopen the search.' }
+        Press-Key 27
+        $null = Wait-Until 'bookmark search closed' { !(Find-Element 'Search SFTP bookmarks') }
+        Wait-Focus $pane
+    }
+    if ((Read-ClipboardFixture) -cne 'untouched') { throw 'Copied a removed bookmark' }
     if (@(Sessions).Count -ne 1) { throw 'Unexpected shell for stale bookmark' }
 } finally {
     Close-FixtureApp $app

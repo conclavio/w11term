@@ -305,21 +305,18 @@ impl TerminalApp {
         }
     }
 
-    pub(in crate::app) fn check_sftp_shell_folder(
+    pub(in crate::app) fn check_sftp_picker_path(
         &self,
         origin: clipboard_paste::Origin,
         source: &FolderSource,
         path: &str,
     ) -> Result<()> {
         ensure!(
-            matches!(
-                source,
-                FolderSource::Bookmark(_) | FolderSource::Visited { .. }
-            ) && w11term::profiles::bookmark_directory(path) == Some(path),
-            "Choose an absolute SFTP folder."
+            w11term::profiles::bookmark_directory(path) == Some(path),
+            "Choose an absolute SFTP path."
         );
-        // The picker caches search rows. Re-read the exact bookmark for the
-        // authenticated peer or the visited list for this connection.
+        // The picker caches search rows. Recheck both the path and its
+        // source, including the authenticated peer for saved bookmarks and pins.
         let present = if matches!(source, FolderSource::Visited { .. }) {
             // Toggling a bookmark elsewhere does not invalidate a visit.
             self.sftp_folder_context().is_some_and(|(tab, current)| {
@@ -328,14 +325,14 @@ impl TerminalApp {
                     && tab.files.history.visited().any(|p| p == path)
             })
         } else {
-            self.sftp_picker_folders(origin, Scope::Bookmarks)?
+            self.sftp_picker_folders(origin, source.scope())?
                 .paths
                 .iter()
                 .any(|(folder, kind)| folder == path && kind == source)
         };
         ensure!(
             present,
-            "This folder is no longer in the list. Reopen the search."
+            "This path is no longer in the list. Reopen the search."
         );
         Ok(())
     }

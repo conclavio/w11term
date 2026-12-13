@@ -2624,11 +2624,20 @@ pub(super) fn copy_address_button(
         },
         |address| format!("Copy SSH address · Ctrl+Shift+C\n{address}"),
     );
-    title_tools::button(&format!("Copy selected {subject} address"))
+    copy_selection_button(
+        &format!("Copy selected {subject} address"),
+        hint,
+        address.is_some(),
+        click,
+    )
+}
+
+fn copy_selection_button(label: &str, hint: String, enabled: bool, click: Callback<()>) -> View {
+    title_tools::button(label)
         .grid_column(2)
         .height(32.0)
         .width(32.0)
-        .is_enabled(address.is_some())
+        .is_enabled(enabled)
         .on_click(click)
         .content(FontIcon::new().glyph("\u{e8c8}"))
         .tooltip_with(title_tools::below(hint))
@@ -2871,7 +2880,29 @@ pub(super) fn view(
     } else {
         View::empty()
     };
-    let selection_action = if mode.is_profiles() || mode == Search::RecentAddresses {
+    let selection_action = if matches!(mode, Search::SftpFolders(..)) {
+        let offered = rows
+            .get(selected)
+            .filter(|r| r.enabled)
+            .map(|r| r.id.clone());
+        let hint = match &offered {
+            Some(CommandId::OpenSftpFolder(_, _, path)) => format!(
+                "Copy remote path · Ctrl+Shift+C\n{}",
+                w11term::diagnostic_text::approval_text_preview(path, 320)
+            ),
+            _ => "Select a remote path to copy".into(),
+        };
+        copy_selection_button(
+            "Copy selected remote path",
+            hint,
+            offered.is_some(),
+            ctx.callback(move |_| {
+                offered.clone().map_or(Message::ControlIdle, |id| {
+                    Message::PaletteChoose(id, pane_picker::CommandAction::CopySftpPath)
+                })
+            }),
+        )
+    } else if mode.is_profiles() || mode == Search::RecentAddresses {
         let row = rows.get(selected);
         let address = row.and_then(|row| row.profile_address(&app.catalog));
         let offered = row.map(|r| r.id.clone());

@@ -29,6 +29,7 @@ pub(super) const FIND_TEXT_LABEL: &str = "Find in all panes…";
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CommandAction {
     Run,
+    CopySftpPath,
     FolderShell(directory_split::Destination),
     FollowLog,
     EditProfile,
@@ -448,6 +449,7 @@ impl Mode {
     fn supports_action(self, action: CommandAction) -> bool {
         match action {
             CommandAction::Run => true,
+            CommandAction::CopySftpPath => matches!(self, Self::Commands(Search::SftpFolders(..))),
             CommandAction::FolderShell(_) => matches!(
                 self,
                 Self::Commands(Search::SftpFolders(
@@ -2245,11 +2247,9 @@ impl TerminalApp {
             return;
         }
         if let Some(row) = commands.rows.iter().find(|row| row.id == id && row.enabled) {
-            if let CommandAction::FolderShell(destination) = action {
-                let command_palette::CommandId::OpenSftpFolder(origin, source, path) = &row.id
-                else {
-                    return;
-                };
+            if let command_palette::CommandId::OpenSftpFolder(origin, source, path) = &row.id
+                && action != CommandAction::Run
+            {
                 if picker
                     .commands
                     .rows
@@ -2258,8 +2258,27 @@ impl TerminalApp {
                 {
                     return;
                 }
-                if let Err(error) =
-                    self.open_sftp_picker_shell(*origin, source, path, destination, ctx)
+                let result = match action {
+                    CommandAction::FolderShell(destination) => {
+                        self.open_sftp_picker_shell(*origin, source, path, destination, ctx)
+                    }
+                    CommandAction::CopySftpPath => {
+                        let valid = self.check_sftp_picker_path(*origin, source, path);
+                        if valid.is_ok() {
+                            if let Err(error) = w11term::clipboard::write(path) {
+                                self.window_error =
+                                    Some(format!("Could not copy the remote path. {error:#}"));
+                            }
+                            self.focus_picker_input(0, ctx);
+                        }
+                        valid
+                    }
+                    CommandAction::Browse | CommandAction::FollowLog => {
+                        return self.run_palette_command(id, action, ctx);
+                    }
+                    _ => return,
+                };
+                if let Err(error) = result
                     && let Some(picker) = &mut self.picker
                 {
                     picker.sftp_folders = Some(Err(format!("{error:#}")));
@@ -2286,17 +2305,6 @@ impl TerminalApp {
                 return;
             }
             if action == CommandAction::Browse {
-                if matches!(id, command_palette::CommandId::OpenSftpFolder(..)) {
-                    if picker
-                        .commands
-                        .rows
-                        .get(picker.selected)
-                        .is_some_and(|selected| selected.id == id)
-                    {
-                        self.run_palette_command(id, action, ctx);
-                    }
-                    return;
-                }
                 if let command_palette::CommandId::FocusWindow(window) = id {
                     self.show_window_tabs(window, ctx);
                 } else {

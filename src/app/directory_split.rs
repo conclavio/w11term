@@ -452,7 +452,15 @@ impl TerminalApp {
         let id = self
             .move_source()
             .context("The source pane is unavailable.")?;
-        self.check_sftp_shell_folder(origin, source, path)?;
+        use file_drawer::folder_picker::FolderSource;
+        anyhow::ensure!(
+            matches!(
+                source,
+                FolderSource::Bookmark(_) | FolderSource::Visited { .. }
+            ),
+            "Choose an SFTP folder."
+        );
+        self.check_sftp_picker_path(origin, source, path)?;
         let target = SharedSshOrigin {
             pane: origin.pane,
             generation: origin.connection,

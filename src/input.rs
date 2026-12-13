@@ -324,6 +324,7 @@ pub enum Shortcut {
     PickerBrowse,
     PickerMatchingProfiles,
     PickerCopyProfileAddress,
+    PickerCopySftpPath,
     PickerCopyTabAddress,
     PickerCopyPaneAddress,
     PickerComparePane,
@@ -1995,6 +1996,14 @@ impl State {
                         Shortcut::PickerCopyTabAddress
                     }
                     (
+                        PickerStage::SftpFolders
+                        | PickerStage::RecentSftpFiles
+                        | PickerStage::RecentSftpLogs,
+                        0x43,
+                    ) if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) => {
+                        Shortcut::PickerCopySftpPath
+                    }
+                    (
                         PickerStage::Profiles
                         | PickerStage::PaneSearch
                         | PickerStage::PaneDestination,
@@ -3235,6 +3244,33 @@ mod tests {
             assert!(state.handle(&f4(WM_KEYDOWN, true)));
             assert!(state.handle(&f4(WM_KEYUP, false)));
             assert_eq!(actions.take(), [Shortcut::PickerBrowse]);
+        }
+    }
+
+    #[test]
+    fn copy_sftp_path_keeps_plain_copy_in_search_and_swallows_repeats() {
+        let _keys = preserve_keyboard_state();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State::new(move |s| seen.borrow_mut().push(s));
+        let c = |msg, repeat| find_key(msg, 0x43, 0x2e, repeat);
+        for stage in [
+            PickerStage::SftpFolders,
+            PickerStage::RecentSftpFiles,
+            PickerStage::RecentSftpLogs,
+        ] {
+            state.picker = Some(stage);
+            let mut keys = [0; 256];
+            keys[VK_CONTROL.0 as usize] = 0x80;
+            unsafe { SetKeyboardState(&keys).unwrap() };
+            assert!(!state.handle(&c(WM_KEYDOWN, false)));
+            assert!(!state.handle(&c(WM_KEYUP, false)));
+            keys[VK_SHIFT.0 as usize] = 0x80;
+            unsafe { SetKeyboardState(&keys).unwrap() };
+            assert!(state.handle(&c(WM_KEYDOWN, false)));
+            assert!(state.handle(&c(WM_KEYDOWN, true)));
+            assert!(state.handle(&c(WM_KEYUP, false)));
+            assert_eq!(actions.take(), [Shortcut::PickerCopySftpPath]);
         }
     }
 

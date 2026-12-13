@@ -8148,6 +8148,9 @@ impl Component for TerminalApp {
                 Shortcut::PickerCopyProfileAddress => {
                     self.accept_picker(pane_picker::CommandAction::CopyProfileAddress, context)
                 }
+                Shortcut::PickerCopySftpPath => {
+                    self.accept_picker(pane_picker::CommandAction::CopySftpPath, context)
+                }
                 Shortcut::PickerCopyPaneAddress => self.copy_picker_address(None, context),
                 Shortcut::PickerComparePane => self.compare_picker_panes(None, context),
                 Shortcut::PickerCopyTabAddress => self.copy_tab_address(None, context),

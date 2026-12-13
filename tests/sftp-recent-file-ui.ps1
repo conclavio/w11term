@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-path.txt'
 $profiles = Join-Path $State 'profiles.json'
 $button = [System.Windows.Automation.ControlType]::Button
 $value = [System.Windows.Automation.ValuePattern]::Pattern
@@ -44,6 +45,7 @@ try {
     $null = Wait-Until 'filter excludes the file' { Find-Element 'No matching recent SFTP files' }
     $recent.GetCurrentPattern($value).SetValue('^/shell tstfl')
     $null = Wait-Until 'file under its full path' { Find-Element '/shell directory/src/test file.txt' $button }
+    Assert-SftpPickerCopy $recent '/shell directory/src/test file.txt'
     Press-Key 115 # F4
     $null = Wait-Until 'select the file without reading a preview' {
         (Find-Element 'test file.txt' $button) -and (Find-Element 'Selected entry actions' $button).Current.IsEnabled -and
@@ -97,8 +99,9 @@ try {
     $second = (Control @('open','--profile','palette-ssh','--activate')).pane
     $null = Control @('wait-for-text','--pane',"$second",'--timeout','15','src/trace.rs')
     Run-Palette ('Find recent SFTP file' + [char]0x2026) -Enter
-    $null = Wait-PickerEditor 'Search recent SFTP files' 'new pane with no history'
+    $pinned = Wait-PickerEditor 'Search recent SFTP files' 'new pane with no history'
     $null = Wait-Until 'the same SSH profile offers its pin' { Find-Element 'Unpin file' $button }
+    Assert-SftpPickerCopy $pinned '/shell directory/src/test file.txt'
     Press-Key 13
     $null = Wait-Until 'open new bytes on the second connection at the saved line' {
         (Find-Element 'Source line 3') -and

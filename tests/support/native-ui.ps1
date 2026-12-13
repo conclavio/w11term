@@ -114,6 +114,22 @@ function Read-ClipboardFixture {
     try { $reader.ReadToEnd() } finally { $reader.Dispose() }
 }
 
+function Assert-SftpPickerCopy($Editor, [string]$Expected) {
+    if (!$env:W11TERM_TEST_COPY_FILE) { throw 'Missing clipboard fixture' }
+    $button = [System.Windows.Automation.ControlType]::Button
+    $query = $Editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $before = $query.Current.Value
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before-copy')
+    Invoke-Button (Wait-Until 'enabled remote path copy' {
+        $item = Find-Element 'Copy selected remote path' $button -Visible
+        if ($item -and $item.Current.IsEnabled) { $item }
+    })
+    $null = Wait-Until "copy literal path $Expected and return to the filter" {
+        (Read-ClipboardFixture) -ceq $Expected -and $Editor.Current.HasKeyboardFocus -and
+            $query.Current.Value -ceq $before
+    }
+}
+
 function Read-ExplorerTrace {
     Read-AtomicFixtureJson $env:W11TERM_TEST_EXPLORER_TRACE
 }

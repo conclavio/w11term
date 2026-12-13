@@ -1,6 +1,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-path.txt'
 $project = "/Pilot's Work"
 $visited = 'Search visited SFTP folders'
 $bookmarks = 'Search SFTP bookmarks'
@@ -41,6 +42,7 @@ try {
     $value = $box.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
     $value.SetValue('pltwrk')
     $null = Wait-Until 'selected project' { Find-Element $project $button -Visible }
+    Assert-SftpPickerCopy $box $project
     foreach ($save in $true,$false,$true) {
         $action = if ($save) { 'Bookmark folder' } else { 'Remove folder bookmark' }
         $after = if ($save) { 'Remove folder bookmark' } else { 'Bookmark folder' }
@@ -55,9 +57,13 @@ try {
     Close-Search $visited
     $null = Wait-Until 'new bookmark in the open drawer' { Find-Element "Open bookmark $project" $button }
     Run-Palette ('Find SFTP bookmark' + [char]0x2026) -Enter
-    $null = Wait-PickerEditor $bookmarks 'find the saved project'
+    $saved = Wait-PickerEditor $bookmarks 'find the saved project'
+    Assert-SftpPickerCopy $saved $project
     Click-Item 'Remove folder bookmark'
     $null = Wait-Until 'empty bookmark picker' { Find-Element 'No bookmarked folders for this SSH connection' }
+    if ((Find-Element 'Copy selected remote path' $button).Current.IsEnabled) {
+        throw 'Copy remained available with no bookmark selected'
+    }
     Check-Bookmark $false
     Close-Search $bookmarks
     $null = Wait-Until 'drawer reflects removal' { Find-Element 'No bookmarked folders' }

@@ -102,8 +102,9 @@ try {
     $second = (Control @('open','--profile','palette-ssh','--activate')).pane
     $null = Control @('wait-for-text','--pane',"$second",'--timeout','15',$diagnostic)
     Run-Palette $recent -Enter
-    $null = Wait-PickerEditor 'Search recent SFTP logs' 'log in a new SSH session'
+    $pinned = Wait-PickerEditor 'Search recent SFTP logs' 'log in a new SSH session'
     $null = Wait-Until 'pinned log without session history' { Find-Element 'Unpin log' $button }
+    Assert-SftpPickerCopy $pinned '/shell directory/src/trace.rs'
     Invoke-Button (Wait-Until 'reveal pinned log' { Find-Element 'Show in Files' $button -Visible })
     $null = Wait-Until 'select the pinned log without starting the viewer' {
         (Find-Element 'trace.rs' $button) -and (Find-Element 'Selected entry actions' $button).Current.IsEnabled -and
