@@ -134,7 +134,27 @@ try {
     $null = Wait-Until 'the older output awaits approval' { Find-Element 'Send reviewed request' $button }
     [IO.File]::WriteAllText((Join-Path $State 'earlier-approved'), 'approved')
     Click 'Send reviewed request'
-    $null = Wait-Until 'the model received only the intended extra evidence' { Find-Element 'Earlier output received' }
+    $null = Wait-Until 'a cut-off reply offers continuation without an insertable command' {
+        (Find-Element "printf 'unfin") -and (Find-Element 'Review continuation' $button) -and
+            !(Find-Element 'Review command' $button) -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Review continuation'
+    $null = Wait-Until 'continuation is a reviewed question' {
+        (Find-Element 'Send reviewed request' $button) -and
+            (Find-Element 'Ask a follow-up' $edit).GetCurrentPattern($value).Current.Value.StartsWith('Continue where')
+    }
+    Set-Field 'Ask a follow-up' 'another angle'
+    $null = Wait-Until 'edits require a fresh review' {
+        !(Find-Element 'Send reviewed request' $button) -and !(Find-Element 'Review continuation' $button)
+    }
+    Set-Field 'Ask a follow-up' ''
+    Click 'Review continuation'
+    $null = Wait-Until 'fresh review ready' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'continuation-approved'), 'approved')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the full reply restores normal follow-ups' {
+        (Find-Element 'Continuation received') -and !(Find-Element 'Review continuation' $button)
+    }
 } finally {
     Close-FixtureApp $app
 }

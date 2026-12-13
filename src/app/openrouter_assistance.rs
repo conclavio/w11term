@@ -74,6 +74,7 @@ pub enum Action {
     Edit(TabId, String),
     Redact(TabId, redaction::Edit),
     Review(TabId),
+    ContinueReply(TabId, u64, usize),
     Send(TabId),
     Cancel(TabId),
     Copy(TabId),
@@ -258,12 +259,15 @@ impl Turn {
                         let snippet = Arc::<str>::from(code);
                         snippets.push(snippet.clone());
                         let label = format!("Copy code block {}", snippets.len());
-                        let review = if ssh && suggestion::eligible(lang, code) {
-                            commands.push(snippet.clone());
-                            suggestion::button(id, ctx, snippet.clone())
-                        } else {
-                            View::empty()
-                        };
+                        // A Markdown parser can close an unfinished fence at EOF.
+                        // Never offer a potentially partial line for insertion.
+                        let review =
+                            if ssh && !self.reply.truncated && suggestion::eligible(lang, code) {
+                                commands.push(snippet.clone());
+                                suggestion::button(id, ctx, snippet.clone())
+                            } else {
+                                View::empty()
+                            };
                         Some(
                             StackPanel::new()
                                 .orientation(Orientation::Horizontal)
@@ -841,6 +845,7 @@ impl TerminalApp {
             | Action::Edit(id, _)
             | Action::Redact(id, _)
             | Action::Review(id)
+            | Action::ContinueReply(id, ..)
             | Action::Send(id)
             | Action::Cancel(id)
             | Action::CopyCode(id, _)
@@ -849,6 +854,7 @@ impl TerminalApp {
         if matches!(
             action,
             Action::Send(_)
+                | Action::ContinueReply(..)
                 | Action::Library(..)
                 | Action::WebUi(..)
                 | Action::CopyCode(..)
@@ -1149,6 +1155,20 @@ impl PageState {
         }
     }
 
+    fn can_continue(&self) -> bool {
+        self.question.is_empty()
+            && self.attachment.is_none()
+            && self.turns.last().is_some_and(|turn| turn.reply.truncated)
+    }
+
+    fn draft_continuation(&mut self, sequence: u64, turns: usize) -> bool {
+        if self.sequence != sequence || self.turns.len() != turns || !self.can_continue() {
+            return false;
+        }
+        self.question = "Continue where your previous answer stopped. Skip the sections already covered. If a command, code block or table was cut off, repeat it in full.".into();
+        true
+    }
+
     fn apply(&mut self, id: TabId, action: Action, ctx: &ComponentContext<TerminalApp>) {
         match action {
             Action::Key(_, value) => self.key = Zeroizing::new(value),
@@ -1270,7 +1290,12 @@ impl PageState {
                 *self.attachment.as_mut().unwrap_or(&mut self.evidence) = evidence;
             }
             Action::Redact(_, edit) if self.editable() => self.redact(edit),
-            Action::Review(_) if !self.redaction_pending() => {
+            Action::Review(_) | Action::ContinueReply(..) if !self.redaction_pending() => {
+                if let Action::ContinueReply(_, sequence, turns) = action
+                    && !self.draft_continuation(sequence, turns)
+                {
+                    return;
+                }
                 self.redaction = None;
                 self.status = None;
                 self.review = None;
@@ -1756,7 +1781,7 @@ impl PageState {
             if reply.truncated {
                 fields.push(line(
                     "truncated",
-                    "The model reached its reply limit. Ask it to continue from the last section.",
+                    "The model reached its reply limit. Commands may be incomplete. Review a continuation or ask your own follow-up.",
                 ));
             }
             if let Some(usage) = &reply.usage {
@@ -1841,17 +1866,28 @@ impl PageState {
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)
                 .children((
-                    button(
-                        if self.turns.is_empty() {
-                            "Review OpenRouter request"
-                        } else {
-                            "Review follow-up"
-                        },
-                        idle && !pending
-                            && !self.draft_text().trim().is_empty()
-                            && (self.turns.is_empty() || !self.question.trim().is_empty()),
-                        Action::Review,
-                    ),
+                    if self.can_continue() {
+                        let sequence = self.sequence;
+                        let turns = self.turns.len();
+                        Button::new()
+                            .is_enabled(idle && !pending)
+                            .on_click(ctx.callback(move |_| {
+                                message(Action::ContinueReply(id, sequence, turns))
+                            }))
+                            .content("Review continuation")
+                    } else {
+                        button(
+                            if self.turns.is_empty() {
+                                "Review OpenRouter request"
+                            } else {
+                                "Review follow-up"
+                            },
+                            idle && !pending
+                                && !self.draft_text().trim().is_empty()
+                                && (self.turns.is_empty() || !self.question.trim().is_empty()),
+                            Action::Review,
+                        )
+                    },
                     if self.editable() {
                         button(redact, idle, |id| {
                             Action::Redact(id, redaction::Edit::Toggle)
@@ -2158,6 +2194,37 @@ fn triage_preview(report: &TriageReport, selected: Option<usize>) -> String {
 #[cfg(test)]
 mod conversation_tests {
     use super::*;
+
+    #[test]
+    fn continuation_only_fills_a_blank_follow_up_on_the_same_cut_off_turn() {
+        let mut page = PageState::default();
+        page.turns.push(Turn {
+            question: String::new(),
+            attachment: None,
+            reply: Reply {
+                text: "part one".into(),
+                model: None,
+                truncated: false,
+                usage: None,
+            },
+            formatted: Default::default(),
+        });
+        assert!(!page.draft_continuation(0, 1));
+        page.turns[0].reply.truncated = true;
+        assert!(!page.draft_continuation(1, 1));
+        assert!(!page.draft_continuation(0, 2));
+        page.question.push_str("my question");
+        assert!(!page.draft_continuation(0, 1));
+        assert_eq!(page.question, "my question");
+        page.question.clear();
+        page.attachment = Some("my result".into());
+        assert!(!page.draft_continuation(0, 1));
+        assert_eq!(page.attachment.as_deref(), Some("my result"));
+        page.detach();
+        assert!(page.draft_continuation(0, 1));
+        assert!(page.question.contains("repeat it in full"));
+        assert!(!page.draft_continuation(0, 1));
+    }
 
     #[test]
     fn follow_up_respects_the_connection_conversation_and_pending_attachment() {

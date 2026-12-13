@@ -4551,6 +4551,8 @@ Insertion requires a fresh OSC 133 input prompt on the same connection. A new pr
 
 Use **Ask a follow-up** and **Review follow-up** to continue. Each reviewed request resends the frozen evidence and the previous questions and replies to the selected model. The app stops adding turns after 12 previous replies or 64 KiB of context. **Edit evidence and start over** creates a new draft from the same evidence.
 
+When the provider reports that it reached the reply length limit, **Review continuation** prepares a follow-up asking for the rest of the answer and a complete copy of any interrupted code block or table. Edit the question and review it again if needed. It requires **Send reviewed request**. Typing your own question or attaching evidence keeps the regular follow-up controls. A reply marked incomplete has no **Review command** action, including when you revisit it later.
+
 After running a check, choose **More → OpenRouter → Attach last command output to OpenRouter follow-up** or find it in the command palette. This returns you to the existing conversation and keeps your unsent question. The shortcut requires the same pane and connection, a completed reply and room for an attachment. If the command or conversation changes while you choose it, try again. You can also switch to the analysis tab and choose **Attach latest command output**.
 
 For an earlier result, use **Choose output from command history** beside **Attach latest command output**. Search or select a capture and choose the paperclip, **Attach output to OpenRouter follow-up…**. Reopening history keeps your search and selection. For long output the excerpt includes the search match when available and the end of the capture. **Explain output with OpenRouter…** starts a new analysis.
