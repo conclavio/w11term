@@ -112,6 +112,7 @@ struct State {
     switcher: bool,
     grid: Option<Grid>,
     search: bool,
+    find_field_focused: bool,
     find_keys: HashMap<KeySlot, FindPress>,
     picker: Option<PickerStage>,
     local_mode: Option<LocalMode>,
@@ -295,6 +296,7 @@ pub enum Shortcut {
     Find,
     FindNext,
     FindPrevious,
+    FindHistory { older: bool },
     FindClose,
     CommandPalette,
     PanePicker,
@@ -512,6 +514,7 @@ pub fn file_search_tag(pane: u64) -> String {
 pub struct KeyboardBridge {
     scope: WindowScope,
     drawer_watch: RefCell<Option<drawer_focus::Watch>>,
+    find_watch: RefCell<Option<drawer_focus::Watch>>,
     search_field_watch: RefCell<Option<drawer_focus::Watch>>,
     bootstrap: String,
     _hooks: std::rc::Rc<ThreadHooks>,
@@ -595,6 +598,7 @@ impl KeyboardBridge {
         Ok(Self {
             scope,
             drawer_watch: RefCell::default(),
+            find_watch: RefCell::default(),
             search_field_watch: RefCell::default(),
             bootstrap: format!("w11term-window-{:032x}", rand::random::<u128>()),
             _hooks: window::install_hooks()?,
@@ -746,6 +750,10 @@ impl KeyboardBridge {
         });
         ime::sync_context();
     }
+    pub fn find_tag(&self) -> String {
+        format!("{}-scrollback-find", self.bootstrap)
+    }
+
     pub fn set_search(&self, visible: bool) {
         let _native = self.scope.enter();
         with_input(|i| {
@@ -753,6 +761,30 @@ impl KeyboardBridge {
                 s.set_search(visible);
             }
         });
+        // Only the Find edit owns history arrows. The adjacent options and
+        // other WinUI controls keep their normal keyboard navigation.
+        if !visible {
+            self.find_watch.borrow_mut().take();
+        } else if self.find_watch.borrow().is_none()
+            && let Some(hwnd) = self.hwnd()
+        {
+            let hwnd = hwnd.0 as usize;
+            match drawer_focus::Watch::new(self.find_tag(), move |focused| {
+                if let Some(scope) = WindowScope::for_window(HWND(hwnd as *mut _)) {
+                    let _guard = scope.enter();
+                    with_input(|input| {
+                        if let Ok(mut state) = input.try_borrow_mut()
+                            && let Some(state) = state.as_mut()
+                        {
+                            state.find_field_focused = focused;
+                        }
+                    });
+                }
+            }) {
+                Ok(watch) => *self.find_watch.borrow_mut() = Some(watch),
+                Err(error) => log::warn!("Tracking scrollback Find focus: {error}"),
+            }
+        }
         ime::sync_context();
     }
     pub fn set_picker(&self, stage: Option<PickerStage>) {
@@ -1040,6 +1072,7 @@ impl Drop for KeyboardBridge {
     fn drop(&mut self) {
         let _guard = self.scope.enter();
         self.drawer_watch.get_mut().take();
+        self.find_watch.get_mut().take();
         self.search_field_watch.get_mut().take();
         ime::uninstall();
         if let Some(mut state) = with_input_mut(Option::take) {
@@ -1587,6 +1620,7 @@ impl State {
             switcher: false,
             grid: None,
             search: false,
+            find_field_focused: false,
             find_keys: HashMap::new(),
             picker: None,
             local_mode: None,
@@ -1679,6 +1713,7 @@ impl State {
             self.release_keys();
             self.wheel_panes.hovered = None;
         } else {
+            self.find_field_focused = false;
             self.stop_find_repeats();
         }
         self.report_focus();
@@ -2335,7 +2370,13 @@ impl State {
                     _ => self
                         .keymap
                         .resolve_in_find(vk, mods, right_alt)
-                        .map(Shortcut::from),
+                        .map(Shortcut::from)
+                        .or(match (self.find_field_focused, vk, mods) {
+                            (true, 0x26 | 0x28, KeyModifiers::NONE) => {
+                                Some(Shortcut::FindHistory { older: vk == 0x26 })
+                            }
+                            _ => None,
+                        }),
                 }
             } else if let Some(id) = self.profile_editor.filter(|_| self.target.is_none()) {
                 self.keymap
@@ -2362,6 +2403,7 @@ impl State {
                     Shortcut::Find
                         | Shortcut::FindNext
                         | Shortcut::FindPrevious
+                        | Shortcut::FindHistory { .. }
                         | Shortcut::FindClose
                 ) {
                     if find_editor && ime::native_composing(message.hwnd) {
@@ -3531,6 +3573,42 @@ mod tests {
         assert!(state.handle(&enter(WM_KEYDOWN, false)));
         assert!(state.handle(&enter(WM_KEYUP, false)));
         assert_eq!(*actions.borrow(), [expected, Shortcut::PickerAccept]);
+    }
+
+    #[test]
+    fn history_arrows_only_belong_to_the_focused_find_edit_and_never_reach_the_pty() {
+        let _keys = preserve_keyboard_state();
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let pane = Session::start(Source::Demo);
+        let (sender, mut input) = mpsc::unbounded_channel();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            search: true,
+            target: Some(Target {
+                sender,
+                frames: pane.frames.clone(),
+            }),
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        for (vk, scan) in [(0x26, 0x48), (0x28, 0x50)] {
+            let arrow = |msg, repeat| find_key(msg, vk, scan, repeat);
+            state.find_field_focused = false;
+            assert!(!state.handle(&arrow(WM_KEYDOWN, false)));
+            assert!(!state.handle(&arrow(WM_KEYUP, false)));
+            state.find_field_focused = true;
+            assert!(state.handle(&arrow(WM_KEYDOWN, false)));
+            assert!(state.handle(&arrow(WM_KEYDOWN, true)));
+            assert!(state.handle(&arrow(WM_KEYUP, false)));
+        }
+        assert_eq!(
+            *actions.borrow(),
+            [
+                Shortcut::FindHistory { older: true },
+                Shortcut::FindHistory { older: false }
+            ]
+        );
+        assert!(input.try_recv().is_err());
     }
 
     #[test]

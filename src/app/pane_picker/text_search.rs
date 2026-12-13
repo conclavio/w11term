@@ -1285,6 +1285,7 @@ impl TerminalApp {
         };
         live.find.epoch += 1;
         live.find.open = true;
+        live.find.history.reset(false);
         live.find.query = query;
         live.find.sensitive = options.sensitive;
         live.find.regex = options.regex;

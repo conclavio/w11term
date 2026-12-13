@@ -60,6 +60,7 @@ mod config_import;
 mod control_resize;
 mod file_drawer;
 mod file_picker;
+mod find_history;
 mod folder_revoke;
 mod folder_shares;
 mod folder_sharing_state;
@@ -207,7 +208,7 @@ struct LiveTab {
     scroll_direction: isize,
     scroll_tick: bool,
     gesture: u64,
-    find: Find,
+    find: Box<Find>,
     prompt_id: Option<u64>,
     login: Login,
     connection_generation: u64,
@@ -215,6 +216,7 @@ struct LiveTab {
 struct Find {
     open: bool,
     query: String,
+    history: find_history::History,
     sensitive: bool,
     regex: bool,
     whole_word: bool,
@@ -364,6 +366,7 @@ impl Default for Find {
         Self {
             open: false,
             query: String::new(),
+            history: Default::default(),
             sensitive: false,
             regex: false,
             whole_word: false,
@@ -394,6 +397,7 @@ impl Find {
         if !self.open || self.epoch != epoch {
             return false;
         }
+        self.history.reset(false);
         self.query = seed;
         self.regex = false;
         self.whole_word = false;
@@ -2074,7 +2078,7 @@ fn live_tab_for_session(label: String, source: Source, session: Session) -> AppT
             scroll_direction: 0,
             scroll_tick: false,
             gesture: 0,
-            find: Find::default(),
+            find: Box::default(),
             prompt_id: None,
             login: Login::default(),
             connection_generation: 0,
@@ -2513,8 +2517,12 @@ impl TerminalApp {
                 .search
                 .as_ref()
                 .is_none_or(|s| !tab.find.matches(s));
+        if tab.find.open && (close || direction.is_some()) {
+            tab.find.remember(tab.session.frames.load().search.as_ref());
+        }
         tab.find.open = !close;
         if close {
+            tab.find.history.reset(false);
             tab.find.focused = false;
         }
         tab.find.epoch += 1;
@@ -2611,8 +2619,9 @@ impl TerminalApp {
                     .children((
                         TextBox::new()
                             .element_ref(&tab.find.input)
+                            .automation_id(self.keyboard.find_tag())
                             .text(&tab.find.query)
-                            .placeholder_text("Find · Enter next · Esc close")
+                            .placeholder_text("Find · ↑↓ history · Enter next · Esc close")
                             .automation_name("Find in scrollback")
                             .on_text_changed(
                                 context.callback(move |text| Message::FindEdit(id, text)),
@@ -6040,6 +6049,7 @@ impl Component for TerminalApp {
                 Shortcut::Find
                 | Shortcut::FindNext
                 | Shortcut::FindPrevious
+                | Shortcut::FindHistory { .. }
                 | Shortcut::FindClose => Message::PaneFind(paste_origin.get(), shortcut),
                 Shortcut::FindAllPanes if paste_origin.get().is_some() => {
                     Message::PaneFind(paste_origin.get(), shortcut)
@@ -8536,6 +8546,19 @@ impl Component for TerminalApp {
                 Shortcut::Find => self.find(false, None, context),
                 Shortcut::FindNext => self.find(false, Some(1), context),
                 Shortcut::FindPrevious => self.find(false, Some(-1), context),
+                Shortcut::FindHistory { older } => {
+                    if let Some(id) = self.tabs.active_id()
+                        && let Some(AppTab {
+                            page: Page::Terminal(tab),
+                            ..
+                        }) = self.tabs.get_mut(id)
+                        && tab.find.open
+                        && tab.find_available()
+                        && tab.find.recall(older)
+                    {
+                        tab.find.apply(&tab.session);
+                    }
+                }
                 Shortcut::FindClose => self.find(true, None, context),
                 Shortcut::NextTab | Shortcut::PreviousTab => {
                     self.switch_tabs(
@@ -9445,6 +9468,7 @@ impl Component for TerminalApp {
                     if tab.find.query == text {
                         return;
                     }
+                    tab.find.history.reset(true);
                     tab.find.query = text;
                     tab.find.pending = true;
                     tab.find.epoch += 1;
@@ -9471,6 +9495,7 @@ impl Component for TerminalApp {
                         return;
                     }
                     *flag = enabled;
+                    tab.find.history.reset(true);
                     Find::limit_query(&mut tab.find.query, tab.find.regex);
                     tab.find.epoch += 1;
                     tab.find.apply(&tab.session);
