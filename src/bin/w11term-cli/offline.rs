@@ -1,7 +1,7 @@
 use super::{
     command_reference, cpu_profile, deployment_evidence, diagnostics, dotfile_profiles, dotfiles,
     group_files, health, logs, packet_capture, sftp_folder_capture, sftp_folder_check,
-    syscall_capture, tool_bundles, triage, workspace_file,
+    syscall_capture, text_files, tool_bundles, triage, workspace_file,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -18,6 +18,16 @@ type OfflineCommand = fn(&[String], &mut dyn Write) -> Result<()>;
 
 pub(super) fn run(args: &[String]) -> Option<ExitCode> {
     let (verb, args) = args.split_first()?;
+    if verb == text_files::COMPARE_VERB {
+        return Some(run_command(
+            args,
+            text_files::COMPARE_HELP,
+            text_files::compare,
+        ));
+    }
+    if verb == text_files::CHECK_VERB {
+        return Some(run_command(args, text_files::CHECK_HELP, text_files::check));
+    }
     if verb == tool_bundles::PREPARE_VERB {
         return Some(run_command(
             args,

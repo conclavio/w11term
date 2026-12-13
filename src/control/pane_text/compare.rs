@@ -2,7 +2,10 @@ use super::*;
 mod wait;
 use crate::{
     diagnostic_text::approval_text_preview,
-    sftp::{ComparisonArchive, PaneTextSide, TransferCancel, comparison_lines, local_preview_text},
+    sftp::{
+        ComparisonArchive, PaneTextSide, TransferCancel, comparison_lines, first_text_difference,
+        local_preview_text,
+    },
     ssh::triage::diagnostic_destination,
 };
 
@@ -101,32 +104,6 @@ impl Side {
     }
 }
 
-// Report the first differing logical line without putting its contents on
-// stdout. Exact comparison includes line endings and the final newline.
-fn first_difference(before: &str, after: &str, ignore_endings: bool) -> Option<Value> {
-    let mut first = comparison_lines(before);
-    let mut second = comparison_lines(after);
-    for line in 1usize.. {
-        let reason = match (first.next(), second.next()) {
-            (None, None) => return None,
-            (Some(_), None) => "missing-line",
-            (None, Some(_)) => "extra-line",
-            (Some(left), Some(right)) if left == right => continue,
-            (Some(left), Some(right)) => {
-                if left.trim_end_matches(['\r', '\n']) != right.trim_end_matches(['\r', '\n']) {
-                    "content"
-                } else if ignore_endings {
-                    continue;
-                } else {
-                    "line-ending"
-                }
-            }
-        };
-        return Some(json!({"line": line, "reason": reason}));
-    }
-    None
-}
-
 fn report(
     before: Side,
     after: Side,
@@ -138,7 +115,7 @@ fn report(
         !after.text.is_empty(),
         "The target pane has no visible text"
     );
-    let first = first_difference(&before.text, &after.text, ignore_endings);
+    let first = first_text_difference(&before.text, &after.text, ignore_endings);
     let mut report = json!({
         "view": view, "matches": first.is_none(), "first_difference": first,
         "ignore_line_endings": ignore_endings, "before": before.details(), "after": after.details(),
@@ -149,9 +126,7 @@ fn report(
             (format!("Reference · {}", before.label), before.text),
             (format!("Current · {}", after.label), after.text),
         )?;
-        crate::transcript::save_with(&path, false, |file| {
-            archive.write(file).map_err(std::io::Error::other)
-        })?;
+        archive.save_new(&path)?;
         report["saved_comparison"] = json!(path);
     }
     Ok(report)
@@ -258,10 +233,10 @@ mod tests {
         let a = "a\r\nβ\rc\n";
         let b = "a\r\nβ\nc";
         assert_eq!(
-            first_difference(a, b, false),
-            Some(json!({"line":2, "reason":"line-ending"}))
+            serde_json::to_value(first_text_difference(a, b, false)).unwrap(),
+            json!({"line":2, "reason":"line-ending"})
         );
-        assert_eq!(first_difference(a, b, true), None);
+        assert_eq!(first_text_difference(a, b, true), None);
         for (other, line, reason) in [
             ("a\nβ\nc\n\n", 4, "extra-line"),
             ("a\nβ\n", 3, "missing-line"),
@@ -269,8 +244,8 @@ mod tests {
             ("\u{feff}a\nβ\nc", 1, "content"),
         ] {
             assert_eq!(
-                first_difference(a, other, true),
-                Some(json!({"line":line, "reason":reason}))
+                serde_json::to_value(first_text_difference(a, other, true)).unwrap(),
+                json!({"line":line, "reason":reason})
             );
         }
     }

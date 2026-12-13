@@ -2103,6 +2103,8 @@ Scripts can run `w11term-cli compare-pane-text --pane 2 --against-pane 1 --requi
 
 To check a new session against the saved output of pane 2, run `w11term-cli compare-pane-text --pane 3 --against-comparison check.w11diff --side after --require-match`. Choose `--side before` to reuse the original reference from pane 1. The original sessions can be closed.
 
+For CI without a running GUI, use `w11term-cli compare-text-files expected.txt actual.txt --require-match --save-comparison check.w11diff`. Recheck a file or pane archive with `w11term-cli check-file-comparison check.w11diff --require-match`. Both return exit code 2 for a difference when a match is required. [Offline comparison examples](CONTROL.md#compare-text-files-offline)
+
 Use `--wait 30` to give the target pane up to 30 seconds to match the original reference. The check wakes on committed frames and keeps the original login. A mismatch at timeout exits 2 and can still supply a comparison for the viewer. [Waiting for a match](CONTROL.md#wait-for-a-pane-to-match)
 
 Pane comparisons start with exact text. When it would change the result, **Ignore line endings** treats LF, CRLF and CR alike and ignores a missing final newline. Blank rows, spaces and byte order marks still count. Text reports follow this choice. Reopenable comparisons always keep the original text and reopen in exact mode.

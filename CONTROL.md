@@ -412,6 +412,33 @@ a closed pane, a changed login or a credential prompt fails with exit 1
 and no saved comparison. Use `wait-ssh-connected` first if a new login is
 still in progress. Raw requests use `"wait_seconds":30`.
 
+### Compare text files offline
+
+Use `compare-text-files` to check two saved outputs without a running
+w11term process. Supply the reference first and the observed file second.
+Use `check-file-comparison` to repeat a check from a saved pane or file
+comparison, even after the originals have changed or disappeared.
+
+```powershell
+w11term-cli compare-text-files .\expected.txt .\actual.txt --save-comparison .\build.w11diff --require-match
+w11term-cli check-file-comparison .\build.w11diff --ignore-line-endings --require-match
+w11term --open-file-comparison .\build.w11diff
+```
+
+Each text file can contain up to 256 KiB of UTF-8 without NUL bytes.
+Empty files are allowed. The optional archive keeps both filenames and
+the exact original text, even with `--ignore-line-endings`. Choose a new
+destination for each run. Both CLI commands report the input `kind` (`file`
+or `pane`), byte and line counts for each side, `matches` and the same
+`first_difference` as a live check. They omit source labels and contents
+from the JSON result.
+
+Both commands compare exactly by default. Use `--ignore-line-endings`
+to ignore CR, LF, CRLF and a missing final newline. Blank rows and spaces
+still count. A completed check exits 0 unless you add `--require-match`,
+which returns 2 on a difference. Invalid input or an unsuccessful save
+returns 1 and writes the JSON error to stderr.
+
 ## Offline command reference
 
 `command-reference QUERY` reads the bundled or cached catalog and private pages without connecting to a w11term instance. Exact lookup prefers the selected platform and falls back to Common. The default platform is Windows. Pass `--search` to match partial command names or task descriptions.

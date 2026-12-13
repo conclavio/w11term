@@ -30,7 +30,8 @@ pub(super) async fn for_match(
             // accumulating work or re-reading the reference from the file system.
             let (original, after, matched) = tokio::task::spawn_blocking(move || {
                 let after = Side::pane(&pane, &frame)?;
-                let matched = first_difference(&before.text, &after.text, ignore_endings).is_none();
+                let matched =
+                    first_text_difference(&before.text, &after.text, ignore_endings).is_none();
                 anyhow::Ok((before, after, matched))
             })
             .await??;

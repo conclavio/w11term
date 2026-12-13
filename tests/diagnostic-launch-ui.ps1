@@ -259,8 +259,13 @@ try {
         after = @{ label = 'Saved second'; text = 'release B' }
     }
     [IO.File]::WriteAllText($paneCapture, ($pair | ConvertTo-Json))
-    $pair.format = 'w11term-file-comparison'
-    [IO.File]::WriteAllText($fileCapture, ($pair | ConvertTo-Json))
+    $left = Join-Path $State 'old build.txt'
+    $right = Join-Path $State 'new build.txt'
+    [IO.File]::WriteAllText($left, $pair.before.text)
+    [IO.File]::WriteAllText($right, $pair.after.text)
+    $offline = & $Cli compare-text-files $left $right --save-comparison $fileCapture | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$offline.ok -or $offline.result.matches) { throw 'Offline file comparison failed' }
+    [IO.File]::WriteAllText($right, $pair.before.text)
     Open-Artifact @('--open-file-comparison','"pane output.w11diff"') 'Saved pane text comparison'
     $null = Wait-Until 'both captured sides open without the startup profile' {
         (Find-Element 'Text differences') -and (Find-Element 'Saved first') -and (Find-Element 'Saved second')
@@ -543,7 +548,9 @@ try {
         if ($details.window_id -ne $windowId -or $details.kind -cne 'file-comparison' -or !$details.comparison) {
             throw 'Control did not report the saved file comparison'
         }
-        $null = Wait-Until 'file comparison over an existing diagnostic' { Find-Element 'Text differences' }
+        $null = Wait-Until 'the offline CLI archive keeps the original file contents' {
+            (Find-Element 'Text differences') -and (Find-Element "Before${dot}old build.txt") -and (Find-Element "After${dot}new build.txt")
+        }
         if ($foreground -ne $window -and [FixtureMessages]::GetForegroundWindow() -eq $window) {
             throw 'Opening a comparison activated the window'
         }

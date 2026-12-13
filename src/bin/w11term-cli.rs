@@ -46,6 +46,8 @@ mod sftp_folder_capture;
 mod sftp_folder_check;
 #[path = "w11term-cli/syscall_capture.rs"]
 mod syscall_capture;
+#[path = "w11term-cli/text_files.rs"]
+mod text_files;
 #[path = "w11term-cli/timers.rs"]
 mod timers;
 #[path = "w11term-cli/tool_bundles.rs"]
@@ -579,6 +581,8 @@ async fn main() -> ExitCode {
         );
         println!("{}", triage::MANY_HELP);
         println!("{}", pane_text::HELP);
+        println!("{}", text_files::COMPARE_HELP);
+        println!("{}", text_files::CHECK_HELP);
         println!(
             "w11term-cli [--pid PID] ssh-health-snapshot --pane ID [--connection-generation N] [--processes] [--process-io] [--output-file PATH]"
         );

@@ -145,3 +145,133 @@ fn assert_failure(output: Output, expected: &str) {
         "{reply}"
     );
 }
+
+fn text_command(directory: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+        .current_dir(directory)
+        .env("W11TERM_DATA_DIR", directory.join("unused"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn comparison(directory: &Path, args: &[&str], code: i32) -> Value {
+    let output = text_command(directory, args);
+    assert_eq!(output.status.code(), Some(code), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["ok"], true);
+    assert!(!reply.to_string().contains("private"));
+    reply["result"].clone()
+}
+
+#[test]
+fn rechecks_original_text_offline_after_the_source_files_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let original = "private\r\nhéllo\r";
+    let changed = "private\nhéllo";
+    fs::write(dir.join("first output.txt"), original).unwrap();
+    fs::write(dir.join("second.txt"), changed).unwrap();
+    let check = [
+        "compare-text-files",
+        "first output.txt",
+        "second.txt",
+        "--require-match",
+        "--save-comparison",
+        "saved pair.w11diff",
+    ];
+    let result = comparison(dir, &check, 2);
+    assert_eq!(result["kind"], "file");
+    assert_eq!(result["before"], json!({"lines":2,"bytes":original.len()}));
+    assert_eq!(result["after"], json!({"lines":2,"bytes":changed.len()}));
+    assert_eq!(
+        result["first_difference"],
+        json!({"line":1,"reason":"line-ending"})
+    );
+    let path = dir.join("saved pair.w11diff");
+    assert_eq!(result["saved_comparison"], json!(path));
+    let bytes = fs::read(&path).unwrap();
+    let pair: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(pair["before"]["text"], original);
+    assert_eq!(pair["after"]["text"], changed);
+    assert_eq!(pair["before"]["label"], "Before · first output.txt");
+    fs::write(dir.join("first output.txt"), "different").unwrap();
+    assert_failure(text_command(dir, &check), "Saving");
+    assert_eq!(bytes, fs::read(&path).unwrap());
+    let exact = comparison(dir, &["check-file-comparison", "saved pair.w11diff"], 0);
+    assert_eq!(exact["matches"], false);
+    assert_eq!(exact["first_difference"], result["first_difference"]);
+    let normalized = comparison(
+        dir,
+        &[
+            "check-file-comparison",
+            "saved pair.w11diff",
+            "--ignore-line-endings",
+            "--require-match",
+        ],
+        0,
+    );
+    assert_eq!(normalized["matches"], true);
+    assert!(normalized["first_difference"].is_null());
+    assert_eq!(bytes, fs::read(&path).unwrap());
+}
+
+#[test]
+fn checks_pane_archives_without_using_their_labels_and_rejects_bad_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let pair = w11term::sftp::ComparisonArchive::pane_text(
+        ("private path".into(), "a\r\nb".into()),
+        ("private host".into(), "a\n\nb".into()),
+    )
+    .unwrap();
+    pair.save_new(&dir.join("pane.w11diff")).unwrap();
+    let result = comparison(
+        dir,
+        &[
+            "check-file-comparison",
+            "pane.w11diff",
+            "--require-match",
+            "--ignore-line-endings",
+        ],
+        2,
+    );
+    assert_eq!(result["kind"], "pane");
+    assert_eq!(
+        result["first_difference"],
+        json!({"line":2,"reason":"content"})
+    );
+    fs::write(dir.join("empty"), []).unwrap();
+    let empty = comparison(
+        dir,
+        &["compare-text-files", "empty", "empty", "--require-match"],
+        0,
+    );
+    assert_eq!(empty["before"], json!({"lines":0,"bytes":0}));
+    assert_failure(
+        text_command(dir, &["check-file-comparison", "empty"]),
+        "Invalid saved file comparison",
+    );
+    for (data, message) in [
+        (vec![0], "NUL"),
+        (vec![255], "UTF-8"),
+        (vec![b'x'; 256 * 1024 + 1], "256 KiB"),
+    ] {
+        fs::write(dir.join("bad.txt"), data).unwrap();
+        assert_failure(
+            text_command(
+                dir,
+                &[
+                    "compare-text-files",
+                    "empty",
+                    "bad.txt",
+                    "--save-comparison",
+                    "bad.w11diff",
+                ],
+            ),
+            message,
+        );
+        assert!(!dir.join("bad.w11diff").exists());
+    }
+}

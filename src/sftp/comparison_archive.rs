@@ -47,6 +47,42 @@ pub fn comparison_lines(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct TextDifference {
+    pub line: usize,
+    pub reason: &'static str,
+}
+
+/// Report the first differing logical line without putting its contents on
+/// stdout. Exact comparison includes line endings and the final newline.
+pub fn first_text_difference(
+    before: &str,
+    after: &str,
+    ignore_endings: bool,
+) -> Option<TextDifference> {
+    let mut first = comparison_lines(before);
+    let mut second = comparison_lines(after);
+    for line in 1usize.. {
+        let reason = match (first.next(), second.next()) {
+            (None, None) => return None,
+            (Some(_), None) => "missing-line",
+            (None, Some(_)) => "extra-line",
+            (Some(left), Some(right)) if left == right => continue,
+            (Some(left), Some(right)) => {
+                if left.trim_end_matches(['\r', '\n']) != right.trim_end_matches(['\r', '\n']) {
+                    "content"
+                } else if ignore_endings {
+                    continue;
+                } else {
+                    "line-ending"
+                }
+            }
+        };
+        return Some(TextDifference { line, reason });
+    }
+    None
+}
+
 /// Two captured text previews and their display labels in a self-contained file.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComparisonArchive {
@@ -135,6 +171,13 @@ impl ComparisonArchive {
 
     pub fn after(&self) -> (&str, &str) {
         (&self.after.label, &self.after.text)
+    }
+
+    /// Publish a complete archive without replacing an existing file.
+    pub fn save_new(&self, path: &Path) -> Result<()> {
+        crate::transcript::save_with(path, false, |file| {
+            self.write(file).map_err(std::io::Error::other)
+        })
     }
 
     pub fn write(&self, output: impl Write) -> Result<()> {

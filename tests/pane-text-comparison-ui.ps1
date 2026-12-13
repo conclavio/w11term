@@ -265,6 +265,13 @@ try {
     Send-Bytes $local ('"refreshed-" + "output"' + [char]13)
     $null = Control @('wait-for-text','--pane',"$local",'--regex','--timeout','15','refreshed-output *\r?\nPS fixture>')
     $later = Control ($reuse + @('--side','after'))
+    $offline = & $Cli check-file-comparison $cliArchive --require-match | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$offline.ok -or $offline.result.kind -ne 'pane' -or
+        $offline.result.first_difference.line -ne $pairReport.result.first_difference.line -or
+        $offline.result.first_difference.reason -ne $pairReport.result.first_difference.reason -or
+        $offline.result.after.bytes -ne $pairReport.result.after.bytes) {
+        throw 'The offline comparison must reproduce the original two-pane check'
+    }
     if ($later.matches -or $later.before.bytes -ne $priorLocal.before.bytes) {
         throw 'Reusing an archive must keep the original capture when the recorded pane changes'
     }
