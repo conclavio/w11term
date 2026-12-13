@@ -404,6 +404,11 @@ try {
     }
     Click-LaunchButton 'Return to diagnostics overview'
     Choose-DiagnosticFileAction 'launched workload.folded' 'Use as baseline'
+    # The flyout captures whether Compare is enabled when it opens.
+    # Wait for the baseline to be committed before opening the next flyout.
+    $null = Wait-Until 'the launched profile is the CPU comparison baseline' {
+        Find-Element "Baseline${dot}launched workload.folded"
+    }
     Choose-DiagnosticFileAction 'repeated workload.folded' 'Compare with baseline'
     $null = Wait-Until 'a history comparison restores the two verified frequencies' { Find-SamplingComparison }
 

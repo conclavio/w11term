@@ -180,6 +180,12 @@ Host web
     $terminal = Start-Process -FilePath $gui -ArgumentList @('--demo','--profiles',('"' + $profiles + '"')) -WindowStyle Hidden -PassThru -RedirectStandardError $groupLog
     $app = $terminal
     $window = Wait-InputWindow
+    # The HWND accepts F7 before the first tab has finished taking focus.
+    # Let the lab receive initial input before checking the picker's focus.
+    $null = Wait-Until 'the terminal lab to be visible and ready for keyboard input' {
+        (Find-Element 'Terminal lab' ([System.Windows.Automation.ControlType]::TabItem) -Visible) -and
+            [FixtureMessages]::HasForegroundInput($window)
+    }
     Run-Palette 'Settings'
     Click ('Import OpenSSH config' + [char]0x2026)
     (Field 'OpenSSH config path').SetValue('')
