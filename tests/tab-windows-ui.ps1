@@ -1547,6 +1547,15 @@ function Test-ControlTabOrder {
     Close-FixtureWindow $origin
 }
 
+function Assert-WindowNameAtLaunch([long]$Id, [string]$Expected) {
+    # The first lookup after the command returns must already have the new name.
+    $windows = @((Control @('list-windows')).windows)
+    $named = @($windows | Where-Object name -ceq $Expected)
+    if ($named.Count -ne 1 -or $named[0].window_id -ne $Id -or $named[0].active) {
+        throw "Expected a background window $Id named '$Expected'. Saw $($windows | ConvertTo-Json -Compress)"
+    }
+}
+
 function Test-ControlMoveTab {
     Expect-Focus $origin $ssh.id 'The original SSH pane has desktop focus before moving its tab' -PrepareWindow
     Type-In $origin 'before-tab/'
@@ -1585,7 +1594,8 @@ function Test-ControlMoveTab {
     $null = Wait-Until 'only the source window remains before opening another' {
         @((Control @('list-windows')).windows).Count -eq 1
     }
-    $move = Control @('move-tab','--pane',"$($moved.id)",'--new-window')
+    $move = Control @('move-tab','--pane',"$($moved.id)",'--new-window','--window-name','Live split')
+    Assert-WindowNameAtLaunch $move.window_id 'Live split'
     $newWindow = Wait-DetachedWindow $origin
     $fresh = Control @('get-tab-layout','--pane',"$($moved.id)")
     if (!$move.active -or $move.window_id -eq $ssh.window_id -or $move.tab_id -ne $ssh.tab_id -or
@@ -1825,9 +1835,14 @@ function Test-ControlProfileWindows {
     }
     Expect-Focus $origin $ssh.id 'Naming a background window keeps keyboard focus in the source'
 
-    $remote = Control @('open','--profile','window-ssh','--new-window','--cols','88','--rows','27')
+    $consoleName = 'Build ' + [char]0x0394
+    $remote = Control @('open','--profile','window-ssh','--new-window','--window-name',$consoleName,'--cols','88','--rows','27')
+    Assert-WindowNameAtLaunch $remote.window_id $consoleName
     $remoteWindow = Wait-Until 'a third same-process HWND for SSH' {
         [TabFixtureWindows]::OwnedBy($app.Id) | Where-Object { $_ -notin @($origin,$localWindow) }
+    }
+    $null = Wait-Until 'the new SSH window title includes the requested name' {
+        [TabFixtureWindows]::Title($remoteWindow).Contains($consoleName)
     }
     if ($remote.window_id -in @($ssh.window_id,$local.window_id) -or
         !$remote.active -or $remote.cols -ne 88 -or $remote.rows -ne 27) {
@@ -2201,7 +2216,8 @@ function Test-ControlWorkspaceWindow {
         throw 'An invalid workspace added a window or panes'
     }
 
-    $restored = Control @('open-workspace','--new-window','--name','two-windows')
+    $restored = Control @('open-workspace','--new-window','--name','two-windows','--window-name','Fleet review')
+    Assert-WindowNameAtLaunch $restored.window_id 'Fleet review'
     $id = $restored.window_id
     $remote = $restored.tabs[0].panes[0]
     $shell = $restored.tabs[0].panes[1]

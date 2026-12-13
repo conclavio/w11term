@@ -633,6 +633,8 @@ pub enum Request {
     MoveTab {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_name: Option<TabTitle>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         window_id: Option<WindowId>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         new_window: bool,
@@ -827,6 +829,8 @@ pub enum Request {
     OpenProfileWindow {
         profile: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_name: Option<TabTitle>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         directory: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cols: Option<usize>,
@@ -860,6 +864,8 @@ pub enum Request {
     },
     OpenWorkspaceWindow {
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_name: Option<TabTitle>,
     },
     ListSshGroups,
     ListSavedSshGroups {
@@ -1156,6 +1162,7 @@ pub enum UiRequest {
     },
     OpenProfileWindow {
         profile: String,
+        window_name: Option<TabTitle>,
         directory: Option<String>,
         grid: Option<(usize, usize)>,
         reply: oneshot::Sender<Result<Value, String>>,
@@ -1206,6 +1213,7 @@ pub enum UiRequest {
     },
     OpenWorkspaceWindow {
         name: String,
+        window_name: Option<TabTitle>,
         reply: oneshot::Sender<Result<Value, String>>,
     },
     GetSshGroupRoster {
@@ -1316,6 +1324,7 @@ pub enum UiRequest {
     },
     MoveTab {
         pane: u64,
+        window_name: Option<TabTitle>,
         window_id: Option<WindowId>,
         activate: bool,
         reply: oneshot::Sender<Result<Value, String>>,
@@ -1813,10 +1822,15 @@ impl Registry {
             }
             Request::MoveTab {
                 pane,
+                window_name,
                 window_id,
                 new_window,
                 activate,
             } => {
+                ensure!(
+                    window_name.is_none() || new_window,
+                    "window_name requires a new window"
+                );
                 ensure!(
                     new_window != window_id.is_some(),
                     "provide a destination window or request a new window"
@@ -1830,6 +1844,7 @@ impl Registry {
                     pane,
                     UiRequest::MoveTab {
                         pane,
+                        window_name,
                         window_id,
                         activate,
                         reply,
@@ -3164,6 +3179,7 @@ impl Registry {
             }
             Request::OpenProfileWindow {
                 profile,
+                window_name,
                 directory,
                 cols,
                 rows,
@@ -3179,6 +3195,7 @@ impl Registry {
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::OpenProfileWindow {
                     profile,
+                    window_name,
                     directory,
                     grid,
                     reply,
@@ -3262,10 +3279,14 @@ impl Registry {
                     .context("GUI is closed")?
                     .map_err(anyhow::Error::msg)
             }
-            Request::OpenWorkspaceWindow { name } => {
+            Request::OpenWorkspaceWindow { name, window_name } => {
                 let ui = self.active_ui()?;
                 let (reply, response) = oneshot::channel();
-                ui(UiRequest::OpenWorkspaceWindow { name, reply });
+                ui(UiRequest::OpenWorkspaceWindow {
+                    name,
+                    window_name,
+                    reply,
+                });
                 tokio::time::timeout(TIMEOUT, response)
                     .await
                     .context("open-workspace timed out; the window may have been created")?

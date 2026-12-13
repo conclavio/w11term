@@ -979,6 +979,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn moving_into_an_existing_window_cannot_rename_it() {
+        let registry = Registry::default();
+        registry.set_ui(|_| panic!("invalid move was dispatched"));
+        let request = Request::MoveTab {
+            pane: 1,
+            window_id: Some(2),
+            window_name: Some(TabTitle::try_from("New".to_owned()).unwrap()),
+            new_window: false,
+            activate: false,
+        };
+        let error = registry.execute(request, capture()).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("window_name requires a new window")
+        );
+    }
+
+    #[tokio::test]
     async fn live_transfer_keeps_sender_and_waits_to_route_resize_even_if_source_closes() {
         let one = Registry::default();
         let two = one.register_window(2, None).unwrap();
@@ -1094,6 +1113,7 @@ mod tests {
             5,
             UiRequest::MoveTab {
                 pane: 5,
+                window_name: None,
                 window_id: Some(3),
                 activate: false,
                 reply,

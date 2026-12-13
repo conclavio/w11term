@@ -4353,6 +4353,7 @@ impl TerminalApp {
     fn control_open_profile_window(
         &self,
         name: String,
+        window_name: Option<w11term::tabs::TabTitle>,
         directory: Option<String>,
         grid: Option<(usize, usize)>,
         reply: tab_windows::WindowReply,
@@ -4375,6 +4376,7 @@ impl TerminalApp {
                 source: Box::new(source),
                 grid,
             },
+            window_name,
             reply,
             context,
         );
@@ -5889,7 +5891,9 @@ impl Component for TerminalApp {
         // Child launches and live transfers clone the original launch options.
         // Window identity, shortcuts and presentation belong to the initial HWND.
         let mut window_launch = options.clone();
-        let window_name = window_launch.window_name.take().filter(|_| !child_window);
+        // The name is consumed exactly once. Child launches supply their own
+        // explicit name or None, never the name of the source window.
+        let window_name = window_launch.window_name.take();
         if child_window {
             window_launch.summon_key = None;
             window_launch.window_flags = Default::default();
@@ -7441,17 +7445,29 @@ impl Component for TerminalApp {
             }
             Message::Control(w11term::control::UiRequest::OpenProfileWindow {
                 profile,
+                window_name,
                 directory,
                 grid,
                 reply,
             }) => {
                 if !reply.is_closed() {
-                    self.control_open_profile_window(profile, directory, grid, reply, context);
+                    self.control_open_profile_window(
+                        profile,
+                        window_name,
+                        directory,
+                        grid,
+                        reply,
+                        context,
+                    );
                 }
             }
-            Message::Control(w11term::control::UiRequest::OpenWorkspaceWindow { name, reply }) => {
+            Message::Control(w11term::control::UiRequest::OpenWorkspaceWindow {
+                name,
+                window_name,
+                reply,
+            }) => {
                 if !reply.is_closed() {
-                    self.control_open_workspace_window(name, reply, context);
+                    self.control_open_workspace_window(name, window_name, reply, context);
                 }
             }
             Message::Control(w11term::control::UiRequest::ClosePane { pane, reply }) => {
@@ -7507,12 +7523,13 @@ impl Component for TerminalApp {
             }
             Message::Control(w11term::control::UiRequest::MoveTab {
                 pane,
+                window_name,
                 window_id,
                 activate,
                 reply,
             }) => {
                 if !reply.is_closed() {
-                    self.control_move_tab(pane, window_id, activate, reply, context);
+                    self.control_move_tab(pane, window_id, window_name, activate, reply, context);
                 }
             }
             Message::Control(w11term::control::UiRequest::SelectPaneView { pane, zoom, reply }) => {

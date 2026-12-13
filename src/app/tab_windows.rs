@@ -285,6 +285,7 @@ pub(super) struct Transfer {
 
 struct ControlMove {
     activate: bool,
+    window_name: Option<TabTitle>,
     reply: RefCell<Option<WindowReply>>,
 }
 
@@ -422,17 +423,20 @@ impl TerminalApp {
         launch: ChildLaunch,
         ctx: &ComponentContext<Self>,
     ) -> anyhow::Result<()> {
-        self.launch_child_window(launch, None, ctx)
+        self.launch_child_window(launch, None, None, ctx)
     }
 
     pub(super) fn open_control_child_window(
         &self,
         launch: ChildLaunch,
+        window_name: Option<TabTitle>,
         reply: WindowReply,
         ctx: &ComponentContext<Self>,
     ) {
         let control = Rc::new(WindowControlReply(RefCell::new(Some(reply))));
-        if let Err(error) = self.launch_child_window(launch, Some(control.clone()), ctx) {
+        if let Err(error) =
+            self.launch_child_window(launch, window_name, Some(control.clone()), ctx)
+        {
             control.finish(Err(format!("{error:#}")));
         }
     }
@@ -440,6 +444,7 @@ impl TerminalApp {
     fn launch_child_window(
         &self,
         launch: ChildLaunch,
+        window_name: Option<TabTitle>,
         control: Option<Rc<WindowControlReply>>,
         ctx: &ComponentContext<Self>,
     ) -> anyhow::Result<()> {
@@ -449,7 +454,10 @@ impl TerminalApp {
         };
         let window = self.reserve_child_window(workspace)?;
         let launch = WindowLaunch {
-            options: self.window_launch.clone(),
+            options: Options {
+                window_name,
+                ..self.window_launch.clone()
+            },
             opening: None,
             warning: None,
             transfer: None,
@@ -1422,6 +1430,7 @@ impl TerminalApp {
         } else {
             let control = Rc::new(ControlMove {
                 activate,
+                window_name: None,
                 reply: RefCell::new(Some(reply)),
             });
             if let Err(error) = self.start_window_transfer(
@@ -1444,12 +1453,14 @@ impl TerminalApp {
         &mut self,
         pane: u64,
         destination: Option<u64>,
+        window_name: Option<TabTitle>,
         activate: bool,
         reply: WindowReply,
         ctx: &ComponentContext<Self>,
     ) {
         let control = Rc::new(ControlMove {
             activate: activate || destination.is_none(),
+            window_name,
             reply: RefCell::new(Some(reply)),
         });
         let result = (|| -> anyhow::Result<()> {
@@ -1595,7 +1606,13 @@ impl TerminalApp {
         self.outgoing = Some(transfer.clone());
         let started = if transfer.new_window.is_some() {
             let launch = WindowLaunch {
-                options: self.window_launch.clone(),
+                options: Options {
+                    window_name: transfer
+                        .control
+                        .as_ref()
+                        .and_then(|control| control.window_name.clone()),
+                    ..self.window_launch.clone()
+                },
                 opening: None,
                 warning: None,
                 transfer: Some(transfer.clone()),

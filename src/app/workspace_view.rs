@@ -111,6 +111,7 @@ impl TerminalApp {
     pub(super) fn control_open_workspace_window(
         &self,
         name: String,
+        window_name: Option<w11term::tabs::TabTitle>,
         reply: tab_windows::WindowReply,
         context: &ComponentContext<Self>,
     ) {
@@ -123,6 +124,7 @@ impl TerminalApp {
         };
         self.open_control_child_window(
             tab_windows::ChildLaunch::Workspace { opening, name },
+            window_name,
             reply,
             context,
         );
