@@ -193,7 +193,8 @@ fn write_packet_capture(path: &Path, timestamps: &[u32]) {
 fn serve(listener: TcpListener, directory: &Path) {
     listener.set_nonblocking(true).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(90);
-    for index in 0..13 {
+    let answer = "## Result\n\n**Exit status**\n\n| PID | RSS |\n|---|---|\n| 22 | 3 MiB |\n\n~~~text\nprobe failed\n~~~";
+    for index in 0..15 {
         let mut client = loop {
             match listener.accept() {
                 Ok((client, _)) => break client,
@@ -230,6 +231,9 @@ fn serve(listener: TcpListener, directory: &Path) {
             assert_eq!(request["messages"][1]["role"], "user");
             let text = request["messages"][1]["content"].as_str().unwrap();
             if index == 4 {
+                let prompt = request["messages"][0]["content"].as_str().unwrap();
+                assert!(prompt.contains("Visible terminal snapshot"));
+                assert!(prompt.contains("ip-1") && prompt.contains("[redacted]"));
                 let expected = fs::read_to_string(directory.join("approved-viewport")).unwrap();
                 assert_eq!(text, expected);
                 assert!(text.contains("ssh-visible-issue [redacted]"));
@@ -356,6 +360,24 @@ fn serve(listener: TcpListener, directory: &Path) {
                 let prompt = request["messages"][0]["content"].as_str().unwrap();
                 assert!(prompt.contains("quoted terminal evidence"));
                 assert!(prompt.contains("original line number"));
+            } else if index >= 13 {
+                assert!(text.contains("private retry") && text.contains("exit 17"));
+                assert!(!text.contains("secret42") && !text.contains("probe ready"));
+                let messages = request["messages"].as_array().unwrap();
+                assert_eq!(
+                    messages[2],
+                    json!({"role":"user","content":"Why did this retry fail?"})
+                );
+                if index == 14 {
+                    assert_eq!(messages.len(), 5);
+                    assert_eq!(messages[3], json!({"role":"assistant","content":answer}));
+                    assert_eq!(
+                        messages[4],
+                        json!({"role":"user","content":"Which checks are read-only?"})
+                    );
+                } else {
+                    assert_eq!(messages.len(), 3);
+                }
             } else {
                 assert_eq!(
                     text,
@@ -432,6 +454,14 @@ fn serve(listener: TcpListener, directory: &Path) {
             11 => (
                 "200 OK",
                 json!({"choices": [{"message": {"content": "reviewed the completed command"}}]}),
+            ),
+            13 => (
+                "200 OK",
+                json!({"choices":[{"message":{"content":answer}}]}),
+            ),
+            14 => (
+                "200 OK",
+                json!({"choices":[{"message":{"content":"follow-up answered"}}]}),
             ),
             _ => (
                 "200 OK",

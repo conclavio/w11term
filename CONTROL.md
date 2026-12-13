@@ -4513,6 +4513,10 @@ Open **Settings → OpenRouter assistance** to save an API key protected by Wind
 
 Open **More → OpenRouter → Draft a Bash command with OpenRouter** to describe a task, or select terminal text and choose **Explain selected text with OpenRouter**. To capture a pane without selecting text first, focus it and choose **Explain visible pane with OpenRouter** from **More → OpenRouter** or the command palette. This snapshots the text rows then on screen, including a scrolled view, with no offscreen history or images. Selection and pane previews omit text concealed by the terminal (SGR 8), preserving gaps between visible characters. Check the preview for any sensitive text that was printed visibly. In a Linux performance report, **Review report with OpenRouter…** starts with local findings and excerpts from the selected sample.
 
+**Explain last command output with OpenRouter** uses the focused pane’s most recent completed shell integration block (OSC 133), even after it has scrolled away. This action requires a captured block with output. It never falls back to an older command or the current screen. Use **Command history → Explain output with OpenRouter…** for an older capture. Both paths start with output and exit status. **Include command line** inserts the recorded command into the editable draft. Review its arguments for credentials before sending.
+
+Use **Question or context** to explain what you were doing and what to investigate. For example, after running `dmesg`, ask “Which of these warnings could explain intermittent storage stalls?” The review identifies the source and purpose, separates your question from terminal evidence, and explains the `[redacted]` and `ip-1` placeholders to the model. Check custom replacements and your own questions for sensitive text.
+
 In a triage comparison, **Review comparison with OpenRouter…** drafts an editable preview of the changes, coverage limitations, and paired evidence for the selected row. The default preview leaves out report paths, host addresses, usernames, and host fingerprints from the report headers. It keeps the comparison open beside the review so you can check the output against both sources.
 
 In a syscall comparison, select a change and its evidence pair, then choose **Review comparison with OpenRouter…**. The draft shows the selected outcomes, relative timing and numbered source lines, plus a bounded list of changes within the applied filter. The preview includes normalized remote resource and executable names. Raw syscall lines and local filenames stay in the viewer. Use **Back to syscall viewer** to return to the same comparison.
@@ -4531,9 +4535,13 @@ Edit the preview to remove any details you want to keep local. **Redact text…*
 
 When the preview contains recognizable IPv4 or IPv6 literals, **Mask IP addresses** replaces them locally with aliases like `ip-1`. Repeated addresses share an alias within that edit. Ports, prefix lengths, scope names and hostnames stay visible. Check the result for unusual formats and other identifying details before sending.
 
-Review and send the revised text when ready. The preview accepts up to 16 KiB of text. **Review OpenRouter request** shows the destination, model, privacy policy, byte count, and a read-only copy of the reviewed input. Invisible formatting and literal backslashes appear as escapes. **Send reviewed request** submits the reviewed input.
+**Review OpenRouter request** shows the destination, model, privacy policy, evidence byte count and read-only text. Expand **Instructions to the model** to see the system message. Invisible formatting and literal backslashes appear as escapes. **Send reviewed request** submits that review. Changing the input, question, model or routing requires a new review. The evidence and each question can contain up to 16 KiB apiece.
 
-The response appears as selectable text. **Copy response** puts it on the Windows clipboard for manual use. Token usage appears when OpenRouter returns it. **Stop waiting** discards the eventual response in w11term. A request already sent can still finish at OpenRouter.
+Replies render Markdown locally, including code, tables and lists. Links are inert and images are never fetched. **Copy response** copies the latest reply as Markdown. Token usage appears when available. **Stop waiting** discards the eventual response in w11term. A request already sent can still finish at OpenRouter.
+
+Use **Ask a follow-up** and **Review follow-up** to continue. Each reviewed request resends the frozen evidence and the previous questions and replies to the selected model. It never reads new terminal output, executes suggestions or pastes them into the shell. The app stops adding turns after 12 previous replies or 64 KiB of context. **Edit evidence and start over** creates a new draft from the same evidence.
+
+**Recent analyses** keeps the eight most recent completed conversations in this tab’s memory. Opening one replaces the current draft and lets you continue using the current model and privacy settings. **Clear recent analyses** removes the saved list. Closing the tab discards the current conversation and that list. No transcript is saved to disk by w11term.
 
 ### Capture a Linux CPU profile
 

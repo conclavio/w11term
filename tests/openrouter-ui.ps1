@@ -226,6 +226,56 @@ function Review-CommandOutput {
     }
 }
 
+function Review-LastCommand {
+    $ssh = (Sessions | Where-Object { $_.label -eq 'palette-ssh' }).id
+    $null = Control @('focus-pane','--pane',"$ssh")
+    Wait-Focus $ssh
+    Run-Palette 'Explain last command output with OpenRouter' -Enter
+    $null = Wait-Until 'the last OSC 133 block starts without arguments' {
+        $field = Find-Element $preview $edit
+        if ($field -and $field.Current.IsEnabled) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('exit 17') -and $text.Contains('probe failed') -and $text -notmatch 'private|secret42|probe ready'
+        }
+    }
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'command review without arguments' { Get-ReviewedInput }
+    Click 'Include command line'
+    $null = Wait-Until 'adding the command invalidates approval' {
+        !(Get-ReviewedInput) -and (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('private retry')
+    }
+    Set-Field 'Question or context (optional)' 'Why did this retry fail?'
+    Click 'Review OpenRouter request'
+    Confirm-NoRequest 13
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the formatted answer has a table, code, and a follow-up editor' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        foreach ($name in 'sftp-markdown-code','sftp-markdown-table') {
+            $id = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $name)
+            if (!$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $id)) { return $false }
+        }
+        Find-Element 'Ask a follow-up' $edit
+    }
+    Click 'Edit evidence and start over'
+    Click 'Recent analyses'
+    $resume = Wait-Until 'the last analysis is available in this tab' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $buttons = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
+            Where-Object { $_.Current.Name -like '*Why did this retry fail*' } | Select-Object -First 1
+    }
+    Invoke-Button $resume
+    Set-Field 'Ask a follow-up' 'What can I check?'
+    Click 'Review follow-up'
+    $null = Wait-Until 'review includes the previous answer' { Find-Element 'Questions and replies included in this request' }
+    Set-Field 'Ask a follow-up' 'Which checks are read-only?'
+    $null = Wait-Until 'follow-up edits invalidate approval' { !(Find-Element 'Send reviewed request' $button) }
+    Click 'Review follow-up'
+    Confirm-NoRequest 14
+    Click 'Send reviewed request'
+    $null = Wait-Until 'second reply is displayed' { Find-Element 'follow-up answered' }
+}
+
 function Review-SyscallComparison {
     $working = Join-Path $State 'private working trace.strace'
     $failing = Join-Path $State 'private failing trace.strace'
@@ -678,6 +728,7 @@ try {
     if (Test-Path -LiteralPath (Join-Path $State 'executed-provider-reply')) {
         throw 'The provider response was executed in PowerShell'
     }
+    Click 'Edit evidence and start over'
     Set-Field $preview 'try provider rejection'
     Click 'Review OpenRouter request'
     Click 'Send reviewed request'
@@ -705,6 +756,8 @@ try {
     Review-LogComparison
     Review-WatchComparison
     Review-CommandOutput
+    Review-LastCommand
+    Click 'Model settings'
     Click 'Remove OpenRouter key'
     $null = Wait-Until 'saved key is removed' { Find-Element 'Saved OpenRouter API key removed' }
     if ((Find-Element 'late fixture reply') -or (Test-Path -LiteralPath $credential)) {

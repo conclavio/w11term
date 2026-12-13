@@ -367,7 +367,15 @@ Add optional Windows-side OpenRouter settings. Store the user’s API key with W
 - **Draft a Bash command.** Accept a description of the task and show the suggested command, its assumptions, and expected effects. Offer copy or insertion into an editable command line. The user decides whether and where to submit it.
 - **Review a performance report.** Send the user-approved summary and excerpts. Ask the model to call out anomalies, link to evidence by command and sample, and identify missing measurements. Keep those comments beside the locally produced report so readers can inspect the supporting numbers.
 
-Ship selection explanation and Bash drafting with a shared request preview, then add optional performance review. Test with a stub provider that captures the exact outbound payload, exercises cancellation and provider errors, and returns shell-looking text. Verify that requests require review and that the response alone never submits a command.
+### Analysis conversations
+
+The native analysis tab accepts a selection, a visible pane, the latest completed OSC 133 block, a chosen command from history, or a diagnostic report. Review the evidence and optionally add the command and a question. Continue with the same snapshot or reopen a recent analysis. The [review workflow](../CONTROL.md#review-terminal-text-with-openrouter) keeps the last eight completed conversations in tab memory.
+
+For a follow-on Open WebUI integration, keep the native reader, question box and review step. Add a separate connection under **Model settings** with a server URL and its own Windows-protected credential. Choose **This tab** or a named server as the history source. Selecting a server should list titles first and fetch only a conversation the user opens. Show the server and retention choice on every send. A local conversation should stay local unless the user explicitly saves a reviewed copy to that server.
+
+Use the [Open WebUI chat API](https://docs.openwebui.com/reference/api/chats/) for listing, search and branch-aware history. Follow the selected message back to its parents, then show that path in chronological order. Keep provider choice separate from transcript storage. Changing the server or branch invalidates any pending approval. Avoid claiming OpenRouter routing guarantees for another service.
+
+Treat [Open Terminal](https://docs.openwebui.com/features/open-terminal/) as a separate capability. A practical first step is a suggested check with **Review command** and a named target. Let the operator edit and approve one command, then choose whether to attach its completed output. Keep SSH credentials, control-pipe access and automatic execution out of the model. Test cancellation, stale connection IDs, misleading terminal text and accidental changes of target with a loopback provider.
 
 ## SSH shell setup
 

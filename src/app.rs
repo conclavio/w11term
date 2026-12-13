@@ -4847,6 +4847,7 @@ impl TerminalApp {
         let pending_retry = self.tabs.active().and_then(AppTab::pending_pane_retry);
         let disconnect_ssh = self.disconnect_target();
         let paste = self.paste_origin();
+        let last_command = self.last_command_target();
         let group = self.tabs.active_group_id();
         let mut cached = self.caret_menu_binding.borrow_mut();
         let output_offer = self.output_offer();
@@ -4891,6 +4892,10 @@ impl TerminalApp {
             quick_connect::FROM_SELECTION => {
                 Message::QuickConnect(quick_connect::Action::FromSelection(paste))
             }
+            openrouter_assistance::EXPLAIN_LAST => last_command
+                .map_or(Message::ControlIdle, |target| {
+                    Message::OpenRouter(openrouter_assistance::Action::ExplainLast(target))
+                }),
             openrouter_assistance::EXPLAIN_VIEWPORT => {
                 paste.map_or(Message::ControlIdle, |origin| {
                     Message::OpenRouter(openrouter_assistance::Action::ExplainViewport(origin))
@@ -5654,6 +5659,11 @@ impl TerminalApp {
                         "openrouter-explain-viewport",
                         openrouter_assistance::EXPLAIN_VIEWPORT,
                         self.openrouter_viewport().is_some(),
+                    ),
+                    command_menu_item(
+                        "openrouter-explain-last",
+                        openrouter_assistance::EXPLAIN_LAST,
+                        self.last_command_target().is_some(),
                     ),
                     command_menu_item(
                         "openrouter-explain",

@@ -36,7 +36,7 @@ mod history;
 mod link_target;
 mod listing;
 pub(super) mod log_document;
-mod markdown;
+pub(super) mod markdown;
 mod options;
 mod preview;
 mod properties;

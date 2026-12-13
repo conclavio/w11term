@@ -352,6 +352,7 @@ pub enum CommandId {
     CopyPaneText(Option<u64>),
     PaneText(pane_text::Request),
     ExplainViewport(Option<clipboard_paste::Origin>),
+    ExplainLast(Option<openrouter_assistance::CommandTarget>),
     PaneImage(Option<u64>, text_export::ImageDestination),
     Recording(Option<recordings::Choice>),
     ClearScrollback(Option<u64>),
@@ -1292,6 +1293,10 @@ impl TerminalApp {
             if matches!(&row.id, CommandId::Menu(label) if label == openrouter_assistance::EXPLAIN_VIEWPORT)
             {
                 row.id = CommandId::ExplainViewport(origin);
+            }
+            if matches!(&row.id, CommandId::Menu(label) if label == openrouter_assistance::EXPLAIN_LAST)
+            {
+                row.id = CommandId::ExplainLast(self.last_command_target());
             }
             if let CommandId::Menu(label) = &row.id
                 && let Some(destination) = text_export::ImageDestination::from_label(label)
@@ -2270,6 +2275,9 @@ impl TerminalApp {
             CommandId::PaneText(request) => return self.capture_pane_text_action(request, ctx),
             CommandId::ExplainViewport(origin) => origin.map_or(Message::ControlIdle, |origin| {
                 Message::OpenRouter(openrouter_assistance::Action::ExplainViewport(origin))
+            }),
+            CommandId::ExplainLast(target) => target.map_or(Message::ControlIdle, |target| {
+                Message::OpenRouter(openrouter_assistance::Action::ExplainLast(target))
             }),
             CommandId::PaneImage(pane, destination) => {
                 Message::Export(text_export::Action::StartPaneImage(pane, destination))

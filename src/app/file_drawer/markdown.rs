@@ -52,6 +52,31 @@ pub(super) fn file_name(name: &str) -> bool {
 }
 
 impl Document {
+    pub(in crate::app) fn response(source: &str) -> Option<View> {
+        let mut doc = Self::parse(source, &TransferCancel::default()).ok()?;
+        if let [Node::Group(Tag::Paragraph, children)] = doc.0.as_slice()
+            && children
+                .iter()
+                .all(|node| matches!(node, Node::Leaf(Event::Text(_))))
+        {
+            // Keep native text selection and the exact spelling of plain replies.
+            return None;
+        }
+        // Model-generated destinations are untrusted. Keep labels as inert text.
+        fn disable_links(nodes: &mut [Node]) {
+            for node in nodes {
+                if let Node::Group(tag, children) = node {
+                    if matches!(tag, Tag::Link { .. }) {
+                        *tag = Tag::Paragraph;
+                    }
+                    disable_links(children);
+                }
+            }
+        }
+        disable_links(&mut doc.0);
+        Some(block_stack(render_blocks(&doc.0)))
+    }
+
     pub(super) fn parse(source: &str, cancel: &TransferCancel) -> Result<Self> {
         const COMPLEX: &str =
             "This document is too complex for formatted preview. Use Source to read it.";

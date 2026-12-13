@@ -660,6 +660,11 @@ fn command_name(entry: &CompletedCommand) -> String {
     )
 }
 
+pub(super) fn analysis_excerpt(entry: &CompletedCommand) -> Option<String> {
+    let output = entry.output.as_ref().ok()?;
+    (!output.trim().is_empty()).then(|| assistance::excerpt(output, &command_status(entry), None))
+}
+
 fn command_status(entry: &CompletedCommand) -> String {
     entry
         .exit_code
@@ -1365,7 +1370,7 @@ impl TerminalApp {
                 {
                     let hit = page.preview_match(&frame, entry);
                     let text = assistance::excerpt(output, &command_status(entry), hit);
-                    self.review_command_output(id, text, ctx);
+                    self.review_command_output(Some(id), text, entry.command.as_deref(), ctx);
                 } else {
                     page.feedback = "No output available for this selection.".into();
                 }

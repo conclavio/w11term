@@ -17,11 +17,21 @@ mod redaction;
 pub(super) const LABEL: &str = "OpenRouter assistance";
 pub(super) const EXPLAIN: &str = "Explain selected text with OpenRouter";
 pub(super) const EXPLAIN_VIEWPORT: &str = "Explain visible pane with OpenRouter";
+pub(super) const EXPLAIN_LAST: &str = "Explain last command output with OpenRouter";
+pub type CommandTarget = (clipboard_paste::Origin, u64);
 pub(super) const DRAFT: &str = "Draft a Bash command with OpenRouter";
 
 pub enum Action {
     Show(Task),
     ExplainViewport(clipboard_paste::Origin),
+    ExplainLast(CommandTarget),
+    InsertCommand(TabId),
+    Question(TabId, String),
+    Restart(TabId),
+    History(TabId),
+    Resume(TabId, u64),
+    ClearHistory(TabId),
+    Settings(TabId),
     Key(TabId, String),
     SaveKey(TabId),
     RemoveKey(TabId),
@@ -127,7 +137,15 @@ impl ModelPicker {
 
 enum Evidence {
     Text(String),
-    FromTab { source: TabId, text: String },
+    Command {
+        source: Option<TabId>,
+        text: String,
+        command: Option<Zeroizing<String>>,
+    },
+    FromTab {
+        source: TabId,
+        text: String,
+    },
     MissingSelection,
     Selection(tokio::sync::oneshot::Receiver<Result<String, &'static str>>),
     Viewport(Arc<Snapshot>),
@@ -136,7 +154,7 @@ enum Evidence {
 impl Evidence {
     fn read(self) -> Result<String, &'static str> {
         match self {
-            Self::Text(text) | Self::FromTab { text, .. } => Ok(text),
+            Self::Text(text) | Self::Command { text, .. } | Self::FromTab { text, .. } => Ok(text),
             Self::MissingSelection => {
                 Err("Select terminal text or paste an excerpt into the preview.")
             }
@@ -155,6 +173,36 @@ impl Evidence {
     }
 }
 
+struct Turn {
+    question: String,
+    reply: Reply,
+    formatted: std::cell::OnceCell<View>,
+}
+
+impl Turn {
+    fn answer(&self) -> View {
+        self.formatted
+            .get_or_init(|| {
+                file_drawer::markdown::Document::response(&self.reply.text).unwrap_or_else(|| {
+                    TextBlock::new()
+                        .text(&self.reply.text)
+                        .is_text_selection_enabled(true)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .into()
+                })
+            })
+            .clone()
+    }
+}
+
+struct Analysis {
+    id: u64,
+    task: Task,
+    source: Option<TabId>,
+    evidence: String,
+    turns: Vec<Turn>,
+}
+
 #[derive(Default)]
 pub(super) struct PageState {
     loaded: bool,
@@ -167,7 +215,13 @@ pub(super) struct PageState {
     evidence: String,
     redaction: Option<redaction::Editor>,
     review: Option<Review>,
-    reply: Option<Reply>,
+    command: Option<Zeroizing<String>>,
+    question: String,
+    turns: Vec<Turn>,
+    recent: Vec<Analysis>,
+    sequence: u64,
+    show_history: bool,
+    show_settings: bool,
     pending: Option<Pending>,
     status: Option<String>,
 }
@@ -210,13 +264,35 @@ impl TerminalApp {
         self.show_openrouter(Task::TriageComparison, Evidence::Text(evidence), ctx);
     }
 
+    pub(super) fn last_command_target(&self) -> Option<CommandTarget> {
+        let (origin, frame) = self.openrouter_viewport()?;
+        let last = frame.command_history.back()?;
+        last.output
+            .as_ref()
+            .ok()
+            .filter(|text| !text.trim().is_empty())?;
+        Some((origin, last.id))
+    }
+
     pub(super) fn review_command_output(
         &mut self,
-        source: TabId,
+        source: Option<TabId>,
         text: String,
+        command: Option<&str>,
         ctx: &ComponentContext<Self>,
     ) {
-        self.show_openrouter(Task::CommandOutput, Evidence::FromTab { source, text }, ctx);
+        let command = command
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| Zeroizing::new(display_safe(s)));
+        self.show_openrouter(
+            Task::CommandOutput,
+            Evidence::Command {
+                source,
+                text,
+                command,
+            },
+            ctx,
+        );
     }
 
     pub(super) fn review_command_comparison(
@@ -277,7 +353,12 @@ impl TerminalApp {
         self.show_openrouter(Task::WatchComparison, Evidence::Text(evidence), ctx);
     }
 
-    fn show_openrouter(&mut self, task: Task, evidence: Evidence, ctx: &ComponentContext<Self>) {
+    fn show_openrouter(
+        &mut self,
+        task: Task,
+        mut evidence: Evidence,
+        ctx: &ComponentContext<Self>,
+    ) {
         self.set_diagnostics_drawer(match task {
             Task::Triage | Task::TriageComparison => Some(diagnostics::Drawer::Triage),
             Task::CpuComparison => Some(diagnostics::Drawer::FlameGraph),
@@ -309,9 +390,18 @@ impl TerminalApp {
             return;
         };
         page.review = None;
-        page.reply = None;
+        page.archive();
+        page.command = None;
+        page.question.clear();
+        page.show_history = false;
         page.task = Some(task);
-        page.source_tab = match &evidence {
+        page.source_tab = match &mut evidence {
+            Evidence::Command {
+                source, command, ..
+            } => {
+                page.command = command.take();
+                *source
+            }
             Evidence::FromTab { source, .. } => Some(*source),
             _ => None,
         };
@@ -392,12 +482,27 @@ impl TerminalApp {
                 self.show_openrouter(*task, evidence, ctx);
                 return;
             }
+            Action::ExplainLast((target, id)) => {
+                if let Some((_, frame)) = self
+                    .openrouter_viewport()
+                    .filter(|(origin, _)| origin == target)
+                    && let Some(last) = frame.command_history.back().filter(|c| c.id == *id)
+                    && let Some(text) = command_history::analysis_excerpt(last)
+                {
+                    self.review_command_output(None, text, last.command.as_deref(), ctx);
+                } else {
+                    self.window_error = Some(
+                        "The pane or completed command changed. Choose the command again.".into(),
+                    );
+                }
+                return;
+            }
             Action::ExplainViewport(target) => {
                 if let Some((_, frame)) = self
                     .openrouter_viewport()
                     .filter(|(origin, _)| origin == target)
                 {
-                    self.show_openrouter(Task::Explain, Evidence::Viewport(frame), ctx);
+                    self.show_openrouter(Task::Viewport, Evidence::Viewport(frame), ctx);
                 } else {
                     self.window_error = Some("The focused pane changed. Choose the pane again to review its visible text.".into());
                 }
@@ -418,6 +523,13 @@ impl TerminalApp {
                 return;
             }
             Action::Ready(id, ..)
+            | Action::Question(id, _)
+            | Action::InsertCommand(id)
+            | Action::Restart(id)
+            | Action::Settings(id)
+            | Action::History(id)
+            | Action::Resume(id, _)
+            | Action::ClearHistory(id)
             | Action::Key(id, _)
             | Action::SaveKey(id)
             | Action::RemoveKey(id)
@@ -460,6 +572,27 @@ impl TerminalApp {
 }
 
 impl PageState {
+    fn archive(&mut self) {
+        for turn in &mut self.turns {
+            turn.formatted.take();
+        }
+        if self.turns.is_empty() {
+            return;
+        }
+        self.sequence += 1;
+        self.recent.insert(
+            0,
+            Analysis {
+                id: self.sequence,
+                task: self.task.unwrap_or(Task::Draft),
+                source: self.source_tab,
+                evidence: self.evidence.clone(),
+                turns: std::mem::take(&mut self.turns),
+            },
+        );
+        self.recent.truncate(8);
+    }
+
     fn set_evidence(&mut self, evidence: Result<String, &'static str>) {
         match evidence {
             Ok(text) => {
@@ -515,13 +648,17 @@ impl PageState {
                 }
                 if let Some(saved_key) = saved_key {
                     match saved_key {
-                        Ok(saved) => self.saved_key = saved,
+                        Ok(saved) => {
+                            self.saved_key = saved;
+                            self.show_settings = !saved || self.prefs.model.is_empty();
+                        }
                         Err(error) => self.status = Some(error),
                     }
                 }
             }
             Ok(Outcome::Key(saved)) => {
                 self.saved_key = saved;
+                self.show_settings = true;
                 self.status = Some(
                     if saved {
                         "OpenRouter API key saved"
@@ -541,7 +678,18 @@ impl PageState {
                 });
                 self.model_picker = Some(ModelPicker::new(catalog.models));
             }
-            Ok(Outcome::Reply(reply)) => self.reply = Some(reply),
+            Ok(Outcome::Reply(mut reply)) => {
+                self.command = None;
+                self.show_settings = false;
+                reply.text = display_safe(&reply.text);
+                self.turns.push(Turn {
+                    formatted: Default::default(),
+                    question: std::mem::take(&mut self.question)
+                        .replace("\r\n", "\n")
+                        .replace('\r', "\n"),
+                    reply,
+                });
+            }
             Err(error) => self.status = Some(error),
         }
     }
@@ -602,14 +750,67 @@ impl PageState {
                         .map(Outcome::Models)
                 });
             }
-            Action::Edit(_, evidence) if self.evidence != evidence => {
+            Action::Settings(_) => {
+                self.show_settings = !self.show_settings;
+                self.review = None;
+            }
+            Action::History(_) => {
+                self.show_history = !self.show_history;
+                self.review = None;
+            }
+            Action::ClearHistory(_) => {
+                self.recent.clear();
+                self.show_history = false;
+            }
+            Action::Resume(_, entry) if self.show_history => {
+                let Some(index) = self.recent.iter().position(|item| item.id == entry) else {
+                    return;
+                };
+                let saved = self.recent.remove(index);
+                self.archive();
+                self.task = Some(saved.task);
+                self.source_tab = saved.source;
+                self.evidence = saved.evidence;
+                self.command = None;
+                self.turns = saved.turns;
+                self.question.clear();
+                self.review = None;
+                self.status = None;
+                self.redaction = None;
+                self.show_history = false;
+            }
+            Action::Restart(_) => {
+                self.archive();
+                self.question.clear();
+                self.review = None;
+                self.status = None;
+            }
+            Action::Question(_, question) if self.question != question => {
+                self.question = question;
+                self.review = None;
+            }
+            Action::InsertCommand(_) if self.turns.is_empty() => {
+                if let Some(command) = self.command.take() {
+                    self.review = None;
+                    self.redaction = None;
+                    self.evidence = format!(
+                        "Command line (quoted)\r{}\r{}",
+                        command.as_str().replace("\r\n", "\r").replace('\n', "\r"),
+                        self.evidence
+                    );
+                    self.status = Some(
+                        "Command added locally. Remove sensitive arguments before sending.".into(),
+                    );
+                }
+            }
+            Action::Edit(_, evidence) if self.turns.is_empty() && self.evidence != evidence => {
                 self.review = None;
                 if let Some(editor) = &mut self.redaction {
                     editor.clear_undo();
                 }
                 self.evidence = evidence;
             }
-            Action::Redact(_, edit) => self.redact(edit),
+            Action::Redact(_, edit) if self.turns.is_empty() => self.redact(edit),
             Action::Review(_) if !self.redaction_pending() => {
                 self.redaction = None;
                 self.status = None;
@@ -618,7 +819,15 @@ impl PageState {
                     self.task.unwrap_or(Task::Draft),
                     self.prefs.clone(),
                     self.evidence.replace("\r\n", "\n").replace('\r', "\n"),
-                );
+                )
+                .and_then(|review| {
+                    review.conversation(
+                        self.turns
+                            .iter()
+                            .map(|turn| (turn.question.as_str(), turn.reply.text.as_str())),
+                        &self.question.replace("\r\n", "\n").replace('\r', "\n"),
+                    )
+                });
                 match result {
                     Ok(review) => self.review = Some(review),
                     Err(error) => self.status = Some(format!("{error:#}")),
@@ -628,7 +837,6 @@ impl PageState {
                 let Some(review) = self.review.take() else {
                     return;
                 };
-                self.reply = None;
                 let (ticket, cancel) = self.begin("Waiting for OpenRouter…", true);
                 let cancel = cancel.unwrap();
                 run(ctx, id, ticket, move |stopped| {
@@ -638,7 +846,7 @@ impl PageState {
                 });
             }
             Action::Copy(_) => {
-                if let Some(reply) = &self.reply {
+                if let Some(Turn { reply, .. }) = self.turns.last() {
                     self.status = Some(
                         match w11term::clipboard::write(&display_safe(&reply.text)) {
                             Ok(()) => "Copied the response".into(),
@@ -658,158 +866,419 @@ impl PageState {
         }
     }
 
-    pub(super) fn view(&self, id: TabId, ctx: &ViewContext<TerminalApp>) -> View {
-        let idle = self.pending.is_none() && self.loaded;
-        let button = |label: &str, enabled, action: fn(TabId) -> Action| {
-            Button::new()
-                .is_enabled(enabled)
-                .on_click(ctx.callback(move |_| message(action(id))))
-                .content(label)
-        };
-        let mut fields = vec![
-            KeyedView::new("heading", TextBlock::new().text(LABEL).font_size(22.0)),
-            line(
-                "key-state",
-                if self.saved_key {
-                    "OpenRouter API key is stored with Windows protection"
+    fn history_fields(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        idle: bool,
+        fields: &mut Vec<KeyedView>,
+    ) {
+        let button = panel_button(id, ctx);
+        if self.show_history {
+            fields.push(line("history-note","Up to eight completed analyses are kept in this tab until you close it. Opening one replaces the current draft."));
+            for saved in &self.recent {
+                let entry = saved.id;
+                let question = &saved.turns[0].question;
+                let title = if question.is_empty() {
+                    saved
+                        .task
+                        .purpose()
+                        .split(" · ")
+                        .next()
+                        .unwrap_or("Analysis")
                 } else {
-                    "Save an OpenRouter API key to send a request"
-                },
-            ),
-            KeyedView::new(
-                "key",
-                PasswordBox::new()
-                    .automation_name("OpenRouter API key")
-                    .password(self.key.as_str())
-                    .is_enabled(idle)
-                    .password_reveal_mode(PasswordRevealMode::Hidden)
-                    .on_password_changed(
-                        ctx.callback(move |value| message(Action::Key(id, value))),
+                    question
+                };
+                let label = format!(
+                    "#{entry}  {}  ·  {} {}",
+                    approval_text_preview(title, 72),
+                    saved.turns.len(),
+                    if saved.turns.len() == 1 {
+                        "reply"
+                    } else {
+                        "replies"
+                    }
+                );
+                fields.push(KeyedView::new(
+                    format!("history-{entry}"),
+                    Button::new()
+                        .is_enabled(idle)
+                        .on_click(ctx.callback(move |_| message(Action::Resume(id, entry))))
+                        .content(label),
+                ));
+            }
+            fields.push(KeyedView::new(
+                "clear",
+                button("Clear recent analyses", idle, Action::ClearHistory),
+            ));
+        }
+    }
+
+    fn settings_fields(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        idle: bool,
+        fields: &mut Vec<KeyedView>,
+    ) {
+        let button = panel_button(id, ctx);
+        if self.show_settings || !self.loaded {
+            fields.extend([
+                line(
+                    "key-state",
+                    if self.saved_key {
+                        "OpenRouter API key is stored with Windows protection"
+                    } else {
+                        "Save an OpenRouter API key to send a request"
+                    },
+                ),
+                KeyedView::new(
+                    "key",
+                    PasswordBox::new()
+                        .automation_name("OpenRouter API key")
+                        .password(self.key.as_str())
+                        .is_enabled(idle)
+                        .password_reveal_mode(PasswordRevealMode::Hidden)
+                        .on_password_changed(
+                            ctx.callback(move |value| message(Action::Key(id, value))),
+                        ),
+                ),
+                KeyedView::new(
+                    "key-controls",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            button(
+                                "Save OpenRouter key",
+                                idle && !self.key.is_empty(),
+                                Action::SaveKey,
+                            ),
+                            button(
+                                "Remove OpenRouter key",
+                                idle && self.saved_key,
+                                Action::RemoveKey,
+                            ),
+                        )),
+                ),
+                line("model-label", "Model ID"),
+                KeyedView::new(
+                    "model",
+                    TextBox::new()
+                        .automation_name("OpenRouter model ID")
+                        .text(&self.prefs.model)
+                        .placeholder_text("provider/model")
+                        .is_enabled(idle)
+                        .on_text_changed(
+                            ctx.callback(move |value| message(Action::Model(id, value))),
+                        ),
+                ),
+                KeyedView::new(
+                    "catalog",
+                    button("Refresh model catalog", idle, Action::Catalog),
+                ),
+            ]);
+            if let Some(picker) = &self.model_picker {
+                fields.push(KeyedView::new(
+                    "model-search",
+                    Grid::new()
+                        .column_spacing(8.0)
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .children((
+                            TextBox::new()
+                                .automation_name("Filter OpenRouter models")
+                                .placeholder_text("Filter models by name or ID")
+                                .text(&picker.filter)
+                                .is_enabled(idle)
+                                .on_text_changed(ctx.callback(move |query| {
+                                    message(Action::FilterModels(id, query))
+                                })),
+                            TextBlock::new()
+                                .grid_column(1)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .text(format!(
+                                    "{} of {} models",
+                                    picker.ids.len(),
+                                    picker.catalog.len()
+                                )),
+                        )),
+                ));
+                let ids = picker.ids.clone();
+                fields.push(KeyedView::new(
+                    "model-catalog",
+                    // Cloning the configured control shares the reactor's source strings.
+                    picker
+                        .control
+                        .clone()
+                        .selected_index(picker.index_of(&self.prefs.model))
+                        .is_enabled(idle && !picker.ids.is_empty())
+                        .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                            index.map_or(Message::ControlIdle, |index| {
+                                message(Action::PickModel(id, ids.clone(), index))
+                            })
+                        })),
+                ));
+            }
+            fields.extend([
+                KeyedView::new(
+                    "zdr",
+                    CheckBox::new()
+                        .is_checked(self.prefs.require_zdr)
+                        .is_enabled(idle)
+                        .on_is_checked_changed(
+                            ctx.callback(move |checked| message(Action::Zdr(id, checked))),
+                        )
+                        .content("Require Zero Data Retention routing"),
+                ),
+                KeyedView::new(
+                    "save-settings",
+                    button(
+                        "Save OpenRouter settings",
+                        idle && !self.prefs.model.is_empty(),
+                        Action::SaveSettings,
                     ),
-            ),
-            KeyedView::new(
-                "key-controls",
+                ),
+            ]);
+        } else {
+            if !self.saved_key {
+                fields.push(line(
+                    "missing-key",
+                    "Open Model settings to save an OpenRouter API key.",
+                ));
+            }
+            fields.push(line(
+                "model-info",
+                format!(
+                    "{} · {}",
+                    self.prefs.model,
+                    if self.prefs.require_zdr {
+                        "Zero Data Retention required"
+                    } else {
+                        "Provider data collection denied"
+                    }
+                ),
+            ));
+        }
+    }
+
+    fn evidence_fields(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        idle: bool,
+        fields: &mut Vec<KeyedView>,
+    ) {
+        let button = panel_button(id, ctx);
+        if self.turns.is_empty() {
+            if self.command.is_some() {
+                fields.push(KeyedView::new(
+                    "include",
+                    button(
+                        "Include command line",
+                        idle && self.redaction.is_none(),
+                        Action::InsertCommand,
+                    ),
+                ));
+                fields.push(line("command-tip","Arguments may contain secrets. The command is excluded unless you add it to the editable preview."));
+            }
+            fields.extend([
+                line(
+                    "task",
+                    match self.task.unwrap_or(Task::Draft) {
+                        Task::Viewport => "Explain visible terminal output",
+                        Task::Explain => "Explain terminal output",
+                        Task::CommandOutput => "Explain completed command output",
+                        Task::CommandComparison => "Review command output differences",
+                        Task::Draft => "Describe the Bash task",
+                        Task::Triage => "Review Linux performance evidence",
+                        Task::TriageComparison => "Review Linux performance changes",
+                        Task::SyscallComparison => "Review syscall comparison evidence",
+                        Task::CpuComparison => "Review CPU profile changes",
+                        Task::PacketComparison => "Review packet capture changes",
+                        Task::LogComparison => "Review SSH log changes",
+                        Task::WatchComparison => "Review SSH Health watch changes",
+                    },
+                ),
+                KeyedView::new(
+                    "evidence",
+                    TextBox::new()
+                        .automation_name("OpenRouter request preview")
+                        .height(170.0)
+                        .accepts_return(true)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .is_enabled(idle)
+                        .text(&self.evidence)
+                        .on_text_changed(ctx.callback(move |text| message(Action::Edit(id, text)))),
+                ),
+            ]);
+            if let Some(editor) = &self.redaction {
+                fields.push(editor.view(id, ctx, &self.evidence, idle));
+            }
+        }
+    }
+
+    fn answer_fields(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        idle: bool,
+        fields: &mut Vec<KeyedView>,
+    ) {
+        let button = panel_button(id, ctx);
+        let task = self.task.unwrap_or(Task::Draft);
+        if let Some(turn) = self.turns.last() {
+            let Turn {
+                reply, question, ..
+            } = turn;
+            fields.push(KeyedView::new(
+                "original",
+                Expander::new()
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .slots([
+                        SlotView::new(
+                            ExpanderSlot::Header,
+                            TextBlock::new().text("Original input"),
+                        ),
+                        SlotView::new(
+                            ExpanderSlot::Content,
+                            ScrollViewer::new().max_height(200.0).content(
+                                TextBlock::new()
+                                    .text(w11term::diagnostic_text::approval_multiline_text(
+                                        &self.evidence.replace('\r', "\n"),
+                                    ))
+                                    .is_text_selection_enabled(true)
+                                    .text_wrapping(TextWrapping::Wrap),
+                            ),
+                        ),
+                    ]),
+            ));
+            if self.turns.len() > 1 {
+                let earlier =
+                    self.turns[..self.turns.len() - 1]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, turn)| {
+                            KeyedView::new(
+                                i,
+                                StackPanel::new().spacing(6.0).children((
+                                    TextBlock::new()
+                                        .text(if turn.question.is_empty() {
+                                            task.purpose()
+                                        } else {
+                                            &turn.question
+                                        })
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .text_wrapping(TextWrapping::Wrap),
+                                    turn.answer(),
+                                )),
+                            )
+                        });
+                fields.push(KeyedView::new(
+                    "prior",
+                    Expander::new()
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .slots([
+                            SlotView::new(
+                                ExpanderSlot::Header,
+                                TextBlock::new().text("Earlier replies"),
+                            ),
+                            SlotView::new(
+                                ExpanderSlot::Content,
+                                StackPanel::new().spacing(10.0).keyed_children(earlier),
+                            ),
+                        ]),
+                ));
+            }
+            if !question.is_empty() {
+                fields.push(line("asked", display_safe(question)));
+            }
+
+            fields.push(line(
+                "reply-model",
+                reply.model.as_deref().map_or_else(
+                    || "OpenRouter response".into(),
+                    |model| format!("Response from {}", display_safe(model)),
+                ),
+            ));
+            let response = turn.answer();
+            fields.push(KeyedView::new(
+                "reply",
+                Border::new()
+                    .automation_id("openrouter-response")
+                    .padding(Thickness::uniform(14.0))
+                    .background(Color::rgb(35, 37, 41))
+                    .content(response),
+            ));
+            if reply.truncated {
+                fields.push(line(
+                    "truncated",
+                    "The model reached its reply limit. Ask it to continue from the last section.",
+                ));
+            }
+            if let Some(usage) = &reply.usage {
+                let mut pieces = Vec::new();
+                for (value, label) in [
+                    (usage.prompt_tokens, "input"),
+                    (usage.completion_tokens, "output"),
+                    (usage.total_tokens, "total"),
+                ] {
+                    if let Some(tokens) = value {
+                        pieces.push(format!("{tokens} {label}"));
+                    }
+                }
+                if !pieces.is_empty() {
+                    fields.push(line("usage", format!("Tokens {}", pieces.join(" · "))));
+                }
+            }
+            fields.push(KeyedView::new(
+                "copy",
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)
                     .children((
-                        button(
-                            "Save OpenRouter key",
-                            idle && !self.key.is_empty(),
-                            Action::SaveKey,
-                        ),
-                        button(
-                            "Remove OpenRouter key",
-                            idle && self.saved_key,
-                            Action::RemoveKey,
-                        ),
+                        button("Copy response", idle, Action::Copy),
+                        button("Edit evidence and start over", idle, Action::Restart),
                     )),
-            ),
-            line("model-label", "Model ID"),
-            KeyedView::new(
-                "model",
-                TextBox::new()
-                    .automation_name("OpenRouter model ID")
-                    .text(&self.prefs.model)
-                    .placeholder_text("provider/model")
-                    .is_enabled(idle)
-                    .on_text_changed(ctx.callback(move |value| message(Action::Model(id, value)))),
-            ),
-            KeyedView::new(
-                "catalog",
-                button("Refresh model catalog", idle, Action::Catalog),
-            ),
-        ];
-        if let Some(picker) = &self.model_picker {
-            fields.push(KeyedView::new(
-                "model-search",
-                Grid::new()
-                    .column_spacing(8.0)
-                    .columns([GridLength::STAR, GridLength::Auto])
-                    .children((
-                        TextBox::new()
-                            .automation_name("Filter OpenRouter models")
-                            .placeholder_text("Filter models by name or ID")
-                            .text(&picker.filter)
-                            .is_enabled(idle)
-                            .on_text_changed(
-                                ctx.callback(move |query| message(Action::FilterModels(id, query))),
-                            ),
-                        TextBlock::new()
-                            .grid_column(1)
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .text(format!(
-                                "{} of {} models",
-                                picker.ids.len(),
-                                picker.catalog.len()
-                            )),
-                    )),
-            ));
-            let ids = picker.ids.clone();
-            fields.push(KeyedView::new(
-                "model-catalog",
-                // Cloning the configured control shares the reactor's source strings.
-                picker
-                    .control
-                    .clone()
-                    .selected_index(picker.index_of(&self.prefs.model))
-                    .is_enabled(idle && !picker.ids.is_empty())
-                    .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                        index.map_or(Message::ControlIdle, |index| {
-                            message(Action::PickModel(id, ids.clone(), index))
-                        })
-                    })),
             ));
         }
-        fields.extend([
-            KeyedView::new(
-                "zdr",
-                CheckBox::new()
-                    .is_checked(self.prefs.require_zdr)
-                    .is_enabled(idle)
-                    .on_is_checked_changed(
-                        ctx.callback(move |checked| message(Action::Zdr(id, checked))),
-                    )
-                    .content("Require Zero Data Retention routing"),
-            ),
-            KeyedView::new(
-                "save-settings",
-                button(
-                    "Save OpenRouter settings",
-                    idle && !self.prefs.model.is_empty(),
-                    Action::SaveSettings,
-                ),
-            ),
-            line(
-                "task",
-                match self.task.unwrap_or(Task::Draft) {
-                    Task::Explain => "Explain terminal output",
-                    Task::CommandOutput => "Explain completed command output",
-                    Task::CommandComparison => "Review command output differences",
-                    Task::Draft => "Describe the Bash task",
-                    Task::Triage => "Review Linux performance evidence",
-                    Task::TriageComparison => "Review Linux performance changes",
-                    Task::SyscallComparison => "Review syscall comparison evidence",
-                    Task::CpuComparison => "Review CPU profile changes",
-                    Task::PacketComparison => "Review packet capture changes",
-                    Task::LogComparison => "Review SSH log changes",
-                    Task::WatchComparison => "Review SSH Health watch changes",
-                },
-            ),
-            KeyedView::new(
-                "evidence",
+    }
+
+    fn question_fields(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        idle: bool,
+        fields: &mut Vec<KeyedView>,
+    ) {
+        let button = panel_button(id, ctx);
+        let task = self.task.unwrap_or(Task::Draft);
+        if task != Task::Draft || !self.turns.is_empty() {
+            let label = if self.turns.is_empty() {
+                "Question or context (optional)"
+            } else {
+                "Ask a follow-up"
+            };
+            fields.push(line("question-label", label));
+            fields.push(KeyedView::new(
+                "question",
                 TextBox::new()
-                    .automation_name("OpenRouter request preview")
-                    .height(170.0)
+                    .automation_name(label)
+                    .placeholder_text(if self.turns.is_empty() {
+                        "What should the model focus on?"
+                    } else {
+                        "Ask about this answer or add more detail"
+                    })
                     .accepts_return(true)
                     .text_wrapping(TextWrapping::Wrap)
+                    .min_height(64.0)
+                    .max_height(140.0)
+                    .text(&self.question)
                     .is_enabled(idle)
-                    .text(&self.evidence)
-                    .on_text_changed(ctx.callback(move |text| message(Action::Edit(id, text)))),
-            ),
-        ]);
-        if let Some(editor) = &self.redaction {
-            fields.push(editor.view(id, ctx, &self.evidence, idle));
+                    .on_text_changed(ctx.callback(move |text| message(Action::Question(id, text)))),
+            ));
+        }
+        if !self.turns.is_empty() {
+            fields.push(line("scope","Follow-ups include the reviewed capture and earlier turns. No new terminal text is read."));
         }
         let pending = self.redaction_pending();
         let redact = if pending {
@@ -826,29 +1295,35 @@ impl PageState {
                 .spacing(8.0)
                 .children((
                     button(
-                        "Review OpenRouter request",
-                        idle && !pending && !self.evidence.trim().is_empty(),
+                        if self.turns.is_empty() {
+                            "Review OpenRouter request"
+                        } else {
+                            "Review follow-up"
+                        },
+                        idle && !pending
+                            && !self.evidence.trim().is_empty()
+                            && (self.turns.is_empty() || !self.question.trim().is_empty()),
                         Action::Review,
                     ),
-                    button(redact, idle, |id| {
-                        Action::Redact(id, redaction::Edit::Toggle)
-                    }),
+                    if self.turns.is_empty() {
+                        button(redact, idle, |id| {
+                            Action::Redact(id, redaction::Edit::Toggle)
+                        })
+                    } else {
+                        View::empty()
+                    },
                 )),
         ));
-        if self.source_tab.is_some() {
-            let label = match self.task {
-                Some(Task::SyscallComparison) => "Back to syscall viewer",
-                Some(Task::CommandComparison) => "Back to command differences",
-                _ => "Back to command history",
-            };
-            fields.insert(
-                1,
-                KeyedView::new(
-                    "return-to-source",
-                    button(label, true, Action::BackToSource),
-                ),
-            );
-        }
+    }
+
+    fn review_fields(
+        &self,
+        id: TabId,
+        ctx: &ViewContext<TerminalApp>,
+        idle: bool,
+        fields: &mut Vec<KeyedView>,
+    ) {
+        let button = panel_button(id, ctx);
         if let Some(review) = &self.review {
             fields.extend([
                 line(
@@ -868,6 +1343,24 @@ impl PageState {
                     "review-bytes",
                     format!("{} bytes of reviewed input", review.bytes()),
                 ),
+                KeyedView::new(
+                    "instructions",
+                    Expander::new()
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .slots([
+                            SlotView::new(
+                                ExpanderSlot::Header,
+                                TextBlock::new().text("Instructions to the model"),
+                            ),
+                            SlotView::new(
+                                ExpanderSlot::Content,
+                                TextBlock::new()
+                                    .text(review.instructions())
+                                    .text_wrapping(TextWrapping::Wrap)
+                                    .is_text_selection_enabled(true),
+                            ),
+                        ]),
+                ),
                 line("reviewed-input-heading", "Reviewed input"),
                 KeyedView::new(
                     "reviewed-input",
@@ -879,16 +1372,95 @@ impl PageState {
                             .is_text_selection_enabled(true),
                     ),
                 ),
-                KeyedView::new(
-                    "send",
-                    button(
-                        "Send reviewed request",
-                        idle && self.saved_key,
-                        Action::Send,
-                    ),
-                ),
             ]);
+            let context = review.conversation_preview();
+            if !context.is_empty() {
+                fields.push(line(
+                    "context-heading",
+                    "Questions and replies included in this request",
+                ));
+                fields.push(KeyedView::new(
+                    "context",
+                    ScrollViewer::new().max_height(200.0).content(
+                        TextBlock::new()
+                            .text(context)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .is_text_selection_enabled(true),
+                    ),
+                ));
+            }
+            fields.push(KeyedView::new(
+                "send",
+                button(
+                    "Send reviewed request",
+                    idle && self.saved_key,
+                    Action::Send,
+                ),
+            ));
         }
+    }
+
+    pub(super) fn view(&self, id: TabId, ctx: &ViewContext<TerminalApp>) -> View {
+        let idle = self.pending.is_none() && self.loaded;
+        let button = panel_button(id, ctx);
+        let mut fields = vec![
+            KeyedView::new("heading", TextBlock::new().text(LABEL).font_size(22.0)),
+            KeyedView::new(
+                "controls",
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        button(
+                            if self.show_settings {
+                                "Hide model settings"
+                            } else {
+                                "Model settings"
+                            },
+                            idle,
+                            Action::Settings,
+                        ),
+                        button(
+                            if self.show_history {
+                                "Hide recent analyses"
+                            } else {
+                                "Recent analyses"
+                            },
+                            idle && !self.recent.is_empty(),
+                            Action::History,
+                        ),
+                    )),
+            ),
+        ];
+        let task = self.task.unwrap_or(Task::Draft);
+        self.history_fields(id, ctx, idle, &mut fields);
+        self.settings_fields(id, ctx, idle, &mut fields);
+        fields.push(line("purpose", task.purpose()));
+        self.evidence_fields(id, ctx, idle, &mut fields);
+        self.answer_fields(id, ctx, idle, &mut fields);
+        self.question_fields(id, ctx, idle, &mut fields);
+        if self.source_tab.is_some() {
+            let label = match self.task {
+                Some(Task::SyscallComparison) => "Back to syscall viewer",
+                Some(Task::CommandComparison) => "Back to command differences",
+                _ => "Back to command history",
+            };
+            fields.insert(
+                1,
+                KeyedView::new(
+                    "return-to-source",
+                    button(label, true, Action::BackToSource),
+                ),
+            );
+        }
+        if self.turns.is_empty()
+            && (self.redaction.is_some()
+                || self.evidence.contains("[redacted]")
+                || self.evidence.contains("ip-"))
+        {
+            fields.push(line("redaction-note","[redacted] hides text. ip-1, ip-2 and similar aliases replace addresses consistently. The model receives this explanation. Check your question for secrets too."));
+        }
+        self.review_fields(id, ctx, idle, &mut fields);
         if self
             .pending
             .as_ref()
@@ -902,50 +1474,25 @@ impl PageState {
         if let Some(status) = &self.status {
             fields.push(line("status", status));
         }
-        if let Some(reply) = &self.reply {
-            fields.push(line(
-                "reply-model",
-                reply.model.as_deref().map_or_else(
-                    || "OpenRouter response".into(),
-                    |model| format!("Response from {}", display_safe(model)),
-                ),
-            ));
-            let reply_text = display_safe(&reply.text);
-            fields.push(KeyedView::new(
-                "reply",
-                TextBlock::new()
-                    .automation_id("openrouter-response")
-                    .text(reply_text)
-                    .is_text_selection_enabled(true)
-                    .text_wrapping(TextWrapping::Wrap),
-            ));
-            if let Some(usage) = &reply.usage {
-                let mut pieces = Vec::new();
-                for (value, label) in [
-                    (usage.prompt_tokens, "input"),
-                    (usage.completion_tokens, "output"),
-                    (usage.total_tokens, "total"),
-                ] {
-                    if let Some(tokens) = value {
-                        pieces.push(format!("{tokens} {label}"));
-                    }
-                }
-                if !pieces.is_empty() {
-                    fields.push(line("usage", format!("Tokens {}", pieces.join(" · "))));
-                }
-            }
-            fields.push(KeyedView::new(
-                "copy",
-                button("Copy response", idle, Action::Copy),
-            ));
-        }
         ScrollViewer::new().content(
             StackPanel::new()
                 .spacing(8.0)
                 .margin(12.0)
-                .max_width(760.0)
+                .max_width(900.0)
                 .keyed_children(fields),
         )
+    }
+}
+
+fn panel_button<'a>(
+    id: TabId,
+    ctx: &'a ViewContext<TerminalApp>,
+) -> impl Fn(&str, bool, fn(TabId) -> Action) -> View + 'a {
+    move |label: &str, enabled, action: fn(TabId) -> Action| {
+        Button::new()
+            .is_enabled(enabled)
+            .on_click(ctx.callback(move |_| message(action(id))))
+            .content(label)
     }
 }
 
