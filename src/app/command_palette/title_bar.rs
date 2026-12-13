@@ -25,6 +25,13 @@ pub(in crate::app) fn rows(query: &str, settings: &Interaction) -> Vec<Row> {
         settings.tab_numbers,
         CommandId::SetTabNumbers,
     );
+    append(
+        &mut rows,
+        "Tab placement",
+        &title_tools::TAB_PLACEMENTS,
+        settings.tab_placement(),
+        CommandId::SetTabPlacement,
+    );
     if query.trim().is_empty() {
         rows
     } else {
@@ -72,7 +79,7 @@ mod tests {
             },
         ] {
             let choices = rows("  ", &settings);
-            assert_eq!(choices.len(), 9);
+            assert_eq!(choices.len(), 12);
             for group in choices.as_chunks::<3>().0 {
                 assert_eq!(group[0].chord, "Current");
                 assert!(group[1..].iter().all(|row| row.chord.is_empty()));
@@ -89,6 +96,13 @@ mod tests {
             assert_eq!(title_tools::TAB_WIDTHS[width].0, settings.tab_width);
             assert_eq!(title_tools::TOOLBAR_MODES[tools].0, settings.toolbar_mode);
             assert_eq!(title_tools::TAB_NUMBERS[numbers].0, settings.tab_numbers);
+            let CommandId::SetTabPlacement(placement) = choices[9].id else {
+                panic!()
+            };
+            assert_eq!(
+                title_tools::TAB_PLACEMENTS[placement].0,
+                settings.tab_placement()
+            );
         }
     }
 
@@ -101,6 +115,7 @@ mod tests {
             ("wide", CommandId::SetTabWidth(2)),
             ("tools compact", CommandId::SetToolbarMode(1)),
             ("numbers never", CommandId::SetTabNumbers(2)),
+            ("placement left !top", CommandId::SetTabPlacement(1)),
         ] {
             let matches = rows(query, &settings);
             assert_eq!(matches.len(), 1, "{query}");

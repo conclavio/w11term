@@ -293,6 +293,7 @@ impl Search {
 pub enum CommandId {
     ChooseDropDownHeight,
     ChooseTitleBar,
+    SetTabPlacement(usize),
     SetTabWidth(usize),
     SetTabNumbers(usize),
     SetToolbarMode(usize),
@@ -1956,6 +1957,7 @@ impl TerminalApp {
             CommandId::UnavailablePin(_) => return,
             CommandId::ChooseDropDownHeight => return self.open_drop_down_height(ctx),
             CommandId::ChooseTitleBar => return self.open_title_bar_picker(ctx),
+            CommandId::SetTabPlacement(index) => Message::TabPlacement(Some(index)),
             CommandId::SetTabWidth(index) => Message::TabWidth(Some(index)),
             CommandId::SetTabNumbers(index) => Message::TabNumbers(Some(index)),
             CommandId::SetToolbarMode(index) => Message::ToolbarMode(Some(index)),
@@ -3043,7 +3045,7 @@ pub(super) fn view(
                 .text(query)
                 .placeholder_text(match mode {
                     Search::DropDownHeight => "Choose a height or enter 25–90%",
-                    Search::TitleBar => "Search tab width, tab numbers or title bar tools",
+                    Search::TitleBar => "Search tab width, placement, numbers or title bar tools",
                     Search::Profiles(
                         ProfileDestination::Tab | ProfileDestination::Split { .. },
                     ) => login_hint

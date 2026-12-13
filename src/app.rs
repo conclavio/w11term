@@ -17,8 +17,8 @@ use w11term::{
     control::{Pane, Registry, Server},
     credential_vault::CredentialRef,
     interaction::{
-        Link, MultiLinePasteWarning, Point, Selection, TabNumbers, TabSwitcherMode, TabWidth,
-        ToolbarMode, link_at, safe_terminal_url, safe_url, word_range,
+        Link, MultiLinePasteWarning, Point, Selection, TabNumbers, TabPlacement, TabSwitcherMode,
+        TabWidth, ToolbarMode, link_at, safe_terminal_url, safe_url, word_range,
     },
     options::{
         AgentPipe, Authentication, ColorScheme, LocalOptions, ProfileTextSize, Profiles,
@@ -1901,6 +1901,7 @@ pub enum Message {
     Interaction(InteractionField, bool),
     MultilinePasteWarning(Option<usize>),
     TabMode(Option<usize>),
+    TabPlacement(Option<usize>),
     TabWidth(Option<usize>),
     TabNumbers(Option<usize>),
     ToolbarMode(Option<usize>),
@@ -4958,16 +4959,19 @@ impl TerminalApp {
         }
         let headers = self.tabs.headers();
         let window_items = self.tab_window_items();
-        let (layout, numbers) = {
+        let (layout, numbers, left_only) = {
             let options = &self.appearance.read().unwrap().interaction;
+            let left_only =
+                self.tab_sidebar.visible() && options.tab_placement() == TabPlacement::Left;
             (
                 title_tools::Layout::new(
                     self.width,
-                    headers.len(),
+                    if left_only { 0 } else { headers.len() },
                     options.tab_width,
                     options.toolbar_mode,
                 ),
                 options.tab_numbers,
+                left_only,
             )
         };
         self.tab_header_bindings
@@ -4980,12 +4984,12 @@ impl TerminalApp {
             .as_ref()
             .and_then(text_size::Monitor::current)
             .unwrap_or(1.0);
-        captions.prepare(tab_count, text_scale);
+        captions.prepare(if left_only { 0 } else { tab_count }, text_scale);
         let mut sidebar = self.tab_sidebar.rows(&self.tabs, tab_count, text_scale);
         let items = headers
             .into_iter()
             .enumerate()
-            .map(|(index, tab)| {
+            .filter_map(|(index, tab)| {
                 let group = tab.group_id();
                 let pinned = self.tabs.group_is_pinned(group);
                 let title = self.tab_label(tab.id, application_titles);
@@ -4995,16 +4999,17 @@ impl TerminalApp {
                     .filter(|(_, s)| taskbar::prefer_program(s, legacy));
                 let activity = taskbar::pane_activity(legacy, program.map(|(_, s)| s.as_ref()));
                 let label = taskbar::tab_header(title.as_ref(), activity.as_ref());
-                let mut tooltip = match program {
+                let tooltip = (!left_only).then(|| match program {
                     Some((pane, status)) => taskbar::program_tooltip(&label, *pane, status),
                     None => label.clone(),
-                };
+                });
                 let color = self.effective_tab_color(group, &tab.value.page);
                 let unread = unread_counts.tabs.get(&group).copied().unwrap_or_default();
                 let (header, name) = tab_header_content(label, pinned, color, unread);
                 if let Some(rows) = &mut sidebar {
                     rows.add(tab, &title, &header, &name, unread, activity.as_ref());
                 }
+                let mut tooltip = tooltip?;
                 captions.measure(
                     index,
                     header,
@@ -5029,66 +5034,74 @@ impl TerminalApp {
                     tooltip.push_str(connection);
                 }
                 tab_title::append_connections(&mut tooltip, &self.tabs, tab, title.as_ref());
-                (tab, item, tooltip, details_start)
+                Some((tab, item, tooltip, details_start))
             })
             .collect::<Vec<_>>();
         let labels = captions.labels(numbers);
         drop(captions);
         let sidebar =
             sidebar.map(|rows| rows.view(self, &window_items, &indicators, &connections, context));
-        let tab_strip = TabView::new()
-            .height(44.0)
-            .width(layout.tab_width)
-            .is_add_tab_button_visible(false)
-            .can_reorder_tabs(true)
-            .selected_index(if self.selection_pending {
-                None
-            } else {
-                self.tabs.active_index()
-            })
-            .on_selection_changed({
-                let epoch = self.selection_epoch;
-                let pending = self.selection_pending;
-                context.callback(move |index| Message::Select(index, epoch, pending))
-            })
-            .on_close_requested(context.callback(Message::CloseTab))
-            .on_reordered({
-                let selected = self.tabs.active_id();
-                let epoch = self.selection_epoch;
-                let pending = self.selection_pending;
-                context.callback(move |order| {
-                    if pending {
-                        Message::ControlIdle
-                    } else {
-                        Message::Reorder(order, selected, epoch)
-                    }
+        let tab_strip = if left_only {
+            View::empty()
+        } else {
+            TabView::new()
+                .height(44.0)
+                .width(layout.tab_width)
+                .is_add_tab_button_visible(false)
+                .can_reorder_tabs(true)
+                .selected_index(if self.selection_pending {
+                    None
+                } else {
+                    self.tabs.active_index()
                 })
-            })
-            .collection_slot(
-                TabViewSlot::TabItems,
-                items.into_iter().zip(labels).map(
-                    |((tab, mut item, mut tooltip, details_start), (header, position))| {
-                        let group = tab.group_id();
-                        if let Some(position) = position {
-                            tooltip.push_str(&format!("\nTab {position}"));
+                .on_selection_changed({
+                    let epoch = self.selection_epoch;
+                    let pending = self.selection_pending;
+                    context.callback(move |index| Message::Select(index, epoch, pending))
+                })
+                .on_close_requested(context.callback(Message::CloseTab))
+                .on_reordered({
+                    let selected = self.tabs.active_id();
+                    let epoch = self.selection_epoch;
+                    let pending = self.selection_pending;
+                    context.callback(move |order| {
+                        if pending {
+                            Message::ControlIdle
+                        } else {
+                            Message::Reorder(order, selected, epoch)
                         }
-                        if let Some(details) = tooltip[details_start..].strip_prefix('\n') {
-                            item = item.automation_help_text(details);
-                        }
-                        KeyedView::new(
-                            group.to_string(),
-                            item.header(header)
-                                .tooltip_with(Tooltip::rich(
-                                    TextBlock::new()
-                                        .max_width(420.0)
-                                        .text_wrapping(TextWrapping::Wrap)
-                                        .text(tooltip),
-                                ))
-                                .menu(self.tab_header_menu(group, &tab.value.page, &window_items)),
-                        )
-                    },
-                ),
-            );
+                    })
+                })
+                .collection_slot(
+                    TabViewSlot::TabItems,
+                    items.into_iter().zip(labels).map(
+                        |((tab, mut item, mut tooltip, details_start), (header, position))| {
+                            let group = tab.group_id();
+                            if let Some(position) = position {
+                                tooltip.push_str(&format!("\nTab {position}"));
+                            }
+                            if let Some(details) = tooltip[details_start..].strip_prefix('\n') {
+                                item = item.automation_help_text(details);
+                            }
+                            KeyedView::new(
+                                group.to_string(),
+                                item.header(header)
+                                    .tooltip_with(Tooltip::rich(
+                                        TextBlock::new()
+                                            .max_width(420.0)
+                                            .text_wrapping(TextWrapping::Wrap)
+                                            .text(tooltip),
+                                    ))
+                                    .menu(self.tab_header_menu(
+                                        group,
+                                        &tab.value.page,
+                                        &window_items,
+                                    )),
+                            )
+                        },
+                    ),
+                )
+        };
         let plus = title_tools::new_tab_button(self.profile_items(), context);
         let more = title_tools::button("Tab menu")
             .automation_id("w11term-title-more")
@@ -5115,6 +5128,31 @@ impl TerminalApp {
         let dpi = self.keyboard.hwnd().map_or(96, |hwnd| unsafe {
             windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd)
         });
+        let content = if left_only {
+            let caption = match &self.window_name {
+                Some(name) => format!("{} · {active_title}", name.as_str()),
+                None => active_title.to_owned(),
+            };
+            let reserve = if self.recording_indicator().is_some() {
+                180.0
+            } else {
+                0.0
+            };
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .vertical_alignment(VerticalAlignment::Center)
+                .spacing(12.0)
+                .children((
+                    TextBlock::new()
+                        .max_width((layout.content_width - 32.0 - reserve).max(0.0))
+                        .text_trimming(TextTrimming::CharacterEllipsis)
+                        .automation_name(&caption)
+                        .text(caption),
+                    self.recording_title_content(),
+                ))
+        } else {
+            self.recording_title_content()
+        };
         let bar = TitleBar::new()
             .margin(Thickness::new(
                 0.0,
@@ -5130,7 +5168,7 @@ impl TerminalApp {
                     TitleBarSlot::Content,
                     Border::new()
                         .width(layout.content_width - layout.tab_width)
-                        .content(self.recording_title_content()),
+                        .content(content),
                 ),
                 SlotView::new(TitleBarSlot::RightHeader, right_header),
             ]);
@@ -8757,6 +8795,8 @@ impl Component for TerminalApp {
                     self.save_preferences(appearance);
                     if matches!(field, InteractionField::ApplicationTabTitles) {
                         self.publish_panes();
+                    } else if matches!(field, InteractionField::TabSidebar) {
+                        self.sync_selection(context);
                     }
                     self.invalidator.invalidate();
                 }
@@ -8775,6 +8815,19 @@ impl Component for TerminalApp {
                 }
             }
             Message::TabMode(_) => {}
+            Message::TabPlacement(index) => {
+                if let Some(&(placement, _)) =
+                    index.and_then(|i| title_tools::TAB_PLACEMENTS.get(i))
+                {
+                    let mut appearance = self.appearance.read().unwrap().clone();
+                    if appearance.interaction.tab_placement() != placement {
+                        appearance.interaction.set_tab_placement(placement);
+                        self.save_preferences(appearance);
+                        self.sync_selection(context);
+                        self.invalidator.invalidate();
+                    }
+                }
+            }
             Message::TabWidth(index) => {
                 if let Some(&(width, _)) = index.and_then(|i| title_tools::TAB_WIDTHS.get(i)) {
                     let mut appearance = self.appearance.read().unwrap().clone();
@@ -8957,6 +9010,13 @@ impl Component for TerminalApp {
             Message::WindowSize(size) => {
                 if !crate::window_state::valid_client_extent((size.width, size.height)) {
                     return;
+                }
+                // Guard the native selection reset when resizing remounts the strip.
+                if tab_sidebar::fits(self.width) != tab_sidebar::fits(size.width)
+                    && self.appearance.read().unwrap().interaction.tab_placement()
+                        == TabPlacement::Left
+                {
+                    self.sync_selection(context);
                 }
                 self.width = size.width;
                 self.window_height = size.height;

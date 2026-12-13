@@ -58,16 +58,7 @@ try {
     Invoke-NativeMenuAction 'Tab menu' 'Settings'
     $search = Wait-Until 'search settings' { Find-Element 'Search settings' ([System.Windows.Automation.ControlType]::Edit) -Visible }
     $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('tab sidebar')
-    $setting = Wait-Until 'disabled sidebar preference' {
-        $name = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,'Show tab sidebar in wide windows')
-        $toggle = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty,$true)
-        $item = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.AndCondition]::new($name,$toggle))
-        if ($item) {
-            $pattern = $item.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-            if ($pattern.Current.ToggleState -eq 'Off') { $pattern }
-        }
-    }
-    $setting.Toggle()
+    Select-NativeComboItem 'Tab placement' 'Top and left (when space allows)' -Close
     $endpoint = "$($profile.user)@$($profile.host):$($profile.port)"
     $row = Wait-Until 'a full SSH destination in the newly enabled sidebar' {
         $item = Find-Element $remoteRow $button -Visible
@@ -181,6 +172,48 @@ try {
     }
     Invoke-Button $close
     $null = Wait-Until 'SSH Health closes' { !(Find-Element 'Close SSH Health' $button) }
+    $titlePicker = 'Tab width and title bar'
+    Run-Palette ($titlePicker + [char]0x2026) -Enter
+    $query = Wait-PickerEditor $titlePicker 'choose left tabs'
+    $query.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('placement left !top')
+    $choice = 'Tab placement ' + [char]0xb7 + ' Left (when space allows)'
+    $null = Wait-Until 'the left-only option' { Find-Element $choice $button -Visible }
+    Press-Key 13
+    $null = Wait-Until 'the sidebar replaces the strip and keeps the title bar tools' {
+        $options = (Get-Content $env:W11TERM_SETTINGS_PATH -Raw | ConvertFrom-Json).interaction
+        $options.tabSidebar -and $options.hideTopTabsWithSidebar -and
+            !(Find-Element $remoteName $tab) -and (Find-Element $remoteRow $button -Visible) -and
+            (Find-Element 'New tab' $button -Visible) -and (Find-Element 'Tab menu' $button -Visible)
+    }
+    Wait-Focus $ssh
+    Invoke-Button (Find-Element $localRow $button -Visible)
+    Wait-Focus $localPane
+    $null = Wait-Until 'the title bar follows the selected PowerShell tab' {
+        (Find-Element $localName ([System.Windows.Automation.ControlType]::Text) -Visible) -and
+            (Find-Element $localRow $button -Visible).Current.ItemStatus -ceq 'Selected'
+    }
+    $transform.Resize(820 * $scale, $height)
+    $null = Wait-Until 'the narrow fallback restores the second tab as selected' {
+        $header = Find-Element $localName $tab -Visible
+        $header -and $header.GetCurrentPattern($selection).Current.IsSelected -and !(Find-Element $localRow $button)
+    }
+    Wait-Focus $localPane
+    $transform.Resize(1130 * $scale, $height)
+    $null = Wait-Until 'widening restores vertical tabs without a second strip' {
+        (Find-Element $localRow $button -Visible) -and !(Find-Element $localName $tab)
+    }
+    Press-Key 0x7e
+    $null = Wait-Until 'hiding the sidebar returns the active tab to the top' {
+        $header = Find-Element $localName $tab -Visible
+        $header -and $header.GetCurrentPattern($selection).Current.IsSelected
+    }
+    Press-Key 0x7e
+    $null = Wait-Until 'the shortcut remembers the preferred sidebar layout' {
+        (Find-Element $localRow $button -Visible) -and !(Find-Element $localName $tab)
+    }
+    Wait-Focus $localPane
+    Press-Key 0x77
+    Wait-Focus $ssh
     foreach ($ch in 'sidebar-focus'.ToCharArray()) { Post-Key 0x102 ([uint32]$ch) }
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','12','sidebar-focus')
 } finally {

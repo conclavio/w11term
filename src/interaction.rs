@@ -82,6 +82,13 @@ pub enum PasteWarning {
     ControlCharacters,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TabPlacement {
+    Top,
+    Left,
+    Both,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Interaction {
@@ -96,6 +103,7 @@ pub struct Interaction {
     pub tab_width: TabWidth,
     pub tab_numbers: TabNumbers,
     pub tab_sidebar: bool,
+    pub hide_top_tabs_with_sidebar: bool,
     pub restore_window_on_tab_switch: bool,
     pub toolbar_mode: ToolbarMode,
     pub application_tab_titles: bool,
@@ -121,6 +129,7 @@ impl Default for Interaction {
             tab_width: TabWidth::default(),
             tab_numbers: TabNumbers::default(),
             tab_sidebar: false,
+            hide_top_tabs_with_sidebar: false,
             restore_window_on_tab_switch: true,
             toolbar_mode: ToolbarMode::default(),
             application_tab_titles: false,
@@ -140,6 +149,22 @@ pub fn paste_text(text: &str, trim: bool) -> &str {
 }
 
 impl Interaction {
+    pub fn tab_placement(&self) -> TabPlacement {
+        match (self.tab_sidebar, self.hide_top_tabs_with_sidebar) {
+            (false, _) => TabPlacement::Top,
+            (true, true) => TabPlacement::Left,
+            (true, false) => TabPlacement::Both,
+        }
+    }
+
+    pub fn set_tab_placement(&mut self, placement: TabPlacement) {
+        self.tab_sidebar = placement != TabPlacement::Top;
+        // Collapsing the sidebar remembers how it should look when reopened.
+        if self.tab_sidebar {
+            self.hide_top_tabs_with_sidebar = placement == TabPlacement::Left;
+        }
+    }
+
     pub fn remote_clipboard_policy(&self) -> crate::clipboard::RemoteClipboardPolicy {
         use crate::clipboard::RemoteClipboardPolicy::*;
         match (self.osc52, self.osc52_foreground_only) {
@@ -711,6 +736,23 @@ pub(crate) fn text_urls(text: &str) -> impl Iterator<Item = (Range<usize>, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_placement_preserves_old_settings_and_the_last_sidebar_layout() {
+        let mut settings: Interaction = serde_json::from_str(r#"{"tabSidebar":true}"#).unwrap();
+        assert_eq!(settings.tab_placement(), TabPlacement::Both);
+        assert_eq!(Interaction::default().tab_placement(), TabPlacement::Top);
+        settings.set_tab_placement(TabPlacement::Left);
+        settings.set_tab_placement(TabPlacement::Top);
+        assert_eq!(settings.tab_placement(), TabPlacement::Top);
+        let mut saved: Interaction =
+            serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        saved.tab_sidebar = true;
+        assert_eq!(saved.tab_placement(), TabPlacement::Left);
+        saved.set_tab_placement(TabPlacement::Both);
+        assert_eq!(saved.tab_placement(), TabPlacement::Both);
+        assert!(!saved.hide_top_tabs_with_sidebar);
+    }
 
     #[test]
     fn legacy_osc52_settings_keep_their_scope_and_the_disable_switch_takes_precedence() {

@@ -67,7 +67,7 @@ impl Target {
     }
 }
 
-fn fits(width: f64) -> bool {
+pub(super) fn fits(width: f64) -> bool {
     width >= MIN_CONTENT + f64::from(DEFAULT_WIDTH)
 }
 

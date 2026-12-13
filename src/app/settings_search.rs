@@ -465,12 +465,6 @@ fn interaction<'a>(
             options.application_tab_titles,
         ),
         (
-            ctx.callback(|value| Message::Interaction(InteractionField::TabSidebar, value)),
-            "Show tab sidebar in wide windows",
-            "tabs vertical left list navigation hostnames",
-            options.tab_sidebar,
-        ),
-        (
             ctx.callback(|value| {
                 Message::Interaction(InteractionField::RestoreWindowOnTabSwitch, value)
             }),
@@ -558,6 +552,25 @@ fn interaction<'a>(
             note("Clipboard copies contain plain text only. Alt+drag selects a block. Hold Shift to select or paste over a mouse-reporting TUI."),
         ));
     }
+    interaction.setting(
+        "Tab placement",
+        "show tab sidebar in wide windows tabs horizontal vertical left top list navigation hostnames strip",
+        || {
+            field(
+                "Tab placement",
+                ComboBox::new()
+                    .width(360.0)
+                    .automation_name("Tab placement")
+                    .items_source(title_tools::TAB_PLACEMENTS.map(|(_, label)| label))
+                    .selected_index(
+                        title_tools::TAB_PLACEMENTS.iter()
+                            .position(|(placement, _)| *placement == options.tab_placement()),
+                    )
+                    .on_selection_changed(ctx.callback(Message::TabPlacement))
+                    .into(),
+            )
+        },
+    );
     interaction.setting(
         "Tab width",
         "title bar strip compact standard wide labels size",

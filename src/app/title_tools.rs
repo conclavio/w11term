@@ -6,6 +6,11 @@ const GAP: f64 = 2.0;
 const CAPTION_BUTTONS: f64 = 3.0 * 48.0;
 const CAPTION_GAP: f64 = 16.0;
 const CAPTION_RESERVE: f64 = CAPTION_BUTTONS + CAPTION_GAP;
+pub(super) const TAB_PLACEMENTS: [(TabPlacement, &str); 3] = [
+    (TabPlacement::Top, "Top"),
+    (TabPlacement::Left, "Left (when space allows)"),
+    (TabPlacement::Both, "Top and left (when space allows)"),
+];
 pub(super) const TAB_WIDTHS: [(TabWidth, &str); 3] = [
     (TabWidth::Compact, "Compact"),
     (TabWidth::Standard, "Standard"),
@@ -73,7 +78,11 @@ impl Layout {
             TabWidth::Standard => 143.0,
             TabWidth::Wide => 192.0,
         };
-        let tab_width = tabs as f64 * preferred_width + 16.0;
+        let tab_width = if tabs == 0 {
+            0.0
+        } else {
+            tabs as f64 * preferred_width + 16.0
+        };
         // Keep the former tab-strip budget when the tabs start to crowd. WinUI
         // can leave a newly selected tab outside the realized header range.
         let tab_budget =
