@@ -255,6 +255,11 @@ impl TerminalApp {
             "update version build install check downloads",
             || self.windows_release.view(ctx),
         );
+        app.setting(
+            explorer_settings::LABEL,
+            "Open w11term here shell folder background drive context right click install remove",
+            || self.explorer_settings.view(ctx),
+        );
         app.append(&mut results);
 
         let mut terminal = Section::new("Appearance", &query);

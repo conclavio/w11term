@@ -51,9 +51,9 @@ cargo run -- ssh play@conclav.io --port 6789 --auth none
 
 Use `w11term.exe --directory .` to start the system Windows PowerShell in the caller’s folder, even when a remote profile or workspace normally opens at startup. Choose `--profile NAME` for another shell. A Windows path can be absolute or relative to the caller. The folder applies only to the first shell. Additional `--tab` profiles and the saved catalog keep their settings.
 
-To add **Open w11term here** to File Explorer, run `.\w11term-cli.exe explorer-menu install` from the extracted application folder. Right-click a folder, its background or a drive. On Windows 11, look under [Show more options](https://blogs.windows.com/blog/2021/07/19/extending-the-context-menu-and-share-dialog-in-windows-11/). The command opens Windows PowerShell in that folder in a new window.
+To add **Open w11term here**, open **Settings → Application → File Explorer menu** and choose **Add to File Explorer**. Right-click a folder, its background or a drive. On Windows 11, look under [Show more options](https://blogs.windows.com/blog/2021/07/19/extending-the-context-menu-and-share-dialog-in-windows-11/). The command opens Windows PowerShell in that folder in a new window.
 
-The menu is optional and applies to your Windows account. Run `explorer-menu status` to check the registered paths or `explorer-menu remove` to remove the entries. If you move the app, run `explorer-menu install` from its new location. [Explorer menu details](CONTROL.md#file-explorer-menu)
+The menu is optional and applies to your Windows account. The setting shows the active copy of w11term. If you move the application, choose **Use this copy** from its new location. Use **Repair menu** to restore missing entries or **Remove menu** to turn it off. Scripts can run [`w11term-cli explorer-menu status`, `install` or `remove`](CONTROL.md#file-explorer-menu) without opening a window.
 
 For a named interactive WSL profile or a direct SSH shell, give an absolute Linux path such as `/srv/app`. This also works with `w11term.exe ssh user@example.com --directory /srv/app`. SSH needs a POSIX shell and exec support. A missing remote folder is reported by the session. Durable and RustMUSH profiles manage their own starting location.
 

@@ -194,6 +194,14 @@ fn native_reference_examples_save_offline_and_require_explicit_shell_submit() {
 }
 
 #[test]
+#[ignore = "compares the read-only File Explorer setting with the offline CLI without installing a shell verb"]
+fn native_explorer_menu_settings_match_the_offline_cli() {
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    drive_gui("explorer-menu-ui.ps1", state.path());
+}
+
+#[test]
 #[ignore = "starts each saved diagnostics viewer without opening the configured startup profile"]
 fn native_saved_diagnostics_open_directly_without_terminal_panes() {
     let state = tempfile::tempdir().unwrap();

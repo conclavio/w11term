@@ -95,6 +95,7 @@ mod directory_split;
 mod disconnect_ssh;
 mod durable_view;
 mod explorer;
+mod explorer_settings;
 mod flame_graph;
 mod health;
 #[cfg(feature = "ui-smoke")]
@@ -1610,6 +1611,7 @@ pub struct TerminalApp {
     fonts: Vec<String>,
     appearance_error: Option<String>,
     windows_release: windows_release::Panel,
+    explorer_settings: explorer_settings::Panel,
     saved_commands: w11term::saved_commands::Commands,
     command_reference: command_reference::Panel,
     diagnostics_open: bool,
@@ -1863,6 +1865,7 @@ pub enum Message {
     SyscallView(syscall_view::Action),
     OpenRouter(openrouter_assistance::Action),
     WindowsRelease(windows_release::Action),
+    ExplorerSettings(explorer_settings::Action),
     WordDelimiters(word_delimiters::Edit),
     Workspace(workspace_view::WorkspaceAction),
     ImportConfig(config_import::Action),
@@ -4368,6 +4371,7 @@ impl TerminalApp {
             self.tabs.select(id);
         } else {
             self.settings_filter.clear();
+            self.explorer_settings = Default::default();
             self.settings_search_help = false;
             self.profile_search_help = false;
             self.tabs.insert(AppTab {
@@ -6176,6 +6180,7 @@ impl Component for TerminalApp {
             fonts,
             appearance_error,
             windows_release: Default::default(),
+            explorer_settings: Default::default(),
             saved_commands: Default::default(),
             command_reference: Default::default(),
             diagnostics_open: false,
@@ -8382,6 +8387,15 @@ impl Component for TerminalApp {
             Message::WindowsRelease(action) => {
                 let owner = self.keyboard.hwnd().map(|window| window.0 as usize);
                 self.windows_release.update(action, owner, context);
+            }
+            Message::ExplorerSettings(action) => {
+                if matches!(
+                    self.tabs.active().map(|tab| &tab.page),
+                    Some(Page::Settings(None))
+                ) {
+                    self.explorer_settings
+                        .update(action, w11term::explorer_menu::run);
+                }
             }
             Message::WordDelimiters(edit) => self.edit_word_delimiters(edit),
             Message::WindowActivation(false) => {
