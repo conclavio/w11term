@@ -71,6 +71,7 @@ pub enum Action {
     FindWindow,
     FindWorkspace,
     FindUnsavedDrafts,
+    FindAlert,
     FindRecentAddress,
     FindMatchingProfiles,
     FindProfile,
@@ -438,6 +439,7 @@ pub const BINDINGS: &[Binding] = &[
         0,
         Mods::NONE,
     ),
+    Binding::new(FindAlert, "find_alert", "Find alert", 0, Mods::NONE),
     Binding::new(
         FindRecentAddress,
         "find_recent_ssh_address",
@@ -1102,6 +1104,7 @@ mod tests {
             (ReopenClosedTab, r#"{"reopen_closed_tab":"F8"}"#),
             (FindClosedTab, r#"{"find_closed_tab":"F8"}"#),
             (FindUnsavedDrafts, r#"{"find_unsaved_drafts":"F8"}"#),
+            (FindAlert, r#"{"find_alert":"F8"}"#),
             (FindPaneActivity, r#"{"find_pane_activity":"F8"}"#),
             (FindWaitingPanes, r#"{"find_waiting_panes":"F8"}"#),
             (FindUnreadPanes, r#"{"find_unread_panes":"F8"}"#),

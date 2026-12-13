@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/tab-context.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"split_right":"F8","command_palette":"F7","focus_next_unread":"F6","focus_previous_unread":"F4","mark_source_read":"F2"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"split_right":"F8","command_palette":"F7","focus_next_unread":"F6","focus_previous_unread":"F4","mark_source_read":"F2","find_alert":"F13"}}')
 $profiles = Join-Path $State 'profiles.json'
 $peer = [IO.File]::ReadAllText((Join-Path $State 'peer-root'))
 $traceDir = Join-Path $peer 'split-inputs'
@@ -95,6 +95,21 @@ try {
         (Notice 'i=job:p=buttons' "Open$($sep)Archive job"))
     Wait-TabAlerts 'palette-ssh' '2 unread alerts'
     Wait-TabAlerts 'Palette PowerShell' ''
+    Wait-Focus $local
+    Run-Palette 'Find alert    F13' -Enter
+    $editor = Wait-PickerEditor 'Search alerts' 'search for the left notification'
+    $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue("pane:$left type:notification")
+    $null = Wait-Until 'search separates notifications with identical Kitty IDs' {
+        $hits = @(Get-PickerRows '^(Unread|Read) .*Pane [0-9]+')
+        $hits.Count -eq 1 -and $hits[0].Contains('Left') -and $hits[0].Contains("Pane $left")
+    }
+    Press-Key 13
+    Wait-Focus $left
+    Wait-TabAlerts 'palette-ssh' '2 unread alerts'
+    if ((Has-Reply $leftTrace (Notice 'i=job' '')) -or (Has-Reply $leftTrace (Notice 'i=job:p=close' ''))) {
+        throw 'Alert search activated or dismissed a Kitty notification'
+    }
+    $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
     # Both alerts belong to splits in the background tab. Neither action
     # should acknowledge or activate an OSC 99 notification.

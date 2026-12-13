@@ -9,6 +9,7 @@ $keymap.shortcuts.mark_source_read = 'F14'
 $keymap.shortcuts.show_pane_alerts = 'F15'
 $keymap.shortcuts.find_tab = 'F16'
 $keymap.shortcuts.find_unread_panes = 'F17'
+$keymap.shortcuts.find_alert = 'F18'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 $dot = " $([char]0xb7) "
 $esc = [string][char]27
@@ -72,6 +73,23 @@ try {
     $null = Wait-Until 'tab search leaves all alerts unread' {
         !(Find-Element 'Search tabs') -and (Find-Element 'Attention inbox, 3 unread' $button)
     }
+    Wait-Focus $localPane
+    Assert-UnreadCounts 2 1 3 0
+    Press-Key 0x81 # F18
+    $alertEditor = Wait-PickerEditor 'Search alerts' 'find an alert without responding'
+    $alertFilter = $alertEditor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $alertFilter.SetValue("type:notification is:unread pane:$left")
+    $null = Wait-Until 'alert results are newest first for just the hidden split' {
+        $hits = @(Get-PickerRows '^(Unread|Read) .*Pane [0-9]+')
+        $hits.Count -eq 2 -and $hits[0].Contains('Beta') -and $hits[1].Contains('Alpha') -and
+            $hits[0].Contains("Pane $left")
+    }
+    Press-Key 0x70
+    $null = Wait-Until 'F1 explains the alert filters' { Find-Element 'Alert search syntax' }
+    Press-Key 0x70
+    $null = Wait-Until 'F1 closes alert help' { !(Find-Element 'Alert search syntax') }
+    Press-Key 27
+    $null = Wait-Until 'Escape dismisses alert search' { !(Find-Element 'Search alerts') }
     Wait-Focus $localPane
     Assert-UnreadCounts 2 1 3 0
     $owner = (Control @('list-windows')).windows[0].window_id

@@ -810,13 +810,13 @@ function Open-PickerQuery([string]$Query) {
     $edit = Open-PanePicker $Query
     $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
 }
-function Get-PickerRows {
+function Get-PickerRows([string]$Pattern = 'Tab [0-9]+ / pane [0-9]+') {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $buttons = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
         [System.Windows.Automation.ControlType]::Button)
     $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
-        ForEach-Object { $_.Current.Name } | Where-Object { $_ -match 'Tab [0-9]+ / pane [0-9]+' }
+        ForEach-Object { $_.Current.Name } | Where-Object { $_ -match $Pattern }
 }
 function Picker-Query([string]$Query) {
     Open-PickerQuery $Query

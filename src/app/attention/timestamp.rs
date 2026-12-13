@@ -3,7 +3,7 @@
 use super::*;
 use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, Utc};
 
-fn captions(time: DateTime<FixedOffset>, today: NaiveDate) -> (String, String) {
+pub(super) fn captions(time: DateTime<FixedOffset>, today: NaiveDate) -> (String, String) {
     let format = if time.date_naive() == today {
         "%H:%M:%S"
     } else if time.year() == today.year() {

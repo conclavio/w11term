@@ -62,6 +62,7 @@ pub(super) enum Search {
     Workspaces,
     ClosedTabs,
     ReviewedDrafts,
+    Alerts,
     RecentAddresses,
     ClosedPanes,
     CommandHistory,
@@ -102,6 +103,7 @@ impl Search {
                 | Self::Workspaces
                 | Self::ClosedTabs
                 | Self::ReviewedDrafts
+                | Self::Alerts
                 | Self::RecentAddresses
                 | Self::ClosedPanes
                 | Self::CommandHistory
@@ -141,6 +143,7 @@ impl Search {
             Self::Workspaces => "Search workspaces",
             Self::ClosedTabs => "Search closed tabs",
             Self::ReviewedDrafts => "Search unsaved drafts",
+            Self::Alerts => "Search alerts",
             Self::RecentAddresses => "Search recent SSH addresses",
             Self::ClosedPanes => "Search closed panes",
             Self::CommandHistory => "Search commands across panes",
@@ -218,6 +221,8 @@ impl Search {
             Self::ClosedTabs => "No matching closed tabs",
             Self::ReviewedDrafts if query.trim().is_empty() => "No unsaved drafts in this window",
             Self::ReviewedDrafts => "No matching unsaved drafts",
+            Self::Alerts if query.trim().is_empty() => "No alerts with open sources in this window",
+            Self::Alerts => "No matching alerts",
             Self::RecentAddresses if query.trim().is_empty() => "No recent SSH addresses",
             Self::RecentAddresses => "No matching SSH addresses",
             Self::ClosedPanes if query.trim().is_empty() => "No recently closed split panes",
@@ -310,6 +315,7 @@ pub enum CommandId {
     FindSavedSftpCopies(Option<clipboard_paste::Origin>),
     RecoverOfflineSftpCopies,
     ResumeDraft(TabId, close_review::Draft),
+    FocusAlert(u64, w11term::events::NoticeTarget),
     OpenSavedFileComparison,
     OpenSavedFolderComparison,
     OpenDeploymentEvidence,
@@ -1665,6 +1671,7 @@ impl TerminalApp {
                     let enabled = match shortcut {
                         Shortcut::NewTab | Shortcut::FindWorkspace => true,
                         Shortcut::FindUnsavedDrafts
+                        | Shortcut::FindAlert
                         | Shortcut::FindPaneActivity
                         | Shortcut::FindWaitingPanes
                         | Shortcut::FindUnreadPanes
@@ -2097,6 +2104,9 @@ impl TerminalApp {
             CommandId::ReopenPaneFromHistory(id) => return self.reopen_closed_pane(id, false, ctx),
             CommandId::ReopenClosedPane(id) => Message::ReopenClosedPane(id),
             CommandId::FocusPreviousPane(target) => previous_pane::message(target),
+            CommandId::FocusAlert(arrival, target) => {
+                return self.focus_alert(arrival, target, ctx);
+            }
             CommandId::ShowPaneAlerts(pane) => {
                 pane.map_or(Message::ControlIdle, attention::open_pane)
             }
@@ -2532,6 +2542,16 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "Enter opens Quick Connect. Ctrl+Enter starts a new profile. Esc goes back.",
             ],
         ),
+        Search::Alerts => (
+            "Alert search syntax",
+            [
+                "Search messages and open sources in this window. Newest first.",
+                "Try is:unread type:ssh or type:command !staging.",
+                "Use pane:17 or run:3 for an exact pane or SSH group run.",
+                "Use on:2026-12-13, before: or after: for local dates.",
+                "Enter focuses the source and keeps the alert unread. Esc goes back.",
+            ],
+        ),
         Search::ReviewedDrafts => (
             "Unsaved drafts",
             [
@@ -2947,6 +2967,7 @@ pub(super) fn view(
     let split_details = matches!(
         mode,
         Search::Windows
+            | Search::Alerts
             | Search::Workspaces
             | Search::SavedManuals
             | Search::SavedSftpSearches(_)
@@ -2959,6 +2980,7 @@ pub(super) fn view(
             | Search::Workspaces
             | Search::ClosedTabs
             | Search::ReviewedDrafts
+            | Search::Alerts
             | Search::RecentAddresses
             | Search::ClosedPanes
             | Search::CommandHistory
@@ -2985,6 +3007,7 @@ pub(super) fn view(
             Search::Windows => "window",
             Search::Workspaces => "workspace",
             Search::ClosedTabs => "closed tab",
+            Search::Alerts => "alert",
             Search::RecentAddresses => "recent SSH address",
             Search::ClosedPanes => "closed pane",
             Search::CommandHistory => "command history",
@@ -3125,6 +3148,7 @@ pub(super) fn view(
                         .as_deref()
                         .unwrap_or("Search by profile name or SSH address"),
                     Search::Workspaces => "Name, tab, pane, profile or SSH host",
+                    Search::Alerts => "Search messages and sources, e.g. is:unread type:ssh",
                     Search::Tabs => tab_hint
                         .as_deref()
                         .unwrap_or("Search tabs by title, pane, folder, profile or SSH host"),

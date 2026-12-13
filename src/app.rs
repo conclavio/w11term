@@ -8171,6 +8171,7 @@ impl Component for TerminalApp {
                 Shortcut::FindWindow => self.open_window_picker(context),
                 Shortcut::FindWorkspace => self.open_workspace_search(context),
                 Shortcut::FindUnsavedDrafts => self.find_unsaved_drafts(context),
+                Shortcut::FindAlert => self.open_alert_search(context),
                 Shortcut::FindRecentAddress => self.open_recent_address_search(context),
                 Shortcut::FindMatchingProfiles => self.find_matching_profiles(None, context),
                 Shortcut::QuickConnect => self.open_quick_connect(context),

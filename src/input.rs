@@ -310,6 +310,7 @@ pub enum Shortcut {
     FindWindow,
     FindWorkspace,
     FindUnsavedDrafts,
+    FindAlert,
     FindRecentAddress,
     FindMatchingProfiles,
     FindProfile,
@@ -2373,6 +2374,7 @@ impl State {
                             | Shortcut::FindWindow
                             | Shortcut::FindWorkspace
                             | Shortcut::FindUnsavedDrafts
+                            | Shortcut::FindAlert
                             | Shortcut::FindRecentAddress
                             | Shortcut::FindMatchingProfiles
                             | Shortcut::FindProfile
@@ -2404,9 +2406,9 @@ impl State {
                             | Shortcut::FindSshPrompts => PickerStage::PaneSearch,
                             Shortcut::MovePaneToExistingTab => PickerStage::PaneDestination,
                             Shortcut::FindTab | Shortcut::FindWindow => PickerStage::WindowsOrTabs,
-                            Shortcut::FindWorkspace | Shortcut::FindUnsavedDrafts => {
-                                PickerStage::SearchSyntax
-                            }
+                            Shortcut::FindWorkspace
+                            | Shortcut::FindUnsavedDrafts
+                            | Shortcut::FindAlert => PickerStage::SearchSyntax,
                             _ => PickerStage::TextSearch,
                         });
                         self.local_held.insert(slot, false);
@@ -2794,6 +2796,7 @@ impl From<Action> for Shortcut {
             Action::FindWindow => Self::FindWindow,
             Action::FindWorkspace => Self::FindWorkspace,
             Action::FindUnsavedDrafts => Self::FindUnsavedDrafts,
+            Action::FindAlert => Self::FindAlert,
             Action::FindRecentAddress => Self::FindRecentAddress,
             Action::FindMatchingProfiles => Self::FindMatchingProfiles,
             Action::FindProfile => Self::FindProfile,
@@ -3154,6 +3157,7 @@ mod tests {
             Action::QuickConnect,
             Action::NewProfile,
             Action::FindUnsavedDrafts,
+            Action::FindAlert,
             Action::FindPaneActivity,
             Action::FindWaitingPanes,
             Action::FindUnreadPanes,
@@ -3190,7 +3194,7 @@ mod tests {
                 continue;
             }
             let stage = match action {
-                Action::FindUnsavedDrafts => PickerStage::SearchSyntax,
+                Action::FindUnsavedDrafts | Action::FindAlert => PickerStage::SearchSyntax,
                 Action::FindPaneActivity
                 | Action::FindWaitingPanes
                 | Action::FindUnreadPanes

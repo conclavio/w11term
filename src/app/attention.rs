@@ -6,6 +6,7 @@ mod filter;
 mod group_output;
 mod navigation;
 pub(super) mod output;
+mod picker;
 mod timestamp;
 pub(super) use navigation::{FocusTarget, ReadTarget};
 

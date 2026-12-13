@@ -1474,6 +1474,10 @@ impl TerminalApp {
         self.start_picker(Mode::Commands(command_palette::Search::Tabs), ctx);
     }
 
+    pub(super) fn open_alert_search(&mut self, ctx: &ComponentContext<Self>) {
+        self.start_picker(Mode::Commands(Search::Alerts), ctx);
+    }
+
     pub(super) fn open_window_picker(&mut self, ctx: &ComponentContext<Self>) {
         self.start_picker(Mode::Commands(command_palette::Search::Windows), ctx);
     }
@@ -2034,6 +2038,7 @@ impl TerminalApp {
                 .and_then(|picker| picker.recent_addresses.as_ref().ok())
                 .map(|addresses| recent_addresses::rows(addresses, query))
                 .unwrap_or_default(),
+            Mode::Commands(Search::Alerts) => self.alert_rows(query),
             Mode::Commands(Search::ReviewedDrafts) => {
                 let Some(picker) = &self.picker else {
                     return CommandResults::default();
