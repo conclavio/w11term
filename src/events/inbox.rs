@@ -713,6 +713,21 @@ impl Inbox {
         Some(row.message.clone())
     }
 
+    /// Set one inbox row's state from the UI without firing its actions or
+    /// replaying any transient effects. Returns false if the row has retired.
+    pub fn set_arrival_unread(&self, arrival: u64, target: NoticeTarget, unread: bool) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let Some(row) = state
+            .rows
+            .iter_mut()
+            .find(|row| row.arrival == arrival && row.target == target)
+        else {
+            return false;
+        };
+        row.unread = unread;
+        true
+    }
+
     pub fn mark_target_read(&self, target: NoticeTarget) -> bool {
         let mut state = self.state.lock().unwrap();
         if let Some(row) = state.rows.iter_mut().find(|row| row.target == target) {
@@ -793,6 +808,31 @@ impl Inbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_alert_can_be_flagged_again_without_replaying_its_actions() {
+        let inbox = Inbox::new(|| {});
+        inbox.group_health_watch_needs_attention(9, 7, "Fleet", "First");
+        inbox.group_health_watch_needs_attention(9, 7, "Fleet", "Second");
+        assert!(inbox.acknowledge_wake().flash_taskbar);
+        let first = inbox.rows()[1].clone();
+        let id = first.arrival_id();
+        assert!(!inbox.set_arrival_unread(
+            id,
+            NoticeTarget::GroupHealthWatch { tab: 9, watch: 8 },
+            false
+        ));
+        assert_eq!(inbox.unread_count(), 2);
+        assert!(inbox.set_arrival_unread(id, first.target, false));
+        assert!(inbox.rows()[0].unread && !inbox.rows()[1].unread);
+        assert!(inbox.set_arrival_unread(id, first.target, true));
+        assert_eq!(inbox.unread_count(), 2);
+        assert!(!inbox.acknowledge_wake().flash_taskbar);
+        inbox.clear();
+        inbox.group_health_watch_needs_attention(9, 7, "Fleet", "Third");
+        assert!(!inbox.set_arrival_unread(id, first.target, false));
+        assert_eq!(inbox.unread_count(), 1);
+    }
 
     #[test]
     fn acknowledging_a_snapshot_preserves_newer_alerts_and_wakes_the_ui_once() {

@@ -117,6 +117,23 @@ try {
     Open-Inbox 2
     $leftLabel = @('Unread','palette-ssh',"Pane $left",'Left; build',"Done $snow") -join $dot
     $null = Wait-Until 'assembled left notification' { Find-Element $leftLabel $button -Visible }
+    $readLabel = @('Read','palette-ssh',"Pane $left",'Left; build',"Done $snow") -join $dot
+    Invoke-Button (Open-Context $leftLabel 'Mark as read' -SidebarButton)
+    $null = Wait-Until 'only the left alert changes to read in place' {
+        (Find-Element $readLabel $button -Visible) -and (Find-Element 'Attention inbox, 1 unread' $button)
+    }
+    Wait-TabAlerts 'Palette PowerShell' ''
+    Wait-TabAlerts 'palette-ssh' '1 unread alert'
+    Invoke-Button (Open-Context $readLabel 'Mark as unread' -SidebarButton)
+    $null = Wait-Until 'the same alert is unread again without leaving the inbox' {
+        (Find-Element $leftLabel $button -Visible) -and (Find-Element 'Attention inbox, 2 unread' $button)
+    }
+    Wait-TabAlerts 'Palette PowerShell' '1 unread alert'
+    foreach ($trace in $leftTrace,$rightTrace) {
+        if ((Has-Reply $trace (Notice 'i=job' '')) -or (Has-Reply $trace (Notice 'i=job:p=close' ''))) {
+            throw 'Changing an alert read state activated or dismissed an SSH notification'
+        }
+    }
     $archive = Wait-Until 'second notification button' { Find-Element "Archive job for Pane $left" $button }
     Invoke-Button $archive
     $leftWire = (Notice 'i=job' '2') + (Notice 'i=job:p=close' '')
