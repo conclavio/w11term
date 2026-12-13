@@ -1,5 +1,8 @@
 use super::*;
-use std::{cell::OnceCell, path::Path};
+use std::{
+    cell::OnceCell,
+    path::{Path, PathBuf},
+};
 use w11term::profiles::{LocalProfileRemoval, LocalProfileSnapshot};
 
 pub(super) struct Draft {
@@ -10,6 +13,7 @@ pub(super) struct Draft {
     executable: String,
     args: Vec<String>,
     cwd: String,
+    picking: Option<(PathField, String)>,
     color_scheme: ColorScheme,
     font_size: String,
     tab_color: TabColor,
@@ -34,6 +38,7 @@ impl Default for Draft {
             executable: String::new(),
             args: Vec::new(),
             cwd: String::new(),
+            picking: None,
             color_scheme: ColorScheme::default(),
             font_size: String::new(),
             tab_color: TabColor::default(),
@@ -113,12 +118,55 @@ impl Draft {
     }
 
     fn save_blocker(&self) -> Option<&'static str> {
-        if self.name.trim().is_empty() {
+        if self.picking.is_some() {
+            Some("Finish choosing a path or cancel the dialog.")
+        } else if self.name.trim().is_empty() {
             Some("Enter a profile name.")
         } else if self.executable.trim().is_empty() {
             Some("Enter the executable for this profile.")
         } else {
             None
+        }
+    }
+
+    fn path(&self, field: PathField) -> &str {
+        match field {
+            PathField::Executable => &self.executable,
+            PathField::Cwd => &self.cwd,
+        }
+    }
+
+    fn update_field(&mut self, field: Field, value: String) {
+        let target = match field {
+            Field::Name => &mut self.name,
+            Field::Path(PathField::Executable) => &mut self.executable,
+            Field::Path(PathField::Cwd) => &mut self.cwd,
+            Field::ScrollbackLines => &mut self.scrollback_lines,
+            Field::FontSize => &mut self.font_size,
+            Field::Argument(index) => {
+                let Some(slot) = self.args.get_mut(index) else {
+                    return;
+                };
+                slot
+            }
+        };
+        if *target != value {
+            *target = value;
+            self.error.clear();
+        }
+    }
+
+    fn finish_pick(&mut self, result: Result<Option<String>, String>) {
+        let Some((field, original)) = self.picking.take() else {
+            return;
+        };
+        if self.path(field) != original {
+            return;
+        }
+        match result {
+            Ok(Some(value)) => self.update_field(Field::Path(field), value),
+            Ok(None) => {}
+            Err(error) => self.error = error,
         }
     }
 
@@ -138,16 +186,38 @@ impl Draft {
 }
 
 #[derive(Clone, Copy)]
-pub enum Field {
-    Name,
+pub enum PathField {
     Executable,
     Cwd,
+}
+
+impl PathField {
+    fn initial_folder(self, value: &str, catalog: &Path) -> Option<PathBuf> {
+        let current = value.trim();
+        if current.is_empty() {
+            return None;
+        }
+        let path = Path::new(current);
+        let folder = match self {
+            Self::Executable => path.parent().filter(|p| !p.as_os_str().is_empty())?,
+            Self::Cwd => path,
+        };
+        Some(catalog.parent()?.join(folder))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Field {
+    Name,
+    Path(PathField),
     ScrollbackLines,
     FontSize,
     Argument(usize),
 }
 pub enum Action {
     Open(Option<String>),
+    Browse(TabId, PathField),
+    Picked(TabId, Result<Option<String>, String>),
     Field(TabId, Field, String),
     AddArgument(TabId),
     RemoveArgument(TabId, usize),
@@ -160,12 +230,65 @@ pub enum Action {
 }
 
 impl TerminalApp {
+    fn browse_local_path(&mut self, id: TabId, field: PathField, ctx: &ComponentContext<Self>) {
+        if self.tabs.active_id() != Some(id) || !self.can_open_window_dialog() {
+            return;
+        }
+        let Some(owner) = self.keyboard.hwnd().map(|window| window.0 as usize) else {
+            return;
+        };
+        let Some(AppTab {
+            page: Page::LocalProfile(draft),
+            ..
+        }) = self.tabs.get_mut(id)
+        else {
+            return;
+        };
+        if draft.picking.is_some() {
+            return;
+        }
+        let original = draft.path(field).to_owned();
+        let initial = field.initial_folder(&original, self.store.path());
+        draft.picking = Some((field, original));
+        let purpose = match field {
+            PathField::Executable => file_picker::Purpose::LocalProfileExecutable,
+            PathField::Cwd => file_picker::Purpose::LocalProfileFolder,
+        };
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                let result = file_picker::pick_paths_from_folder(owner, purpose, initial).and_then(
+                    |mut paths| {
+                        paths
+                            .pop()
+                            .map(|path| {
+                                path.into_os_string().into_string().map_err(|_| {
+                                    anyhow::anyhow!(
+                                        "The selected path cannot be represented as text."
+                                    )
+                                })
+                            })
+                            .transpose()
+                    },
+                );
+                Message::LocalProfile(Action::Picked(
+                    id,
+                    result.map_err(|error| format!("{error:#}")),
+                ))
+            },
+            Message::LocalProfile(Action::Picked(
+                id,
+                Err("The path picker is unavailable.".into()),
+            )),
+        );
+    }
+
     pub(super) fn local_profile_action(
         &mut self,
         action: Action,
         context: &ComponentContext<Self>,
     ) {
         let id = match action {
+            Action::Browse(id, field) => return self.browse_local_path(id, field, context),
             Action::Open(name) => {
                 let draft = if let Some(name) = name {
                     if let Some(id) = self.tabs.entries().iter().find_map(|entry| {
@@ -201,6 +324,7 @@ impl TerminalApp {
                 return;
             }
             Action::Save(id)
+            | Action::Picked(id, _)
             | Action::Duplicate(id)
             | Action::RequestRemoval(id)
             | Action::ConfirmRemoval(id, _)
@@ -218,36 +342,8 @@ impl TerminalApp {
             return;
         };
         match action {
-            Action::Field(_, field, value) => match field {
-                Field::Name | Field::Executable | Field::Cwd => {
-                    let target = match field {
-                        Field::Name => &mut draft.name,
-                        Field::Executable => &mut draft.executable,
-                        _ => &mut draft.cwd,
-                    };
-                    if *target != value {
-                        *target = value;
-                        draft.error.clear();
-                    }
-                }
-                Field::ScrollbackLines => {
-                    if draft.scrollback_lines != value {
-                        draft.scrollback_lines = value;
-                        draft.error.clear();
-                    }
-                }
-                Field::FontSize => {
-                    if draft.font_size != value {
-                        draft.font_size = value;
-                        draft.error.clear();
-                    }
-                }
-                Field::Argument(index) => {
-                    if let Some(arg) = draft.args.get_mut(index) {
-                        *arg = value;
-                    }
-                }
-            },
+            Action::Field(_, field, value) => draft.update_field(field, value),
+            Action::Picked(_, result) => draft.finish_pick(result),
             Action::AddArgument(_) => draft.args.push(String::new()),
             Action::PowerShellIntegration(_, enabled) => draft.powershell_integration = enabled,
             Action::TerminalSection(_, expanded) => draft.terminal_expanded = expanded,
@@ -390,7 +486,7 @@ impl TerminalApp {
                     Err(error) => draft.error = format!("{error:#}"),
                 }
             }
-            Action::Open(_) => unreachable!(),
+            Action::Open(_) | Action::Browse(..) => unreachable!(),
         }
     }
 
@@ -418,6 +514,23 @@ impl TerminalApp {
                         Message::LocalProfile(Action::Field(id, field, value))
                     }))
             };
+        let path_field = |kind: PathField, label: &str, button: &'static str| {
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(6.0)
+                .children((
+                    edit(Field::Path(kind), label, draft.path(kind)),
+                    title_tools::button(button)
+                        .grid_column(1)
+                        .is_enabled(draft.picking.is_none())
+                        .on_click(
+                            context
+                                .callback(move |_| Message::LocalProfile(Action::Browse(id, kind))),
+                        )
+                        .content(FontIcon::new().glyph("\u{e8b7}"))
+                        .tooltip_with(title_tools::below(button)),
+                ))
+        };
         let mut fields = vec![
             TextBlock::new()
                 .text("Local shell profile")
@@ -426,11 +539,15 @@ impl TerminalApp {
             TextBlock::new().text("Profile name").into(),
             edit(Field::Name, "Profile name", &draft.name).into(),
             TextBlock::new().text("Executable").into(),
-            edit(Field::Executable, "Executable", &draft.executable).into(),
+            path_field(PathField::Executable, "Executable", "Browse for executable"),
             TextBlock::new()
                 .text("Starting directory (optional)")
                 .into(),
-            edit(Field::Cwd, "Starting directory", &draft.cwd).into(),
+            path_field(
+                PathField::Cwd,
+                "Starting directory",
+                "Browse for starting directory",
+            ),
             TextBlock::new().text("Arguments").into(),
         ];
         for (index, arg) in draft.args.iter().enumerate() {
@@ -575,7 +692,11 @@ impl TerminalApp {
             }
         }
         let blocker = draft.save_blocker();
-        let feedback = blocker.unwrap_or(&draft.error);
+        let feedback = if !draft.error.is_empty() && draft.picking.is_none() {
+            &draft.error
+        } else {
+            blocker.unwrap_or_default()
+        };
         let body = StackPanel::new().spacing(8.0).keyed_children(
             fields
                 .into_iter()
@@ -638,6 +759,42 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_pickers_resolve_relative_paths_beside_the_catalog_and_preserve_newer_edits() {
+        let catalog = Path::new(r"C:\Config\profiles.json");
+        assert_eq!(
+            PathField::Executable.initial_folder("pwsh.exe", catalog),
+            None
+        );
+        assert_eq!(
+            PathField::Executable
+                .initial_folder(r"bin\app.exe", catalog)
+                .unwrap(),
+            Path::new(r"C:\Config\bin")
+        );
+        assert_eq!(
+            PathField::Cwd.initial_folder(r"D:\work", catalog).unwrap(),
+            Path::new(r"D:\work")
+        );
+        assert_eq!(
+            PathField::Cwd.initial_folder("team", catalog).unwrap(),
+            Path::new(r"C:\Config\team")
+        );
+        let mut draft = Draft {
+            picking: Some((PathField::Cwd, "old".into())),
+            cwd: "new".into(),
+            ..Default::default()
+        };
+        draft.finish_pick(Ok(Some("stale".into())));
+        assert_eq!(draft.cwd, "new");
+        assert!(draft.picking.is_none());
+        draft.picking = Some((PathField::Cwd, draft.cwd.clone()));
+        draft.finish_pick(Ok(None));
+        assert_eq!(draft.cwd, "new");
+        draft.finish_pick(Ok(Some("late reply".into())));
+        assert_eq!(draft.cwd, "new");
+    }
 
     #[test]
     fn required_launch_fields_explain_disabled_save_without_counting_expansion_as_an_edit() {

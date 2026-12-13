@@ -706,6 +706,8 @@ Choose **Pane layout → Rename focused pane…** to tell two shells on the same
 
 Choose **+ → Windows PowerShell · Local** to start a local shell or **More → Panes → Split right with profile** to put it beside an SSH session. PowerShell 7 appears separately when installed. Under **Settings → New local shell profile…**, choose an executable, its arguments and an optional starting directory. Each argument is a separate value, so paths with spaces need no extra quoting. The same profiles work with `--profile`, `--tab` and `w11term-cli open --profile`.
 
+Use the folder icons beside **Executable** and **Starting directory** to browse from the current paths. Relative folders start beside the profiles file. Choosing a path updates only the draft.
+
 The local profile editor keeps **Save profile** and **Cancel** in view as you scroll. The footer shows which required field is missing. Expand **Terminal and appearance** to change scrollback, color scheme, text size or tab color. Cancel discards the draft.
 
 Installed Windows Subsystem for Linux distributions appear as **WSL: <distribution>** local profiles. Open them from **+**, split with them from the pane menu or command palette, or save them in a workspace. Each starts in the distribution user's home directory. w11term reads the current user's registrations when it loads the profile catalog and leaves Docker Desktop and Rancher Desktop helper distributions out of the menu. [WSL launch options](https://learn.microsoft.com/windows/wsl/basic-commands)

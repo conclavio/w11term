@@ -89,6 +89,8 @@ pub(super) enum Purpose {
     },
     Folder,
     PowerShellFolder,
+    LocalProfileExecutable,
+    LocalProfileFolder,
     SftpStartFolder(SftpStartFolder),
     DownloadFolder,
     GroupTriageParent(PathBuf),
@@ -501,6 +503,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::SshIdentity { .. }
                 | Purpose::Folder
                 | Purpose::PowerShellFolder
+                | Purpose::LocalProfileExecutable
+                | Purpose::LocalProfileFolder
                 | Purpose::SftpStartFolder(_)
                 | Purpose::DownloadFolder
                 | Purpose::GroupTriageParent(_)
@@ -1392,6 +1396,22 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }])?;
                 None
             }
+            Purpose::LocalProfileExecutable => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(w!("Choose a local executable"))?;
+                dialog.SetFileTypes(&[
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("Windows applications"),
+                        pszSpec: w!("*.exe;*.com"),
+                    },
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("All files"),
+                        pszSpec: w!("*.*"),
+                    },
+                ])?;
+                options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                None
+            }
             Purpose::ToolExecutable(current) => {
                 dialog.SetTitle(w!("Choose a Linux executable"))?;
                 options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
@@ -1492,6 +1512,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             }
             Purpose::Folder
             | Purpose::PowerShellFolder
+            | Purpose::LocalProfileFolder
             | Purpose::SftpStartFolder(_)
             | Purpose::DownloadFolder
             | Purpose::DeploymentEvidenceFolder
@@ -1500,6 +1521,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::CompareLocalFolder => {
                 dialog.SetTitle(match purpose {
                     Purpose::PowerShellFolder => w!("Choose a folder for Windows PowerShell"),
+                    Purpose::LocalProfileFolder => w!("Choose a starting directory"),
                     Purpose::SftpStartFolder(SftpStartFolder::Upload) => {
                         w!("Choose the default SFTP upload folder")
                     }
