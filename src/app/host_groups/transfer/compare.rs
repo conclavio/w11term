@@ -4,6 +4,7 @@ mod export;
 mod follow_up;
 mod results_filter;
 mod verification;
+mod verified_text;
 use capture::{Mode, Reader, Snapshot, read_group};
 use results_filter::Show;
 use std::collections::BTreeMap;
@@ -29,12 +30,16 @@ fn valid_path(path: &str) -> bool {
     path.starts_with('/') && validate_group_upload_path(path).is_ok()
 }
 
+type TextPair = [(String, Arc<str>); 2];
+
 pub enum Action {
     Path(String),
     Mode(Mode),
     Read(String, Mode),
     Select { side: usize, row: usize },
     Inspect([usize; 2]),
+    ReadTextPair([usize; 2]),
+    Verified(Result<TextPair, String>),
     InspectLocal(usize),
     InspectChange { row: usize, saved: bool },
     Show(Show),
@@ -50,12 +55,17 @@ pub(super) struct PageState {
     hosts: Vec<Offer>,
     path: String,
     mode: Mode,
-    reading: Option<InFlight>,
+    reading: Option<Reading>,
     report: Option<Report>,
     notice: Option<String>,
 }
 
 struct InFlight(TransferCancel);
+
+struct Reading {
+    _guard: InFlight,
+    pair: Option<[usize; 2]>,
+}
 
 impl Drop for InFlight {
     fn drop(&mut self) {
@@ -246,21 +256,32 @@ impl Report {
                         })),
                 ))
         };
-        let (reference, other, host_pair) = if let Some(label) = &local {
+        let (reference, other, host_pair, read_status) = if let Some(label) = &local {
             let Some(row) = self.local_target() else {
                 return context_label(label);
             };
-            (context_label(label), row, None)
+            (context_label(label), row, None, None)
         } else if let Some(pair) = self.pair {
             let reference = selector(0, "Reference host", pair[0]);
-            if self
+            let read_status = if self
                 .snapshot(pair[0])
                 .and_then(Snapshot::hash_only)
                 .is_some()
             {
-                return reference;
-            }
-            (reference, pair[1], Some(pair))
+                if self
+                    .versions
+                    .iter()
+                    .filter(|file| verified_text::allows_text(file))
+                    .nth(1)
+                    .is_none()
+                {
+                    return reference;
+                }
+                Some(self.hash_pair_status(pair))
+            } else {
+                None
+            };
+            (reference, pair[1], Some(pair), read_status)
         } else {
             return View::empty();
         };
@@ -273,11 +294,19 @@ impl Report {
                 Button::new()
                     .grid_column(2)
                     .vertical_alignment(VerticalAlignment::Bottom)
-                    .is_enabled(!self.verify.pending())
+                    .is_enabled(!self.verify.pending() && !matches!(read_status, Some(Err(_))))
                     .on_click(ctx.callback(move |_| {
-                        send(host_pair.map_or(Action::InspectLocal(other), Action::Inspect))
+                        send(match host_pair {
+                            Some(pair) if read_status.is_some() => Action::ReadTextPair(pair),
+                            Some(pair) => Action::Inspect(pair),
+                            None => Action::InspectLocal(other),
+                        })
                     }))
-                    .content("View differences"),
+                    .content(match read_status {
+                        Some(Ok(())) => "Read text differences",
+                        Some(Err(reason)) => reason,
+                        None => "View differences",
+                    }),
             ))
     }
 
@@ -321,11 +350,15 @@ impl PageState {
             .filter(|host| host.generation.is_some())
             .count();
         let reading = self.reading.is_some();
+        let reading_pair = self.reading.as_ref().and_then(|reading| reading.pair);
         let report = self.report.as_ref().filter(|_| !reading);
         let review = !reading && report.is_none();
         let verify = report.map(|report| &report.verify);
         let picking = verify.is_some_and(|state| state.pending());
         let description = match report {
+            _ if reading_pair.is_some() => {
+                context_label("Reading and verifying the two selected files…")
+            }
             _ if reading => context_label(format!("Reading from {count} hosts…")),
             None if !path.is_empty() && !valid_path(&path) => {
                 context_label("Enter an absolute path with a filename, such as /etc/hosts.")
@@ -362,6 +395,7 @@ impl PageState {
             .hosts
             .iter()
             .enumerate()
+            .filter(|(index, _)| reading_pair.is_none_or(|rows| rows.contains(index)))
             .filter(|(index, _)| report.is_none_or(|report| report.visible(*index)))
             .map(|(index, host)| {
                 let name = &host.name;
@@ -595,11 +629,16 @@ impl TerminalApp {
     ) {
         if !matches!(
             action,
-            Action::Finished(_) | Action::Verify(verification::Action::Loaded(..))
+            Action::Finished(_)
+                | Action::Verified(_)
+                | Action::Verify(verification::Action::Loaded(..))
         ) && self.tabs.active_id() != Some(id)
         {
             return;
         }
+        let show_diff = matches!(action, Action::Verified(_))
+            && self.tabs.active_id() == Some(id)
+            && self.can_open_window_dialog();
         let owner = self.keyboard.hwnd().map(|hwnd| hwnd.0 as usize);
         let Some(page) = self.host_group_by_id_mut(id) else {
             return;
@@ -636,7 +675,28 @@ impl TerminalApp {
                 page.transfer.revision += 1;
                 view.reading = None;
             }
-            Action::Finished(result) if view.reading.is_some() => {
+            Action::Verified(result)
+                if view
+                    .reading
+                    .as_ref()
+                    .is_some_and(|reading| reading.pair.is_some()) =>
+            {
+                view.reading = None;
+                match result {
+                    Ok(pair) if show_diff => self.inspect_group_snapshots(pair, ctx),
+                    Ok(_) => view.notice = Some(
+                        "The comparison was in the background. Choose Read text differences again."
+                            .into(),
+                    ),
+                    Err(error) => view.notice = Some(error),
+                }
+            }
+            Action::Finished(result)
+                if view
+                    .reading
+                    .as_ref()
+                    .is_some_and(|reading| reading.pair.is_none()) =>
+            {
                 view.reading = None;
                 match result {
                     Ok(mut report) => {
@@ -741,7 +801,30 @@ impl TerminalApp {
                     }
                 }
             }
-            Action::Inspect(pair) if view.reading.is_none() => {
+            Action::ReadTextPair(rows) if view.reading.is_none() && view.mode == Mode::Sha256 => {
+                let Some(report) = view
+                    .report
+                    .as_ref()
+                    .filter(|report| report.can_read_pair(rows))
+                else {
+                    return;
+                };
+                let pair = verified_text::Pair {
+                    hosts: rows.map(|row| view.hosts[row].clone()),
+                    files: rows.map(|row| report.snapshot(row).unwrap().clone()),
+                    path: view.path.clone(),
+                };
+                let cancel = TransferCancel::default();
+                view.reading = Some(Reading {
+                    _guard: InFlight(cancel.clone()),
+                    pair: Some(rows),
+                });
+                view.notice = None;
+                page.transfer.revision += 1;
+                let revision = page.transfer.revision;
+                self.read_verified_pair(id, revision, pair, cancel, ctx);
+            }
+            Action::Inspect(pair) if view.reading.is_none() && view.mode == Mode::Text => {
                 if let Some(report) = &view.report
                     && report.verify.local_text.is_none()
                     && report.pair == Some(pair)
@@ -775,7 +858,10 @@ impl TerminalApp {
                 let hosts = view.hosts.clone();
                 let cancel = TransferCancel::default();
                 let first = view.report.as_ref().map(Report::baseline);
-                view.reading = Some(InFlight(cancel.clone()));
+                view.reading = Some(Reading {
+                    _guard: InFlight(cancel.clone()),
+                    pair: None,
+                });
                 view.notice = None;
                 page.transfer.revision += 1;
                 let revision = page.transfer.revision;
@@ -785,21 +871,8 @@ impl TerminalApp {
                 };
                 let selected = page.selected_shown(&roster);
                 let readers = hosts
-                    .into_iter()
-                    .map(|host| {
-                        let expected = host.generation.ok_or("Unavailable at review")?;
-                        if !selected.contains(&host.pane) {
-                            return Err("No longer selected and shown");
-                        }
-                        let (session, generation) = self
-                            .group_transfer_connection(host.pane, Direction::Download)
-                            .filter(|(_, generation)| *generation == expected)
-                            .ok_or("SSH connection changed")?;
-                        Ok(Reader {
-                            generation,
-                            input: session.input.clone(),
-                        })
-                    })
+                    .iter()
+                    .map(|host| self.group_file_reader(host, &selected))
                     .collect();
                 let failed = "Could not start file comparison.";
                 ctx.spawn_background_with_rejection(

@@ -325,6 +325,39 @@ try {
     }
     Set-Field 'Host filter' ''
     foreach ($target in $targets.Values) { $null = Wait-CheckBox $target On }
+    foreach ($name in @('Audit Missing', 'Audit Stale', 'Witness')) {
+        (Wait-CheckBox $targets[$name] On).Toggle()
+        $null = Wait-CheckBox $targets[$name] Off
+    }
+    [IO.File]::WriteAllText((Remote-Path 'Audit West'), "mode=debug`n")
+    Invoke-NativeMenuAction 'Roster actions' "Compare file$ellipsis"
+    Set-Field 'Remote file path' '/server.conf'
+    (Wait-CheckBox 'Compare by SHA-256' Off).Toggle()
+    $null = Wait-CheckBox 'Compare by SHA-256' On
+    Click 'Compare on 3 hosts'
+    Click 'Read text differences'
+    $null = Wait-Until 'verify the text for the first distinct pair of hashes' {
+        (Find-Element "$($targets['Audit East'])$($dot)/server.conf") -and
+        (Find-Element "$($targets['Audit West'])$($dot)/server.conf") -and
+        (Text-In 'Text differences' 'mode=stable') -and (Text-In 'Text differences' 'mode=debug')
+    }
+    Click 'Close comparison'
+    $null = Wait-Until 'return to the digest report' { !(Find-Element 'Close comparison' $button) }
+    [IO.File]::WriteAllText((Remote-Path 'Audit West'), "mode=other`n")
+    Click 'Read text differences'
+    $null = Wait-Until 'a same-size replacement is rejected and the report stays open' {
+        ((Get-NativeTextLabels) -join ' | ').Contains('File changed since the SHA-256 check') -and
+            !(Find-Element 'Close comparison' $button) -and (Find-Element 'Read text differences' $button)
+    }
+    [IO.File]::WriteAllText((Remote-Path 'Audit West'), "mode=debug`n")
+    Select-NativeComboItem 'Reference host' "V1$dot$($targets['Audit North'])" -Close
+    Click 'Read text differences'
+    $null = Wait-Until 'only read the new reference and selected partner' {
+        (Find-Element "$($targets['Audit North'])$($dot)/server.conf") -and
+        (Find-Element "$($targets['Audit West'])$($dot)/server.conf") -and
+        (Text-In 'Text differences' 'mode=stable') -and (Text-In 'Text differences' 'mode=debug')
+    }
+    Click 'Close comparison'
 } catch {
     $message = $_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace
     try { $message += [Environment]::NewLine + ((Get-NativeTextLabels) -join ' | ') } catch {}

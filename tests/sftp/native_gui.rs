@@ -4613,7 +4613,14 @@ async fn native_ssh_host_group_compares_checked_text_snapshots() {
                 if name == "Witness" { 1 } else { 2 }
             );
         } else {
-            let reads = if name == "Audit Missing" { 2 } else { 3 };
+            // Three text rounds, one hash check and three explicit pair reads.
+            let reads = match name {
+                "Audit Missing" => 2,
+                "Audit East" => 6,
+                "Audit West" => 7,
+                "Audit North" => 5,
+                _ => unreachable!(),
+            };
             assert_eq!(
                 trace.matches("OPEN /server.conf").count(),
                 reads,

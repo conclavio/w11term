@@ -165,7 +165,10 @@ mod tests {
             view.validate_selection(&offered, &offered, |_| None)
                 .is_err()
         );
-        view.reading = Some(InFlight(TransferCancel::default()));
+        view.reading = Some(Reading {
+            _guard: InFlight(TransferCancel::default()),
+            pair: None,
+        });
         assert_eq!(view.filtered_panes(), None);
         view.reading = None;
         view.report.as_mut().unwrap().show = Show::Changes;
