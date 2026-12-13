@@ -58,6 +58,7 @@ try {
         $text = Get-Differences
         $text -and $text.Contains('left-value') -and $text.Contains('right-value') -and !$text.Contains('selected-ready')
     }
+    if (Find-Element 'Refresh current pane' $button) { throw 'Refresh must not replace a selection with the whole viewport' }
     Click 'Close comparison'
     Run-PaletteAfterDialog 'Clear pane text reference'
     $null = Wait-Until 'reference cleared' { Find-Element 'Pane text reference cleared' }

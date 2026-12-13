@@ -57,6 +57,37 @@ pub struct Capture {
     text: String,
 }
 
+pub(super) enum Refresh {
+    Both(pane_picker::Pair),
+    // This is the snapshot used to open the dialog, even if the user later
+    // pins a different capture for the next comparison.
+    Current(Origin, Arc<Capture>),
+}
+
+type Reader = Box<dyn FnOnce() -> anyhow::Result<ComparisonArchive> + Send>;
+
+pub(super) fn readable(frame: &terminal::Snapshot, connection: u64) -> bool {
+    frame.connection_generation == connection && frame.prompt.is_none()
+}
+
+impl Refresh {
+    pub(super) fn recapture(&self, app: &TerminalApp) -> Option<Reader> {
+        match self {
+            Self::Both(pair) => Some(Box::new(pair.recapture(app)?)),
+            Self::Current(origin, reference) => {
+                if app.paste_origin()? != *origin {
+                    return None;
+                }
+                let (frame, label) = app.comparison_viewport(*origin)?;
+                let reference = reference.clone();
+                Some(Box::new(move || {
+                    Input::Viewport(frame).compare(label, reference)
+                }))
+            }
+        }
+    }
+}
+
 impl Capture {
     fn from_file(path: &std::path::Path) -> anyhow::Result<Self> {
         let text = local_preview_text(path, &TransferCancel::default())?;
@@ -240,9 +271,42 @@ impl Input {
         }
         Ok(Capture { label, text })
     }
+
+    fn compare(self, label: String, reference: Arc<Capture>) -> anyhow::Result<ComparisonArchive> {
+        let current = self.capture(label).map_err(anyhow::Error::msg)?;
+        ComparisonArchive::pane_text(
+            (
+                format!("Reference · {}", reference.label),
+                reference.text.clone(),
+            ),
+            (format!("Current · {}", current.label), current.text),
+        )
+    }
 }
 
 impl TerminalApp {
+    pub(super) fn comparison_viewport(
+        &self,
+        origin: Origin,
+    ) -> Option<(Arc<terminal::Snapshot>, String)> {
+        let id = self.tab_for_pane(origin.pane)?;
+        let tab = self.tabs.get(id)?;
+        let Page::Terminal(live) = &tab.page else {
+            return None;
+        };
+        if self.tabs.group_id(id)? != origin.group || !live.find_available() {
+            return None;
+        }
+        let frame = live.session.frames.load();
+        if !readable(&frame, origin.connection) {
+            return None;
+        }
+        let name = tab
+            .pane_name()
+            .map_or(tab.label.as_str(), |name| name.as_str());
+        Some((frame, pane_label(origin.pane, name)))
+    }
+
     fn choose_pane_reference_file(&mut self, ctx: &ComponentContext<Self>) {
         let Some(window) = crate::input::window() else {
             self.export.status = Some("The window is unavailable.".into());
@@ -297,11 +361,7 @@ impl TerminalApp {
             return;
         };
         let frame = tab.session.frames.load();
-        if frame.connection_generation != origin.connection
-            || frame.prompt.is_some()
-            || tab.device_busy
-            || tab.browsing_sessions()
-        {
+        if !readable(&frame, origin.connection) || !tab.find_available() {
             return;
         }
         if request.operation == Operation::UseFile {
@@ -360,20 +420,9 @@ impl TerminalApp {
                 let Some(reference) = self.pane_text.reference.clone() else {
                     return;
                 };
-                self.inspect_pane_text(
-                    None,
-                    move || {
-                        let current = input.capture(label).map_err(anyhow::Error::msg)?;
-                        ComparisonArchive::pane_text(
-                            (
-                                format!("Reference · {}", reference.label),
-                                reference.text.clone(),
-                            ),
-                            (format!("Current · {}", current.label), current.text),
-                        )
-                    },
-                    ctx,
-                );
+                let refresh = matches!(input, Input::Viewport(_))
+                    .then(|| Refresh::Current(origin, reference.clone()));
+                self.inspect_pane_text(refresh, move || input.compare(label, reference), ctx);
             }
             Operation::Clear | Operation::UseFile => unreachable!(),
         }
@@ -389,6 +438,32 @@ mod tests {
             label: "Pane 7".into(),
             text: "before".into(),
         }
+    }
+
+    #[test]
+    fn refresh_requires_the_original_login_and_an_unprotected_frame() {
+        use w11term::prompts::{Prompt, Question};
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let term = terminal::create(
+            TerminalSize {
+                cols: 24,
+                rows: 3,
+                ..Default::default()
+            },
+            tx,
+        );
+        let mut frame = terminal::Snapshot::capture(&term, None, 1, 0, String::new(), 0);
+        frame.connection_generation = 42;
+        assert!(readable(&frame, 42));
+        assert!(!readable(&frame, 41));
+        frame.prompt = Some(Prompt {
+            id: 1,
+            question: Question::IdentityPassphrase {
+                identity: "test".into(),
+                retry: false,
+            },
+        });
+        assert!(!readable(&frame, 42));
     }
 
     #[test]

@@ -50,24 +50,7 @@ impl Pair {
         if app.paste_origin()? != self.active {
             return None;
         }
-        let local = |origin: Origin| {
-            let id = app.tab_for_pane(origin.pane)?;
-            let tab = app.tabs.get(id)?;
-            let Page::Terminal(live) = &tab.page else {
-                return None;
-            };
-            if app.tabs.group_id(id)? != origin.group || !live.find_available() {
-                return None;
-            }
-            let name = tab
-                .pane_name()
-                .map_or(tab.label.as_str(), |name| name.as_str());
-            Some((
-                live.session.frames.load(),
-                pane_text::pane_label(origin.pane, name),
-            ))
-        };
-        let (active, before) = local(self.active)?;
+        let (active, before) = app.comparison_viewport(self.active)?;
         let (selected, after) = if let Some(window) = self.window {
             let owner = app
                 .sibling_pane_search_entries()
@@ -79,22 +62,16 @@ impl Pair {
             if target.source.blocked || target.source.prompts.current().is_some() {
                 return None;
             }
+            let frame = target.source.frames.load();
+            if !pane_text::readable(&frame, self.target.connection) {
+                return None;
+            }
             let row = &target.choice;
             let name = row.pane_name.as_deref().unwrap_or(&row.label);
-            (
-                target.source.frames.load(),
-                pane_text::pane_label(row.pane, name),
-            )
+            (frame, pane_text::pane_label(row.pane, name))
         } else {
-            local(self.target)?
+            app.comparison_viewport(self.target)?
         };
-        if active.connection_generation != self.active.connection
-            || selected.connection_generation != self.target.connection
-            || active.prompt.is_some()
-            || selected.prompt.is_some()
-        {
-            return None;
-        }
         Some(
             Offered {
                 pair: self,
@@ -131,10 +108,8 @@ impl Picker {
         let active = tab.session.frames.load();
         let selected = preview.frame.borrow().clone();
         let latest = preview.source.frames.load();
-        if active.connection_generation != origin.connection
-            || active.prompt.is_some()
-            || selected.connection_generation != latest.connection_generation
-            || selected.prompt.is_some()
+        if !pane_text::readable(&active, origin.connection)
+            || !pane_text::readable(&selected, latest.connection_generation)
             || latest.prompt.is_some()
         {
             return None;
@@ -216,6 +191,10 @@ impl TerminalApp {
         let before = pane_text::pane_label(offer.pair.active.pane, name);
         let after = pane_text::pane_label(row.pane, row.pane_name.as_deref().unwrap_or(&row.label));
         self.close_picker(ctx);
-        self.inspect_pane_text(Some(offer.pair), offer.reader(before, after), ctx);
+        self.inspect_pane_text(
+            Some(pane_text::Refresh::Both(offer.pair)),
+            offer.reader(before, after),
+            ctx,
+        );
     }
 }

@@ -67,10 +67,18 @@ try {
     }
     Run-Palette $compare
     $null = Wait-Until 'identical snapshots in the same pane' { Find-Element 'The captured text is identical.' }
-    Click 'Close comparison'
-    $null = Wait-Until 'return to the terminal' { !(Find-Element 'Close comparison' $button) }
+    Click 'Use first capture as pane text reference'
     Send-Bytes $ssh ([string][char]27 + '[2J' + [char]27 + '[Hchanged-after-capture')
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15','changed-after-capture')
+    Click 'Refresh current pane'
+    $null = Wait-Until 'refresh against the same SSH pane retains the first pin' {
+        $text = Read-Differences
+        (Find-Element 'First capture is the pane text reference' $button) -and
+            $text.Contains('build=ssh-before') -and $text.Contains('changed-after-capture') -and
+            !$text.Contains('hidden-field')
+    }
+    Click 'Close comparison'
+    $null = Wait-Until 'return to the terminal' { !(Find-Element 'Close comparison' $button) }
     $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
     Wait-Focus $local
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
@@ -137,6 +145,7 @@ try {
     $null = Wait-Until 'open saved pane comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-Differences
     if (Find-Element 'Refresh both panes' $button) { throw 'An archived comparison cannot refresh' }
+    if (Find-Element 'Refresh current pane' $button) { throw 'An archive cannot supply a live pane' }
     $report = Join-Path $State 'pane report.txt'
     Click "Save full differences$ellipsis"
     Save-Comparison 'Save pane comparison as text' $report
@@ -211,6 +220,32 @@ try {
     if ($raw.before.text -cne $lf -or $raw.after.text -cne $data.after.text) { throw 'The archive lost original endings' }
     (Wait-CheckBox 'Ignore line endings' On).Toggle()
     $null = Wait-Until 'restore exact differences' { (Find-Element 'Text differences') -and !(Find-Element $match) }
+    Click 'Use second capture as pane text reference'
+    $null = Wait-Until 'second capture is pinned for the next comparison' {
+        Find-Element 'Second capture is the pane text reference' $button
+    }
+    [IO.File]::WriteAllText($unix, 'changed on disk')
+    Send-Bytes $local ('"refreshed-" + "output"' + [char]13)
+    $null = Control @('wait-for-text','--pane',"$local",'--regex','--timeout','15','refreshed-output *\r?\nPS fixture>')
+    Click 'Refresh current pane'
+    $null = Wait-Until 'only the local capture changed and the previous pin stays on its snapshot' {
+        (Read-Differences).Contains('refreshed-output') -and
+            (Find-Element "Reference$($dot)File$($dot)unix.txt") -and
+            (Find-Element 'Use second capture as pane text reference' $button)
+    }
+    $refreshed = Join-Path $State 'refreshed.w11diff'
+    Click "Save reopenable comparison$ellipsis"
+    Save-Comparison 'Save reopenable file comparison' $refreshed
+    $updated = [IO.File]::ReadAllText($refreshed) | ConvertFrom-Json
+    if ($updated.before.text -cne $lf -or !$updated.after.text.Contains('refreshed-output')) {
+        throw 'Refresh changed the original file snapshot or lost the updated pane'
+    }
+    Click 'Close comparison'
+    Run-PaletteAfterDialog $compare
+    $null = Wait-Until 'the next comparison still uses the old PowerShell capture' {
+        (Find-Element "Reference$($dot)Pane $local$($dot)Palette PowerShell") -and
+            (Read-Differences).Contains('refreshed-output')
+    }
     Click 'Close comparison'
     Run-PaletteAfterDialog "Open saved file comparison$ellipsis"
     $dialog = Wait-OwnedDialog 'Open saved file comparison'

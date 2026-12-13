@@ -2091,6 +2091,8 @@ The reference stays in this window until you replace it, run **Clear pane text r
 
 To check against a known-good transcript, run **Use local file as pane text reference…** and choose a UTF-8 file up to 256 KiB. The reference keeps a snapshot with the filename and original line endings. Editing the file later, canceling the picker, or choosing an invalid file leaves that snapshot in place.
 
+Choose **Refresh current** to compare the latest visible output from the same session against the original reference. You can pin either capture for your next comparison without changing the reference in this one. A comparison of a selected range or a reopened archive stays frozen.
+
 Pane comparisons start with exact text. When it would change the result, **Ignore line endings** treats LF, CRLF and CR alike and ignores a missing final newline. Blank rows, spaces and byte order marks still count. Text reports follow this choice. Reopenable comparisons always keep the original text and reopen in exact mode.
 
 To reuse either side of a live or saved pane comparison, choose the pin beside its name. A check mark confirms the choice. Close the comparison and compare fresh output against that capture. Pinning leaves the open comparison and its saved file unchanged. You can reuse a saved capture after the original session has closed.

@@ -1,6 +1,5 @@
 use super::*;
-use crate::app::pane_picker::Pair;
-use crate::app::pane_text::Side;
+use crate::app::pane_text::{Refresh, Side};
 use crate::app::text_diff::FileChanges;
 use w11term::sftp::ComparisonArchive;
 
@@ -180,14 +179,18 @@ impl Review {
         } else {
             View::empty()
         };
-        let tools = if let SourceKind::Pane(Some(_)) = panel.source {
+        let tools = if let SourceKind::Pane(Some(target)) = &panel.source {
+            let (name, label) = match target {
+                Refresh::Both(_) => ("Refresh both panes", "Refresh both"),
+                Refresh::Current(..) => ("Refresh current pane", "Refresh current"),
+            };
             let refresh = ticket.clone();
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(8.0)
                 .children((
                     Button::new()
-                        .automation_name("Refresh both panes")
+                        .automation_name(name)
                         .style(ButtonStyle::Subtle)
                         .padding(6.0)
                         .is_enabled(!panel.busy)
@@ -200,7 +203,7 @@ impl Review {
                                 .spacing(5.0)
                                 .children((
                                     FontIcon::new().glyph("\u{e72c}"),
-                                    TextBlock::new().text("Refresh both"),
+                                    TextBlock::new().text(label),
                                 )),
                         ),
                     mode,
@@ -250,7 +253,7 @@ impl Review {
 enum SourceKind {
     Archive,
     HostGroup,
-    Pane(Option<Pair>),
+    Pane(Option<Refresh>),
 }
 
 pub(in crate::app) struct Panel {
@@ -274,10 +277,21 @@ impl Panel {
                     review.archive.before().1,
                     review.archive.after().1,
                 );
-                // A pinned reference retains the older text independently of the panel.
-                self.pinned = None;
+                let current_only =
+                    matches!(self.source, SourceKind::Pane(Some(Refresh::Current(..))));
+                // A pin stays on the original capture, never on its replacement.
+                if !current_only || self.pinned == Some(Side::Second) {
+                    self.pinned = None;
+                }
                 self.review = Some(Ok(review));
-                self.status = Some("Both panes refreshed".into());
+                self.status = Some(
+                    if current_only {
+                        "Current pane refreshed"
+                    } else {
+                        "Both panes refreshed"
+                    }
+                    .into(),
+                );
             }
             Err(reason) => {
                 self.status = Some(format!("Kept the previous comparison. {reason}"));
@@ -383,12 +397,12 @@ impl TerminalApp {
 
     pub(in crate::app) fn inspect_pane_text(
         &mut self,
-        pair: Option<Pair>,
+        refresh: Option<Refresh>,
         load: impl FnOnce() -> Result<ComparisonArchive> + Send + 'static,
         context: &ComponentContext<Self>,
     ) {
         self.start_file_comparison(
-            SourceKind::Pane(pair),
+            SourceKind::Pane(refresh),
             move || load().map(Review::new).map(Some),
             context,
         );
@@ -490,19 +504,17 @@ impl TerminalApp {
                 else {
                     return;
                 };
-                let SourceKind::Pane(Some(pair)) = panel.source else {
+                let SourceKind::Pane(Some(target)) = &panel.source else {
                     return;
                 };
-                let read = pair.recapture(self);
+                let read = target.recapture(self);
                 let panel = self.saved_file_comparison.as_mut().unwrap();
                 let Some(read) = read else {
-                    panel.refreshed(Err(
-                        "One of the original panes has changed sessions or is unavailable.".into(),
-                    ));
+                    panel.refreshed(Err("A pane has changed sessions or is unavailable.".into()));
                     return;
                 };
                 panel.busy = true;
-                panel.status = Some("Refreshing both panes…".into());
+                panel.status = Some("Refreshing…".into());
                 let done = move |result| {
                     Message::SavedFileComparison(Action::Refreshed(ticket.clone(), result))
                 };
