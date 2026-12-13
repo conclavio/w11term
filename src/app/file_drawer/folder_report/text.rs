@@ -87,6 +87,7 @@ impl Preview {
                     review.contents(
                         "The live file snapshots are identical.",
                         &self.state,
+                        None,
                         move |action| {
                             message(super::Action::Text(Action::Inspect(
                                 view_ticket.clone(),

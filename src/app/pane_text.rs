@@ -1,6 +1,16 @@
 use super::*;
 use clipboard_paste::Origin;
-use w11term::{diagnostic_text::approval_text_preview, sftp::ComparisonArchive, terminal};
+use w11term::{
+    diagnostic_text::{approval_text_preview, path_preview},
+    sftp::ComparisonArchive,
+    terminal,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    First,
+    Second,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Operation {
@@ -126,6 +136,46 @@ impl State {
         self.reference = None;
     }
 
+    pub(super) fn pin_snapshot(
+        &mut self,
+        archive: &ComparisonArchive,
+        side: Side,
+        saved: bool,
+    ) -> Result<String, &'static str> {
+        if !archive.is_pane_text() {
+            return Err("Only pane comparisons can supply a pane text reference.");
+        }
+        let ((label, text), prefix) = match side {
+            Side::First => (archive.before(), "Reference · "),
+            Side::Second => (archive.after(), "Current · "),
+        };
+        if text.trim().is_empty() {
+            return Err("The capture contains no visible text.");
+        }
+        // Reusing a saved comparison must not accumulate prefixes or double
+        // escape already displayed labels. Never interpret a label as a live pane.
+        let label = label.strip_prefix(prefix).unwrap_or(label);
+        let label = if saved {
+            let source = label.strip_prefix("Saved · ").unwrap_or(label);
+            format!("Saved · {}", path_preview(source, 160))
+        } else {
+            label.to_owned()
+        };
+        // A slower capture started before this choice must not overwrite it.
+        self.revision += 1;
+        self.pending = false;
+        Ok(self.replace(Capture {
+            label,
+            text: text.to_owned(),
+        }))
+    }
+
+    fn replace(&mut self, capture: Capture) -> String {
+        let status = format!("Pane text reference set · {}", capture.label);
+        self.reference = Some(Arc::new(capture));
+        status
+    }
+
     pub(super) fn finish(
         &mut self,
         revision: u64,
@@ -137,11 +187,7 @@ impl State {
         self.pending = false;
         self.revision += 1;
         Some(match capture {
-            Ok(capture) => {
-                let status = format!("Pane text reference set · {}", capture.label);
-                self.reference = Some(Arc::new(capture));
-                status
-            }
+            Ok(capture) => self.replace(capture),
             Err(error) => format!("Could not set pane text reference. {error}"),
         })
     }
@@ -290,6 +336,50 @@ mod tests {
             label: "Pane 7".into(),
             text: "before".into(),
         }
+    }
+
+    #[test]
+    fn pinning_either_side_keeps_exact_text_and_invalidates_a_pending_capture() {
+        let comparison = ComparisonArchive::pane_text(
+            ("Reference · Saved · Pane 3".into(), "first\r\n  ".into()),
+            ("Current · Selection · Pane 4".into(), "二\n".into()),
+        )
+        .unwrap();
+        let mut state = State::default();
+        let pending = state.begin();
+        state.pin_snapshot(&comparison, Side::First, true).unwrap();
+        assert!(state.finish(pending, Ok(sample())).is_none());
+        let pinned = state.reference.as_ref().unwrap();
+        assert_eq!(pinned.label, "Saved · Pane 3");
+        assert_eq!(pinned.text, "first\r\n  ");
+        let prior = state.revision;
+        state
+            .pin_snapshot(&comparison, Side::Second, false)
+            .unwrap();
+        assert_ne!(state.revision, prior);
+        let pinned = state.reference.as_ref().unwrap();
+        assert_eq!(pinned.label, "Selection · Pane 4");
+        assert_eq!(pinned.text, "二\n");
+    }
+
+    #[test]
+    fn imported_labels_are_bounded_and_invalid_sources_leave_the_reference_alone() {
+        let before = ("first".into(), "  \r\n".into());
+        let after = (
+            format!("Current · path\\name\n\u{202e}{}", "x".repeat(500)),
+            "test".into(),
+        );
+        let files = ComparisonArchive::new(before.clone(), after.clone()).unwrap();
+        let comparison = ComparisonArchive::pane_text(before, after).unwrap();
+        let mut state = State::default();
+        let status = state.pin_snapshot(&comparison, Side::Second, true).unwrap();
+        assert!(status.contains("Saved · path\\name\\n\\u{202e}"));
+        assert!(status.ends_with('…'));
+        let prior = state.revision;
+        assert!(state.pin_snapshot(&files, Side::Second, true).is_err());
+        assert!(state.pin_snapshot(&comparison, Side::First, true).is_err());
+        assert_eq!(state.revision, prior);
+        assert_eq!(state.reference.as_ref().unwrap().text, "test");
     }
 
     #[test]

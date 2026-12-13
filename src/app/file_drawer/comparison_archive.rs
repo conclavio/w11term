@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::pane_text::Side;
 use crate::app::text_diff::FileChanges;
 use w11term::sftp::ComparisonArchive;
 
@@ -7,6 +8,7 @@ pub enum Action {
     Open,
     Loaded(Arc<()>, Result<Option<Arc<Review>>, String>),
     Inspect(Arc<()>, comparison_view::Action),
+    Pin(Arc<()>, Side),
     Export(Arc<()>, comparison_export::Format),
     Exported(Arc<()>, Result<Option<PathBuf>, String>),
     Close(Arc<()>),
@@ -51,6 +53,7 @@ impl Review {
         &self,
         identical: &str,
         state: &comparison_view::State,
+        panel: Option<&Panel>,
         inspect: impl Fn(comparison_view::Action) -> Message + Clone + 'static,
         context: &ViewContext<TerminalApp>,
     ) -> View {
@@ -59,13 +62,59 @@ impl Review {
                 .text(text)
                 .text_wrapping(TextWrapping::Wrap)
         };
+        let source = |name: &str, side: Side| -> View {
+            let caption = if self.archive.is_pane_text() {
+                label(&w11term::diagnostic_text::path_preview(name, 192))
+            } else {
+                label(name)
+            };
+            let text = caption
+                .max_lines(3)
+                .text_trimming(TextTrimming::CharacterEllipsis);
+            let Some(panel) = panel.filter(|_| self.archive.is_pane_text()) else {
+                return text.into();
+            };
+            let pinned = panel.pinned == Some(side);
+            let description = match (side, pinned) {
+                (Side::First, false) => "Use first capture as pane text reference",
+                (Side::Second, false) => "Use second capture as pane text reference",
+                (Side::First, true) => "First capture is the pane text reference",
+                (Side::Second, true) => "Second capture is the pane text reference",
+            };
+            let ticket = panel.ticket.clone();
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::STAR])
+                .column_spacing(6.0)
+                .children((
+                    Button::new()
+                        .automation_name(description)
+                        .style(ButtonStyle::Subtle)
+                        .min_width(84.0)
+                        .padding(6.0)
+                        .is_enabled(!panel.saving && !pinned)
+                        .on_click(context.callback(move |_| {
+                            Message::SavedFileComparison(Action::Pin(ticket.clone(), side))
+                        }))
+                        .content(
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(5.0)
+                                .children((
+                                    FontIcon::new().glyph(if pinned {
+                                        "\u{e73e}"
+                                    } else {
+                                        "\u{e718}"
+                                    }),
+                                    TextBlock::new().text(if pinned { "Pinned" } else { "Pin" }),
+                                )),
+                        ),
+                    text.grid_column(1)
+                        .vertical_alignment(VerticalAlignment::Center),
+                ))
+        };
         let sources = StackPanel::new().spacing(6.0).children((
-            label(self.archive.before().0)
-                .max_lines(3)
-                .text_trimming(TextTrimming::CharacterEllipsis),
-            label(self.archive.after().0)
-                .max_lines(3)
-                .text_trimming(TextTrimming::CharacterEllipsis),
+            source(self.archive.before().0, Side::First),
+            source(self.archive.after().0, Side::Second),
         ));
         if self.difference.is_empty() {
             return StackPanel::new()
@@ -104,6 +153,7 @@ impl Review {
                     "The captured files are identical."
                 },
                 &panel.state,
+                Some(panel),
                 move |action| {
                     Message::SavedFileComparison(Action::Inspect(view_ticket.clone(), action))
                 },
@@ -142,6 +192,7 @@ pub(in crate::app) struct Panel {
     ticket: Arc<()>,
     review: Option<Result<Arc<Review>, String>>,
     state: comparison_view::State,
+    pinned: Option<Side>,
     saving: bool,
     status: Option<String>,
 }
@@ -270,6 +321,7 @@ impl TerminalApp {
             ticket: ticket.clone(),
             review: None,
             state: comparison_view::State::default(),
+            pinned: None,
             saving: false,
             status: None,
         });
@@ -323,6 +375,26 @@ impl TerminalApp {
                     && let Some(Ok(review)) = &panel.review
                 {
                     review.inspect(&mut panel.state, action);
+                }
+            }
+            Action::Pin(ticket, side) => {
+                if let Some(panel) = self.saved_file_comparison.as_mut()
+                    && Arc::ptr_eq(&panel.ticket, &ticket)
+                    && !panel.saving
+                    && panel.pinned != Some(side)
+                    && let Some(Ok(review)) = &panel.review
+                {
+                    let saved = matches!(panel.source, SourceKind::Archive);
+                    panel.status = Some(
+                        match self.pane_text.pin_snapshot(&review.archive, side, saved) {
+                            Ok(message) => {
+                                panel.pinned = Some(side);
+                                self.export.status = Some(message.clone());
+                                message
+                            }
+                            Err(reason) => reason.into(),
+                        },
+                    );
                 }
             }
             Action::Export(ticket, format) => {

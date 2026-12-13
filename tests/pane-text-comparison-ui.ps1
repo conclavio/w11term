@@ -59,12 +59,13 @@ try {
     $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
     Wait-Focus $local
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
-    Send-Bytes $local ('"build=local-" + "after"' + [char]13)
-    $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','build=local-after')
+    Send-Bytes $local ('function global:prompt { "PS fixture> " }; "build=local-" + "after"' + [char]13)
+    $null = Control @('wait-for-text','--pane',"$local",'--regex','--timeout','15','build=local-after *\r?\nPS fixture>')
     Run-Palette $compare -Enter
     Wait-Differences
     Click "Save reopenable comparison$ellipsis"
     Save-Comparison 'Save reopenable file comparison' $archive
+    $original = [IO.File]::ReadAllBytes($archive)
     $data = [IO.File]::ReadAllText($archive) | ConvertFrom-Json
     if (!$data.before.text.Contains('build=ssh-before') -or $data.before.text.Contains('hidden-field') -or
         $data.before.text.Contains('changed-after-capture') -or !$data.after.text.Contains('build=local-after') -or
@@ -85,7 +86,30 @@ try {
     $text = [IO.File]::ReadAllText($report)
     if (!$text.StartsWith('Pane text comparison') -or !$text.Contains('build=local-after') -or
         !$text.Contains('build=ssh-before') -or $text.Contains('hidden-field')) { throw 'Incorrect text export' }
+    # The saved first side survives the original SSH viewport being overwritten.
+    Click 'Use first capture as pane text reference'
+    $null = Wait-Until 'first side pinned from the archive' {
+        (Find-Element 'First capture is the pane text reference' $button) -and
+            (Find-Element "Pane text reference set$($dot)Saved$($dot)Pane $ssh$($dot)palette-ssh")
+    }
     Click 'Close comparison'
+    Run-PaletteAfterDialog $compare
+    Wait-Differences
+    $null = Wait-Until 'saved reference identified in the new comparison' {
+        Find-Element "Reference$($dot)Saved$($dot)Pane $ssh$($dot)palette-ssh"
+    }
+    # Promote the local side without changing the open comparison, then compare again.
+    Click 'Use second capture as pane text reference'
+    $null = Wait-Until 'second side pinned' { Find-Element 'Second capture is the pane text reference' $button }
+    Wait-Differences
+    Click 'Close comparison'
+    Run-PaletteAfterDialog $compare
+    $null = Wait-Until 'live capture matches the promoted local side' { Find-Element 'The captured text is identical.' }
+    Click 'Close comparison'
+    Run-PaletteAfterDialog 'Clear pane text reference'
+    if (![Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($original, [IO.File]::ReadAllBytes($archive))) {
+        throw 'Pinning modified the saved comparison'
+    }
     if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Comparison wrote to the clipboard' }
 } catch {
     $message = $_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace

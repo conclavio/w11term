@@ -2085,6 +2085,8 @@ To compare terminal output without shell integration, bring the first block of t
 
 The reference stays in this window until you replace it, run **Clear pane text reference**, or close the window. Viewing the diff leaves the clipboard and both shells untouched. You can search changed lines, save a text report, or save both complete snapshots in a `.w11diff` and reopen it with **Open saved file comparison…**. Treat saved comparisons as sensitive when your terminal displays private data.
 
+To reuse either side of a live or saved pane comparison, choose the pin beside its name. A check mark confirms the choice. Close the comparison and compare fresh output against that capture. Pinning leaves the open comparison and its saved file unchanged. You can reuse a saved capture after the original session has closed.
+
 To compare only part of the output, select text with the mouse or a screen reader and choose **Use selection as pane text reference** in the command palette. Select the second range and choose **Compare selection with pane text reference**. You can mix a selection with a visible pane capture in either order. Comparing adds no clipboard writes. Mouse selection still follows **Copy on select**.
 
 In **Keyboard copy mode**, press **p** to pin the selection or **d** to compare it with the reference. Both keys also work after **Select all terminal text**. The comparison reads the full selected range, including offscreen rows, and honors rectangular selection padding. If the terminal changes the selected rows before capture, select them again. Each selection has the same 256 KiB limit as a visible pane capture.

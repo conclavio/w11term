@@ -289,6 +289,10 @@ try {
     Enter-OpenDialogPath $dialog $archive
     $null = Wait-Until 'open the saved comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-WindowDifference
+    if ((Find-Element 'Use first capture as pane text reference' $button) -or
+        (Find-Element 'Use second capture as pane text reference' $button)) {
+        throw 'An SFTP comparison must not offer pane reference actions'
+    }
     $mark = [char]0x25b6
     $dot = [char]0xb7
     Enter-Change
