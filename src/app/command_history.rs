@@ -1592,9 +1592,6 @@ impl TerminalApp {
                     };
                     let previous = baseline(false);
                     let successful = baseline(true);
-                    if previous.is_none() && successful.is_none() {
-                        return View::empty();
-                    }
                     View::component::<CommandMenuButton>(CommandMenu {
                         kind: MenuKind::Earlier {
                             previous,

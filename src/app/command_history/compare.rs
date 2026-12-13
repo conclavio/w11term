@@ -5,11 +5,13 @@ const REFERENCE: &str = "Use output as reference";
 const COMPARE: &str = "Compare with reference";
 const CLEAR: &str = "Clear reference";
 const IDENTICAL: &str = "No output changes.";
+const SAVED: &str = "Saved comparison…";
 
 #[derive(Clone)]
 pub enum Request {
     SetReference(OutputCapture),
     ClearReference(OutputCapture),
+    Saved(CommandLink),
     Earlier {
         selected: CommandLink,
         expected: u64,
@@ -43,18 +45,27 @@ pub(super) fn earlier_menu(
             FontIcon::new()
                 .glyph("\u{e81c}")
                 .tooltip_with(title_tools::below(
-                    "Compare with an earlier run of this command in the same pane and directory",
+                    "Compare with a previous run or a saved command comparison",
                 )),
         )
         .menu(Menu::new(
-            choices.map(|(label, id, _)| {
-                if id.is_some() {
-                    MenuItem::item(label, label)
-                } else {
-                    MenuItem::disabled(label, label)
-                }
-            }),
+            choices
+                .map(|(label, id, _)| {
+                    if id.is_some() {
+                        MenuItem::item(label, label)
+                    } else {
+                        MenuItem::disabled(label, label)
+                    }
+                })
+                .into_iter()
+                .chain([MenuItem::item(SAVED, SAVED)]),
             sender.callback(move |choice: String| {
+                if choice == SAVED {
+                    return Message::History(Action::InPane(
+                        pane,
+                        HistoryAction::Compare(Request::Saved(selected)),
+                    ));
+                }
                 let Some((_, Some(expected), successful)) =
                     choices.into_iter().find(|(label, _, _)| *label == choice)
                 else {
@@ -138,6 +149,12 @@ impl TerminalApp {
             }
             Request::ClearReference(capture) if self.history_reference == Some(capture) => {
                 self.history_reference = None;
+            }
+            Request::Saved(link) if history.shows_command(pane, link) => {
+                let capture = OutputCapture { pane, link };
+                if let Some(entry) = self.capture_output(capture) {
+                    self.compare_with_saved_command(capture, entry, ctx);
+                }
             }
             Request::Earlier {
                 selected: link,

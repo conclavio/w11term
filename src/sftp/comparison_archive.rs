@@ -201,8 +201,8 @@ impl ComparisonArchive {
     ) -> Result<Self> {
         let (text, code) = self.command_side(side)?;
         let name = match side {
-            PaneTextSide::Before => "before",
-            PaneTextSide::After => "after",
+            PaneTextSide::Before => "First saved capture",
+            PaneTextSide::After => "Second saved capture",
         };
         let status = match (self.command_exit_codes, code) {
             (None, _) => "text only".to_owned(),
@@ -210,10 +210,7 @@ impl ComparisonArchive {
             (_, None) => "status unknown".to_owned(),
         };
         let mut archive = Self::pane_text(
-            (
-                format!("Reference · Saved {name} · {status}"),
-                text.to_owned(),
-            ),
+            (format!("Reference · {name} · {status}"), text.to_owned()),
             Self::command_snapshot("Current", after)?,
         )?;
         archive.command_exit_codes = self.command_exit_codes.map(|_| [code, after.2.exit_code]);

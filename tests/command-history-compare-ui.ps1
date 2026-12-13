@@ -211,6 +211,33 @@ try {
     if ($expired.Current.IsEnabled) { throw 'An expired reference was still comparable' }
     Click 'Clear reference'
     $null = Wait-Until 'clear the expired reference' { !(Find-Element 'The reference capture is no longer retained.') }
+    Invoke-NativeMenuAction 'Compare earlier runs' "Saved comparison$ellipsis"
+    $dialog = Wait-Until 'open a saved command pair' { Find-OwnedDialog 'Open saved file comparison' }
+    $null = Wait-Until 'choose the command archive' { [FixtureDialog]::SetCommonDialogFilename($dialog, $guiPair) }
+    $null = Wait-Until 'load the command archive' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-ForHistoryText 'the second saved capture matches by default' {
+        (Find-Element 'Compare with saved command') -and (Find-Element 'The captured text is identical.') -and
+            (Find-Element "Reference$($dot)Second saved capture$($dot)exit 0")
+    }
+    # The two sides should come from one immutable read.
+    [IO.File]::WriteAllText($guiPair, 'replaced after opening')
+    Click 'Use first saved capture'
+    Wait-ForHistoryText 'the original first side still shows changed lines and status' {
+        $diff = Find-Element 'Text differences'
+        if (!$diff) { return }
+        $text = $diff.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+        (Find-Element 'Exit code changed from 5 to 0.') -and
+            $text.Contains('old result') -and $text.Contains('new result')
+    }
+    Click 'Use second saved capture'
+    Wait-ForHistoryText 'restoring the second capture clears the previous status' {
+        (Find-Element 'The captured text is identical.') -and !(Find-Element 'Exit code changed from 5 to 0.')
+    }
+    Click 'Close comparison'
+    Wait-ForHistoryText 'return to the same command without a new live pin' {
+        (Find-Element "Selected, check result$($dot)exit 0" $button) -and
+            !(Find-Element 'Close comparison' $button) -and !(Find-Element 'Clear reference' $button)
+    }
 } finally {
     Close-FixtureApp $app
 }
