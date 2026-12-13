@@ -135,6 +135,28 @@ try {
     $field = Wait-PickerEditor 'Search profiles' 'the new-tab shortcut'
     $field.GetCurrentPattern($value).SetValue('fleet north')
     $null = Wait-Until 'the currently offered SSH endpoint' { Find-Element $north $button -Visible }
+    Press-Key 0x71 # F2
+    $null = Wait-Until 'preview SSH auth and host key policy without opening a session' {
+        (Find-Element "Profile details${dot}Fleet North") -and
+            (Find-Element "Destination   test@127.0.0.1:${port}${dot}No authentication${dot}Pinned host key")
+    }
+    $catalog.profiles.'Fleet North'.auth = 'password'
+    [IO.File]::WriteAllText($profiles, ($catalog | ConvertTo-Json -Depth 40))
+    Press-Key 13
+    $null = Wait-Until 'a changed authentication method at the same address needs review' {
+        (Find-Element "Profile changed${dot}Review before opening${dot}Fleet North") -and
+            (Find-Element "Destination   test@127.0.0.1:${port}${dot}Password${dot}Pinned host key")
+    }
+    $catalog.profiles.'Fleet North'.auth = 'none'
+    [IO.File]::WriteAllBytes($profiles, $original)
+    Press-Key 13
+    $null = Wait-Until 'the restored authentication method refreshes without connecting' {
+        Find-Element "Destination   test@127.0.0.1:${port}${dot}No authentication${dot}Pinned host key"
+    }
+    Invoke-Button (Wait-Until 'collapse profile details' { Find-Element 'Hide profile details' $button -Visible })
+    $null = Wait-Until 'details close without losing the search' {
+        (Find-Element 'Show profile details' $button -Visible) -and (Find-Element 'Search profiles' $edit).Current.HasKeyboardFocus
+    }
     $copy = 'Copy selected profile address'
     Invoke-Button (Wait-Until 'copy the selected SSH profile address' {
         $entry = Find-Element $copy $button -Visible
@@ -182,11 +204,16 @@ try {
     Run-Palette $findProfile
     $field = Wait-PickerEditor 'Search profiles' 'the palette profile finder'
     $query = '^palette PLPSH !fleet type:local'
+    Invoke-Button (Wait-Until 'preview the selection' { Find-Element 'Show profile details' $button -Visible })
+    $field = Wait-PickerEditor 'Search profiles' 'profile details retain keyboard focus'
     $field.GetCurrentPattern($value).SetValue($query)
+    $null = Wait-Until 'details follow the local profile match' {
+        (Find-Element "Profile details${dot}Palette PowerShell") -and (Find-Element 'Local shell   powershell.exe')
+    }
     Press-Key 0x70
     $null = Wait-Until 'profile syntax help retains the current fuzzy result' {
         $entry = Find-Element $copy $button -Visible
-        $entry -and !$entry.Current.IsEnabled -and
+        $entry -and !$entry.Current.IsEnabled -and !(Find-Element 'Local shell   powershell.exe') -and
             (Find-Element 'Profile search syntax') -and (Find-Element "Palette PowerShell${dot}Local" $button -Visible)
     }
     Press-Key 0x70

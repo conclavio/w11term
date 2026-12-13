@@ -10,6 +10,7 @@ use w11term::terminal::BookmarkScreen;
 pub(super) mod drop_down;
 mod highlight;
 mod pins;
+mod profile_details;
 mod recent;
 pub(super) mod tab_position;
 pub(super) mod title_bar;
@@ -2504,7 +2505,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::Profiles(_) => (
             "Profile search syntax",
             [
-                "F4 finds open panes. Ctrl+Shift+C copies the SSH address. Ctrl+Enter edits.",
+                "F2 shows profile details. F4 finds open panes. Ctrl+Shift+C copies the SSH address. Ctrl+Enter edits.",
                 "Try is:open, is:multiple, is:pinned, is:startup, type:ssh, type:local, has:jump or color:blue.",
                 "Try auth:key, auth:agent, auth:certificate, auth:password, auth:vault, auth:interactive or auth:none.",
                 "^fleet :2222$ !staging matches Fleet names on port 2222 and excludes staging.",
@@ -2827,16 +2828,25 @@ pub(super) fn search_help_button(
 }
 
 pub(super) fn search_guide(height: f64, heading: &str, tips: [&str; 5]) -> View {
-    let children = std::iter::once(KeyedView::new("heading", TextBlock::new().text(heading)))
-        .chain(tips.into_iter().enumerate().map(|(index, text)| {
-            KeyedView::new(
-                index,
-                TextBlock::new()
-                    .font_size(13.0)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .text(text),
-            )
-        }));
+    guide_lines(height, heading, tips)
+}
+
+fn guide_lines<'a>(height: f64, heading: &str, tips: impl IntoIterator<Item = &'a str>) -> View {
+    let children = std::iter::once(KeyedView::new(
+        "heading",
+        TextBlock::new()
+            .text(heading)
+            .text_wrapping(TextWrapping::Wrap),
+    ))
+    .chain(tips.into_iter().enumerate().map(|(index, text)| {
+        KeyedView::new(
+            index,
+            TextBlock::new()
+                .font_size(13.0)
+                .text_wrapping(TextWrapping::Wrap)
+                .text(text),
+        )
+    }));
     ScrollViewer::new()
         .max_height(height)
         .content(StackPanel::new().spacing(3.0).keyed_children(children))
@@ -2845,6 +2855,7 @@ pub(super) fn search_guide(height: f64, heading: &str, tips: [&str; 5]) -> View 
 pub(super) struct PageLayout<'a> {
     pub(super) page_size: usize,
     help_height: f64,
+    details: Option<&'a pane_picker::ProfileDetails>,
     pinned_count: usize,
     recent_count: usize,
     pin_error: Option<&'a str>,
@@ -2866,7 +2877,14 @@ pub(super) fn page_layout<'a>(
             .picker
             .as_ref()
             .is_some_and(|picker| picker.palette_search_help);
-    let help_height = if show_help {
+    let details = app
+        .picker
+        .as_ref()
+        .map(|picker| &picker.profile_details)
+        .filter(|details| {
+            mode.is_profiles() && !matches!(details, pane_picker::ProfileDetails::Hidden)
+        });
+    let help_height = if show_help || details.is_some() {
         ((app.window_height - 232.0) * 0.55).clamp(60.0, 156.0)
     } else {
         0.0
@@ -2925,6 +2943,7 @@ pub(super) fn page_layout<'a>(
     PageLayout {
         page_size,
         help_height,
+        details,
         pinned_count,
         recent_count,
         pin_error,
@@ -2944,13 +2963,14 @@ pub(super) fn view(
     let PageLayout {
         page_size: page,
         help_height,
+        details,
         pinned_count,
         recent_count,
         pin_error,
         workspace_status,
     } = page_layout(commands, mode, app);
     let rows = &commands.rows;
-    let show_help = help_height > 0.0;
+    let show_help = help_height > 0.0 && details.is_none();
     let narrow_history = app.width < 520.0;
     let running = app
         .picker
@@ -3117,7 +3137,20 @@ pub(super) fn view(
     } else {
         View::empty()
     };
-    let focus_match = if let Some((id, action)) = commands.match_offer(selected) {
+    let selection_info = if mode.is_profiles() {
+        let label = if details.is_some() {
+            "Hide profile details"
+        } else {
+            "Show profile details"
+        };
+        title_tools::button(label)
+            .grid_column(3)
+            .height(32.0)
+            .width(32.0)
+            .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerProfileDetails)))
+            .content(FontIcon::new().glyph("\u{e946}"))
+            .tooltip_with(title_tools::below(format!("{label} · F2")))
+    } else if let Some((id, action)) = commands.match_offer(selected) {
         let id = id.clone();
         let label = if mode == Search::Windows {
             "Focus matching tab"
@@ -3182,7 +3215,7 @@ pub(super) fn view(
                 .on_text_changed(ctx.callback(Message::PickerQuery)),
             help_button,
             selection_action,
-            focus_match,
+            selection_info,
             Button::new()
                 .grid_column(4)
                 .style(ButtonStyle::Subtle)
@@ -3798,7 +3831,9 @@ pub(super) fn view(
         StackPanel::new().spacing(6.0).children((
             search,
             availability,
-            if show_help {
+            if let Some(details) = details {
+                profile_details::view(&app.catalog, rows.get(selected), details, help_height)
+            } else if show_help {
                 search_help(help_height, mode)
             } else {
                 View::empty()

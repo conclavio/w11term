@@ -271,6 +271,8 @@ In Quick Connect and the SSH profile editor, a count such as **1 saved** appears
 
 Use `is:open` to find profiles with at least one pane in this process, `is:multiple` for two or more panes or `!is:open` to hide profiles already in use. These filters work in **Settings → Profiles** and the profile pickers. They count open panes, including disconnected SSH sessions, across all windows. Try `type:ssh is:open !is:multiple` to find profiles with exactly one SSH pane.
 
+In a profile picker, press **F2** or select the info icon to inspect the highlighted profile. The preview follows your search and selection. SSH details include the destination, the jump hosts in connection order, the authentication method and host key policy at each hop. Local details show the executable name and any recognized WSL distribution. The preview omits key paths, vault references, arguments and working directories. If the saved connection changes while the preview is open, Enter refreshes it for review before launch. **F1** switches to search help.
+
 Click the **2 open** count beside a profile or press **F4** to find its existing panes across windows. Search within those panes and press **Enter** to focus one, or press **Escape** to return to your original profile search. SSH panes must match both the profile name and the saved address. The same controls work when choosing a profile for a new window or split.
 
 Click the pencil beside a result or press **Ctrl+Enter** on the highlighted profile to edit it without opening a session. The finder returns to any unsaved SSH or local profile draft already open in this window. If the SSH address changed on disk while the finder was open, review the refreshed result and choose again.

@@ -330,6 +330,7 @@ pub enum Shortcut {
     PickerAcceptMatch,
     PickerEditProfile,
     PickerBrowse,
+    PickerProfileDetails,
     PickerMatchingProfiles,
     PickerCopyProfileAddress,
     PickerCopySftpPath,
@@ -2019,6 +2020,9 @@ impl State {
                         | PickerStage::RecentSftpLogs,
                         0x73,
                     ) if modifiers().is_empty() => Shortcut::PickerBrowse,
+                    (PickerStage::Profiles, 0x71) if modifiers().is_empty() => {
+                        Shortcut::PickerProfileDetails
+                    }
                     (PickerStage::Profiles, 0x72) if modifiers().is_empty() => {
                         Shortcut::PickerMatchingProfiles
                     }
@@ -3263,13 +3267,18 @@ mod tests {
     }
 
     #[test]
-    fn f3_on_a_recent_address_is_a_single_local_profile_lookup() {
+    fn profile_details_and_recent_address_lookup_only_fire_once_per_press() {
         let _keys = preserve_keyboard_state();
         unsafe { SetKeyboardState(&[0; 256]).unwrap() };
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
         let seen = actions.clone();
         let mut state = State::new(move |s| seen.borrow_mut().push(s));
         state.picker = Some(PickerStage::Profiles);
+        let f2 = |msg, repeat| find_key(msg, 0x71, 0x3c, repeat);
+        assert!(state.handle(&f2(WM_KEYDOWN, false)));
+        assert!(state.handle(&f2(WM_KEYDOWN, true)));
+        assert!(state.handle(&f2(WM_KEYUP, false)));
+        assert_eq!(actions.take(), [Shortcut::PickerProfileDetails]);
         let f3 = |msg, repeat| find_key(msg, 0x72, 0x3d, repeat);
         assert!(state.handle(&f3(WM_KEYDOWN, false)));
         assert!(state.handle(&f3(WM_KEYDOWN, true)));

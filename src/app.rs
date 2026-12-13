@@ -8268,6 +8268,7 @@ impl Component for TerminalApp {
                 Shortcut::PickerComparePane => self.compare_picker_panes(None, context),
                 Shortcut::PickerCopyTabAddress => self.copy_tab_address(None, context),
                 Shortcut::PickerSearchHelp => self.toggle_palette_search_help(context),
+                Shortcut::PickerProfileDetails => self.toggle_profile_details(context),
                 Shortcut::PickerPinAction => self.toggle_palette_pin(None, context),
                 Shortcut::PickerReopenSeparately => {
                     if let Some(item) = self.picker.as_ref().and_then(|p| p.selected_closed_item())

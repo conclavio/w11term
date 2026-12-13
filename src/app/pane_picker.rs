@@ -652,6 +652,12 @@ impl PaneQuery {
     }
 }
 
+pub(super) enum ProfileDetails {
+    Hidden,
+    Visible,
+    Changed(String),
+}
+
 pub(super) struct Picker {
     mode: Mode,
     query: String,
@@ -668,6 +674,7 @@ pub(super) struct Picker {
     commands: CommandResults,
     palette_pin: std::cell::OnceCell<Callback<()>>,
     pub(super) palette_search_help: bool,
+    pub(super) profile_details: ProfileDetails,
     bookmarks: Option<Result<Vec<BookmarkEntry>, &'static str>>,
     sftp_folders: Option<Result<SftpFolders, String>>,
     saved_sftp_searches: Option<Result<SftpSearchEntries, String>>,
@@ -2185,6 +2192,20 @@ impl TerminalApp {
             .filter(|picker| picker.mode.supports_search_syntax())
         {
             picker.palette_search_help = !picker.palette_search_help;
+            picker.profile_details = ProfileDetails::Hidden;
+            self.focus_picker_input(0, ctx);
+        }
+    }
+
+    pub(super) fn toggle_profile_details(&mut self, ctx: &ComponentContext<Self>) {
+        if let Some(picker) = self.picker.as_mut()
+            && matches!(picker.mode, Mode::Commands(Search::Profiles(_)))
+        {
+            picker.palette_search_help = false;
+            picker.profile_details = match picker.profile_details {
+                ProfileDetails::Hidden => ProfileDetails::Visible,
+                _ => ProfileDetails::Hidden,
+            };
             self.focus_picker_input(0, ctx);
         }
     }
@@ -2319,7 +2340,27 @@ impl TerminalApp {
         }
         // A profile, pane, selection, or remote connection can change while the palette is open.
         if matches!(picker.mode, Mode::Commands(search) if search.is_profiles()) {
+            // A route or key can change on disk without changing the row's name or address.
+            let previewed = match &id {
+                command_palette::CommandId::LaunchProfile(_, name, _)
+                    if action == CommandAction::Run
+                        && !matches!(picker.profile_details, ProfileDetails::Hidden) =>
+                {
+                    Some((name, self.catalog.source(name)))
+                }
+                _ => None,
+            };
             self.refresh_profiles();
+            if let Some((name, source)) = previewed
+                && source != self.catalog.source(name)
+            {
+                if let Some(picker) = &mut self.picker {
+                    picker.profile_details = ProfileDetails::Changed(name.clone());
+                }
+                self.refresh_open_commands();
+                self.focus_picker_input(0, ctx);
+                return;
+            }
         } else if picker.mode == Mode::Commands(Search::RecentAddresses) {
             self.reload_recent_addresses();
         }
@@ -2718,6 +2759,7 @@ impl TerminalApp {
             commands,
             palette_pin: std::cell::OnceCell::new(),
             palette_search_help: false,
+            profile_details: ProfileDetails::Hidden,
             bookmarks: None,
             sftp_folders: None,
             saved_sftp_searches: None,
