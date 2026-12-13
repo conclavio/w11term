@@ -13,10 +13,9 @@ use windows::{
     Win32::{
         Foundation::{HANDLE, HLOCAL, LocalFree},
         Security::{
-            ACCESS_ALLOWED_ACE, ACE_HEADER,
             Authorization::{ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT},
-            DACL_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorControl, INHERITED_ACE,
-            PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+            DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, INHERITED_ACE,
+            PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
         },
         Storage::FileSystem::{FILE_ALL_ACCESS, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL},
         System::{SystemServices::ACCESS_ALLOWED_ACE_TYPE, Threading::CREATE_NO_WINDOW},
@@ -323,15 +322,10 @@ fn dacl_trustees(file: &fs::File, protected: bool, inherited: bool) -> Result<Ve
 
     let mut trustees = Vec::new();
     for index in 0..u32::from(unsafe { (*acl).AceCount }) {
-        let mut raw = std::ptr::null_mut();
-        unsafe { GetAce(acl, index, &mut raw)? };
-        let header = unsafe { &*raw.cast::<ACE_HEADER>() };
-        assert_eq!(u32::from(header.AceType), ACCESS_ALLOWED_ACE_TYPE);
-        assert!(usize::from(header.AceSize) >= size_of::<ACCESS_ALLOWED_ACE>());
-        let ace = unsafe { &*raw.cast::<ACCESS_ALLOWED_ACE>() };
-        assert_eq!(u32::from(header.AceFlags) & INHERITED_ACE.0 != 0, inherited);
-        assert_eq!(ace.Mask, FILE_ALL_ACCESS.0);
-        let sid = PSID(unsafe { raw.byte_add(std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart)) });
+        let ace = unsafe { crate::windows_acl::sid_ace(acl, index, ACCESS_ALLOWED_ACE_TYPE)? };
+        assert_eq!(u32::from(ace.flags) & INHERITED_ACE.0 != 0, inherited);
+        assert_eq!(ace.mask, FILE_ALL_ACCESS.0);
+        let sid = ace.sid;
         let mut text = PWSTR::null();
         unsafe { ConvertSidToStringSidW(sid, &mut text)? };
         let _text = LocalAllocation(HLOCAL(text.0.cast()));

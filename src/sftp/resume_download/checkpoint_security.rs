@@ -1,7 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::File,
-    mem::offset_of,
     os::windows::{
         ffi::OsStrExt,
         io::{AsRawHandle, FromRawHandle},
@@ -13,15 +12,15 @@ use windows::{
     Win32::{
         Foundation::{GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, LocalFree},
         Security::{
-            ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+            ACL,
             Authorization::{
                 ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
                 SE_FILE_OBJECT,
             },
-            DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetSecurityDescriptorControl,
-            GetSecurityDescriptorOwner, GetSidSubAuthorityCount, IsValidAcl, IsValidSid,
-            IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-            SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SID, WinLocalSystemSid,
+            DACL_SECURITY_INFORMATION, EqualSid, GetSecurityDescriptorControl,
+            GetSecurityDescriptorOwner, IsValidAcl, IsValidSid, IsWellKnownSid,
+            OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+            SECURITY_ATTRIBUTES, WinLocalSystemSid,
         },
         Storage::FileSystem::{
             CreateFileW, DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
@@ -123,27 +122,13 @@ fn verify_dacl(dacl: *const ACL, expected_owner: PSID) -> Result<()> {
     let mut has_user = false;
     let mut has_system = false;
     for index in 0..u32::from(ace_count) {
-        let mut raw = ptr::null_mut();
-        unsafe { GetAce(dacl, index, &mut raw) }?;
-        let header = unsafe { &*raw.cast::<ACE_HEADER>() };
-        let sid_offset = offset_of!(ACCESS_ALLOWED_ACE, SidStart);
-        let sid_header = offset_of!(SID, SubAuthority);
+        let rule = unsafe { crate::windows_acl::sid_ace(dacl, index, ACCESS_ALLOWED_ACE_TYPE) }
+            .context("The partial download ACL contains an unexpected access rule")?;
         ensure!(
-            header.AceType == ACCESS_ALLOWED_ACE_TYPE as u8
-                && header.AceFlags == 0
-                && usize::from(header.AceSize) >= sid_offset + sid_header,
+            rule.flags == 0 && rule.mask == FILE_ALL_ACCESS.0,
             "The partial download ACL contains an unexpected access rule"
         );
-        let sid = PSID(unsafe { raw.cast::<u8>().add(sid_offset).cast() });
-        let mask = unsafe { (*raw.cast::<ACCESS_ALLOWED_ACE>()).Mask };
-        let count = unsafe { *GetSidSubAuthorityCount(sid) };
-        ensure!(
-            usize::from(header.AceSize)
-                == sid_offset + sid_header + usize::from(count) * size_of::<u32>()
-                && unsafe { IsValidSid(sid).as_bool() }
-                && mask == FILE_ALL_ACCESS.0,
-            "The partial download ACL contains an unexpected access rule"
-        );
+        let sid = rule.sid;
         let is_user = unsafe { EqualSid(sid, expected_owner).is_ok() };
         let is_system = unsafe { IsWellKnownSid(sid, WinLocalSystemSid).as_bool() };
         ensure!(

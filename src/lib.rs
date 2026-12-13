@@ -48,6 +48,7 @@ pub mod text_layout;
 pub mod transcript;
 pub mod triage_comparison;
 pub mod wav;
+mod windows_acl;
 pub mod windows_appearance;
 pub mod windows_args;
 mod windows_dirs;

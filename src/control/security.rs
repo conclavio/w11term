@@ -807,17 +807,17 @@ mod tests {
             .unwrap();
             let _sd = LocalMemory(sd.0);
             assert!(!sacl.is_null());
-            let mut ace = std::ptr::null_mut();
-            GetAce(sacl, 0, &mut ace).unwrap();
-            let label = &*ace.cast::<SYSTEM_MANDATORY_LABEL_ACE>();
-            assert_eq!(label.Header.AceType, SYSTEM_MANDATORY_LABEL_ACE_TYPE as u8);
+            let label =
+                crate::windows_acl::sid_ace(sacl, 0, SYSTEM_MANDATORY_LABEL_ACE_TYPE).unwrap();
             assert_eq!(
-                label.Mask,
+                label.mask,
                 SYSTEM_MANDATORY_LABEL_NO_WRITE_UP | SYSTEM_MANDATORY_LABEL_NO_READ_UP
             );
-            let sid = PSID((&label.SidStart as *const u32).cast_mut().cast());
+            let sid = label.sid;
+            let count = *GetSidSubAuthorityCount(sid);
+            assert!(count > 0);
             assert_eq!(
-                *GetSidSubAuthority(sid, u32::from(*GetSidSubAuthorityCount(sid) - 1)),
+                *GetSidSubAuthority(sid, u32::from(count - 1)),
                 security.identity.integrity
             );
         }
