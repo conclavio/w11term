@@ -3,6 +3,7 @@ use std::{
     rc::Weak,
     sync::atomic::{AtomicU64, Ordering},
 };
+use w11term::control::WindowMode;
 use w11term::options::Options;
 use w11term::shortcuts::Chord;
 use w11term::tabs::TabTitle;
@@ -42,6 +43,7 @@ struct WindowEndpoint {
     outgoing: Weak<Transfer>,
     name: Option<TabTitle>,
     summon: Option<Chord>,
+    mode: WindowMode,
     active_group: Option<TabId>,
     tabs: Rc<[command_palette::SearchTab]>,
     panes: Rc<[pane_picker::SearchPane]>,
@@ -90,16 +92,34 @@ fn moved_pane_reply(
     })
 }
 
+#[derive(Clone, Copy, Default)]
+struct WindowChoice<'a> {
+    window: u64,
+    name: Option<&'a TabTitle>,
+    active_title: &'a str,
+    summon: Option<Chord>,
+    mode: WindowMode,
+    minimized: bool,
+}
+
 fn search_windows<'a>(
     query: &str,
     source: u64,
-    windows: impl IntoIterator<Item = (u64, Option<&'a TabTitle>, &'a str, Option<Chord>)>,
+    windows: impl IntoIterator<Item = WindowChoice<'a>>,
 ) -> Vec<command_palette::Row> {
     let Some((filter, query, pattern)) = command_palette::query::Query::within_window(query) else {
         return Vec::new();
     };
     let mut matches = Vec::new();
-    for (window, name, active_title, summon) in windows {
+    for WindowChoice {
+        window,
+        name,
+        active_title,
+        summon,
+        mode,
+        minimized,
+    } in windows
+    {
         if filter.is_some_and(|id| id != window) {
             continue;
         }
@@ -108,11 +128,28 @@ fn search_windows<'a>(
         let folded_name = name.to_lowercase();
         let folded_title = active_title.to_lowercase();
         let shortcut = summon.map_or_else(String::new, String::from);
+        let (layout, height, auto_hide) = match mode {
+            WindowMode::Normal => ("", String::new(), ""),
+            WindowMode::Fullscreen => ("Fullscreen", String::new(), ""),
+            WindowMode::DropDown {
+                height_percent,
+                auto_hide,
+            } => (
+                "Drop-down",
+                format!("{height_percent}%"),
+                if auto_hide { "Auto-hide" } else { "" },
+            ),
+        };
+        let visibility = if minimized { "Minimized" } else { "" };
         let number = window_label(window, None);
         let Some(rank) = pattern.rank_fields([
             (name, &folded_name, true),
             (active_title, &folded_title, true),
             (&shortcut, &shortcut.to_ascii_lowercase(), false),
+            (layout, &layout.to_ascii_lowercase(), false),
+            (&height, &height, false),
+            (auto_hide, &auto_hide.to_ascii_lowercase(), false),
+            (visibility, &visibility.to_ascii_lowercase(), false),
             (&number, &number.to_lowercase(), false),
             (&label, &label.to_lowercase(), false),
         ]) else {
@@ -120,11 +157,23 @@ fn search_windows<'a>(
         };
         let current = window == source;
         let exact_name = !name.is_empty() && folded_name == query;
-        let mut detail = if shortcut.is_empty() {
-            active_title.to_owned()
-        } else {
-            format!("{shortcut} · {active_title}")
-        };
+        let mut detail = String::new();
+        for (field, suffix) in [
+            (shortcut.as_str(), ""),
+            (visibility, ""),
+            (layout, height.as_str()),
+            (auto_hide, ""),
+        ] {
+            if !field.is_empty() {
+                detail.push_str(field);
+                if !suffix.is_empty() {
+                    detail.push(' ');
+                    detail.push_str(suffix);
+                }
+                detail.push_str(" · ");
+            }
+        }
+        detail.push_str(active_title);
         if current {
             detail.push_str(" · Current");
         }
@@ -614,7 +663,8 @@ impl TerminalApp {
                             .application_tab_titles,
                     );
                     let active_group = self.tabs.active_group_id();
-                    self.publish_control_window(&tabs, active_group);
+                    let mode = self.window_mode();
+                    self.publish_control_window(&tabs, active_group, mode);
                     WINDOWS.with_borrow_mut(|windows| {
                         windows.insert(
                             self.registry.window_id(),
@@ -624,6 +674,7 @@ impl TerminalApp {
                                 outgoing: Weak::new(),
                                 name: self.window_name.clone(),
                                 summon: self.keyboard.summon_chord(),
+                                mode,
                                 active_group,
                                 tabs: tabs.into(),
                                 panes: self.pane_search_entries().into(),
@@ -770,10 +821,31 @@ impl TerminalApp {
                         .iter()
                         .find(|tab| Some(tab.group) == endpoint.active_group)
                         .map_or("Terminal", |tab| tab.title.as_str());
-                    (window, endpoint.name.as_ref(), title, endpoint.summon)
+                    WindowChoice {
+                        window,
+                        name: endpoint.name.as_ref(),
+                        active_title: title,
+                        summon: endpoint.summon,
+                        mode: endpoint.mode,
+                        minimized: unsafe { IsIconic(endpoint.hwnd) }.as_bool(),
+                    }
                 });
             search_windows(query, self.registry.window_id(), choices)
         })
+    }
+
+    fn window_mode(&self) -> WindowMode {
+        let windows = self.windows.borrow();
+        if windows.fullscreen() {
+            WindowMode::Fullscreen
+        } else if windows.drop_down() {
+            WindowMode::DropDown {
+                height_percent: windows.drop_down_height().percent(),
+                auto_hide: windows.auto_hide.enabled(),
+            }
+        } else {
+            WindowMode::Normal
+        }
     }
 
     pub(super) fn publish_tab_search_entries(&self, follow_titles: bool) {
@@ -781,16 +853,19 @@ impl TerminalApp {
         let entries = self.tab_search_entries(follow_titles);
         let active_group = self.tabs.active_group_id();
         let summon = self.keyboard.summon_chord();
+        let mode = self.window_mode();
         let Some(subscribers) = WINDOWS.with_borrow_mut(|windows| {
             let endpoint = windows.get_mut(&source)?;
             if endpoint.tabs.as_ref() == entries
                 && endpoint.active_group == active_group
                 && endpoint.summon == summon
+                && endpoint.mode == mode
             {
                 return None;
             }
-            self.publish_control_window(&entries, active_group);
+            self.publish_control_window(&entries, active_group, mode);
             endpoint.summon = summon;
+            endpoint.mode = mode;
             endpoint.tabs = entries.into();
             endpoint.active_group = active_group;
             Some(search_subscribers(windows, source, SearchScope::Tabs))
@@ -894,6 +969,7 @@ impl TerminalApp {
         &self,
         tabs: &[command_palette::SearchTab],
         active_group: Option<TabId>,
+        mode: WindowMode,
     ) {
         let selected = tabs.iter().find(|tab| Some(tab.group) == active_group);
         self.registry.set_window_details(
@@ -901,6 +977,7 @@ impl TerminalApp {
             selected.map(|tab| tab.title.as_str()),
             tabs.len(),
             self.keyboard.summon_chord(),
+            mode,
         );
     }
 
@@ -931,7 +1008,7 @@ impl TerminalApp {
         WINDOWS.with_borrow_mut(|windows| {
             if let Some(endpoint) = windows.get_mut(&self.registry.window_id()) {
                 endpoint.name = name;
-                self.publish_control_window(&endpoint.tabs, endpoint.active_group);
+                self.publish_control_window(&endpoint.tabs, endpoint.active_group, endpoint.mode);
             }
         });
         windows_changed();
@@ -2090,6 +2167,18 @@ mod tests {
         assert!(!activate_on_ready(true, false, None, Some(other)));
     }
 
+    fn choice<'a>(
+        (window, name, active_title, summon): (u64, Option<&'a TabTitle>, &'a str, Option<Chord>),
+    ) -> WindowChoice<'a> {
+        WindowChoice {
+            window,
+            name,
+            active_title,
+            summon,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn window_picker_combines_names_and_active_titles_and_keeps_window_ids_exact() {
         use command_palette::CommandId;
@@ -2099,7 +2188,8 @@ mod tests {
             (1, Some(&name), "Local console", None),
             (2, Some(&name), "Build logs", None),
             (12, None, "Build logs", None),
-        ];
+        ]
+        .map(choice);
         let rows = search_windows("fleet BUILD", 1, windows);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, CommandId::FocusWindow(2));
@@ -2135,7 +2225,7 @@ mod tests {
         let rows = search_windows(
             "blg",
             1,
-            [(2, None, "Build logs", None), (12, None, "Old blg", None)],
+            [(2, None, "Build logs", None), (12, None, "Old blg", None)].map(choice),
         );
         assert_eq!(rows[0].id, CommandId::FocusWindow(12));
         assert_eq!(rows[1].id, CommandId::FocusWindow(2));
@@ -2149,7 +2239,8 @@ mod tests {
             (1, Some(&name), "SSH", Some("Ctrl+Alt+F8".parse().unwrap())),
             (2, Some(&name), "SSH", Some("Ctrl+Alt+F9".parse().unwrap())),
             (3, None, "SSH", None),
-        ];
+        ]
+        .map(choice);
         let rows = search_windows("^production$ ^ctrl+alt+f8$ ^ssh$", 1, windows);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, CommandId::FocusWindow(1));
@@ -2160,6 +2251,45 @@ mod tests {
         assert_eq!(rows[0].chord, "Ctrl+Alt+F9 · SSH");
         assert!(search_windows("window 3 f9", 1, windows).is_empty());
         assert_eq!(search_windows("!ctrl+alt", 1, windows).len(), 1);
+    }
+
+    #[test]
+    fn find_minimized_windows_by_mode_height_and_auto_hide() {
+        let windows = [
+            WindowChoice {
+                window: 1,
+                active_title: "SSH",
+                ..Default::default()
+            },
+            WindowChoice {
+                window: 2,
+                active_title: "SSH",
+                mode: WindowMode::Fullscreen,
+                ..Default::default()
+            },
+            WindowChoice {
+                window: 3,
+                active_title: "SSH",
+                mode: WindowMode::DropDown {
+                    height_percent: 37,
+                    auto_hide: true,
+                },
+                minimized: true,
+                ..Default::default()
+            },
+        ];
+        let rows = search_windows("^minimized$ ^drop-down$ ^37%$ ^auto-hide$ ssh", 1, windows);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].chord, "Minimized · Drop-down 37% · Auto-hide · SSH");
+        assert_eq!(
+            search_windows("fullscreen !minimized", 1, windows)[0].label,
+            "Window 2"
+        );
+        assert_eq!(
+            search_windows("!minimized !fullscreen", 1, windows).len(),
+            1
+        );
+        assert!(search_windows("fullscreen 37%", 1, windows).is_empty());
     }
 
     #[test]

@@ -6,6 +6,19 @@ use windows::core::w;
 pub type WindowId = u64;
 const LEGACY_WINDOW: WindowId = 1;
 
+/// The layout currently applied to the window, independent of minimization.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum WindowMode {
+    #[default]
+    Normal,
+    Fullscreen,
+    DropDown {
+        height_percent: u8,
+        auto_hide: bool,
+    },
+}
+
 #[derive(Default)]
 struct Window {
     workspace: Option<String>,
@@ -19,6 +32,7 @@ struct WindowDetails {
     name: Option<String>,
     active_tab_title: Option<String>,
     summon_shortcut: Option<crate::shortcuts::Chord>,
+    mode: WindowMode,
     tab_count: usize,
 }
 
@@ -29,6 +43,9 @@ struct WindowListing<'a> {
     active_tab_title: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     summon_shortcut: Option<crate::shortcuts::Chord>,
+    #[serde(flatten)]
+    mode: WindowMode,
+    minimized: bool,
     tab_count: usize,
     pane_count: usize,
     active: bool,
@@ -262,12 +279,14 @@ impl Registry {
         active_tab_title: Option<&str>,
         tab_count: usize,
         summon_shortcut: Option<crate::shortcuts::Chord>,
+        mode: WindowMode,
     ) {
         if let Some(window) = self.state.lock().unwrap().windows.get_mut(&self.id) {
             window.details = Some(WindowDetails {
                 name: name.map(str::to_owned),
                 active_tab_title: active_tab_title.map(str::to_owned),
                 summon_shortcut,
+                mode,
                 tab_count,
             });
         }
@@ -483,6 +502,10 @@ impl Registry {
                     name: details.name.as_deref(),
                     active_tab_title: details.active_tab_title.as_deref(),
                     summon_shortcut: details.summon_shortcut,
+                    mode: details.mode,
+                    // The shell can minimize the window without changing the tab snapshot.
+                    minimized: window.hwnd != 0
+                        && unsafe { IsIconic(HWND(window.hwnd as _)) }.as_bool(),
                     tab_count: details.tab_count,
                     pane_count: pane_counts.get(id).copied().unwrap_or(0),
                     active: active == Some(id),
@@ -895,8 +918,12 @@ mod tests {
             Some("Terminal"),
             2,
             Some("Ctrl+Alt+F8".parse().unwrap()),
+            WindowMode::DropDown {
+                height_percent: 37,
+                auto_hide: true,
+            },
         );
-        two.set_window_details(None, Some("Settings"), 1, None);
+        two.set_window_details(None, Some("Settings"), 1, None, WindowMode::Normal);
         one.replace([pane(11), pane(12)]);
         two.activate();
 
@@ -904,10 +931,18 @@ mod tests {
         assert_eq!(
             list,
             json!({"windows":[
-                {"window_id":1,"name":"Operations","active_tab_title":"Terminal","summon_shortcut":"Ctrl+Alt+F8","tab_count":2,"pane_count":2,"active":false},
-                {"window_id":2,"name":null,"active_tab_title":"Settings","tab_count":1,"pane_count":0,"active":true},
+                {"window_id":1,"name":"Operations","active_tab_title":"Terminal","summon_shortcut":"Ctrl+Alt+F8","tab_count":2,"pane_count":2,"active":false,
+                 "mode":"drop_down","height_percent":37,"auto_hide":true,"minimized":false},
+                {"window_id":2,"name":null,"active_tab_title":"Settings","tab_count":1,"pane_count":0,"active":true,
+                 "mode":"normal","minimized":false},
             ]})
         );
+        one.set_window_details(None, Some("Terminal"), 2, None, WindowMode::Fullscreen);
+        let list = one.execute(Request::ListWindows, capture()).await.unwrap();
+        let entry = &list["windows"][0];
+        assert_eq!(entry["mode"], "fullscreen");
+        assert!(entry.get("height_percent").is_none());
+        assert!(entry.get("auto_hide").is_none());
         two.unregister().unwrap();
         let list = starting
             .execute(Request::ListWindows, capture())

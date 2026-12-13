@@ -44,9 +44,27 @@ try {
     Wait-Docked 60
     $owner = (Control @('list-windows')).windows | Where-Object name -eq 'Operations'
     if ($owner.summon_shortcut -cne 'Ctrl+Alt+Shift+F21') { throw 'Missing launch shortcut' }
+    if ($owner.mode -cne 'drop_down' -or $owner.height_percent -ne 60 -or
+        $owner.auto_hide -ne $false -or $owner.minimized -ne $false) { throw 'Incorrect initial drop-down details' }
+
+    Run-Palette ('Find window' + [char]0x2026)
+    $search = Wait-PickerEditor 'Search windows' 'search by drop-down height'
+    $value = $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $value.SetValue('^drop-down$ ^50%$')
+    $null = Wait-Until 'exclude the wrong height' { Find-Element 'No matching windows' }
+    $value.SetValue('^operations$ ^drop-down$ ^60%$ !minimized')
+    $dot = ' ' + [char]0xb7 + ' '
+    $row = "Window $($owner.window_id)$($dot)Operations    Ctrl+Alt+Shift+F21$($dot)Drop-down 60%$dot$($owner.active_tab_title)$($dot)Current"
+    $null = Wait-Until 'find the launch window by layout' { Find-Element $row $button -Visible }
+    Press-Key 27
+    $null = Wait-Until 'return from window search' { !(Find-Element 'Search windows') }
 
     $null = [FixtureMessages]::ShowWindowAsync($window, 7)
     $null = Wait-Until 'minimized drop-down' { [FixtureMessages]::IsIconic($window) }
+    $hidden = (Control @('list-windows')).windows | Where-Object name -eq 'Operations'
+    if (!$hidden.minimized -or $hidden.mode -cne 'drop_down' -or $hidden.height_percent -ne 60) {
+        throw 'Minimizing lost the drop-down layout'
+    }
     if (![FixtureMessages]::PostMessage($window, 0x0312, [UIntPtr]::new([uint32]0x57a0), [IntPtr]0x840007)) {
         throw 'Could not post the summon message'
     }
@@ -54,6 +72,11 @@ try {
     Wait-Docked 60
     Press-Key 0x7a
     Wait-Docked 100
+    $null = Wait-Until 'fullscreen replaces drop-down details' {
+        (Control @('list-windows')).windows | Where-Object {
+            $_.mode -eq 'fullscreen' -and !$_.minimized -and !$_.PSObject.Properties['height_percent']
+        }
+    }
     Press-Key 0x7a
     Wait-Docked 60
     if ([IO.File]::ReadAllText($placements) -cne $saved) { throw 'Launch replaced the saved profile size' }
@@ -71,6 +94,8 @@ try {
     Wait-Docked 60
     $child = Control @('open','--new-window','--profile','Palette PowerShell')
     Wait-Text $child.pane 'PS '
+    $normal = (Control @('list-windows')).windows | Where-Object mode -eq 'normal'
+    if (!$normal -or $normal.PSObject.Properties['height_percent']) { throw 'Sibling inherited the layout' }
     $null = Control @('resize','--pane',"$($child.pane)",'--cols','81','--rows','23')
     Wait-Docked 60
     Wait-Text $pane 'ready'

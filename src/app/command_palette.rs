@@ -2416,7 +2416,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::Windows => (
             "Window search syntax",
             [
-                "Search by name, tab title or shortcut. Try prdflt for Production Fleet or Ctrl+Alt+F8.",
+                "Find names, titles, shortcuts or layouts. Try Ctrl+Alt+F8, minimized, drop-down 60% or fullscreen.",
                 "'fleet matches a literal substring. 'build' matches a whole word.",
                 r"^production matches the start of a name. ^window\ 2$ matches the window number.",
                 "!logs excludes a term. fleet | admin matches either term.",

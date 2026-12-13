@@ -40,6 +40,8 @@ try {
         Focus-Fixture $window
         Focus-Fixture $other
         $null = Wait-Until 'auto-hidden terminal' { [FixtureMessages]::IsIconic($window) }
+        $listed = (Control @('list-windows')).windows | Where-Object mode -eq 'drop_down'
+        if (!$listed.minimized -or !$listed.auto_hide) { throw 'Missing auto-hidden window in the control listing' }
         if ([FixtureMessages]::GetForegroundWindow() -ne $other) { throw 'Minimizing stole focus' }
 
         if (![FixtureMessages]::PostMessage($window, 0x0312, [UIntPtr]::new([uint32]0x57a0), [IntPtr]0x810007)) {
@@ -48,6 +50,11 @@ try {
         $null = Wait-Until 'summoned terminal' { ![FixtureMessages]::IsIconic($window) }
         Focus-Fixture $window
         Run-Palette 'Disable drop-down auto-hide'
+        $null = Wait-Until 'listing reflects the new auto-hide preference' {
+            (Control @('list-windows')).windows | Where-Object {
+                $_.mode -eq 'drop_down' -and $_.auto_hide -eq $false -and !$_.minimized
+            }
+        }
         Assert-StaysOpen
         Run-Palette 'Enable drop-down auto-hide'
         Press-Key 0x7a
