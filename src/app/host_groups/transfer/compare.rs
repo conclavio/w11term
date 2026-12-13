@@ -1,14 +1,15 @@
 use super::*;
+mod capture;
 mod results_filter;
+use capture::{Mode, Reader, Snapshot, read_group};
 use results_filter::Show;
 use std::collections::BTreeMap;
-use tokio::{sync::mpsc, task::JoinSet};
 use w11term::{
     diagnostic_text::{approval_text, approval_text_preview},
-    sftp::{Job, Operation, TransferCancel, validate_group_upload_path},
+    sftp::{TransferCancel, validate_group_upload_path},
 };
 
-// Up to 16 MiB per check before deduplication. Keep only the first and latest
+// Up to 16 MiB of text per check before deduplication. Keep only the first and latest
 // completed checks. A new check can be cancelled without losing either one.
 const HOST_LIMIT: usize = 64;
 
@@ -27,7 +28,8 @@ fn valid_path(path: &str) -> bool {
 
 pub enum Action {
     Path(String),
-    Read(String),
+    Mode(Mode),
+    Read(String, Mode),
     Select { side: usize, row: usize },
     Inspect([usize; 2]),
     InspectChange(usize),
@@ -40,6 +42,7 @@ pub enum Action {
 pub(super) struct PageState {
     hosts: Vec<Offer>,
     path: String,
+    mode: Mode,
     reading: Option<InFlight>,
     report: Option<Report>,
     notice: Option<String>,
@@ -54,14 +57,14 @@ impl Drop for InFlight {
 }
 
 pub struct Report {
-    versions: Vec<Arc<str>>,
+    versions: Vec<Snapshot>,
     rows: Vec<Result<usize, String>>,
     pair: Option<[usize; 2]>,
     history: Option<History>,
     show: Show,
 }
 
-type Baseline = Arc<[Option<Arc<str>>]>;
+type Baseline = Arc<[Option<Snapshot>]>;
 
 struct History {
     first: Baseline,
@@ -90,16 +93,16 @@ impl Change {
 }
 
 impl Report {
-    fn from_reads(reads: Vec<Result<Arc<str>, String>>) -> Self {
+    fn from_reads(reads: Vec<Result<Snapshot, String>>) -> Self {
         // Use the reviewed order, even when the last host answers first.
         let mut indices = BTreeMap::new();
         let mut versions = Vec::new();
         let rows: Vec<_> = reads
             .into_iter()
             .map(|read| {
-                read.map(|text| {
-                    *indices.entry(Arc::clone(&text)).or_insert_with(|| {
-                        versions.push(text);
+                read.map(|snapshot| {
+                    *indices.entry(snapshot.clone()).or_insert_with(|| {
+                        versions.push(snapshot);
                         versions.len() - 1
                     })
                 })
@@ -119,7 +122,7 @@ impl Report {
         }
     }
 
-    fn snapshot(&self, row: usize) -> Option<&Arc<str>> {
+    fn snapshot(&self, row: usize) -> Option<&Snapshot> {
         self.versions.get(*self.rows.get(row)?.as_ref().ok()?)
     }
 
@@ -158,11 +161,11 @@ impl Report {
         Some([
             (
                 format!("First check · {label}"),
-                history.first[row].clone()?,
+                history.first[row].as_ref()?.text()?,
             ),
             (
                 format!("Latest check · {label}"),
-                self.snapshot(row)?.clone(),
+                self.snapshot(row)?.text()?,
             ),
         ])
     }
@@ -222,6 +225,9 @@ impl Report {
                         })),
                 ))
         };
+        if self.snapshot(pair[0]).and_then(Snapshot::digest).is_some() {
+            return selector(0, "Reference host");
+        }
         Grid::new()
             .column_spacing(8.0)
             .columns([GridLength::STAR, GridLength::STAR, GridLength::Auto])
@@ -266,6 +272,7 @@ impl PageState {
     pub(super) fn view(&self, id: TabId, revision: u64, ctx: &ViewContext<TerminalApp>) -> View {
         let send = move |action| message(id, revision, action);
         let path = self.path.clone();
+        let mode = self.mode;
         let count = self
             .hosts
             .iter()
@@ -279,20 +286,30 @@ impl PageState {
             None if !path.is_empty() && !valid_path(&path) => {
                 context_label("Enter an absolute path with a filename, such as /etc/hosts.")
             }
-            None => context_label(
-                "Read one UTF-8 file up to 256 KiB per host over SFTP. Line endings count. No files are saved.",
-            ),
+            None => context_label(mode.description(count)),
             Some(report) => report.summary_view(id, revision, ctx),
         };
         let editor: View = if review {
-            TextBox::new()
+            let path_field = TextBox::new()
                 .automation_name("Remote file path")
                 .placeholder_text("/etc/hosts")
                 .text(&path)
-                .on_text_changed(ctx.callback(move |text| send(Action::Path(text))))
-                .into()
+                .on_text_changed(ctx.callback(move |text| send(Action::Path(text))));
+            StackPanel::new().spacing(4.0).children((
+                path_field,
+                CheckBox::new()
+                    .is_checked(mode == Mode::Sha256)
+                    .on_is_checked_changed(ctx.callback(move |on| {
+                        send(Action::Mode(if on { Mode::Sha256 } else { Mode::Text }))
+                    }))
+                    .content("Compare by SHA-256"),
+            ))
         } else {
-            context_label(approval_text(&path))
+            let label = approval_text(&path);
+            context_label(match mode {
+                Mode::Text => label,
+                Mode::Sha256 => format!("SHA-256 · {label}"),
+            })
         };
         let selectors = report.map_or_else(View::empty, |report| {
             report.selectors(&self.hosts, send, ctx)
@@ -309,7 +326,7 @@ impl PageState {
                         Ok(version) => format!(
                             "Version {} · {name} · {} bytes",
                             version + 1,
-                            report.versions[*version].len()
+                            report.versions[*version].bytes()
                         ),
                         Err(error) => format!("Unavailable · {name} · {error}"),
                     },
@@ -322,7 +339,25 @@ impl PageState {
                 if let Some(change) = change {
                     label.push_str(change.caption());
                 }
-                let row = if change == Some(Change::Changed) {
+                let row = if let Some(report) = report
+                    && let Some(digest) = report.snapshot(index).and_then(Snapshot::digest)
+                {
+                    let mut details = format!("{label}\nSHA-256  {digest}");
+                    if change == Some(Change::Changed)
+                        && let Some(first) = report
+                            .history
+                            .as_ref()
+                            .and_then(|history| history.first[index].as_ref())
+                        && let Some(before) = first.digest()
+                    {
+                        details.push_str(&format!("\nFirst check  {before}"));
+                    }
+                    TextBlock::new()
+                        .text(details)
+                        .is_text_selection_enabled(true)
+                        .text_wrapping(TextWrapping::Wrap)
+                        .into()
+                } else if change == Some(Change::Changed) {
                     Grid::new()
                         .columns([GridLength::STAR, GridLength::Auto])
                         .column_spacing(8.0)
@@ -366,7 +401,9 @@ impl PageState {
                                     .style(ButtonStyle::Accent)
                                     .is_enabled(valid_path(&path))
                                     .on_click(
-                                        ctx.callback(move |_| send(Action::Read(path.clone()))),
+                                        ctx.callback(move |_| {
+                                            send(Action::Read(path.clone(), mode))
+                                        }),
                                     )
                                     .content(if review {
                                         format!("Compare on {count} hosts")
@@ -407,6 +444,7 @@ impl TerminalApp {
             page.transfer.view = Some(Current::Compare(PageState {
                 hosts,
                 path: String::new(),
+                mode: Mode::Text,
                 reading: None,
                 report: None,
                 notice: None,
@@ -435,6 +473,10 @@ impl TerminalApp {
         }
         match action {
             Action::Back => page.transfer.view = None,
+            Action::Mode(mode) if view.reading.is_none() && view.report.is_none() => {
+                view.mode = mode;
+                view.notice = None;
+            }
             Action::Path(path) if view.reading.is_none() && view.report.is_none() => {
                 view.path = path;
                 view.notice = None;
@@ -488,22 +530,25 @@ impl TerminalApp {
                 {
                     let snapshots = pair.map(|row| {
                         let name = &view.hosts[row].name;
-                        let version = *report.rows[row]
-                            .as_ref()
-                            .expect("only readable hosts are selectable");
+                        let version = *report.rows[row].as_ref().ok()?;
                         let label = format!(
                             "Version {} · {} · {}",
                             version + 1,
                             approval_text(name),
                             approval_text(&view.path)
                         );
-                        (label, Arc::clone(&report.versions[version]))
+                        Some((label, report.snapshot(row)?.text()?))
                     });
-                    self.inspect_group_snapshots(snapshots, ctx);
+                    if let [Some(before), Some(after)] = snapshots {
+                        self.inspect_group_snapshots([before, after], ctx);
+                    }
                 }
             }
-            Action::Read(path)
-                if view.reading.is_none() && view.path == path && valid_path(&path) =>
+            Action::Read(path, mode)
+                if view.reading.is_none()
+                    && view.mode == mode
+                    && view.path == path
+                    && valid_path(&path) =>
             {
                 let hosts = view.hosts.clone();
                 let cancel = TransferCancel::default();
@@ -540,7 +585,7 @@ impl TerminalApp {
                         if stop.is_cancelled() {
                             cancel.cancel();
                         }
-                        let result = read_group(readers, path, cancel)
+                        let result = read_group(readers, path, mode, cancel)
                             .map(|report| report.compare_to_first(first));
                         message(id, revision, Action::Finished(result))
                     },
@@ -550,81 +595,6 @@ impl TerminalApp {
             _ => {}
         }
     }
-}
-
-struct Reader {
-    generation: u64,
-    input: mpsc::UnboundedSender<Command>,
-}
-
-impl Reader {
-    async fn read(self, path: String, cancel: TransferCancel) -> Result<Arc<str>, String> {
-        if cancel.is_cancelled() {
-            return Err("Cancelled".into());
-        }
-        let (reply, receive) = oneshot::channel();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-        let job = Job {
-            expected_generation: Some(self.generation),
-            operation: Operation::PreviewText { path },
-            deadline,
-            reply,
-            progress: None,
-            cancel: Some(cancel),
-        };
-        self.input
-            .send(Command::Sftp(job))
-            .map_err(|_| "SSH pane closed")?;
-        let mut reply = tokio::time::timeout_at(deadline, receive)
-            .await
-            .map_err(|_| "Read timed out")?
-            .map_err(|_| "SSH connection closed")?
-            .map_err(|error| approval_text_preview(&error, 240))?;
-        match reply["text"].take() {
-            serde_json::Value::String(text) => Ok(text.into()),
-            _ => Err("No text returned".into()),
-        }
-    }
-}
-
-fn read_group(
-    readers: Vec<Result<Reader, &'static str>>,
-    path: String,
-    cancel: TransferCancel,
-) -> Result<Report, String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .map_err(|_| "Could not start file comparison.")?;
-    runtime.block_on(async {
-        let mut active = JoinSet::new();
-        let mut reads = vec![Err("Read interrupted".to_owned()); readers.len()];
-        let mut pending = readers.into_iter().enumerate();
-        loop {
-            while active.len() < run::PARALLEL_HOSTS
-                && let Some((index, reader)) = pending.next()
-            {
-                if cancel.is_cancelled() {
-                    return Err("Cancelled".into());
-                }
-                match reader {
-                    Err(reason) => reads[index] = Err(reason.to_owned()),
-                    Ok(reader) => {
-                        let path = path.clone();
-                        let cancel = cancel.clone();
-                        active.spawn(async move { (index, reader.read(path, cancel).await) });
-                    }
-                }
-            }
-            let Some(result) = active.join_next().await else {
-                break;
-            };
-            if let Ok((index, read)) = result {
-                reads[index] = read;
-            }
-        }
-        Ok(Report::from_reads(reads))
-    })
 }
 
 #[cfg(test)]
@@ -649,7 +619,7 @@ mod tests {
             Report::from_reads(
                 files
                     .into_iter()
-                    .map(|file| file.map(Arc::from).ok_or_else(|| "missing".into()))
+                    .map(|file| file.map(Snapshot::from).ok_or_else(|| "missing".into()))
                     .collect(),
             )
         };
@@ -710,7 +680,7 @@ mod tests {
 
     #[test]
     fn incomplete_results_never_claim_every_host_matches() {
-        let file = Ok(Arc::from("same"));
+        let file = Ok(Snapshot::from("same"));
         let missing = Err("Missing".to_owned());
         assert_eq!(
             Report::from_reads(vec![missing.clone(), file.clone(), file.clone()]).summary(),

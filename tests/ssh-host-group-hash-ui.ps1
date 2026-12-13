@@ -1,0 +1,99 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_DATA_DIR = Join-Path $State 'data'
+$env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$profiles = Join-Path $State 'profiles.json'
+$config = (Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json).profiles
+$dot = ' ' + [char]0xb7 + ' '
+$ellipsis = [char]0x2026
+$button = [System.Windows.Automation.ControlType]::Button
+$edit = [System.Windows.Automation.ControlType]::Edit
+
+function Click([string]$Name) {
+    Invoke-Button (Wait-Until "enabled '$Name'" {
+        $item = Find-Element $Name $button
+        if ($item -and $item.Current.IsEnabled) { $item }
+    })
+}
+function Set-Field([string]$Name, [string]$Text) {
+    $value = Wait-Until "editable '$Name'" {
+        $item = Find-Element $Name $edit
+        $provider = $null
+        if ($item -and $item.TryGetCurrentPattern(
+                [System.Windows.Automation.ValuePattern]::Pattern, [ref]$provider)) { $provider }
+    }
+    $value.SetValue($Text)
+}
+
+$east = [IO.File]::ReadAllText((Join-Path $State 'East'))
+$west = [IO.File]::ReadAllText((Join-Path $State 'West'))
+function Get-FixtureDigest([string]$Path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($Path))).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+$stable = Get-FixtureDigest $east
+$other = Get-FixtureDigest $west
+$launch = @('--profiles',('"' + $profiles + '"'),'--profile','East','--tab','West',
+    '--tab','North','--tab','Missing','--tab','Oversized','--cols','120','--rows','38')
+$app = Start-Process -FilePath $Gui -ArgumentList $launch -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $sessions = @((Control @('list')).sessions)
+    $targets = @{}
+    foreach ($session in $sessions) {
+        $name = $session.label
+        $port = $config.$name.port
+        $targets[$name] = "$name$($dot)test@127.0.0.1:$port$($dot)Pane $($session.id)"
+        $null = Control @('wait-for-text','--pane',"$($session.id)",'--timeout','15','ready')
+    }
+    Run-Palette 'SSH host group'
+    Click 'Select shown'
+    foreach ($target in $targets.Values) { $null = Wait-CheckBox $target On }
+    Invoke-NativeMenuAction 'Roster actions' "Compare file$ellipsis"
+    Set-Field 'Remote file path' '/build.bin'
+    (Wait-CheckBox 'Compare by SHA-256' Off).Toggle()
+    $null = Wait-CheckBox 'Compare by SHA-256' On
+    $null = Wait-Until 'review the maximum transfer before reading' {
+        Find-Element 'Stream up to 64 MiB per host over SFTP (320 MiB total). Only file sizes and SHA-256 digests are kept.'
+    }
+    Click 'Compare on 5 hosts'
+    $null = Wait-Until 'group equal-length binaries by all bytes' {
+        $labels = (Get-NativeTextLabels) -join ' | '
+        (Find-Element "2 versions across 3 files$($dot)2 unavailable") -and
+        $labels.Contains("Version 1$dot$($targets['East'])$($dot)300000 bytes") -and
+        $labels.Contains("Version 2$dot$($targets['West'])$($dot)300000 bytes") -and
+        $labels.Contains("Version 1$dot$($targets['North'])$($dot)300000 bytes") -and
+        $labels.Contains("SHA-256  $stable") -and $labels.Contains("SHA-256  $other") -and
+        $labels.Contains("Unavailable$dot$($targets['Missing'])") -and
+        $labels.Contains('SHA-256 byte limit') -and !(Find-Element 'View differences' $button)
+    }
+    Invoke-NativeMenuAction 'Show comparison results' 'Different from reference (1)'
+    $null = Wait-Until 'one outlying binary' {
+        $labels = (Get-NativeTextLabels) -join ' | '
+        $labels.Contains("SHA-256  $other") -and !$labels.Contains("SHA-256  $stable")
+    }
+    [IO.File]::Copy($east, $west, $true)
+    Click 'Compare again'
+    $null = Wait-Until 'same SHA-256 with a distinct original digest on West' {
+        $labels = (Get-NativeTextLabels) -join ' | '
+        (Find-Element "3 readable files match$($dot)2 unavailable") -and
+        $labels.Contains("Version 1$dot$($targets['West'])$($dot)300000 bytes$($dot)Changed since first check") -and
+        $labels.Contains("First check  $other") -and $labels.Contains("SHA-256  $stable") -and
+        !(Find-Element "View change on $($targets['West'])" $button)
+    }
+    Click 'Back to host group'
+} catch {
+    $message = $_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace
+    try { $message += [Environment]::NewLine + ((Get-NativeTextLabels) -join ' | ') } catch {}
+    throw $message
+} finally {
+    Close-FixtureApp $app
+}

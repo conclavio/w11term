@@ -4471,6 +4471,66 @@ async fn native_ssh_host_group_uploads_to_reviewed_connections() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "streams SHA-256 from multiple native SSH panes without shell input"]
+async fn native_ssh_host_group_compares_binary_versions() {
+    let state = tempfile::tempdir().unwrap();
+    let mut profiles = serde_json::Map::new();
+    let mut peers = Vec::new();
+    for name in ["East", "West", "North", "Missing", "Oversized"] {
+        let (Source::Ssh(ssh), root, _, server) = fixture_server(false).await else {
+            unreachable!()
+        };
+        let file = root.path().join("build.bin");
+        match name {
+            "Missing" => {}
+            "Oversized" => fs::File::create(&file)
+                .unwrap()
+                .set_len(64 * 1024 * 1024 + 1)
+                .unwrap(),
+            _ => {
+                let mut payload = vec![0u8; 300_000];
+                payload[299_999] = if name == "West" { 254 } else { 255 };
+                fs::write(&file, payload).unwrap();
+            }
+        }
+        for trace in ["keyboard-input.bin", "transfer-trace"] {
+            fs::write(root.path().join(trace), []).unwrap();
+        }
+        fs::write(state.path().join(name), file.to_str().unwrap()).unwrap();
+        profiles.insert(name.into(), serde_json::to_value(ssh).unwrap());
+        peers.push((name, root, server));
+    }
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": profiles})).unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-host-group-hash-ui.ps1", state.path());
+    for (name, root, server) in peers {
+        let trace = fs::read_to_string(root.path().join("transfer-trace")).unwrap();
+        let reads = if matches!(name, "Missing" | "Oversized") {
+            0
+        } else {
+            2
+        };
+        assert_eq!(
+            trace.matches("OPEN /build.bin").count(),
+            reads,
+            "{name}: {trace}"
+        );
+        assert_eq!(trace.matches("CLOSE").count(), reads, "{name}: {trace}");
+        assert!(!trace.contains("WRITE"), "{name}: {trace}");
+        assert!(
+            fs::read(root.path().join("keyboard-input.bin"))
+                .unwrap()
+                .is_empty(),
+            "{name}"
+        );
+        server.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "compares snapshots across a filtered roster of native SSH panes"]
 async fn native_ssh_host_group_compares_checked_text_snapshots() {
     let state = tempfile::tempdir().unwrap();
