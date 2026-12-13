@@ -2,7 +2,7 @@ use super::*;
 use clipboard_paste::Origin;
 use w11term::{
     diagnostic_text::{approval_text_preview, path_preview},
-    sftp::ComparisonArchive,
+    sftp::{ComparisonArchive, TransferCancel, local_preview_text},
     terminal,
 };
 
@@ -15,6 +15,7 @@ pub enum Side {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Operation {
     Use,
+    UseFile,
     Compare,
     UseSelection,
     CompareSelection,
@@ -25,6 +26,7 @@ impl Operation {
     pub(super) fn identity(self) -> &'static str {
         match self {
             Self::Use => "use_pane_text_reference",
+            Self::UseFile => "use_file_as_pane_text_reference",
             Self::Compare => "compare_pane_text",
             Self::UseSelection => "use_selection_as_pane_text_reference",
             Self::CompareSelection => "compare_selected_pane_text",
@@ -51,6 +53,23 @@ pub struct Capture {
     text: String,
 }
 
+impl Capture {
+    fn from_file(path: &std::path::Path) -> anyhow::Result<Self> {
+        let text = local_preview_text(path, &TransferCancel::default())?;
+        anyhow::ensure!(
+            !text.trim().is_empty(),
+            "The file contains no visible text."
+        );
+        // The reference and its exported label need neither the parent path
+        // nor an open handle after the user has selected the file.
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        Ok(Self {
+            label: format!("File · {}", approval_text_preview(&name, 120)),
+            text,
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     reference: Option<Arc<Capture>>,
@@ -64,7 +83,7 @@ impl State {
         origin: Option<Origin>,
         available: bool,
         selected: bool,
-    ) -> [(Request, &'static str, bool); 5] {
+    ) -> [(Request, &'static str, bool); 6] {
         let ready = available && origin.is_some() && !self.pending;
         [
             (Operation::Use, "Use visible pane text as reference", ready),
@@ -87,6 +106,11 @@ impl State {
                 Operation::CompareSelection,
                 "Compare selection with pane text reference",
                 ready && selected && self.reference.is_some(),
+            ),
+            (
+                Operation::UseFile,
+                "Use local file as pane text reference…",
+                ready,
             ),
         ]
         .map(|(operation, label, enabled)| {
@@ -179,7 +203,7 @@ impl State {
     pub(super) fn finish(
         &mut self,
         revision: u64,
-        capture: Result<Capture, String>,
+        capture: Result<Option<Capture>, String>,
     ) -> Option<String> {
         if revision != self.revision || !self.pending {
             return None;
@@ -187,7 +211,8 @@ impl State {
         self.pending = false;
         self.revision += 1;
         Some(match capture {
-            Ok(capture) => self.replace(capture),
+            Ok(Some(capture)) => self.replace(capture),
+            Ok(None) => return None,
             Err(error) => format!("Could not set pane text reference. {error}"),
         })
     }
@@ -214,6 +239,30 @@ impl Input {
 }
 
 impl TerminalApp {
+    fn choose_pane_reference_file(&mut self, ctx: &ComponentContext<Self>) {
+        let Some(window) = crate::input::window() else {
+            self.export.status = Some("The window is unavailable.".into());
+            return;
+        };
+        let owner = window.0 as usize;
+        let revision = self.pane_text.begin();
+        self.export.status = None;
+        ctx.spawn_background_with_rejection(
+            move |stop| {
+                let result = file_picker::pick(owner, file_picker::Purpose::CompareLocalFile)
+                    .and_then(|picked| {
+                        picked
+                            .filter(|_| !stop.is_cancelled())
+                            .map(|file| Capture::from_file(&file.path))
+                            .transpose()
+                    })
+                    .map_err(|error| format!("{error:#}"));
+                Message::PaneTextCaptured(revision, result)
+            },
+            Message::PaneTextCaptured(revision, Err("The file picker is unavailable.".into())),
+        );
+    }
+
     pub(super) fn compare_pane_text_action(
         &mut self,
         request: Request,
@@ -250,6 +299,9 @@ impl TerminalApp {
             || tab.browsing_sessions()
         {
             return;
+        }
+        if request.operation == Operation::UseFile {
+            return self.choose_pane_reference_file(ctx);
         }
         let name = app_tab
             .pane_name()
@@ -297,7 +349,7 @@ impl TerminalApp {
             Operation::Use | Operation::UseSelection => {
                 let revision = self.pane_text.begin();
                 ctx.spawn_background_with_rejection(
-                    move |_| Message::PaneTextCaptured(revision, input.capture(label)),
+                    move |_| Message::PaneTextCaptured(revision, input.capture(label).map(Some)),
                     Message::PaneTextCaptured(
                         revision,
                         Err("The text reader is unavailable.".into()),
@@ -322,7 +374,7 @@ impl TerminalApp {
                     ctx,
                 );
             }
-            Operation::Clear => unreachable!(),
+            Operation::Clear | Operation::UseFile => unreachable!(),
         }
     }
 }
@@ -348,7 +400,7 @@ mod tests {
         let mut state = State::default();
         let pending = state.begin();
         state.pin_snapshot(&comparison, Side::First, true).unwrap();
-        assert!(state.finish(pending, Ok(sample())).is_none());
+        assert!(state.finish(pending, Ok(Some(sample()))).is_none());
         let pinned = state.reference.as_ref().unwrap();
         assert_eq!(pinned.label, "Saved · Pane 3");
         assert_eq!(pinned.text, "first\r\n  ");
@@ -388,7 +440,7 @@ mod tests {
         let revision = state.begin();
         assert!(state.actions(None, false, false)[2].2);
         state.clear();
-        assert!(state.finish(revision, Ok(sample())).is_none());
+        assert!(state.finish(revision, Ok(Some(sample()))).is_none());
         assert!(state.reference.is_none());
         assert!(!state.actions(None, false, false)[2].2);
     }
@@ -397,7 +449,11 @@ mod tests {
     fn rejected_replacements_keep_the_last_reference_and_invalidate_old_requests() {
         let mut state = State::default();
         let initial = state.begin();
-        state.finish(initial, Ok(sample())).unwrap();
+        state.finish(initial, Ok(Some(sample()))).unwrap();
+        let picking = state.begin();
+        assert!(state.finish(picking, Ok(None)).is_none());
+        assert!(!state.pending);
+        assert_eq!(state.reference.as_ref().unwrap().text, "before");
         let previous = state.revision;
         let next = state.begin();
         assert!(
@@ -408,8 +464,29 @@ mod tests {
         );
         assert_ne!(state.revision, previous);
         assert_eq!(state.reference.as_ref().unwrap().text, "before");
-        assert!(state.finish(next, Ok(sample())).is_none());
+        assert!(state.finish(next, Ok(Some(sample()))).is_none());
         state.clear();
         assert!(state.reference.is_none());
+    }
+
+    #[test]
+    fn local_reference_is_a_bounded_snapshot_with_only_the_base_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("作業 log.txt");
+        std::fs::write(&path, "sample\r\n  \n").unwrap();
+        let captured = Capture::from_file(&path).unwrap();
+        std::fs::write(&path, "newer text").unwrap();
+        assert_eq!(captured.text, "sample\r\n  \n");
+        assert_eq!(captured.label, "File · 作業 log.txt");
+        for bytes in [b"  \r\n".as_slice(), b"bad\0data", &[0xff]] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(Capture::from_file(&path).is_err());
+        }
+        let limit = w11term::sftp::TEXT_PREVIEW_MAX_BYTES;
+        std::fs::write(&path, vec![b'x'; limit]).unwrap();
+        assert_eq!(Capture::from_file(&path).unwrap().text.len(), limit);
+        std::fs::write(&path, vec![b'x'; limit + 1]).unwrap();
+        assert!(Capture::from_file(&path).is_err());
+        assert!(Capture::from_file(folder.path()).is_err());
     }
 }

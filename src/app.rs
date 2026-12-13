@@ -1745,7 +1745,7 @@ pub enum Message {
     Files(FileAction),
     OfflineSftpCopies(file_drawer::recent_copies::Action),
     SavedFileComparison(file_drawer::comparison_archive::Action),
-    PaneTextCaptured(u64, Result<pane_text::Capture, String>),
+    PaneTextCaptured(u64, Result<Option<pane_text::Capture>, String>),
     SavedFolderComparison(file_drawer::folder_report::saved::Action),
     HintRevealed(Arc<()>, Result<(), String>),
     AccessibleSelection(crate::accessibility::SelectionRequest),

@@ -4,6 +4,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard.txt'
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
+$env:W11TERM_SFTP_PICKER_SMOKE_DIR = $State
 $dot = ' ' + [char]0xb7 + ' '
 $ellipsis = [char]0x2026
 $compare = 'Compare visible pane text with reference'
@@ -35,6 +36,15 @@ function Save-Comparison([string]$Title, [string]$Path) {
                 [FixtureDialog]::SameFile($Path, $label.Substring($prefix.Length))) { return $true }
         }
     }
+}
+function Choose-ReferenceFile([string]$Path) {
+    Run-PaletteAfterDialog "Use local file as pane text reference$ellipsis"
+    $title = 'Choose a local file to compare'
+    $dialog = Wait-OwnedDialog $title
+    if ($Path) { Enter-OpenDialogPath $dialog $Path }
+    $id = if ($Path) { 1 } else { 2 }
+    $null = Wait-Until 'dismiss local reference picker' { [FixtureDialog]::ClickButton($dialog, $id) }
+    $null = Wait-Until 'local reference picker closed' { !(Find-OwnedDialog $title) }
 }
 function Send-Bytes([int]$Pane,[string]$Text) {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Text))
@@ -110,6 +120,26 @@ try {
     if (![Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($original, [IO.File]::ReadAllBytes($archive))) {
         throw 'Pinning modified the saved comparison'
     }
+    $null = Wait-Until 'ready for a file reference' { Find-Element 'Pane text reference cleared' }
+    $file = Join-Path $State 'known good.txt'
+    [IO.File]::WriteAllText($file, $data.after.text, [Text.UTF8Encoding]::new($false))
+    Choose-ReferenceFile $file
+    $null = Wait-Until 'only the filename is shown' {
+        Find-Element "Pane text reference set$($dot)File$($dot)known good.txt"
+    }
+    [IO.File]::WriteAllBytes($file, [byte[]](65,0,66))
+    Choose-ReferenceFile $file
+    $null = Wait-Until 'rejected binary reference' {
+        (Get-NativeTextLabels) -like 'Could not set pane text reference.*NUL bytes*'
+    }
+    Choose-ReferenceFile ''
+    Run-PaletteAfterDialog $compare
+    $null = Wait-Until 'the original file snapshot survived the edit, error and cancellation' {
+        (Find-Element 'The captured text is identical.') -and
+            (Find-Element "Reference$($dot)File$($dot)known good.txt")
+    }
+    Click 'Close comparison'
+    Run-PaletteAfterDialog 'Clear pane text reference'
     if (Test-Path -LiteralPath $env:W11TERM_TEST_COPY_FILE) { throw 'Comparison wrote to the clipboard' }
 } catch {
     $message = $_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace
