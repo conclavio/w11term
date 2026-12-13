@@ -67,8 +67,15 @@ struct Peer {
 impl server::Handler for Peer {
     type Error = anyhow::Error;
 
-    async fn auth_publickey(&mut self, user: &str, key: &PublicKey) -> Result<server::Auth> {
-        if self.user_certificate.is_none() && user == USERS[self.index] && key == &self.identity {
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        key: server::VerifiedPublicKey<'_>,
+    ) -> Result<server::Auth> {
+        if self.user_certificate.is_none()
+            && user == USERS[self.index]
+            && key.public_key == &self.identity
+        {
             self.seen.lock().unwrap().push(Seen::Auth(self.index));
             Ok(server::Auth::Accept)
         } else {
@@ -417,6 +424,77 @@ impl Drop for Fixture {
             server.abort();
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn profile_test_reports_both_jumps_and_destination_without_starting_a_shell() -> Result<()> {
+    use ssh::ConnectionStep::*;
+
+    let mut fixture = Fixture::start().await?;
+    let prompts = Prompts::with_known_hosts(fixture.keys.path().join("known_hosts"));
+    let (events, mut updates) = mpsc::channel(16);
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let route =
+            ssh::test_connection_route(fixture.options.clone(), prompts, Some(&events)).await?;
+        assert_eq!(route.jump_hosts.len(), 2);
+        for (peer, hop) in route.jump_hosts.iter().zip(&fixture.options.proxy_jump) {
+            assert_eq!(peer.user, hop.user);
+            assert_eq!(Some(&peer.key_fingerprint), hop.host_key.as_ref());
+            assert!(peer.initial_algorithms.is_some());
+        }
+        assert_eq!(route.destination.user, fixture.options.user);
+        assert_eq!(
+            Some(&route.destination.key_fingerprint),
+            fixture.options.host_key.as_ref()
+        );
+        assert!(matches!(
+            route.destination.authentication,
+            ssh::VerifiedSshAuthentication::PublicKey { .. }
+        ));
+        // Holding the snapshot must not keep any of the SSH connections alive.
+        for server in &mut fixture.servers {
+            server.await?;
+        }
+        drop(route);
+        Ok::<(), anyhow::Error>(())
+    })
+    .await??;
+    assert_eq!(
+        *fixture.seen.lock().unwrap(),
+        [
+            Seen::Auth(0),
+            Seen::Forward(0),
+            Seen::Auth(1),
+            Seen::Forward(1),
+            Seen::Auth(2)
+        ]
+    );
+    let mut last_start = None;
+    for (index, jump) in [Some(1), Some(2), None].into_iter().enumerate() {
+        let opening = if index == 0 {
+            OpeningTcp
+        } else {
+            OpeningJumpChannel
+        };
+        for step in [opening, KeyExchange, Authenticating] {
+            let Event::ConnectionProgress(progress) = updates.try_recv()? else {
+                panic!("unexpected session activity during login test");
+            };
+            assert!(last_start.is_none_or(|last| last <= progress.started_at));
+            last_start = Some(progress.started_at);
+            assert!(
+                serde_json::to_value(progress.as_ref())?
+                    .get("started_at")
+                    .is_none()
+            );
+            assert_eq!(progress.step, step);
+            assert_eq!(progress.jump, jump);
+            assert_eq!(progress.host, HOSTS[index]);
+            assert_eq!(progress.user, USERS[index]);
+        }
+    }
+    assert!(updates.try_recv().is_err());
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

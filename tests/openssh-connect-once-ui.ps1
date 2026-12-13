@@ -54,11 +54,14 @@ try {
     $null = Wait-Until 'OpenSSH alias search help opens' { Find-Element 'OpenSSH alias search syntax' }
     Click 'Hide OpenSSH alias search syntax'
     $null = Wait-Until 'OpenSSH alias search help closes' { !(Find-Element 'OpenSSH alias search syntax') }
+    $editAlias = 'Edit and test' + [char]0x2026
     foreach ($name in 'blocked-route','blocked-trust') {
         (Field $aliasSearch).SetValue(('^{0}$' -f $name))
         $null = Wait-Until "blocked OpenSSH alias '$name'" {
             $connection = Find-Element 'Connect once' $button
-            (Find-Element "Cannot import $name") -and $connection -and !$connection.Current.IsEnabled
+            $review = Find-Element $editAlias $button
+            (Find-Element "Cannot import $name") -and $connection -and !$connection.Current.IsEnabled -and
+                $review -and !$review.Current.IsEnabled
         }
     }
 
@@ -100,6 +103,26 @@ try {
     $preview = Wait-Until 'OpenSSH preview tab is still open' { Find-Element 'Import OpenSSH config' $tabItem }
     $preview.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     $null = Wait-Until 'the preview still shows the selected alias' { Find-Element 'Profile already exists' $button }
+    Click $editAlias
+    $null = Wait-Until 'a separate profile draft retains the reviewed endpoint and identity' {
+        (Field 'Profile name').Current.Value -ceq 'palette-ssh copy' -and
+            (Field 'Host').Current.Value -ceq $peer.host -and
+            (Field 'User').Current.Value -ceq $peer.user -and
+            (Field 'Port').Current.Value -eq [string]$peer.port -and
+            (Field 'Private key file').Current.Value -like '*one time identity'
+    }
+    if (@((Sessions)).Count -ne 2 -or [IO.File]::ReadAllText($profiles) -cne $originalCatalog) {
+        throw 'Opening the reviewed alias in the editor saved a profile or opened another terminal'
+    }
+    Click 'Test connection'
+    $null = Wait-Until 'the imported key and host key alias work without opening a shell' {
+        Find-Element "SSH login succeeded for $($peer.user)@$($peer.host) on port $($peer.port)."
+    }
+    $preview = Wait-Until 'original import preview beside the draft' { Find-Element 'Import OpenSSH config' $tabItem }
+    $preview.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $null = Wait-Until 'editing preserves the alias filter and selection' {
+        (Find-Element 'Profile already exists' $button) -and (Field $aliasSearch).Current.Value -ceq $aliasQuery
+    }
     Run-Palette ('Quick connect' + [char]0x2026)
     if ((Field 'SSH destination').Current.Value -cne $draft) { throw 'Opening the alias changed the Quick Connect draft' }
     if ([IO.File]::ReadAllText($profiles) -cne $originalCatalog -or [IO.File]::ReadAllText($config) -cne $originalConfig) {

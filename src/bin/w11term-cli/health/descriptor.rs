@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::json;
 use std::{io::Write, process::ExitCode};
 use w11term::ssh::health::{
-    HISTORY_INTERVAL, HISTORY_SLOTS,
+    HISTORY_INTERVAL, HISTORY_SLOTS, ProcessRecordingEnd,
     process_handles::{DescriptorHistory, saved::Report},
     saved::Outcome,
 };
@@ -31,6 +31,8 @@ struct Coverage {
     partial_samples: usize,
     missing_buckets: usize,
     peak: Option<Peak>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    termination: Option<ProcessRecordingEnd>,
 }
 
 impl Coverage {
@@ -65,6 +67,7 @@ impl Coverage {
             partial_samples,
             missing_buckets: HISTORY_SLOTS - complete_samples - partial_samples,
             peak,
+            termination: history.termination,
         })
     }
 }

@@ -12,7 +12,13 @@ use w11term::{
     sftp::TransferCancel,
     ssh::health::{
         log_snapshot::{
-            search::{FileCoverage, SnapshotScan, TimeWindow},
+            archive::{Member, Side},
+            comparison::message_key,
+            grouping,
+            search::{
+                FileCoverage, SnapshotScan, TimeWindow,
+                gaps::{GapReport, GapTracker},
+            },
             text::{Query, TimestampFormat, log_line},
             timeline_report::{ContextBlock, MAX_CONTEXT_LINES, MAX_HITS, MAX_SOURCES},
         },
@@ -29,18 +35,23 @@ pub(crate) use timeline::{
 
 pub(crate) const VERB: &str = "search-ssh-log";
 pub(crate) const HELP: &str = concat!(
-    "w11term-cli search-ssh-log SNAPSHOT [--regex] [--match-case] [--original-timestamps] ",
-    "[--from TIME] [--before TIME] [--after-line N] [--limit N] [--context N] [--] TEXT\n",
+    "w11term-cli search-ssh-log FILE [--side before|after] [--regex] [--match-case] [--original-timestamps] ",
+    "[--exact-message [--group-regex PATTERN | --clear-grouping]] ",
+    "[--from TIME] [--before TIME] [--after-line N] [--limit N] [--context N] [--gaps] [--] TEXT\n",
     "Searches a saved SSH log offline and returns JSON with original line numbers. ",
+    "For a .w11log comparison, choose --side before or --side after to search an embedded log. ",
+    "Use --exact-message with a comparison row's message to find its original entries, using saved grouping by default. ",
     "The result limit defaults to 50 and accepts 1 through 200. ",
     "Use --context with 1 through 20 lines on each side of a match. ",
+    "Use --gaps to rank the longest intervals between consecutive matching lines. ",
     "--from is inclusive, --before is exclusive, and an omitted offset uses Windows local time."
 );
 pub(crate) const BATCH_VERB: &str = "search-ssh-logs";
 pub(crate) const BATCH_HELP: &str = concat!(
     "w11term-cli search-ssh-logs SNAPSHOT... [--regex] [--match-case] [--original-timestamps] ",
-    "[--from TIME] [--before TIME] [--limit N] [--context N] [--timeline [--after-entry TOKEN] [--output-file PATH]] [--] TEXT\n",
+    "[--from TIME] [--before TIME] [--limit N] [--context N] [--gaps | --timeline [--after-entry TOKEN] [--output-file PATH]] [--] TEXT\n",
     "Searches up to 32 saved SSH logs offline and reports each file's matches or error in input order. ",
+    "Use --gaps for an independent gap ranking in each log. ",
     "With --timeline, the limit applies to the merged chronological result. ",
     "Use --output-file PATH with --timeline to save a reopenable report. ",
     "--from is inclusive, --before is exclusive, and an omitted offset uses Windows local time."
@@ -49,11 +60,16 @@ const DEFAULT_LIMIT: usize = 50;
 
 struct Options {
     query: Query,
+    side: Option<Side>,
+    exact_message: bool,
+    group_regex: Option<String>,
+    clear_grouping: bool,
     timestamps: TimestampFormat,
     window: TimeWindow,
     after_line: usize,
     limit: usize,
     context_lines: Option<usize>,
+    gaps: bool,
     timeline: bool,
     after_entry: Option<timeline::Key>,
     output_file: Option<PathBuf>,
@@ -62,10 +78,14 @@ struct Options {
 fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
     let quoted = flags.last().is_some_and(|flag| flag == "--");
     ensure!(
-        !text.is_empty() && (quoted || !text.starts_with("--")),
+        quoted || !text.starts_with("--"),
         "Provide text to find, using -- before text starting with --"
     );
     let mut options = Options {
+        side: None,
+        exact_message: false,
+        group_regex: None,
+        clear_grouping: false,
         query: Query {
             text: text.to_owned(),
             ..Query::default()
@@ -75,6 +95,7 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
         after_line: 0,
         limit: DEFAULT_LIMIT,
         context_lines: None,
+        gaps: false,
         timeline: false,
         after_entry: None,
         output_file: None,
@@ -91,6 +112,24 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
                 .with_context(|| format!("{flag} requires a positive integer"))
         };
         match flag.as_str() {
+            "--gaps" => options.gaps = true,
+            "--exact-message" if verb == VERB => options.exact_message = true,
+            "--group-regex" if verb == VERB => {
+                let pattern = flags
+                    .next()
+                    .filter(|value| !value.is_empty() && !value.starts_with("--"))
+                    .context("--group-regex requires a grouping pattern")?;
+                options.group_regex = Some(pattern.clone());
+            }
+            "--clear-grouping" if verb == VERB => options.clear_grouping = true,
+            "--side" if verb == VERB => {
+                options.side = Some(
+                    flags
+                        .next()
+                        .context("--side requires before or after")?
+                        .parse()?,
+                );
+            }
             "--regex" => options.query.regex = true,
             "--match-case" => options.query.match_case = true,
             "--original-timestamps" => options.timestamps = TimestampFormat::Server,
@@ -141,7 +180,27 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
             _ => bail!("Unknown option {flag} for {verb}"),
         }
     }
+    ensure!(
+        options.exact_message || !text.is_empty(),
+        "Provide text to find"
+    );
+    ensure!(
+        options.exact_message || (options.group_regex.is_none() && !options.clear_grouping),
+        "Grouping options require --exact-message"
+    );
+    ensure!(
+        !options.exact_message || !(options.query.regex || options.query.match_case),
+        "--exact-message is case-sensitive and cannot be combined with --regex or --match-case"
+    );
+    ensure!(
+        !options.clear_grouping || options.group_regex.is_none(),
+        "Choose --group-regex or --clear-grouping"
+    );
     options.window.validate()?;
+    ensure!(
+        !options.timeline || !options.gaps,
+        "--gaps cannot be combined with --timeline"
+    );
     ensure!(
         options.timeline || options.after_entry.is_none(),
         "--after-entry requires --timeline"
@@ -155,13 +214,24 @@ fn parse(text: &str, flags: &[String], verb: &str) -> Result<Options> {
 
 #[derive(Serialize)]
 struct SearchReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exact_message: Option<ExactMessage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archive: Option<Member>,
     #[serde(flatten)]
     coverage: FileCoverage,
     match_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gaps: Option<GapReport>,
     next_after_line: Option<usize>,
     matches: Vec<Match>,
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<Vec<ContextBlock>>,
+}
+
+#[derive(Serialize)]
+struct ExactMessage {
+    grouping_regex: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -177,7 +247,11 @@ pub(crate) fn run(args: &[String], stdout: &mut dyn Write) -> Result<()> {
         .context("Provide an SSH log snapshot path")?;
     let (text, flags) = rest.split_last().context("Provide text to find")?;
     let options = parse(text, flags, VERB)?;
-    let pattern = options.query.compile().context("Invalid log search")?;
+    let pattern = if options.exact_message {
+        SearchPattern::ComparisonKey
+    } else {
+        SearchPattern::Display(options.query.compile().context("Invalid log search")?)
+    };
     offline::write_reply(stdout, search_file(Path::new(path), &options, &pattern)?)
 }
 
@@ -217,6 +291,7 @@ pub(crate) fn run_batch(args: &[String], stdout: &mut dyn Write) -> Result<ExitC
     }
 
     let mut output = BatchOutput::new(stdout)?;
+    let pattern = SearchPattern::Display(pattern);
     for path in paths {
         let result = search_file(Path::new(path), &options, &pattern)
             .map(|report| (report.match_count, report));
@@ -296,24 +371,73 @@ impl<'a> BatchOutput<'a> {
     }
 }
 
-fn search_file(path: &Path, options: &Options, pattern: &regex::Regex) -> Result<SearchReport> {
-    let mut scan = SnapshotScan::open(path, options.window, false, &TransferCancel::default())?;
+enum SearchPattern {
+    Display(regex::Regex),
+    ComparisonKey,
+}
+
+fn search_file(path: &Path, options: &Options, pattern: &SearchPattern) -> Result<SearchReport> {
+    let cancel = TransferCancel::default();
+    let (mut scan, archive) = match options.side {
+        Some(side) => {
+            let (scan, member) = SnapshotScan::open_archive(path, side, options.window, &cancel)?;
+            (scan, Some(member))
+        }
+        None => (
+            SnapshotScan::open(path, options.window, false, &cancel)?,
+            None,
+        ),
+    };
+    let exact_message = matches!(pattern, SearchPattern::ComparisonKey).then(|| ExactMessage {
+        grouping_regex: if options.clear_grouping {
+            None
+        } else {
+            options
+                .group_regex
+                .clone()
+                .or_else(|| archive.as_ref()?.grouping_regex.clone())
+        },
+    });
+    let grouping = exact_message
+        .as_ref()
+        .and_then(|mode| mode.grouping_regex.as_deref())
+        .map(grouping::compile)
+        .transpose()?;
     let mut match_count = 0;
     let mut matches = Vec::with_capacity(options.limit);
+    let mut gaps = options.gaps.then(|| GapTracker::new(options.limit));
+    let mut skipped = 0;
     while let Some(entry) = scan.next_entry()? {
         if entry.line <= options.after_line {
             continue;
         }
+        // Compare the key before display escaping or Windows time conversion.
+        if matches!(pattern, SearchPattern::ComparisonKey)
+            && message_key(&String::from_utf8_lossy(entry.bytes), grouping.as_ref()).0
+                != options.query.text
+        {
+            continue;
+        }
         let text = log_line(entry.bytes);
         let text = options.timestamps.for_line(&text);
-        if pattern.is_match(&text) {
-            match_count += 1;
-            if matches.len() < options.limit {
-                matches.push(Match {
-                    line: entry.line,
-                    text: text.into_owned(),
-                });
+        if let SearchPattern::Display(pattern) = pattern
+            && !pattern.is_match(&text)
+        {
+            continue;
+        }
+        match_count += 1;
+        if let Some(tracker) = &mut gaps {
+            if entry.oversized_before != skipped {
+                tracker.interrupt();
+                skipped = entry.oversized_before;
             }
+            tracker.record(entry.line, entry.bytes);
+        }
+        if matches.len() < options.limit {
+            matches.push(Match {
+                line: entry.line,
+                text: text.into_owned(),
+            });
         }
     }
     let next_after_line = if match_count > matches.len() {
@@ -328,8 +452,11 @@ fn search_file(path: &Path, options: &Options, pattern: &regex::Regex) -> Result
         None
     };
     Ok(SearchReport {
+        exact_message,
+        archive,
         coverage: scan.into_coverage(),
         match_count,
+        gaps: gaps.map(GapTracker::finish),
         next_after_line,
         matches,
         context,

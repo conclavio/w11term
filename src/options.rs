@@ -1,5 +1,6 @@
 use crate::{
     diagnostic_history::{Artifact, Kind as DiagnosticKind},
+    ssh::health::log_snapshot::archive::Side as LogSide,
     syscall_trace::TraceInput,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -13,12 +14,15 @@ use std::{
     time::Duration,
 };
 mod group_prompt;
+mod launch_directory;
 mod local;
+mod profile_shortcut;
 mod profile_text_size;
 mod ssh_command;
 mod ssh_destination;
 mod tab_color;
 pub use group_prompt::GroupPromptPattern;
+pub use launch_directory::resolve_launch_directory;
 pub use local::LocalOptions;
 pub use profile_text_size::ProfileTextSize;
 pub use ssh_command::SshCommand;
@@ -318,6 +322,8 @@ pub struct PlayerOptions {
     pub reconnect: bool,
     #[serde(skip_serializing_if = "default_reconnect_window")]
     pub reconnect_window_seconds: NonZeroU32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub notify_on_disconnect: bool,
     pub game_mode: bool,
     /// None follows game mode: compatible cursor-key scrolling outside games.
     pub alternate_scroll: Option<bool>,
@@ -333,6 +339,7 @@ impl Default for PlayerOptions {
         Self {
             reconnect: true,
             reconnect_window_seconds: DEFAULT_RECONNECT_WINDOW,
+            notify_on_disconnect: false,
             game_mode: false,
             alternate_scroll: None,
             rustmush: false,
@@ -499,6 +506,8 @@ pub struct SshOptions {
     pub tool_bundle: Option<Box<ToolSync>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_prompt: Option<GroupPromptPattern>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub remote_starting_directory: String,
     #[serde(default)]
     pub durable: bool,
     #[serde(default)]
@@ -691,6 +700,7 @@ impl From<JumpHost> for SshOptions {
             dotfiles: None,
             tool_bundle: None,
             group_prompt: None,
+            remote_starting_directory: String::new(),
             durable: false,
             player: PlayerOptions::default(),
         }
@@ -739,6 +749,45 @@ pub(crate) fn deserialize_host_key_alias<'de, D: serde::Deserializer<'de>>(
 }
 
 impl SshOptions {
+    /// The destination as a single hop. The caller handles preceding hops separately.
+    pub fn jump_endpoint(&self) -> JumpHost {
+        JumpHost {
+            host: self.host.clone(),
+            user: self.user.clone(),
+            port: self.port,
+            authentication: self.authentication.clone(),
+            agent_pipe: self.agent_pipe.clone(),
+            host_key: self.host_key.clone(),
+            host_key_alias: self.host_key_alias.clone(),
+            connect_timeout_seconds: self.connect_timeout_seconds,
+            keepalive: self.keepalive,
+        }
+    }
+
+    /// Session browsers attach to a remote program with its own working directory.
+    pub fn enable_discovery(&mut self) {
+        self.durable = true;
+        self.remote_starting_directory.clear();
+    }
+
+    /// Validate and build the remote directory startup requested by this profile.
+    pub fn profile_startup(&self) -> Result<Option<crate::workspace::SshStartup>> {
+        if self.remote_starting_directory.is_empty() {
+            return Ok(None);
+        }
+        ensure!(
+            !self.durable && !self.player.rustmush,
+            "Clear the remote starting directory in Connection settings for durable or RustMUSH sessions"
+        );
+        crate::workspace::SshStartup::new(
+            self,
+            self.remote_starting_directory.clone(),
+            String::new(),
+        )
+        .context("Remote starting directory in Connection settings")
+        .map(Some)
+    }
+
     pub fn set_authentication(&mut self, authentication: Authentication) {
         if !authentication.uses_agent() {
             self.agent_pipe = None;
@@ -788,6 +837,7 @@ impl SshOptions {
 
     pub(crate) fn validate_route(&self) -> Result<()> {
         validate_ssh_host(&self.host)?;
+        self.profile_startup()?;
         for (auth, agent_pipe) in std::iter::once((&self.authentication, &self.agent_pipe)).chain(
             self.proxy_jump
                 .iter()
@@ -1166,6 +1216,7 @@ pub enum Source {
     ViewRecording(PathBuf),
     TimedReplay(PathBuf),
     PausedReplay(PathBuf),
+    WorkspaceRecording(crate::recorder::WorkspaceRecording),
     Local(LocalOptions),
     Ssh(SshOptions),
 }
@@ -1192,6 +1243,22 @@ impl Source {
         }
     }
 
+    pub fn is_timed_replay(&self) -> bool {
+        self.recording_mode().is_some_and(|mode| mode.is_timed())
+    }
+
+    pub(crate) fn recording_mode(&self) -> Option<crate::recorder::WorkspaceRecordingMode> {
+        use crate::recorder::WorkspaceRecordingMode as Mode;
+        Some(match self {
+            Self::Replay(_) => Mode::Replay,
+            Self::ViewRecording(_) => Mode::View,
+            Self::TimedReplay(_) => Mode::Timed,
+            Self::PausedReplay(_) => Mode::Paused,
+            Self::WorkspaceRecording(recording) => recording.mode(),
+            Self::Demo | Self::Local(_) | Self::Ssh(_) => return None,
+        })
+    }
+
     pub fn color_scheme(&self) -> ColorScheme {
         match self {
             Self::Local(shell) => shell.color_scheme,
@@ -1200,7 +1267,8 @@ impl Source {
             | Self::Replay(_)
             | Self::ViewRecording(_)
             | Self::TimedReplay(_)
-            | Self::PausedReplay(_) => ColorScheme::default(),
+            | Self::PausedReplay(_)
+            | Self::WorkspaceRecording(_) => ColorScheme::default(),
         }
     }
 
@@ -1228,7 +1296,8 @@ impl Source {
             | Self::Replay(_)
             | Self::ViewRecording(_)
             | Self::TimedReplay(_)
-            | Self::PausedReplay(_) => ScrollbackLines::default(),
+            | Self::PausedReplay(_)
+            | Self::WorkspaceRecording(_) => ScrollbackLines::default(),
         }
     }
 }
@@ -1272,6 +1341,11 @@ pub enum DiagnosticLaunch {
     HealthLogAt {
         path: PathBuf,
         location: LogLocation,
+    },
+    ArchivedHealthLog {
+        path: PathBuf,
+        side: LogSide,
+        location: Option<LogLocation>,
     },
     Compare {
         before: Artifact,
@@ -1391,10 +1465,36 @@ impl DiagnosticLaunch {
         })
     }
 
-    pub(crate) fn with_log_location(self, location: Option<LogLocation>) -> Result<Self> {
+    pub(crate) fn with_log_location(
+        self,
+        side: Option<LogSide>,
+        location: Option<LogLocation>,
+    ) -> Result<Self> {
+        if let Some(side) = side {
+            let Self::Open(Artifact {
+                kind: DiagnosticKind::HealthLogComparison,
+                paths,
+            }) = self
+            else {
+                bail!("--side requires a saved SSH log comparison archive");
+            };
+            let path = paths
+                .into_iter()
+                .next()
+                .context("Missing the SSH log comparison path")?;
+            return Ok(Self::ArchivedHealthLog {
+                path,
+                side,
+                location,
+            });
+        }
         let Some(location) = location else {
             return Ok(self);
         };
+        ensure!(
+            self.kind() != DiagnosticKind::HealthLogComparison,
+            "Choose --side before or --side after to locate an entry in the comparison"
+        );
         let Self::Open(Artifact {
             kind: DiagnosticKind::HealthLog,
             paths,
@@ -1413,6 +1513,7 @@ impl DiagnosticLaunch {
         match self {
             Self::Open(before) | Self::Compare { before, .. } => before.kind,
             Self::HealthLogAt { .. } => DiagnosticKind::HealthLog,
+            Self::ArchivedHealthLog { .. } => DiagnosticKind::HealthLogComparison,
             Self::SyscallWithReports { .. } => DiagnosticKind::SyscallTrace,
             Self::CpuWithReports { .. } => DiagnosticKind::CpuProfile,
             Self::PacketWithReports { .. } | Self::PacketExcerptFolder(_) => {
@@ -1425,8 +1526,10 @@ impl DiagnosticLaunch {
         matches!(
             self,
             Self::Compare { .. }
+                | Self::ArchivedHealthLog { .. }
                 | Self::Open(Artifact {
-                    kind: DiagnosticKind::TriageComparisonBundle
+                    kind: DiagnosticKind::FileComparison
+                        | DiagnosticKind::TriageComparisonBundle
                         | DiagnosticKind::DeploymentComparisonBundle
                         | DiagnosticKind::GroupHealthCheck
                         | DiagnosticKind::GroupHealthWatchComparison
@@ -1446,6 +1549,42 @@ impl DiagnosticLaunch {
     }
 }
 
+/// Percentage of the Windows work area occupied by a drop-down terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DropDownHeight(u8);
+
+impl Default for DropDownHeight {
+    fn default() -> Self {
+        Self(50)
+    }
+}
+
+impl DropDownHeight {
+    pub fn percent(self) -> u8 {
+        self.0
+    }
+}
+
+impl std::str::FromStr for DropDownHeight {
+    type Err = anyhow::Error;
+
+    fn from_str(input: &str) -> Result<Self> {
+        let percent = input
+            .parse::<u8>()
+            .ok()
+            .filter(|n| (25..=90).contains(n) && input.bytes().all(|b| b.is_ascii_digit()))
+            .context("Choose a drop-down height between 25 and 90 percent")?;
+        Ok(Self(percent))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WindowFlags {
+    pub focus_mode: bool,
+    pub fullscreen: bool,
+    pub always_on_top: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Options {
     pub source: Source,
@@ -1461,6 +1600,11 @@ pub struct Options {
     pub profiles_path: PathBuf,
     pub initial_profile: Option<String>,
     pub extra_profiles: Vec<String>,
+    pub window_name: Option<crate::tabs::TabTitle>,
+    pub window_flags: WindowFlags,
+    pub summon_key: Option<crate::shortcuts::Chord>,
+    pub drop_down: Option<DropDownHeight>,
+    pub drop_down_auto_hide: bool,
     pub cols: Option<usize>,
     pub rows: Option<usize>,
 }
@@ -1479,13 +1623,16 @@ impl Options {
         let mut capture_reports = DiagnosticReports::default();
         let mut log_line = None;
         let mut log_time = None;
+        let mut log_side = None;
         let mut profile = None;
+        let mut expected_profile_key = None;
+        let mut directory = None;
+        let mut primary_sources = 0;
         let mut workspace_name = None;
         let mut workspace_import = None;
         let mut switch_workspace = false;
         let mut workspace_shortcut = None;
         let mut expected_workspace_key = None;
-        let mut explicit_source = false;
         let mut profiles_path: Option<PathBuf> = None;
         let mut list_profiles = false;
         let mut paused = false;
@@ -1498,6 +1645,11 @@ impl Options {
         let mut benchmark = false;
         let mut smoke_seconds = None;
         let mut extra_profiles = Vec::new();
+        let mut window_name = None;
+        let mut window_flags = WindowFlags::default();
+        let mut summon_key = None;
+        let mut drop_down = None;
+        let mut drop_down_auto_hide = false;
         let mut cols = None;
         let mut rows = None;
         while let Some(arg) = args.next() {
@@ -1541,6 +1693,7 @@ impl Options {
                 "--open-health-log" => Some(DiagnosticKind::HealthLog),
                 "--open-health-log-comparison" => Some(DiagnosticKind::HealthLogComparison),
                 "--open-health-log-timeline" => Some(DiagnosticKind::HealthLogTimeline),
+                "--open-file-comparison" => Some(DiagnosticKind::FileComparison),
                 "--open-packet-capture" => Some(DiagnosticKind::PacketCapture),
                 "--open-syscall-trace" => Some(DiagnosticKind::SyscallTrace),
                 _ => None,
@@ -1562,14 +1715,16 @@ impl Options {
                 artifact.paths.push(launch_file_path(&mut args, &arg)?);
                 continue;
             }
-            explicit_source |= matches!(
+            if matches!(
                 arg.as_str(),
-                "--demo" | "--replay" | "--replay-timed" | "--profile" | "ssh" | "--tab"
-            );
+                "--demo" | "--replay" | "--replay-timed" | "--profile" | "ssh"
+            ) {
+                primary_sources += 1;
+            }
             match arg.as_str() {
                 "--help" | "-h" => {
                     println!(
-                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-triage-comparison PATH\n  w11term --open-health-snapshot PATH [--compare-with PATH]\n  w11term --open-group-health-report PATH [--compare-with PATH]\n  w11term --open-group-health-rollout-setup PATH\n  w11term --open-group-health-check PATH [--compare-with PATH]\n  w11term --open-group-health-watch PATH [--compare-with PATH]\n  w11term --open-group-health-watch-comparison PATH\n  w11term --open-health-comparison PATH\n  w11term --open-health-history PATH [--compare-with PATH]\n  w11term --open-health-history-comparison PATH\n  w11term --open-health-oom-evidence PATH [--compare-with PATH]\n  w11term --open-health-handles PATH [--compare-with PATH]\n  w11term --open-health-process-memory PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history-comparison PATH\n  w11term --open-health-process-memory-comparison PATH\n  w11term --open-health-process-storage-history PATH [--compare-with PATH]\n  w11term --open-health-process-storage-comparison PATH\n  w11term --open-health-log PATH [--compare-with PATH | --line N | --at-time TIME]\n  w11term --open-health-log-comparison PATH\n  w11term --open-health-log-timeline PATH\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
+                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --directory PATH   (Windows PowerShell)\n  w11term --profile NAME --directory PATH [--tab NAME]\n  w11term ssh user@host --directory /absolute/path\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --profile NAME [--window-name TITLE] [--summon-key Ctrl+Alt+F8]\n      [--focus-mode] [--always-on-top] [--fullscreen | --drop-down[=PERCENT] [--drop-down-auto-hide]]\n      (drop-down 25 to 90, default 50. Omit --cols and --rows for fullscreen and drop-down.)\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-triage-comparison PATH\n  w11term --open-health-snapshot PATH [--compare-with PATH]\n  w11term --open-group-health-report PATH [--compare-with PATH]\n  w11term --open-group-health-rollout-setup PATH\n  w11term --open-group-health-check PATH [--compare-with PATH]\n  w11term --open-group-health-watch PATH [--compare-with PATH]\n  w11term --open-group-health-watch-comparison PATH\n  w11term --open-health-comparison PATH\n  w11term --open-health-history PATH [--compare-with PATH]\n  w11term --open-health-history-comparison PATH\n  w11term --open-health-oom-evidence PATH [--compare-with PATH]\n  w11term --open-health-handles PATH [--compare-with PATH]\n  w11term --open-health-process-memory PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history-comparison PATH\n  w11term --open-health-process-memory-comparison PATH\n  w11term --open-health-process-storage-history PATH [--compare-with PATH]\n  w11term --open-health-process-storage-comparison PATH\n  w11term --open-health-log PATH [--compare-with PATH | --line N | --at-time TIME]\n  w11term --open-health-log-comparison PATH [--side before|after [--line N | --at-time TIME]]\n  w11term --open-health-log-timeline PATH\n  w11term --open-file-comparison PATH\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
                     );
                     return Ok(None);
                 }
@@ -1596,6 +1751,10 @@ impl Options {
                     );
                     comparison_paths.push(launch_file_path(&mut args, &arg)?);
                 }
+                "--side" => {
+                    ensure!(log_side.is_none(), "Specify --side only once");
+                    log_side = Some(value(&mut args, &arg)?.parse()?);
+                }
                 "--line" => {
                     ensure!(log_line.is_none(), "Specify --line only once");
                     log_line = Some(
@@ -1620,6 +1779,14 @@ impl Options {
                     *report = Some(launch_file_path(&mut args, &arg)?);
                 }
                 "--profile" => profile = Some(value(&mut args, &arg)?),
+                "--expected-profile-key" => {
+                    ensure!(expected_profile_key.is_none(), "Specify {arg} only once");
+                    expected_profile_key = Some(value(&mut args, &arg)?);
+                }
+                "--directory" => {
+                    ensure!(directory.is_none(), "Specify --directory only once");
+                    directory = Some(value(&mut args, &arg)?);
+                }
                 "--import-workspace" => {
                     ensure!(workspace_import.is_none(), "Specify {arg} only once");
                     workspace_import = Some(launch_file_path(&mut args, &arg)?);
@@ -1647,6 +1814,54 @@ impl Options {
                     expected_workspace_key = Some(value(&mut args, &arg)?);
                 }
                 "--tab" => extra_profiles.push(value(&mut args, &arg)?),
+                "--focus-mode" | "--fullscreen" | "--always-on-top" => {
+                    let flag = match arg.as_str() {
+                        "--focus-mode" => &mut window_flags.focus_mode,
+                        "--fullscreen" => &mut window_flags.fullscreen,
+                        _ => &mut window_flags.always_on_top,
+                    };
+                    ensure!(!*flag, "Specify {arg} only once");
+                    *flag = true;
+                }
+                "--drop-down-auto-hide" => {
+                    ensure!(
+                        !drop_down_auto_hide,
+                        "Specify --drop-down-auto-hide only once"
+                    );
+                    drop_down_auto_hide = true;
+                }
+                "--drop-down" => {
+                    ensure!(drop_down.is_none(), "Specify --drop-down only once");
+                    drop_down = Some(DropDownHeight::default());
+                }
+                _ if let Some(height) = arg.strip_prefix("--drop-down=") => {
+                    ensure!(drop_down.is_none(), "Specify --drop-down only once");
+                    drop_down = Some(height.parse().context("Invalid --drop-down height")?);
+                }
+                flag if flag == "--window-name" || flag.starts_with("--window-name=") => {
+                    ensure!(window_name.is_none(), "Specify --window-name only once");
+                    // Shortcuts can carry a user-assigned name beginning with "--".
+                    let name = if let Some(literal) = flag.strip_prefix("--window-name=") {
+                        literal.to_owned()
+                    } else {
+                        let name = value(&mut args, &arg)?;
+                        ensure!(!name.starts_with("--"), "--window-name requires a name");
+                        name
+                    };
+                    window_name = Some(
+                        crate::tabs::TabTitle::try_from(name)
+                            .map_err(|error| anyhow::anyhow!("--window-name: {error}"))?,
+                    );
+                }
+                "--summon-key" => {
+                    ensure!(summon_key.is_none(), "Specify --summon-key only once");
+                    summon_key = Some(
+                        value(&mut args, &arg)?
+                            .parse::<crate::shortcuts::Chord>()
+                            .and_then(crate::shortcuts::Chord::validate_summon)
+                            .context("Invalid --summon-key")?,
+                    );
+                }
                 "--cols" => cols = Some(value(&mut args, &arg)?.parse::<usize>()?),
                 "--rows" => rows = Some(value(&mut args, &arg)?.parse::<usize>()?),
                 "--profiles" => profiles_path = Some(value(&mut args, &arg)?.into()),
@@ -1722,7 +1937,11 @@ impl Options {
         );
         ensure!(
             diagnostic.is_some() || (log_line.is_none() && log_time.is_none()),
-            "--line and --at-time require --open-health-log"
+            "--line and --at-time require --open-health-log or --open-health-log-comparison with --side"
+        );
+        ensure!(
+            diagnostic.is_some() || log_side.is_none(),
+            "--side requires --open-health-log-comparison"
         );
         ensure!(
             diagnostic.is_some() || capture_reports.syscall.iter().all(Option::is_none),
@@ -1735,16 +1954,66 @@ impl Options {
         let diagnostic = diagnostic
             .map(|before| {
                 DiagnosticLaunch::from_paths(before, comparison_paths, capture_reports)?
-                    .with_log_location(LogLocation::from_args(log_line, log_time.as_deref())?)
+                    .with_log_location(
+                        log_side,
+                        LogLocation::from_args(log_line, log_time.as_deref())?,
+                    )
             })
             .transpose()?
             .or_else(|| packet_excerpt_folder.map(DiagnosticLaunch::PacketExcerptFolder));
         let workspace_launch = workspace_name.is_some() || workspace_shortcut.is_some();
+        if drop_down_auto_hide {
+            drop_down.get_or_insert_with(DropDownHeight::default);
+        }
+        ensure!(
+            window_flags == WindowFlags::default() || !(benchmark || list_profiles),
+            "--focus-mode, --fullscreen and --always-on-top require a GUI window"
+        );
+        ensure!(
+            !window_flags.fullscreen || drop_down.is_none(),
+            "Choose either fullscreen or drop-down mode"
+        );
+        ensure!(
+            !window_flags.fullscreen || (cols.is_none() && rows.is_none()),
+            "--fullscreen uses the entire monitor. Omit --cols and --rows."
+        );
+        ensure!(
+            drop_down.is_none() || !(benchmark || list_profiles),
+            "--drop-down requires a GUI window"
+        );
+        ensure!(
+            drop_down.is_none() || (cols.is_none() && rows.is_none()),
+            "--drop-down uses the monitor work area. Omit --cols and --rows."
+        );
+        ensure!(
+            (window_name.is_none() && summon_key.is_none()) || !(benchmark || list_profiles),
+            "--window-name and --summon-key require a GUI window"
+        );
         ensure!(
             !workspace_launch || workspace_import.is_none(),
             "Choose a saved workspace or a workspace file to review"
         );
         let workspace_requested = workspace_launch || workspace_import.is_some();
+        ensure!(
+            expected_profile_key.is_none()
+                || (profile.is_some()
+                    && primary_sources == 1
+                    && !list_profiles
+                    && !benchmark
+                    && extra_profiles.is_empty()),
+            "A Windows profile shortcut requires exactly one --profile"
+        );
+        let explicit_source =
+            primary_sources != 0 || !extra_profiles.is_empty() || directory.is_some();
+        ensure!(
+            directory.is_none()
+                || (primary_sources <= 1
+                    && !list_profiles
+                    && !benchmark
+                    && !workspace_requested
+                    && diagnostic.is_none()),
+            "--directory requires a single initial shell, optionally followed by --tab profiles"
+        );
         ensure!(
             diagnostic.is_none()
                 || !(explicit_source || workspace_requested || list_profiles || benchmark),
@@ -1818,6 +2087,20 @@ impl Options {
             source = load_profiles(&profiles_path)?
                 .source(&name)
                 .with_context(|| format!("unknown profile {name}; use --list-profiles"))?;
+            if let Some(key) = expected_profile_key {
+                ensure!(
+                    !ssh_override,
+                    "A Windows profile shortcut cannot override SSH settings"
+                );
+                source.check_profile_shortcut(&name, directory.as_deref(), &key)?;
+            }
+        } else if directory.is_some() && primary_sources == 0 {
+            // An Explorer or command-line folder launch must never inherit an
+            // SSH startup profile or a similarly named user-defined profile.
+            source = Source::Local(
+                LocalOptions::windows_powershell()
+                    .context("Windows PowerShell is unavailable. Choose a local --profile.")?,
+            );
         } else if !explicit_source
             && !ssh_override
             && diagnostic.is_none()
@@ -1876,6 +2159,9 @@ impl Options {
                 "SSH options require ssh user@host or --profile NAME"
             );
         }
+        if let Some(directory) = directory {
+            source = source.with_launch_directory(resolve_launch_directory(directory)?)?;
+        }
         if let Source::TimedReplay(path) | Source::PausedReplay(path) = &source {
             let size = crate::recorder::TimedReplay::read_initial_size(path)?;
             // The initial window may be smaller than the recorded terminal grid.
@@ -1885,7 +2171,7 @@ impl Options {
             let metadata = path.with_extension("vt.json");
             if metadata.is_file() {
                 let metadata: serde_json::Value =
-                    serde_json::from_slice(&std::fs::read(&metadata)?)
+                    serde_json::from_slice(&crate::recorder::read_geometry_file(&metadata)?)
                         .context("reading VT recording geometry")?;
                 ensure!(
                     metadata["version"] == 1,
@@ -1933,6 +2219,11 @@ impl Options {
             profiles_path,
             initial_profile,
             extra_profiles,
+            window_name,
+            window_flags,
+            summon_key,
+            drop_down,
+            drop_down_auto_hide,
             cols,
             rows,
         }))
@@ -1953,6 +2244,162 @@ fn value(args: &mut impl Iterator<Item = String>, option: &str) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_views_combine_independent_settings_and_reject_incompatible_layouts() {
+        let parse = |args: &[&str]| Options::parse_from(args.iter().copied().map(String::from));
+        let plain = parse(&["--demo"]).unwrap().unwrap();
+        assert_eq!(plain.window_flags, WindowFlags::default());
+        let all = parse(&["--focus-mode", "--demo", "--always-on-top", "--fullscreen"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(plain.source, all.source);
+        assert_eq!(
+            all.window_flags,
+            WindowFlags {
+                focus_mode: true,
+                fullscreen: true,
+                always_on_top: true
+            }
+        );
+        let compact = parse(&[
+            "--demo",
+            "--focus-mode",
+            "--always-on-top",
+            "--cols",
+            "121",
+            "--rows",
+            "42",
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!((compact.cols, compact.rows), (Some(121), Some(42)));
+        let docked = parse(&[
+            "--demo",
+            "--focus-mode",
+            "--drop-down=40",
+            "--always-on-top",
+        ])
+        .unwrap()
+        .unwrap();
+        assert!(docked.window_flags.focus_mode && docked.window_flags.always_on_top);
+        assert_eq!(docked.drop_down.unwrap().percent(), 40);
+        for flag in ["--fullscreen", "--always-on-top", "--focus-mode"] {
+            for other in [flag, "--list-profiles", "--benchmark"] {
+                assert!(parse(&[flag, other]).is_err(), "{flag} {other}");
+            }
+        }
+        for conflict in [
+            &["--drop-down"][..],
+            &["--drop-down-auto-hide"],
+            &["--drop-down=60"],
+            &["--rows", "30"],
+            &["--cols", "90"],
+        ] {
+            let mut args = vec!["--demo", "--fullscreen"];
+            args.extend_from_slice(conflict);
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn auto_hide_requires_explicit_opt_in_and_accepts_either_option_order() {
+        let parse = |args: &[&str]| Options::parse_from(args.iter().copied().map(String::from));
+        assert!(
+            !parse(&["--demo", "--drop-down"])
+                .unwrap()
+                .unwrap()
+                .drop_down_auto_hide
+        );
+        for (args, percent) in [
+            (&["--demo", "--drop-down-auto-hide"][..], 50),
+            (&["--drop-down=35", "--drop-down-auto-hide", "--demo"], 35),
+            (&["--drop-down-auto-hide", "--drop-down=65", "--demo"], 65),
+        ] {
+            let options = parse(args).unwrap().unwrap();
+            assert!(options.drop_down_auto_hide);
+            assert_eq!(options.drop_down.unwrap().percent(), percent);
+        }
+        assert!(parse(&["--drop-down-auto-hide", "--cols", "82"]).is_err());
+        assert!(parse(&["--drop-down-auto-hide", "--drop-down-auto-hide"]).is_err());
+    }
+
+    #[test]
+    fn drop_down_launch_accepts_a_bounded_work_area_percentage_or_half_by_default() {
+        let parse = |args: &[&str]| Options::parse_from(args.iter().copied().map(String::from));
+        let plain = parse(&["--demo"]).unwrap().unwrap();
+        assert_eq!(plain.drop_down, None);
+        let half = parse(&["--drop-down", "--demo"]).unwrap().unwrap();
+        assert_eq!(half.drop_down.unwrap().percent(), 50);
+        assert_eq!(plain.source, half.source);
+        for height in [25, 40, 75, 90] {
+            let launch = parse(&[
+                "--workspace",
+                "Fleet",
+                &format!("--drop-down={height}"),
+                "--summon-key",
+                "Ctrl+Alt+F8",
+            ])
+            .unwrap()
+            .unwrap();
+            assert_eq!(launch.drop_down.unwrap().percent(), height);
+            assert!(launch.summon_key.is_some());
+        }
+        for args in [
+            &["--demo", "--drop-down="][..],
+            &["--demo", "--drop-down=24"],
+            &["--demo", "--drop-down=91"],
+            &["--demo", "--drop-down=5.5"],
+            &["--demo", "--drop-down=+50"],
+            &["--demo", "--drop-down=50%"],
+            &["--drop-down", "--drop-down=40"],
+            &["--drop-down=40", "--drop-down"],
+            &["--drop-down", "--rows", "32"],
+            &["--cols", "100", "--drop-down=60"],
+            &["--drop-down", "--benchmark"],
+            &["--list-profiles", "--drop-down"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn window_launch_options_preserve_the_source_and_require_valid_explicit_values() {
+        let parse = |args: &[&str]| Options::parse_from(args.iter().copied().map(String::from));
+        let ordinary = parse(&["--demo"]).unwrap().unwrap();
+        assert!(ordinary.window_name.is_none() && ordinary.summon_key.is_none());
+        let named = parse(&[
+            "--window-name",
+            "Build console",
+            "--demo",
+            "--summon-key",
+            "alt+ctrl+f8",
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(ordinary.source, named.source);
+        assert_eq!(named.window_name.unwrap().as_str(), "Build console");
+        assert_eq!(named.summon_key.unwrap().to_string(), "Ctrl+Alt+F8");
+        let workspace = parse(&["--workspace", "Dev", "--window-name", "Pilot"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(workspace.workspace.as_deref(), Some("Dev"));
+        assert!(workspace.summon_key.is_none());
+        for args in [
+            &["--window-name"][..],
+            &["--window-name", "--demo"],
+            &["--window-name", "bad\nname"],
+            &["--window-name", "one", "--window-name", "two"],
+            &["--summon-key"],
+            &["--summon-key", "Ctrl+T"],
+            &["--summon-key", "Ctrl+Alt+F12"],
+            &["--summon-key", "Ctrl+F7", "--summon-key", "Ctrl+F8"],
+            &["--benchmark", "--summon-key", "Ctrl+F8"],
+            &["--list-profiles", "--window-name", "One"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+    }
 
     #[test]
     fn host_key_alias_is_one_literal_identity_on_the_destination_or_each_hop() {
@@ -2474,6 +2921,7 @@ mod tests {
                 DiagnosticKind::HealthOomEvidence,
             ),
             ("--open-health-log", DiagnosticKind::HealthLog),
+            ("--open-file-comparison", DiagnosticKind::FileComparison),
             (
                 "--open-health-log-comparison",
                 DiagnosticKind::HealthLogComparison,
@@ -2838,6 +3286,71 @@ mod tests {
                 "1",
                 "--line",
                 "2",
+            ],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn startup_opens_an_archived_log_by_saved_side() -> Result<()> {
+        let parse = |args: &[&str]| {
+            Options::parse_from(
+                ["--profiles", "profiles.json"]
+                    .into_iter()
+                    .chain(args.iter().copied())
+                    .map(str::to_owned),
+            )
+        };
+        let archive = "--open-health-log-comparison";
+        let path = "pair.w11log";
+        for (role, side, extra, location) in [
+            ("before", LogSide::Before, &[][..], None),
+            (
+                "after",
+                LogSide::After,
+                &["--line", "42"],
+                NonZeroUsize::new(42).map(LogLocation::Line),
+            ),
+            (
+                "before",
+                LogSide::Before,
+                &["--at-time", "2026-10-05T01:30:00-07:00"],
+                Some(LogLocation::Time("2026-10-05T08:30:00Z".parse()?)),
+            ),
+        ] {
+            let mut args = vec!["--side", role, archive, path];
+            args.extend_from_slice(extra);
+            let launch = parse(&args)?
+                .and_then(|o| o.diagnostic)
+                .context("Missing launch")?;
+            assert_eq!(launch.kind(), DiagnosticKind::HealthLogComparison);
+            assert!(launch.is_comparison());
+            assert_eq!(
+                launch,
+                DiagnosticLaunch::ArchivedHealthLog {
+                    path: std::path::absolute(path)?,
+                    side,
+                    location,
+                }
+            );
+        }
+        for args in [
+            &["--side", "before"][..],
+            &["--open-health-log", "journal.txt", "--side", "after"],
+            &[archive, path, "--line", "4"],
+            &[archive, path, "--side", "left"],
+            &[archive, path, "--side", "before", "--side", "after"],
+            &[
+                archive,
+                path,
+                "--side",
+                "before",
+                "--line",
+                "2",
+                "--at-time",
+                "2026-10-05T08:30:00Z",
             ],
         ] {
             assert!(parse(args).is_err(), "{args:?}");
@@ -3412,6 +3925,32 @@ mod tests {
     }
 
     #[test]
+    fn raw_replay_bounds_geometry_sidecars_and_preserves_axis_overrides() {
+        let parse = |args: &[&str]| Options::parse_from(args.iter().map(|s| s.to_string()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raw capture.vt");
+        std::fs::write(&path, b"ready").unwrap();
+        let file = path.to_str().unwrap();
+        let sidecar = path.with_extension("vt.json");
+        let mut metadata = br#"{"version":1,"cols":"supplied on launch","rows":37}"#.to_vec();
+        metadata.resize(64 * 1024, b' ');
+        std::fs::write(&sidecar, &metadata).unwrap();
+
+        let replay = parse(&["--replay", file, "--cols", "73"]).unwrap().unwrap();
+        assert_eq!(
+            (replay.source, replay.cols, replay.rows),
+            (Source::Replay(path.clone()), Some(73), Some(37))
+        );
+        assert!(parse(&["--replay", file]).is_err());
+
+        metadata.push(b' ');
+        std::fs::write(&sidecar, metadata).unwrap();
+        let oversized = parse(&["--replay", file, "--cols", "73", "--rows", "24"])
+            .expect_err("explicit dimensions still require a bounded sidecar");
+        assert!(oversized.to_string().contains("oversized recording file"));
+    }
+
+    #[test]
     fn launch_geometry_is_bounded_and_independent_of_source() {
         let parse = |args: &[&str]| Options::parse_from(args.iter().map(|s| s.to_string()));
         let options = parse(&["--cols", "170", "--rows", "48", "--demo"])
@@ -3502,6 +4041,7 @@ mod tests {
             dotfiles: None,
             tool_bundle: None,
             group_prompt: None,
+            remote_starting_directory: String::new(),
         };
         assert!(options.validate_route().is_err());
 

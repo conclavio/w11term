@@ -277,23 +277,23 @@ impl Host {
     }
 }
 
-async fn probe(session: &russh::client::Handle<crate::ssh::Handler>) -> Result<Host> {
-    let (bytes, _) = tool_exec_report(session, PROBE, Duration::from_secs(8))
+async fn probe(opener: &SessionOpener) -> Result<Host> {
+    let (bytes, _) = tool_exec_report(opener, PROBE, Duration::from_secs(8))
         .await
         .context("Running the remote Linux compatibility probe")?;
     Host::parse(&bytes)
 }
 
 async fn tool_exec_report(
-    session: &russh::client::Handle<crate::ssh::Handler>,
+    opener: &SessionOpener,
     command: &str,
     timeout: Duration,
 ) -> Result<(Vec<u8>, usize)> {
     use russh::ChannelMsg;
 
     tokio::time::timeout(timeout, async {
-        let mut pending = PendingChannel(Some(session.channel_open_session().await?));
-        let channel = pending.0.as_mut().expect("opened channel");
+        let mut session = opener.open().await?;
+        let channel = session.channel();
         channel.exec(true, command).await?;
         let mut bytes = Vec::new();
         let mut stderr = 0;
@@ -394,11 +394,11 @@ fn is_executable(attrs: &FileAttributes) -> bool {
 impl Engine {
     pub(super) async fn preview_utility_bundle(
         &self,
-        session: &russh::client::Handle<crate::ssh::Handler>,
+        opener: &SessionOpener,
         bundle: UtilityBundle,
     ) -> Result<Value> {
         let plan = self
-            .utility_plan(session, bundle, InstallMode::Replace)
+            .utility_plan(opener, bundle, InstallMode::Replace)
             .await?;
         self.review_utility_plan(plan)
     }
@@ -413,12 +413,12 @@ impl Engine {
 
     async fn utility_plan(
         &self,
-        session: &russh::client::Handle<crate::ssh::Handler>,
+        opener: &SessionOpener,
         mut bundle: UtilityBundle,
         mode: InstallMode,
     ) -> Result<InstallPlan> {
         bundle.validate()?;
-        let (host, home) = tokio::try_join!(probe(session), self.dotfile_home())?;
+        let (host, home) = tokio::try_join!(probe(opener), self.dotfile_home())?;
         ensure!(
             home == host.home,
             "SSH probe and SFTP disagree on the account's home"
@@ -433,7 +433,7 @@ impl Engine {
             && let Some(id) = &selector.version
         {
             let active = self
-                .verify_utility_release(session, &store_path, &bundle.name, host.architecture, id)
+                .verify_utility_release(opener, &store_path, &bundle.name, host.architecture, id)
                 .await
                 .context("Checking the tools that will stay installed")?;
             bundle.bin_directory = active.bin_directory;
@@ -534,7 +534,7 @@ impl Engine {
         blocked |= selector.conflict || !bin_matches_active;
         let repairs = match bundle_sha256.as_deref() {
             Some(id) if mode == InstallMode::Replace && !blocked => {
-                self.review_tool_repairs(session, &store_path, &release, id)
+                self.review_tool_repairs(opener, &store_path, &release, id)
                     .await?
             }
             _ => Vec::new(),

@@ -166,7 +166,7 @@ impl Engine {
 
     pub(in crate::sftp) async fn review_tool_path(
         &self,
-        session: &russh::client::Handle<crate::ssh::Handler>,
+        opener: &SessionOpener,
         settings: &ToolSync,
         review: Option<&str>,
         stage: &mut JobStage,
@@ -183,7 +183,7 @@ impl Engine {
         let plan =
             self.review_path_change(&home, &settings.bin_directory, path, None, review, stage);
         if review.is_some() {
-            with_lock(session, &home, plan).await
+            with_lock(opener, &home, plan).await
         } else {
             plan.await
         }
@@ -191,7 +191,7 @@ impl Engine {
 
     pub(in crate::sftp) async fn review_installed_tool_path(
         &self,
-        session: &russh::client::Handle<crate::ssh::Handler>,
+        opener: &SessionOpener,
         mut installed: InstalledToolPath,
         review: Option<&str>,
         stage: &mut JobStage,
@@ -220,7 +220,7 @@ impl Engine {
         if review.is_some() {
             let store = managed_tool_store(&home, &installed.bundle)?;
             self.check_entry_parent(&store).await?;
-            with_lock(session, &store, with_lock(session, &home, plan)).await
+            with_lock(opener, &store, with_lock(opener, &home, plan)).await
         } else {
             plan.await
         }

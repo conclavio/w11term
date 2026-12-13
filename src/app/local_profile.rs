@@ -1,14 +1,35 @@
 use super::*;
-use std::{cell::OnceCell, path::Path};
+use std::{
+    cell::OnceCell,
+    path::{Path, PathBuf},
+};
 use w11term::profiles::{LocalProfileRemoval, LocalProfileSnapshot};
+
+impl AppTab {
+    pub(super) fn local_profile_copy(
+        base: LocalProfileSnapshot,
+        name: String,
+        shell: &LocalOptions,
+    ) -> Self {
+        let label = format!("Duplicate {}", base.name);
+        let mut copy = Draft::from_options(name, shell);
+        copy.origin = DraftOrigin::Copy(base);
+        Self {
+            label,
+            page: Page::LocalProfile(copy),
+        }
+    }
+}
 
 pub(super) struct Draft {
     origin: DraftOrigin<LocalProfileSnapshot>,
     confirm_removal: bool,
+    terminal_expanded: bool,
     name: String,
     executable: String,
     args: Vec<String>,
     cwd: String,
+    picking: Option<(PathField, String)>,
     color_scheme: ColorScheme,
     font_size: String,
     tab_color: TabColor,
@@ -28,10 +49,12 @@ impl Default for Draft {
         Self {
             origin: DraftOrigin::New,
             confirm_removal: false,
+            terminal_expanded: false,
             name: String::new(),
             executable: String::new(),
             args: Vec::new(),
             cwd: String::new(),
+            picking: None,
             color_scheme: ColorScheme::default(),
             font_size: String::new(),
             tab_color: TabColor::default(),
@@ -44,6 +67,33 @@ impl Default for Draft {
 }
 
 impl Draft {
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(super) fn has_changes(&self) -> bool {
+        let baseline = match &self.origin {
+            DraftOrigin::New => Self::default(),
+            DraftOrigin::Copy(_) => return true,
+            DraftOrigin::Edit(base) => Self::from_options(base.name.clone(), &base.options),
+        };
+        !self.same_fields(&baseline)
+    }
+
+    fn same_fields(&self, other: &Self) -> bool {
+        // Compare the editable text directly. Parsing would drop incomplete
+        // values and normalize whitespace in paths and command arguments.
+        self.name == other.name
+            && self.executable == other.executable
+            && self.args == other.args
+            && self.cwd == other.cwd
+            && self.color_scheme == other.color_scheme
+            && self.font_size == other.font_size
+            && self.tab_color == other.tab_color
+            && self.scrollback_lines == other.scrollback_lines
+            && self.powershell_integration == other.powershell_integration
+    }
+
     fn from_options(name: String, options: &LocalOptions) -> Self {
         Self {
             name,
@@ -83,6 +133,59 @@ impl Draft {
         LocalOptions::supports_powershell_integration(Path::new(self.executable.trim()), &self.args)
     }
 
+    fn save_blocker(&self) -> Option<&'static str> {
+        if self.picking.is_some() {
+            Some("Finish choosing a path or cancel the dialog.")
+        } else if self.name.trim().is_empty() {
+            Some("Enter a profile name.")
+        } else if self.executable.trim().is_empty() {
+            Some("Enter the executable for this profile.")
+        } else {
+            None
+        }
+    }
+
+    fn path(&self, field: PathField) -> &str {
+        match field {
+            PathField::Executable => &self.executable,
+            PathField::Cwd => &self.cwd,
+        }
+    }
+
+    fn update_field(&mut self, field: Field, value: String) {
+        let target = match field {
+            Field::Name => &mut self.name,
+            Field::Path(PathField::Executable) => &mut self.executable,
+            Field::Path(PathField::Cwd) => &mut self.cwd,
+            Field::ScrollbackLines => &mut self.scrollback_lines,
+            Field::FontSize => &mut self.font_size,
+            Field::Argument(index) => {
+                let Some(slot) = self.args.get_mut(index) else {
+                    return;
+                };
+                slot
+            }
+        };
+        if *target != value {
+            *target = value;
+            self.error.clear();
+        }
+    }
+
+    fn finish_pick(&mut self, result: Result<Option<String>, String>) {
+        let Some((field, original)) = self.picking.take() else {
+            return;
+        };
+        if self.path(field) != original {
+            return;
+        }
+        match result {
+            Ok(Some(value)) => self.update_field(Field::Path(field), value),
+            Ok(None) => {}
+            Err(error) => self.error = error,
+        }
+    }
+
     pub(super) fn set_color_scheme(&mut self, scheme: ColorScheme) {
         if self.color_scheme != scheme {
             self.color_scheme = scheme;
@@ -99,20 +202,43 @@ impl Draft {
 }
 
 #[derive(Clone, Copy)]
-pub enum Field {
-    Name,
+pub enum PathField {
     Executable,
     Cwd,
+}
+
+impl PathField {
+    fn initial_folder(self, value: &str, catalog: &Path) -> Option<PathBuf> {
+        let current = value.trim();
+        if current.is_empty() {
+            return None;
+        }
+        let path = Path::new(current);
+        let folder = match self {
+            Self::Executable => path.parent().filter(|p| !p.as_os_str().is_empty())?,
+            Self::Cwd => path,
+        };
+        Some(catalog.parent()?.join(folder))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Field {
+    Name,
+    Path(PathField),
     ScrollbackLines,
     FontSize,
     Argument(usize),
 }
 pub enum Action {
     Open(Option<String>),
+    Browse(TabId, PathField),
+    Picked(TabId, Result<Option<String>, String>),
     Field(TabId, Field, String),
     AddArgument(TabId),
     RemoveArgument(TabId, usize),
     PowerShellIntegration(TabId, bool),
+    TerminalSection(TabId, bool),
     Save(TabId),
     Duplicate(TabId),
     RequestRemoval(TabId),
@@ -120,14 +246,76 @@ pub enum Action {
 }
 
 impl TerminalApp {
+    fn browse_local_path(&mut self, id: TabId, field: PathField, ctx: &ComponentContext<Self>) {
+        if self.tabs.active_id() != Some(id) || !self.can_open_window_dialog() {
+            return;
+        }
+        let Some(owner) = self.keyboard.hwnd().map(|window| window.0 as usize) else {
+            return;
+        };
+        let Some(AppTab {
+            page: Page::LocalProfile(draft),
+            ..
+        }) = self.tabs.get_mut(id)
+        else {
+            return;
+        };
+        if draft.picking.is_some() {
+            return;
+        }
+        let original = draft.path(field).to_owned();
+        let initial = field.initial_folder(&original, self.store.path());
+        draft.picking = Some((field, original));
+        let purpose = match field {
+            PathField::Executable => file_picker::Purpose::LocalProfileExecutable,
+            PathField::Cwd => file_picker::Purpose::LocalProfileFolder,
+        };
+        ctx.spawn_background_with_rejection(
+            move |_| {
+                let result = file_picker::pick_paths_from_folder(owner, purpose, initial).and_then(
+                    |mut paths| {
+                        paths
+                            .pop()
+                            .map(|path| {
+                                path.into_os_string().into_string().map_err(|_| {
+                                    anyhow::anyhow!(
+                                        "The selected path cannot be represented as text."
+                                    )
+                                })
+                            })
+                            .transpose()
+                    },
+                );
+                Message::LocalProfile(Action::Picked(
+                    id,
+                    result.map_err(|error| format!("{error:#}")),
+                ))
+            },
+            Message::LocalProfile(Action::Picked(
+                id,
+                Err("The path picker is unavailable.".into()),
+            )),
+        );
+    }
+
     pub(super) fn local_profile_action(
         &mut self,
         action: Action,
         context: &ComponentContext<Self>,
     ) {
         let id = match action {
+            Action::Browse(id, field) => return self.browse_local_path(id, field, context),
             Action::Open(name) => {
                 let draft = if let Some(name) = name {
+                    if let Some(id) = self.tabs.entries().iter().find_map(|entry| {
+                        matches!(&entry.value.page, Page::LocalProfile(draft)
+                            if draft.origin.editing().is_some_and(|base| base.name == name))
+                        .then_some(entry.id)
+                    }) {
+                        self.tabs.select(id);
+                        self.activate(context);
+                        return;
+                    }
                     match self.store.inspect_local(&name) {
                         Ok(base) => {
                             let mut draft = Draft::from_options(name, &base.options);
@@ -136,7 +324,7 @@ impl TerminalApp {
                         }
                         Err(error) => {
                             self.profile_error = Some(format!("{error:#}"));
-                            self.utility(true, context);
+                            self.show_settings(context);
                             return;
                         }
                     }
@@ -152,12 +340,14 @@ impl TerminalApp {
                 return;
             }
             Action::Save(id)
+            | Action::Picked(id, _)
             | Action::Duplicate(id)
             | Action::RequestRemoval(id)
             | Action::ConfirmRemoval(id, _)
             | Action::Field(id, ..)
             | Action::AddArgument(id)
             | Action::PowerShellIntegration(id, _)
+            | Action::TerminalSection(id, _)
             | Action::RemoveArgument(id, _) => id,
         };
         let Some(AppTab {
@@ -168,30 +358,11 @@ impl TerminalApp {
             return;
         };
         match action {
-            Action::Field(_, field, value) => match field {
-                Field::Name => draft.name = value,
-                Field::Executable => draft.executable = value,
-                Field::Cwd => draft.cwd = value,
-                Field::ScrollbackLines => {
-                    if draft.scrollback_lines != value {
-                        draft.scrollback_lines = value;
-                        draft.error.clear();
-                    }
-                }
-                Field::FontSize => {
-                    if draft.font_size != value {
-                        draft.font_size = value;
-                        draft.error.clear();
-                    }
-                }
-                Field::Argument(index) => {
-                    if let Some(arg) = draft.args.get_mut(index) {
-                        *arg = value;
-                    }
-                }
-            },
+            Action::Field(_, field, value) => draft.update_field(field, value),
+            Action::Picked(_, result) => draft.finish_pick(result),
             Action::AddArgument(_) => draft.args.push(String::new()),
             Action::PowerShellIntegration(_, enabled) => draft.powershell_integration = enabled,
+            Action::TerminalSection(_, expanded) => draft.terminal_expanded = expanded,
             Action::RemoveArgument(_, index) => {
                 if index < draft.args.len() {
                     draft.args.remove(index);
@@ -201,14 +372,9 @@ impl TerminalApp {
                 let Some(base) = draft.origin.editing() else {
                     return;
                 };
-                let mut copy =
-                    Draft::from_options(self.catalog.copy_name(&base.name), &base.options);
-                let label = format!("Duplicate {}", base.name);
-                copy.origin = DraftOrigin::Copy(base.clone());
-                self.tabs.insert(AppTab {
-                    label,
-                    page: Page::LocalProfile(copy),
-                });
+                let name = self.catalog.copy_name(&base.name);
+                let copy = AppTab::local_profile_copy(base.clone(), name, &base.options);
+                self.tabs.insert(copy);
                 self.sync_selection(context);
                 self.activate(context);
             }
@@ -266,22 +432,31 @@ impl TerminalApp {
                     }
                 }
                 self.profile_error = None;
-                self.utility(true, context);
+                self.show_settings(context);
                 self.close_tab(id, context);
             }
             Action::Save(_) => {
-                let result = draft
-                    .options()
-                    .and_then(|shell| {
-                        let name = draft.name.trim();
-                        match &draft.origin {
-                            DraftOrigin::Copy(source) => {
-                                self.store.duplicate_local(source, name, &shell)
-                            }
-                            origin => self.store.save_local(origin.editing(), name, &shell),
+                if draft.save_blocker().is_some() {
+                    return;
+                }
+                let shell = match draft.options() {
+                    Ok(options) => options,
+                    Err(error) => {
+                        draft.terminal_expanded = true;
+                        draft.error = format!("Terminal and appearance · {error:#}");
+                        return;
+                    }
+                };
+                let result = {
+                    let name = draft.name.trim();
+                    match &draft.origin {
+                        DraftOrigin::Copy(source) => {
+                            self.store.duplicate_local(source, name, &shell)
                         }
-                    })
-                    .and_then(|_| self.store.catalog());
+                        origin => self.store.save_local(origin.editing(), name, &shell),
+                    }
+                }
+                .and_then(|_| self.store.catalog());
                 match result {
                     Ok(catalog) => {
                         let original = draft.origin.editing().map(|base| base.name.clone());
@@ -316,13 +491,13 @@ impl TerminalApp {
                             }
                         }
                         self.profile_error = None;
-                        self.utility(true, context);
+                        self.show_settings(context);
                         self.close_tab(id, context);
                     }
                     Err(error) => draft.error = format!("{error:#}"),
                 }
             }
-            Action::Open(_) => unreachable!(),
+            Action::Open(_) | Action::Browse(..) => unreachable!(),
         }
     }
 
@@ -350,6 +525,23 @@ impl TerminalApp {
                         Message::LocalProfile(Action::Field(id, field, value))
                     }))
             };
+        let path_field = |kind: PathField, label: &str, button: &'static str| {
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(6.0)
+                .children((
+                    edit(Field::Path(kind), label, draft.path(kind)),
+                    title_tools::button(button)
+                        .grid_column(1)
+                        .is_enabled(draft.picking.is_none())
+                        .on_click(
+                            context
+                                .callback(move |_| Message::LocalProfile(Action::Browse(id, kind))),
+                        )
+                        .content(FontIcon::new().glyph("\u{e8b7}"))
+                        .tooltip_with(title_tools::below(button)),
+                ))
+        };
         let mut fields = vec![
             TextBlock::new()
                 .text("Local shell profile")
@@ -358,48 +550,41 @@ impl TerminalApp {
             TextBlock::new().text("Profile name").into(),
             edit(Field::Name, "Profile name", &draft.name).into(),
             TextBlock::new().text("Executable").into(),
-            edit(Field::Executable, "Executable", &draft.executable).into(),
+            path_field(PathField::Executable, "Executable", "Browse for executable"),
             TextBlock::new()
                 .text("Starting directory (optional)")
                 .into(),
-            edit(Field::Cwd, "Starting directory", &draft.cwd).into(),
-            scrollback_editor(
-                &draft.scrollback_lines,
-                context.callback(move |value| {
-                    Message::LocalProfile(Action::Field(id, Field::ScrollbackLines, value))
-                }),
+            path_field(
+                PathField::Cwd,
+                "Starting directory",
+                "Browse for starting directory",
             ),
-            color_scheme_editor(id, draft.color_scheme, context),
-            profile_font_size_editor(
-                &draft.font_size,
-                context.callback(move |value| {
-                    Message::LocalProfile(Action::Field(id, Field::FontSize, value))
-                }),
-            ),
-            tab_color_editor(id, draft.tab_color, context),
             TextBlock::new().text("Arguments").into(),
         ];
         for (index, arg) in draft.args.iter().enumerate() {
             fields.push(
                 Grid::new()
                     .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(6.0)
                     .children((
                         edit(
                             Field::Argument(index),
                             &format!("Argument {}", index + 1),
                             arg,
                         ),
-                        Button::new()
+                        title_tools::button(&format!("Remove argument {}", index + 1))
                             .grid_column(1)
                             .on_click(context.callback(move |_| {
                                 Message::LocalProfile(Action::RemoveArgument(id, index))
                             }))
-                            .content("Remove"),
+                            .content(FontIcon::new().glyph("\u{e711}"))
+                            .tooltip_with(title_tools::below("Remove argument")),
                     )),
             );
         }
         fields.push(
             Button::new()
+                .horizontal_alignment(HorizontalAlignment::Left)
                 .on_click(context.callback(move |_| Message::LocalProfile(Action::AddArgument(id))))
                 .content("Add argument"),
         );
@@ -418,13 +603,38 @@ impl TerminalApp {
                     .into(),
             );
         }
-        fields.push(Button::new().on_click(actions.save.clone()).content(
-            if matches!(draft.origin, DraftOrigin::Copy(_)) {
-                "Save copy"
-            } else {
-                "Save profile"
-            },
+        let section = "Terminal and appearance";
+        let terminal = StackPanel::new().spacing(10.0).children((
+            scrollback_editor(
+                TextBox::new(),
+                &draft.scrollback_lines,
+                context.callback(move |value| {
+                    Message::LocalProfile(Action::Field(id, Field::ScrollbackLines, value))
+                }),
+            ),
+            color_scheme_editor(id, draft.color_scheme, context),
+            profile_font_size_editor(
+                TextBox::new(),
+                &draft.font_size,
+                context.callback(move |value| {
+                    Message::LocalProfile(Action::Field(id, Field::FontSize, value))
+                }),
+            ),
+            tab_color_editor(id, draft.tab_color, context),
         ));
+        fields.push(
+            Expander::new()
+                .automation_name(section)
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .is_expanded(draft.terminal_expanded)
+                .on_is_expanded_changed(context.callback(move |expanded| {
+                    Message::LocalProfile(Action::TerminalSection(id, expanded))
+                }))
+                .slots([
+                    SlotView::new(ExpanderSlot::Header, TextBlock::new().text(section)),
+                    SlotView::new(ExpanderSlot::Content, terminal),
+                ]),
+        );
         if let Some(base) = draft.origin.editing() {
             if draft.confirm_removal
                 && let Some(action) = base.removal()
@@ -453,6 +663,7 @@ impl TerminalApp {
                 );
                 fields.push(
                     Button::new()
+                        .horizontal_alignment(HorizontalAlignment::Left)
                         .on_click(context.callback(move |_| {
                             Message::LocalProfile(Action::ConfirmRemoval(id, false))
                         }))
@@ -460,6 +671,7 @@ impl TerminalApp {
                 );
                 fields.push(
                     Button::new()
+                        .horizontal_alignment(HorizontalAlignment::Left)
                         .automation_name(format!("{confirm} {}", base.name))
                         .on_click(context.callback(move |_| {
                             Message::LocalProfile(Action::ConfirmRemoval(id, true))
@@ -469,6 +681,7 @@ impl TerminalApp {
             } else {
                 fields.push(
                     Button::new()
+                        .horizontal_alignment(HorizontalAlignment::Left)
                         .on_click(
                             context.callback(move |_| Message::LocalProfile(Action::Duplicate(id))),
                         )
@@ -477,6 +690,7 @@ impl TerminalApp {
                 if let Some(action) = base.removal() {
                     fields.push(
                         Button::new()
+                            .horizontal_alignment(HorizontalAlignment::Left)
                             .on_click(context.callback(move |_| {
                                 Message::LocalProfile(Action::RequestRemoval(id))
                             }))
@@ -488,33 +702,151 @@ impl TerminalApp {
                 }
             }
         }
-        if !draft.error.is_empty() {
-            fields.push(
-                TextBlock::new()
-                    .text(&draft.error)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .into(),
-            );
-        }
-        ScrollViewer::new().content(
-            StackPanel::new()
-                .width(520.0)
-                .margin(32.0)
-                .spacing(10.0)
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .keyed_children(
-                    fields
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, field)| KeyedView::new(index.to_string(), field)),
+        let blocker = draft.save_blocker();
+        let feedback = if !draft.error.is_empty() && draft.picking.is_none() {
+            &draft.error
+        } else {
+            blocker.unwrap_or_default()
+        };
+        let body = StackPanel::new().spacing(8.0).keyed_children(
+            fields
+                .into_iter()
+                .enumerate()
+                .map(|(index, field)| KeyedView::new(index.to_string(), field)),
+        );
+        let save_label = if matches!(draft.origin, DraftOrigin::Copy(_)) {
+            "Save copy"
+        } else {
+            "Save profile"
+        };
+        let buttons = Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(8.0)
+            .children((
+                Button::new()
+                    .style(ButtonStyle::Accent)
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .is_enabled(blocker.is_none())
+                    .on_click(actions.save.clone())
+                    .content(save_label),
+                Button::new()
+                    .grid_column(1)
+                    .on_click(context.callback(move |_| Message::CancelConnectionForm(id)))
+                    .content("Cancel"),
+            ));
+        let mut footer = Vec::new();
+        if !feedback.is_empty() {
+            footer.push(KeyedView::new(
+                "feedback",
+                ScrollViewer::new().max_height(88.0).content(
+                    TextBlock::new()
+                        .text(feedback)
+                        .text_wrapping(TextWrapping::Wrap),
                 ),
-        )
+            ));
+        }
+        footer.push(KeyedView::new("buttons", buttons));
+        Grid::new()
+            .max_width(640.0)
+            .margin(16.0)
+            .rows([GridLength::STAR, GridLength::Auto])
+            .row_spacing(12.0)
+            .keyed_children([
+                KeyedView::new(
+                    format!("local-profile-{id}"),
+                    ScrollViewer::new().content(body),
+                ),
+                KeyedView::new(
+                    "actions",
+                    StackPanel::new()
+                        .grid_row(1)
+                        .spacing(8.0)
+                        .keyed_children(footer),
+                ),
+            ])
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_pickers_resolve_relative_paths_beside_the_catalog_and_preserve_newer_edits() {
+        let catalog = Path::new(r"C:\Config\profiles.json");
+        assert_eq!(
+            PathField::Executable.initial_folder("pwsh.exe", catalog),
+            None
+        );
+        assert_eq!(
+            PathField::Executable
+                .initial_folder(r"bin\app.exe", catalog)
+                .unwrap(),
+            Path::new(r"C:\Config\bin")
+        );
+        assert_eq!(
+            PathField::Cwd.initial_folder(r"D:\work", catalog).unwrap(),
+            Path::new(r"D:\work")
+        );
+        assert_eq!(
+            PathField::Cwd.initial_folder("team", catalog).unwrap(),
+            Path::new(r"C:\Config\team")
+        );
+        let mut draft = Draft {
+            picking: Some((PathField::Cwd, "old".into())),
+            cwd: "new".into(),
+            ..Default::default()
+        };
+        draft.finish_pick(Ok(Some("stale".into())));
+        assert_eq!(draft.cwd, "new");
+        assert!(draft.picking.is_none());
+        draft.picking = Some((PathField::Cwd, draft.cwd.clone()));
+        draft.finish_pick(Ok(None));
+        assert_eq!(draft.cwd, "new");
+        draft.finish_pick(Ok(Some("late reply".into())));
+        assert_eq!(draft.cwd, "new");
+    }
+
+    #[test]
+    fn required_launch_fields_explain_disabled_save_without_counting_expansion_as_an_edit() {
+        let mut draft = Draft {
+            terminal_expanded: true,
+            ..Default::default()
+        };
+        assert!(!draft.has_changes());
+        assert_eq!(draft.save_blocker(), Some("Enter a profile name."));
+        draft.name = "Dev".into();
+        draft.executable = "  ".into();
+        assert_eq!(
+            draft.save_blocker(),
+            Some("Enter the executable for this profile.")
+        );
+        draft.executable = "pwsh.exe".into();
+        assert_eq!(draft.save_blocker(), None);
+    }
+
+    #[test]
+    fn closing_local_profiles_distinguishes_reverted_fields_from_invalid_or_incomplete_edits() {
+        let mut draft = Draft {
+            error: "old validation feedback".into(),
+            ..Default::default()
+        };
+        assert!(!draft.has_changes());
+        draft.args.push(String::new());
+        assert!(draft.has_changes());
+        draft.args.clear();
+        assert!(!draft.has_changes());
+        draft.executable = "powershell.exe".into();
+        let saved = Draft::from_options(String::new(), &draft.options().unwrap());
+        assert!(draft.same_fields(&saved));
+        draft.scrollback_lines.clear();
+        assert!(!draft.same_fields(&saved));
+        draft.scrollback_lines = saved.scrollback_lines.clone();
+        draft.powershell_integration = true;
+        assert!(!draft.same_fields(&saved));
+        draft.powershell_integration = false;
+        assert!(draft.same_fields(&saved));
+    }
 
     #[test]
     fn local_scheme_edits_round_trip_without_changing_the_launch() {

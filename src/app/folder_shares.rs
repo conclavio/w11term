@@ -4,7 +4,10 @@ use std::{
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
 };
-use w11term::ssh::{FolderMountStatus, MountedFolder, valid_mount_name};
+use w11term::{
+    diagnostic_text::approval_multiline_text,
+    ssh::{FolderMountStatus, MountedFolder, valid_mount_name},
+};
 
 pub(super) const LABEL: &str = "Shared folders…";
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
@@ -83,7 +86,7 @@ pub enum RowAction {
 #[derive(Clone, Copy)]
 pub enum MountedAction {
     Browse,
-    CopyPath,
+    CopyShellPath,
 }
 
 fn message(token: u64, edit: Edit) -> Message {
@@ -494,10 +497,10 @@ impl TerminalApp {
                 self.browse_mounted_share(authority, &mounted.path, ctx)?;
                 Ok(format!("Opened {name} in the SFTP drawer."))
             }
-            MountedAction::CopyPath => {
-                w11term::clipboard::write(&mounted.path)
-                    .context("Could not copy the Linux path")?;
-                Ok(format!("Copied the Linux path for {name}."))
+            MountedAction::CopyShellPath => {
+                let path = mounted.posix_shell_path()?;
+                w11term::clipboard::write(&path).context("Could not copy the POSIX shell path")?;
+                Ok(format!("Copied the POSIX shell path for {name}."))
             }
         }
     }
@@ -611,7 +614,7 @@ impl TerminalApp {
                                 TextBlock::new()
                                     .text(row.mounted.as_ref().map_or_else(
                                         || format!("~/windows/{}", row.name),
-                                        |mount| mount.path.clone(),
+                                        |mount| approval_multiline_text(&mount.path),
                                     ))
                                     .font_size(17.0),
                                 TextBlock::new()
@@ -657,9 +660,9 @@ impl TerminalApp {
                                             format!("Open {} in SFTP drawer", row.name),
                                         ),
                                         mounted_button(
-                                            MountedAction::CopyPath,
-                                            "Copy Linux path",
-                                            format!("Copy Linux path for {}", row.name),
+                                            MountedAction::CopyShellPath,
+                                            "Copy POSIX shell path",
+                                            format!("Copy POSIX shell path for {}", row.name),
                                         ),
                                     )),
                             )),

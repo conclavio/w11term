@@ -48,13 +48,13 @@ impl FileDrawer {
                     "preview-text",
                     "Preview text…",
                     writable,
-                    preview(PreviewKind::Text),
+                    preview(PreviewKind::Text(None)),
                 ),
                 menu.item(
                     "open-log",
                     "Open full log…",
                     writable,
-                    preview(PreviewKind::Log),
+                    preview(PreviewKind::Log(LogStart::Page(None))),
                 ),
                 menu.item(
                     "tail",

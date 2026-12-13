@@ -1,6 +1,6 @@
 use super::*;
 
-const DIVIDER: f64 = 6.0;
+use crate::app::sidebar_resize::{Divider, Motion, Side, THICKNESS};
 const MIN_PANEL: f64 = 272.0;
 const MIN_TERMINAL: f64 = 280.0;
 const STEP: f64 = 64.0;
@@ -10,35 +10,22 @@ const RESET: &str = "Reset sidebar width";
 
 #[derive(Clone, Copy)]
 pub enum Action {
-    Press(f64),
-    Move(f64),
-    Finish,
+    Drag(Motion),
     Narrow,
     Widen,
     Reset,
 }
 
-#[derive(Clone, Copy)]
-struct Drag {
-    start_x: f64,
-    start_width: f64,
-    preview: Option<f64>,
-}
-
 #[derive(Default)]
-pub(super) struct Resize {
-    epoch: u64,
-    drag: Rc<Cell<Option<Drag>>>,
-}
+pub(super) struct Resize(Divider);
 
 impl Resize {
-    pub(super) fn close(&mut self) {
-        self.epoch = self.epoch.wrapping_add(1);
-        self.drag.set(None);
+    pub(super) fn close(&self) {
+        self.0.cancel();
     }
 
     fn effective(&self, window: f64, saved: Option<u16>) -> f64 {
-        fitted_width(window, self.drag.get().and_then(|drag| drag.preview), saved)
+        fitted_width(window, self.0.preview(), saved)
     }
 
     fn update(
@@ -48,73 +35,30 @@ impl Resize {
         window: f64,
         saved: Option<u16>,
     ) -> Option<Option<u16>> {
-        if epoch != self.epoch {
+        if epoch != self.0.epoch() {
             return None;
         }
         let width = self.effective(window, saved);
         let limits = limits(window);
         match action {
-            Action::Press(start_x) if start_x.is_finite() && limits.0 < limits.1 => {
-                self.drag.set(Some(Drag {
-                    start_x,
-                    start_width: width,
-                    preview: None,
-                }));
-                None
-            }
-            Action::Move(x) if x.is_finite() => {
-                if let Some(mut drag) = self.drag.get() {
-                    let proposed = (drag.start_width + drag.start_x - x).clamp(limits.0, limits.1);
-                    drag.preview = ((proposed - drag.start_width).abs() >= 1.0).then_some(proposed);
-                    self.drag.set(Some(drag));
-                }
-                None
-            }
-            Action::Finish => self.drag.take().and_then(|drag| {
-                drag.preview
-                    .map(|width| Some(saved_width(width.clamp(limits.0, limits.1))))
-            }),
+            Action::Drag(motion) => self
+                .0
+                .update(epoch, motion, Side::Right, width, limits)
+                .map(Some),
             Action::Narrow if width - limits.0 >= 1.0 => {
-                self.drag.set(None);
+                self.0.cancel();
                 Some(Some(saved_width((width - STEP).max(limits.0))))
             }
             Action::Widen if limits.1 - width >= 1.0 => {
-                self.drag.set(None);
+                self.0.cancel();
                 Some(Some(saved_width((width + STEP).min(limits.1))))
             }
             Action::Reset => {
-                self.drag.set(None);
+                self.0.cancel();
                 Some(None)
             }
             _ => None,
         }
-    }
-
-    fn divider(&self, ctx: &ViewContext<TerminalApp>) -> View {
-        let epoch = self.epoch;
-        let drag = self.drag.clone();
-        let sender = ctx.sender();
-        Border::new()
-            .background(Color::rgb(64, 65, 67))
-            .pointer_cursor(windows_reactor::InputSystemCursorShape::SizeWestEast)
-            .capture_pointer_on_press(true)
-            .on_pointer_pressed(move |p: PointerEventInfo| {
-                if p.is_left_button_pressed && p.capture_succeeded {
-                    sender.send(message(epoch, Action::Press(p.window_x)));
-                }
-            })
-            .on_pointer_moved({
-                let sender = ctx.sender();
-                move |p: PointerEventInfo| {
-                    if p.is_left_button_pressed && drag.get().is_some() {
-                        sender.send(message(epoch, Action::Move(p.window_x)));
-                    }
-                }
-            })
-            .on_pointer_released(ctx.callback(move |_| message(epoch, Action::Finish)))
-            .on_pointer_capture_lost(ctx.callback(move |_| message(epoch, Action::Finish)))
-            .on_pointer_canceled(ctx.callback(move |_| message(epoch, Action::Finish)))
-            .into()
     }
 
     pub(super) fn menu(
@@ -126,7 +70,7 @@ impl Resize {
         let (min, max) = limits(window);
         let width = self.effective(window, saved);
         View::component::<WidthMenu>(WidthMenuInput {
-            epoch: self.epoch,
+            epoch: self.0.epoch(),
             can_narrow: width - min >= 1.0,
             can_widen: max - width >= 1.0,
             can_reset: saved.is_some(),
@@ -194,7 +138,7 @@ fn message(epoch: u64, action: Action) -> Message {
 }
 
 fn limits(window: f64) -> (f64, f64) {
-    let available = (window - DIVIDER).max(0.0);
+    let available = (window - THICKNESS).max(0.0);
     let terminal = MIN_TERMINAL.min(available / 2.0);
     let max = available - terminal;
     (MIN_PANEL.min(max), max)
@@ -218,24 +162,35 @@ impl TerminalApp {
             return;
         }
         let saved = self.appearance.read().unwrap().ssh_health_width;
-        if let Some(next) = self.health.resize.update(epoch, action, self.width, saved)
+        if let Some(next) = self
+            .health
+            .resize
+            .update(epoch, action, self.workspace_width(), saved)
             && next != saved
         {
-            let mut appearance = self.appearance.read().unwrap().clone();
-            appearance.ssh_health_width = next;
-            self.save_preferences(appearance);
+            let previous = self.appearance.read().unwrap().clone();
+            let mut updated = previous.clone();
+            updated.ssh_health_width = next;
+            self.persist_preferences(&previous, &updated);
+            self.appearance.write().unwrap().ssh_health_width = next;
         }
     }
 
     pub(in crate::app) fn with_health(&self, content: View, ctx: &ViewContext<Self>) -> View {
         let saved = self.appearance.read().unwrap().ssh_health_width;
-        let width = self.health.resize.effective(self.width, saved);
+        let width = self.health.resize.effective(self.workspace_width(), saved);
         self.sidebar_layout(
             content,
             "ssh-health",
             self.health_view(ctx),
             width,
-            Some((DIVIDER, self.health.resize.divider(ctx))),
+            Some((
+                THICKNESS,
+                self.health
+                    .resize
+                    .0
+                    .view(ctx, |epoch, motion| message(epoch, Action::Drag(motion))),
+            )),
         )
     }
 }
@@ -255,29 +210,41 @@ mod tests {
 
     #[test]
     fn saves_the_last_drag_position_once_and_drops_events_from_a_closed_sidebar() {
-        let mut resize = Resize::default();
-        assert_eq!(resize.update(0, Action::Press(600.0), 1000.0, None), None);
-        assert_eq!(resize.update(0, Action::Move(480.0), 1000.0, None), None);
-        assert_eq!(resize.effective(1000.0, None), 460.0);
+        let resize = Resize::default();
         assert_eq!(
-            resize.update(0, Action::Finish, 1000.0, None),
-            Some(Some(460))
-        );
-        assert_eq!(resize.update(0, Action::Finish, 1000.0, None), None);
-
-        resize.update(0, Action::Press(600.0), 1000.0, Some(460));
-        resize.close();
-        assert_eq!(
-            resize.update(0, Action::Move(400.0), 1000.0, Some(460)),
+            resize.update(0, Action::Drag(Motion::Press(600.0)), 1000.0, None),
             None
         );
-        assert_eq!(resize.update(0, Action::Finish, 1000.0, Some(460)), None);
+        assert_eq!(
+            resize.update(0, Action::Drag(Motion::Move(480.0)), 1000.0, None),
+            None
+        );
+        assert_eq!(resize.effective(1000.0, None), 460.0);
+        assert_eq!(
+            resize.update(0, Action::Drag(Motion::Finish), 1000.0, None),
+            Some(Some(460))
+        );
+        assert_eq!(
+            resize.update(0, Action::Drag(Motion::Finish), 1000.0, None),
+            None
+        );
+
+        resize.update(0, Action::Drag(Motion::Press(600.0)), 1000.0, Some(460));
+        resize.close();
+        assert_eq!(
+            resize.update(0, Action::Drag(Motion::Move(400.0)), 1000.0, Some(460)),
+            None
+        );
+        assert_eq!(
+            resize.update(0, Action::Drag(Motion::Finish), 1000.0, Some(460)),
+            None
+        );
         assert_eq!(
             resize.update(1, Action::Widen, 1000.0, Some(460)),
             Some(Some(524))
         );
         assert_eq!(
-            resize.update(1, Action::Reset, 1000.0, Some(460)),
+            resize.update(resize.0.epoch(), Action::Reset, 1000.0, Some(460)),
             Some(None)
         );
     }

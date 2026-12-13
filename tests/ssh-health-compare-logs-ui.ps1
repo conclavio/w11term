@@ -6,6 +6,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_HEALTH_PICKER_SMOKE_DIR = $State
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-archived-log-entry.txt'
 $before = Join-Path $State 'before-log.txt'
 $after = Join-Path $State 'after-log.txt'
 $bundle = Join-Path $State 'offline-comparison.w11log'
@@ -21,10 +22,11 @@ $start = [DateTimeOffset]::Parse('2026-11-01T00:05:00Z', $invariant).ToLocalTime
 $end = [DateTimeOffset]::Parse('2026-11-01T09:30:00Z', $invariant).ToLocalTime().ToString($timeFormat, $invariant)
 $range = "From $start${dot}Before $end"
 
-function Click-Comparison([string]$Name) {
+function Click-Comparison([string]$Name, [switch]$Link) {
+    $kind = if ($Link) { [System.Windows.Automation.ControlType]::Hyperlink } else { $button }
     $scroll = @{ scroll = $null }
     Invoke-Button (Wait-Until "enabled '$Name'" {
-        $item = Find-Element $Name $button
+        $item = Find-Element $Name $kind
         if (!$item -or !$item.Current.IsEnabled) { return }
         if ($item.Current.IsOffscreen) { Move-NativeControlIntoView $item $scroll }
         else { $item }
@@ -54,33 +56,38 @@ function Set-GroupingRegex([string]$Text) {
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
 }
 
-function Save-Comparison([string]$Choice, [string]$Title, [string]$File, [string]$Suggestion, [switch]$Json) {
+function Save-Comparison([string]$Choice, [string]$Title, [string]$File) {
     Invoke-NativeMenuAction 'Export log comparison' ($Choice + [char]0x2026)
-    $dialog = Wait-OwnedDialog $Title
     $entered = $File
-    if ($Json) {
-        $null = Wait-Until 'select JSON for the log comparison' {
-            [FixtureDialog]::SelectFileType($dialog, 'JSON report (*.json)')
+    $format = switch ([IO.Path]::GetExtension($File)) {
+        '.md' { 'Markdown report (*.md)' }
+        '.json' {
+            # Exercise the extension selected by the native dialog.
+            $entered = Join-Path ([IO.Path]::GetDirectoryName($File)) ([IO.Path]::GetFileNameWithoutExtension($File))
+            'JSON report (*.json)'
         }
-        $entered = Join-Path ([IO.Path]::GetDirectoryName($File)) ([IO.Path]::GetFileNameWithoutExtension($File))
+        '.w11log' { '' }
+        default { throw "Unexpected log comparison extension for $File" }
     }
-    $null = Wait-Until 'enter the comparison export path' {
-        [FixtureDialog]::SetCommonDialogFilename($dialog, $entered) -or
-            [FixtureDialog]::SetFilename($dialog, $entered, $Suggestion)
+    Save-ComparisonDialog $Title $entered $format
+    try {
+        $null = Wait-Until "comparison file '$([IO.Path]::GetFileName($File))' is written" { [IO.File]::Exists($File) }
+    } catch {
+        $base = [IO.Path]::GetFileNameWithoutExtension($File)
+        $outputs = @(Get-ChildItem -LiteralPath $State -Filter "$base*" -Name)
+        throw "$_ Matching files=[$outputs]"
     }
-    $null = Wait-Until 'save the comparison report' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'the comparison file is written' { [IO.File]::Exists($file) }
 }
 
 function Export-Comparison([string]$Choice, [string]$Name) {
     $file = Join-Path $State $Name
-    Save-Comparison $Choice 'Export SSH log comparison' $file 'ssh-log-comparison.md'
+    Save-Comparison $Choice 'Export SSH log comparison' $file
     [IO.File]::ReadAllText($file)
 }
 
 function Export-ComparisonJson([string]$Choice, [string]$Name) {
     $file = Join-Path $State $Name
-    Save-Comparison $Choice 'Export SSH log comparison' $file 'ssh-log-comparison.json' -Json
+    Save-Comparison $Choice 'Export SSH log comparison' $file
     [IO.File]::ReadAllText($file) | ConvertFrom-Json
 }
 
@@ -104,6 +111,27 @@ try {
             (Find-Element "3 lines compared${dot}2 earlier lines dropped") -and
             (Find-Element "Messages 1${dash}20 of 25")
     }
+    $order = 'Log order and step timing'
+    Set-NativeExpansion $order $true
+    $null = Wait-Until 'the first difference uses retained file order and original numbering' {
+        (Find-Element "Matched pairs before the difference${dot}1") -and
+            (Find-Element "Before line 4${dot}missing response") -and (Find-Element "After line 2${dot}retry operation")
+    }
+    Click-Comparison 'Open Before difference'
+    $null = Wait-Until 'the differing Before entry opens in context' {
+        (Find-Element 'Opened at line 4') -and (Find-Element 'SSH before@example:22') -and
+            (Read-DisplayedHealthLog $window) -like '*missing response*'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    $null = Wait-Until 'Back keeps the first difference expanded' { Find-Element 'Open After difference' $button }
+    Click-Comparison 'Open After difference'
+    $null = Wait-Until 'the differing After entry opens in context' {
+        (Find-Element 'Opened at line 2') -and (Find-Element 'SSH after@example:2222') -and
+            (Read-DisplayedHealthLog $window) -like '*retry operation*'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    Wait-Comparison
+    Set-NativeExpansion $order $false
     Click-Comparison 'Next page'
     $null = Wait-Until 'all new messages are reachable' {
         (Find-Element "Messages 21${dash}25 of 25") -and (Find-Element 'special final alert')
@@ -126,10 +154,16 @@ try {
             (Find-Element "Before 0${dot}After 7${dot}Change +7")
     }
     Set-MessageFilter 'new message'
-    Click-Comparison 'Apply message filter'
+    Submit-LogField 'Filter log messages'
     $null = Wait-Until 'the current filter keeps the count-change ranking' {
         (Find-Element "Messages 1${dash}20 of 24") -and (Find-Element 'new message 23')
     }
+    Set-NativeExpansion $order $true
+    $null = Wait-Until 'the ordered comparison respects the applied filter regardless of sort' {
+        (Find-Element "Before${dot}No matching entries") -and (Find-Element "After line 4${dot}new message 00") -and
+            !(Find-Element 'Open Before difference' $button)
+    }
+    Set-NativeExpansion $order $false
     $ranked = Export-Comparison 'Export current results' 'comparison-ranked.md'
     $topRow = $ranked.IndexOf('new message 23', [StringComparison]::Ordinal)
     $alphabeticalRow = $ranked.IndexOf('new message 00', [StringComparison]::Ordinal)
@@ -160,7 +194,9 @@ try {
         if (!$all.Contains($expected)) { throw "The full report omitted '$expected'" }
     }
     if ($all.Contains('Applied filter')) { throw 'The full report inherited the applied comparison filter' }
-    $jsonAll = Export-ComparisonJson 'Export all changes' 'comparison-all.json'
+    # The Shell gets an extensionless path for JSON. Give it a distinct
+    # stem so autocomplete cannot offer the Markdown report we just saved.
+    $jsonAll = Export-ComparisonJson 'Export all changes' 'json-all-changes.json'
     if ($jsonAll.kind -cne 'w11term-ssh-log-comparison' -or $jsonAll.version -ne 1 -or
         $jsonAll.metadata.view.scope -cne 'all' -or $null -ne $jsonAll.metadata.view.filter -or
         $jsonAll.rows.Count -ne 27 -or $jsonAll.metadata.before.dropped_lines -ne 2 -or
@@ -245,7 +281,7 @@ try {
         $top -lt 0 -or $next -le $top -or $combined.Contains('special final alert')) {
         throw 'Combined export lost the filter, ranking, or swapped classifications'
     }
-    $json = Export-ComparisonJson 'Export current results' 'comparison-combined.json'
+    $json = Export-ComparisonJson 'Export current results' 'json-combined-results.json'
     if ($json.metadata.view.category -cne 'all_changes' -or $json.metadata.view.order -cne 'largest_change' -or
         !$json.metadata.view.filter.regex -or !$json.metadata.view.filter.match_case -or $json.rows.Count -ne 3 -or
         $json.metadata.before.file_name -cne 'after-log.txt' -or $json.rows[0].message -cne 'new message 23' -or
@@ -262,6 +298,27 @@ try {
     Set-MessageFilter ''
     Click-Comparison 'Apply message filter'
     $null = Wait-Until 'clearing the filter restores the combined view' { Find-Element "Messages 1${dash}20 of 27" }
+
+    Select-NativeComboItem 'Log message sort order' 'Last occurrence first' -Close
+    $null = Wait-Until 'the last lines move to the first page' {
+        (Find-Element 'special final alert') -and (Find-Element 'new message 23') -and
+            !(Find-Element 'new message 00')
+    }
+    Set-NativeExpansion 'new message 23' $true
+    $null = Wait-Until 'latest-first sorting selects the matching final line' {
+        Find-Element "Last entry${dot}Before line $([char]0x2014)${dot}After line 34"
+    }
+    Click-Comparison 'Swap Before and After logs'
+    $null = Wait-Until 'swap rebuilds the combined order against the new After file' {
+        (Find-Element "After${dot}before-log.txt") -and (Find-Element 'retry operation') -and
+            (Find-Element 'missing response')
+    }
+    Click-Comparison 'Swap Before and After logs'
+    $null = Wait-Until 'swapping back returns the original final rows' {
+        (Find-Element "After${dot}after-log.txt") -and !(Find-Element 'retry operation')
+    }
+    Select-NativeComboItem 'Log message sort order' 'Message text' -Close
+    $null = Wait-Until 'restore alphabetical sorting' { Find-Element 'new message 00' }
 
     Select-NativeComboItem 'Log change category' 'Missing messages' -Close
     $null = Wait-Until 'the missing message is reported' {
@@ -288,6 +345,9 @@ try {
         (Find-Element 'SSH before@example:22') -and (Find-Element 'Opened at line 5') -and
             (Find-Element "Lines 3${dash}5 of 5") -and (Read-DisplayedHealthLog $window) -like '*retry operation*'
     }
+    if (Find-Element 'Next occurrence of compared message' $button) {
+        throw 'A singleton should have no occurrence navigation'
+    }
     Click-Comparison 'Return to SSH log comparison'
     $null = Wait-Until 'Back keeps the category, filter, and selected message' {
         $field = Find-Element 'Filter log messages'
@@ -297,6 +357,25 @@ try {
         ($value -ceq '^retry') -and !$apply.Current.IsEnabled -and
             (Find-Element "First entry${dot}Before line 5${dot}After line 2")
     }
+    (Wait-CheckBox 'Last occurrence' $off).Toggle()
+    $null = Wait-Until 'the single Before entry stays put while After advances' {
+        Find-Element "Last entry${dot}Before line 5${dot}After line 3"
+    }
+    Click-Comparison 'Open After log entry'
+    $null = Wait-Until 'open the final retry on the After side' {
+        (Find-Element 'Opened at line 3') -and (Find-Element 'SSH after@example:2222')
+    }
+    Click-Comparison 'Previous occurrence of compared message'
+    $null = Wait-Until 'two retries can be inspected without passing the first' {
+        $previous = Find-Element 'Previous occurrence of compared message' $button
+        (Find-Element "Occurrence 1 of 2${dot}line 2") -and (Find-Element 'Showing line 2') -and
+            $previous -and !$previous.Current.IsEnabled
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    $null = Wait-Until 'the expanded message remembers the last occurrence' {
+        Find-Element "Last entry${dot}Before line 5${dot}After line 3"
+    }
+    $null = Wait-CheckBox 'Last occurrence' ([System.Windows.Automation.ToggleState]::On)
     Click-Comparison 'Swap Before and After logs'
     $null = Wait-Until 'swap reverses sources and frequency deltas' {
         (Find-Element "Before${dot}after-log.txt") -and (Find-Element "After${dot}before-log.txt") -and
@@ -315,10 +394,11 @@ try {
     $swapped = Export-Comparison 'Export current results' 'comparison-swapped.md'
     if (!$swapped.Contains("## Before`n`n- File $tick after-log.txt $tick") -or
         !$swapped.Contains("## After`n`n- File $tick before-log.txt $tick") -or
-        !$swapped.Contains("Before 2${dot}After 1${dot}Change ${minus}1${dot}First entry${dot}Before line 2${dot}After line 5")) {
+        !$swapped.Contains("Before 2${dot}After 1${dot}Change ${minus}1${dot}First entry${dot}Before line 2${dot}After line 5") -or
+        !$swapped.Contains("Last entry${dot}Before line 3${dot}After line 5")) {
         throw 'The exported report lost the swapped source order, counts, or line numbers'
     }
-    Save-Comparison 'Save reopenable log comparison' 'Save SSH log comparison' $bundle 'ssh-log-comparison.w11log'
+    Save-Comparison 'Save reopenable log comparison' 'Save SSH log comparison' $bundle
 
     Click-Comparison 'Return to diagnostics overview'
     Click-Comparison "Reopen comparison SSH log snapshots${dot}before-log.txt $arrow after-log.txt"
@@ -347,7 +427,19 @@ try {
     Enter-OpenDialogPath $picker $bundle
     $null = Wait-Until 'open the comparison bundle file' { [FixtureDialog]::ClickButton($picker, 1) }
     Wait-ReopenedBundle
+    Click-Comparison 'Open complete Before log'
+    $null = Wait-Until 'the swapped Before source comes from the archive after both files moved' {
+        (Find-Element 'SSH after@example:2222') -and
+            (Read-DisplayedHealthLog $window) -like '*special final alert*'
+    }
+    if (Find-Element 'Next occurrence of compared message' $button) {
+        throw 'Opening a full source selected a comparison row'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    Wait-ReopenedBundle
     Set-NativeExpansion 'missing response' $true
+    $null = Wait-Until 'open the archived singleton' { Find-Element 'Open After log entry' $button }
+    if (Find-Element 'Last occurrence') { throw 'A singleton has no second occurrence to choose' }
     Click-Comparison 'Open After log entry'
     $null = Wait-Until 'the archived source still contains its original entries' {
         (Find-Element 'Opened at line 4') -and (Find-Element 'SSH before@example:22') -and
@@ -362,6 +454,45 @@ try {
     if ($reply.kind -cne 'health-log-comparison' -or !$reply.comparison) {
         throw 'The control pipe did not report a reopenable comparison'
     }
+    Wait-ReopenedBundle
+    $openBundle = @('open-diagnostic','--window',"$windowId",'--kind','health-log-comparison','--file',$bundle)
+    $search = & $Cli search-ssh-log $bundle --side after 'missing response' | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$search.ok) { throw 'Unable to search the archived After log' }
+    $reply = Control ($openBundle + @('--side',$search.result.archive.side,'--line',"$($search.result.matches[0].line)"))
+    if ($reply.side -cne 'after' -or $reply.line -ne 4 -or !$reply.comparison -or $reply.kind -cne 'health-log-comparison') {
+        throw "Unexpected archived line receipt $($reply | ConvertTo-Json -Compress)"
+    }
+    $null = Wait-Until 'a search hit opens in the archived After log' {
+        (Find-Element 'Opened at line 4') -and (Find-Element 'SSH before@example:22') -and
+            (Find-Element "Saved After${dot}before-log.txt${dot}offline-comparison.w11log") -and
+            (Read-DisplayedHealthLog $window) -like '*missing response*'
+    }
+    Click-Comparison 'Copy log entry'
+    $null = Wait-Until 'the copied reference identifies the archived member and original line' {
+        $copied = Read-ClipboardFixture
+        if (!$copied) { return }
+        $parts = $copied -split '\r\n'
+        $parts.Count -eq 7 -and $parts[0] -ceq 'SSH before@example:22' -and
+            $parts[1] -ceq 'System journal' -and $parts[2].StartsWith('Comparison ') -and
+            [FixtureDialog]::SameFile($bundle, $parts[2].Substring(11)) -and
+            $parts[3] -ceq 'Saved side After' -and $parts[4] -ceq 'Snapshot before-log.txt' -and
+            $parts[5] -ceq 'Line 4' -and $parts[6].EndsWith('missing response')
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    Wait-ReopenedBundle
+    $reply = Control ($openBundle + @('--side','before','--at-time','2026-11-01T01:20:00-08:00'))
+    $resolved = [DateTimeOffset]::Parse($reply.timestamp, $invariant)
+    $expected = [DateTimeOffset]::Parse('2026-11-01T09:20:00Z', $invariant).ToLocalTime()
+    if ($reply.side -cne 'before' -or $reply.line -ne 3 -or $resolved.UtcDateTime -ne $expected.UtcDateTime -or
+        $resolved.Offset -ne $expected.Offset) {
+        throw "Unexpected archived timestamp receipt $($reply | ConvertTo-Json -Compress)"
+    }
+    $null = Wait-Until 'an exact instant selects the second occurrence of the repeated hour' {
+        (Find-Element 'Opened at line 3') -and (Find-Element "Opened at timestamp $($reply.timestamp)") -and
+            (Find-Element "Saved Before${dot}after-log.txt${dot}offline-comparison.w11log") -and
+            (Find-Element 'SSH after@example:2222')
+    }
+    Click-Comparison 'Return to SSH log comparison'
     Wait-ReopenedBundle
     $groupBefore = Join-Path $State 'group-before.txt'
     $groupAfter = Join-Path $State 'group-after.txt'
@@ -379,7 +510,7 @@ try {
     Set-NativeExpansion 'Message grouping' $true
     $groupPattern = '[0-9]+'
     Set-GroupingRegex $groupPattern
-    Click-Comparison 'Apply message grouping'
+    Submit-LogField 'Grouping regex'
     $null = Wait-Until 'different request IDs group into a frequency change' {
         (Find-Element $groupedCounts) -and (Find-Element 'request * failed') -and
             (Find-Element "Frequency changed${dot}Before 2${dot}After 3${dot}Change +1")
@@ -394,12 +525,13 @@ try {
         !$groupReport.Contains('request * failed') -or $groupReport.Contains('request 100 failed')) {
         throw 'Markdown lost the applied grouping or exposed a raw message as a group key'
     }
-    $groupJson = Export-ComparisonJson 'Export current results' 'grouped-comparison.json'
+    $groupJson = Export-ComparisonJson 'Export current results' 'json-grouped-results.json'
     if ($groupJson.metadata.grouping_regex -cne $groupPattern -or $groupJson.rows.Count -ne 1 -or
+        $groupJson.rows[0].before_last_line -ne 2 -or $groupJson.rows[0].after_last_line -ne 3 -or
         $groupJson.rows[0].message -cne 'request * failed' -or $groupJson.rows[0].delta -ne 1) {
         throw 'The JSON report lost the applied grouping or the grouped count change'
     }
-    Save-Comparison 'Save reopenable log comparison' 'Save SSH log comparison' $groupBundle 'ssh-log-comparison.w11log'
+    Save-Comparison 'Save reopenable log comparison' 'Save SSH log comparison' $groupBundle
     $reply = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log-comparison','--file',$groupBundle)
     if (!$reply.comparison) { throw 'The grouped archive did not reopen as a comparison' }
     $null = Wait-Until 'the saved archive restores the regex and grouped results' {
@@ -412,6 +544,36 @@ try {
     }
     Click-Comparison 'Return to SSH log comparison'
     $null = Wait-Until 'the grouped archive is restored' { Find-Element $groupBundle }
+    (Wait-CheckBox 'Last occurrence' $off).Toggle()
+    $null = Wait-Until 'both grouped sides point at the final matching source lines' {
+        Find-Element "Last entry${dot}Before line 2${dot}After line 3"
+    }
+    Click-Comparison 'Open Before log entry'
+    $null = Wait-Until 'the grouped archive opens its final unmasked request' {
+        (Find-Element 'Opened at line 2') -and (Read-DisplayedHealthLog $window) -like '*request 101 failed*'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    $null = Wait-Until 'returning keeps the grouped comparison' { Find-Element $groupBundle }
+    Click-Comparison 'Open After log entry'
+    $field = Wait-Until 'find in the compared log' { Find-Element 'Find in ssh log snapshot' }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('healthy')
+    Click-Comparison 'Find'
+    $null = Wait-Until 'find a different message' { Find-Element "Match 1 of 1${dot}line 4" }
+    Click-Comparison 'Previous occurrence of compared message'
+    $null = Wait-Until 'the middle occurrence retains the independent search' {
+        (Find-Element "Occurrence 2 of 3${dot}line 2") -and (Find-Element 'Showing line 2') -and
+            (Find-Element "Match 1 of 1${dot}line 4") -and (Read-DisplayedHealthLog $window) -like '*request 202 failed*'
+    }
+    Click-Comparison 'Next occurrence of compared message'
+    $null = Wait-Until 'the last occurrence stops at the end of the group' {
+        $next = Find-Element 'Next occurrence of compared message' $button
+        (Find-Element "Occurrence 3 of 3${dot}line 3") -and (Find-Element 'Showing line 3') -and
+            $next -and !$next.Current.IsEnabled
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    $null = Wait-Until 'the comparison still selects last entries' {
+        Find-Element "Last entry${dot}Before line 2${dot}After line 3"
+    }
     Set-NativeExpansion 'Message grouping' $true
     Set-GroupingRegex ''
     Click-Comparison 'Apply message grouping'
@@ -431,6 +593,12 @@ try {
     $null = Wait-Until 'the CLI archive displays the saved message grouping' {
         (Find-Element $cliBundle) -and (Find-Element $groupedCounts)
     }
+    Set-NativeExpansion $order $true
+    $null = Wait-Until 'swapped archived logs diverge after the grouped requests' {
+        (Find-Element "Matched pairs before the difference${dot}2") -and
+            (Find-Element "Before line 3${dot}request * failed") -and (Find-Element "After line 3${dot}healthy")
+    }
+    Set-NativeExpansion $order $false
     Select-NativeComboItem 'Log change category' 'All changes' -Close
     $null = Wait-Until 'the CLI bundle restores the grouped changes in swapped order' {
         (Find-Element "Frequency changed${dot}Before 3${dot}After 2${dot}Change ${minus}1")
@@ -440,7 +608,104 @@ try {
     $null = Wait-Until 'the CLI bundle retains the original raw log text' {
         (Find-Element 'Opened at line 1') -and (Read-DisplayedHealthLog $window) -like '*request 201 failed*'
     }
+    Click-Comparison 'Return to SSH log comparison'
+    $null = Wait-Until 'restored the grouped CLI archive' { Find-Element $cliBundle }
+    [IO.File]::WriteAllText($groupBefore, $header + "same entry`n", $utf8)
+    [IO.File]::WriteAllText($groupAfter, $header.Replace('group@example', 'other@example') + "same entry`n", $utf8)
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$groupBefore,'--compare-with',$groupAfter)
+    $none = "0 new${dot}0 missing${dot}0 frequency changes${dot}1 unchanged"
+    $null = Wait-Until 'two identical log bodies have no changed messages' { Find-Element $none }
+    Set-NativeExpansion $order $true
+    $null = Wait-Until 'identical sequences report their matched pair' {
+        (Find-Element "Same message order${dot}1 matched pair") -and !(Find-Element 'Open Before difference' $button)
+    }
+    Set-NativeExpansion $order $false
+    Click-Comparison 'Open complete After log'
+    $null = Wait-Until 'a log can be inspected without any changed rows' {
+        (Find-Element 'SSH other@example:22') -and (Read-DisplayedHealthLog $window) -like '*same entry*'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    $null = Wait-Until 'Back restores the empty comparison' { Find-Element $none }
+    $timedBefore = Join-Path $State 'timed-before.txt'
+    $timedAfter = Join-Path $State 'timed-after.txt'
+    [IO.File]::WriteAllText($timedBefore, $header + "2026-02-01T00:00:00Z start`n2026-02-01T00:00:00.2Z retry`n2026-02-01T00:00:00.4Z retry`n2026-02-01T00:00:00.7Z ready`n", $utf8)
+    [IO.File]::WriteAllText($timedAfter, $header.Replace('group@example', 'other@example') + "2026-05-01T12:00:00Z start`n2026-05-01T12:00:00.2Z retry`n2026-05-01T12:00:01.2Z retry`n2026-05-01T12:00:01.3Z ready`n", $utf8)
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log','--file',$timedBefore,'--compare-with',$timedAfter)
+    $null = Wait-Until 'timed sources have identical counts' {
+        (Find-Element "0 new${dot}0 missing${dot}0 frequency changes${dot}3 unchanged") -and
+            (Find-Element "Before${dot}timed-before.txt")
+    }
+    Set-NativeExpansion $order $true
+    $null = Wait-Until 'duration changes are visible even when message order matches' {
+        (Find-Element "Same message order${dot}4 matched pairs") -and
+            (Find-Element "Timed steps${dot}3 of 3") -and
+            (Find-Element "Largest delay${dot}+800 ms${dot}Step 2") -and
+            (Find-Element "Largest speedup${dot}${minus}200 ms${dot}Step 3")
+    }
+    Click-Comparison 'Open After end of step 2 at line 3' -Link
+    $null = Wait-Until 'the slow retry opens its After endpoint' {
+        (Find-Element 'SSH other@example:22') -and (Find-Element 'Opened at line 3')
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    Click-Comparison 'Open Before start of step 2 at line 2' -Link
+    $null = Wait-Until 'the same step can be opened at its Before start after returning' {
+        (Find-Element 'SSH group@example:22') -and (Find-Element 'Opened at line 2')
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    Click-Comparison 'Swap Before and After logs'
+    $null = Wait-Until 'swapping sources drops the old timing links' {
+        (Find-Element "Before${dot}timed-after.txt") -and !(Find-Element 'Open After end of step 2 at line 3')
+    }
+    Set-NativeExpansion $order $true
+    $null = Wait-Until 'the old delay is now a speedup' { Find-Element "Largest speedup${dot}${minus}800 ms${dot}Step 2" }
+    Click-Comparison 'Open After end of step 2 at line 3' -Link
+    $null = Wait-Until 'the step link follows the swapped source' {
+        (Find-Element 'SSH group@example:22') -and (Find-Element 'Opened at line 3')
+    }
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Comparing saved logs started a terminal session' }
+
+    Close-FixtureApp $app
+    $app = Start-Process -FilePath $Gui -ArgumentList @('--open-health-log-comparison',('"' + $bundle + '"'),
+          '--side','after','--line','4') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'archived-line.log')
+    $window = Wait-InputWindow
+    $null = Wait-Until 'archive control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $null = Wait-Until 'startup selects the original line in the archived After log' {
+        (Find-Element 'Opened at line 4') -and (Find-Element 'SSH before@example:22') -and
+            (Read-DisplayedHealthLog $window) -like '*missing response*'
+    }
+    Set-NativeExpansion 'Log bookmarks' $true
+    Click-Comparison 'Bookmark highlighted line'
+    $name = Wait-Until 'name the archived bookmark' { Find-Element 'Bookmark name' $edit }
+    $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Lost reply')
+    Click-Comparison 'Save bookmark'
+    $null = Wait-Until 'the archived bookmark is saved' { Find-Element 'Open bookmark line 4' $button }
+    Set-NativeExpansion 'Log bookmarks' $false
+    Click-Comparison 'Return to SSH log comparison'
+    Wait-ReopenedBundle
+    Rename-Item -LiteralPath $bundle -NewName 'relocated pair.w11log'
+    Copy-Item -LiteralPath $groupBundle -Destination $bundle
+    Search-LogBookmarks 'Lost reply'
+    Click-Comparison "Lost reply    offline-comparison.w11log${dot}After${dot}before@example:22${dot}Line 4"
+    $null = Wait-Until 'a different archive at the old path fails the member digest check' {
+        (Get-NativeTextLabels) -match 'The snapshot changed since this line was bookmarked'
+    }
+    Click-Comparison ('Locate matching comparison' + [char]0x2026)
+    $picker = Wait-OwnedDialog 'Locate matching SSH log comparison'
+    $bundle = Join-Path $State 'relocated pair.w11log'
+    Enter-OpenDialogPath $picker $bundle
+    $null = Wait-Until 'select the relocated archive' { [FixtureDialog]::ClickButton($picker, 1) }
+    $null = Wait-Until 'recovery verifies the same side and original line' {
+        (Find-Element 'Opened at line 4') -and (Find-Element 'SSH before@example:22') -and
+            (Read-DisplayedHealthLog $window) -like '*missing response*'
+    }
+    Click-Comparison 'Return to SSH log comparison'
+    Wait-ReopenedBundle
+    Search-LogBookmarks 'relocated pair'
+    Click-Comparison "Lost reply    relocated pair.w11log${dot}After${dot}before@example:22${dot}Line 4"
+    $null = Wait-Until 'the palette reopens the verified archive' {
+        (Find-Element 'Opened at line 4') -and (Find-Element 'SSH before@example:22')
+    }
+    if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening an archived log launched a session' }
 } catch {
     throw "$($_.Exception.Message)$([char]10)$($_.ScriptStackTrace)"
 } finally {

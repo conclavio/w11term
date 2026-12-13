@@ -12,12 +12,12 @@ use std::fmt::Write as _;
 use std::io::{BufWriter, Write};
 use std::num::NonZeroUsize;
 use std::sync::mpsc::{channel, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use terminfo::{Database, Value};
 use termwiz::input::KeyboardEncoding;
 use url::Url;
 use wezterm_bidi::ParagraphDirectionHint;
-use wezterm_cell::image::ImageData;
+use wezterm_cell::image::{ImageData, SixelBudget};
 use wezterm_cell::UnicodeVersion;
 use wezterm_escape_parser::csi::{
     Cursor, CursorStyle, CursorTabulationControl, DecPrivateMode, DecPrivateModeCode, Device, Edit,
@@ -104,7 +104,9 @@ impl TabStop {
     }
 
     fn set_tab_stop(&mut self, col: usize) {
-        self.tabs[col] = true;
+        if let Some(stop) = self.tabs.get_mut(col) {
+            *stop = true;
+        }
     }
 
     fn columns(&self, width: usize) -> impl Iterator<Item = usize> + '_ {
@@ -205,6 +207,23 @@ impl TabStop {
     }
 }
 
+#[cfg(test)]
+mod tab_stop_tests {
+    use super::TabStop;
+
+    #[test]
+    fn setting_a_tab_stop_requires_an_existing_column() {
+        let mut stops = TabStop::new(12, 8);
+        stops.clear_all_tab_stops();
+        stops.set_tab_stop(11);
+        stops.set_tab_stop(12);
+        assert_eq!(stops.columns(12).collect::<Vec<_>>(), [12]);
+
+        stops.resize(13);
+        assert_eq!(stops.columns(13).collect::<Vec<_>>(), [12]);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct SavedCursor {
     position: CursorPosition,
@@ -238,11 +257,13 @@ impl Deref for ScreenOrAlt {
 
 impl DerefMut for ScreenOrAlt {
     fn deref_mut(&mut self) -> &mut Screen {
-        if self.alt_screen_is_active {
+        let active = if self.alt_screen_is_active {
             &mut self.alt_screen
         } else {
             &mut self.screen
-        }
+        };
+        active.kitty_grid_changed();
+        active
     }
 }
 
@@ -270,8 +291,11 @@ impl ScreenOrAlt {
         cursor_alt: CursorPosition,
         seqno: SequenceNo,
         is_conpty: bool,
+        viewport: &mut Option<StableRowIndex>,
     ) -> (CursorPosition, CursorPosition) {
-        let cursor_main = self.screen.resize(size, cursor_main, seqno, is_conpty);
+        let cursor_main =
+            self.screen
+                .resize_with_viewport(size, cursor_main, seqno, is_conpty, viewport);
         let cursor_alt = self.alt_screen.resize(size, cursor_alt, seqno, is_conpty);
         (cursor_main, cursor_alt)
     }
@@ -297,6 +321,8 @@ impl ScreenOrAlt {
     // use case needs to know to invalidate its cache, so we mark those rows
     // as dirty.
     fn dirty_top_phys_rows(&mut self, seqno: SequenceNo) {
+        // Kitty lookup also filters retained lines by their change sequence.
+        self.screen.kitty_grid_changed();
         let num_rows = self.screen.physical_rows;
         for line_idx in 0..num_rows {
             self.screen
@@ -418,6 +444,20 @@ impl CompletedCommand {
             + self.reported_directory.as_deref().map_or(0, str::len)
     }
 }
+
+/// A contiguous run of newly printed cells, ending just before a hard
+/// line break. Columns are half-open. Read the cells before scrolling.
+#[derive(Clone, Copy)]
+pub struct PrintedRun {
+    pub row_epoch: u64,
+    pub first: StableRowIndex,
+    pub start: usize,
+    pub last: StableRowIndex,
+    pub end: usize,
+}
+
+/// Return true to stop observing. Soft wrapping never calls the observer.
+pub type LineObserver = Box<dyn FnMut(&Screen, PrintedRun) -> bool + Send + Sync>;
 
 /// Location of the last non-blank text printed into the primary screen.
 #[derive(Clone, Copy)]
@@ -573,6 +613,8 @@ pub struct TerminalState {
     capturing_shell_input: bool,
     track_primary_prints: bool,
     last_primary_print: Option<PrimaryPrint>,
+    line_observer: Option<LineObserver>,
+    printed_run: Option<PrintedRun>,
     command_label: Option<Arc<str>>,
     command_started: Option<CommandStart>,
     command_directory: Option<Arc<str>>,
@@ -585,6 +627,8 @@ pub struct TerminalState {
     parser_reply_writer: Option<BufWriter<Box<dyn std::io::Write + Send>>>,
 
     image_cache: lru::LruCache<[u8; 32], Arc<ImageData>>,
+    sixel_budget: SixelBudget,
+    sixel_cache: lru::LruCache<[u8; 32], Weak<ImageData>>,
     sixel_scrolls_right: bool,
 
     user_vars: HashMap<String, String>,
@@ -764,6 +808,11 @@ impl TerminalState {
         self.image_cache.iter().map(|(_, image)| image.len()).sum()
     }
 
+    /// Return the sixel bytes and images retained by this terminal and its snapshots.
+    pub fn sixel_image_usage(&self) -> (usize, usize) {
+        self.sixel_budget.usage()
+    }
+
     /// Constructs the terminal state.
     /// You generally want the `Terminal` struct rather than this one;
     /// Terminal contains and dereferences to `TerminalState`.
@@ -796,6 +845,7 @@ impl TerminalState {
         let color_map = default_color_map();
 
         let unicode_version = config.unicode_version();
+        let (sixel_bytes, sixel_images) = config.sixel_retained_image_limits();
 
         TerminalState {
             config,
@@ -862,6 +912,8 @@ impl TerminalState {
             capturing_shell_input: false,
             track_primary_prints: false,
             last_primary_print: None,
+            line_observer: None,
+            printed_run: None,
             command_label: None,
             command_started: None,
             command_directory: None,
@@ -871,6 +923,8 @@ impl TerminalState {
             writer: BufWriter::new(writer),
             parser_reply_writer: None,
             image_cache: lru::LruCache::new(NonZeroUsize::new(16).unwrap()),
+            sixel_budget: SixelBudget::new(sixel_bytes, sixel_images),
+            sixel_cache: lru::LruCache::new(NonZeroUsize::new(16).unwrap()),
             user_vars: HashMap::new(),
             kitty_img: Default::default(),
             inactive_kitty_img: Default::default(),
@@ -914,6 +968,28 @@ impl TerminalState {
 
     pub fn last_primary_print(&self) -> Option<PrimaryPrint> {
         self.last_primary_print
+    }
+
+    pub fn set_line_observer(&mut self, observer: Option<LineObserver>) {
+        self.printed_run = None;
+        self.line_observer = observer;
+    }
+
+    fn finish_observed_line(&mut self) {
+        let Some(run) = self.printed_run.take() else {
+            return;
+        };
+        let screen = self.screen();
+        if screen.row_epoch() != run.row_epoch
+            || screen.visible_row_to_stable_row(self.cursor.y) != run.last
+        {
+            return;
+        }
+        if let Some(mut observer) = self.line_observer.take() {
+            if !observer(self.screen(), run) {
+                self.line_observer = Some(observer);
+            }
+        }
     }
 
     pub fn synchronized_output(&self) -> bool {
@@ -988,14 +1064,9 @@ impl TerminalState {
         self.clipboard = None;
     }
 
-    /// Install separate, nonblocking input and reply sinks for a framed viewer.
-    /// Both sinks run on the parser thread to preserve order between writes.
-    pub fn set_nonblocking_viewer_writers(
-        &mut self,
-        input: Box<dyn std::io::Write + Send>,
-        reply: Box<dyn std::io::Write + Send>,
-    ) {
-        self.writer = BufWriter::new(input);
+    /// Install a separate nonblocking sink for terminal-generated replies.
+    /// It runs on the same thread as the input writer, preserving write order.
+    pub fn set_nonblocking_reply_writer(&mut self, reply: Box<dyn std::io::Write + Send>) {
         self.parser_reply_writer = Some(BufWriter::new(reply));
     }
 
@@ -1193,7 +1264,7 @@ impl TerminalState {
                     }
                     let col = self.shell_column();
                     self.screen
-                        .take_command_text(self.cursor.y, col, 4096)
+                        .take_command_text(self.cursor.y, col, CommandText::Input)
                         .ok()
                         .and_then(|mut text| {
                             text.truncate(text.trim_end_matches(['\r', '\n']).len());
@@ -1235,7 +1306,7 @@ impl TerminalState {
                 .remember_command_output(self.next_command_id, (self.cursor.y, col));
             let output = self
                 .screen
-                .take_command_text(self.cursor.y, col, 1024 * 1024);
+                .take_command_text(self.cursor.y, col, CommandText::Output);
             let command = Arc::new(CompletedCommand {
                 id: self.next_command_id,
                 start_token: start.map(|start| start.token),
@@ -1656,6 +1727,16 @@ impl TerminalState {
     /// We need to resize both the primary and alt screens, adjusting
     /// the cursor positions of both accordingly.
     pub fn resize(&mut self, size: TerminalSize) {
+        self.resize_with_viewport(size, &mut None);
+    }
+
+    /// Map an optional primary-screen viewport row through the same reflow as
+    /// the cursor and scrollback marks. The caller clamps to retained history.
+    pub fn resize_with_viewport(
+        &mut self,
+        size: TerminalSize,
+        viewport: &mut Option<StableRowIndex>,
+    ) {
         let previous = self
             .report_text_area_resize
             .then(|| self.text_area_dimensions());
@@ -1688,6 +1769,7 @@ impl TerminalState {
             cursor_alt,
             self.seqno,
             self.enable_conpty_quirks,
+            viewport,
         );
         self.top_and_bottom_margins = 0..size.rows as i64;
         self.left_and_right_margins = 0..size.cols;
@@ -2011,6 +2093,7 @@ impl TerminalState {
     /// Moves the cursor down one line in the same column.
     /// If the cursor is at the bottom margin, the page scrolls up.
     fn c1_index(&mut self) {
+        self.finish_observed_line();
         if self.left_and_right_margins.contains(&self.cursor.x) {
             if self.cursor.y == self.top_and_bottom_margins.end - 1 {
                 self.scroll_up(1);
@@ -2023,6 +2106,7 @@ impl TerminalState {
     /// Moves the cursor to the first position on the next line.
     /// If the cursor is at the bottom margin, the page scrolls up.
     fn c1_nel(&mut self) {
+        self.finish_observed_line();
         let y_clamp = if self.top_and_bottom_margins.contains(&self.cursor.y) {
             self.top_and_bottom_margins.end - 1
         } else {

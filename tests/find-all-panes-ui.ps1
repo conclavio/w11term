@@ -3,8 +3,11 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-match.txt'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"find_all_panes":"F6","command_palette":"F7","select_tab_1":"F8","select_tab_2":"F9"}}')
 $profiles = Join-Path $State 'profiles.json'
 $editType = [System.Windows.Automation.ControlType]::Edit
@@ -68,6 +71,59 @@ function Wait-Results([int]$SshCount = 2) {
         }
     } catch { throw "$_ Last result rows: $($last.Value)" }
 }
+function Preview-SecondSshMatch {
+    Press-Key 0x72 # F3
+    $null = Wait-Until 'the second SSH excerpt and the unchanged PowerShell result' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 2 -and $rows[0] -clike "Pane $remote *2 of 2 matches*ssh-second FLEET.TARGET south*" -and
+            $rows[1] -clike "Pane $local *1 match*local-only Fleet.Target east*"
+    }
+    Wait-Focus $local
+}
+function Wait-ContextLines([string]$Pattern, [string]$Absent = '') {
+    $null = Wait-Until "selection context contains $Pattern" {
+        $text = Read-NativeDocumentText (Find-Element 'Surrounding lines')
+        $text -and $text -clike $Pattern -and (!$Absent -or !$text.Contains($Absent))
+    }
+    Wait-Focus $local
+    $null = Find-Edit 'Find in all panes'
+}
+function Open-MatchList {
+    Invoke-Button (Wait-Until 'list matches in the highlighted pane' {
+        $button = Find-Element 'List matches in this pane' $buttonType -Visible
+        if ($button -and $button.Current.IsEnabled) { $button }
+    })
+    $null = Wait-Until 'back button for the expanded result' { Find-Element 'Back to matching panes' $buttonType -Visible }
+    $null = Find-Edit 'Find in all panes'
+}
+function Wait-SshMatches([int]$First, [int]$Total) {
+    Wait-Until "page starting at occurrence $First in the background SSH pane" {
+        $rows = @(Get-PickerRows '^Pane [0-9]+ ')
+        if ($rows.Count -and $rows[0] -like "Pane $remote *$First of $Total matches*" -and
+            !(($rows | Where-Object { $_ -notlike "Pane $remote *" }))) { $rows.Count }
+    }
+}
+function Wait-CopyNotice([string]$Notice) {
+    $status = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'pane-search-status')
+    $null = Wait-Until 'copy confirmation after the clipboard write completes' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $node = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $status)
+        $node -and $node.Current.Name -like "$Notice*"
+    }
+}
+function Copy-PreviewMatch([string]$Expected, [string]$Pattern, [int]$ExpectedPane = $local) {
+    Invoke-Button (Wait-Until 'the complete occurrence is copyable' {
+        $button = Find-Element 'Copy pane search match' $buttonType -Visible
+        if ($button -and $button.Current.IsEnabled) { $button }
+    })
+    Wait-CopyNotice 'Match copied'
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $Expected) {
+        throw "Expected only the original spelling of '$Expected' on the clipboard"
+    }
+    Assert-Query (Find-Edit 'Find in all panes') $Pattern
+    Wait-Focus $ExpectedPane
+}
 function Type-Terminal([string]$Text) {
     foreach ($c in $Text.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
 }
@@ -110,12 +166,99 @@ try {
     Invoke-Button (Wait-Until 'caret menu' { Find-Element 'Tab menu' $buttonType })
     Invoke-Button (Wait-Until 'Find in all panes menu action' { Find-Element ($globalAction + '    F6') })
     $all = Find-Edit 'Find in all panes'
+    Assert-Query $all 'local-prior-anchor'
+    $null = Wait-Until 'the menu searches for the current Find query immediately' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like "Pane $local *local-prior-anchor*"
+    }
     $all.GetCurrentPattern($valuePattern).SetValue('no-such-global-result')
     $null = Wait-Until 'empty search result' { Find-Element 'No matching panes' }
+    $all.GetCurrentPattern($valuePattern).SetValue('SSH history row')
+    $null = Wait-Until 'many offscreen SSH matches in a single pane' {
+        $rows = @(Get-PickerRows '^Pane [0-9]+ ')
+        $rows.Count -eq 1 -and $rows[0] -like "Pane $remote *1 of 277 matches*"
+    }
+    Open-MatchList
+    $pageSize = Wait-SshMatches 1 277
+    Press-Key 0x22 # Page Down
+    $null = Wait-SshMatches ($pageSize + 1) 277
+    Press-Key 0x21 # Page Up
+    $null = Wait-SshMatches 1 277
+    Wait-Focus $local
+    Press-Key 27
+    $null = Wait-Until 'Escape returns to pane results' { Find-Element '1 matching pane' }
+    $all = Find-Edit 'Find in all panes'
+    $all.GetCurrentPattern($valuePattern).SetValue('no-such-global-result')
+    $null = Wait-Until 'empty search result after paging' { Find-Element 'No matching panes' }
     Post-Key 0x102 ([uint32][char]'z')
     Press-Key 13
     $all = Find-Edit 'Find in all panes'
     $all.GetCurrentPattern($valuePattern).SetValue($query)
+    $null = Wait-Results
+    Preview-SecondSshMatch
+    Copy-PreviewMatch 'FLEET.TARGET' $query
+    Press-Key 0x73 # F4 previews just the highlighted session
+    Wait-ContextLines '*SSH history row 103*ssh-second FLEET.TARGET south*SSH history row 107*'
+    Invoke-Button (Find-Element 'Copy surrounding lines' $buttonType -Visible)
+    $excerpt = @('SSH history row 103','SSH history row 104','ssh-second FLEET.TARGET south',
+        'SSH history row 106','SSH history row 107') -join ([string][char]13 + [char]10)
+    Wait-CopyNotice 'Surrounding lines copied'
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $excerpt) {
+        throw 'Expected five logical lines without display numbers'
+    }
+    Wait-Focus $local
+    Copy-PreviewMatch 'FLEET.TARGET' $query
+    Invoke-NativeMenuAction 'Surrounding line count' 'Matching line only'
+    Wait-ContextLines '*ssh-second FLEET.TARGET south*' 'SSH history row'
+    Invoke-Button (Find-Element 'Copy surrounding lines' $buttonType -Visible)
+    Wait-CopyNotice 'Surrounding lines copied'
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'ssh-second FLEET.TARGET south') {
+        throw 'Expected only the selected matching line'
+    }
+    Invoke-NativeMenuAction 'Surrounding line count' '5 lines on each side'
+    Wait-ContextLines '*SSH history row 100*ssh-second FLEET.TARGET south*SSH history row 110*'
+    Invoke-NativeMenuAction 'Surrounding line count' '2 lines on each side'
+    Wait-ContextLines '*SSH history row 103*ssh-second FLEET.TARGET south*SSH history row 107*' 'SSH history row 102'
+    Press-Key 40
+    Wait-ContextLines '*local-only Fleet.Target east*local old 1*'
+    Press-Key 38
+    Press-Key 0x72
+    Wait-ContextLines '*SSH history row 10*ssh-first Fleet.Target north*SSH history row 14*'
+    Press-Key 0x72
+    Wait-ContextLines '*SSH history row 103*ssh-second FLEET.TARGET south*SSH history row 107*'
+    Press-Key 27
+    $null = Wait-Until 'Esc restores pane rows at the same occurrence' {
+        !(Find-Element 'Surrounding lines') -and @(Get-PickerRows).Count -eq 2
+    }
+    Open-MatchList
+    $null = Wait-SshMatches 1 2
+    Press-Key 38
+    Invoke-Button (Find-Element 'Show surrounding lines' $buttonType -Visible)
+    Wait-ContextLines '*SSH history row 10*ssh-first Fleet.Target north*SSH history row 14*'
+    Press-Key 27
+    $null = Wait-SshMatches 1 2
+    Copy-PreviewMatch 'Fleet.Target' $query
+    Press-Key 0x73
+    Wait-ContextLines '*ssh-first Fleet.Target north*'
+    Invoke-Button (Find-Element 'Back to matching panes' $buttonType -Visible)
+    $null = Wait-Until 'the original preview survives Back' { Find-Element '2 matching panes' }
+    Copy-PreviewMatch 'FLEET.TARGET' $query
+    Press-Key 0x72 # wrap to the first occurrence
+    $null = Wait-Results
+    Copy-PreviewMatch 'Fleet.Target' $query
+    Press-Key 40
+    $null = Wait-Until 'moving the selection clears the previous copy confirmation' {
+        Find-Element '2 matching panes'
+    }
+    Copy-PreviewMatch 'Fleet.Target' $query
+    Select-NativeComboItem 'Pane search scope' 'This tab' -Close
+    Assert-Query (Find-Edit 'Find in all panes') $query
+    $null = Wait-Until 'the active tab contains only the PowerShell hit' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like "Pane $local *local-only Fleet.Target east*"
+    }
+    Select-NativeComboItem 'Pane search scope' 'This window' -Close
+    Assert-Query (Find-Edit 'Find in all panes') $query
     $null = Wait-Results
     Wait-Focus $local
     if ((Live-Screen $remote) -cne $beforeSsh -or (Live-Screen $local) -cne $beforeLocal) { throw 'Searching changed the live terminal text' }
@@ -137,6 +280,7 @@ try {
     Wait-Focus $local
     Press-Key 0x75 # F6, remapped global search from terminal input
     $all = Find-Edit 'Find in all panes'
+    Assert-Query $all ''
     $all.GetCurrentPattern($valuePattern).SetValue($query)
     $null = Wait-Results
     Press-Key 13 # The visually first result belongs to the background SSH tab.
@@ -177,16 +321,136 @@ try {
     $regex = 'Fleet[.]Target (north|south|east)'
     $all.GetCurrentPattern($valuePattern).SetValue($regex)
     $null = Wait-Results
-    (Wait-CheckBox 'Match case in all panes' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    Open-MatchList
+    $null = Wait-SshMatches 1 2
+    Invoke-Button (Find-Element 'Show newest matches first' $buttonType -Visible)
+    $null = Wait-Until 'newest SSH match first in the expanded list' {
+        $rows = @(Get-PickerRows '^Pane [0-9]+ ')
+        $rows.Count -eq 2 -and $rows[0] -clike "Pane $remote *1 of 2 matches*FLEET.TARGET south*" -and
+            $rows[1] -clike "Pane $remote *2 of 2 matches*Fleet.Target north*"
+    }
+    Copy-PreviewMatch 'FLEET.TARGET south' $regex
+    Press-Key 0x73
+    Wait-ContextLines '*SSH history row 103*ssh-second FLEET.TARGET south*SSH history row 107*'
+    Press-Key 13
+    Wait-Focus $remote
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Wait-LocalStatus '2 / 2'
+    Invoke-Button (Find-Element '2 / 2' $buttonType -Visible)
+    Assert-Query (Find-Edit 'Find in all panes') $regex
+    $null = Wait-SshMatches 1 2
+    $null = Wait-Until 'reopened match list keeps newest first' { Find-Element 'Show oldest matches first' $buttonType -Visible }
+    Copy-PreviewMatch 'FLEET.TARGET south' $regex $remote
+    Press-Key 0x77 # F8 changes order while the picker owns input
+    $null = Wait-Until 'oldest match first again' {
+        $rows = @(Get-PickerRows '^Pane [0-9]+ ')
+        $rows.Count -eq 2 -and $rows[0] -clike "Pane $remote *1 of 2 matches*Fleet.Target north*"
+    }
+    Copy-PreviewMatch 'Fleet.Target north' $regex $remote
+    Press-Key 13
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Wait-LocalStatus '1 / 2'
+    Press-Key 13
+    Wait-LocalStatus '2 / 2'
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before local copy')
+    Invoke-Button (Wait-Until 'copy the chosen regex hit in focused Find' {
+        $button = Find-Element 'Copy current match' $buttonType -Visible
+        if ($button -and $button.Current.IsEnabled) { $button }
+    })
+    Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Match copied')
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'FLEET.TARGET south') {
+        throw 'Focused Find did not copy the original spelling of the second match'
+    }
+    Invoke-NativeMenuAction 'Find copy options' 'Copy current line'
+    Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Line copied')
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'ssh-second FLEET.TARGET south') {
+        throw 'The full current SSH line was not copied'
+    }
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Invoke-NativeMenuAction 'Find copy options' 'Copy all matching lines'
+    Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Matching lines copied')
+    $expectedLines = 'ssh-first Fleet.Target north' + [char]13 + [char]10 + 'ssh-second FLEET.TARGET south'
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $expectedLines) {
+        throw 'Copy matching lines missed an offscreen hit or included an unrelated line'
+    }
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'clipboard is independent')
+    $saveAction = 'Save all matching lines' + [char]0x2026
+    Invoke-NativeMenuAction 'Find copy options' $saveAction
+    $dialog = Wait-OwnedDialog 'Save matching lines'
+    $null = Wait-Until 'cancel matching lines export' { [FixtureDialog]::ClickButton($dialog, 2) }
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    $saved = Join-Path $State "pane-$remote-matches.txt"
+    if (Test-Path -LiteralPath $saved) { throw 'Cancelling the export wrote a file' }
+    Invoke-NativeMenuAction 'Find copy options' $saveAction
+    $dialog = Wait-OwnedDialog 'Save matching lines'
+    $null = Wait-Until 'save the SSH matching lines' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'matching lines file is published' { [IO.File]::Exists($saved) }
+    if ([IO.File]::ReadAllText($saved) -cne $expectedLines -or
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'clipboard is independent') {
+        throw 'Saving a filtered log changed the clipboard or included unrelated lines'
+    }
+    Wait-Focus $remote
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Press-Key 13
+    Wait-LocalStatus '1 / 2'
+    Invoke-Button (Find-Element 'Copy current match' $buttonType -Visible)
+    Wait-LocalStatus ('1 / 2 ' + [char]0xb7 + ' Match copied')
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'Fleet.Target north') {
+        throw 'Focused Find reused a previous match after navigation'
+    }
+    Press-Key 13
+    Wait-LocalStatus '2 / 2'
+    Close-LocalFind
+    $null = Viewport 'palette-ssh' 'ssh-second FLEET.TARGET south'
+    Press-Key 0x78
+    Wait-Focus $local
+    Press-Key 0x75
     $null = Find-Edit 'Find in all panes'
+    (Wait-CheckBox 'Regular expression in all panes' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $all = Find-Edit 'Find in all panes'
+    $all.GetCurrentPattern($valuePattern).SetValue($regex)
+    $null = Wait-Results
+    (Wait-CheckBox 'Match case in all panes' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    (Wait-CheckBox 'Whole word in all panes' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $null = Find-Edit 'Find in all panes'
+    $null = Wait-Results 1
+    Select-NativeComboItem 'Pane search scope' 'This profile' -Close
+    $null = Wait-Until 'the case-sensitive regex still matches only the active PowerShell profile' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like "Pane $local *local-only Fleet.Target east*"
+    }
+    Press-Key 0x76 # F7 cycles back to All windows.
+    Assert-Query (Find-Edit 'Find in all panes') $regex
     $null = Wait-Results 1
     Press-Key 13
     Wait-Focus $remote
     $field = Find-Edit 'Find in scrollback'
     Assert-Query $field $regex
     $null = Wait-CheckBox 'Regular expression' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-CheckBox 'Whole word' ([System.Windows.Automation.ToggleState]::On)
     $null = Wait-CheckBox 'Match case' ([System.Windows.Automation.ToggleState]::On)
     Wait-LocalStatus '1 / 1'
+
+    Invoke-Button (Wait-Until 'expand this search from the Find bar' {
+        Find-Element 'Search this query in all panes' $buttonType -Visible
+    })
+    $all = Find-Edit 'Find in all panes'
+    Assert-Query $all $regex
+    $null = Wait-CheckBox 'Regular expression in all panes' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-CheckBox 'Match case in all panes' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-CheckBox 'Whole word in all panes' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-Results 1
+    $all.GetCurrentPattern($valuePattern).SetValue('no-such-regex')
+    $null = Wait-Until 'edits stay in the wider search' { Find-Element 'No matching panes' }
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Wait-LocalStatus '1 / 1'
+    Press-Key 0x75 # F6 works while the pane search field owns focus.
+    Assert-Query (Find-Edit 'Find in all panes') $regex
+    $null = Wait-Results 1
+    Press-Key 27
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Wait-Focus $remote
 } finally {
     Close-FixtureApp $app
 }

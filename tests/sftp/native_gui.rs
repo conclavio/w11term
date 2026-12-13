@@ -111,18 +111,26 @@ async fn native_selected_terminal_command_resolves_a_subcommand_offline() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens an SSH manual from a PowerShell window-history search and restores its filtered result"]
 async fn native_window_history_opens_the_selected_capture_and_manual() {
+    let repeated = format!(
+        "\x1b]133;B\x07test-log\r\n\x1b]133;C\x07trace-key first\r\n{}\r\nTRACE-KEY second\r\n\x1b]133;D;0\x07",
+        "x".repeat(9000)
+    );
     run_palette_fixture(
         "window-history-reference-ui.ps1",
         b"",
-        Some(concat!(
+        Some(&(repeated + concat!(
+            "\x1b]7;file://127.0.0.1/srv/Build%20Logs\x07",
             "\x1b]133;A\x07$ \x1b]133;B\x07git log -5\r\n",
-            "\x1b]133;C\x07earlier output audit-token\r\n\x1b]133;D;5\x07",
+            "\x1b]133;C\x07earlier output audit-token v\u{34f}isible literal=\\u{34f}\r\n\x1b]133;D;5\x07",
+            "\x1b]7;file:///srv/Build%20Logs/other\x07",
             "\x1b]133;A\x07$ \x1b]133;B\x07git status --short\r\n",
             "\x1b]133;C\x07latest output audit-token\r\n\x1b]133;D;2\x07",
+            "\x1b]7;file://foreign.invalid/srv/Build%20Logs\x07",
             "\x1b]133;A\x07$ \x1b]133;B\x07git diff\r\n",
             "\x1b]133;C\x07successful output audit-token\r\n\x1b]133;D;0\x07",
+            "\x1b]7;file:///srv/Build%20Logs/\x07",
             "window-history-reference-ready\r\n",
-        )),
+        ))),
     )
     .await;
 }
@@ -187,6 +195,146 @@ async fn native_private_manual_recovery_previews_and_restores_the_selected_archi
 fn native_reference_examples_save_offline_and_require_explicit_shell_submit() {
     let state = tempfile::tempdir().unwrap();
     drive_gui("command-reference-save-example-ui.ps1", state.path());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "switches between two isolated processes and checks opt-in drop-down minimization"]
+async fn native_drop_down_auto_hide_only_minimizes_the_opted_in_terminal() {
+    let (Source::Ssh(ssh), _remote, opens, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("drop-down-auto-hide-ui.ps1", &ssh, state.path());
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "launches a named SSH drop-down with a global key and an independent PowerShell window"]
+async fn native_drop_down_launch_keeps_the_height_and_the_normal_profile_placement() {
+    let (Source::Ssh(ssh), _remote, opens, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("launch-drop-down-ui.ps1", &ssh, state.path());
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "toggles drop-down, fullscreen and maximized layouts with live SSH and PowerShell"]
+async fn native_drop_down_preserves_shells_and_restores_the_original_window() {
+    let (Source::Ssh(ssh), _remote, opens, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("drop-down-window-ui.ps1", &ssh, state.path());
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks that launch names and global keys stay on the initial SSH window"]
+async fn native_launch_window_identity_and_shortcut_stay_with_the_original_session() {
+    let (Source::Ssh(ssh), _remote, opens, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("launch-summon-ui.ps1", &ssh, state.path());
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "sets, fires and clears a window shortcut with a live SSH session"]
+async fn native_summon_window_shortcut_keeps_the_live_shell() {
+    let (Source::Ssh(ssh), _remote, opens, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("summon-window-ui.ps1", &ssh, state.path());
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "saves Windows profile shortcuts without connecting and starts the selected SSH and local profiles"]
+async fn native_profile_shortcuts_open_only_the_selected_shell() {
+    let (Source::Ssh(ssh), _remote, opens, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("profile-shortcuts-ui.ps1", &ssh, state.path());
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "saves project shortcuts from live PowerShell and SSH folders and reopens each in a fresh process"]
+async fn native_folder_shortcuts_reopen_the_reported_shell_directories() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, opens, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    fs::create_dir(remote.path().join("split-inputs")).unwrap();
+    let exec = remote.path().join("workspace-exec.bin");
+    fs::write(&exec, []).unwrap();
+    drive_mixed_gui("folder-shortcuts-ui.ps1", &ssh, state.path());
+    let expected =
+        w11term::workspace::SshStartup::new(&ssh, "/srv/Pilot's Work".into(), String::new())
+            .unwrap()
+            .exec_request();
+    assert_eq!(fs::read_to_string(exec).unwrap(), expected);
+    assert_eq!(opens.load(Ordering::Relaxed), 2);
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "duplicates SSH and PowerShell profiles in reported folders and checks new logins"]
+async fn native_folder_profile_copies_reopen_without_changing_the_original() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, opens, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    fs::create_dir(remote.path().join("split-inputs")).unwrap();
+    let exec = remote.path().join("workspace-exec.bin");
+    fs::write(&exec, []).unwrap();
+    drive_mixed_gui("folder-profile-copy-ui.ps1", &ssh, state.path());
+    let expected =
+        w11term::workspace::SshStartup::new(&ssh, "/srv/Pilot's Work".into(), String::new())
+            .unwrap()
+            .exec_request();
+    assert_eq!(fs::read_to_string(exec).unwrap(), expected);
+    assert_eq!(opens.load(Ordering::Relaxed), 2);
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "chooses a local project from SSH, cancels, then opens a Windows PowerShell tab in the selected folder"]
+async fn native_powershell_folder_picker_keeps_the_existing_ssh_login() {
+    let (Source::Ssh(ssh), _remote, opens, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("powershell-folder-picker-ui.ps1", &ssh, state.path());
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[test]
+#[ignore = "compares the read-only File Explorer setting with the offline CLI without installing a shell verb"]
+fn native_explorer_menu_settings_match_the_offline_cli() {
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    drive_gui("explorer-menu-ui.ps1", state.path());
 }
 
 #[test]
@@ -395,6 +543,49 @@ async fn native_ssh_health_samples_without_blocking_the_shell() {
     server.abort();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "preserves a live systemd inventory reply while inspecting a saved SSH Health recording"]
+async fn native_ssh_health_returns_to_the_completed_service_inventory() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, _, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for (name, content) in [
+        ("health-mode", "sample"),
+        ("health-trace", ""),
+        (
+            "health-sample",
+            concat!(
+                "w11term-health-v1\nboot-id\t0b95c6a7-b869-42c8-9a3c-061d23ac6001\n",
+                "uptime\t100.25\nload\t1.0\t0.5\t0.1\ncpu\tcpu\t50\t0\t0\t150\n",
+                "memory\tMemTotal\t8192\nmemory\tMemFree\t4096\nmemory\tMemAvailable\t6144\nend\n",
+            ),
+        ),
+        ("services-mode", "hold"),
+        ("services-trace", ""),
+        (
+            "services-output",
+            concat!(
+                "w11term-systemd-services-v1\nloaded\n",
+                "overlay-worker.service loaded active running Overlay worker\n",
+                "installed\noverlay-worker.service enabled enabled\nend\n",
+            ),
+        ),
+    ] {
+        fs::write(root.join(name), content).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("ssh-health-resume-inventory-ui.ps1", &ssh, state.path());
+    let requests = fs::read_to_string(root.join("services-trace")).unwrap();
+    assert_eq!(requests.lines().count(), 1, "{requests}");
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
 #[test]
 #[ignore = "opens two saved process I/O histories and verifies their native comparison"]
 fn native_saved_process_storage_histories_compare_on_one_scale() {
@@ -429,12 +620,19 @@ fn native_saved_process_storage_histories_compare_on_one_scale() {
     after[HISTORY_SLOTS - 3] = observation(earlier, Some(1024), Some(2048));
     after[HISTORY_SLOTS - 2] = observation(later - chrono::Duration::seconds(5), None, Some(0));
     after[HISTORY_SLOTS - 1] = observation(later, Some(8192), Some(1024));
-    for (name, host, pid, started, buckets) in [
-        ("before.json", "before.example", 42, 7, before),
-        ("after.json", "after.example", 84, 71, after),
+    for (name, host, user, pid, started, buckets) in [
+        (
+            "before.json",
+            "before\u{202e}.example",
+            "fixture\u{1b}",
+            42,
+            7,
+            before,
+        ),
+        ("after.json", "after.example", "fixture", 84, 71, after),
     ] {
         Report::new(
-            (host, "fixture", 22),
+            (host, user, 22),
             (NonZeroU32::new(pid).unwrap(), started),
             later,
             Status::Paused,
@@ -1468,6 +1666,124 @@ async fn native_linux_triage_reviews_collects_and_reopens_a_report() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "collects partial Linux triage from two verified SSH panes without changing focus"]
+async fn native_fleet_linux_triage_keeps_partial_reports_without_focus_changes() {
+    let healthy_accepts = Arc::new(AtomicUsize::new(0));
+    let refused_accepts = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(healthy), healthy_root, healthy_channels, healthy_server) =
+        fixture_counting_accepts(false, 2, healthy_accepts.clone()).await
+    else {
+        unreachable!()
+    };
+    let (Source::Ssh(refused), _refused_root, refused_channels, refused_server) =
+        fixture_counting_accepts(false, 2, refused_accepts.clone()).await
+    else {
+        unreachable!()
+    };
+    let response = TRIAGE_RESPONSE
+        .replacen("\t124\n", "\t0\n", 1)
+        .replace("sar-tcp\t1000\t-\t-\t\t\n", "sar-tcp\t1000\t1010\t0\t\t\n");
+    fs::write(healthy_root.path().join("triage-response"), response).unwrap();
+    let command = healthy_root.path().join("triage-command");
+    let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("triage-command-path"),
+        command.to_str().unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": {
+            "healthy-ssh": healthy,
+            "refused-ssh": refused,
+            "Palette PowerShell": {
+                "backend": "local", "executable": "powershell.exe", "args": ["-NoProfile", "-NoLogo"]
+            }
+        }}))
+        .unwrap(),
+    )
+    .unwrap();
+    drive_gui("fleet-linux-triage-ui.ps1", state.path());
+    assert!(
+        fs::read_to_string(command)
+            .unwrap()
+            .starts_with("/bin/sh -c '# w11term-linux-triage-v1")
+    );
+    assert_eq!(healthy_accepts.load(Ordering::Relaxed), 1);
+    assert_eq!(refused_accepts.load(Ordering::Relaxed), 1);
+    assert_eq!(healthy_channels.load(Ordering::Relaxed), 2);
+    assert_eq!(refused_channels.load(Ordering::Relaxed), 2);
+    healthy_server.abort();
+    refused_server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "collects reviewed Linux triage for the checked, shown SSH roster"]
+async fn native_ssh_group_collects_reviewed_linux_triage_without_changing_the_roster() {
+    let state = tempfile::tempdir().unwrap();
+    let mut profiles = serde_json::Map::new();
+    let mut peers = Vec::new();
+    for (name, expected_connections, expected_channels) in [
+        ("Fleet West", 1, 2),
+        ("Fleet East", 2, 3),
+        ("Witness", 1, 1),
+    ] {
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let (Source::Ssh(ssh), root, channels, server) =
+            fixture_counting_accepts(false, expected_connections + 1, accepted.clone()).await
+        else {
+            unreachable!()
+        };
+        if name == "Fleet West" {
+            let response = TRIAGE_RESPONSE
+                .replacen("\t124\n", "\t0\n", 1)
+                .replace("sar-tcp\t1000\t-\t-\t\t\n", "sar-tcp\t1000\t1010\t0\t\t\n");
+            fs::write(root.path().join("triage-response"), response).unwrap();
+            fs::write(
+                state.path().join("triage-command-path"),
+                root.path().join("triage-command").to_str().unwrap(),
+            )
+            .unwrap();
+        } else if name == "Fleet East" {
+            fs::write(root.path().join("exit-on-eot"), []).unwrap();
+        }
+        profiles.insert(name.into(), serde_json::to_value(ssh).unwrap());
+        peers.push((
+            name,
+            root,
+            accepted,
+            channels,
+            server,
+            expected_connections,
+            expected_channels,
+        ));
+    }
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": profiles})).unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-group-linux-triage-ui.ps1", state.path());
+    for (name, root, accepted, channels, server, expected_connections, expected_channels) in peers {
+        assert_eq!(
+            root.path().join("triage-command").is_file(),
+            name == "Fleet West"
+        );
+        assert_eq!(
+            accepted.load(Ordering::Relaxed),
+            expected_connections,
+            "{name}"
+        );
+        assert_eq!(
+            channels.load(Ordering::Relaxed),
+            expected_channels,
+            "{name}"
+        );
+        server.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "edits a profile's jump route and authenticates with a browsed key and certificate"]
 async fn native_profile_jump_editor_saves_and_connects_the_ordered_route() {
     use russh::keys::{Algorithm, PrivateKey, ssh_key::LineEnding};
@@ -1527,7 +1843,17 @@ async fn native_profile_jump_editor_saves_and_connects_the_ordered_route() {
         serde_json::to_vec(&[&outer, &inner]).unwrap(),
     )
     .unwrap();
-    drive_mixed_gui("profile-jumps-ui.ps1", &destination, state.path());
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": {
+            "palette-ssh": destination,
+            "Outer gateway": outer,
+            "Palette PowerShell": {"backend":"local", "executable":"powershell.exe"}
+        }}))
+        .unwrap(),
+    )
+    .unwrap();
+    drive_gui("profile-jumps-ui.ps1", state.path());
     assert!(
         fs::read(&key_path).unwrap() == pem.as_bytes(),
         "the file picker modified the fixture key"
@@ -1604,6 +1930,32 @@ async fn native_live_pane_scheme_preserves_remote_colors_input_and_profile() {
         2,
         "one shared login and one fresh profile"
     );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "creates an SSH profile and discards a pending jump edit in the native editor"]
+async fn native_profile_setup_keeps_authentication_and_save_feedback_in_reach() {
+    let (Source::Ssh(ssh), remote, shells, server) = fixture_connections(false, 6).await else {
+        unreachable!()
+    };
+    let authenticated = remote.path().join("authenticated-users");
+    fs::write(&authenticated, []).unwrap();
+    let trace = remote.path().join("workspace-exec.bin");
+    fs::write(&trace, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("profile-setup-ui.ps1", &ssh, state.path());
+    let startup =
+        w11term::workspace::SshStartup::new(&ssh, "/srv/Pilot's Work".into(), String::new())
+            .unwrap();
+    assert_eq!(fs::read_to_string(trace).unwrap(), startup.exec_request());
+    // New profile, real connection, unsaved edit and unsaved copy. Only the real
+    // connection gets a shell, and each draft uses its own username.
+    assert_eq!(
+        fs::read_to_string(authenticated).unwrap(),
+        "test\ntest\nedited\ncopied\n"
+    );
+    assert_eq!(shells.load(Ordering::Relaxed), 1);
     server.abort();
 }
 
@@ -1740,18 +2092,18 @@ async fn native_active_port_forwards_manages_background_listeners() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "configures and restores an opted-in loopback forward on a background SSH pane"]
+#[ignore = "restores and hands off an opted-in loopback forward across background SSH panes"]
 async fn native_saved_forward_starts_and_restores_in_a_background_tab() {
     use w11term::options::LocalForwardPreset;
 
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(mut ssh), root, shells, server) =
-        fixture_counting_accepts(false, 2, accepted.clone()).await
+        fixture_counting_accepts(false, 4, accepted.clone()).await
     else {
         unreachable!();
     };
     let state = tempfile::tempdir().unwrap();
-    let (remote, service) = serve_forward_http(state.path(), root.path(), 3).await;
+    let (remote, service) = serve_forward_http(state.path(), root.path(), 5).await;
     let reserve = || std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     let (automatic, manual, occupied) = (reserve(), reserve(), reserve());
     let port = |socket: &std::net::TcpListener| socket.local_addr().unwrap().port();
@@ -1775,13 +2127,28 @@ async fn native_saved_forward_starts_and_restores_in_a_background_tab() {
     fs::write(root.path().join("forward-trace"), []).unwrap();
     drop((automatic, manual));
 
+    // Keep the conflicting port reserved through the failed retry. Release
+    // it only when the GUI fixture is ready to retry on the same connection.
+    let dir = state.path().to_owned();
+    let release = tokio::spawn(async move {
+        let requested = dir.join("release-port");
+        while !requested.exists() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        drop(occupied);
+        fs::write(dir.join("port-released"), []).unwrap();
+    });
     drive_mixed_gui("auto-local-forwards-ui.ps1", &ssh, state.path());
+    tokio::time::timeout(Duration::from_secs(5), release)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(5), service)
             .await
             .unwrap()
             .unwrap(),
-        [1, 1, 1]
+        [1, 1, 1, 1, 2]
     );
     let origins = fs::read_to_string(state.path().join("client-ports")).unwrap();
     let trace = fs::read_to_string(root.path().join("forward-trace")).unwrap();
@@ -1792,8 +2159,8 @@ async fn native_saved_forward_starts_and_restores_in_a_background_tab() {
             .map(|source| format!("127.0.0.1:{remote} 127.0.0.1:{source}"))
             .collect::<Vec<_>>()
     );
-    assert_eq!(accepted.load(Ordering::Relaxed), 2);
-    assert_eq!(shells.load(Ordering::Relaxed), 2);
+    assert_eq!(accepted.load(Ordering::Relaxed), 4);
+    assert_eq!(shells.load(Ordering::Relaxed), 4);
     server.abort();
 }
 
@@ -2052,6 +2419,19 @@ async fn native_workspace_file_opens_directly_into_import_review() {
         })
         .unwrap()
     };
+    let portable_layout = |profile: &str, authentication: Authentication| {
+        let mut inline = ssh.clone();
+        inline.host_key = None;
+        inline.set_authentication(authentication);
+        Workspace::capture([(&Layout::Leaf(1), 1), (&Layout::Leaf(2), 2)], 0, |pane| {
+            Ok(if pane == 1 {
+                SavedSource::SavedProfile(profile.into())
+            } else {
+                SavedSource::Ssh(Box::new(inline.clone()))
+            })
+        })
+        .unwrap()
+    };
     let store = WorkspaceStore::new(state.path().join("data").join("workspaces.json"));
     store.save("Startup desk", &layout("Test SSH")).unwrap();
     let startup = store.entry("Startup desk").unwrap().identity;
@@ -2065,15 +2445,18 @@ async fn native_workspace_file_opens_directly_into_import_review() {
         .unwrap(),
     )
     .unwrap();
-    WorkspaceFile::new("Portable cockpit".into(), layout("Old SSH"))
-        .export(&state.path().join("shared cockpit.json"))
-        .unwrap();
+    WorkspaceFile::new(
+        "Portable cockpit".into(),
+        portable_layout("Old SSH", Authentication::Agent),
+    )
+    .export(&state.path().join("shared cockpit.json"))
+    .unwrap();
 
     drive_gui("workspace-file-launch-ui.ps1", state.path());
     assert_eq!(transports.load(Ordering::Relaxed), 0);
     assert_eq!(
         store.entry("Reviewed cockpit").unwrap().layout,
-        layout("Test SSH")
+        portable_layout("Test SSH", Authentication::Password)
     );
     server.abort();
 }
@@ -2264,7 +2647,7 @@ async fn native_ssh_command_history_searches_and_copies_the_full_command() {
     let mut stream = format!(
         "\x1b]133;A\x07$ \x1b]133;B\x07visible deployment prompt\r\n\
          \x1b]133;C;cmdline_url={encoded}\x07archived deploy output \x1b[32m[Ångström]\x1b[0m {line}\r\n\
-         \r\nsecond line\r\n\x1b]133;D;17\x07"
+         \r\nsecond\x1b[8msensitive\x1b[28mline\r\n\x1b]133;D;17\x07"
     );
     stream.push_str(concat!(
         "\x1b]633;A\x07$ \x1b]633;B\x07wrapped command\r\n",
@@ -2288,10 +2671,48 @@ async fn native_ssh_command_history_searches_and_copies_the_full_command() {
     stream.push_str("history-search-ready\r\n");
     run_palette_fixture(
         "search-command-history-ui.ps1",
-        b"deploy auditdeploy retry\x1b[?2004hhistory-paste-ready\r\n\x1b[200~echo first\n  echo second\x1b[201~history-resumed",
+        b"deploy auditdeploy retry\x1b[?2004hhistory-paste-ready\r\n\x1b[200~deploy retry\x1b[201~history-resumed",
         Some(&stream),
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "launches shells at recorded SSH and local command directories without repeating the command"]
+async fn native_history_opens_shells_in_the_selected_command_directory() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, opens, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    let exec = remote.path().join("workspace-exec.bin");
+    let input = remote.path().join("keyboard-input.bin");
+    fs::write(&input, []).unwrap();
+    fs::write(&exec, []).unwrap();
+    fs::write(
+        remote.path().join("copy-history.vt"),
+        concat!(
+            "\x1b]7;file://127.0.0.1/srv/Pilot%27s%20Work%3B%23\x07",
+            "\x1b]133;A\x07$ \x1b]133;B\x07build-release\r\n\x1b]133;C\x07result\r\n",
+            "\x1b]7;file:///srv/later\x07\x1b]133;D;0\x07",
+            "\x1b]7;file://other.invalid/srv/invalid\x07",
+            "\x1b]133;A\x07$ \x1b]133;B\x07other-host\r\n\x1b]133;C\x07result\r\n\x1b]133;D;0\x07",
+            "\x1b]7;file:///srv/later\x07history-ready\r\n"
+        ),
+    )
+    .unwrap();
+    drive_mixed_gui("command-history-shell-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    assert_eq!(opens.load(Ordering::Relaxed), 2);
+    let expected =
+        w11term::workspace::SshStartup::new(&ssh, "/srv/Pilot's Work;#".into(), String::new())
+            .unwrap()
+            .exec_request();
+    assert_eq!(fs::read_to_string(exec).unwrap(), expected);
+    assert_eq!(fs::read(input).unwrap(), b"parent-live");
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2334,10 +2755,19 @@ async fn native_history_compares_and_exports_two_shell_captures() {
         let (Source::Ssh(ssh), root, _, task) = fixture_server(false).await else {
             unreachable!()
         };
+        let earlier = if label == "History after" {
+            concat!(
+                "\x1b]133;A\x07$ \x1b]133;B\x07check result\r\n\x1b]133;C\x07healthy\r\n\x1b]133;D;0\x07",
+                "\x1b]133;A\x07$ \x1b]133;B\x07check result\r\n\x1b]133;C\x07flaky\r\n\x1b]133;D;3\x07",
+                "\x1b]133;A\x07$ \x1b]133;B\x07check another\r\n\x1b]133;C\x07unrelated\r\n\x1b]133;D;0\x07",
+            )
+        } else {
+            ""
+        };
         fs::write(
             root.path().join("copy-history.vt"),
             format!(
-                "\x1b]133;A\x07$ \x1b]133;B\x07check result\r\n\x1b]133;C\x07unchanged\r\n{output}\r\n\x1b]133;D;{exit}\x07capture-ready\r\n"
+                "{earlier}\x1b]133;A\x07$ \x1b]133;B\x07check result\r\n\x1b]133;C\x07unchanged\r\n{output}\r\n\x1b]133;D;{exit}\x07capture-ready\r\n"
             ),
         )
         .unwrap();
@@ -2413,6 +2843,57 @@ async fn native_pointer_shape_is_scoped_to_the_hovered_ssh_pane() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks the Health comparison toolbar and scrolling at the minimum sidebar width"]
+async fn native_narrow_diagnostic_header_leaves_the_watch_results_reachable() {
+    let state = tempfile::tempdir().unwrap();
+    openrouter_ui::write_watch_review_archive(&state.path().join("comparison.json"));
+    drive_gui("narrow-watch-header-ui.ps1", state.path());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "watches SSH output and silence in the background alongside real PowerShell"]
+async fn native_output_alerts_are_one_shot_and_never_steal_focus() {
+    let (Source::Ssh(ssh), remote, shells, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    fs::create_dir(remote.path().join("split-inputs")).unwrap();
+    fs::write(remote.path().join("notification-fixture"), []).unwrap();
+    drive_mixed_gui("output-alerts-ui.ps1", &ssh, state.path());
+    assert_eq!(shells.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "tracks unread notices across two SSH panes, zoom and a move to a PowerShell tab"]
+async fn native_sidebar_alerts_stay_with_the_originating_pane() {
+    let (Source::Ssh(ssh), remote, shells, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    let traces = remote.path().join("split-inputs");
+    fs::create_dir(&traces).unwrap();
+    fs::write(remote.path().join("notification-fixture"), []).unwrap();
+    drive_mixed_gui("tab-sidebar-alerts-ui.ps1", &ssh, state.path());
+    assert_eq!(shells.load(Ordering::Relaxed), 2);
+    // These are the only packets sent by the fixture. Merely browsing the
+    // sidebar must never activate or dismiss any remote notification.
+    let mut requests = fs::read_dir(traces)
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect::<Vec<_>>();
+    requests.sort();
+    assert_eq!(
+        requests,
+        [
+            "notification-fixture:\x1b]99;i=one:a=report;Alpha\x1b\\\x1b]99;i=two:a=report;Beta\x1b\\",
+            "notification-fixture:\x1b]99;i=one:a=report;Gamma\x1b\\",
+        ]
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "activates Kitty notification buttons in a native inbox with two loopback SSH panes"]
 async fn native_kitty_notifications_use_the_originating_ssh_pane() {
     let (Source::Ssh(ssh), remote, shells, server) = fixture_server(false).await else {
@@ -2441,9 +2922,14 @@ async fn native_command_finish_is_one_shot_and_returns_to_the_same_ssh_pane() {
     let trace = remote.path().join("keyboard-input.bin");
     fs::write(&trace, []).unwrap();
     let start = "\x1b]133;A\x07$ \x1b]133;B\x07build\r\n\x1b]133;C\x07";
+    let command = "build v\u{200b}isible literal=\\u{200b}";
+    let reported =
+        percent_encoding::utf8_percent_encode(command, percent_encoding::NON_ALPHANUMERIC);
     fs::write(
         remote.path().join("copy-history.vt"),
-        format!("{start}command-started\r\n"),
+        format!(
+            "\x1b]7;file://127.0.0.1/srv/Project%20One\x07\x1b]133;A\x07$ \x1b]133;B\x07build\r\n\x1b]133;C;cmdline_url={reported}\x07command-started\r\n"
+        ),
     )
     .unwrap();
 
@@ -2452,6 +2938,12 @@ async fn native_command_finish_is_one_shot_and_returns_to_the_same_ssh_pane() {
     let mut packets = serde_json::Map::new();
     let mut expected = Vec::new();
     for (witness, prefix, completion) in [
+        ("changed-folder", "\x1b]7;file:///srv/later\x07", ""),
+        (
+            "restored-folder",
+            "\x1b]7;file:///srv/Project%20One/\x07",
+            "",
+        ),
         ("preview-update", "", ""),
         ("first-complete", "", "\x1b]133;D;17\x07"),
         ("not-rearmed", start, "\x1b]133;D;0\x07"),
@@ -2519,6 +3011,22 @@ async fn native_local_path_hint_selects_the_file_in_explorer() {
     run_palette_fixture("reveal-local-path-ui.ps1", b"ssh-neighbor-ok", None).await;
 }
 
+#[test]
+#[ignore = "saves a live Windows PowerShell project, preserves its PID and reopens its original folder"]
+fn native_saving_a_local_project_profile_keeps_the_running_shell() {
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    drive_gui("save-live-local-profile-ui.ps1", state.path());
+}
+
+#[test]
+#[ignore = "checks local shell launch fields, validation, cancel and the fixed save bar at a small window size"]
+fn native_local_profile_setup_keeps_save_and_feedback_visible() {
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    drive_gui("local-profile-setup-ui.ps1", state.path());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "duplicates, deletes and restores PowerShell profiles while SSH and a copied shell stay live"]
 async fn native_local_profile_copy_delete_and_restore_defaults() {
@@ -2577,6 +3085,42 @@ async fn native_title_tools_follow_the_active_ssh_and_powershell_panes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "switches between differently sized SSH and PowerShell profiles and checks launch placement"]
+async fn native_window_placement_can_stay_fixed_across_profile_switches() {
+    let (Source::Ssh(ssh), _remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("tab-placement-ui.ps1", &ssh, state.path());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "browses mixed split panes in a background tab and preserves zoom and the original shells"]
+async fn native_tab_sidebar_selects_zoomed_background_split_panes() {
+    check_mixed_tab_layout(
+        "tab-sidebar-panes-ui.ps1",
+        b"\x1b]7;file://127.0.0.1/srv/Build%20Logs\x07folder-ready\r\nsidebar-ssh/",
+        1,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks the optional tab sidebar, keyboard focus and narrow-window fallback"]
+async fn native_tab_sidebar_keeps_ssh_and_local_sessions_in_sync_with_the_strip() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let trace = remote.path().join("keyboard-input.bin");
+    fs::write(&trace, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("tab-sidebar-ui.ps1", &ssh, state.path());
+    assert_eq!(fs::read(trace).unwrap(), b"sidebar-focus");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "selects tabs at opposite ends of an overflowing native title strip"]
 async fn native_tab_search_reveals_the_selected_header_in_an_overflowing_strip() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
@@ -2600,7 +3144,7 @@ async fn native_tab_header_menu_targets_the_clicked_background_tab() {
     fs::write(&trace, []).unwrap();
     let state = tempfile::tempdir().unwrap();
     drive_mixed_gui("tab-header-context-ui.ps1", &ssh, state.path());
-    assert_eq!(fs::read(trace).unwrap(), b"still-in-ssh-after-close-right");
+    assert_eq!(fs::read(trace).unwrap(), b"\x1b]7;file://127.0.0.1/srv/Build%20Logs\x07folder-ready\r\n\x1b]7;file://foreign.invalid/srv/no\x07foreign-ready\r\nstill-in-ssh-after-close-right");
     assert_eq!(channels.load(Ordering::Relaxed), 1);
     server.abort();
 }
@@ -2616,7 +3160,7 @@ async fn native_profile_order_survives_restart_and_launches_the_selected_backend
 async fn native_profile_finder_matches_address_and_opens_ssh_and_powershell() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), _remote, channels, server) =
-        fixture_counting_accepts(false, 2, accepted.clone()).await
+        fixture_counting_accepts(false, 4, accepted.clone()).await
     else {
         unreachable!()
     };
@@ -2629,6 +3173,13 @@ async fn native_profile_finder_matches_address_and_opens_ssh_and_powershell() {
             json!({"host":format!("fleet-{number:02}.invalid"),"user":"ops","auth":"none"}),
         );
     }
+    profiles.get_mut("Fleet 02").unwrap()["proxy_jump"] = json!([
+        {"host":"entry.invalid", "user":"hop", "auth":"none"},
+        {"host":"bastion.invalid", "user":"relay", "auth":"none"}
+    ]);
+    // A port can end in 01 even when the profile name doesn't. Include one
+    // deterministically instead of relying on the loopback port assignment.
+    profiles.get_mut("Fleet 03").unwrap()["port"] = json!(50001);
     profiles.insert("Fleet North".into(), serde_json::to_value(ssh).unwrap());
     profiles.insert(
         "Palette PowerShell".into(),
@@ -2646,7 +3197,11 @@ async fn native_profile_finder_matches_address_and_opens_ssh_and_powershell() {
         2,
         "only the two selected SSH shells"
     );
-    assert_eq!(accepted.load(Ordering::Relaxed), 2, "each SSH login");
+    assert_eq!(
+        accepted.load(Ordering::Relaxed),
+        3,
+        "two shells and one saved SSH sign-in test"
+    );
     server.abort();
 }
 
@@ -2758,6 +3313,50 @@ async fn native_find_in_all_panes_preserves_views_and_reveals_the_chosen_ssh_mat
     run_palette_fixture("find-all-panes-ui.ps1", b"global-ssh-ok", Some(&history)).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "compares retained SSH pane text with a PowerShell pane without touching the clipboard"]
+async fn native_compare_pane_text_captures_only_the_chosen_snapshots() {
+    run_palette_fixture(
+        "pane-text-comparison-ui.ps1",
+        b"\x1b[2J\x1b[Hchanged-after-capture\x1b[2J\x1b[Hupdated-peer\x1b[2J\x1b[H",
+        Some("build=ssh-before\r\n\x1b[8mhidden-field\x1b[28m\r\nend-of-ssh"),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "selects SSH scrollback for local comparisons with keyboard and UI Automation"]
+async fn native_compare_selected_pane_text_reads_retained_rows_and_keeps_keys_local() {
+    let mut history = String::from("\x1b[2J\x1b[H\x1b[3Jfirst-retained\r\n");
+    for row in 0..80 {
+        history.push_str(&format!("retained row {row}\r\n"));
+    }
+    history
+        .push_str("left-value\r\n\x1b[8mconcealed-field\x1b[28m\r\nright-value\r\nselected-ready");
+    run_palette_fixture(
+        "pane-selected-text-ui.ps1",
+        b"comparison-done",
+        Some(&history),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "saves a selection, frozen viewport and pinned reference without using the clipboard"]
+async fn native_save_pane_text_freezes_the_chosen_text_before_opening_the_dialog() {
+    let mut history = String::from("outside-viewport\r\n");
+    for row in 0..48 {
+        history.push_str(&format!("row {row}\r\n"));
+    }
+    history.push_str("choose-this-part\r\nleft\x1b[8msecret\x1b[28mright\r\nready-to-save");
+    run_palette_fixture(
+        "save-pane-text-ui.ps1",
+        b"\x1b[2J\x1b[Hafter-opening",
+        Some(&history),
+    )
+    .await;
+}
+
 async fn run_palette_fixture(script: &str, expected_input: &[u8], history: Option<&str>) {
     let (Source::Ssh(ssh), remote, opens, server) = fixture_connections(false, 1).await else {
         unreachable!()
@@ -2777,6 +3376,8 @@ async fn run_palette_fixture(script: &str, expected_input: &[u8], history: Optio
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "drives a native group across two SSH endpoints and a local PowerShell tab"]
 async fn native_ssh_host_group_delivers_to_selected_fresh_prompts() {
+    use termwiz::escape::osc::{FinalTermSemanticPrompt, OperatingSystemCommand};
+
     let state = tempfile::tempdir().unwrap();
     let mut runtimes = Vec::new();
     let mut profiles = serde_json::Map::new();
@@ -2808,6 +3409,7 @@ async fn native_ssh_host_group_delivers_to_selected_fresh_prompts() {
         let release_away = state.path().join("release-west-away");
         let release_slow = state.path().join("release-west-result");
         let release_recording = state.path().join("release-record-fast");
+        let release_capped_recording = state.path().join("release-recording-at-cap");
         let responder = tokio::spawn(async move {
             use in_band_resize::Wire;
             let prompt = if use_633 {
@@ -2938,6 +3540,38 @@ async fn native_ssh_host_group_delivers_to_selected_fresh_prompts() {
                                     });
                                     continue;
                                 }
+                                if !use_633 && line == "record-at-limit" {
+                                    handle
+                                        .data(
+                                            id,
+                                            b"record-at-limit\r\n\x1b]133;C\x07capped recording first line\r\n"
+                                                .as_slice(),
+                                        )
+                                        .await
+                                        .unwrap();
+                                    let padding = "x".repeat(768);
+                                    for batch in 0..4 {
+                                        let output = (batch * 16..(batch + 1) * 16)
+                                            .map(|row| format!("capped row {row:02} {padding}\r\n"))
+                                            .collect::<String>();
+                                        handle.data(id, output.into_bytes()).await.unwrap();
+                                    }
+                                    handle
+                                        .data(id, b"capped recording omitted tail\r\n".as_slice())
+                                        .await
+                                        .unwrap();
+                                    let gate = release_capped_recording.clone();
+                                    let handle = handle.clone();
+                                    tokio::spawn(async move {
+                                        while !gate.is_file() {
+                                            tokio::time::sleep(Duration::from_millis(20)).await;
+                                        }
+                                        let response =
+                                            [b"\x1b]133;D;7\x07".as_slice(), prompt].concat();
+                                        let _ = handle.data(id, response).await;
+                                    });
+                                    continue;
+                                }
                                 let complete = if use_633 {
                                     let (output, code) = match line {
                                         "shared-status" => ("fleet-status-ok".to_owned(), 0),
@@ -2960,8 +3594,20 @@ async fn native_ssh_host_group_delivers_to_selected_fresh_prompts() {
                                         "record-fast" => recording_burst("east"),
                                         _ => format!("east-accepted {line}"),
                                     };
+                                    let start = if line.starts_with("check-expected ") {
+                                        // Report the exact line independently of the terminal's visible echo.
+                                        OperatingSystemCommand::FinalTermSemanticPrompt(
+                                            FinalTermSemanticPrompt::MarkEndOfInputAndStartOfOutput {
+                                                aid: None,
+                                                command: Some(line.into()),
+                                            },
+                                        )
+                                        .to_string()
+                                    } else {
+                                        "\x1b]133;C\x07".into()
+                                    };
                                     format!(
-                                        "{line}\r\n\x1b]133;C\x07{output}\r\n{details}\x1b]133;D;0\x07"
+                                        "{line}\r\n{start}{output}\r\n{details}\x1b]133;D;0\x07"
                                     )
                                 };
                                 [complete.as_bytes(), prompt].concat()
@@ -2989,8 +3635,8 @@ async fn native_ssh_host_group_delivers_to_selected_fresh_prompts() {
     .unwrap();
     drive_gui("ssh-host-group-ui.ps1", state.path());
     let expected: [&[u8]; 2] = [
-        b"one\rboth\rwhile-slow\rwhile-edit\rwhile-alt\rwhile-reconnecting\rafter-reconnect\rinterrupt-pair\r\x03interrupt-both\r\x03\x04shared-status\rrecord-fast\rrecord-one\rcheck-expected\rcheck-each-host\rcli-expect\r",
-        b"\x1b[200~both\x1b[201~\rpartaltpromptdropprompt\x1b[200~after-reconnect\x1b[201~\r\x1b[200~interrupt-pair\x1b[201~\r\x03\x1b[200~interrupt-both\x1b[201~\r\x03\x1b[200~after-reconnect-review\x1b[201~\r\x1b[200~show  fleet-health\x1b[201~\r\x1b[200~snapshot  status\x1b[201~\r\x04\x1b[200~snapshot  status\x1b[201~\r\x1b[200~shared-status\x1b[201~\r\x1b[200~record-fast\x1b[201~\raltprompt\x1b[200~check-each-host\x1b[201~\raltprompt\x1b[200~cli-only  west\x1b[201~\r\x1b[200~cli-expect\x1b[201~\r",
+        b"one\rboth\rwhile-slow\rwhile-edit\rwhile-alt\rwhile-reconnecting\rafter-reconnect\rinterrupt-pair\r\x03interrupt-both\r\x03\x04shared-status\rrecord-fast\rrecord-one\rcheck-expected invisible=\xe2\x80\x8b\xe2\x81\xa0 literal=\\u{200b}\rcheck-each-host\rcli-expect\rrecord-at-limit\r",
+        b"\x1b[200~both\x1b[201~\rpartaltpromptdropprompt\x1b[200~after-reconnect\x1b[201~\r\x1b[200~interrupt-pair\x1b[201~\r\x03\x1b[200~interrupt-both\x1b[201~\r\x03\x1b[200~after-reconnect-review invisible=\xe2\x80\x8b\xe2\x81\xa0 literal=\\u{200b}\x1b[201~\r\x1b[200~show  fleet-health\x1b[201~\r\x1b[200~snapshot  status\x1b[201~\r\x04\x1b[200~snapshot  status\x1b[201~\r\x1b[200~shared-status\x1b[201~\r\x1b[200~record-fast\x1b[201~\raltprompt\x1b[200~check-each-host\x1b[201~\raltprompt\x1b[200~cli-only  west\x1b[201~\r\x1b[200~cli-expect\x1b[201~\r",
     ];
     for (index, (_, opens, server, responder, trace)) in runtimes.into_iter().enumerate() {
         assert_eq!(
@@ -3056,6 +3702,16 @@ async fn native_encrypted_ssh_identity_can_retry_cancel_and_unlock() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "reviews two real SSH prompts from a named native host group"]
 async fn native_ssh_host_group_opens_filtered_authentication_prompts() {
+    check_ssh_prompt_review("ssh-host-group-prompts-ui.ps1").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "finds private SSH prompts behind PowerShell and opens only the selected dialog"]
+async fn native_ssh_prompt_picker_tracks_background_logins_without_answering() {
+    check_ssh_prompt_review("ssh-prompt-picker-ui.ps1").await;
+}
+
+async fn check_ssh_prompt_review(script: &str) {
     let state = tempfile::tempdir().unwrap();
     let (Source::Ssh(mut trust), _trust_root, trust_opens, trust_server) =
         fixture_server(false).await
@@ -3078,14 +3734,15 @@ async fn native_ssh_host_group_opens_filtered_authentication_prompts() {
     fs::write(
         state.path().join("profiles.json"),
         serde_json::to_vec(&json!({
-            "profiles": {"Trust host": trust, "Password host": login},
+            "profiles": {"Trust host": trust, "Password host": login,
+                "Local shell": {"backend":"local","executable":"powershell.exe","args":["-NoProfile","-NoLogo"]}},
             "ssh_host_groups": {"Prompt review": ["Trust host", "Password host"]},
         }))
         .unwrap(),
     )
     .unwrap();
 
-    drive_gui("ssh-host-group-prompts-ui.ps1", state.path());
+    drive_gui(script, state.path());
     assert_eq!(trust_opens.load(Ordering::Relaxed), 0);
     assert_eq!(login_opens.load(Ordering::Relaxed), 0);
     trust_server.abort();
@@ -4091,6 +4748,175 @@ async fn native_ssh_host_group_uploads_to_reviewed_connections() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "streams SHA-256 from multiple native SSH panes without shell input"]
+async fn native_ssh_host_group_compares_binary_versions() {
+    let state = tempfile::tempdir().unwrap();
+    let mut profiles = serde_json::Map::new();
+    let mut peers = Vec::new();
+    for name in ["East", "West", "North", "Missing", "Oversized"] {
+        let (Source::Ssh(ssh), root, _, server) = fixture_server(false).await else {
+            unreachable!()
+        };
+        let file = root.path().join("build.bin");
+        match name {
+            "Missing" => {}
+            "Oversized" => fs::File::create(&file)
+                .unwrap()
+                .set_len(64 * 1024 * 1024 + 1)
+                .unwrap(),
+            _ => {
+                let mut payload = vec![0u8; 300_000];
+                payload[299_999] = if name == "West" { 254 } else { 255 };
+                fs::write(&file, payload).unwrap();
+            }
+        }
+        for trace in ["keyboard-input.bin", "transfer-trace"] {
+            fs::write(root.path().join(trace), []).unwrap();
+        }
+        fs::write(state.path().join(name), file.to_str().unwrap()).unwrap();
+        profiles.insert(name.into(), serde_json::to_value(ssh).unwrap());
+        peers.push((name, root, server));
+    }
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": profiles})).unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-host-group-hash-ui.ps1", state.path());
+    // The app has closed. Check the actual native export without a control pipe.
+    let check = |extra: &[&str], code| {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+            .current_dir(state.path())
+            .env_remove("LOCALAPPDATA")
+            .args(["check-ssh-group-files", "ssh-group-files.json"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(code), "{result:?}");
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+    };
+    let recorded = check(&[], 2);
+    assert_eq!(recorded["status"], "failed");
+    assert_eq!(recorded["complete"], false);
+    let east = fs::read_to_string(state.path().join("East")).unwrap();
+    let pinned = check(&["--local-file", &east, "--require-path", "/build.bin"], 1);
+    assert_eq!(pinned["status"], "inconclusive");
+    assert_eq!(pinned["hosts"][0]["matches_expected"], true);
+    let live = std::process::Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+        .current_dir(state.path())
+        .env_remove("LOCALAPPDATA")
+        .args([
+            "check-ssh-group-files",
+            "live comparison.json",
+            "--local-file",
+            &east,
+        ])
+        .output()
+        .unwrap();
+    assert!(live.status.success(), "{live:?}");
+    let verdict: serde_json::Value = serde_json::from_slice(&live.stdout).unwrap();
+    assert_eq!(verdict["status"], "passed");
+    assert_eq!(verdict["hosts"].as_array().unwrap().len(), 2);
+    for (name, root, server) in peers {
+        let trace = fs::read_to_string(root.path().join("transfer-trace")).unwrap();
+        let reads = match name {
+            "Missing" | "Oversized" => 0,
+            "North" => 6,
+            _ => 11,
+        };
+        assert_eq!(
+            trace.matches("OPEN /build.bin").count(),
+            reads,
+            "{name}: {trace}"
+        );
+        assert_eq!(trace.matches("CLOSE").count(), reads, "{name}: {trace}");
+        assert!(!trace.contains("WRITE"), "{name}: {trace}");
+        assert!(
+            fs::read(root.path().join("keyboard-input.bin"))
+                .unwrap()
+                .is_empty(),
+            "{name}"
+        );
+        server.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "compares snapshots across a filtered roster of native SSH panes"]
+async fn native_ssh_host_group_compares_checked_text_snapshots() {
+    let state = tempfile::tempdir().unwrap();
+    let mut profiles = serde_json::Map::new();
+    let mut peers = Vec::new();
+    for (name, text) in [
+        ("Audit East", Some("mode=stable\n")),
+        ("Audit West", Some("mode=debug\n")),
+        ("Audit North", Some("mode=stable\n")),
+        ("Audit Missing", None),
+        ("Audit Stale", Some("mode=hidden\n")),
+        ("Witness", Some("mode=hidden\n")),
+    ] {
+        let stale = name == "Audit Stale";
+        let (Source::Ssh(ssh), root, opens, server) =
+            fixture_connections(false, if stale { 2 } else { 1 }).await
+        else {
+            unreachable!()
+        };
+        if let Some(text) = text {
+            fs::write(root.path().join("server.conf"), text).unwrap();
+        }
+        fs::write(root.path().join("transfer-trace"), []).unwrap();
+        if stale {
+            fs::write(root.path().join("exit-on-eot"), []).unwrap();
+        } else {
+            fs::write(root.path().join("keyboard-input.bin"), []).unwrap();
+        }
+        fs::write(state.path().join(name), root.path().to_str().unwrap()).unwrap();
+        profiles.insert(name.into(), serde_json::to_value(ssh).unwrap());
+        peers.push((name, root, opens, server));
+    }
+    fs::write(
+        state.path().join("profiles.json"),
+        serde_json::to_vec(&json!({"profiles": profiles})).unwrap(),
+    )
+    .unwrap();
+    drive_gui("ssh-host-group-compare-ui.ps1", state.path());
+    for (name, root, opens, server) in peers {
+        let trace = fs::read_to_string(root.path().join("transfer-trace")).unwrap();
+        assert!(!trace.contains("WRITE"), "{name}: {trace}");
+        if matches!(name, "Audit Stale" | "Witness") {
+            assert!(trace.is_empty(), "{name}: {trace}");
+            assert_eq!(
+                opens.load(Ordering::Relaxed),
+                if name == "Witness" { 1 } else { 2 }
+            );
+        } else {
+            // Three text rounds, one hash check and three explicit pair reads.
+            let reads = match name {
+                "Audit Missing" => 2,
+                "Audit East" => 6,
+                "Audit West" => 7,
+                "Audit North" => 5,
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                trace.matches("OPEN /server.conf").count(),
+                reads,
+                "{name}: {trace}"
+            );
+        }
+        if name != "Audit Stale" {
+            assert!(
+                fs::read(root.path().join("keyboard-input.bin"))
+                    .unwrap()
+                    .is_empty(),
+                "{name}"
+            );
+        }
+        server.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "drives the native SSH group download review, generation checks and cancellation"]
 async fn native_ssh_host_group_downloads_to_distinct_files() {
     let state = tempfile::tempdir().unwrap();
@@ -4207,6 +5033,12 @@ async fn native_application_titles_follow_the_focused_shell_and_preserve_a_manua
         Some("\x1b]2;ssh-seed\x07"),
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "renames a tab, window and separate SSH and PowerShell panes using assigned shortcuts"]
+async fn native_rename_shortcuts_keep_the_original_mixed_shells() {
+    run_palette_fixture("rename-shortcuts-ui.ps1", b"after-rename/", None).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4566,7 +5398,7 @@ async fn native_inspect_reads_background_ssh_without_disturbing_powershell() {
 async fn native_inspector_tracks_other_panes_on_the_same_ssh_transport() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), _remote, channels, server) =
-        fixture_counting_accepts(false, 5, accepted.clone()).await
+        fixture_counting_accepts(false, 9, accepted.clone()).await
     else {
         unreachable!()
     };
@@ -4579,8 +5411,83 @@ async fn native_inspector_tracks_other_panes_on_the_same_ssh_transport() {
     );
     assert_eq!(
         channels.load(Ordering::Relaxed),
-        5,
+        9,
         "one shell per pane or restart"
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "finds a pane by its shell directory across SSH and PowerShell tabs"]
+async fn native_folder_search_finds_only_the_reporting_pane() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_connections(false, 2).await else {
+        unreachable!()
+    };
+    fs::create_dir(remote.path().join("split-inputs")).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("find-pane-folder-ui.ps1", &ssh, state.path());
+    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens directory-bound SSH shells on one login with a zoomed PowerShell neighbor"]
+async fn native_control_ssh_shell_directories_require_the_same_login() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, channels, server) =
+        fixture_counting_accepts(false, 4, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    let inputs = remote.path().join("split-inputs");
+    fs::create_dir(&inputs).unwrap();
+    let trace = remote.path().join("workspace-exec.bin");
+    fs::write(&trace, []).unwrap();
+    fs::write(
+        state.path().join("refuse"),
+        remote.path().join("refuse-session-open").to_str().unwrap(),
+    )
+    .unwrap();
+    drive_mixed_gui("ssh-channel-directory-cli.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1, "no fallback login");
+    assert_eq!(
+        channels.load(Ordering::Relaxed),
+        5,
+        "source, three shells and refusal"
+    );
+    let expected: String = [
+        "/srv/Pilot's $project #雪",
+        "/srv/Pilot's Work",
+        "/srv/Build's Folder;#",
+    ]
+    .into_iter()
+    .map(|dir| {
+        w11term::workspace::SshStartup::new(&ssh, dir.into(), String::new())
+            .unwrap()
+            .exec_request()
+    })
+    .collect();
+    assert_eq!(fs::read_to_string(trace).unwrap(), expected);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens SSH tabs and splits through the CLI on a specific live login without stealing selection"]
+async fn native_control_opens_ssh_shells_on_the_selected_login_in_background() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), _remote, channels, server) =
+        fixture_counting_accepts(false, 4, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("ssh-channel-cli.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1, "expected one login");
+    assert_eq!(
+        channels.load(Ordering::Relaxed),
+        4,
+        "one shell per SSH pane"
     );
     server.abort();
 }
@@ -4630,7 +5537,7 @@ async fn native_recently_closed_tab_reopens_in_a_new_window() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "restores a single PowerShell pane beside a live SSH shell after closing the split"]
+#[ignore = "restores nested PowerShell panes beside a live SSH shell after closing the splits"]
 async fn native_reopen_closed_pane_keeps_the_neighboring_ssh_session() {
     check_mixed_tab_layout(
         "reopen-pane-ui.ps1",
@@ -4638,6 +5545,12 @@ async fn native_reopen_closed_pane_keeps_the_neighboring_ssh_session() {
         1,
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "selects an older SSH pane while retaining a newer PowerShell split for undo"]
+async fn native_find_closed_pane_reopens_the_selected_split() {
+    check_mixed_tab_layout("find-closed-pane-ui.ps1", b"before-search/after-search/", 2).await;
 }
 
 async fn check_mixed_tab_layout(script: &str, expected_input: &[u8], ssh_logins: usize) {
@@ -4815,6 +5728,8 @@ async fn native_terminal_progress_updates_background_tab_and_resets_on_reconnect
     for report in [
         "7501;state=working:progress=24",
         "7501;state=blocked:kind=permission:msg=Q29udGludWU/",
+        "7501;state=blocked:kind=permission",
+        "7501;state=working:progress=24",
         "7501;state=done",
         "133;A",
         "9;4;1;99",
@@ -4922,6 +5837,48 @@ async fn native_restart_exited_panes_preserves_history_and_their_live_neighbor()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "restarts background SSH and local panes from native tab and sidebar menus"]
+async fn native_background_restart_preserves_the_focused_shell_and_zoom() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_connections(false, 4).await else {
+        unreachable!()
+    };
+    let trace = remote.path().join("keyboard-input.bin");
+    fs::write(&trace, []).unwrap();
+    fs::write(remote.path().join("exit-on-eot"), []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("background-restart-ui.ps1", &ssh, state.path());
+    assert_eq!(channels.load(Ordering::Relaxed), 3);
+    assert_eq!(fs::read(trace).unwrap(), b"history/\x04second/\x04third/");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requests a background retry, stops a pending split and restarts without taking focus"]
+async fn native_background_ssh_retry_and_stop_are_scoped_to_the_clicked_pane() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(mut ssh), remote, channels, server) =
+        fixture_counting_accepts(false, 6, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    ssh.player.reconnect = true;
+    let state = tempfile::tempdir().unwrap();
+    fs::write(remote.path().join("keep-first-connection"), []).unwrap();
+    fs::write(
+        state.path().join("peer-root"),
+        remote.path().to_str().unwrap(),
+    )
+    .unwrap();
+    let trace = remote.path().join("keyboard-input.bin");
+    fs::write(&trace, []).unwrap();
+    drive_mixed_gui("background-ssh-retry-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 5);
+    assert_eq!(channels.load(Ordering::Relaxed), 5);
+    assert_eq!(fs::read(trace).unwrap(), b"before-drop/after-restart/");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "disconnects a reviewed SSH shell in a mixed split and checks scoped CLI disconnects"]
 async fn native_disconnect_ssh_shell_leaves_its_pane_and_powershell_neighbor() {
     let accepted = Arc::new(AtomicUsize::new(0));
@@ -4951,6 +5908,7 @@ async fn native_retry_ssh_now_skips_the_current_wait_and_keeps_pane_history() {
         unreachable!()
     };
     ssh.player.reconnect = true;
+    ssh.player.notify_on_disconnect = true;
     let state = tempfile::tempdir().unwrap();
     fs::write(remote.path().join("keep-first-connection"), []).unwrap();
     fs::write(
@@ -5245,10 +6203,13 @@ async fn native_sftp_window_reference_compares_two_ssh_panes() {
         .join("shell directory")
         .join("config.txt");
     let after_file = after_root.path().join("shell directory").join("config.txt");
-    let current = format!(
+    let mut current = format!(
         "header\r\nlive on second host\n{}captured past the preview limit\n",
         "x".repeat(2300)
     );
+    for i in 1..=520 {
+        current.push_str(&format!("additional setting {i}\n"));
+    }
     for (path, contents) in [
         (&before_file, "header\r\npinned on first host\r\n"),
         (&after_file, current.as_str()),
@@ -5258,6 +6219,8 @@ async fn native_sftp_window_reference_compares_two_ssh_panes() {
     }
     let before_wire = before_root.path().join("transfer-trace");
     let after_wire = after_root.path().join("transfer-trace");
+    let keyboard = after_root.path().join("keyboard-input.bin");
+    fs::write(&keyboard, []).unwrap();
     fs::write(&before_wire, []).unwrap();
     fs::write(&after_wire, []).unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -5278,9 +6241,19 @@ async fn native_sftp_window_reference_compares_two_ssh_panes() {
         fs::write(state.path().join(name), path.to_str().unwrap()).unwrap();
     }
     drive_gui("sftp-window-reference-ui.ps1", state.path());
+    assert!(
+        fs::read(&keyboard).unwrap().is_empty(),
+        "comparison input reached the remote shell"
+    );
     assert_eq!(fs::read(after_file).unwrap(), current.as_bytes());
-    for (path, reads) in [(before_wire, 1), (after_wire, 3)] {
+    for (path, reads, alternate_reads) in [(before_wire, 1, 0), (after_wire, 4, 3)] {
         let trace = fs::read_to_string(path).unwrap();
+        assert_eq!(
+            trace
+                .matches("OPEN /shell directory/alternate config.txt")
+                .count(),
+            alternate_reads
+        );
         assert_eq!(
             trace.matches("OPEN /shell directory/config.txt").count(),
             reads
@@ -6071,21 +7044,66 @@ async fn native_osc52_scope_admits_only_the_selected_foreground_pane() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "opens an SSH URI from Quick Connect with a starting directory and from the launch CLI"]
+#[ignore = "revalidates a Quick Connect match and opens the saved profile over loopback SSH"]
+async fn native_saved_profile_match_uses_the_verified_profile_and_keeps_the_draft() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), root, opens, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let trace = root.path().join("workspace-exec.bin");
+    fs::write(&trace, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("saved-profile-match-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    assert!(
+        fs::read(trace).unwrap().is_empty(),
+        "a draft directory leaked into the saved profile"
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "searches Quick Connect history alongside a live SSH session and an unfinished draft"]
+async fn native_recent_ssh_addresses_review_without_reconnecting() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), _remote, opens, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("recent-addresses-ui.ps1", &ssh, state.path());
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens an SSH URI, saves it explicitly with its directory, and checks the launch CLI"]
 async fn native_quick_connect_verifies_the_host_without_saving_a_profile() {
-    let (Source::Ssh(ssh), remote, opens, server) = fixture_connections(false, 2).await else {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, opens, server) =
+        fixture_counting_accepts(false, 4, accepted.clone()).await
+    else {
         unreachable!()
     };
     let state = tempfile::tempdir().unwrap();
     let trace = remote.path().join("workspace-exec.bin");
     fs::write(&trace, []).unwrap();
     drive_mixed_gui("quick-connect-ui.ps1", &ssh, state.path());
-    assert_eq!(opens.load(Ordering::Relaxed), 2);
+    // The in-place authentication test makes a fourth SSH connection, with no shell.
+    assert_eq!(accepted.load(Ordering::Relaxed), 4);
+    assert_eq!(opens.load(Ordering::Relaxed), 3);
     let expected =
         w11term::workspace::SshStartup::new(&ssh, "/srv/Pilot's Work".into(), String::new())
             .unwrap()
             .exec_request();
-    assert_eq!(fs::read_to_string(trace).unwrap(), expected);
+    // The Quick Connect pane and the fresh saved profile must use the same
+    // directory. The CLI launch still requests the default shell.
+    assert_eq!(fs::read_to_string(trace).unwrap(), expected.repeat(2));
     server.abort();
 }
 
@@ -6139,7 +7157,8 @@ Host palette-ssh
     .unwrap();
 
     drive_mixed_gui("openssh-connect-once-ui.ps1", &ssh, state.path());
-    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    // Connect once and Test connection authenticate independently. Only the first opens a shell.
+    assert_eq!(accepted.load(Ordering::Relaxed), 2);
     assert_eq!(opens.load(Ordering::Relaxed), 1);
     server.abort();
 }
@@ -7428,6 +8447,118 @@ async fn native_sftp_opens_a_shell_in_the_bookmarked_directory_on_the_original_t
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "bookmarks and removes visited folders from search while leaving the SFTP drawer in place"]
+async fn native_sftp_picker_bookmarks_update_the_saved_profile_and_open_drawer() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let target = remote.path().join("Pilot's Work");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("listing.txt"), []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("sftp-picker-bookmarks-ui.ps1", &ssh, state.path());
+    assert_eq!(
+        channels.load(Ordering::Relaxed),
+        2,
+        "original shell and SFTP subsystem"
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens bookmarked and visited SFTP folders on one SSH login without changing the listing"]
+async fn native_sftp_picker_shells_preserve_the_drawer_and_recheck_bookmarks() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, channels, server) =
+        fixture_counting_accepts(false, 1, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let target = remote.path().join("Pilot's Work");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("listing.txt"), []).unwrap();
+    let exec = remote.path().join("workspace-exec.bin");
+    fs::write(&exec, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("sftp-picker-shells-ui.ps1", &ssh, state.path());
+    let expected = w11term::workspace::SshStartup::new(&ssh, "/Pilot's Work".into(), String::new())
+        .unwrap()
+        .exec_request();
+    assert_eq!(fs::read_to_string(exec).unwrap(), expected.repeat(3));
+    assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        channels.load(Ordering::Relaxed),
+        5,
+        "four shells and one SFTP subsystem"
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens a listed SFTP folder in a tab, both split directions and a Windows shortcut"]
+async fn native_sftp_folder_shell_menu_reuses_the_live_login_until_shortcut_launch() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, channels, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let target = remote.path().join("Pilot's Work");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("listing.txt"), []).unwrap();
+    let exec = remote.path().join("workspace-exec.bin");
+    fs::write(&exec, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("sftp-folder-shell-menu-ui.ps1", &ssh, state.path());
+    assert_eq!(
+        accepted.load(Ordering::Relaxed),
+        2,
+        "the drawer login and the shortcut login"
+    );
+    assert_eq!(
+        channels.load(Ordering::Relaxed),
+        6,
+        "five shells and one SFTP subsystem"
+    );
+    let expected = w11term::workspace::SshStartup::new(&ssh, "/Pilot's Work".into(), String::new())
+        .unwrap()
+        .exec_request();
+    assert_eq!(fs::read_to_string(exec).unwrap(), expected.repeat(4));
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "launches PowerShell and SSH in a one-off folder while preserving the extra tab and saved profiles"]
+async fn native_launch_directory_applies_only_to_the_first_shell() {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let (Source::Ssh(ssh), remote, opens, server) =
+        fixture_counting_accepts(false, 2, accepted.clone()).await
+    else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    let exec = remote.path().join("workspace-exec.bin");
+    fs::write(&exec, []).unwrap();
+    drive_mixed_gui("launch-directory-ui.ps1", &ssh, state.path());
+    let expected: String = ["/srv/Team's Work;#", "/srv/Split's Folder;#"]
+        .into_iter()
+        .map(|path| {
+            w11term::workspace::SshStartup::new(&ssh, path.into(), String::new())
+                .unwrap()
+                .exec_request()
+        })
+        .collect();
+    assert_eq!(fs::read_to_string(exec).unwrap(), expected);
+    assert_eq!(opens.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        accepted.load(Ordering::Relaxed),
+        2,
+        "each profile opens a fresh SSH login"
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens local PowerShell tabs and splits from real directory reports beside a live SSH shell"]
 async fn native_powershell_directory_actions_inherit_cwd_and_preserve_the_mixed_window() {
     run_palette_fixture(
@@ -7441,7 +8572,7 @@ async fn native_powershell_directory_actions_inherit_cwd_and_preserve_the_mixed_
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens tabs and splits from verified OSC 7 paths on real SSH channels"]
 async fn native_ssh_directory_actions_open_on_the_original_transport() {
-    for destination in ["right", "below", "tab"] {
+    for destination in ["focus-right", "right", "below", "tab"] {
         check_ssh_directory_action(destination, false).await;
     }
 }
@@ -7504,6 +8635,21 @@ async fn check_ssh_directory_action(destination: &str, iterm2: bool) {
             }
         ]
     );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "checks window close and draft search across pinned and background SSH tabs"]
+async fn native_sftp_draft_survives_window_close_until_explicit_discard() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_connections(false, 2).await else {
+        unreachable!()
+    };
+    let folder = remote.path().join("shell directory");
+    fs::create_dir(&folder).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("sftp-draft-close-ui.ps1", &ssh, state.path());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    assert_eq!(channels.load(Ordering::Relaxed), 4);
     server.abort();
 }
 
@@ -7652,6 +8798,118 @@ async fn native_mixed_ssh_and_powershell() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reviews a selected SSH diagnostic and opens an edited line in the native SFTP viewer"]
+async fn native_sftp_log_selection_reviews_the_path_and_line_before_reading() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_connections(false, 2).await else {
+        unreachable!()
+    };
+    let src = remote.path().join("shell directory/src");
+    fs::create_dir_all(&src).unwrap();
+    let contents = (1..=100)
+        .map(|n| format!("source line {n}\n"))
+        .collect::<String>();
+    fs::write(src.join("trace.rs"), contents).unwrap();
+    let listings = remote.path().join("listing-trace");
+    let input = remote.path().join("keyboard-input.bin");
+    fs::write(&listings, []).unwrap();
+    fs::write(&input, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join("log-fixture"),
+        src.join("trace.rs").to_str().unwrap(),
+    )
+    .unwrap();
+    drive_mixed_gui("sftp-log-selection-ui.ps1", &ssh, state.path());
+    let wire = fs::read_to_string(listings).unwrap();
+    let dirs: Vec<_> = wire
+        .lines()
+        .filter_map(|line| line.strip_prefix("OPENDIR "))
+        .collect();
+    assert_eq!(
+        dirs, ["/shell directory/src"; 4],
+        "the confirmed preview, log, listing-only reveal and pinned log should each open the folder"
+    );
+    assert!(
+        fs::read(input).unwrap().is_empty(),
+        "dialog input reached the remote shell"
+    );
+    assert_eq!(channels.load(Ordering::Relaxed), 4);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reopens a recent SFTP preview from this connection at the selected line"]
+async fn native_sftp_recent_file_reads_current_bytes_at_the_last_selected_line() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_connections(false, 2).await else {
+        unreachable!()
+    };
+    let folder = remote.path().join("shell directory/src");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("test file.txt");
+    fs::write(&file, "first\nsecond\nold third\n").unwrap();
+    let trace = remote.path().join("transfer-trace");
+    fs::write(&trace, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-file"), file.to_str().unwrap()).unwrap();
+    drive_mixed_gui("sftp-recent-file-ui.ps1", &ssh, state.path());
+    let wire = fs::read_to_string(trace).unwrap();
+    assert_eq!(
+        wire.matches("OPEN /shell directory/src/test file.txt")
+            .count(),
+        3
+    );
+    assert!(!wire.contains("WRITE"));
+    assert_eq!(channels.load(Ordering::Relaxed), 4);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "opens a remote file directly from a compiler diagnostic in WinUI"]
+async fn native_sftp_file_hint_previews_the_reported_path() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let parent = remote.path().join("shell directory/src");
+    fs::create_dir_all(&parent).unwrap();
+    let path = parent.join("trace.rs");
+    image::RgbaImage::from_pixel(80, 40, image::Rgba([45, 145, 210, 255]))
+        .save_with_format(parent.join("chart.PNG"), image::ImageFormat::Png)
+        .unwrap();
+    fs::write(
+        parent.join("task runner.py"),
+        "# task\n\n# check\ncheck_status()\n",
+    )
+    .unwrap();
+    let source = format!(
+        "{}fn at_diagnostic() {{}}\nfn later() {{}}",
+        "// before\n".repeat(10)
+    );
+    fs::write(&path, &source).unwrap();
+    let trace = remote.path().join("transfer-trace");
+    fs::write(&trace, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("sftp-file-hint-ui.ps1", &ssh, state.path());
+    let wire = fs::read_to_string(trace).unwrap();
+    assert_eq!(
+        wire.matches("OPEN /shell directory/src/task runner.py")
+            .count(),
+        1
+    );
+    assert_eq!(
+        wire.matches("OPEN /shell directory/src/chart.PNG").count(),
+        2
+    );
+    assert_eq!(
+        wire.matches("OPEN /shell directory/src/trace.rs").count(),
+        1
+    );
+    assert!(!wire.contains("WRITE"));
+    assert_eq!(fs::read_to_string(path).unwrap(), source);
+    assert_eq!(channels.load(Ordering::Relaxed), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "searches and follows a native SFTP log through append, truncation, and replacement in WinUI"]
 async fn native_sftp_log_document_searches_and_follows() {
     use std::io::{BufWriter, Write};
@@ -7668,7 +8926,8 @@ async fn native_sftp_log_document_searches_and_follows() {
     )
     .unwrap();
     for i in 2..9_999 {
-        writeln!(output, "2026-11-29T12:00:00Z heartbeat number {i}").unwrap();
+        let clock = if i < 5_000 { "12:00:00" } else { "12:01:15" };
+        writeln!(output, "2026-11-29T{clock}Z heartbeat number {i}").unwrap();
     }
     writeln!(
         output,
@@ -8325,6 +9584,25 @@ async fn native_ssh_health_oom_increase_opens_its_kernel_journal() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "waits on new SSH journal and Docker entries without moving PowerShell focus"]
+async fn native_cli_waits_for_new_ssh_logs_and_cancels_each_tool_channel() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let root = remote.path();
+    for name in ["live-log-trace", "wait-for-log", "pty-trace"] {
+        fs::write(root.join(name), []).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("fixture-root"), root.to_str().unwrap()).unwrap();
+    drive_mixed_gui("wait-ssh-log-ui.ps1", &ssh, state.path());
+    let pty = fs::read_to_string(root.join("pty-trace")).unwrap();
+    assert_eq!(pty.lines().count(), 1);
+    assert_follow_channels(root, pty.trim(), 3);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "browses, filters, follows, and exports the system and kernel journals"]
 async fn native_ssh_system_journal_reads_and_follows_without_the_service_list() {
     let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
@@ -8488,6 +9766,17 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         json!({"ID":"c".repeat(64),"Names":"plain","Image":"alpine:latest","State":"running","Status":"Up 2 minutes","Ports":""}),
         json!({"ID":"d".repeat(64),"Names":"staging-job","Image":"nginx:latest","State":"running","Status":"Up 1 minute","Ports":"","ComposeProject":"edge-staging","ComposeService":"gateway","ComposeOneOff":"True"}),
     ];
+    let mut escaped_service_rows = rows.clone();
+    let worker = escaped_service_rows
+        .iter_mut()
+        .find(|row| row["Names"] == "web-shadow")
+        .unwrap();
+    worker["ComposeService"] = "worker\u{202e}-fixture".into();
+    fs::write(
+        root.join("docker-list-escaped-service"),
+        escaped_service_rows.map(|row| row.to_string()).join("\n"),
+    )
+    .unwrap();
     fs::write(
         root.join("docker-list"),
         rows.map(|row| row.to_string()).join("\n"),
@@ -8886,13 +10175,19 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         }).to_string(),
     )
     .unwrap();
+    // Exercise the row limit while staying well below the preview's byte limit.
+    let mut older_health_output = String::from("earlier probe passed\n");
+    for row in 2..=130 {
+        older_health_output.push_str(&format!("older probe row {row}\n"));
+    }
+    older_health_output.push_str("older probe tail beyond preview\n");
     let mut health = json!({
         "id": selected, "configured": true,
         "state": { "status": "unhealthy", "failing_streak": 3, "runs": [
             {"started": "2026-01-01T00:04:59.900Z", "finished": "2026-01-01T00:05:00Z",
-             "exit_code": 0, "output": "earlier probe passed\n"},
+             "exit_code": 0, "output": older_health_output},
             {"started": "2026-07-01T00:04:59.880Z", "finished": "2026-07-01T00:05:00Z",
-             "exit_code": 1, "output": "Probe failed 雪\n  detail: escaped\u{1b} control\n"},
+             "exit_code": 1, "output": "Probe failed 雪\r\n  detail: escaped\u{1b} control\r\n"},
         ]},
     });
     fs::write(root.join("docker-health"), health.to_string()).unwrap();
@@ -9326,6 +10621,7 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
         })
         .collect();
     let project = std::collections::BTreeSet::from([selected.as_str(), sibling.as_str()]);
+    let gateway = std::collections::BTreeSet::from([selected.as_str()]);
     assert_eq!(
         ranking_requests,
         [
@@ -9336,16 +10632,18 @@ async fn native_ssh_docker_reads_the_selected_full_id_and_both_log_streams() {
             ("live", project.clone()),
             ("export", project.clone()),
             ("hold", project.clone()),
-            (
-                "unavailable",
-                std::collections::BTreeSet::from([selected.as_str()])
-            ),
+            ("unavailable", gateway.clone()),
+            ("hold", gateway.clone()),
+            ("ok", gateway.clone()),
+            ("live", gateway.clone()),
             ("unavailable", project.clone()),
             ("ok", project.clone()),
             ("live", project.clone()),
             ("ok", project.clone()),
             ("replaced", project.clone()),
             ("live", project),
+            ("ok", gateway.clone()),
+            ("ok", gateway),
         ]
     );
     assert!(!trace.contains(&sibling));
@@ -9529,11 +10827,26 @@ fn native_saved_ssh_log_timeline_reopens_its_source_and_page() {
     Header::write_sftp_preamble(&mut sftp, "user@app:22", "/var/log/app.log").unwrap();
     writeln!(
         sftp,
-        "untimestamped source context\n2026-11-01T10:30:12Z ERROR application failure\nretry detail"
+        "untimestamped source context\n2026-11-01T10:30:12Z ERROR application failure {} timeline-tail-witness\nretry detail",
+        "x".repeat(192)
     )
     .unwrap();
     drop(sftp);
     drive_gui("ssh-log-timeline-ui.ps1", state.path());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "drags the tab list beside SSH and restores its width beside local PowerShell"]
+async fn native_tab_sidebar_drag_keeps_focus_and_restores_the_width() {
+    let (Source::Ssh(ssh), remote, _, server) = fixture_server(false).await else {
+        unreachable!()
+    };
+    let trace = remote.path().join("keyboard-input.bin");
+    fs::write(&trace, []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("tab-sidebar-drag-ui.ps1", &ssh, state.path());
+    assert_eq!(fs::read(trace).unwrap(), b"after-drag");
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

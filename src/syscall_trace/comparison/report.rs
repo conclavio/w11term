@@ -3,17 +3,26 @@ use crate::syscall_trace::{
     CaptureCoverage, CapturePresetMismatch, MAX_QUERY_CHARS, MergeOrder, Outcome, SourceCapture,
     Trace, duration_delta_ms,
 };
+use crate::transcript::BoundedWriter;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeSeq};
 use std::{
     borrow::Cow,
-    fs::File,
-    io::{self, BufReader, BufWriter, Read, Write},
+    fs::{self, File},
+    io::{self, BufReader, Read, Write},
     num::NonZeroU32,
-    path::Path,
+    os::windows::io::AsRawHandle,
+    path::{self, Component, Path, Prefix},
+};
+use windows::Win32::{
+    Foundation::HANDLE,
+    Storage::FileSystem::{FILE_TYPE_DISK, GetFileType},
 };
 
 const SCHEMA_VERSION: u8 = 1;
+const MAX_REPORT_BYTES: u64 = 256 * 1024 * 1024;
+const REPORT_TOO_LARGE: &str = "Syscall comparison report exceeds 256 MiB";
+const REPORT_NOT_FILE: &str = "Choose a regular file for the syscall comparison report";
 
 /// Applied comparison options that can be carried forward to a new pair of traces.
 pub struct Options {
@@ -25,15 +34,35 @@ pub struct Options {
 
 impl Options {
     pub fn open_report(path: &Path) -> Result<Self> {
-        let file = File::open(path)
+        let absolute = path::absolute(path)
+            .with_context(|| format!("Resolving comparison report {}", path.display()))?;
+        ensure!(report_file_namespace(&absolute), REPORT_NOT_FILE);
+        let metadata = fs::metadata(&absolute)
+            .with_context(|| format!("Reading comparison report metadata {}", path.display()))?;
+        ensure!(metadata.is_file(), REPORT_NOT_FILE);
+        ensure!(metadata.len() <= MAX_REPORT_BYTES, REPORT_TOO_LARGE);
+        // Validate the opened object as well, since the chosen file may have changed.
+        let file = File::open(absolute)
             .with_context(|| format!("Opening comparison report {}", path.display()))?;
-        Self::read_report(BufReader::new(file))
+        let file_type = unsafe { GetFileType(HANDLE(file.as_raw_handle())) };
+        ensure!(file_type == FILE_TYPE_DISK, REPORT_NOT_FILE);
+        let metadata = file.metadata()?;
+        ensure!(metadata.is_file(), REPORT_NOT_FILE);
+        ensure!(metadata.len() <= MAX_REPORT_BYTES, REPORT_TOO_LARGE);
+        Self::read_report(file)
     }
 
     /// Read only the options. Source names, change rows and prior check results are ignored.
     pub fn read_report(input: impl Read) -> Result<Self> {
-        let report: SavedOptions =
-            serde_json::from_reader(input).context("Reading syscall comparison JSON options")?;
+        Self::read_report_with_limit(input, MAX_REPORT_BYTES)
+    }
+
+    fn read_report_with_limit(input: impl Read, limit: u64) -> Result<Self> {
+        let mut input = BufReader::new(input.take(limit + 1));
+        let report = serde_json::from_reader(&mut input);
+        // Reserve one byte to tell an exact-length file from a truncated prefix.
+        ensure!(input.get_ref().limit() != 0, REPORT_TOO_LARGE);
+        let report: SavedOptions = report.context("Reading syscall comparison JSON options")?;
         ensure!(
             report.schema_version == SCHEMA_VERSION,
             "Unsupported syscall comparison report schema version {}",
@@ -77,6 +106,97 @@ impl Options {
             timing,
             anchor,
         })
+    }
+}
+
+fn report_file_namespace(path: &Path) -> bool {
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    match prefix.kind() {
+        Prefix::Disk(_) | Prefix::VerbatimDisk(_) => true,
+        Prefix::UNC(_, share) | Prefix::VerbatimUNC(_, share) => {
+            !share.eq_ignore_ascii_case("pipe")
+                && !share.eq_ignore_ascii_case("mailslot")
+                && !share.eq_ignore_ascii_case("IPC$")
+        }
+        Prefix::Verbatim(name) => name.to_str().is_some_and(|name| {
+            name.get(..7)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Volume{"))
+                && name
+                    .get(7..)
+                    .and_then(|guid| guid.strip_suffix('}'))
+                    .is_some_and(|guid| {
+                        guid.len() == 36 && guid.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+                    })
+        }),
+        Prefix::DeviceNS(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comparison_options_read_at_most_one_byte_past_the_report_limit() -> Result<()> {
+        struct Counted<'a, R> {
+            input: R,
+            bytes: &'a mut usize,
+        }
+        impl<R: Read> Read for Counted<'_, R> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let length = self.input.read(buf)?;
+                *self.bytes += length;
+                Ok(length)
+            }
+        }
+        let report = br#"{"schema_version":1,"filter":"openat","include_timing":true,"changes":[{"description":"discarded"}]}"#;
+        let limit = report.len() as u64 + 8;
+        let padded = |padding| report.as_slice().chain(io::repeat(b' ').take(padding));
+        let options = Options::read_report_with_limit(padded(8), limit)?;
+        assert_eq!(options.filter, "openat");
+        assert!(options.scope.include_timing());
+
+        let mut bytes = 0;
+        let input = Counted {
+            input: padded(32_768),
+            bytes: &mut bytes,
+        };
+        let Err(error) = Options::read_report_with_limit(input, limit) else {
+            panic!("expected an oversized report to be rejected");
+        };
+        assert_eq!(error.to_string(), REPORT_TOO_LARGE);
+        assert_eq!(bytes as u64, limit + 1);
+
+        let Err(error) =
+            Options::read_report_with_limit(report.as_slice(), report.len() as u64 - 2)
+        else {
+            panic!("expected a truncated JSON prefix at the byte limit to be rejected");
+        };
+        assert_eq!(error.to_string(), REPORT_TOO_LARGE);
+        Ok(())
+    }
+
+    #[test]
+    fn comparison_reports_distinguish_file_and_device_namespaces() {
+        for file in [
+            r"C:\reports\comparison.json",
+            r"\\?\C:\reports\comparison.json",
+            r"\\server\reports\comparison.json",
+            r"\\?\UNC\server\reports\comparison.json",
+            r"\\?\Volume{00000000-1111-2222-3333-444444444444}\comparison.json",
+        ] {
+            assert!(report_file_namespace(Path::new(file)), "{file}");
+        }
+        for device in [
+            r"\\.\pipe\report",
+            r"\\server\PIPE\report",
+            r"\\?\UNC\server\mailslot\report",
+            r"\\?\GLOBALROOT\Device\report",
+        ] {
+            assert!(!report_file_namespace(Path::new(device)), "{device}");
+        }
     }
 }
 
@@ -332,7 +452,7 @@ impl Comparison {
                 anchor,
             },
         };
-        let mut output = BufWriter::new(output);
+        let mut output = BoundedWriter::new(output, MAX_REPORT_BYTES, REPORT_TOO_LARGE);
         serde_json::to_writer(&mut output, &report).map_err(io::Error::other)?;
         output.write_all(b"\n")?;
         output.flush()

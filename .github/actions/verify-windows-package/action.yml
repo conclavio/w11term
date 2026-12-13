@@ -1,0 +1,30 @@
+name: Download and verify the Windows release package
+description: Check the package job outputs and download the exact verified ZIP artifact
+inputs:
+  artifact-id:
+    description: ID returned by the package job upload
+    required: true
+  archive-sha256:
+    description: ZIP checksum computed by the package job before upload
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Check the package job outputs
+      shell: bash
+      env:
+        WINDOWS_PACKAGE_ARTIFACT_ID: ${{ inputs.artifact-id }}
+        WINDOWS_PACKAGE_SHA256: ${{ inputs.archive-sha256 }}
+      run: python3 -I "$GITHUB_ACTION_PATH/../../../scripts/verify_windows_package.py" --outputs-only
+    - name: Download the package job artifact by ID
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      with:
+        artifact-ids: ${{ inputs.artifact-id }}
+        merge-multiple: true
+        path: ${{ runner.temp }}/w11term-verified-package
+    - name: Verify the ZIP against the package job checksum
+      shell: bash
+      env:
+        WINDOWS_PACKAGE_ARTIFACT_ID: ${{ inputs.artifact-id }}
+        WINDOWS_PACKAGE_SHA256: ${{ inputs.archive-sha256 }}
+      run: python3 -I "$GITHUB_ACTION_PATH/../../../scripts/verify_windows_package.py" --directory "$RUNNER_TEMP/w11term-verified-package"

@@ -1,5 +1,5 @@
 use super::{
-    ArtifactMessages, ConnectionShare, PendingChannel, Target,
+    ArtifactMessages, ConnectionShare, Target,
     capture_job::{CaptureStop, Kind, validate_job},
     capture_settings, diagnostic_destination, quote,
 };
@@ -364,14 +364,11 @@ async fn capture_and_download(
         job,
         &stop,
     )?;
-    let handle = link.handle();
-    let mut guard = PendingChannel(Some(
-        handle
-            .channel_open_session()
-            .await
-            .context("Opening syscall trace channel")?,
-    ));
-    let channel = guard.0.as_mut().unwrap();
+    let mut guard = link
+        .open_session()
+        .await
+        .context("Opening syscall trace channel")?;
+    let channel = guard.channel();
     check_before_launch(&stop)?;
     channel
         .exec(true, command(&plan.options, Some((plan, job))))
@@ -400,8 +397,14 @@ async fn capture_and_download(
     };
     let sha256 = crate::sftp::normalize_sha256(hash)?;
     let remote = format!("/tmp/w11term-strace-{job}/trace.strace");
-    let file =
-        crate::sftp::stage_diagnostic_download(&handle, &remote, parent, bytes, &sha256).await?;
+    let file = crate::sftp::stage_diagnostic_download(
+        link.session_opener(),
+        &remote,
+        parent,
+        bytes,
+        &sha256,
+    )
+    .await?;
     channel.data(b"verified\n".as_slice()).await?;
     channel.eof().await?;
     ensure!(

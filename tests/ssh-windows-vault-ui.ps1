@@ -62,14 +62,53 @@ function Click([string]$Name) {
     Invoke-Button (Wait-Until "'$Name' button" { Find-Element $Name $button })
 }
 
+function Edit-FixtureProfile {
+    # The input window can be ready before the shell's initial focus handoff.
+    # Opening a flyout during that handoff can dismiss it immediately.
+    $local = Wait-Pane 'Palette PowerShell'
+    $null = Control @('wait-for-text', '--pane', "$local", '--timeout', '15', 'PS ')
+    Invoke-NativeMenuAction 'Tab menu' 'Settings'
+    Click 'Edit profile palette-ssh'
+}
+
 function Read-Profile {
     (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'palette-ssh'
 }
 
-function Wait-Pane {
+function Request-PasswordRemoval([string]$EndpointLabel, [switch]$Multiple) {
+    $trigger = 'Forget saved password' + [char]0x2026
+    if ($Multiple) {
+        $reveal = @{ scroll = $null }
+        $null = Wait-Until 'visible list of saved password targets' {
+            $list = Get-NativeExpanderElement $trigger
+            if ($list -and !$list.Current.IsOffscreen) { return $true }
+            Move-NativeControlIntoView $list $reveal
+        }
+        Set-NativeExpansion $trigger $true
+        $trigger = $EndpointLabel
+    }
+    $search = @{ scroll = $null }
+    Invoke-Button (Wait-Until 'visible saved password action' {
+        $item = Find-Element $trigger $button
+        if (!$item -or !$item.Current.IsEnabled) { return }
+        if ($item.Current.IsOffscreen) {
+            Move-NativeControlIntoView $item $search
+            return
+        }
+        $item
+    })
+    $null = Wait-Until "review the saved password for $EndpointLabel before removing it" {
+        if (!(Find-Element 'Confirm forget saved password' $button)) { return }
+        Get-NativeTextLabels | Where-Object {
+            $_.StartsWith("Forget the saved Windows password for ${EndpointLabel}?", [StringComparison]::Ordinal)
+        }
+    }
+}
+
+function Wait-Pane([string]$Label = 'palette-ssh') {
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
-    Wait-Until 'the SSH pane is listed' {
-        ((Control @('list')).sessions | Where-Object label -eq 'palette-ssh').id
+    Wait-Until "the $Label pane is listed" {
+        ((Control @('list')).sessions | Where-Object label -eq $Label).id
     }
 }
 
@@ -110,8 +149,7 @@ function Assert-Connected([int]$Pane) {
 try {
     $app = Open-Fixture 'Palette PowerShell'
     $window = Wait-InputWindow
-    Run-Palette 'Settings'
-    Click 'Edit profile palette-ssh'
+    Edit-FixtureProfile
     Select-NativeComboItem 'Authentication' 'Windows vault password' -Close
     $null = Wait-Until 'the profile editor applies the vault authentication mode' {
         Find-Element 'The first successful password sign-in saves the password in Windows Credential Manager on this PC.'
@@ -160,6 +198,61 @@ try {
     Wait-Password $pane '*After successful sign-in*' 'Sign-in after host key change'
     Click 'Cancel'
     if ([FixtureVault]::Entries($reference, $false) -ne 1) { throw 'Cancelling changed the vault' }
+    Close-FixtureApp $app
+    $app = $null
+
+    $savedBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($profiles))
+    $saved = Read-Profile
+    $endpoint = "SSH destination $([char]0xb7) $($saved.user)@$($saved.host):$($saved.port)"
+    $app = Open-Fixture 'Palette PowerShell'
+    $window = Wait-InputWindow
+    Edit-FixtureProfile
+
+    Request-PasswordRemoval $endpoint
+    if ([FixtureVault]::Entries($reference, $false) -ne 1) {
+        throw 'Selecting a password for review changed the vault before confirmation'
+    }
+    Click 'Keep saved password'
+    $null = Wait-Until 'the removal review closes when keeping the saved password' {
+        !(Find-Element 'Confirm forget saved password' $button)
+    }
+    if ([FixtureVault]::Entries($reference, $false) -ne 1) { throw 'Keeping the password changed the vault' }
+
+    Request-PasswordRemoval $endpoint
+    Click 'Confirm forget saved password'
+    $null = Wait-Until 'the offline profile editor clears the saved credential and reports success' {
+        (Find-Element 'Forgot the saved Windows password.') -and
+            !(Find-Element 'Confirm forget saved password' $button) -and
+            [FixtureVault]::Entries($reference, $false) -eq 0
+    }
+
+    Request-PasswordRemoval $endpoint
+    Click 'Confirm forget saved password'
+    $null = Wait-Until 'forgetting an empty fixture reference reports that no password was saved' {
+        Find-Element 'No Windows password was saved for this credential.'
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($profiles)) -cne $savedBytes -or
+        (Read-Profile).credential_ref -cne $reference) {
+        throw 'Forgetting a Windows credential changed the saved profile or its reference'
+    }
+
+    # With a second credential the user must still pick which endpoint to review.
+    Close-FixtureApp $app
+    $app = $null
+    $catalog = Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json
+    $jump = @{ host = 'gateway.example'; user = 'ops'; port = 2222; auth = 'windows-vault'
+        credential_ref = [Guid]::NewGuid().ToString('N') }
+    $catalog.profiles.'palette-ssh' | Add-Member -NotePropertyName proxy_jump -NotePropertyValue @($jump) -Force
+    [IO.File]::WriteAllText($profiles, ($catalog | ConvertTo-Json -Depth 32))
+    $app = Open-Fixture 'Palette PowerShell'
+    $window = Wait-InputWindow
+    Edit-FixtureProfile
+    $jumpLabel = "Jump host 1 $([char]0xb7) ops@gateway.example:2222"
+    Request-PasswordRemoval $jumpLabel -Multiple
+    Click 'Keep saved password'
+    $null = Wait-Until 'dismiss jump host password review' {
+        !(Find-Element 'Confirm forget saved password' $button)
+    }
 } catch {
     $reason = $_
     if ($app -and !$app.HasExited) {

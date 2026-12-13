@@ -41,6 +41,43 @@ fn native_recording_requires_a_live_shell_or_attached_durable_session() {
 }
 
 #[tokio::test]
+async fn closing_a_batch_starts_each_worker_before_drop_and_flushes_queued_recordings() {
+    let directory = tempfile::tempdir().unwrap();
+    let sessions = [Session::start(Source::Demo), Session::start(Source::Demo)];
+    let mut results = Vec::new();
+    for (index, session) in sessions.iter().enumerate() {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        let path = directory.path().join(format!("pane-{index}.vt"));
+        session
+            .input
+            .send(Command::Record {
+                path: Some(path.clone()),
+                timed: false,
+                reply,
+            })
+            .unwrap();
+        results.push((session.events.clone(), path, result));
+        session.request_shutdown();
+        session.request_shutdown();
+        assert!(!session.remote_clipboard.writes_enabled());
+    }
+    // Both workers must consume the shutdown request while their owners
+    // and join handles still exist. No scheduling or duration comparison.
+    for session in &sessions {
+        tokio::time::timeout(Duration::from_secs(5), session.input.closed())
+            .await
+            .unwrap();
+        assert!(session.worker.is_some());
+    }
+    drop(sessions);
+    for (events, path, result) in results {
+        assert_eq!(result.await.unwrap().unwrap()["recording"], true);
+        assert!(path.exists());
+        assert!(events.recording().is_none());
+    }
+}
+
+#[tokio::test]
 async fn stale_stop_cannot_finish_a_replacement_recording_on_the_same_worker() {
     type Reply = Result<serde_json::Value, String>;
     async fn request(

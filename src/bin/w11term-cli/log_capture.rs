@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail, ensure};
 use chrono::{Local, TimeDelta, Utc};
 use std::{collections::HashSet, num::NonZeroU64, path};
 use w11term::{
-    control::{Request, WatchJournalComparison},
+    control::{Request, WaitForSshLog, WatchJournalComparison},
     ssh::health::{
         InvocationId, JournalSeverity, LogRange, ServiceUnit,
         group::watch::JournalWindow,
@@ -11,6 +11,14 @@ use w11term::{
 };
 
 pub(super) const VERB: &str = "ssh-health-log";
+pub(super) const WAIT_VERB: &str = "wait-for-ssh-log";
+pub(super) const WAIT_HELP: &str = concat!(
+    "w11term-cli [--pid PID] wait-for-ssh-log --pane ID [--connection-generation N] ",
+    "[--journal | --kernel | --service UNIT | --timer UNIT | --container FULL_ID] ",
+    "[--severity all|notice|warning|error|critical] [--invocation ID] ",
+    "[--regex] [--match-case] [--original-timestamps] [--timeout SECONDS] [--output-file PATH] [--] PATTERN\n",
+    "Wait for a new log line, excluding existing entries. The default timeout is 30 seconds."
+);
 pub(super) const OOM_VERB: &str = "ssh-health-oom-log";
 pub(super) const OOM_HELP: &str = concat!(
     "w11term-cli [--pid PID] ssh-health-oom-log --pane ID --history PATH --output-file PATH ",
@@ -339,7 +347,23 @@ pub(super) fn parse_oom(
     })
 }
 
-pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -> Result<Request> {
+pub(super) fn parse(args: impl Iterator<Item = String>, pane: Option<u64>) -> Result<Request> {
+    parse_log(args, pane, false)
+}
+
+pub(super) fn parse_wait(args: impl Iterator<Item = String>, pane: Option<u64>) -> Result<Request> {
+    parse_log(args, pane, true)
+}
+
+fn parse_log(
+    args: impl Iterator<Item = String>,
+    mut pane: Option<u64>,
+    wait: bool,
+) -> Result<Request> {
+    let mut regex = false;
+    let mut match_case = false;
+    let mut timeout_seconds = 30;
+    let mut pattern = None;
     let mut args = args.peekable();
     let mut seen = HashSet::new();
     let mut generation = None;
@@ -355,6 +379,18 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
     let mut command_id = None;
     let mut original_timestamps = false;
     while let Some(flag) = args.next() {
+        if wait && (flag == "--" || !flag.starts_with('-')) {
+            pattern = Some(if flag == "--" {
+                args.next().context("Expected a pattern after --")?
+            } else {
+                flag
+            });
+            ensure!(
+                args.next().is_none(),
+                "Provide a single pattern after all options"
+            );
+            break;
+        }
         ensure!(seen.insert(flag.clone()), "Specify {flag} only once");
         let mut value = || {
             args.next_if(|value| !value.starts_with("--") && !value.is_empty())
@@ -373,6 +409,11 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
                 );
             }
             "--output-file" => output_file = Some(path::absolute(value()?)?),
+            "--regex" if wait => regex = true,
+            "--match-case" if wait => match_case = true,
+            "--timeout" if wait => {
+                timeout_seconds = value()?.parse().context("--timeout requires seconds")?
+            }
             "--journal" | "--kernel" | "--service" | "--timer" | "--container" => {
                 ensure!(source.is_none(), "Choose one SSH log source");
                 source = Some(match flag.as_str() {
@@ -413,7 +454,10 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
                 );
             }
             "--original-timestamps" => original_timestamps = true,
-            _ => bail!("Unknown option {flag} for {VERB}"),
+            _ => bail!(
+                "Unknown option {flag} for {}",
+                if wait { WAIT_VERB } else { VERB }
+            ),
         }
     }
     ensure!(
@@ -446,6 +490,25 @@ pub(super) fn parse(args: impl Iterator<Item = String>, mut pane: Option<u64>) -
             source
         }
     };
+    if wait {
+        ensure!(
+            from.is_none() && before.is_none() && last.is_none() && !today && command_id.is_none(),
+            "A live log wait cannot select a historical range or command"
+        );
+        let request = WaitForSshLog {
+            output_file,
+            pane: pane.context("Specify --pane ID")?,
+            connection_generation: generation,
+            source,
+            pattern: pattern.context("Specify a log pattern")?,
+            regex,
+            match_case,
+            original_timestamps,
+            timeout_seconds,
+        };
+        request.validate()?;
+        return Ok(Request::WaitForSshLog(request));
+    }
     let range = match (from, before, last, today) {
         (None, None, None, false) => None,
         (None, None, Some(duration), false) => Some(LogRange::last(Utc::now(), duration)?.into()),
@@ -510,6 +573,61 @@ fn duration(value: &str, flag: &str) -> Result<TimeDelta> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_log_wait_accepts_a_snapshot_destination_and_rejects_historical_ranges() -> Result<()> {
+        let parse = |args: &[&str]| parse_wait(args.iter().map(|v| v.to_string()), Some(9));
+        let value = serde_json::to_value(parse(&[
+            "--service",
+            "api.service",
+            "--severity",
+            "error",
+            "--connection-generation",
+            "3",
+            "--timeout",
+            "17",
+            "--output-file",
+            "matched tail.txt",
+            "--regex",
+            "--match-case",
+            "--original-timestamps",
+            "--",
+            "--done.*",
+        ])?)?;
+        assert_eq!(value["verb"], "wait-for-ssh-log");
+        assert_eq!(
+            value["output_file"],
+            serde_json::to_value(path::absolute("matched tail.txt")?)?
+        );
+        assert_eq!(value["source"]["unit"], "api.service");
+        assert_eq!(value["pattern"], "--done.*");
+        assert_eq!(value["connection_generation"], 3);
+        assert_eq!(value["timeout_seconds"], 17);
+        assert_eq!(value["regex"], true);
+        assert_eq!(value["match_case"], true);
+        let _: Request = serde_json::from_value(value)?;
+        let defaults = serde_json::to_value(parse(&["ready"])?)?;
+        assert_eq!(defaults["source"]["kind"], "journal");
+        assert!(defaults.get("output_file").is_none());
+        assert_eq!(defaults["timeout_seconds"], 30);
+        for invalid in [
+            &[][..],
+            &["--regex", "["],
+            &["--timeout", "0", "a"],
+            &["--timeout", "3601", "a"],
+            &["--kernel", "--service", "a.service", "x"],
+            &["--boot", "0123456789abcdef0123456789abcdef", "x"],
+            &["--container", "short", "x"],
+            &["--last", "1m", "x"],
+            &["--command-id", "1", "x"],
+            &["one", "two"],
+            &["--match-case", "--match-case", "x"],
+            &["--service", "a;bad.service", "x"],
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid:?}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn accepts_only_positive_whole_durations_with_supported_units() {

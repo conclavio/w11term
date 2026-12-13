@@ -114,11 +114,31 @@ function Read-ClipboardFixture {
     try { $reader.ReadToEnd() } finally { $reader.Dispose() }
 }
 
+function Assert-SftpPickerCopy($Editor, [string]$Expected) {
+    if (!$env:W11TERM_TEST_COPY_FILE) { throw 'Missing clipboard fixture' }
+    $button = [System.Windows.Automation.ControlType]::Button
+    $query = $Editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $before = $query.Current.Value
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before-copy')
+    Invoke-Button (Wait-Until 'enabled remote path copy' {
+        $item = Find-Element 'Copy selected remote path' $button -Visible
+        if ($item -and $item.Current.IsEnabled) { $item }
+    })
+    $null = Wait-Until "copy literal path $Expected and return to the filter" {
+        (Read-ClipboardFixture) -ceq $Expected -and $Editor.Current.HasKeyboardFocus -and
+            $query.Current.Value -ceq $before
+    }
+}
+
 function Read-ExplorerTrace {
+    Read-AtomicFixtureJson $env:W11TERM_TEST_EXPLORER_TRACE
+}
+
+function Read-AtomicFixtureJson([string]$Path) {
     try {
         # The app publishes this JSON with an atomic rename on NTFS.
         $sharing = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
-        $trace = [IO.File]::Open($env:W11TERM_TEST_EXPLORER_TRACE, [IO.FileMode]::Open,
+        $trace = [IO.File]::Open($Path, [IO.FileMode]::Open,
             [IO.FileAccess]::Read, $sharing)
     } catch [IO.FileNotFoundException] {
         return
@@ -158,12 +178,68 @@ function Find-OwnedDialog([string]$Title) {
     $hwnd = [FixtureDialog]::FindOwnedDialog($app.Id, $window, $Title)
     if ($hwnd -ne [IntPtr]::Zero) { return $hwnd }
 }
+function Open-SharedFolderPicker([string]$IdentityLabel) {
+    $add = 'Add folder' + [char]0x2026
+    $button = [System.Windows.Automation.ControlType]::Button
+    $timer = [Diagnostics.Stopwatch]::new()
+    $state = @{ pending = $false; attempts = 0 }
+    try {
+        Wait-Until 'owned folder picker for the verified SSH profile' {
+            $dialog = Find-OwnedDialog 'Choose a folder to share'
+            if ($dialog) { return $dialog }
+            if ($state.pending -or $state.attempts -ge 3) { return }
+            try {
+                if (!(Find-Element $IdentityLabel)) { return }
+                $item = Find-Element $add $button
+                if (!$item) { return }
+                # A disabled Add button means the picker request was accepted.
+                # Only reissue an invocation lost during the WinUI tab transition.
+                if (!$item.Current.IsEnabled) {
+                    if ($timer.IsRunning) { $state.pending = $true }
+                    return
+                }
+                if ($timer.IsRunning -and $timer.ElapsedMilliseconds -lt 500) { return }
+                $timer.Restart()
+                $state.attempts++
+                Invoke-Button $item
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+            }
+        }
+    } catch {
+        $windows = [FixtureDialog]::DescribeWindows($app.Id)
+        throw "$_ Owner $window. Attempts $($state.attempts). Pending $($state.pending). Windows $windows"
+    }
+}
 function Wait-OwnedDialog([string]$Title) {
     try {
         Wait-Until "owned dialog '$Title'" { Find-OwnedDialog $Title }
     } catch {
         $visible = [FixtureDialog]::DescribeWindows($app.Id)
         throw "$_ Expected owner $window. Visible windows: $visible"
+    }
+}
+function Save-ComparisonDialog([string]$Title, [string]$Destination, [string]$Format) {
+    $dialog = Wait-OwnedDialog $Title
+    $name = [IO.Path]::GetFileName($Destination)
+    # Complete filename editing before choosing the format. Leaving the editor
+    # can apply a filename suggestion and change the Shell's current filter.
+    $ready = @{ previous = $false }
+    $null = Wait-Until "confirm '$Format' and save '$name' in '$Title'" {
+        if ((Find-OwnedDialog $Title) -ne $dialog) { return $false }
+        $current = [FixtureDialog]::ConfirmDialogFilename($dialog, $Destination) -and
+            (!$Format -or [FixtureDialog]::SelectFileType($dialog, $Format))
+        $confirmed = $current -and $ready.previous
+        $ready.previous = $current
+        # Recheck the type and name if the Save button is not ready yet.
+        # Once the click is posted, do not send it again or accept an overwrite.
+        $confirmed -and [FixtureDialog]::ClickButton($dialog, 1)
+    }
+    try {
+        $null = Wait-Until "'$Title' closes after saving '$name'" { !(Find-OwnedDialog $Title) }
+    } catch {
+        $visible = [FixtureDialog]::DescribeWindows($app.Id)
+        throw "$_ Format '$Format'. Visible fixture windows: $visible"
     }
 }
 function Enter-OpenDialogPath([IntPtr]$Dialog, [ValidateNotNullOrEmpty()][string]$Path) {
@@ -232,6 +308,15 @@ function Wait-InputWindow {
         }
     }
 }
+function Get-VisibleCaption([string]$Title, $item = $null) {
+    if (!$item) { $item = Find-Element $Title ([System.Windows.Automation.ControlType]::TabItem) -Visible }
+    if (!$item) { return }
+    $text = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Text)
+    $child = $item.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $text)
+    if ($child -and !$child.Current.IsOffscreen) { $child.Current.Name }
+}
 function Get-ControlManifestPath([int]$ProcessId) {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = [Security.Principal.WindowsPrincipal]::new($identity)
@@ -244,6 +329,14 @@ function Control([string[]]$Command) {
     $reply = & $Cli --pid $app.Id @Command | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or -not $reply.ok) { throw "Control request failed: $Command $($reply.error)" }
     return $reply.result
+}
+function Open-ComparisonAfterDialog([int]$WindowId, [string]$Path) {
+    # WinUI can remove the dialog buttons before delivering its Closed callback.
+    Wait-Until 'the previous comparison to finish closing' {
+        $reply = & $Cli --pid $app.Id open-diagnostic --window $WindowId --kind file-comparison --file $Path | ConvertFrom-Json
+        if ($LASTEXITCODE -eq 1 -and $reply.error -like 'The window is busy*') { return }
+        [pscustomobject]@{ ExitCode = $LASTEXITCODE; Reply = $reply }
+    }
 }
 function Get-PaneCellHeight([int]$Pane) {
     $geometry = Control @('inspect','--pane',"$Pane")
@@ -290,6 +383,55 @@ function Find-Element([string]$Name, [System.Windows.Automation.ControlType]$Typ
 }
 function Invoke-Button($Element) {
     $Element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+function Invoke-TabMenuAction([string]$Name, [string]$Submenu) {
+    Invoke-NativeFlyoutAction 'Tab menu' $Name 'Settings' -Submenu $Submenu -VisibleItem:([bool]$Submenu)
+}
+function Invoke-NativeFlyoutAction([string]$TriggerName, [string]$Name, [string]$Anchor, [string]$Submenu, [switch]$VisibleItem) {
+    $button = [System.Windows.Automation.ControlType]::Button
+    $menu = [System.Windows.Automation.ControlType]::MenuItem
+    $lastInvoke = [Diagnostics.Stopwatch]::new()
+    $path = if ($Submenu) { "$TriggerName > $Submenu" } else { $TriggerName }
+    $probe = {
+        try {
+            # WinUI may scroll the root menu at high DPI. A direct item can
+            # still be invoked through UIA outside the visible scroll area.
+            $item = Find-Element $Name $menu -Visible:$VisibleItem
+            if ($item) {
+                if ($item.Current.IsEnabled) { return $item }
+                return
+            }
+            $category = if ($Submenu) { Find-Element $Submenu $menu -Visible }
+            if ($category) {
+                $expand = $category.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+                if ($expand.Current.ExpandCollapseState -eq 'Collapsed') { $expand.Expand() }
+            } elseif (!(Find-Element $Anchor $menu -Visible) -and
+                (!$lastInvoke.IsRunning -or $lastInvoke.ElapsedMilliseconds -ge 500)) {
+                # WinUI can report the old menu hidden before its close animation releases the trigger.
+                $trigger = Find-Element $TriggerName $button -Visible
+                if ($trigger -and $trigger.Current.IsEnabled) {
+                    $lastInvoke.Restart()
+                    Invoke-Button $trigger
+                }
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+    try {
+        $action = Wait-Until "'$Name' in $path" $probe
+    } catch {
+        $trigger = Find-Element $TriggerName $button
+        $item = Find-Element $Name $menu
+        throw "$_ Trigger enabled=$($trigger.Current.IsEnabled) Offscreen=$($trigger.Current.IsOffscreen) Item=$($item.Current.Name) Enabled=$($item.Current.IsEnabled) Offscreen=$($item.Current.IsOffscreen)"
+    }
+    # Retry opening the flyout only. Invoking a command twice could open a
+    # second terminal or deliver the same input twice.
+    Invoke-Button $action
+    $null = Wait-Until "the $path flyout closes after '$Name'" {
+        !(Find-Element $Name $menu -Visible) -and (!$Submenu -or !(Find-Element $Submenu $menu -Visible)) -and
+            !(Find-Element $Anchor $menu -Visible)
+    }
 }
 function Get-NativeMenuAction([string]$TriggerName, [string]$Name, [string]$Submenu, [switch]$AllowDisabled, [scriptblock]$Reveal, [switch]$VisibleItem) {
     $button = [System.Windows.Automation.ControlType]::Button
@@ -347,18 +489,51 @@ function Find-NativeVerticalScroll($Element) {
     }
 }
 function Move-NativeControlIntoView($Element, [hashtable]$Search) {
-    if (!$Element -or !$Element.Current.IsEnabled -or !$Element.Current.IsOffscreen) { return }
     try {
+        if (!$Element -or !$Element.Current.IsEnabled -or !$Element.Current.IsOffscreen) { return }
         if (!$Search.scroll -or !$Search.scroll.Current.VerticallyScrollable) {
             $Search.scroll = Find-NativeVerticalScroll $Element
             # WinUI can expose a new control before arranging its scroll viewport.
-            if ($Search.scroll) { $Search.scroll.SetScrollPercent(-1, 0) }
+            if ($Search.scroll -and $Search.scroll.Current.VerticalScrollPercent -gt 0) {
+                $Search.scroll.SetScrollPercent(-1, 0)
+            }
         } elseif ($Search.scroll.Current.VerticalScrollPercent -lt 100) {
             $Search.scroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount,
                 [System.Windows.Automation.ScrollAmount]::SmallIncrement)
         }
-    } catch [System.Windows.Automation.ElementNotAvailableException] {
+    } catch {
+        # A layout change can remove the scroll range between checking the
+        # pattern and moving it. Reacquire it on the caller's next bounded poll.
+        if ($_.Exception.GetBaseException() -isnot [System.InvalidOperationException] -and
+            !(Test-RetiredNativeProvider $_)) { throw }
         $Search.scroll = $null
+    }
+}
+function Select-NativeTerminalText([string]$Label, [string]$Text) {
+    $document = [System.Windows.Automation.ControlType]::Document
+    $pattern = [System.Windows.Automation.TextPattern]::Pattern
+    $title = 'Terminal ' + [char]0xb7 + " $Label"
+    $request = @{ sent = $false }
+    $null = Wait-Until "terminal '$Label' to select '$Text'" {
+        try {
+            $surface = Find-Element $title $document
+            if (!$surface) { return }
+            $provider = $surface.GetCurrentPattern($pattern)
+            if ($request.sent) {
+                $selected = @($provider.GetSelection() | ForEach-Object { $_.GetText(-1) })
+                if (($selected -join '') -ceq $Text) { return $true }
+            }
+            # Ranges belong to one frame. A redraw can invalidate the range
+            # before Select, or the posted request before the UI applies it.
+            $range = $provider.DocumentRange.FindText($Text, $false, $false)
+            if ($range) {
+                $range.Select()
+                $request.sent = $true
+            }
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+            # Get a fresh provider and range on the next bounded poll.
+        }
     }
 }
 function Select-NativeComboItem([string]$Selector, [string]$Name, [switch]$Close) {
@@ -573,20 +748,23 @@ function Open-Palette([string]$Command) {
     Press-Key 0x76 # F7 in the fixture's keymap
     Wait-PickerEditor 'Search commands' "F7 for '$Command'"
 }
-function Run-PaletteAfterDialog([string]$Command) {
+function Open-PickerAfterDialog([string]$Name, [uint32]$Key) {
     $edit = [System.Windows.Automation.ControlType]::Edit
     $retry = [Diagnostics.Stopwatch]::StartNew()
-    Press-Key 0x76
-    $field = Wait-Until "open the palette for '$Command' after the dialog closes" {
-        $item = Find-Element 'Search commands' $edit
+    Press-Key $Key
+    Wait-Until "open '$Name' after the dialog closes" {
+        $item = Find-Element $Name $edit
         if ($item) {
             if ($item.Current.HasKeyboardFocus) { return $item }
         } elseif ($retry.ElapsedMilliseconds -ge 300) {
             # The disappearing Close button can precede WinUI's Closed notification.
-            Press-Key 0x76
+            Press-Key $Key
             $retry.Restart()
         }
     }
+}
+function Run-PaletteAfterDialog([string]$Command) {
+    $field = Open-PickerAfterDialog 'Search commands' 0x76
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Command)
     Invoke-PaletteResult $Command
 }
@@ -624,8 +802,7 @@ function Wait-Focus([int]$Pane) {
     }
 }
 function Open-PanePicker([string]$Query) {
-    Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' })
-    Invoke-Button (Wait-Until 'Find pane menu item' { Find-Element ('Find pane' + [char]0x2026 + '    Ctrl+Shift+P') })
+    Invoke-TabMenuAction ('Find pane' + [char]0x2026 + '    Ctrl+Shift+P')
     Wait-PickerEditor 'Find pane' "the tab menu item for '$Query'"
 }
 function Open-PickerQuery([string]$Query) {
@@ -633,13 +810,13 @@ function Open-PickerQuery([string]$Query) {
     $edit = Open-PanePicker $Query
     $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
 }
-function Get-PickerRows {
+function Get-PickerRows([string]$Pattern = 'Tab [0-9]+ / pane [0-9]+') {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $buttons = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
         [System.Windows.Automation.ControlType]::Button)
     $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
-        ForEach-Object { $_.Current.Name } | Where-Object { $_ -match 'Tab [0-9]+ / pane [0-9]+' }
+        ForEach-Object { $_.Current.Name } | Where-Object { $_ -match $Pattern }
 }
 function Picker-Query([string]$Query) {
     Open-PickerQuery $Query

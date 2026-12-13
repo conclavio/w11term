@@ -13,7 +13,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     num::{NonZeroU16, NonZeroU64, NonZeroUsize},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -32,8 +32,14 @@ use windows::Win32::{
     System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
 };
 mod command_history;
+mod compare_command_output;
 mod find;
+mod find_command_output;
+pub use find::FindResults;
+mod group_files;
 mod local_forwards;
+mod pane_text;
+pub use pane_text::{PaneTextComparison, PaneTextReference};
 mod registry;
 pub(crate) mod security;
 pub use security::is_elevated;
@@ -48,8 +54,13 @@ pub use crate::ssh::triage::cpu_profile::{
 pub use crate::ssh::triage::packet_capture::PacketCaptureOptions;
 pub use crate::ssh::triage::syscall_capture::{SyscallFilter, SyscallOptions};
 pub use command_history::{CommandOutputFile, CommandStatus};
+pub use compare_command_output::{CommandOutputComparison, CommandOutputReference};
+pub use find_command_output::FindCommandOutput;
+pub use group_files::GroupFileCapture;
 pub use local_forwards::{LocalForwardOperation, LocalForwardReply, LocalForwardTarget};
-pub use registry::{PaneTransfer, Registry, WindowId, native_window_matches};
+pub use registry::{
+    PaneTransfer, Registry, WindowId, WindowMode, WindowPresentation, native_window_matches,
+};
 use security::PipeSecurity;
 pub use sftp_folder_comparison::{
     SFTP_DEPLOYMENT_MAX_TARGETS, SftpDeploymentBatch, SftpDeploymentFindings,
@@ -58,7 +69,7 @@ pub use sftp_folder_comparison::{
 };
 pub use sftp_transfers::{SftpCancelState, SftpTransferStatus};
 pub use ssh_groups::{SshGroupHealthLaunch, SshGroupHealthLaunchSource};
-pub use triage::RetainedGroupRollout;
+pub use triage::{LinuxTriageBatchReceipt, RetainedGroupRollout, WaitForSshLog};
 
 pub const VERSION: u32 = 1;
 pub const MAX_BYTES: usize = 1024 * 1024;
@@ -68,6 +79,79 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const DIAGNOSTIC_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 pub type CapturePng =
     Arc<dyn Fn(&Snapshot, TerminalSize, &Path) -> Result<(u32, u32)> + Send + Sync>;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinuxTriageTarget {
+    pub pane: NonZeroU64,
+    pub connection_generation: NonZeroU64,
+}
+
+pub fn validate_linux_triage_targets(targets: &[LinuxTriageTarget]) -> Result<()> {
+    ensure!(
+        (2..=4).contains(&targets.len()),
+        "Choose two to four SSH panes for Linux triage"
+    );
+    let mut panes = BTreeSet::new();
+    ensure!(
+        targets.iter().all(|target| panes.insert(target.pane)),
+        "Choose distinct SSH pane IDs for Linux triage"
+    );
+    Ok(())
+}
+
+pub fn validate_linux_triage_endpoints<'a>(
+    plans: impl IntoIterator<Item = &'a crate::ssh::TriagePlan>,
+) -> Result<()> {
+    let mut endpoints = BTreeSet::new();
+    ensure!(
+        plans.into_iter().all(|plan| endpoints.insert((
+            plan.host.to_ascii_lowercase(),
+            plan.user.as_str(),
+            plan.port
+        ))),
+        "Choose distinct SSH endpoints for Linux triage"
+    );
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DockerPeakEvidenceSource {
+    Logs,
+    Events,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DockerPeakEvidenceRequest {
+    pub pane: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_generation: Option<NonZeroU64>,
+    pub before: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<PathBuf>,
+    pub before_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_id: Option<String>,
+    pub metric: crate::ssh::health::saved::docker_usage::Sort,
+    pub maximum: u64,
+    pub source: DockerPeakEvidenceSource,
+    pub output_file: PathBuf,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DockerUsageRepeatRequest {
+    pub pane: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_generation: Option<NonZeroU64>,
+    pub baseline: PathBuf,
+    pub budgets: Vec<crate::ssh::health::saved::docker_usage::Budget>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub match_replacements_by_name: bool,
+    pub output_file: PathBuf,
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -99,6 +183,129 @@ pub struct WatchJournalComparison {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_source_watches: bool,
     pub output_file: PathBuf,
+}
+
+/// A literal remote path or a directory reported by the selected shell.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum SshShellDirectory {
+    Current,
+    Command(std::num::NonZeroU64),
+    Path(String),
+}
+
+impl SshShellDirectory {
+    pub fn command(id: &str) -> anyhow::Result<Self> {
+        let id = id
+            .parse::<std::num::NonZeroU64>()
+            .ok()
+            .filter(|_| id.bytes().all(|byte| byte.is_ascii_digit()))
+            .ok_or_else(|| anyhow::anyhow!("Expected a positive command ID"))?;
+        Ok(Self::Command(id))
+    }
+
+    pub fn absolute(path: String) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            path.starts_with('/'),
+            "Expected an absolute remote directory"
+        );
+        anyhow::ensure!(
+            !path.chars().any(char::is_control),
+            "Remote directory cannot contain control characters"
+        );
+        Ok(Self::Path(path))
+    }
+}
+
+impl TryFrom<String> for SshShellDirectory {
+    type Error = anyhow::Error;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value == "current" {
+            Ok(Self::Current)
+        } else if let Some(id) = value.strip_prefix("command:") {
+            Self::command(id)
+        } else {
+            Self::absolute(value)
+        }
+    }
+}
+
+impl From<SshShellDirectory> for String {
+    fn from(value: SshShellDirectory) -> Self {
+        match value {
+            SshShellDirectory::Current => "current".into(),
+            SshShellDirectory::Command(id) => format!("command:{id}"),
+            SshShellDirectory::Path(path) => path,
+        }
+    }
+}
+
+/// Existing window destinations accept either the original numeric ID or
+/// an explicit name. IDs in replies and requests to the UI remain numeric.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum WindowTarget {
+    Id(WindowId),
+    Named { name: TabTitle },
+}
+
+impl std::str::FromStr for WindowTarget {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        if let Some(name) = value.strip_prefix('@') {
+            let name = TabTitle::try_from(name.to_owned()).map_err(anyhow::Error::msg)?;
+            return Ok(Self::Named { name });
+        }
+        value
+            .parse::<NonZeroU64>()
+            .map(|id| Self::Id(id.get()))
+            .context("--window requires a positive integer or @NAME")
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AlertList {
+    pub window_id: WindowTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_text: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_arrival: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u64>,
+}
+
+impl AlertList {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.timeout_seconds.is_none_or(|n| (1..=3600).contains(&n)),
+            "list-alerts timeout must be 1..=3600 seconds"
+        );
+        ensure!(
+            self.pane.is_none() || self.tab_id.is_none(),
+            "choose either --pane or --tab"
+        );
+        ensure!(
+            self.pane != Some(0) && self.tab_id != Some(0),
+            "pane and tab IDs must be positive"
+        );
+        if let Some(query) = &self.filter {
+            ensure!(!query.trim().is_empty(), "--filter requires an alert query");
+            let max = crate::search::MAX_QUERY_BYTES;
+            ensure!(query.len() <= max, "--filter exceeds {max} UTF-8 bytes");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -162,6 +369,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_file: Option<PathBuf>,
     },
+    WaitForSshLog(WaitForSshLog),
     SshHealthLog {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -204,6 +412,8 @@ pub enum Request {
         calendar_rule: Option<NonZeroUsize>,
     },
     CompareSshWatchJournals(WatchJournalComparison),
+    CompareSshDockerPeakEvidence(DockerPeakEvidenceRequest),
+    SshCheckDockerUsageRepeat(DockerUsageRepeatRequest),
     CompareSshServiceRuns {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -281,6 +491,10 @@ pub enum Request {
         connection_generation: Option<std::num::NonZeroU64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_file: Option<PathBuf>,
+    },
+    LinuxTriageMany {
+        targets: Vec<LinuxTriageTarget>,
+        output_directory: PathBuf,
     },
     PreviewCpuProfile {
         pane: u64,
@@ -396,10 +610,29 @@ pub enum Request {
         #[serde(default = "default_wait_timeout")]
         timeout_seconds: u64,
     },
+    WaitSshDisconnected {
+        pane: u64,
+        connection_generation: std::num::NonZeroU64,
+        #[serde(default = "default_wait_timeout")]
+        timeout_seconds: u64,
+    },
     WaitPaneExit {
         pane: u64,
         #[serde(default)]
         after_exit_token: u64,
+        #[serde(default = "default_wait_timeout")]
+        timeout_seconds: u64,
+    },
+    WaitForActivity {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<crate::events::activity::ActivityKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<crate::events::activity::RequestKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_activity: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<std::num::NonZeroU64>,
         #[serde(default = "default_wait_timeout")]
         timeout_seconds: u64,
     },
@@ -434,7 +667,9 @@ pub enum Request {
     Open {
         profile: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        window_id: Option<WindowId>,
+        directory: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_id: Option<WindowTarget>,
         cols: Option<usize>,
         rows: Option<usize>,
         #[serde(default)]
@@ -443,9 +678,21 @@ pub enum Request {
     ClosePane {
         pane: u64,
     },
+    OpenSshShell {
+        pane: u64,
+        connection_generation: std::num::NonZeroU64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<SshShellDirectory>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<Axis>,
+        #[serde(default)]
+        activate: bool,
+    },
     SplitPane {
         pane: u64,
         profile: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<String>,
         axis: Axis,
         #[serde(default)]
         activate: bool,
@@ -460,7 +707,9 @@ pub enum Request {
     MoveTab {
         pane: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        window_id: Option<WindowId>,
+        window_name: Option<TabTitle>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_id: Option<WindowTarget>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         new_window: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -476,8 +725,13 @@ pub enum Request {
     GetTabLayout {
         pane: u64,
     },
+    RenameWindow {
+        window_id: WindowTarget,
+        #[serde(deserialize_with = "Option::deserialize")]
+        name: Option<TabTitle>,
+    },
     RenameTab {
-        window_id: WindowId,
+        window_id: WindowTarget,
         tab_id: crate::tabs::TabId,
         #[serde(deserialize_with = "Option::deserialize")]
         name: Option<TabTitle>,
@@ -488,12 +742,12 @@ pub enum Request {
         name: Option<TabTitle>,
     },
     PinTab {
-        window_id: WindowId,
+        window_id: WindowTarget,
         tab_id: crate::tabs::TabId,
         pinned: bool,
     },
     SetTabColor {
-        window_id: WindowId,
+        window_id: WindowTarget,
         tab_id: crate::tabs::TabId,
         #[serde(deserialize_with = "Option::deserialize")]
         color: Option<TabColor>,
@@ -508,6 +762,17 @@ pub enum Request {
         #[serde(default = "sftp_default_timeout")]
         timeout_seconds: u64,
         operation: crate::sftp::Operation,
+    },
+    SshGroupFileSnapshot {
+        window_id: NonZeroU64,
+        tab_id: NonZeroU64,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_addresses: Option<Vec<String>>,
+        #[serde(default = "sftp_default_timeout")]
+        timeout_seconds: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_file: Option<PathBuf>,
     },
     CompareSftpFolders {
         reference: SftpFolderReference,
@@ -600,9 +865,19 @@ pub enum Request {
     },
     List,
     ListWindows,
-    ListTabs {
-        window_id: WindowId,
+    FindWindow {
+        name: TabTitle,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_seconds: Option<u64>,
     },
+    ListTabs {
+        window_id: WindowTarget,
+    },
+    MarkAlertsRead {
+        window_id: WindowTarget,
+        arrival_ids: Vec<u64>,
+    },
+    ListAlerts(AlertList),
     OpenCommandReference {
         query: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -613,6 +888,8 @@ pub enum Request {
     OpenDiagnostic {
         window_id: WindowId,
         artifact: Artifact,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<crate::ssh::health::log_snapshot::archive::Side>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         line: Option<std::num::NonZeroUsize>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -629,12 +906,21 @@ pub enum Request {
         after_report: Option<PathBuf>,
     },
     ReorderTabs {
-        window_id: WindowId,
+        window_id: WindowTarget,
         tab_ids: Vec<crate::tabs::TabId>,
+    },
+    SetTabPosition {
+        window_id: WindowTarget,
+        tab_id: crate::tabs::TabId,
+        position: TabPosition,
     },
     ListProfiles,
     OpenProfileWindow {
         profile: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_name: Option<TabTitle>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cols: Option<usize>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -644,29 +930,31 @@ pub enum Request {
     GetWorkspace {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        window_id: Option<WindowId>,
+        window_id: Option<WindowTarget>,
     },
     RenameWorkspace {
         name: String,
         new_name: String,
     },
     RepairWorkspace {
-        window_id: WindowId,
+        window_id: WindowTarget,
         name: String,
         replacements: Vec<WorkspaceProfileReplacement>,
     },
     SaveWorkspace {
-        window_id: WindowId,
+        window_id: WindowTarget,
         name: String,
     },
     OpenWorkspace {
-        window_id: WindowId,
+        window_id: WindowTarget,
         name: String,
         #[serde(default)]
         activate: bool,
     },
     OpenWorkspaceWindow {
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_name: Option<TabTitle>,
     },
     ListSshGroups,
     ListSavedSshGroups {
@@ -726,6 +1014,8 @@ pub enum Request {
         expect_output: Option<SshGroupExpectedOutput>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         record_output: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        record_max_bytes: Option<u64>,
     },
     GetSshGroupRun {
         window_id: WindowId,
@@ -856,6 +1146,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "CommandStatus::is_all")]
         status: CommandStatus,
     },
+    FindCommandOutput(FindCommandOutput),
+    CompareCommandOutput(CommandOutputComparison),
     GetCommand {
         pane: u64,
         id: u64,
@@ -892,13 +1184,30 @@ pub enum Request {
         #[serde(default)]
         all_panes: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        newest_first: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occurrence: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         regex: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         match_case: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        whole_word: bool,
     },
+    ComparePaneText(PaneTextComparison),
     SaveText {
         pane: u64,
         path: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<crate::session::TextView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_generation: Option<NonZeroU64>,
         #[serde(default)]
         overwrite: bool,
     },
@@ -954,6 +1263,8 @@ pub enum UiRequest {
     },
     OpenProfileWindow {
         profile: String,
+        window_name: Option<TabTitle>,
+        directory: Option<String>,
         grid: Option<(usize, usize)>,
         reply: oneshot::Sender<Result<Value, String>>,
     },
@@ -979,7 +1290,7 @@ pub enum UiRequest {
         reply: oneshot::Sender<Result<Value, String>>,
     },
     TabOrder {
-        order: Option<Vec<crate::tabs::TabId>>,
+        order: TabOrder,
         reply: oneshot::Sender<Result<Value, String>>,
     },
     OpenCommandReference {
@@ -1003,12 +1314,18 @@ pub enum UiRequest {
     },
     OpenWorkspaceWindow {
         name: String,
+        window_name: Option<TabTitle>,
         reply: oneshot::Sender<Result<Value, String>>,
     },
     GetSshGroupRoster {
         tab_id: u64,
         readiness: Option<SshGroupReadiness>,
         reply: oneshot::Sender<Result<Value, String>>,
+    },
+    PrepareSshGroupFileSnapshot {
+        tab_id: u64,
+        path: String,
+        reply: oneshot::Sender<Result<GroupFileCapture, String>>,
     },
     GetSftpDeploymentRoster {
         tab_id: u64,
@@ -1073,6 +1390,7 @@ pub enum UiRequest {
     },
     Open {
         profile: String,
+        directory: Option<String>,
         cols: Option<usize>,
         rows: Option<usize>,
         activate: bool,
@@ -1082,9 +1400,18 @@ pub enum UiRequest {
         pane: u64,
         reply: oneshot::Sender<Result<Value, String>>,
     },
+    OpenSshShell {
+        pane: u64,
+        connection_generation: u64,
+        directory: Option<SshShellDirectory>,
+        axis: Option<Axis>,
+        activate: bool,
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
     SplitPane {
         pane: u64,
         profile: String,
+        directory: Option<String>,
         axis: Axis,
         activate: bool,
         reply: oneshot::Sender<Result<Value, String>>,
@@ -1098,6 +1425,7 @@ pub enum UiRequest {
     },
     MoveTab {
         pane: u64,
+        window_name: Option<TabTitle>,
         window_id: Option<WindowId>,
         activate: bool,
         reply: oneshot::Sender<Result<Value, String>>,
@@ -1109,6 +1437,10 @@ pub enum UiRequest {
     },
     GetTabLayout {
         pane: u64,
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
+    RenameWindow {
+        name: Option<TabTitle>,
         reply: oneshot::Sender<Result<Value, String>>,
     },
     RenameTab {
@@ -1139,11 +1471,13 @@ impl UiRequest {
         let reply = match self {
             Self::Open { reply, .. }
             | Self::ClosePane { reply, .. }
+            | Self::OpenSshShell { reply, .. }
             | Self::SplitPane { reply, .. }
             | Self::MovePane { reply, .. }
             | Self::MoveTab { reply, .. }
             | Self::SelectPaneView { reply, .. }
             | Self::GetTabLayout { reply, .. }
+            | Self::RenameWindow { reply, .. }
             | Self::RenameTab { reply, .. }
             | Self::RenamePane { reply, .. }
             | Self::ResizeSplit { reply, .. }
@@ -1186,6 +1520,10 @@ impl UiRequest {
                 let _ = reply.send(Err(message.into()));
                 return;
             }
+            Self::PrepareSshGroupFileSnapshot { reply, .. } => {
+                let _ = reply.send(Err(message.into()));
+                return;
+            }
             Self::GetSftpDeploymentRoster { reply, .. } => {
                 let _ = reply.send(Err(message.into()));
                 return;
@@ -1218,6 +1556,7 @@ impl UiRequest {
         match self {
             Self::Resize { pane, .. }
             | Self::ClosePane { pane, .. }
+            | Self::OpenSshShell { pane, .. }
             | Self::SplitPane { pane, .. }
             | Self::MovePane { pane, .. }
             | Self::MoveTab { pane, .. }
@@ -1243,6 +1582,7 @@ impl UiRequest {
         matches!(self,
             Self::Resize { reply, .. }
             | Self::ClosePane { reply, .. }
+            | Self::OpenSshShell { reply, .. }
             | Self::SplitPane { reply, .. }
             | Self::MovePane { reply, .. }
             | Self::MoveTab { reply, .. }
@@ -1261,6 +1601,42 @@ impl UiRequest {
 pub struct HealthRecordingResult {
     pub receipt: Value,
     pub frozen_history: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged, expecting = "a positive position, first or last")]
+pub enum TabPosition {
+    Number(std::num::NonZeroUsize),
+    Edge(TabEdge),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TabEdge {
+    First,
+    Last,
+}
+
+impl std::str::FromStr for TabPosition {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "first" => Ok(Self::Edge(TabEdge::First)),
+            "last" => Ok(Self::Edge(TabEdge::Last)),
+            _ => value
+                .parse()
+                .map(Self::Number)
+                .context("--position requires a positive integer, first or last"),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum TabOrder {
+    List,
+    Reorder(Vec<crate::tabs::TabId>),
+    Place(crate::tabs::TabId, TabPosition),
 }
 
 #[derive(Debug)]
@@ -1305,11 +1681,13 @@ pub fn workspace_profile_replacements(
 }
 
 pub use ssh_groups::{
-    SshGroupCommandOptions, SshGroupDispatchOverrides, SshGroupExpectedOutput, SshGroupOutput,
-    SshGroupQueueAction, SshGroupReadiness, SshGroupReportFormat, SshGroupReportWriter,
-    SshGroupRunWait,
+    MAX_SSH_GROUP_RECORDING_BYTES, MIN_SSH_GROUP_RECORDING_BYTES, SshGroupCommandOptions,
+    SshGroupDispatchOverrides, SshGroupExpectedOutput, SshGroupOutput, SshGroupQueueAction,
+    SshGroupReadiness, SshGroupReportFormat, SshGroupReportWriter, SshGroupRunWait,
 };
-pub use ssh_groups::{validate_group_panes, validate_group_submission};
+pub use ssh_groups::{
+    validate_group_panes, validate_group_submission, validate_ssh_group_recording,
+};
 type UiHandler = Arc<dyn Fn(UiRequest) + Send + Sync>;
 fn sftp_default_timeout() -> u64 {
     crate::sftp::DEFAULT_TIMEOUT
@@ -1377,11 +1755,7 @@ impl Registry {
             .map_err(anyhow::Error::msg)
     }
 
-    async fn tab_order(
-        &self,
-        window_id: WindowId,
-        order: Option<Vec<crate::tabs::TabId>>,
-    ) -> Result<Value> {
+    async fn tab_order(&self, window_id: WindowId, order: TabOrder) -> Result<Value> {
         let ui = self.window_ui(window_id)?;
         let (reply, response) = oneshot::channel();
         ui(UiRequest::TabOrder { order, reply });
@@ -1468,6 +1842,7 @@ impl Registry {
             }
             Request::Open {
                 profile,
+                directory,
                 window_id,
                 cols,
                 rows,
@@ -1475,12 +1850,13 @@ impl Registry {
             } => {
                 validate_grid(cols.unwrap_or(120), rows.unwrap_or(32))?;
                 let ui = match window_id {
-                    Some(id) => self.window_ui(id)?,
+                    Some(id) => self.window_ui(self.target_id(id)?)?,
                     None => self.active_ui()?,
                 };
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::Open {
                     profile,
+                    directory,
                     cols,
                     rows,
                     activate,
@@ -1501,9 +1877,37 @@ impl Registry {
                     .context("GUI is closed")?
                     .map_err(anyhow::Error::msg)
             }
+            Request::OpenSshShell {
+                pane,
+                connection_generation,
+                directory,
+                axis,
+                activate,
+            } => {
+                let (reply, response) = oneshot::channel();
+                self.post_pane_request(
+                    pane,
+                    UiRequest::OpenSshShell {
+                        pane,
+                        connection_generation: connection_generation.get(),
+                        directory,
+                        axis,
+                        activate,
+                        reply,
+                    },
+                );
+                tokio::time::timeout(TIMEOUT, response)
+                    .await
+                    .context(
+                        "open-ssh-shell timed out. Use list to check whether the shell was created",
+                    )?
+                    .context("GUI is closed")?
+                    .map_err(anyhow::Error::msg)
+            }
             Request::SplitPane {
                 pane,
                 profile,
+                directory,
                 axis,
                 activate,
             } => {
@@ -1513,6 +1917,7 @@ impl Registry {
                     UiRequest::SplitPane {
                         pane,
                         profile,
+                        directory,
                         axis,
                         activate,
                         reply,
@@ -1550,10 +1955,15 @@ impl Registry {
             }
             Request::MoveTab {
                 pane,
+                window_name,
                 window_id,
                 new_window,
                 activate,
             } => {
+                ensure!(
+                    window_name.is_none() || new_window,
+                    "window_name requires a new window"
+                );
                 ensure!(
                     new_window != window_id.is_some(),
                     "provide a destination window or request a new window"
@@ -1567,7 +1977,8 @@ impl Registry {
                     pane,
                     UiRequest::MoveTab {
                         pane,
-                        window_id,
+                        window_name,
+                        window_id: window_id.map(|target| self.target_id(target)).transpose()?,
                         activate,
                         reply,
                     },
@@ -1589,12 +2000,22 @@ impl Registry {
                     .context("GUI is closed")?
                     .map_err(anyhow::Error::msg)
             }
+            Request::RenameWindow { window_id, name } => {
+                let ui = self.window_ui(self.target_id(window_id)?)?;
+                let (reply, response) = oneshot::channel();
+                ui(UiRequest::RenameWindow { name, reply });
+                tokio::time::timeout(TIMEOUT, response)
+                    .await
+                    .context("rename-window timed out; use list-windows to check the window name")?
+                    .context("GUI is closed")?
+                    .map_err(anyhow::Error::msg)
+            }
             Request::RenameTab {
                 window_id,
                 tab_id,
                 name,
             } => {
-                let ui = self.window_ui(window_id)?;
+                let ui = self.window_ui(self.target_id(window_id)?)?;
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::RenameTab {
                     tab_id,
@@ -1621,16 +2042,24 @@ impl Registry {
                 tab_id,
                 pinned,
             } => {
-                self.tab_appearance(window_id, tab_id, TabAppearanceChange::Pin(pinned))
-                    .await
+                self.tab_appearance(
+                    self.target_id(window_id)?,
+                    tab_id,
+                    TabAppearanceChange::Pin(pinned),
+                )
+                .await
             }
             Request::SetTabColor {
                 window_id,
                 tab_id,
                 color,
             } => {
-                self.tab_appearance(window_id, tab_id, TabAppearanceChange::Color(color))
-                    .await
+                self.tab_appearance(
+                    self.target_id(window_id)?,
+                    tab_id,
+                    TabAppearanceChange::Color(color),
+                )
+                .await
             }
             Request::ResizeSplit {
                 pane,
@@ -1740,6 +2169,29 @@ impl Registry {
                 };
                 Ok(json!({"pane":pane,"connection_generation":generation}))
             }
+            Request::WaitSshDisconnected {
+                pane,
+                connection_generation,
+                timeout_seconds,
+            } => {
+                ensure!(
+                    (1..=3600).contains(&timeout_seconds),
+                    "wait timeout must be 1..=3600 seconds"
+                );
+                let target = self.pane(pane)?;
+                let events = Self::pane_events(&target).await?;
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_seconds);
+                let (phase, current) = tokio::select! {
+                    result = events.wait_ssh_disconnected(connection_generation, deadline) => result?,
+                    _ = target.input.closed() => anyhow::bail!("pane is closed"),
+                };
+                Ok(json!({
+                    "pane": pane,
+                    "connection_generation": connection_generation,
+                    "current_connection_generation": current,
+                    "ssh_connection": phase.as_json(),
+                }))
+            }
             Request::WaitPaneExit {
                 pane,
                 after_exit_token,
@@ -1806,6 +2258,35 @@ impl Registry {
                     result["ssh_retry_token"] = json!(retry);
                 }
                 Ok(result)
+            }
+            Request::WaitForActivity {
+                pane,
+                state,
+                request,
+                after_activity,
+                connection_generation,
+                timeout_seconds,
+            } => {
+                crate::events::activity::validate_wait(
+                    pane,
+                    state,
+                    request,
+                    after_activity,
+                    timeout_seconds,
+                )?;
+                let target = self.pane(pane)?;
+                let events = Self::pane_events(&target).await?;
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_seconds);
+                let (generation, snapshot) = tokio::select! {
+                    result = events.wait_for_activity(state, request, after_activity, connection_generation.map(|n| n.get()), deadline) => result?,
+                    _ = target.input.closed() => anyhow::bail!("pane is closed"),
+                };
+                Ok(json!({
+                    "pane": pane,
+                    "connection_generation": generation,
+                    "activity_id": snapshot.id,
+                    "activity": snapshot.report,
+                }))
             }
             Request::WaitForText {
                 pane,
@@ -2001,6 +2482,7 @@ impl Registry {
                 self.ssh_health_history(pane, connection_generation, output_file)
                     .await
             }
+            Request::WaitForSshLog(wait) => self.wait_for_ssh_log(wait).await,
             Request::SshHealthLog {
                 pane,
                 connection_generation,
@@ -2062,6 +2544,12 @@ impl Registry {
             }
             Request::CompareSshWatchJournals(request) => {
                 self.compare_ssh_watch_journals(request).await
+            }
+            Request::CompareSshDockerPeakEvidence(request) => {
+                self.compare_ssh_docker_peak_evidence(request).await
+            }
+            Request::SshCheckDockerUsageRepeat(request) => {
+                self.ssh_check_docker_usage_repeat(request).await
             }
             Request::CompareSshServiceRuns {
                 pane,
@@ -2191,6 +2679,12 @@ impl Registry {
                 self.linux_triage(pane, connection_generation, output_file)
                     .await
             }
+            Request::LinuxTriageMany {
+                targets,
+                output_directory,
+            } => Ok(serde_json::to_value(
+                self.collect_linux_triage(targets, output_directory).await?,
+            )?),
             Request::PreviewCpuProfile { pane, options } => {
                 self.preview_cpu_profile(pane, options).await
             }
@@ -2406,6 +2900,24 @@ impl Registry {
                     targets,
                     timeout_seconds,
                     report_directory,
+                )
+                .await
+            }
+            Request::SshGroupFileSnapshot {
+                window_id,
+                tab_id,
+                path,
+                expected_addresses,
+                timeout_seconds,
+                output_file,
+            } => {
+                self.ssh_group_file_snapshot(
+                    window_id.get(),
+                    tab_id.get(),
+                    path,
+                    expected_addresses,
+                    timeout_seconds,
+                    output_file,
                 )
                 .await
             }
@@ -2630,6 +3142,7 @@ impl Registry {
                 stop_on_failure,
                 expect_output,
                 record_output,
+                record_max_bytes,
             } => {
                 validate_group_submission(&pane_ids, &command, canary_pane_id)?;
                 let options = SshGroupCommandOptions::prepare(
@@ -2643,6 +3156,7 @@ impl Registry {
                     },
                     expect_output,
                     record_output,
+                    record_max_bytes,
                 )?;
                 self.submit_ssh_group_command(window_id, tab_id, pane_ids, command, options)
                     .await
@@ -2723,7 +3237,19 @@ impl Registry {
                 anyhow::bail!("follow-ssh-group-output requires a streaming reply")
             }
             Request::ListWindows => Ok(self.list_windows()),
-            Request::ListTabs { window_id } => self.tab_order(window_id, None).await,
+            Request::FindWindow {
+                name,
+                timeout_seconds,
+            } => self.find_window(name.as_str(), timeout_seconds).await,
+            Request::ListTabs { window_id } => {
+                self.tab_order(self.target_id(window_id)?, TabOrder::List)
+                    .await
+            }
+            Request::MarkAlertsRead {
+                window_id,
+                arrival_ids,
+            } => self.mark_alerts_read(self.target_id(window_id)?, &arrival_ids),
+            Request::ListAlerts(options) => self.list_alerts(options).await,
             Request::OpenCommandReference {
                 query,
                 window_id,
@@ -2761,6 +3287,7 @@ impl Registry {
             Request::OpenDiagnostic {
                 window_id,
                 artifact,
+                side,
                 line,
                 at_time,
                 compare_with,
@@ -2777,10 +3304,10 @@ impl Registry {
                         capture: [before_report, after_report],
                     },
                 )?
-                .with_log_location(crate::options::LogLocation::from_args(
-                    line,
-                    at_time.as_deref(),
-                )?)?;
+                .with_log_location(
+                    side,
+                    crate::options::LogLocation::from_args(line, at_time.as_deref())?,
+                )?;
                 let ui = self.window_ui(window_id)?;
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::OpenDiagnostic { launch, reply });
@@ -2791,7 +3318,19 @@ impl Registry {
                     .map_err(anyhow::Error::msg)
             }
             Request::ReorderTabs { window_id, tab_ids } => {
-                self.tab_order(window_id, Some(tab_ids)).await
+                self.tab_order(self.target_id(window_id)?, TabOrder::Reorder(tab_ids))
+                    .await
+            }
+            Request::SetTabPosition {
+                window_id,
+                tab_id,
+                position,
+            } => {
+                self.tab_order(
+                    self.target_id(window_id)?,
+                    TabOrder::Place(tab_id, position),
+                )
+                .await
             }
             Request::ListProfiles => {
                 let ui = self.active_ui()?;
@@ -2805,6 +3344,8 @@ impl Registry {
             }
             Request::OpenProfileWindow {
                 profile,
+                window_name,
+                directory,
                 cols,
                 rows,
             } => {
@@ -2819,6 +3360,8 @@ impl Registry {
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::OpenProfileWindow {
                     profile,
+                    window_name,
+                    directory,
                     grid,
                     reply,
                 });
@@ -2842,7 +3385,13 @@ impl Registry {
                     .collect();
                 Ok(json!({ "workspaces": workspaces }))
             }
-            Request::GetWorkspace { name, window_id } => self.get_workspace(&name, window_id).await,
+            Request::GetWorkspace { name, window_id } => {
+                self.get_workspace(
+                    &name,
+                    window_id.map(|target| self.target_id(target)).transpose()?,
+                )
+                .await
+            }
             Request::RenameWorkspace { name, new_name } => {
                 tokio::task::spawn_blocking(move || {
                     let store = crate::workspace::WorkspaceStore::open()?;
@@ -2858,7 +3407,7 @@ impl Registry {
                 replacements,
             } => {
                 let replacements = workspace_profile_replacements(&replacements)?;
-                let ui = self.window_ui(window_id)?;
+                let ui = self.window_ui(self.target_id(window_id)?)?;
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::RepairWorkspace {
                     name,
@@ -2874,7 +3423,7 @@ impl Registry {
                     .map_err(anyhow::Error::msg)
             }
             Request::SaveWorkspace { window_id, name } => {
-                let ui = self.window_ui(window_id)?;
+                let ui = self.window_ui(self.target_id(window_id)?)?;
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::SaveWorkspace { name, reply });
                 tokio::time::timeout(TIMEOUT, response)
@@ -2888,7 +3437,7 @@ impl Registry {
                 name,
                 activate,
             } => {
-                let ui = self.window_ui(window_id)?;
+                let ui = self.window_ui(self.target_id(window_id)?)?;
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::OpenWorkspace {
                     name,
@@ -2901,10 +3450,14 @@ impl Registry {
                     .context("GUI is closed")?
                     .map_err(anyhow::Error::msg)
             }
-            Request::OpenWorkspaceWindow { name } => {
+            Request::OpenWorkspaceWindow { name, window_name } => {
                 let ui = self.active_ui()?;
                 let (reply, response) = oneshot::channel();
-                ui(UiRequest::OpenWorkspaceWindow { name, reply });
+                ui(UiRequest::OpenWorkspaceWindow {
+                    name,
+                    window_name,
+                    reply,
+                });
                 tokio::time::timeout(TIMEOUT, response)
                     .await
                     .context("open-workspace timed out; the window may have been created")?
@@ -2913,10 +3466,11 @@ impl Registry {
             }
             Request::List => {
                 let mut sessions = Vec::new();
-                for (window_id, pane) in self.listing() {
+                for (window_id, pane, unread) in self.sessions_with_unread() {
                     let mut session = match Self::describe_pane(&pane).await {
                         Ok(PaneDescription {
                             frame,
+                            activity,
                             connection,
                             ssh_transport_id,
                         }) => {
@@ -2928,6 +3482,10 @@ impl Registry {
                                 "prompt": frame.prompt,
                                 "connection_generation": frame.connection_generation,
                             });
+                            session["activity_id"] = activity.id.into();
+                            if let Some(report) = activity.report {
+                                session["activity"] = json!(report);
+                            }
                             if let Some(phase) = connection.phase {
                                 session["ssh_connection"] = phase.as_json();
                                 session["restart_token"] = json!(connection.restart_token);
@@ -2960,6 +3518,7 @@ impl Registry {
                     session["active"] = pane.active.into();
                     session["read_only"] = pane.read_only.into();
                     session["visible"] = pane.visible.into();
+                    session["unread_alerts"] = unread.into();
                     sessions.push(session);
                 }
                 Ok(json!({"pid":std::process::id(),"sessions":sessions}))
@@ -3011,13 +3570,32 @@ impl Registry {
                 pattern,
                 pane,
                 all_panes,
+                newest_first,
+                context,
+                occurrence,
+                offset,
+                limit,
                 regex,
                 match_case,
+                whole_word,
             } => {
-                self.find_text(pattern, pane, all_panes, regex, match_case)
+                let options = crate::search::SearchOptions {
+                    sensitive: match_case,
+                    regex,
+                    whole_word,
+                };
+                ensure!(
+                    all_panes != pane.is_some(),
+                    "select either one pane or all panes"
+                );
+                let results =
+                    FindResults::from_flags(all_panes, occurrence, offset, limit, context)?;
+                self.find_text(pattern, pane, options, results, newest_first, context)
                     .await
             }
             Request::ListCommands { pane, status } => self.list_commands(pane, status).await,
+            Request::FindCommandOutput(query) => self.find_command_output(query).await,
+            Request::CompareCommandOutput(query) => self.compare_command_output(query).await,
             Request::GetRunningOutput { pane, start_token } => {
                 let (reply, response) = oneshot::channel();
                 self.pane(pane)?
@@ -3151,6 +3729,9 @@ impl Registry {
                 let mut report = inspection.modes.as_json();
                 report["pane"] = pane.into();
                 report["connection_generation"] = inspection.connection_generation.into();
+                if let Some(directory) = inspection.reported_directory {
+                    report["reported_directory"] = directory.as_ref().into();
+                }
                 if let Some(command) = inspection.running_command {
                     report["running_command"] = json!({
                         "id": command.id,
@@ -3169,6 +3750,15 @@ impl Registry {
                 }
                 if let Some(connection) = inspection.ssh_connection {
                     report["ssh_connection"] = connection.as_json();
+                }
+                if let Some(gap) = inspection.ssh_interruption {
+                    report["ssh_interruption"] = json!({
+                        "count":gap.count,
+                        "connection_generation":gap.connection_generation,
+                        "started_unix_ms":gap.started_unix_ms,
+                        "in_progress":gap.in_progress(),
+                        "elapsed_ms":gap.elapsed_ms(),
+                    });
                 }
                 if let Some(progress) = inspection.ssh_progress {
                     report["ssh_progress"] = serde_json::to_value(progress.as_ref())?;
@@ -3195,29 +3785,16 @@ impl Registry {
                     "alternate_screen": frame.alternate,
                 }))
             }
+            Request::ComparePaneText(comparison) => self.compare_pane_text(comparison).await,
             Request::SaveText {
                 pane,
                 path,
+                view,
+                connection_generation,
                 overwrite,
             } => {
-                ensure!(path.is_absolute(), "save-text path must be absolute");
-                let (reply, snapshot) = oneshot::channel();
-                self.pane(pane)?
-                    .input
-                    .send(Command::ExportText(reply))
-                    .context("pane is closed")?;
-                let text = tokio::time::timeout(TIMEOUT, snapshot)
+                self.save_text(pane, path, view, connection_generation, overwrite)
                     .await
-                    .context("scrollback capture timed out")?
-                    .context("pane closed before capture")?
-                    .map_err(anyhow::Error::msg)?;
-                let bytes = text.len();
-                let saved_path = tokio::task::spawn_blocking(move || {
-                    crate::transcript::save(&path, &text, overwrite)?;
-                    anyhow::Ok(path)
-                })
-                .await??;
-                Ok(json!({"pane":pane,"path":saved_path,"bytes":bytes}))
             }
             Request::Screenshot { pane, path } => {
                 ensure!(path.is_absolute(), "screenshot path must be absolute");
@@ -3428,15 +4005,22 @@ async fn serve(
                     Request::SshHealthSnapshot { .. }
                         | Request::SshDockerUsageSnapshot { .. }
                         | Request::SshDockerUsageRecord { .. }
+                        | Request::SshCheckDockerUsageRepeat(_)
+                        | Request::LinuxTriageMany { .. }
                         | Request::SshGroupHealthSnapshot { .. }
                         | Request::SshHealthHistory { .. }
                         | Request::SshHealthLog { .. }
+                        | Request::WaitForSshLog(_)
                         | Request::SshHealthOomLog { .. }
                         | Request::SshHealthServiceRuns { .. }
                         | Request::SshHealthTimers { .. }
                         | Request::SshHealthTimer { .. }
                         | Request::CompareSshWatchJournals(_)
+                        | Request::CompareSshDockerPeakEvidence(_)
                         | Request::CompareSshServiceRuns { .. }
+                        | Request::SshGroupFileSnapshot { .. }
+                        | Request::CompareSftpFolders { .. }
+                        | Request::SaveSftpFolderReference { .. }
                         | Request::CheckSftpDeployment { .. }
                         | Request::CheckSftpDeployments { .. }
                         | Request::CheckSshGroupDeployments { .. }
@@ -3446,10 +4030,24 @@ async fn serve(
                         | Request::SshProcessMemorySnapshot { .. }
                         | Request::SshProcessMemoryRecord { .. }
                         | Request::WaitForText { .. }
+                        | Request::ComparePaneText(PaneTextComparison {
+                            wait_seconds: Some(_),
+                            ..
+                        })
+                        | Request::ListAlerts(AlertList {
+                            timeout_seconds: Some(_),
+                            ..
+                        })
+                        | Request::FindWindow {
+                            timeout_seconds: Some(_),
+                            ..
+                        }
+                        | Request::WaitForActivity { .. }
                         | Request::WaitCommand { .. }
                         | Request::WaitCommandCapture { .. }
                         | Request::WaitRunningOutput { .. }
                         | Request::WaitSshConnected { .. }
+                        | Request::WaitSshDisconnected { .. }
                         | Request::WaitLocalForward { .. }
                         | Request::WaitPaneExit { .. }
                         | Request::WaitSftpTransfer { .. }
@@ -3831,16 +4429,21 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
     };
     let mut read = BufReader::new(pipe).take(reply_limit);
     let mut response = Vec::new();
+    let health_queue = crate::ssh::health::QUEUE_TIMEOUT.as_secs();
     tokio::time::timeout(
         Duration::from_secs(match request {
             Request::OpenDiagnostic { .. } => DIAGNOSTIC_OPEN_TIMEOUT.as_secs() + 5,
             Request::SshHealthSnapshot { .. }
             | Request::SshDockerUsageSnapshot { .. }
-            | Request::SshProcessMemorySnapshot { .. }
-            | Request::SshHealthHistory { .. }
+            | Request::SshHealthTimer {
+                calendar_rule: Some(_),
+                ..
+            } => TIMEOUT.as_secs() + 20 + 2 * health_queue,
+            Request::SshProcessMemorySnapshot { .. }
             | Request::SshHealthServiceRuns { .. }
             | Request::SshHealthTimers { .. }
-            | Request::SshHealthTimer { .. } => TIMEOUT.as_secs() + 20,
+            | Request::SshHealthTimer { .. } => TIMEOUT.as_secs() + 20 + health_queue,
+            Request::SshHealthHistory { .. } => TIMEOUT.as_secs() + 20,
             Request::SshGroupHealthSnapshot {
                 timeout_seconds,
                 wait_connected_seconds,
@@ -3854,9 +4457,10 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
                     + 10
             }
             Request::SshHealthLog { .. } | Request::SshHealthOomLog { .. } => {
-                TIMEOUT.as_secs() + 55
+                TIMEOUT.as_secs() + 55 + health_queue
             }
-            Request::CompareSshWatchJournals(_)
+            Request::CompareSshDockerPeakEvidence(_)
+            | Request::CompareSshWatchJournals(_)
             | Request::CompareSshServiceRuns {
                 before_range: Some(_),
                 ..
@@ -3864,17 +4468,22 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             | Request::CompareSshServiceRuns {
                 after_range: Some(_),
                 ..
-            }
-            | Request::CompareSshServiceRuns {
+            } => 180,
+            Request::CompareSshServiceRuns {
                 first_seconds: Some(_),
                 ..
-            } => 180,
-            Request::CompareSshServiceRuns { .. } => TIMEOUT.as_secs() + 35,
+            } => 180 + 2 * health_queue,
+            Request::CompareSshServiceRuns { .. } => TIMEOUT.as_secs() + 35 + 2 * health_queue,
             Request::SshHealthRecord {
                 seconds,
                 oom_evidence_file: Some(_),
                 ..
-            } => (*seconds).min(crate::ssh::health::RECORD_MAX_SECONDS) + TIMEOUT.as_secs() + 85,
+            } => {
+                (*seconds).min(crate::ssh::health::RECORD_MAX_SECONDS)
+                    + TIMEOUT.as_secs()
+                    + 85
+                    + health_queue
+            }
             Request::SshHealthRecord { seconds, .. }
             | Request::SshDockerUsageRecord { seconds, .. }
             | Request::SshDescriptorRecord { seconds, .. }
@@ -3882,7 +4491,11 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             | Request::SshProcessStorageRecord { seconds, .. } => {
                 (*seconds).min(crate::ssh::health::RECORD_MAX_SECONDS) + TIMEOUT.as_secs() + 30
             }
+            Request::SshCheckDockerUsageRepeat(_) => {
+                crate::ssh::health::RECORD_MAX_SECONDS + TIMEOUT.as_secs() + 30
+            }
             Request::LinuxTriage { .. } => crate::ssh::triage::DEADLINE.as_secs() + 20,
+            Request::LinuxTriageMany { .. } => crate::ssh::triage::DEADLINE.as_secs() + 30,
             Request::CapturePackets { .. } => crate::ssh::triage::packet_capture::CONTROL_SECONDS,
             Request::CaptureSyscalls { .. } => crate::ssh::triage::syscall_capture::CONTROL_SECONDS,
             Request::CaptureCpuProfile {
@@ -3913,6 +4526,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             } => (*timeout_seconds).clamp(1, 3600) + 5,
             Request::CheckSftpDeployment {
                 timeout_seconds, ..
+            }
+            | Request::SshGroupFileSnapshot {
+                timeout_seconds, ..
             } => (*timeout_seconds).clamp(1, 3600) + 15,
             Request::CheckSftpDeployments {
                 timeout_seconds, ..
@@ -3920,9 +4536,27 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
             Request::CheckSshGroupDeployments {
                 timeout_seconds, ..
             } => (*timeout_seconds).clamp(1, 3600) + 40,
-            Request::WaitForText {
+            Request::ComparePaneText(PaneTextComparison {
+                wait_seconds: Some(timeout_seconds),
+                ..
+            })
+            | Request::ListAlerts(AlertList {
+                timeout_seconds: Some(timeout_seconds),
+                ..
+            })
+            | Request::FindWindow {
+                timeout_seconds: Some(timeout_seconds),
+                ..
+            }
+            | Request::WaitForText {
                 timeout_seconds, ..
             }
+            | Request::WaitForActivity {
+                timeout_seconds, ..
+            }
+            | Request::WaitForSshLog(WaitForSshLog {
+                timeout_seconds, ..
+            })
             | Request::WaitCommand {
                 timeout_seconds, ..
             }
@@ -3933,6 +4567,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
                 timeout_seconds, ..
             }
             | Request::WaitSshConnected {
+                timeout_seconds, ..
+            }
+            | Request::WaitSshDisconnected {
                 timeout_seconds, ..
             }
             | Request::WaitLocalForward {

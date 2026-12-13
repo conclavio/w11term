@@ -14,17 +14,6 @@ use windows::{
     },
 };
 
-const FILETIME_UNIX_EPOCH: i64 = 116_444_736_000_000_000;
-const FILETIME_TICKS_PER_SECOND: i64 = 10_000_000;
-
-fn unix_seconds(time: i64) -> Option<u32> {
-    let elapsed = time.checked_sub(FILETIME_UNIX_EPOCH)?;
-    if elapsed < 0 {
-        return None;
-    }
-    u32::try_from(elapsed / FILETIME_TICKS_PER_SECOND).ok()
-}
-
 struct Scan<'a> {
     inventory: InventoryBuilder,
     directories: usize,
@@ -79,7 +68,7 @@ impl Scan<'_> {
                     kind,
                     size: entry.size.filter(|_| kind == REGULAR),
                     mtime: (kind == REGULAR)
-                        .then(|| unix_seconds(entry.last_write_time))
+                        .then(|| windows_dirs::filetime_unix_seconds(entry.last_write_time))
                         .flatten(),
                 },
             )?;
@@ -140,19 +129,6 @@ pub fn capture_local_folder(local: &Path, cancel: &TransferCancel) -> Result<Fol
 mod tests {
     use super::*;
     use std::{fs, os::windows::fs::OpenOptionsExt};
-
-    #[test]
-    fn windows_times_use_the_sftp_second_and_mark_unrepresentable_values_unknown() {
-        assert_eq!(unix_seconds(0), None);
-        assert_eq!(unix_seconds(FILETIME_UNIX_EPOCH - 1), None);
-        assert_eq!(unix_seconds(FILETIME_UNIX_EPOCH + 1), Some(0));
-        let limit = FILETIME_UNIX_EPOCH + i64::from(u32::MAX) * FILETIME_TICKS_PER_SECOND;
-        assert_eq!(
-            unix_seconds(limit + FILETIME_TICKS_PER_SECOND - 1),
-            Some(u32::MAX)
-        );
-        assert_eq!(unix_seconds(limit + FILETIME_TICKS_PER_SECOND), None);
-    }
 
     #[test]
     fn windows_capture_reads_metadata_even_with_an_exclusively_open_file() -> Result<()> {

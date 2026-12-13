@@ -42,6 +42,7 @@ function Wait-AuthFailure([string]$Profile, [string]$Reason) {
 }
 
 function Set-AgentPipe([string]$Pipe) {
+    Set-NativeExpansion 'Connection settings' $true
     $field = Wait-Until 'SSH agent pipe field' { Find-Element 'SSH agent pipe (optional)' $edit }
     $field.GetCurrentPattern($value).SetValue($Pipe)
     $null = Wait-Until 'agent pipe updated' {

@@ -92,7 +92,7 @@ impl TerminalApp {
                 anyhow::bail!("unknown terminal pane {pane}");
             };
             anyhow::ensure!(
-                !matches!(tab.source, Source::TimedReplay(_) | Source::PausedReplay(_)),
+                !tab.source.is_timed_replay(),
                 "The recording controls this pane’s grid during timed replay"
             );
             let visible = self.tabs.visible(id);
@@ -109,6 +109,10 @@ impl TerminalApp {
                 self.resize_split(id, cols, rows)?;
                 None
             } else if visible {
+                anyhow::ensure!(
+                    !self.windows.borrow().drop_down(),
+                    "Exit drop-down mode before resizing the active window grid"
+                );
                 anyhow::ensure!(
                     !self.windows.borrow().fullscreen(),
                     "Exit fullscreen before resizing the active window grid"

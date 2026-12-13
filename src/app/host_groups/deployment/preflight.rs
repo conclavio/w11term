@@ -53,7 +53,7 @@ impl Operation {
 
     fn execute(
         self,
-        settings: Option<DeploymentCheckSettings>,
+        settings: Option<DeploymentCheckInputs>,
         cancel: &TransferCancel,
     ) -> anyhow::Result<Outcome> {
         let (check, change) = match self {
@@ -64,7 +64,7 @@ impl Operation {
                 Change::None,
             ),
             Self::Save(path) => (
-                bundle::pack(
+                bundle::pack_inputs(
                     &settings.context("Choose deployment inputs to pack")?,
                     &path,
                     cancel,
@@ -87,7 +87,7 @@ impl Operation {
                     Change::Restored {
                         package: source,
                         path: restored.settings,
-                        settings: Box::new(restored.options),
+                        settings: Box::new(restored.options.into_inputs(false)),
                     },
                 )
             }
@@ -110,7 +110,7 @@ enum Change {
     Restored {
         package: PathBuf,
         path: PathBuf,
-        settings: Box<DeploymentCheckSettings>,
+        settings: Box<DeploymentCheckInputs>,
     },
 }
 

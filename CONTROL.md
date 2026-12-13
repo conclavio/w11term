@@ -22,18 +22,85 @@ $pane = $listing.result.sessions[0].id
 
 Omit `--pid` when exactly one process is running. Each process serves all its windows on one pipe. Zero processes fail immediately and multiple processes require an explicit PID. Each session in `list` includes its process-local `window_id`, `tab_id` and pane `id`. Moving a live tab between windows changes its window ID and preserves its tab and pane IDs. Visible panes in all windows report `visible: true`. At most one pane reports `active: true`, in the most recently active window. Settings and New Profile pages are excluded.
 
-`list-windows` returns the registered windows ordered by `window_id`, including windows with only utility tabs. Each entry has `name` and `active_tab_title` (nullable), `tab_count` including utility tabs, terminal `pane_count`, and `active` for the most recently active window in the process.
+When a pane reports OSC 9;4 progress or OSC 7501 program status, `list` includes an `activity` object on that session. For example, `{"state":"working","percent":42}` identifies a build in progress and `{"state":"waiting","request":"permission"}` identifies an approval request. The possible states are `working`, `paused`, `waiting`, `done` and `error`. The optional `request` field distinguishes `permission`, `question` and `auth`. The optional `percent` is an integer from 0 to 100. With no current report the entire field is absent.
 
-`list-tabs --window ID` returns `window_id` and the left-to-right `tabs` array for that window. Each item gives its `tab_id`, displayed `title`, `selected`, `pinned`, `zoomed`, `pane_count`, and remembered `focused_pane`. The effective `color` and explicit `color_override` use the named tab palette. A null override follows the focused pane's profile. A utility tab such as Settings has zero panes and a null `focused_pane`.
+The report follows the sidebar's per-pane priority rules, including on background tabs. The `activity` object omits free-form application names, titles and messages. A program can report completion before its shell command exits. Use [list-commands](#completed-shell-commands) for the shell's reported exit code.
 
-`reorder-tabs --window ID --tab ID [--tab ID ...]` sets the entire strip order, including utility tabs. Provide every current tab ID once and keep pinned tabs before unpinned tabs. Invalid orders leave the strip intact. The reply gives `window_id`, ordered `tab_ids`, and `changed`. Both commands preserve tab selection and desktop focus, including in a background window.
+```powershell
+$listing.result.sessions |
+    Where-Object { $_.activity.state -eq 'waiting' } |
+    Select-Object id, label, activity
+```
+
+Each pane also has an `activity_id`, even when idle. Use it with [wait-for-activity](#waiting-for-pane-activity) to follow changes without polling or switching tabs.
+
+Every pane in `list`, tab in `list-tabs` and window in `list-windows` or `find-window` includes an integer `unread_alerts`, including zero. The counts follow the Attention inbox. Group alerts count toward their group tab and window only. A window can also retain alerts from closed sources. These commands leave alerts unread and omit their text.
+
+```powershell
+(& $ctl --pid 12345 list | ConvertFrom-Json).result.sessions |
+    Where-Object unread_alerts -gt 0 |
+    Select-Object id, window_id, tab_id, unread_alerts
+```
+
+`list-alerts --window ID|@NAME [--unread] [--pane ID | --tab ID] [--filter QUERY] [--after-arrival ID] [--include-text] [--timeout SECONDS]` reads a snapshot of the Attention inbox without activating the window, marking anything read or responding to the remote application. The result includes the numeric `window_id` and up to 128 `alerts`, newest first. Use `--unread` to skip acknowledged rows.
+
+Each alert includes `timestamp_ms` (Unix milliseconds) and `received_at` (the same instant in RFC 3339 with the Windows client’s local offset). Pane alerts retain the original event time, including events recorded before the inbox attached. Group notices use the time they reached the inbox. Each alert has a process-wide `arrival_id` (zero is valid), `unread`, `kind`, `pane` and `tab_id`. Alerts follow a moved pane and keep their IDs. A closed pane can have retained alerts with a null `tab_id`. Group alerts belong to the group tab and have a null `pane`, even when they identify a `matched_pane`. The `--pane` filter matches only the owner. Use this as a snapshot, since moving a pane can bring older alerts into another window.
+
+The `category` identifies the event type for the inbox filter. Values are `bell`, `notification`, `command`, `ssh`, `sftp`, `output`, `program`, `recording` and `group`. The `kind` describes the destination. Pane and SFTP transfer alerts include their event `sequence`. Group runs, canaries and output checks include `run_id`, output hits add `matched_pane` and `line_id`, group login notices include `sequence` and health watches include `watch_id`. Add `--include-text` only when you want `source` and `message` previews. They may contain sensitive or remote-supplied text. Treat them as display data.
+
+```powershell
+& $ctl --pid 12345 list-alerts --window "@Build logs" --unread --filter "type:command !staging"
+& $ctl --pid 12345 list-alerts --window 2 --pane 17 --include-text
+& $ctl --pid 12345 list-alerts --window 2 --after-arrival 9 --filter "type:ssh | type:notification"
+& $ctl --pid 12345 list-alerts --window 2 --pane 17 --filter type:command --after-arrival 12 --timeout 60
+```
+
+Without `--timeout`, the command returns immediately, including when the list is empty. With `--timeout` (1–3600 seconds), it returns as soon as any retained alert matches, including a match already present. Combine it with `--after-arrival` to wait for a later alert. A change to read status or a pane moving into the selected tab can also make a retained alert match. The result is a snapshot and short-lived notices can expire before you see them.
+
+The wait resolves the window once. Renaming it keeps the wait on the original window. Closing it or reaching the deadline returns an error. Unrelated activity does not extend the deadline. Direct clients can send `{"verb":"list-alerts","window_id":2,"unread":true,"filter":"type:ssh","timeout_seconds":30}`.
+
+`--filter` uses the inbox search syntax against the recorded source label and message. Combine text with `type:command`, `is:read`, `is:unread`, `pane:17`, `run:3` or local dates like `on:2026-12-13`. The `before:` and `after:` date filters are exclusive. Quote a multiword query as a single argument. The filter is limited to 4096 UTF-8 bytes. Filtering does not enable `--include-text`.
+
+`--after-arrival` excludes the supplied ID and all earlier arrivals. The first result is the newest match. Keep its ID for the next call with the same filters and GUI process. An empty result leaves your saved ID unchanged. If you need older notices moved from another window or marked unread again, omit the cursor. The inbox retains up to 128 notices. Direct clients can send `{"verb":"list-alerts","window_id":2,"filter":"type:ssh","after_arrival":9}`.
+
+`mark-alerts-read --window ID|@NAME --arrival ID [--arrival ID ...]` marks only the specified alerts read. It leaves the window and keyboard focus alone and sends nothing to the remote application. Use the same running instance and the numeric window ID from `list-alerts`. IDs are local to that process and can repeat after a restart.
+
+Supply 1 to 128 distinct arrival IDs. If any alert moved to another window, expired or was removed, the entire request fails without changing any alert. Read the inbox again before retrying. A successful reply includes `window_id` and `marked`, the number of newly acknowledged alerts. Repeating the same request while those alerts are retained returns zero. Direct clients can send `{"verb":"mark-alerts-read","window_id":2,"arrival_ids":[0,9]}`.
+
+```powershell
+$snapshot = (& $ctl --pid 12345 list-alerts --window 2 --pane 17 --unread | ConvertFrom-Json).result
+if ($snapshot.alerts.Count) {
+    & $ctl --pid 12345 mark-alerts-read --window $snapshot.window_id --arrival $snapshot.alerts[0].arrival_id
+}
+```
+
+`list-windows` returns the registered windows ordered by `window_id`, including windows with only utility tabs. Each entry has `name` and `active_tab_title` (nullable), `tab_count` including utility tabs, terminal `pane_count`, and `active` for the most recently active window in the process. Windows with a global shortcut also include `summon_shortcut` (for example, `"Ctrl+Alt+F8"`). Clearing the shortcut removes the field. `mode` is `normal`, `fullscreen`, or `drop_down`. Only `drop_down` includes `height_percent` and `auto_hide`. The `focus_mode` and `always_on_top` booleans are independent of `mode`. For example, a fullscreen window can also hide its tab strip and remain on top. `minimized` reflects the native window at query time. This listing is read-only and never activates a window.
+
+`find-window --name "Build logs" [--timeout SECONDS]` returns one `list-windows` entry directly as `result`, without activating or restoring the window. It matches the exact, case-sensitive window name, ignoring tab titles. An absent name fails immediately unless you specify a timeout of 1 to 3600 seconds to wait for a window to open or be renamed in the running instance. Duplicate names always fail immediately. Use `list-windows` and a numeric ID to disambiguate. A missing GUI still fails immediately. Direct clients can send `{"verb":"find-window","name":"Build logs","timeout_seconds":3}`.
+
+Use `--window "@Build logs"` in place of `--window ID` with `open`, `move-tab`, `list-alerts`, `mark-alerts-read`, `list-tabs`, `set-tab-position`, `reorder-tabs`, `rename-window`, `rename-tab`, `pin-tab`, `set-tab-color`, `get-workspace`, `save-workspace`, `repair-workspace` and `open-workspace`. Quote the selector in PowerShell. `"@5"` selects the name `5`, `5` selects ID 5 and `"@@Ops"` selects the name `@Ops`. The name must match exactly one window at dispatch. Missing or ambiguous names fail without falling back to the active window. Use `--window-name` with `--new-window` to create a named window.
+
+Direct clients can send `{"verb":"list-tabs","window_id":{"name":"Build logs"}}`. Replies keep numeric IDs. Each request resolves its destination once. To keep targeting the same window across several commands, save the numeric ID from `find-window` and keep using the same `--pid`.
+
+`list-tabs --window ID` returns `window_id` and the left-to-right `tabs` array for that window. Each item gives its `tab_id`, one-based `position`, displayed `title`, `selected`, `pinned`, `zoomed`, `pane_count`, and remembered `focused_pane`. The effective `color` and explicit `color_override` use the named tab palette. A null override follows the focused pane's profile. A utility tab such as Settings has zero panes and a null `focused_pane`.
+
+`reorder-tabs --window ID --tab ID [--tab ID ...]` sets the entire strip order, including utility tabs. Provide every current tab ID once and keep pinned tabs before unpinned tabs. Invalid orders leave the strip intact. The reply gives `window_id`, ordered `tab_ids`, and `changed`. These commands preserve tab selection and desktop focus, including in a background window.
+
+`set-tab-position --window ID --tab ID --position N|first|last` moves one tab, including Settings or another utility tab. Numbers count from 1 across the whole strip. `first` and `last` mean the ends of the tab’s own pinned or unpinned section. For example, with two pins the first unpinned slot is 3. A missing tab, out-of-range number or move across the pin boundary fails without reordering. The reply gives `window_id`, `tab_id`, `previous_position`, `position` and `changed`. Repeating the same move returns `changed: false`.
+
+The CLI rejects `--pane` for commands that do not use a pane target. For
+example, use the documented window and tab IDs when listing or reordering
+tabs, renaming or pinning a tab, changing its color, or managing a workspace.
 
 ```powershell
 & $ctl --pid 12345 list-tabs --window 2
+& $ctl --pid 12345 set-tab-position --window 2 --tab 14 --position first
 & $ctl --pid 12345 reorder-tabs --window 2 --tab 10 --tab 14 --tab 12
 ```
 
-Direct pipe clients can send `{"verb":"list-tabs","window_id":2}` or `{"verb":"reorder-tabs","window_id":2,"tab_ids":[10,14,12]}`.
+Direct pipe clients can send `{"verb":"list-tabs","window_id":2}`, `{"verb":"set-tab-position","window_id":2,"tab_id":14,"position":2}` or `{"verb":"reorder-tabs","window_id":2,"tab_ids":[10,14,12]}`. Use a JSON number for a numbered slot, or the string `"first"` or `"last"`.
+
+`rename-window --window ID (--name NAME | --reset)` updates the name shown in the Windows caption, **Find window**, and `list-windows`. It preserves desktop focus, minimization, the active tab and all sessions. A closed ID or a conflicting edit in the Rename window dialog fails. The reply includes `window_id`, `name`, and `changed`. Repeating the same name returns `changed: false`. Direct clients must include the name, for example `{"verb":"rename-window","window_id":2,"name":"Build logs"}`. Use `null` to clear it. A name belongs to the live window and does not rename a workspace.
 
 `rename-tab --window ID --tab ID (--name NAME | --reset)` sets or clears the explicit title of a terminal tab. `rename-pane --pane ID (--name NAME | --reset)` sets or clears the name of one pane, including after it moves. The commands target hidden tabs and background panes without selecting them or changing desktop focus. Names can contain 1–128 characters, with no control characters or surrounding spaces.
 
@@ -45,7 +112,19 @@ Replies include `window_id`, `tab_id`, the explicit `name` (null after reset), a
 
 `open --profile NAME --window ID` opens in that window and returns its `window_id` alongside the pane ID and grid. Omitting `--window` uses the most recently active window. An unknown or closed ID fails. `--activate` selects the newly opened tab in the target window. Pipe requests preserve desktop focus.
 
+Pass `--directory PATH` to `open`, `open --new-window` or `split-pane` to override the starting folder for one launch of a saved profile. The CLI resolves a relative Windows path against its own working directory, so `.` follows the caller even if w11term started elsewhere. Direct pipe clients can set `directory` to an absolute path in `open`, `open-profile-window` or `split-pane`. Omit it to keep the saved setting.
+
+For an interactive named WSL shell or an SSH profile, supply an absolute Linux path. SSH opens a fresh login with the profile's authentication settings and needs POSIX shell and exec support. Use `open-ssh-shell` to reuse an existing connection. Durable and RustMUSH sessions manage their own folders. An invalid path type or unavailable local folder fails before a pane opens. A remote failure to change directories appears in the new session.
+
+```powershell
+& $ctl --pid 12345 open --profile 'Windows PowerShell' --directory .
+& $ctl --pid 12345 open --profile 'PowerShell 7' --new-window --directory 'C:\src\Team project'
+& $ctl --pid 12345 split-pane --pane 42 --profile 'Fleet Ops' --axis columns --directory '/srv/app'
+```
+
 `list-profiles` reads the running instance's profile catalog in the same order as the profile picker. The reply includes `startup_profile` (nullable) and a `profiles` array with `name`, `backend` (`ssh` or `local`), and `pinned`. SSH entries give `host`, `user`, and `port`. Local entries give `wsl_distribution` for interactive WSL profiles, or null. The reply omits authentication settings, executable paths, arguments, and working directories.
+
+Add `--window-name TITLE` to `open`, `open-workspace`, or `move-tab` with `--new-window` to name the window as it opens. For example, `w11term-cli --pid 12345 open --profile staging --new-window --window-name "Build logs"` opens staging in a window named Build logs. The name is available in `list-windows` when the command returns. The profile, workspace, tab and source window keep their names. Direct clients can pass `window_name` to `open-profile-window`, `open-workspace-window`, or `move-tab` with `new_window` set to true. Use `rename-window` for an existing window.
 
 `open --profile NAME --new-window [--cols N --rows N]` opens a saved profile in a new window of the same process, preserving desktop focus. The reply has the new `window_id` and `pane`, the initial terminal `cols` and `rows`, and `active: true` for the selected pane within that window. The new window is registered on the same pipe when the reply arrives. With no grid options, the window can restore its saved geometry. Use `list` for the measured grid after window layout. For direct pipe clients, send `{"verb":"open-profile-window","profile":"Fleet Ops","cols":120,"rows":32}`.
 
@@ -81,35 +160,61 @@ The reply contains `name`, `window_id`, and `tabs` in saved order. Each tab cont
 & $ctl --pid 12345 rename-workspace --name 'Fleet Ops' --to 'Production Ops'
 ```
 
+## Portable workspace files
+
 Export, inspect, and import individual workspace files offline.
 
 ```powershell
 & $ctl export-workspace --name 'Fleet Ops' --output-file '.\fleet-ops.json'
 & $ctl inspect-workspace-file '.\fleet-ops.json' --profiles '.\profiles.json'
-& $ctl import-workspace '.\fleet-ops.json' --name 'Fleet Ops copy'
+$review = & $ctl import-workspace '.\fleet-ops.json' --name 'Fleet Ops copy' | ConvertFrom-Json
+$review.result | ConvertTo-Json -Depth 100
+# After reviewing the recipe, approve the same import.
+& $ctl import-workspace '.\fleet-ops.json' --name 'Fleet Ops copy' --review $review.result.review
 ```
 
 Export writes a new portable workspace JSON file. It refuses an existing destination. Inspect
-validates the file and returns the same layout and required SSH profile names as `get-workspace`,
-plus the absolute `file_path`. When a profile catalog is checked, `profile_check` gives its
-absolute `profiles_path` and sorted `missing_ssh_profiles`. The field is null when inspection
-skips the catalog.
+returns the absolute `file_path`, the layout summary and required SSH profile names, and the
+effective `recipe` with launch commands, executable arguments, and recording paths. When a profile
+catalog is checked, `profile_check` gives its absolute `profiles_path` and sorted
+`missing_ssh_profiles`. The field is null when inspection skips the catalog. Where it checks a
+catalog, inspection also returns `resolved_ssh_profiles` for the named profiles it found.
 
-Import saves a new catalog entry with the name from the file unless you supply `--name`. It
-refuses an existing name. A workspace can be imported before its SSH profiles are available.
-Import saves the launch recipe for later use. Export and import return `name`, the absolute
-`file_path`, `tab_count`, and `pane_count` in the JSON reply. Both use the local workspace catalog
-under `W11TERM_DATA_DIR` when set, or the app’s normal data directory.
+Import first returns `applied: false`, a `review` token, and the validated `recipe` that would
+be saved. Review the local executable, arguments and working directory, recording paths, and
+any SSH startup commands or connection options in the recipe. `resolved_ssh_profiles` gives the
+target and ordered jump hosts for available referenced profiles. `profile_check` reports any
+missing profiles. The preview reads only the workspace file and the profile catalog.
+
+Inspect and import apply the same rules as the graphical review. Use a local SSH profile for
+custom routes or host-key lookup settings and for durable sessions. Inline file, agent, and
+saved SSH credentials become a password prompt. Inline sync approvals, forwards, group prompt
+patterns, and RustMUSH services are omitted. When a rule changes the recipe, `restrictions`
+describes the changes using `inline_credentials`, `inline_automatic_actions`, or
+`inline_game_integration`. Imports accept up to 64 tabs and 256 panes. A workspace recording and
+its sidecars must be regular files on a local drive when opened.
+
+Repeat the same command with `--review TOKEN` to save a new catalog entry. The token binds the
+source and destination paths, the name, the recipe after remapping, and the referenced profile
+settings. If those change, preview the import again. The confirmed reply has `applied: true`.
+The name defaults to the one from the file, and confirmation refuses an existing name. You can
+save a workspace before its SSH profiles are available and open it separately when it is ready.
+Export and import return `name`, the absolute `file_path`, `tab_count`, and `pane_count`. Import
+also returns `workspace_catalog_path`. The catalog is under `W11TERM_DATA_DIR` when set, or the
+app’s normal data directory.
 
 Use `--replace OLD NEW` on inspect or import to map a saved SSH profile name to a name in the
 destination catalog. Repeat it for each source name. The default profile catalog supplies the
 replacement targets unless you pass `--profiles PATH`. Both commands report the resulting
 `profile_check` and a `profile_remap` with the `replacements` object and `updated_panes` count.
-Import also reports `profile_check` when you pass `--profiles` on its own.
+Confirmation retains `profile_check` when `--profiles` or `--replace` was supplied.
 
 ```powershell
 & $ctl inspect-workspace-file '.\fleet-ops.json' --profiles '.\profiles.json' --replace 'Build old' 'Build here'
-& $ctl import-workspace '.\fleet-ops.json' --name 'Fleet Ops copy' --profiles '.\profiles.json' --replace 'Build old' 'Build here'
+$review = & $ctl import-workspace '.\fleet-ops.json' --name 'Fleet Ops copy' --profiles '.\profiles.json' --replace 'Build old' 'Build here' | ConvertFrom-Json
+$review.result | ConvertTo-Json -Depth 100
+# After reviewing the remapped recipe, approve with the same options.
+& $ctl import-workspace '.\fleet-ops.json' --name 'Fleet Ops copy' --profiles '.\profiles.json' --replace 'Build old' 'Build here' --review $review.result.review
 ```
 
 The mapping applies to every reference to the source name, even when that name exists in the
@@ -117,9 +222,11 @@ destination catalog. Each replacement must be a saved SSH profile, and startup c
 durable sessions keep their existing host and account checks. An invalid mapping prevents the
 whole import. The original JSON file remains available for use on another machine.
 
+## Panes and terminal input
+
 `resize` routes to the window that owns the pane, including after a live tab transfer. Closing one window leaves the process pipe and the remaining windows’ sessions accessible.
 
-`split-pane --pane ID --profile NAME --axis columns|rows [--activate]` starts a fresh session to the right of the pane (`columns`) or below it (`rows`). The command targets the pane's current tab and window, including background tabs and panes moved between windows. The reply includes `source_pane`, the new `pane`, `tab_id`, `window_id`, `axis`, and `active`.
+`split-pane --pane ID --profile NAME --axis columns|rows [--directory PATH] [--activate]` starts a fresh session to the right of the pane (`columns`) or below it (`rows`). The command targets the pane's current tab and window, including background tabs and panes moved between windows. The reply includes `source_pane`, the new `pane`, `tab_id`, `window_id`, `axis`, and `active`.
 
 By default the current selection and zoom stay in place. With `--activate`, the owning window selects the new pane and shows the split. The reply's `active` field reports this window-local selection. Desktop focus stays where it is.
 
@@ -128,6 +235,30 @@ By default the current selection and zoom stay in place. With `--activate`, the 
 ```
 
 Direct pipe clients can send `{"verb":"split-pane","pane":42,"profile":"Windows PowerShell","axis":"columns"}`.
+
+`open-ssh-shell --pane ID --connection-generation N [--current-directory | --command-directory ID | --directory PATH] [--axis columns|rows] [--activate]` opens another shell on the specified pane's authenticated SSH connection. Omit `--axis` for a new tab in the same window. Use `columns` for a split to the right or `rows` for a split below. Selection and zoom stay in place unless you pass `--activate`, which selects the new shell within its window.
+
+Use a connected direct SSH shell with no pending prompts. Take the generation from `list` or `wait-ssh-connected` for that pane. A stale generation fails before creating a pane. Each new shell has its own input, output and scrollback. Closing the source pane leaves the other shells running.
+
+By default the new shell starts in the account's login directory. Choose one of these options to change it.
+
+- `--directory "/srv/Team Projects"` accepts a literal absolute remote path. Spaces, quotes and Unicode characters are preserved. Relative paths and control characters are rejected.
+- `--current-directory` uses the source pane's latest committed directory report when the GUI handles the request. A missing report, a foreign host or a stale login fails before a new pane opens. The report comes from the remote shell. Use an explicit path when a script needs a specific folder.
+- `--command-directory ID` uses the folder recorded when a retained command started, even if that command later changed directories or failed. Take the ID and connection generation from the same `list-commands` reply. The command never runs again. A missing command, missing directory or foreign host fails before opening a pane. The reply includes `source_command_id`.
+
+All three directory options require a POSIX shell and SSH exec support. The reply includes the resolved `directory` when requested. A remote failure to enter the directory appears in the child pane.
+
+```powershell
+$login = & $ctl --pid 12345 wait-ssh-connected --pane 42 | ConvertFrom-Json
+if (!$login.ok) { throw $login.error }
+$child = & $ctl --pid 12345 open-ssh-shell --pane 42 --connection-generation $login.result.connection_generation | ConvertFrom-Json
+if (!$child.ok) { throw $child.error }
+& $ctl --pid 12345 wait-ssh-connected --pane $child.result.pane --timeout 15
+```
+
+The reply confirms pane creation. It contains `source_pane`, `source_connection_generation`, the new `pane`, `tab_id`, `window_id`, `axis` (null for a tab) and `active`. Wait for the new pane to connect before sending input. If the server refuses the channel or the connection drops, the pane reports the failure without trying another login.
+
+Direct pipe clients can send `{"verb":"open-ssh-shell","pane":42,"connection_generation":7,"axis":"rows","directory":"current"}`. Set `directory` to `"command:12"` for command 12 on this pane and generation, an absolute path for an explicit location, or omit it for the login directory.
 
 `move-pane --pane ID --target-pane ID --direction left|right|up|down [--activate]` moves an existing session beside a pane in another tab of the same process. The tab can be in either window. The response includes `pane`, `target_pane`, the destination `window_id` and `tab_id`, `direction`, and `active`. Pane IDs, connections, and scrollback survive the move.
 
@@ -205,12 +336,30 @@ $screen = & $ctl --pid 12345 get-text --pane $pane | ConvertFrom-Json
 if ($screen.result.text -notmatch 'fps=') { throw 'HUD missing' }
 
 & $ctl --pid 12345 find-text --pane $pane 'connection reset'
+& $ctl --pid 12345 find-text --pane $pane --whole-word 'error'
+& $ctl --pid 12345 find-text --pane $pane --newest-first --limit 5 --regex 'error|timeout'
+$latest = & $ctl --pid 12345 find-text --pane $pane --newest-first --context 3 'error' | ConvertFrom-Json
+$latest.panes[0].context | Format-Table row, last_row, occurrences, text
 $found = & $ctl --pid 12345 find-text --all-panes 'connection reset' | ConvertFrom-Json
 $found.result.panes | Where-Object { !$_.error -and $_.count -gt 0 }
 & $ctl --pid 12345 find-text --all-panes --regex --match-case 'ERROR\s+[0-9]+'
+$hits = & $ctl --pid 12345 find-text --pane $pane --regex --whole-word --occurrence 2 'task-[0-9]+' | ConvertFrom-Json
+$hits.result.panes[0].occurrence.match
+
+# Fetch a page and follow the next offset while there are more matches.
+$offset = 0
+do {
+    $reply = & $ctl --pid 12345 find-text --pane $pane --limit 16 --offset $offset --whole-word 'error' | ConvertFrom-Json
+    if (-not $reply.ok) { throw $reply.error }
+    $page = $reply.result.panes[0]
+    $page.matches | Select-Object number, row, column, match, excerpt
+    $offset = $page.next_offset
+} while ($null -ne $offset)
 
 & $ctl --pid 12345 screenshot --pane $pane .\frame.png
 & $ctl --pid 12345 save-text --pane $pane .\shell-transcript.txt
+& $ctl --pid 12345 save-text --pane $pane --screen .\live.txt
+& $ctl --pid 12345 save-text --pane $pane --viewport .\as-shown.txt
 ```
 
 `send-text` requires `--no-paste`. It sends the supplied bytes directly to the SSH channel or local ConPTY input pipe, with no bracketed-paste delimiters, key encoding, UTF-8 normalization, or escape expansion. `--base64`, `--file`, and `--stdin` accept arbitrary bytes including NUL and invalid UTF-8. The limit is 1 MiB per command. A successful reply acknowledges the write. The receiving program may still be processing it. Use `wait-for-text` to wait for output. A write timeout means delivery is unknown and retrying could duplicate input. Demo and replay panes reject raw input. Writes and SFTP requests during reconnect return errors.
@@ -231,8 +380,158 @@ screen is active it exports that screen’s rows. The reply contains `pane`,
 `path`, and the number of UTF-8 `bytes` written. The CLI resolves the path from
 its working directory and requires `--overwrite` to replace an existing file.
 The parent directory must exist. The file is published atomically after capture.
-Exports over 32 MiB and captures during a pending synchronized update return
-an error. A retry after the update captures the newly committed text.
+Exports over 32 MiB fail. Full history captures also fail during a synchronized
+update. Retry after the update to capture the newly committed text.
+
+Use **one** of these options to export a committed frame instead. Both leave
+the pane's focus and scroll position alone, join soft wraps, omit concealed
+text and trim unused rows at the bottom.
+
+- `--screen` saves the latest committed screen even while you read scrollback.
+- `--viewport` saves the rows currently in view, matching **Save visible pane text…**.
+
+These two modes report `view`, `generation`, `connection_generation`,
+`scroll_offset` and `alternate_screen` alongside the file details. They keep
+the last complete frame during synchronized output. An empty view or an
+active credential or trust prompt fails before writing a file.
+
+For any `save-text` mode, pass `--connection-generation N` with the positive
+generation from `list` to reject a capture after an SSH reconnect. Full
+history can include text hidden by the application or retained from an
+earlier login in that pane.
+
+## Compare pane text
+
+Use `compare-pane-text` to check the latest committed screen against another
+pane, a known-good UTF-8 file or a saved pane capture. The reference is
+`before` and the pane selected with `--pane` is `after`. Two live panes must
+be in the same w11term process. They can be in separate windows. The check
+leaves focus alone and sends no input.
+
+```powershell
+& $ctl --pid 12345 save-text --pane 1 --screen .\expected.txt
+& $ctl --pid 12345 compare-pane-text --pane 2 --against-file .\expected.txt --ignore-line-endings --require-match
+& $ctl --pid 12345 compare-pane-text --pane 2 --against-pane 1 --connection-generation 4 --against-connection-generation 7 --save-comparison .\check.w11diff
+& $ctl --pid 12345 compare-pane-text --pane 3 --against-comparison .\check.w11diff --side after --wait 15
+```
+
+With `--against-comparison`, choose `--side before` for the original reference
+or `--side after` for the original target. The last example waits for pane 3
+to match the saved text of pane 2. It works even if panes 1 and 2 have closed.
+Only the stored text is used. Labels never cause a file or session to reopen.
+An ordinary file comparison or a blank capture is rejected. The new report
+identifies the chosen reference with `before.kind` set to `comparison` and
+`before.side` set to the requested side.
+
+The default `--screen` ignores the reader's scroll position. Use `--viewport`
+to compare the rows in view. Both modes omit concealed characters and join soft
+wraps. The two sessions supply independent frames, so check the reported frame
+and login generations when correlating updates. The optional login guards
+reject a changed connection on the corresponding side before saving.
+
+Each input must contain visible text and fit in 256 KiB. Exact comparison
+includes line endings. `--ignore-line-endings` treats CR, LF and CRLF alike
+and ignores a missing final newline. Spaces, blank lines and a UTF-8 byte
+order mark still count.
+
+The JSON result contains `matches`, `view`, `ignore_line_endings`, `before`,
+`after` and `first_difference`. Each side reports its byte and line counts.
+The first difference is null for a match or gives a one-based `line` and
+`reason` of `content`, `line-ending`, `missing-line` or `extra-line`. The
+reply omits the text. Add `--save-comparison PATH` to keep both exact captures
+in a new file for **Open saved file comparison…**. Existing files are protected.
+
+Open either a pane or file comparison in a standalone window, or send it to
+an existing window by ID. Both use the archived snapshots without contacting
+the original hosts. The standalone viewer skips the startup profile and
+closes with the comparison.
+
+```powershell
+w11term --open-file-comparison .\check.w11diff
+& $ctl --pid 12345 open-diagnostic --window 1 --kind file-comparison --file .\check.w11diff
+```
+
+The control request waits for the viewer to load the file. It returns
+`comparison: true` on success and an error for invalid files or a busy viewer.
+These opens add the path to **Recent files** in Diagnostics. List those paths
+offline with `w11term-cli list-saved-diagnostics --kind file-comparison`.
+
+By default a completed comparison exits 0. Add `--require-match` for exit 2
+on a difference. A failed capture, read or save exits 1. The exit policy is
+local to the CLI. Raw requests use absolute file paths.
+
+```json
+{"verb":"compare-pane-text","pane":2,"against":{"kind":"pane","pane":1,"connection_generation":7},"connection_generation":4,"view":"screen"}
+{"verb":"compare-pane-text","pane":2,"against":{"kind":"file","path":"C:\\tests\\expected.txt"},"ignore_line_endings":true,"save_comparison":"C:\\tests\\check.w11diff"}
+{"verb":"compare-pane-text","pane":3,"against":{"kind":"comparison","path":"C:\\tests\\check.w11diff","side":"after"},"wait_seconds":15}
+```
+
+### Wait for a pane to match
+
+Add `--wait SECONDS` (1–3600) to capture the reference once, check the
+target immediately and then wait for committed frame changes on the target.
+The wait works while the pane is in the background. Changing the file or
+the reference pane after capture leaves the expected text unchanged.
+
+```powershell
+& $ctl --pid 12345 compare-pane-text --pane 2 --against-file .\ready.txt --ignore-line-endings --wait 30
+& $ctl --pid 12345 compare-pane-text --pane 2 --against-pane 1 --wait 15 --save-comparison .\observed.w11diff
+```
+
+The wait implies `--require-match`. A match exits 0. If the timeout expires
+with different text, the CLI exits 2 and reports the last observed difference.
+In either case `--save-comparison` saves the frozen reference and that target
+frame. The result adds `wait.timed_out`, `wait.elapsed_ms` and
+`wait.frames_checked`. Rapid updates may coalesce, so the count describes
+the frames checked by this request.
+
+A blank target may fill in while waiting. A target still blank at timeout,
+a closed pane, a changed login or a credential prompt fails with exit 1
+and no saved comparison. Use `wait-ssh-connected` first if a new login is
+still in progress. Raw requests use `"wait_seconds":30`.
+
+### Compare text files offline
+
+Use `compare-text-files` to check two saved outputs without a running
+w11term process. Supply the reference first and the observed file second.
+Use `check-file-comparison` to repeat a check from a saved pane or file
+comparison, even after the originals have changed or disappeared.
+For saved command comparisons it checks both the text and the recorded
+exit codes. Add `--output-only` to ignore status differences. Older archives
+without structured exit codes still compare text alone.
+
+```powershell
+w11term-cli compare-text-files .\expected.txt .\actual.txt --save-comparison .\build.w11diff --require-match
+w11term-cli check-file-comparison .\build.w11diff --ignore-line-endings --require-match
+w11term --open-file-comparison .\build.w11diff
+```
+
+Each text file can contain up to 256 KiB of UTF-8 without NUL bytes.
+Empty files are allowed. The optional archive keeps both filenames and
+the exact original text, even with `--ignore-line-endings`. Choose a new
+destination for each run. Both CLI commands report the input `kind` (`file`
+or `pane`), byte and line counts for each side, `matches` and the same
+`first_difference` as a live check. They omit source labels and contents
+from the JSON result.
+
+Both commands compare exactly by default. Use `--ignore-line-endings`
+to ignore CR, LF, CRLF and a missing final newline. Blank rows and spaces
+still count. When reviewing the archive in Windows, choose **Ignore line
+endings** to repeat that comparison. The viewer shows this option when it
+changes the visible differences.
+
+A completed check exits 0 unless you add `--require-match`,
+which returns 2 on a difference. Invalid input or an unsuccessful save
+returns 1 and writes the JSON error to stderr.
+
+## File Explorer menu
+
+`w11term-cli explorer-menu [status|install|remove]` works without a running GUI. The default action, `status`, is read-only. The reply includes the expected path to `w11term.exe`, the paths registered for `folder`, `background` and `drive` (null when absent), whether all three point to this build (`installed`), and whether the action changed anything (`changed`).
+
+- Run `install` beside `w11term.exe` to register **Open w11term here**. This also repairs missing entries and updates paths left by a previous installation. Keep the application folder free of percent signs, which Explorer uses in command templates.
+- Run `remove` before deleting the portable installation. It removes the three w11term entries, including entries pointing at an older copy. Both operations check the existing entries first and refuse to change a customized command.
+
+The [static Explorer verbs](https://learn.microsoft.com/en-us/windows/win32/shell/context) live under `HKEY_CURRENT_USER\Software\Classes` in the `Directory`, `Directory\Background` and `Drive` branches, each under `shell\w11term.OpenHere`. Explorer launches the GUI directly with a quoted `--directory` argument. The integration runs no installer at startup and needs no elevation.
 
 ## Offline command reference
 
@@ -282,6 +581,8 @@ already started after a text match can still finish.
 {"verb":"get-text","pane":1}
 {"verb":"inspect","pane":1}
 {"verb":"save-text","pane":1,"path":"C:\\tests\\shell-transcript.txt","overwrite":false}
+{"verb":"save-text","pane":1,"view":"screen","connection_generation":2,"path":"C:\\tests\\live.txt"}
+{"verb":"save-text","pane":1,"view":"viewport","path":"C:\\tests\\as-shown.txt"}
 {"verb":"screenshot","pane":1,"path":"C:\\tests\\frame.png"}
 ```
 
@@ -297,6 +598,8 @@ Direct protocol screenshot paths, including `wait-for-text.screenshot_path`, mus
 Each entry’s `label` is its launch label and `title` is the application-reported terminal title when a capture is available. Explicit user names appear in separate optional fields. `pane_name` belongs to that individual pane and `tab_title` belongs to its group. Resetting either name removes its field from subsequent replies.
 
 Each entry also has a `label` and `status`. Available sessions report `title`, `cols`, `rows`, `connection_generation`, and `prompt`. An unavailable session retains its IDs and flags and reports an `error`. Prompts expose public challenge metadata only. The connection generation increases after each new SSH login. `get-text.result` adds `generation`, `lines`, `text`, and `alternate_screen`. Screenshot replies contain `pane`, `generation`, absolute `path`, `width`, and `height` in pixels.
+
+For an SSH authentication prompt, `prompt.question.endpoint` identifies the server requesting the credentials, including a jump host when applicable. It includes the numeric `port`, display-safe `host`, bounded display `account`, and the boolean `additional_factor`. Use these fields to identify the prompt. The `name` string remains available for display.
 
 Available SSH entries also report the current `ssh_connection` and
 `restart_token` using the same fields as `events`. One `list` request can
@@ -316,6 +619,15 @@ if ($modes.in_band_resize) { 'This pane has subscribed to resize reports.' }
 
 The reply includes `pane`, `connection_generation`, `cols`, `rows`, `pixel_width`, `pixel_height` and `dpi`. Pixel dimensions describe the drawable text area. An unavailable measurement is zero. The booleans `alternate_screen`, `bracketed_paste`, `synchronized_output` and `in_band_resize` reflect the modes at the time of the read.
 
+When the current shell has reported a directory, `inspect` includes its latest
+`reported_directory` URI, such as `file://host.example/srv/build%20work`.
+The field is absent before the first report, after the report clears, or
+after the shell disconnects. This is parser data and can identify a different
+host, contain percent escapes or precede the committed screen. Treat it as
+untrusted text. To start another shell on the same login, use
+`open-ssh-shell --current-directory` with the pane ID and connection generation
+so w11term checks the reported host and path.
+
 For a live shell that emits supported integration markers, `running_command`
 appears after the command start marker. It contains `id`, `start_token`, `command`,
 `reported_directory`, `started_unix_ms`, and `elapsed_ms`. The command line
@@ -326,6 +638,8 @@ observation. When the shell finishes normally, the capture uses the same ID
 in `list-commands` for this pane and connection generation.
 
 SSH panes also include `ssh_connection`, with the same phase and optional reason or retry attempt as `list`. While a shell is opening, `ssh_progress` reports the current `step`, `host`, `port` and `user`. A one-based `jump` identifies a ProxyJump hop. Its absence identifies the destination. A connection that ends in failure during an endpoint operation retains that step. Steps are `opening-tcp`, `opening-jump-channel`, `key-exchange`, `authenticating`, `opening-session-channel`, `requesting-terminal` and `preparing-remote-program`. Each observed step also appears in the pane's event journal as `ssh-step`. Local and replay panes omit these SSH fields.
+
+After an established SSH session ends, `inspect` includes `ssh_interruption`. Its `count` is the number of disconnects for this pane, including manual ones. For the most recent interruption, `connection_generation` identifies the connection that ended and `started_unix_ms` gives the time of the disconnect. The monotonic `elapsed_ms` increases while `in_progress` is true, including any retries or time waiting for a manual restart. It freezes at the next successful connection. Initial login failures do not count.
 
 A connected SSH pane also reports `ssh.destination` and `ssh.jump_hosts`, ordered from the first jump toward the destination. Each peer contains `host`, `user`, `port`, the verified SHA256 `key_fingerprint`, and `host_key_alias` when configured. The `ssh` object is available only while that pane has an authenticated connection.
 
@@ -338,6 +652,28 @@ While the pane has an active SSH transport, `inspect` reports `ssh_transport` wi
 `mouse` contains the booleans `click`, `drag` and `motion`, and an `encoding` of `x10`, `utf8`, `sgr` or `sgr-pixels`. `keyboard.encoding` is `xterm`, `csi-u`, `win32` or `kitty`. `keyboard.flags` is the numeric kitty keyboard protocol bitmask, or zero for other encodings.
 
 When xterm modified-key reporting or its alternate format is enabled, `keyboard.modify_other_keys` is the active level from 0 through 3 and `keyboard.format_other_keys` is `xterm-27` or `csi-u`.
+
+## Waiting for pane activity
+
+Use `wait-for-activity` on a connected SSH or local pane. A state filter matches the current report immediately or waits for the first matching change. Only `--state waiting` accepts `--request permission|question|auth`. The timeout defaults to 30 seconds and accepts 1–3600 seconds.
+
+```powershell
+& $ctl --pid 12345 wait-for-activity --pane $pane --state waiting --request permission --timeout 60
+
+# Take a baseline before starting work. Even a brief error can then be observed.
+$session = (& $ctl --pid 12345 list | ConvertFrom-Json).result.sessions | Where-Object id -eq $pane
+# Start work in that pane here.
+& $ctl --pid 12345 wait-for-activity --pane $pane --state error `
+    --after-activity $session.activity_id --connection-generation $session.connection_generation
+```
+
+With `--after-activity N`, the command searches changes strictly after N in order before waiting for new reports. Omit `--state` to get the next change of any kind, including a clear. The result contains `pane`, `connection_generation`, `activity_id` and `activity` (null on a clear). Pass the returned ID to the next wait. A pipe request can look like this.
+
+```json
+{"verb":"wait-for-activity","pane":7,"state":"waiting","request":"auth","after_activity":12,"connection_generation":3,"timeout_seconds":60}
+```
+
+Each pane keeps the last 128 changes to its effective status, separate from the event journal. Repeated identical reports and changes to free-form messages do not advance the cursor. Updates within a single terminal output batch can coalesce. A wait stays on one connection and fails on disconnect or closure. `--connection-generation` also guards against reconnects before the wait starts. A future, expired or previous-connection cursor returns an error. Read `list` again to get a fresh baseline. These reports are program hints. Use `wait-command` for shell command completion.
 
 ## Running command output
 
@@ -420,11 +756,25 @@ and the scroll position.
 
 The command comes from the shell’s OSC 133 C `cmdline_url` field when
 available, including whitespace and line breaks. Otherwise it comes from
-visible text between the B and C markers.
+visible text between the B and C markers. When those input cells contain
+concealed text (SGR 8), the fallback command is unavailable. An explicit
+command line reported by the shell remains unchanged. Both running and
+completed output omit concealed cell contents and preserve the column
+spacing between visible characters.
 
 Both `list-commands` and `get-command` include `reported_directory`. This is the
 shell’s file URI from the start of that command, or JSON `null` if unavailable.
 The value is the original shell report, including its authority and escapes.
+To inspect the most recent command's folder on a direct SSH connection, let
+the GUI check and decode that report by command ID.
+
+```powershell
+$listing = & $ctl --pid 12345 list-commands --pane 42 | ConvertFrom-Json
+if (!$listing.ok) { throw $listing.error }
+$entry = $listing.result.commands[0]
+if (!$entry) { throw 'No retained commands' }
+& $ctl --pid 12345 open-ssh-shell --pane 42 --connection-generation $listing.result.connection_generation --command-directory $entry.id
+```
 
 Both commands also include `started_unix_ms`, `finished_unix_ms`, and
 `duration_ms`. The timestamps use the Windows client's clock. Duration uses
@@ -435,6 +785,49 @@ duration are JSON `null` when there is no command start marker.
 Use `--status failed` for nonzero exit codes, `--status succeeded` for zero, or
 `--status unknown` when the shell omitted the exit code. The default is `all`.
 Filtered listings keep the original IDs, generation, latest ID, and newest-first order.
+
+Use `find-command-output` to search the retained output of completed commands,
+including captures whose original text has since left scrollback. To find the
+first ten lines containing an error or timeout from failed commands, run
+
+```powershell
+$report = & $ctl --pid 12345 find-command-output --pane 42 --status failed --regex --limit 10 'error|timed out' | ConvertFrom-Json
+if (!$report.ok) { throw $report.error }
+$report.result.matches | Format-Table id, exit_code, line, text
+```
+
+The default search is case-insensitive literal text. Add `--match-case` for
+case sensitivity or `--regex` for a regular expression. A pattern can contain
+up to 4,096 UTF-8 bytes. Place `--` before a pattern that begins with dashes.
+Matching runs separately on each logical output line. A line appears once
+even if several words match. The reply orders commands newest first and
+lines within each command from the start, with one-based line numbers.
+Blank lines count. Command names and directories are excluded from the search.
+
+The reply includes `pane`, `connection_generation`, `latest_id`, the counts
+`searched_commands`, `matched_commands` and `total` matching lines, plus
+`unavailable_ids` for commands whose output could not be captured. The same
+`--status` filters apply. Pass `--connection-generation N` to reject a changed
+login. Add `--id ID` with that generation to search just one retained command.
+
+`--limit` accepts 1–64 matching lines and defaults to 32. Each page contains
+up to 256 KiB of line text. If one line alone exceeds that limit, use
+`get-command --output-file` for the indicated ID. To continue, pass
+`next_offset` as `--offset` until it is null. Each page reads a fresh snapshot.
+Keep the same generation and restart at offset zero if `latest_id` changes.
+
+Add `--context N` (0–50 lines on each side) for a `context` array in
+the same reply. Each row carries its command `id`, one-based `line`, full
+`text` and a `selected` flag. Only matches on this page are selected.
+The result joins overlapping ranges, keeps blank lines and stops at each
+command boundary. Paging still counts matching lines. The 256 KiB text
+budget covers both arrays. Reduce the page size or context on a size error.
+
+```powershell
+$report = & $ctl --pid 12345 find-command-output --pane 42 --context 2 'timed out' | ConvertFrom-Json
+if (!$report.ok) { throw $report.error }
+$report.result.context | Format-Table id, line, selected, text
+```
 
 To get the latest command’s output, pass its ID and the generation from the same
 listing. A generation of zero is valid.
@@ -451,6 +844,68 @@ if ($history.commands.Count -gt 0) {
     $reply.result.output
 }
 ```
+
+### Compare retained command output
+
+`compare-command-output` compares completed captures without running a command.
+Choose the pane, ID and connection generation from one `list-commands` reply.
+Generation zero is valid. Pick one reference from the following options.
+
+| Reference | Selection |
+| --- | --- |
+| `--previous` | Previous run of the exact same command in the same reported directory on this connection |
+| `--previous-success` | Most recent earlier run matching those conditions with exit code zero |
+| `--against-id ID` | Specific retained capture on the same pane and connection |
+| `--against-id ID --against-pane P --against-connection-generation N` | Specific retained capture from a separate listing, including a different host |
+
+For automatic selection, two missing directory reports match each other.
+The full command must be present, including its original case and whitespace.
+Both captures must have retained output. An empty capture is valid.
+
+```powershell
+$history = & $ctl --pid 12345 list-commands --pane 42 | ConvertFrom-Json
+if (!$history.ok) { throw $history.error }
+$latest = $history.result.commands[0]
+if (!$latest) { throw 'No retained commands' }
+& $ctl --pid 12345 compare-command-output --pane 42 --id $latest.id --connection-generation $history.result.connection_generation --previous-success --require-match
+```
+
+The JSON reply identifies `before` and `after` by pane, generation and command ID,
+with exit status, timing, line count and byte count. It excludes command lines
+and output text. `first_difference` is null or the first differing line number
+and reason. Use `--ignore-line-endings` to ignore line ending differences.
+`matches` requires both `output_matches` and `exit_codes_match`. Two missing
+exit codes compare equal and provide no evidence of success.
+
+With `--require-match`, a completed comparison exits 0 for a match or 2 for a
+difference. Without the flag, both results exit 0. An unavailable capture,
+changed generation or other error exits 1.
+
+Add `--save-comparison PATH` to keep both full outputs as a reopenable
+`.w11diff` file, including when `--require-match` reports a difference.
+The CLI requires a new path. The pipe accepts an absolute `save_comparison`
+path and returns `saved_comparison` after the file is published. Each side
+can contain up to 256 KiB. Larger captures still support direct comparison
+without an archive. Use `get-command --output-file` to save them separately.
+
+The file contains the original output text, which can be sensitive. Labels
+identify the pane, connection generation, capture ID and reported exit code.
+The file omits separate command, directory and host fields. Open it with
+`w11term --open-file-comparison run.w11diff` or recheck it offline
+with `w11term-cli check-file-comparison run.w11diff --require-match`.
+The offline check uses the saved `command_exit_codes` pair, never the labels.
+It reports `output_matches`, `exit_codes_match` and each side's `exit_code`.
+Two unknown statuses match each other. An unknown status differs from any
+known status. A status-only difference leaves `first_difference` null.
+`exit_codes_compared` is false with `--output-only` or when the pair is
+absent. In the latter case `exit_codes_match` is null.
+
+```json
+{"verb":"compare-command-output","pane":42,"connection_generation":2,"id":11,"against":{"kind":"previous-success"}}
+{"verb":"compare-command-output","pane":42,"connection_generation":2,"id":11,"against":{"kind":"capture","pane":7,"connection_generation":3,"id":5}}
+```
+
+### Wait for a completed command
 
 To wait for a new completion, read the cursor before triggering the command.
 `wait-command` returns the first completed capture after that cursor in the
@@ -516,6 +971,7 @@ Direct pipe clients use these JSON requests.
 ```json
 {"verb":"list-commands","pane":2}
 {"verb":"list-commands","pane":2,"status":"failed"}
+{"verb":"find-command-output","pane":2,"status":"failed","pattern":"timeout","limit":10,"context":2}
 {"verb":"get-command","pane":2,"id":5,"connection_generation":1}
 {"verb":"wait-command","pane":2,"after_id":5,"connection_generation":1,"timeout_seconds":60}
 {"verb":"wait-command","pane":2,"after_id":5,"connection_generation":1,"command":"make test"}
@@ -569,7 +1025,7 @@ The reply contains `window_id`, the new group's `tab_id`, its saved `name`,
 and a `members` array in saved order. Each member has `profile`, `pane_id`,
 and `tab_id`. A successful reply acknowledges the launch while connections
 may still be queued or in progress. Pass the group ID to
-`wait-ssh-group-ready` to wait for verified prompts. If the launch is
+`wait-ssh-group-ready` to wait for fresh prompts. If the launch is
 unacknowledged, check `list-ssh-groups` before retrying.
 
 `get-ssh-group-roster --window ID --tab ID` returns the current roster for
@@ -593,7 +1049,10 @@ button also depends on the current draft and review.
 The query leaves the group's selection and window focus in place.
 
 `wait-ssh-group-ready --window ID --tab ID [--pane ID ...] [--timeout SECONDS]`
-returns the roster once every selected recipient has a verified prompt.
+returns the roster once shell markers or a configured prompt pattern report a
+fresh prompt for every selected recipient. After a shell marker reports a
+command start, its pane waits for a matching explicit end and a fresh prompt,
+including after a display reset.
 With repeated `--pane` flags, it waits for those distinct panes in the
 group's roster scope even if the UI hides or unchecks them. A pane outside
 the scope, including one that leaves during the wait, returns an error.
@@ -611,11 +1070,11 @@ Each run summary has `run_id`, `label`, `kind` (`command` or `environment`),
 `running`, `succeeded`, `attention`, and `skipped`. Both commands can read a
 background tab or window without changing selection or keyboard focus.
 
-`submit-ssh-group-command --window ID --tab ID --pane ID [--pane ID ...] [--dry-run] [--canary PANE] [--parallel N] [--interval-ms MS] [--queue-expiry-ms MS] [--on-failure stop|continue] [--expect-output TEXT [--regex] [--match-case]] [--record-output PATH] [--] COMMAND`
+`submit-ssh-group-command --window ID --tab ID --pane ID [--pane ID ...] [--dry-run] [--canary PANE] [--parallel N] [--interval-ms MS] [--queue-expiry-ms MS] [--on-failure stop|continue] [--expect-output TEXT [--regex] [--match-case]] [--record-output PATH [--record-max-bytes BYTES]] [--] COMMAND`
 sends one shell line of up to 4,096 UTF-8 bytes to explicitly named panes.
 Pass the command as one quoted argument to preserve spaces. Use `--` before
 a command beginning with two hyphens. The panes must be distinct, belong
-to the group's current roster scope, and each have a fresh verified prompt.
+to the group's current roster scope, and each have a fresh prompt.
 The host filter and checkboxes in the group UI have no bearing on this
 explicit recipient list. If a recipient fails validation, the entire request
 is rejected before dispatch. If a prompt changes after validation, the
@@ -661,6 +1120,9 @@ Use `--dry-run` to validate the same request and return `window_id`,
 `tab_id`, and a `plan` containing the command, effective dispatch policy,
 and recipients in planned dispatch order. When a canary is configured
 for the run, it is first, followed by the other panes in argument order.
+`plan.command` preserves the original text. When it contains invisible
+characters or backslashes, `plan.command_preview` shows their escapes for
+human review.
 A preview creates no run, recording, or output alert and sends no bytes.
 The real submission revalidates the live roster and prompt state and
 opens any requested recording file.
@@ -680,11 +1142,21 @@ new file in an existing directory. If preparation fails, no command is sent.
 If the request expires or a recipient changes after the file is prepared,
 the file may contain only `[No command was sent]`.
 
+Use `--record-max-bytes BYTES` with `--record-output` to set the maximum file
+size, including the footer. The raw request field is `record_max_bytes` and
+requires `record_output`. The inclusive range is 4,096 to 268,435,456 bytes.
+All SSH group recording modes default to 268,435,456 bytes (256 MiB).
+
 Run replies include an optional `recording` object for CLI-started recordings.
 It has `path`, `state` (`opening`, `recording`, `saved`, or `failed`), and
 `error`, which is null unless the writer failed. The recorder starts before
-dispatch and writes through settlement. Stopping it from the GUI or closing
-or retiring the run ends capture early and marks that in the file footer.
+dispatch. At the size limit it stops writing output and flushes a notice, then
+waits for the run to settle or for the user to stop recording in the GUI. The
+file reserves room for the outcome footer. A saved recording that reached its
+limit includes `limit_reached: true`. An explicit stop, closing the group, or
+retiring the run ends the recording early and marks the footer. Manual GUI
+recordings also finish at settlement after reaching the limit. SSH commands
+and the live output view continue after the recording reaches the limit.
 
 `get-ssh-group-run --window ID --tab ID --run ID` takes the three IDs from
 the listing. An evicted run or closed tab or window returns a lookup error.
@@ -863,10 +1335,11 @@ IDs. A successful stream can include these records.
 
 Supplying a cursor requires complete retained output after that cursor.
 A missing interval, retired run, stream overrun, or timeout ends the stream
-with an error reply and exit code 1. The timeout defaults to 30 seconds
-and accepts 1 through 3600. Closing the pipe ends the subscription. A
-settled record describes the end of output tracking. Read the run result
-for recipient exit statuses.
+with an error reply and exit code 1. A dropped control connection before
+settlement also returns an error and exit code 1. If the program consuming
+stdout closes it early, the CLI ends that subscription successfully. The
+timeout defaults to 30 seconds and accepts 1 through 3600. Read the run
+result for recipient exit statuses after receiving the settled record.
 
 ```powershell
 w11term-cli --pid 12345 list-ssh-groups
@@ -884,6 +1357,7 @@ w11term-cli --pid 12345 submit-ssh-group-command --window 1 --tab 9 --pane 17 --
 w11term-cli --pid 12345 submit-ssh-group-command --window 1 --tab 9 --pane 17 --pane 19 --on-failure stop -- "check-service"
 w11term-cli --pid 12345 submit-ssh-group-command --window 1 --tab 9 --pane 17 --pane 19 --expect-output '^READY$' --regex --match-case -- "check-service"
 w11term-cli --pid 12345 submit-ssh-group-command --window 1 --tab 9 --pane 17 --pane 19 --record-output "service check.txt" -- "check-service"
+w11term-cli --pid 12345 submit-ssh-group-command --window 1 --tab 9 --pane 17 --record-output "bounded service check.txt" --record-max-bytes 1048576 -- "check-service"
 w11term-cli --pid 12345 get-ssh-group-run --window 1 --tab 9 --run 3
 w11term-cli --pid 12345 ssh-group-queue --window 1 --tab 9 --run 3 pause
 w11term-cli --pid 12345 ssh-group-queue --window 1 --tab 9 --run 3 approve-canary --pane 17
@@ -919,6 +1393,7 @@ Direct pipe clients use these JSON requests.
 {"verb":"submit-ssh-group-command","window_id":1,"tab_id":9,"pane_ids":[17,19],"stop_on_failure":true,"command":"check-service"}
 {"verb":"submit-ssh-group-command","window_id":1,"tab_id":9,"pane_ids":[17,19],"command":"check-service","expect_output":{"query":"^READY$","regex":true,"match_case":true}}
 {"verb":"submit-ssh-group-command","window_id":1,"tab_id":9,"pane_ids":[17,19],"command":"check-service","record_output":"C:\\Reports\\service check.txt"}
+{"verb":"submit-ssh-group-command","window_id":1,"tab_id":9,"pane_ids":[17,19],"command":"check-service","record_output":"C:\\Reports\\bounded service check.txt","record_max_bytes":1048576}
 {"verb":"get-ssh-group-run","window_id":1,"tab_id":9,"run_id":3}
 {"verb":"ssh-group-queue","window_id":1,"tab_id":9,"run_id":3,"action":"pause"}
 {"verb":"ssh-group-queue","window_id":1,"tab_id":9,"run_id":3,"action":{"approve_canary":{"pane_id":17}}}
@@ -939,7 +1414,21 @@ Direct pipe clients use these JSON requests.
 
 `find-text` searches each selected pane’s retained scrollback and visible screen once. Use `--pane ID` for one pane or `--all-panes` for every pane in the process, across all its windows. The default is a case-insensitive Unicode literal. Use `--regex` for Rust regex syntax and `--match-case` to select case-sensitive matching. Both modes join soft wraps and stop at hard line breaks. Patterns can be up to 4,096 UTF-8 bytes. Use `--` before a pattern beginning with two hyphens. An alternate-screen pane searches its current screen.
 
+Add `--whole-word` (JSON `"whole_word": true`) to exclude matches next to a Unicode word character. For example, `error` matches `error: denied` and skips `errors` and `error_count`. This works with literal text, regular expressions and `--match-case`. Counts and occurrence numbers include only the matches that pass the filter.
+
 The JSON `panes` array is sorted by pane ID. Each row includes `pane`, `tab_id`, `window_id`, `count`, `truncated`, and `first`. A match includes a plain-text `excerpt`, a stable buffer `row` and a zero-based cell `column`. An empty result has a count of zero and `first: null`. A count of 10,000 with `truncated: true` means there are additional matches. The coordinates describe the buffer at search time and can go stale after output, resize or reconnection.
+
+Use `--occurrence N` (JSON `occurrence`, 1 through 10,000) to request a specific match in each pane. By default, matches are numbered from the oldest retained text toward the bottom of the screen. The same scan returns `first`, `count` and an additional `occurrence` object with `number`, `row`, `column`, `excerpt` and `match`. The `match` field preserves the original spelling and omits the surrounding context. It is null if the match itself exceeds the 16 KiB preview limit. If a pane has fewer than N matches, `occurrence` is null. Without the option the original response shape is unchanged.
+
+Use `--newest-first` (JSON `newest_first: true`) to count backwards from the bottom of each pane. The last match on the last matching line is number 1. This applies to `first`, `--occurrence` and pages, even when the oldest 10,000 hits would otherwise hide newer ones. The pane order stays the same. Each result row includes `newest_first: true` in this mode. On a growing log, new hits can shift the offset between requests.
+
+For a list of matches from one pane, use `--limit N` (1 through 64) and optionally `--offset M` (0 through 9,999, default 0). The corresponding JSON fields are `limit` and `offset`. The offset skips that many matches. Each entry in `matches` has the same fields as `occurrence` and keeps its one-based number in the full search. The original `first` and `count` still describe the whole search.
+
+Use `next_offset` for the next request. It is null at the end of the retained results, including at the 10,000-match cap. Check `truncated` and, for regexes, `incomplete` to see whether any results were omitted. A page and its count come from one scan. New output, resizing or lost history can change numbering between requests. Paging requires `--pane` and cannot be combined with `--occurrence`.
+
+For one pane, add `--context N` (JSON `context`, 0 through 50) to include up to N complete logical lines before and after the first hit, the requested occurrence, or each hit on the requested page. Zero returns only the matching lines. The worker reads this text from the same buffer as the search. Without this option, replies omit `context`.
+
+The pane’s `context` array follows screen order even with `--newest-first`. Overlapping ranges share lines. Each item contains the stable physical `row` and `last_row` (inclusive), plain `text` with soft wraps joined and concealed text masked, and `occurrences` listing the requested one-based hits that start on this line. A neighboring line can have an empty list. A missing occurrence or empty page returns an empty array. Context text is limited to 256 KiB across the request. If it or the encoded 2 MiB reply limit is exceeded, reduce `--context` or `--limit`.
 
 Successful regex rows also include `incomplete`. It is true when the scan skipped a logical line larger than 64 KiB. An invalid pattern fails the entire request before any panes are searched.
 
@@ -990,19 +1479,24 @@ $screen = (& $ctl --pid 12345 get-text --pane $pane | ConvertFrom-Json).result
 
 `resize` accepts the launch grid ranges. In a visible split it adjusts available dividers to reach the requested cell grid. Unzoom the focused pane before resizing it. A dimension fixed by the tab bounds, or a grid that leaves too little space for a sibling, produces a geometry error. The command keeps keyboard focus on its current pane.
 
+Fullscreen and drop-down mode fix the outer window size. Exit that mode before resizing a visible single pane or using `open --activate` with an explicit grid. Split dividers and background panes remain available.
+
 For a single pane it resizes an active pane's window or a
 background pane's PTY without selecting the pane or activating the window. Changes
 to the active grid require leaving fullscreen first. A grid that cannot fit the
 current display/window constraints fails clearly; geometry may
-already have changed. The next user tab activation uses the shared window's grid.
+already have changed. A resize applies to that pane. Switching to a different
+profile can still restore its saved placement when tab restoration is enabled.
 For a visible pane, success means the measured viewport and terminal grid both
 match the request. For a background pane, success means its terminal model
 accepted the new grid. A remote TUI can redraw afterward.
 
 `open` creates an independent tab in the existing process from a saved profile.
 Without `--activate`, the current tab stays selected. `--activate` selects the new
-tab inside the app; it does not request OS keyboard focus. Omitted dimensions use
-the current window grid. Replies return `pane`, `cols`, `rows`, and `active`. New
+tab inside the app without requesting OS keyboard focus. Omitted dimensions use
+the current window grid for the initial PTY. Activation can then restore a saved
+profile size unless you specify `--cols` or `--rows`. Replies return `pane`,
+`cols`, `rows`, and `active`. New
 tabs may still be connecting or awaiting a native trust/authentication prompt;
 scripts can inspect `list`. No command starts a new GUI process.
 
@@ -1031,6 +1525,29 @@ timeout, which defaults to 30 seconds and accepts 1–3600 seconds. Use
 
 The same pipe request is
 `{"verb":"wait-ssh-connected","pane":2,"after_generation":1,"timeout_seconds":60}`.
+
+`wait-ssh-disconnected --pane ID --connection-generation N [--timeout SECONDS]`
+waits for a specific live SSH connection to end. Pass the generation from
+`wait-ssh-connected` for the same pane. This works during automatic retries
+and does not require enabling inbox notifications. It never initiates a disconnect.
+
+```powershell
+$login = (& $ctl --pid 12345 wait-ssh-connected --pane 2 | ConvertFrom-Json).result
+$generation = $login.connection_generation
+& $ctl --pid 12345 wait-ssh-disconnected --pane 2 --connection-generation $generation --timeout 600
+& $ctl --pid 12345 wait-ssh-connected --pane 2 --after-generation $generation --timeout 60
+```
+
+The pipe request is
+`{"verb":"wait-ssh-disconnected","pane":2,"connection_generation":1,"timeout_seconds":600}`.
+The reply identifies the original `pane` and `connection_generation`, plus
+the current `ssh_connection` and `current_connection_generation`. The latter
+is `null` while offline. If a newer generation has already connected, the
+wait returns immediately with that generation and the connected phase.
+The generation is a boundary, not proof that every lower number was used.
+A generation beyond the last successful login, a closed pane or a non-SSH
+pane returns an error. The timeout defaults to 30 seconds and accepts
+1–3600 seconds. Use `wait-pane-exit` when you need a settled exit token.
 
 `events` returns `{"pane":1,"journal":{"events":[...],"next":42,"oldest":1,"lost":false},"restart_token":null}`.
 Each event has `sequence`, Unix `timestamp_ms`, `kind`, and JSON `data`. Use the
@@ -1062,6 +1579,12 @@ a slot in a group launch. Failed includes a short
 `reason`. The journal adds an `ssh-connection` event on each phase change
 with the same data shape. The connection snapshot and restart token describe
 the pane at reply time, including when recorded transitions have aged out.
+
+With **Notify on SSH disconnect** enabled for that pane, the first
+`ssh-connection` event leaving an established connection also has
+`"alert":"disconnected"`. Retries do not repeat it. The next successful
+connection has `"alert":"restored"` if the watch stayed on. Closing a pane
+disarms the watch. These optional fields belong to journal events only.
 
 The `reconnecting` journal event records the scheduled wait's `attempt`,
 `delay_seconds`, `retry_remaining_seconds`, and `will_retry`. The two time
@@ -1127,6 +1650,21 @@ With **Notify for long commands** on, the same event also includes integer
 `duration_ms` for commands that ran for at least 10 seconds. If the one-shot
 watch is also armed, that completion produces a single event.
 
+A one-shot **Panes → Output notifications** watch adds `pane-output` with
+`{"connection":1}` on the next nonempty chunk, or `pane-quiet` with
+`{"connection":1,"seconds":10}` after the selected interval without terminal
+bytes. The connection number identifies the source generation. Neither event
+contains terminal text. Cancellation and disconnect discard a pending watch.
+
+The program input and completion choices in **Output notifications** emit one
+`pane-program` event, for example `{"connection":1,"status":"needs-approval"}`.
+Input requests use `needs-approval`, `needs-answer`, `needs-sign-in` or `waiting`.
+Completion uses `done` or `error`. These reflect the pane's OSC 7501 status.
+The event omits application names, titles and messages.
+
+The bell in **Find** records one `pane-match` event with `{"connection":1}`
+when a completed line matches. The event omits the query and terminal text.
+
 When an SFTP drawer transfer or batch ends, the originating pane records one
 `sftp-transfer` event. The data includes `transfer_id`, `outcome`, the
 `message` describing the result, and a `background` flag. Results with `background: true` also appear
@@ -1184,18 +1722,20 @@ $started.forward.local_address
 
 `start-local-forward` opens a Windows IPv4 loopback listener for the current SSH connection and forwards its clients to the given IPv4 loopback port on the SSH host. Omit `--local-port` to let Windows assign a port, or pass a port from 1 through 65535. The reply includes `pane`, `connection_generation`, and `forward`. The `forward` object contains `id`, `name`, `local_port`, `remote_port`, `local_address`, `remote_address`, `stopping`, `active_clients`, and `last_error`. The `name` field holds the optional name of the matching saved port pair.
 
-`list-local-forwards` returns the active listeners in `forwards`, together with `pane`, `connection_generation`, and any `automatic_errors` for that generation. Each automatic error identifies the local and remote ports and why the listener could not start. An open listener can report an SSH channel error from a forwarded client in `last_error`.
+`list-local-forwards` returns the active listeners owned by the requested pane in `forwards`, together with `pane`, `connection_generation`, and any `automatic_errors` for that generation. Each automatic error identifies the local and remote ports and why the listener could not start. An open listener can report an SSH channel error from a forwarded client in `last_error`.
 
 Use `wait-local-forward --pane ID --local-port PORT [--connection-generation N] [--timeout SECONDS]` after `wait-ssh-connected` when a script needs a saved listener to be ready. The wait returns the same `forward` object as a successful start once the Windows listener is accepting connections. A known automatic-start error for that port ends the wait with its reason. The wait stays on the initial authenticated connection, including when you omit `--connection-generation`. Disconnecting or closing that pane ends the wait. The timeout defaults to 30 seconds and accepts 1–3600 seconds.
 
 Use `--name NAME` with `start-local-forward` or `wait-local-forward` to select a saved port pair from the pane's launch profile. Names are case-sensitive, and the command reports an ambiguity if two different pairs share a name. Starting a saved pair returns its existing listener when it is already running. Waiting matches both ports of the saved pair.
+
+Panes with matching automatic port pairs and verified SSH routes share one listener. Moving its owner to another window preserves the listener and its clients. If the owner closes or disconnects, another matching pane can bind the port after the old listener releases it. A shared `wait-local-forward` or named `start-local-forward` reply identifies the actual owner in `pane` and `connection_generation`. The generation supplied in the request still belongs to the requesting pane.
 
 ```powershell
 $ready = (& $ctl --pid 12345 wait-local-forward --pane 2 --name 'Dev dashboard' --connection-generation $connection.connection_generation | ConvertFrom-Json).result
 $ready.forward.local_address
 ```
 
-`stop-local-forward` waits for the listener and its clients to close, then returns `pane`, `connection_generation`, `forward_id`, and `stopped: true`. Use `--connection-generation` to reject a connection that has changed since the script last inspected it. A forward ID belongs to the pane and connection that started it. Stopping an automatic listener lasts for the current connection.
+`stop-local-forward` waits for the listener and its clients to close, then returns `pane`, `connection_generation`, `forward_id`, and `stopped: true`. For a shared forward, pass the owner pane, owner generation, and forward ID from the ready reply. An explicit stop suppresses automatic takeover by connections that were already authenticated. You can start the saved forward again manually, or let a newly authenticated SSH connection start it.
 
 Send the same commands as JSON objects over the pipe. In a numeric start request, omit `local_port` to assign an available Windows port. Omit `connection_generation` to use the pane's current authenticated connection.
 
@@ -1353,6 +1893,65 @@ Direct pipe clients send
 `{"verb":"cancel-sftp-transfer","transfer_id":"7:2:11"}`. To wait, send
 `{"verb":"wait-sftp-transfer","transfer_id":"7:2:11","timeout_seconds":30}`.
 
+### Capture one file across an SSH group
+
+Use `list-ssh-groups` to find a window and group tab, then `get-ssh-group-roster` to review the selection. Capture the same absolute file path on 2–64 checked, shown SSH hosts.
+
+```powershell
+w11term-cli --pid 12345 ssh-group-file-snapshot --window 1 --tab 9 --path /opt/app --timeout 60 --output-file .\snapshot.json
+w11term-cli check-ssh-group-files .\snapshot.json --local-file .\build\app --require-address ops@east:22
+```
+
+The capture pins the pane senders and SSH connection generations together, without activating the tab, editing the group, or sending shell input. It streams up to 64 MiB per host over SFTP with four reads at a time. A missing, oversized, disconnected or replaced file source appears as `unavailable`. The group timeout is 1–3600 seconds, default 600, with a separate 600-second limit per read. A group timeout fails the request and cancels pending reads.
+
+Without `--output-file`, `result.snapshot` contains the same SHA-256 report as **Save full report as JSON**. With a new file path the reply identifies `result.snapshot_path`. A successful capture can contain differing versions and unavailable hosts. Use `check-ssh-group-files` for a pass or fail decision. The report includes host identities, the remote path and digests. Keep it private.
+
+Direct pipe clients send `{"verb":"ssh-group-file-snapshot","window_id":1,"tab_id":9,"path":"/opt/app"}`. Optional fields are `timeout_seconds`, an absolute local `output_file`, and `expected_addresses`. Supply the last field as an array of unique `user@host:port` strings to require an exact roster match before SFTP starts.
+
+### Check a live file across an SSH group
+
+`check-live-ssh-group-files` collects the snapshot through the control pipe and checks it in memory. Provide `--local-file PATH` to hash a Windows build once before capture, or `--expected-sha256 HEX` to supply its digest. Without an explicit expectation or baseline, every selected host must have the same file.
+
+```powershell
+w11term-cli --pid 12345 check-live-ssh-group-files --window 1 --tab 9 --path /opt/app --local-file .\build\app --require-address ops@east:22 --require-address ops@west:22
+```
+
+`--require-address` checks coverage after capture. Each specified address must be present. The check includes all checked, shown hosts, including additional hosts. The timeout and transfer limits match `ssh-group-file-snapshot`.
+
+Add `--exact-roster` to the example above to allow only East and West. List 2 to 64 distinct `--require-address` values, including each SSH username and port. The GUI checks the selected, visible panes before starting SFTP. A missing host, an extra host or two panes for the same address stops the check with exit 1. Changing the pane order is fine. The CLI checks the returned addresses again. A verdict records `exact_roster` and `required_addresses` when this option is enabled.
+
+The same option works offline with `check-ssh-group-files`. A roster mismatch leaves the verdict file unwritten. If you also give `--baseline`, the saved roster must match the address list too.
+
+The CLI writes a JSON verdict to stdout or a new `--output-file PATH`. A successful check exits 0. A confirmed difference exits 2 even if coverage is incomplete. Incomplete evidence without a confirmed difference exits 1, as do invalid options and capture errors. Check `complete`, `missing_addresses` and the per-host results before treating a failed rollout as fully inventoried. A saved verdict is separate from a snapshot that can be checked again.
+
+### Wait for a rollout
+
+`check-live-ssh-group-files` runs once by default. Use `--attempts` to wait for a known build on a fixed set of hosts.
+
+```powershell
+w11term-cli --pid 12345 check-live-ssh-group-files --window 1 --tab 9 --path /opt/app --local-file .\build\app --exact-roster --require-address ops@east:22 --require-address ops@west:22 --attempts 6 --interval 10
+```
+
+This makes up to six checks, waiting ten seconds after each unsuccessful check. The local build is hashed once. Alternatively, use `--expected-sha256` with the exact roster or a `--baseline` that contains a readable file for every host. The checker resolves the GUI process once and checks the SSH address list before each round. A changed roster, malformed reply, timeout or control error stops the command with exit 1.
+
+The limit is 20 attempts. The interval defaults to five seconds and accepts 1 to 300 seconds. Each round has its own `--timeout` and reads the file again on every host, up to 64 MiB per host per round. A file difference or incomplete reading allows another round. The first complete match ends the wait.
+
+With multiple attempts the final verdict includes `attempt_limit`, `interval_seconds` and an `attempts` array with each round's completion time, status, completeness and number of versions. Host details and the exit code describe the last round. Only the final verdict is written to `--output-file`.
+
+### Check files against a per-host baseline
+
+Use `--baseline` with a trusted snapshot when hosts have different configurations. For example, capture a known-good configuration, then check it against the running group or another snapshot.
+
+```powershell
+w11term-cli --pid 12345 ssh-group-file-snapshot --window 1 --tab 9 --path /etc/app.conf --output-file .\before.json
+w11term-cli --pid 12345 check-live-ssh-group-files --window 1 --tab 9 --path /etc/app.conf --baseline .\before.json
+w11term-cli check-ssh-group-files .\after.json --baseline .\before.json
+```
+
+The baseline must be a full report for the same remote path with exactly one entry per address and the same addresses on both sides. Both checks pair by address, ignoring pane IDs and order. The live check validates the saved file and path locally and the checked, shown group before SFTP reads. It checks the addresses again when the snapshot arrives.
+
+The baseline replaces the single expected digest and host agreement criteria. It uses the latest recorded size and SHA-256 for each host. The verdict includes `baseline_completed_at` and each host’s `baseline_bytes`, `baseline_sha256` and `change_since_baseline`. The possible changes are `unchanged`, `changed`, `lost`, `recovered` and `unavailable`. An unreadable file on either side makes coverage incomplete. The usual exit codes apply, including exit 2 for a confirmed difference even when another pair is incomplete.
+
 ### Check a saved SFTP folder comparison
 
 Export a folder comparison with **Save comparison as JSON…** in Files or capture one with [`compare-sftp-folders`](#capture-a-live-sftp-folder-comparison). Run a check against that file from Windows PowerShell or another shell. The command reads the captured report offline.
@@ -1398,6 +1997,8 @@ w11term-cli check-sftp-folder-comparison .\comparison.json --require-matching-sh
 The capture reads each inventory on its original authenticated SFTP connection and leaves the terminal focus alone. Pass `--reference-connection-generation` or `--current-connection-generation` to require an exact generation from `inspect`. Otherwise the command captures both generations when it starts.
 
 Repeat `--verify-sha256` for exact relative paths with `/` separators. Each must be a regular file on both sides and fit the 32 MiB per-file limit. The report records both digests even if they differ. Missing files, changed metadata during verification, incomplete scans, and connection failures abort the capture. Both remote scans and all hash reads share the `--timeout` budget of 1 to 3600 seconds, which defaults to 600.
+
+Folder comparisons, reference saves, and deployment checks use the control pipe's wait capacity. Closing the client connection requests cancellation of any remote scans or hash reads still in progress.
 
 The command saves a new version 1 folder comparison JSON file and returns `result.report_path`, the two captured sources and generations, and the number of digest checks. Open the file with **Open saved folder comparison…** or evaluate it with the offline checker. Direct pipe clients use `"verb":"compare-sftp-folders"` with `reference` and `current` objects containing `pane`, `path`, and optional `connection_generation`. Pass the absolute Windows path as `output_file`, the relative paths as `sha256_paths`, and the optional deadline as `timeout_seconds`.
 
@@ -1469,6 +2070,8 @@ w11term-cli --pid 12345 check-sftp-deployments --settings .\rollout-settings.jso
 ```
 
 The versioned JSON file resolves relative baseline, policy, and earlier evidence paths from its own directory. The writer uses relative paths for inputs under that directory and keeps other inputs absolute. Use the SSH group review's **Deployment settings** menu to load or save the same format. Loading fills the review for the currently selected hosts. Choose **Run deployment check** to start.
+
+Files referenced by loaded settings must be regular files on a local Windows drive, with no symbolic links or junctions in their paths. Use the review's file pickers to replace individual inputs, or pass the baseline and policy explicitly at the command line. Offline verification, packaging, and live checks apply the same rule to settings references.
 
 Select an earlier ZIP before **Save settings…**, or pass `--compare-with EARLIER_ZIP` to `save-sftp-deployment-settings`. Saving verifies the archive and records its SHA-256 in version 3 settings. The roster and CLI verify that SHA-256 against the same open ZIP they use for comparison before scanning any hosts. If the archive was replaced, restore the original bytes or explicitly choose the new archive and save new settings.
 
@@ -1759,6 +2362,8 @@ While the Windows rollout result is open, **Review rollback** lists the bundle p
 
 Choose **Save rollout receipt** in the Windows result to keep a JSON file you can use after closing the editor. The receipt includes the local catalog and bundle paths and the profile names and approval metadata. For a CLI rollout, save the JSON reply from the successful apply for the same purpose.
 
+The Windows editor and CLI authenticate the receipt against the w11term data directory and Windows account that created it. Use that directory and account when reopening the receipt for a new rollback review. Older receipts without authentication and receipts from another data directory or account remain readable as JSON. To restore prior approvals from those receipts, select each original dotfile bundle and its affected profiles, then review and apply a new rollout.
+
 To reopen either receipt in Windows, go to **Settings → Edit profile → SSH dotfiles → Review rollout receipt**. Choose a receipt for the profile catalog the window uses. Review the previous paths, pins, and bundle status, then choose **Apply reviewed rollback** to restore the listed approvals.
 
 `rollback-dotfiles-profiles` accepts either receipt and previews the previous bundle paths and pins for the profiles that rollout changed. It uses the catalog recorded in the reply and rejects the whole batch if any of those approvals have since changed. The preview reports whether each previous bundle is available and whether it matches its saved pin. Rollback restores the prior approvals even if a previous bundle is missing. Login sync checks the restored approval and bundle when a new SSH session opens.
@@ -1976,6 +2581,8 @@ Set **Candidate build requirement** before opening the review to require verifie
 
 From the rollout result, choose **Review tool rollback** to see the manifest paths, pin policies, and file status for each profile. **Apply reviewed tool rollback** restores the previous approvals together. Choose **Save tool rollout receipt** to keep a receipt for later, then reopen it from **Open tool rollout receipt** in the audit. The Windows audit and CLI use the same receipt format. The audit opens receipts for its current profile catalog.
 
+Use the w11term data directory and Windows account that created the receipt to authenticate it and start a new rollback review. Older receipts without authentication and receipts from another data directory or account remain readable as JSON. To restore prior approvals from those receipts, select each original manifest and its affected profiles, then review and apply a new rollout.
+
 ```powershell
 $rollout = @('rollout-tool-profiles', '--candidate', '.\Fleet revision.json', '--profile', 'East', '--profile', 'West')
 $preview = & $ctl @rollout | ConvertFrom-Json
@@ -2030,6 +2637,9 @@ Expanding **CPU** or **Memory** also collects process details. Each ranking show
 In **Disk**, select a mount to scan its allocated space and rank the immediate directories by size. Select a directory to drill down one level, use **Up** to return to its parent, or choose **Mounts** to switch filesystems. Scans use Bash, GNU coreutils, and `findmnt` on the host. They use the SSH account's read access, stay on the selected filesystem, and run only on request. **Stop disk scan** cancels the request. When a time, output, or access limit interrupts the scan, completed directory results remain visible with a **Partial disk scan** label.
 
 ### Open SSH diagnostics
+
+You can also drop a `.w11diff` onto **Diagnostics overview** or use
+**Open saved diagnostic…** to [review a file or pane comparison](#compare-pane-text).
 
 **Recent files** in **Diagnostics overview** remembers the last 12 Linux triage reports, folded CPU profiles, packet captures, or syscall trace sets opened or saved in the Windows app. The list survives app restarts. Use the file actions menu to **Pin** up to 12 entries in a separate section. **Unpin** moves an entry back to recent files. **Copy path** copies the full Windows path. For split syscall traces, **Copy paths** copies one path per line in the original selection order, and reopening loads the same set. Packet captures reopen in the capture panel, where you can choose **Open in Wireshark**. **Forget** removes the entry from the list and leaves the artifact on disk.
 
@@ -2110,7 +2720,7 @@ To capture the same report from a connected Linux pane, run `w11term-cli ssh-pro
 
 The direct request uses `verb: "ssh-process-memory-snapshot"` with `pane`, `connection_generation`, `process_pid`, `process_start_ticks`, and an optional absolute `output_file`. The reply identifies the pane and connection generation. It includes `report` when no destination is supplied, or `report_path` when it writes a new file. The capture refuses an existing destination.
 
-Use `w11term-cli ssh-process-memory-record` with the same arguments plus `--seconds N` for a history. The direct request uses `verb: "ssh-process-memory-record"` and adds `seconds`. Durations are multiples of five from 5 through 115 seconds. The recording starts immediately and includes a slot at the requested end time. A slot that passes its five-second deadline is saved as `null`. A failed probe or changed SSH connection aborts the recording before publication. Only one timed Health recording can run per SSH transport. The reply uses the same fields as the snapshot and reserves a new file when `output_file` is supplied.
+Use `w11term-cli ssh-process-memory-record` with the same arguments plus `--seconds N` for a history. The direct request uses `verb: "ssh-process-memory-record"` and adds `seconds`. Durations are multiples of five from 5 through 115 seconds. The recording starts immediately and includes a slot at the requested end time. A slot that passes its five-second deadline is saved as `null`. If the process disappears or its PID is reused after a reading, earlier samples are saved and the remaining slots are empty. The report and CLI reply include `termination` with the zero-based `sample_index` and `reason`. Other probe failures and changes to the SSH connection abort the recording before publication. Only one timed Health recording can run per SSH transport. The reply reserves a new file when `output_file` is supplied.
 
 Run `w11term-cli summarize-ssh-process-memory-history FILE [--format json|markdown] [--output-file PATH]` offline. The summary reports the first, peak, and last measured values with scheduled offsets and counts of available readings. Group memory and swap are summarized separately for each exact cgroup path. JSON preserves the offsets in the capture, and Markdown displays the sample times in the viewing machine’s Windows time zone.
 
@@ -2165,6 +2775,10 @@ Use `--at-time TIME` with either command to open the earliest captured timestamp
 Send the time as the optional `at_time` string on a direct control request. Specify one snapshot and choose between `line` and `at_time`. A successful timed open returns the resolved original `line` and its `timestamp` in RFC 3339 with the Windows client's offset at that instant.
 
 For a reopenable SSH log comparison saved as one `.w11log` file, use `open-diagnostic --window ID --kind health-log-comparison --file PATH` or launch `w11term --open-health-log-comparison PATH`. The control reply reports `comparison: true`. The file includes both original snapshots in the saved Before and After order.
+
+To open a source directly, launch `w11term --open-health-log-comparison pair.w11log --side after --line 42`. Choose `before` or `after` from the saved order. Use the original line number returned by `search-ssh-log`, substitute `--at-time TIME` for a timestamp, or omit both to browse the complete source. **Return to SSH log comparison** restores the pair. Recent diagnostics keeps the archive path.
+
+In an existing window, use `w11term-cli open-diagnostic --window ID --kind health-log-comparison --file pair.w11log --side after --line 42`. A successful reply includes `side` and, for a targeted entry, the resolved original `line`. With `--at-time TIME` the reply also includes the resolved `timestamp` with the Windows client's UTC offset at that instant. Pass an explicit offset to select a repeated local hour.
 
 For a Linux triage comparison bundle, use `open-diagnostic --window ID --kind triage-comparison-bundle --file PATH` or launch `w11term --open-triage-comparison PATH`. The control reply reports `comparison: true`.
 
@@ -2250,11 +2864,13 @@ The direct request uses `verb: "compare-ssh-service-runs"`, `pane`, `unit`, `bef
 
 Run `w11term-cli ssh-health-log --pane ID --output-file PATH` against an already connected Linux SSH pane. It reads through a separate SSH channel and leaves focus and the sidebar alone. Use `--connection-generation N` to pin the request to the authenticated connection from `wait-ssh-connected`. The command writes a new UTF-8 snapshot atomically and returns `pane`, `connection_generation`, `endpoint`, `source`, and `snapshot_path`. Existing files are protected.
 
+A recent SSH journal or Docker container snapshot retains up to 256 KiB from the newest lines within a 16 MiB transfer limit. The saved header records omissions so searches and comparisons can account for the reduced coverage. When lines were omitted, the reply also includes `dropped_lines` for earlier lines and `some_lines_shortened` for omissions at the end. A failed or interrupted command still returns an error.
+
 The default source is the system journal. Use `--kernel` for kernel records, `--service UNIT` for a specific systemd service, `--timer UNIT` for a concrete systemd timer, or `--container FULL_ID` for Docker. All journal sources accept `--boot BOOT_ID` and `--severity all|notice|warning|error|critical`. Supply the 32-digit hexadecimal ID from the journal or the hyphenated `boot_id` from an SSH Health capture. The snapshot records the ID in hexadecimal without hyphens.
 
 Add `--invocation ID` to `--service UNIT` to capture one systemd service run. Use the nonzero 32-digit hexadecimal invocation ID from SSH Health service details. Boot, severity, and time or command ranges also apply to an invocation capture. The saved snapshot and its receipt identify the unit and invocation.
 
-The default query asks for the latest 200 entries with a 256 KiB output limit. Supply both `--from` and `--before` for an inclusive start and exclusive end. A range has a 30-second deadline and a 128 MiB output limit. Plain dates and times use the Windows client's time zone. Include an offset for an hour that occurs twice. Recognized log timestamps and both range bounds carry the offset Windows applied at each instant. Use `--original-timestamps` to keep the server's log entry timestamps.
+The default query asks for the latest 200 entries. Supply both `--from` and `--before` for an inclusive start and exclusive end. A range has a 30-second deadline and a 128 MiB output limit. Plain dates and times use the Windows client's time zone. Include an offset for an hour that occurs twice. Recognized log timestamps and both range bounds carry the offset Windows applied at each instant. Use `--original-timestamps` to keep the server's log entry timestamps.
 
 Use `--last DURATION` for an elapsed window such as `30s`, `15m`, `2h`, or `1d`. Days are 24 elapsed hours. Use `--today` to start at the beginning of the Windows client's local calendar day. Both options include the current second and save the resolved range in the snapshot. Choose one range option per capture.
 
@@ -2274,9 +2890,51 @@ w11term-cli ssh-health-log --pane 4 --connection-generation 2 --command-id 37 --
 
 The direct request uses `verb: "ssh-health-log"` with `pane`, optional `connection_generation`, an absolute `output_file`, and `options`. The `options.source` object has a `kind` of `journal`, `kernel`, `service`, `timer`, or `container`. The `service` and `timer` sources require `unit`. A service also accepts optional `invocation`. The `container` source requires `id`. All journal sources accept optional `boot` and `severity`. The optional `options.range` object takes absolute Unix seconds in `from` and `before`. The CLI resolves `--last` and `--today` into this same object. To use a command, pass `command_id` and `connection_generation` on the request and omit `options.range`. The optional `options.original_timestamps` defaults to false.
 
+#### Wait for a new SSH log line
+
+`w11term-cli wait-for-ssh-log --pane ID [--connection-generation N] [--journal | --kernel | --service UNIT | --timer UNIT | --container FULL_ID] [--severity LEVEL] [--invocation ID] [--regex] [--match-case] [--original-timestamps] [--timeout SECONDS] [--output-file PATH] [--] PATTERN`
+
+Use this for a new event on an already connected SSH pane. The request opens a separate tool channel with zero initial history. It never types into the terminal. Use `ssh-health-log` to check for an event that may already have happened. A wait can only observe events after the remote follow command starts.
+
+```powershell
+$hit = w11term-cli wait-for-ssh-log --pane 4 --service worker.service --regex --timeout 90 --output-file job.txt 'started job [0-9]+' | ConvertFrom-Json
+if (!$hit.ok) { throw $hit.error }
+$hit.result.line
+w11term --open-health-log $hit.result.snapshot_path --line $hit.result.line_number
+```
+
+With `--output-file`, the snapshot ends at the first matching entry, even when more lines arrived in the same packet. It includes preceding lines received during the wait, up to 2,000 lines and 256 KiB in total. It uses the regular SSH log snapshot format for offline search, comparison and bookmarks. Choose a new file in an existing directory. A timeout creates no snapshot. Direct pipe requests use an absolute `output_file`. The reply adds `snapshot_path`, `dropped_lines` and `some_lines_shortened`.
+
+The default source is the system journal. Journal sources accept the severity levels used by `ssh-health-log`. Only a service accepts an invocation ID. Boot IDs, completed commands and historical time ranges are excluded. For a container use its full ID. Timestamped Docker standard error counts as log output. The pattern stays on Windows. Search uses Windows local timestamps and case-insensitive literal matching by default. It skips entries shortened at the 16 KiB live line limit.
+
+The pipe verb is `wait-for-ssh-log`. Supply `pane`, `source` (as in `ssh-health-log`) and `pattern`. Optional fields are `connection_generation`, `regex`, `match_case`, `original_timestamps` and `timeout_seconds` (1–3600, default 30). The reply includes the pane, connection generation, source, timestamp preference, first matching `line`, one-based `line_number` since this wait started and zero-based `match_start_byte` in that UTF-8 line. Timeout, stream failure and a changed connection return an error.
+
 #### Search a saved SSH log
 
-`w11term-cli search-ssh-log SNAPSHOT [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--after-line N] [--limit N] [--context N] [--] TEXT` reads one saved SSH log offline, including snapshots from the SFTP full-log viewer. It searches the same text as the viewer, using case-insensitive literal matching and the Windows client's local time zone by default. Use `--original-timestamps` to search the timestamps as saved in the file. Use `--` before search text that starts with `--`.
+`w11term-cli search-ssh-log FILE [--side before|after] [--exact-message [--group-regex PATTERN | --clear-grouping]] [--regex] [--match-case] [--original-timestamps] [--from TIME] [--before TIME] [--after-line N] [--limit N] [--context N] [--] TEXT` reads one saved SSH log offline, including Compose snapshots and snapshots from the SFTP full-log viewer. It searches the same text as the viewer, using case-insensitive literal matching and the Windows client's local time zone by default. Use `--original-timestamps` to search the timestamps as saved in the file. Use `--` before search text that starts with `--`.
+
+For a saved comparison, run `w11term-cli search-ssh-log pair.w11log --side after --context 3 'request failed'`. Choose `before` or `after` in the order stored in the archive. This works even if both snapshots have the same filename or the originals are unavailable. The result adds `archive.side`, `archive.file_name` and `archive.grouping_regex`. Searches use the selected snapshot’s original entries. Neither matching nor context crosses into the other snapshot or an attached watch. Use the same side when resuming with `--after-line`.
+
+To view the first match in an open window, set `$windowId` from `list-windows` and run
+
+```powershell
+$pair = 'pair.w11log'
+$search = w11term-cli search-ssh-log $pair --side after --limit 1 'request failed' | ConvertFrom-Json
+if ($search.ok -and $search.result.matches.Count) {
+    w11term-cli open-diagnostic --window $windowId --kind health-log-comparison --file $pair `
+        --side $search.result.archive.side --line $search.result.matches[0].line
+}
+```
+
+Use `--exact-message` with the `message` from a comparison row. It removes recognized leading timestamps, applies the comparison’s grouping rule to each source entry, and compares the entire result case-sensitively. A `*` in the supplied message is literal. Returned lines and context keep the original values that grouping replaced. You can use an empty string for an empty message.
+
+```powershell
+$pair = w11term-cli compare-ssh-logs pair.w11log --category frequency | ConvertFrom-Json
+$key = $pair.rows[0].message
+w11term-cli search-ssh-log pair.w11log --side after --exact-message --context 2 -- $key
+```
+
+For a standalone snapshot or to override the saved rule, add `--group-regex PATTERN`. Use `--clear-grouping` to ignore a saved rule. The response records the applied rule in `exact_message.grouping_regex`, or `null` when grouping is off. Omit `--regex` and `--match-case` in this mode. `--original-timestamps` controls how returned lines look and leaves message matching unchanged.
 
 ```powershell
 $search = w11term-cli search-ssh-log journal.txt --regex 'request .* failed' | ConvertFrom-Json
@@ -2285,7 +2943,7 @@ if ($search.result.match_count -gt 0) {
 }
 ```
 
-The JSON reply's `result` gives the source `endpoint` and `source`, `retained_lines`, `dropped_lines`, and `shortened` from the saved capture. `oversized_lines` counts the retained lines over the viewer's 64 KiB search limit. Those lines are skipped. Each row in `matches` has `line` and `text`. Line numbers include any earlier dropped live lines. The rows run in original file order.
+The JSON reply's `result` gives the source `endpoint` and `source`, `retained_lines`, `dropped_lines`, and `shortened` from the saved capture. `oversized_lines` counts the retained lines over the viewer's 64 KiB search limit. Those lines are skipped. Each row in `matches` has `line` and `text`. Line numbers include earlier omitted lines when the snapshot has an exact dropped count. The rows run in original file order.
 
 `match_count` counts all matching lines after the optional exclusive `--after-line` cursor. The response returns up to 50 rows by default. Set `--limit` between 1 and 200. If more rows remain, pass `next_after_line` as `--after-line` with the same file and search options. Otherwise the cursor is null. A search with zero matches exits successfully. Input and read errors exit with code 1 and a JSON error on stderr.
 
@@ -2297,6 +2955,22 @@ Use an inclusive `--from TIME`, an exclusive `--before TIME`, or both to limit m
 
 With either bound, the per-file result includes `time_window`. Its `from` and `before` fields give the resolved bounds in Windows local time, with `null` at an open end. `lines_in_window` and `untimestamped_lines` describe the full retained capture, including any oversized lines. The match count and cursor still apply to searchable lines after the cursor within the window.
 
+#### Find gaps between matching entries
+
+Use `--gaps` with `search-ssh-log` or `search-ssh-logs` to rank intervals in file order. For example, look for the longest pauses between heartbeats and open the entry where the longest pause ended.
+
+```powershell
+$log = 'service.txt'
+$report = w11term-cli search-ssh-log $log --gaps --limit 5 'heartbeat' | ConvertFrom-Json
+$gaps = $report.result.gaps.longest
+$gaps | Format-Table from_line, to_line, from_time, to_time, elapsed_ms
+if ($gaps.Count) { w11term --open-health-log $log --line $gaps[0].to_line }
+```
+
+The optional `gaps` section covers **all** matches in the search scope, including those beyond the returned page. `--limit` bounds both the normal match list and the separate `longest` ranking. `--after-line` starts a new scope. Each gap includes the one-based `from_match` within that scope, both original line numbers, both timestamps in the Windows time zone and the elapsed whole milliseconds. Ties favor the earlier pair. The regular match rows, context and cursor stay in file order.
+
+`measured` counts usable intervals. The search counts intervals containing a skipped oversized line as `interrupted`, intervals with an untimed endpoint as `missing_timestamps` and those where the second time is earlier as `reversed_timestamps`, in that order of precedence. These intervals never enter the ranking. Other messages between matches can still occur during a gap. A batch search ranks each file separately. The chronological `--timeline` mode cannot be combined with `--gaps`.
+
 #### Exchange saved SSH log bookmarks
 
 The bookmark commands work offline and share the Windows viewer's local bookmark store. Share a `.w11bookmarks` file alongside the saved log.
@@ -2305,6 +2979,14 @@ The bookmark commands work offline and share the Windows viewer's local bookmark
 w11term-cli list-ssh-log-bookmarks 'web journal.txt'
 w11term-cli export-ssh-log-bookmarks 'web journal.txt' --output-file incident.w11bookmarks
 w11term-cli import-ssh-log-bookmarks 'copied journal.txt' incident.w11bookmarks
+```
+
+Use `--side before` or `--side after` with a saved comparison. The CLI reads only the selected snapshot for the digest and line count. A bookmark file for a standalone snapshot works with its identical copy in the archive, even if both logs have the same filename. The reply adds `archive.side`, `archive.file_name` and `archive.grouping_regex`.
+
+```powershell
+w11term-cli import-ssh-log-bookmarks pair.w11log --side after incident.w11bookmarks
+w11term-cli list-ssh-log-bookmarks pair.w11log --side after
+w11term-cli export-ssh-log-bookmarks pair.w11log --side after --output-file review.w11bookmarks
 ```
 
 Successful JSON replies include the snapshot's SHA-256 as `snapshot_sha256`. The list returns `bookmarks` with each original `line` and `label`. An empty list succeeds. Export requires at least one bookmark and returns the new file's `path` and `bookmark_count`. An existing destination is preserved.
@@ -2371,6 +3053,10 @@ An unavailable non-cursor source is recorded as a file error, and the partial pa
 An exhausted report, unusable saved settings, or an unverifiable cursor produces an error before a new report
 is written.
 
+Reopening a timeline keeps its saved entries available. To read a file linked by the report, w11term requires a
+regular file on a local Windows drive with no symbolic links or junctions in the path. The same check covers
+adjacent bookmark files. Use **Locate…** or the CLI relink command to select a local copy of a missing snapshot.
+
 Use `relink-ssh-log-timeline REPORT --source INDEX SNAPSHOT [--source INDEX SNAPSHOT ...] --output-file PATH`
 to update moved snapshot paths before continuing from a script. Use the zero-based index from `result.files`
 or `file_index` on a timeline hit. Every replacement must pass the SSH source, coverage, and saved-hit
@@ -2434,6 +3120,36 @@ paths. Choose a new directory in an existing parent folder.
 
 Use `--include-bookmarks` after the output path to include saved bookmarks in a CLI export. Restore verifies each bookmark file against the corresponding snapshot's SHA-256 and retained lines, then writes it next to that snapshot as `snapshot-NN.w11bookmarks`. When bookmarks are included, `result.bookmark_files` lists each `snapshot`, bookmark file `path`, and `bookmark_count`. In the saved timeline, expand **Timeline sources** and choose **Import bookmarks** for a snapshot with a matching bookmark file. Import reports added bookmarks, matching labels, and local labels kept. Scripts can add the same labels with the offline import command. [Offline bookmark commands](#exchange-saved-ssh-log-bookmarks)
 
+#### Find the first difference in SSH log order
+
+Use `w11term-cli compare-ssh-logs before.txt after.txt --first-difference` or `w11term-cli compare-ssh-logs incident.w11log --first-difference` to check the sequence of retained entries, including repeats. The scan stops at the first mismatch or the end of either sequence. It strips recognized leading timestamps and applies the comparison's message grouping before comparing messages exactly. Reordering can produce a difference even when all message counts match.
+
+The JSON report gives `matched_pairs` and `equal`. Each of `before` and `after` includes the source filename, dropped line count, original `previous_line` of the last matched pair if any, and the first mismatched `entry` with its original `line`, saved `text` and normalized `message`. A null entry means that side ran out of matching lines. Both are null for equal sequences. The result covers retained lines only. A line over 64 KiB encountered during the scan fails the comparison.
+
+Use `--filter TEXT` with optional `--regex` and `--match-case` to select messages independently in each log. The report records the filter and `grouping_regex`. You can override grouping with `--group-regex PATTERN`, clear saved grouping with `--clear-grouping`, reverse the roles with `--swap`, or save the JSON with `--output-file PATH`. Archive members keep their stored `archive_side` even when swapped. Use that side and the original line when opening the source.
+
+```powershell
+$file = 'incident.w11log'
+$diff = w11term-cli compare-ssh-logs $file --first-difference | ConvertFrom-Json
+if ($diff.after.entry) {
+    w11term --open-health-log-comparison $file --side $diff.after.archive_side --line $diff.after.entry.line
+}
+```
+
+#### Compare elapsed time between matching log entries
+
+The `--first-difference` report also includes `step_timing`. It measures gaps between consecutive matching entries up to the first difference, even when both logs have the same message counts and order. Each gap uses the timestamps in its own log, so the two runs can start on different dates. This also works with snapshots that have no recorded capture start time.
+
+Step 1 runs from matched pair 1 to pair 2. A filter selects the entries before numbering the steps. The reported gaps include any time spent between the selected entries. An interval between two log lines does not establish the duration of a particular function.
+
+- `comparable_steps` counts steps with four recognized timestamps and no backward clock movement within either log. `missing_timestamps` and `reversed_timestamps` count excluded steps, with missing timestamps taking precedence. The scan never bridges an excluded interval.
+- `largest_delay` and `largest_speedup` give the greatest positive and negative changes, or `null` when none qualify. Ties keep the earliest step. Each has a one-based `step`, normalized `from_message` and `to_message`, and `before` and `after` objects with original `from_line`, `to_line` and `elapsed_ms`. Each interval is truncated to whole milliseconds. The signed `delta_ms` is After minus Before.
+
+```powershell
+$diff = w11term-cli compare-ssh-logs baseline.txt incident.txt --first-difference | ConvertFrom-Json
+$diff.step_timing.largest_delay
+```
+
 #### SSH log comparison JSON
 
 Generate the same report without a running window using `w11term-cli compare-ssh-logs BEFORE AFTER` or `w11term-cli compare-ssh-logs ARCHIVE`. Output goes to stdout by default. `--output-file PATH` saves a new file atomically and prints a JSON receipt. Exit code `1` reports errors on stderr.
@@ -2442,13 +3158,21 @@ Generate the same report without a running window using `w11term-cli compare-ssh
 w11term-cli compare-ssh-logs before.txt after.txt --filter 'request .* failed' --regex --category all --sort change --output-file report.json
 ```
 
-Use `--category all|new|missing|frequency|timing`, `--sort message|change`, and `--filter TEXT` with optional `--regex` and `--match-case` to select rows. A saved bundle supplies its grouping rule. `--group-regex PATTERN` applies a rule to either input form, and `--clear-grouping` clears an archive's rule. `--swap` exchanges Before and After before applying the category and reporting signed deltas.
+Use `--category all|new|missing|frequency|timing`, `--sort message|change|last`, and `--filter TEXT` with optional `--regex` and `--match-case` to select rows. A saved bundle supplies its grouping rule. `--group-regex PATTERN` applies a rule to either input form, and `--clear-grouping` clears an archive's rule. `--swap` exchanges Before and After before applying the category and reporting signed deltas.
+
+Use `--sort last` to list changes from the bottom of the After file up. Messages absent from After follow in reverse order of their last Before line. Swapping the inputs reverses their roles. This order uses original line numbers even for grouped messages and ignores timestamps. The JSON view reports `order` as `last_occurrence`.
 
 Select **JSON report** when exporting all changes or current results from the log comparison. The report has `kind` equal to `w11term-ssh-log-comparison` and an integer `version` of `1`. Its `metadata` contains the Before and After source names and capture coverage, totals for the comparison, the applied grouping regex if present, and the export scope, sort order, and filter.
 
-Each entry in `rows` contains `category`, `message`, numeric `before_count` and `after_count`, and a signed numeric `delta` equal to After minus Before. `before_line` and `after_line` are the first original line numbers, or `null` where the message is absent. Count-change category values are `new`, `missing`, and `frequency`. Time range endpoints use ISO 8601 timestamps with the viewing machine’s Windows offsets. **Export current results** includes every matching page in the displayed order.
+Each entry in `rows` contains `category`, `message`, numeric `before_count` and `after_count`, and a signed numeric `delta` equal to After minus Before. `before_line` and `after_line` give the first original line numbers. `before_last_line` and `after_last_line` give the final occurrence in each snapshot, in file order. Both numbers on a side are the same for a single match and `null` for no match. Grouped rows use the first and last entries that matched the group. Count-change category values are `new`, `missing`, and `frequency`. Time range endpoints use ISO 8601 timestamps with the viewing machine’s Windows offsets. **Export current results** includes every matching page in the displayed order.
 
 For journal comparisons captured from saved watch rounds, the Before and After metadata include a `watch_round` object with `watch_name`, `watch_sha256`, `round`, and `completed_at`. The completion uses the viewing machine’s Windows time zone. The SHA-256 covers the watch JSON after removing leading and trailing whitespace. For a paired watch archive, each side fingerprints its own embedded watch.
+
+Comparisons captured from Docker recording trends or regression peaks include a `docker_sample` object for each side. It contains the recording basename in `recording_name`, the selection `kind` of `trend` or `observed_peak`, scheduled `offset_seconds`, observed `sampled_at` in UTC RFC 3339, and the `metric` of `cpu`, `memory_used`, or `memory_limit`. The optional `value` is in bytes for memory used and hundredths of a percent for CPU and memory limit usage. The viewer displays the sample time in the Windows time zone.
+
+Evidence captured from a budget verdict can also include `docker_sample.recorded_verdict` on both sides. Its `original_side` is `before` or `after`, and `binding_sha256` ties the decision to the two recorded samples. The nested `verdict` contains the selected container’s `maximum`, `observed_increase`, `outcome`, and optional `reason`. Increases and limits use bytes for memory used and hundredths of a percentage point for the two percentage metrics. Swapping changes the display order while each sample keeps its original role in the decision.
+
+When both captured sides agree on the recorded verdict, `metadata.docker_peak_verdict` includes the `metric`, `verdict`, and `original_before`. The last field names the displayed side, `before` or `after`, that was the original baseline.
 
 Use `--category timing` on two ranged captures for messages whose first captured occurrence moved, including messages with the same count. `--sort change` sorts this category by the absolute timing shift. Timing rows have category `timing`; `first_entry_timing` gives `before_ms` and `after_ms` measured from the start of their respective windows, and signed `delta_ms` equal to After minus Before. Both first entries must have recognized timestamps inside their windows. The default report keeps count changes in `rows` and includes a separate `timing_rows` array for two ranged inputs. Count-change rows also include `first_entry_timing` when both paired timestamps are available.
 
@@ -2496,15 +3220,29 @@ Choose **Open attached source watch** on either side to inspect its recorded rou
 
 #### Check SSH log limits
 
-Use `w11term-cli check-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle. Use `--max-new N` for the number of distinct matching messages that first appear in After and `--max-missing N` for those that disappear from After. Use `--max-increase N` or `--max-decrease N` for the largest change in occurrences of any one matching message in that direction. A message that disappears counts toward both the missing-message total and the largest decrease. Specify at least one limit. Each is inclusive and follows the same filter, grouping, swap, and output-file options as `compare-ssh-logs`.
+Use `w11term-cli check-ssh-logs BEFORE AFTER` or pass a `.w11log` bundle. Use `--max-new N` for the number of distinct matching messages that first appear in After and `--max-missing N` for those that disappear from After. Use `--max-increase N` or `--max-decrease N` for the largest change in occurrences of any one matching message in that direction. A message that disappears counts toward both the missing-message total and the largest decrease. Specify a limit or use `--require-same-order`. Each limit is inclusive and follows the same filter, grouping, swap, and output-file options as `compare-ssh-logs`.
 
 ```powershell
 w11term-cli check-ssh-logs before.txt after.txt --filter '^ERROR' --regex --max-new 0 --max-increase 2 --output-file check.json
 w11term-cli check-ssh-logs worker-runs.w11log --filter 'dependencies ready' --max-delay-ms 250 --max-missing 0
 w11term-cli check-ssh-logs deploy.w11log --filter '^deployment ready' --regex --max-missing 0 --max-decrease 0
+w11term-cli check-ssh-logs startup.w11log --filter '^(loaded|listening|ready)' --regex --require-same-order
+w11term-cli check-ssh-logs before.txt after.txt --max-step-delay-ms 250 --require-same-order
 ```
 
-The versioned `w11term-ssh-log-check` report records the outcome, each limit and observed value, source coverage, and the largest increase with its original line numbers. When a missing-message or decrease limit is requested and a matching count went down, `largest_decrease` gives the message, counts, decrease, and first original line numbers. The After line is `null` if the message disappeared. Exit code `0` passes, `2` means a limit was exceeded, and `1` means the check was inconclusive or an error occurred. If either snapshot reports dropped or shortened lines, or the comparison skips oversized entries, the default outcome is inconclusive. Use `--allow-partial` to apply the limits to the captured rows with the coverage details still present.
+Use `--require-same-order` alone or alongside the count and timing limits to catch reordered messages, repeated steps, and extra or missing entries. This check follows the same normalized sequence as [the first difference scan](#find-the-first-difference-in-ssh-log-order). The `order_mismatch` check reports 0 for equal sequences and 1 for a difference. Its maximum is 0.
+
+The `message_order` section reports `status` and the count of `matched_pairs` for `equal` or `different` sequences. A difference includes the first mismatched `before_line` and `after_line`. A null line means that side ended. These are the original retained line numbers, including any dropped prefix. Use `compare-ssh-logs --first-difference` to see their contents.
+
+If neither side has a match (`no_matches`) or either capture skipped a line over 64 KiB (`oversized_lines`), the order check is inconclusive even with `--allow-partial`. That flag allows comparison of retained sequences when earlier lines were dropped or entries were shortened.
+
+Use `--max-step-delay-ms N` to limit the increase in elapsed time between consecutive matching entries, including repeated messages. A gap of 700 ms in Before and 950 ms in After passes a 250 ms limit. A 951 ms gap exceeds it. Use `--filter` to select the milestones to time. Each measurement uses only the timestamps from its own capture, so the two files can have different start times and clock offsets.
+
+The check reports `largest_step_delay_ms` and includes `message_order` and `step_timing`. The observed value is zero if no measured gap grew. When a gap grew, `step_timing.largest_delay` gives its one-based step, `delay_ms` and both sets of line numbers and durations. The step check omits message text. Use [the comparison report](#compare-elapsed-time-between-matching-log-entries) to see the matching messages.
+
+A difference in message order, missing timestamps or a clock moving backward makes the timing check inconclusive by default. With `--allow-partial`, the check uses measurable intervals up to the first difference. A skipped oversized line or no measurable interval always gives an inconclusive result. Add `--require-same-order` to check for sequence changes independently. If any requested check is inconclusive the overall exit code is 1.
+
+The versioned `w11term-ssh-log-check` report records the outcome, each limit and observed value, source coverage, and the largest increase. When a missing-message or decrease limit is requested and a matching count went down, `largest_decrease` gives the message, counts, and decrease. Both `largest_increase` and `largest_decrease` include first and last line numbers using the same fields as comparison rows. Both After lines are `null` if the message disappeared. Exit code `0` passes, `2` means a limit was exceeded, and `1` means the check was inconclusive or an error occurred. If either snapshot reports dropped or shortened lines, or the comparison skips oversized entries, the default outcome is inconclusive. Use `--allow-partial` to apply the limits to the captured rows with the coverage details still present.
 
 Use `--max-delay-ms N` to limit how much later a shared message first appears in After, measured from the start of each capture window. The limit is inclusive and accepts zero. Use `--max-missing` alongside it to catch messages that disappear. The timing check needs two ranged captures and at least one matching shared message with valid first-entry timestamps in both windows. It is inconclusive by default if a matching shared message has an unusable first-entry timestamp. `--allow-partial` applies the budget to the measurable messages when at least one remains. The JSON `first_entry_timing` object reports timing coverage and the largest positive delay with both original line numbers and their elapsed times. The observed value is zero if all measurable messages appeared at the same time or earlier in After, and `null` when timing could not be measured.
 
@@ -2556,6 +3294,39 @@ The versioned summary reports captured and scheduled counts, gap reasons, and pe
 
 Open a recording with **Diagnostics → Open saved diagnostic…** or `w11term-cli open-diagnostic --window ID --kind docker-usage-recording --file incident.json`. Select a scheduled sample, jump to a container’s peak, or save the selected capture as a standard Docker usage snapshot. A gap shows its reason in the sample selector.
 
+### Compare peaks across Docker recordings
+
+Use `compare-docker-usage-recordings` with two saved recordings from the same SSH endpoint. The report compares each container’s peak CPU, memory used, and memory-limit usage across the two recordings and includes the offset and actual capture time of each peak.
+
+```powershell
+w11term-cli compare-docker-usage-recordings before.json after.json --sort memory --filter worker --output-file comparison.json
+w11term-cli compare-docker-usage-recordings before.json after.json --match-replacements-by-name
+```
+
+Containers match by full ID, including across renames. With `--match-replacements-by-name`, an unmatched Before container can pair with an unmatched After container that has the same latest name and a different ID. The name must identify only one recorded ID on each side, including earlier aliases. The report identifies name matches explicitly and includes both IDs. Unpaired containers appear on their recorded side.
+
+The versioned `w11term-docker-usage-recording-comparison` JSON reports observed change as a direction and an exact magnitude. CPU and memory-limit changes use hundredths of a percentage point. Memory changes use bytes. The `comparable` flag requires matching capture scopes and schedules, every scheduled sample captured, and readings for the metric whenever each paired container was present. Observed changes from partial evidence remain visible with that flag cleared. A metric lacking a measured peak on either side has no change.
+
+The default sort ranks the largest absolute observed CPU changes first. `--sort memory` and `--sort memory-limit` rank the other metrics. Each term in `--filter` must occur in a recorded name or full ID on either side, ignoring case. The command writes JSON to stdout or saves it to a new file and prints a JSON receipt with `--output-file`.
+
+Use `--archive` or **Save reopenable Docker recording comparison…** to embed both complete recordings alongside the filter, sort, and matching mode. Diagnostics can reopen the archive and navigate to either peak after the source files move. The CLI also accepts a single archive as input and restores its saved settings. Override them with `--sort`, `--filter`, or either matching flag, including `--match-by-id` to restore strict ID matching.
+
+```powershell
+w11term-cli compare-docker-usage-recordings before.json after.json --sort memory --archive --output-file portable.json
+w11term-cli compare-docker-usage-recordings portable.json
+w11term-cli open-diagnostic --window 1 --kind docker-usage-recording-archive --file portable.json
+```
+
+### Extract a full Docker recording
+
+In **Export Docker recording comparison**, choose **Save Before recording…** or **Save After recording…**. Each action saves the complete recording with its original scope, samples, and gaps, including containers outside the comparison filter. It works with embedded recordings after the original files move.
+
+```powershell
+w11term-cli extract-docker-usage-recording portable.json --side after --output-file next-baseline.json
+```
+
+Choose `--side before` or `--side after` for a saved comparison archive, including a checked repeat archive. The command writes the recording JSON to stdout by default. Pass `--output-file` to save to a new path and print a JSON receipt. The extracted recording is ready for Diagnostics, offline checks, or a new baseline repeat.
+
 ### Check Docker usage budgets
 
 Run `check-docker-usage` with two snapshots or one portable archive and at least one limit. Each limit applies to the increase of every selected, recorded container matched by full ID. Decreases count as zero. CPU and memory-limit increases are percentage points with up to two decimal places. CPU budgets can exceed 100 points on multicore hosts. Memory used is measured in bytes.
@@ -2568,6 +3339,72 @@ w11term-cli check-docker-usage incident.json --max-memory-limit-increase-pp 10
 The archive's saved filter is used by default, and `--filter ""` selects all recorded containers. Checks include unchanged containers. The versioned `w11term-docker-usage-check` JSON records the capture scopes and timestamps, measured coverage, IDs with missing readings, and the largest observed increase and IDs over each limit. Each limit is inclusive. The command writes JSON to stdout or saves a new file atomically with `--output-file` and prints a JSON receipt.
 
 Exit code `0` means every selected container has readings for the requested metrics and meets every limit. Exit code `2` reports a measured breach across fresh captures with identical capture scopes. Exit code `1` covers errors or inconclusive results, including stale snapshots, differing capture scopes, an empty selection, or missing readings without a measured breach.
+
+### Check peak Docker usage in a recording
+
+Use `check-docker-usage-recording` with a saved recording and at least one peak limit. The check uses every captured sample. CPU and memory-limit ceilings are percentages with up to two decimal places. CPU ceilings can exceed 100% on multicore hosts. Memory used is measured in bytes. A reading equal to the ceiling passes.
+
+The recording viewer exposes the same check under **Docker peak budgets**. It uses the current container filter and can jump from each metric to its peak sample. **Save Docker budget report…** exports the versioned verdict.
+
+```powershell
+w11term-cli check-docker-usage-recording incident.json --filter worker --max-cpu-percent 175.25 --max-memory-bytes 67108864 --output-file verdict.json
+w11term-cli check-docker-usage-recording incident.json --max-memory-limit-percent 85
+```
+
+Each space-separated filter term must occur in the full ID or a recorded name, ignoring case. Readings stay grouped by full ID through renames, and replacements with new IDs are evaluated separately. A container absent from a successfully captured slot has no expected reading for that slot.
+
+The versioned `w11term-docker-usage-recording-check` JSON includes the recording's scope and gaps and, for every selected container and metric, the number of present and measured samples and the observed peak. The peak includes its scheduled offset and actual recorded timestamp. The command writes JSON to stdout by default or saves it to a new file and prints a JSON receipt with `--output-file`.
+
+Exit code `2` reports a measured breach, including when the recording has gaps. Exit code `0` requires at least one selected container, all slots captured, and each requested measurement present and within budget whenever a selected container appears. Exit code `1` covers inconclusive results and errors.
+
+### Check peak regressions between Docker recordings
+
+Run `check-docker-usage-recordings` with two saved recordings or one portable recording comparison archive. Set at least one inclusive limit on peak increase. CPU and memory-limit increases use percentage points with up to two decimals, and memory used is measured in bytes. Decreases count as zero.
+
+```powershell
+w11term-cli check-docker-usage-recordings before.json after.json --filter worker --max-cpu-increase-pp 20 --max-memory-increase-bytes 67108864
+w11term-cli check-docker-usage-recordings portable.json --max-memory-limit-increase-pp 10 --output-file verdict.json
+```
+
+An archive supplies its saved filter, sort, and matching mode. Use `--filter`, `--sort`, `--match-replacements-by-name`, or `--match-by-id` to override them. The versioned JSON contains the comparison evidence and each container and metric outcome, with reasons for inconclusive results. Use `--output-file` to save the verdict to a new file and print a JSON receipt.
+
+Exit code `0` requires matching scopes and schedules, at least one selected container, both recordings fully captured, and every requested metric measured and within its limit for each pair. An unpaired container makes that check inconclusive. Exit code `2` means at least one measured After peak exceeds the allowed increase from a complete Before baseline in matching captures. That breach remains decisive if the After capture has gaps or missing readings. Exit code `1` covers inconclusive results and errors, including an incomplete Before baseline.
+
+In Diagnostics, expand **Docker peak increase budgets** in the recording comparison. Enter any of the limits and review the result for the filtered containers. **Save Docker regression verdict…** saves the versioned JSON with the comparison evidence.
+
+### Repeat a Docker baseline and check its budget
+
+Use `ssh-check-docker-usage-repeat` with a saved baseline recording, a verified SSH pane, and one or more peak increase limits. The new recording uses the baseline's Compose scope, container filter, sort, and sample schedule. Use `--connection-generation` to select a particular authenticated connection and `--match-replacements-by-name` to match unambiguous replacements.
+
+```powershell
+w11term-cli ssh-check-docker-usage-repeat baseline.json --pane 7 `
+  --max-cpu-increase-pp 20 --max-memory-increase-bytes 67108864 `
+  --output-file checked-deploy.json
+w11term-cli check-docker-usage-recordings checked-deploy.json
+```
+
+The command atomically publishes a new comparison archive with both recordings, the limits, and the evaluated outcome. The receipt includes `outcome`, `budgets`, the scope and schedule, and the published `path`. Exit code `0` means passed, `2` means exceeded, and `1` means inconclusive or failed. A successfully evaluated inconclusive result includes the saved archive and receipt. A capture or validation failure returns an error.
+
+Diagnostics restores the saved limits when opening the checked archive. The offline check uses them when given the archive without limit flags. Explicit limits take precedence. Saving a checked comparison again evaluates its limits with the comparison settings being saved.
+
+The control verb is `ssh-check-docker-usage-repeat`. Send `pane`, optional `connection_generation`, absolute `baseline` and `output_file` paths, and a `budgets` array. Each entry has a `metric` of `cpu`, `memory_used`, or `memory_limit` and a `maximum` in bytes or hundredths of a percentage point. Set `match_replacements_by_name` to enable name matching.
+
+### Capture Docker peak evidence from a script
+
+Use `compare-ssh-docker-peak-evidence` with two saved Docker usage recordings or one recording comparison archive. Select a positive SSH pane ID, a full lowercase hexadecimal Before container ID, and one budget flag from the recording check. Choose `--logs` or `--events` and a new output file. Omit `--after-id` to use the same container ID on both sides. When the IDs differ, they must form an unambiguous replacement pair in the recordings.
+
+```powershell
+w11term-cli compare-ssh-docker-peak-evidence before.json after.json --pane 7 `
+  --before-id $beforeId --after-id $afterId --events --max-cpu-increase-pp 20 `
+  --output-file peak-events.w11log
+w11term-cli compare-ssh-logs peak-events.w11log --category all
+```
+
+The selected pane must match the recorded SSH endpoint. Use `--connection-generation` to require a particular authenticated connection. Both reads use that connection's sibling tool channels and center separate five-minute windows on the two actual peak sample times. A successful capture exits zero and publishes the complete bundle, including any exceeded or inconclusive verdict. Use `check-docker-usage-recordings` when the verdict should determine the exit code.
+
+The control verb is `compare-ssh-docker-peak-evidence`. Send `pane`, optional `connection_generation`, absolute `before` and optional `after` paths, `before_id`, optional `after_id`, `metric`, `maximum`, `source`, and absolute `output_file`. A single path is a comparison archive. The source is `logs` or `events` and the metric is `cpu`, `memory_used`, or `memory_limit`. The maximum is in bytes or hundredths of a percentage point, following the metric.
+
+The receipt includes the verified `pane`, `connection_generation`, `endpoint` with `host`, `user`, and `port`, `source`, `metric`, recorded `verdict`, and published `path`. Each side gives `container_id`, `offset_seconds`, the UTC RFC 3339 `sampled_at`, and a `range` with inclusive `from` and exclusive `before` in Unix seconds. Open the bundle in Diagnostics or read it offline with `compare-ssh-logs`.
 
 ### Collect an SSH group Health snapshot
 
@@ -2703,11 +3540,11 @@ w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --baselin
 
 The watch starts immediately and takes 2 to 60 snapshots against the same baseline and limits. `--interval` waits 1 to 60 seconds after each completed round and defaults to 5. `--timeout` sets the deadline for each round. The watch ends if the next snapshot would target different checked, shown panes or SSH endpoints. It leaves terminal focus where it is.
 
-Standard output is JSON Lines. Each `sample` record includes its one-based `index` and the complete check `report`. The final `finished` record includes `samples_completed`, `samples_requested`, `outcome`, and `reason` (`all_samples`, `limit_exceeded`, or `snapshot_failed`). A snapshot failure also includes an `error`. Use Ctrl+C to stop collecting.
+Standard output is JSON Lines. Each `sample` record includes its one-based `index` and the complete check `report`. The final `finished` record includes `samples_completed`, `samples_requested`, `outcome`, and `reason`. The watch reports `all_samples` when it reaches its sample count and `limit_exceeded` when it stops at a breach. A snapshot failure reports `snapshot_failed`. A local check or sample output failure reports `collection_failed` with the round error. Use Ctrl+C to stop collecting.
 
 Exit 0 requires every requested round to pass. A breach stops collection with exit 2. A missing reading is retained as inconclusive and subsequent rounds still run. A watch with an inconclusive round or a snapshot failure exits 1 unless a breach has already settled the result. With `--output-directory`, the command creates a new directory and writes each completed verdict as `sample-01.json`, `sample-02.json`, and so on. These files remain available for Diagnostics or `compare-ssh-group-health-checks` after the watch stops.
 
-Add `--evidence-file` to publish a new evidence file at settlement. It can sit beside the per-round files. A snapshot failure saves the completed rounds and the error. Ctrl+C saves the completed rounds with status `canceled`, emits a final record with reason `canceled`, and exits 130. The final JSON Lines record includes `evidence_path` once the file has been published.
+Add `--evidence-file` to publish a new evidence file at settlement. It can sit beside the per-round files. Snapshot and collection failures save the completed rounds with status `failed` and exit 1. A round counts as complete after its requested per-round file and JSON Lines record have been written. If stdout fails, the CLI still attempts to save the evidence and reports the failure on stderr. Ctrl+C saves the completed rounds with status `canceled`, emits a final record with reason `canceled`, and exits 130 when output succeeds.
 
 ```powershell
 w11term-cli summarize-ssh-group-health-watch .\rollout-health\watch.json
@@ -2794,7 +3631,7 @@ w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --repeat-
 w11term-cli --pid 12345 watch-live-ssh-group-health --window 1 --tab 9 --repeat-watch .\comparison.json --side after --use-shared-policy --comparison-file .\next-comparison.json
 ```
 
-Use `--comparison-file` with either repeat mode to save Before and After in a single archive. To also save the repeat on its own, pass `--evidence-file` with a separate new destination. The archive keeps the original as read at startup and the completed rounds even if the repeat stops early, a snapshot fails, or you press Ctrl+C. The final JSON Lines record includes `comparison_path` after publication and the command retains its usual watch exit status. Open the archive in Diagnostics or use the CLI to compare or extract its watches offline.
+Use `--comparison-file` with either repeat mode to save Before and After in a single archive. To also save the repeat on its own, pass `--evidence-file` with a separate new destination. The archive keeps the original as read at startup and the completed rounds even if the repeat stops early, collection fails, or you press Ctrl+C. The CLI attempts the requested evidence and comparison outputs independently. The final record lists only published paths. A publication failure exits 1 and reports the error, with reason `publication_failed` when collection had no prior failure. Open the archive in Diagnostics or use the CLI to compare or extract its watches offline.
 
 Use **`--open-group`** to repeat from the CLI when the original group is gone. Omit `--tab`. Use `--dry-run` to preview the matching local profiles and `--profile NAME` to resolve an ambiguous address. The actual run opens only the archived addresses in a background group, emits a `group_opened` JSON record with the new tab and panes, then waits for their SSH connections before the first sample. Set `--connect-timeout` to change the 120-second wait. The archived round timeout still applies to each sample. A connection timeout ends the watch with zero rounds and preserves the opened group so you can inspect its sessions.
 
@@ -3247,6 +4084,8 @@ Use `--min-timing-ms` and `--min-timing-percent` with `--include-timing`. Millis
 
 Use `--options-from-report PATH` to repeat the applied settings from a JSON syscall comparison exported by the viewer or CLI. It restores the text filter, change type, alignment confidence, timing thresholds, time window, and timing reference. Supply the working and failing files explicitly and in the original order for split traces. Any saved timing reference must still resolve to a reliably aligned pair at those source positions. You can add verified capture reports, `--fail-on-change`, and `--output-file` to the new run. The command computes fresh results from the supplied traces.
 
+Comparison reports use a 256 MiB limit for both export and import. Import reads the settings from a regular file and skips the saved change rows. Narrow the filter or split the source traces to produce a smaller report if an older export exceeds the limit.
+
 ```powershell
 $report = & $ctl compare-syscall-traces --working '.\working.strace' --failing '.\failing.strace' --filter 'openat ENOENT' | ConvertFrom-Json
 $report.changes
@@ -3276,6 +4115,8 @@ When the host supplies comparable timing counters, each block device's `interval
 Run `w11term-cli ssh-health-snapshot --pane ID [--connection-generation N] [--processes] [--process-io] [--output-file PATH]` against a connected Linux SSH pane. The command takes two bounded readings on sibling SSH channels and waits one second between them. The interactive pane remains available and the command leaves focus and the sidebar alone. Add `--processes` to include process CPU and resident memory, or use `--process-io` to include those readings and process storage I/O.
 
 The reply includes `pane` and `connection_generation`. It includes the versioned `snapshot` object by default. With `--output-file`, it writes the snapshot to a new JSON file and returns `snapshot_path`. The file opens in the SSH Health viewer and uses Windows-local offsets for both sample timestamps. A requested generation must match the pane's current authenticated connection. Closing or replacing that connection interrupts collection.
+
+The optional `mount_coverage` and `capacity_coverage` fields describe the disk sections independently. Mount inventory can be `complete`, `partial`, or `unavailable`. Capacity also supports `timed_out`. Incomplete scans can still include usable `mounts` and `space` readings. Older snapshots may omit both fields.
 
 `memory.activity` contains the available swap-in and swap-out rates in millipages per second and the major page fault rate in millifaults per second. Divide the integer values by 1,000 for the rates shown in the app. For example, 190 means 0.190 pages/s or faults/s, according to the field. The counters are independent, so a reset or missing value can leave one rate unavailable while another remains measured. Each rate requires comparable samples on the same known Linux boot. [Linux virtual memory counters](https://man7.org/linux/man-pages/man5/proc_vmstat.5.html)
 
@@ -3430,7 +4271,7 @@ From the recording inspector, choose **Compare with saved process storage histor
 
 Run `w11term-cli ssh-process-storage-record --pane ID --connection-generation N --process-pid PID --process-start-ticks TICKS --seconds 30 --output-file PATH`. Get the connection generation from `ssh-health-snapshot --pane ID --processes` and the PID and `start_ticks` from its process list. The command keeps sampling the original process and SSH connection while you use the terminal or switch tabs.
 
-Choose a multiple of five seconds from 5 through 115. The first probe creates a baseline. Each later probe checks the original PID and start time again and measures the rates over the actual elapsed Linux time. A missed interval or decreasing counter leaves a gap. A failed probe, reused PID, lost connection, or capture with no measured rates fails the command without saving a report. Closing the requesting CLI before sampling completes cancels collection. Each transport supports one timed Health, descriptor, or process storage recording at a time.
+Choose a multiple of five seconds from 5 through 115. The first probe creates a baseline. Each later probe checks the original PID and start time again and measures the rates over the actual elapsed Linux time. A missed interval or decreasing counter leaves a gap. If the process disappears or its PID is reused after a measured rate, the recording keeps its earlier rates and adds `termination` to the report and reply. Other probe failures, connection changes, and recordings with no measured rates return an error. Closing the requesting CLI before sampling completes cancels collection. Each transport supports one timed Health, descriptor, or process storage recording at a time.
 
 The command returns the pane and connection generation with `report_path` when saving to a new file or `report` when no output path is supplied. The JSON uses the same process storage history format as **Save storage history…** and records the requested duration in `recording_seconds`. Open it in Diagnostics or pass it to the budget checker. Use at least ten seconds for the default two-bucket check under normal sampling conditions.
 
@@ -3460,7 +4301,7 @@ The command returns **0** if all limits pass, **2** if any adequately measured i
 
 Run `w11term-cli ssh-descriptor-record --pane ID --connection-generation N --process-pid PID --process-start-ticks TICKS --seconds 30 --output-file before.json` to record a fresh descriptor history with the sidebar closed. Get the connection generation from a successful `ssh-health-snapshot --pane ID --processes` reply and the PID and `start_ticks` from its process list.
 
-Use a multiple of five seconds from 5 through 115. Sampling starts immediately on a sibling SSH channel. The final reading also captures the handle details. A changed connection, PID or known Linux boot aborts the recording. Each transport supports one timed Health, descriptor, or process storage recording at a time. With `--output-file`, the destination must be new and the reply contains `report_path`. Without it, the reply contains the report under `report`. A successful recording opens as an SSH process handle report.
+Use a multiple of five seconds from 5 through 115. Sampling starts immediately on a sibling SSH channel. The final reading also captures the handle details. If the process disappears or its PID is reused after a count was collected, the report retains the recorded counts and uses the last observation as its snapshot. The detail rows are unavailable in that snapshot. The descriptor history and CLI reply include `termination`. A changed connection or Linux boot aborts the recording. Each transport supports one timed Health, descriptor, or process storage recording at a time. With `--output-file`, the destination must be new and the reply contains `report_path`. Without it, the reply contains the report under `report`. A successful recording opens as an SSH process handle report.
 
 The direct request uses `verb: "ssh-descriptor-record"` with `pane`, `connection_generation`, `process_pid`, `process_start_ticks`, `seconds`, and an optional absolute `output_file`.
 
@@ -3562,11 +4403,73 @@ $report.collection.samples | Select-Object id, status, exit_status
 
 The collector uses a sibling SSH channel with a 60-second client deadline and a 50-second remote collection deadline. It runs the ten checklist probes in parallel with Bash and GNU coreutils, captures up to 16 KiB per command per stream, and uses a private temporary directory. The report keeps the verified endpoint, commands, timing, output, and individual outcomes such as missing utilities or denied kernel logs. It marks streams that reached their byte limit and keeps the original bytes in base64 when they contain invalid UTF-8. [Linux Performance Analysis in 60,000 Milliseconds](https://www.brendangregg.com/Articles/Netflix_Linux_Perf_Analysis_60s.pdf)
 
+### Collect Linux triage across SSH panes
+
+In an SSH group, check two to four connected hosts shown by the current roster filter and choose **Roster actions → Collect Linux triage…**. Review the endpoints and host keys in roster order, select an existing parent, and enter a name for the new batch folder. **Run triage** rechecks the reviewed hosts before opening separate SSH channels. You can switch back to a shell while the collection runs. Choose **Open saved batch** when it finishes to see reports and failures in Diagnostics.
+
+Use `preview-linux-triage` on each of two to four authenticated SSH panes to review the endpoint and get its connection generation. Pass each selection as `--target PANE:GENERATION` and choose a new local directory under an existing parent.
+
+```powershell
+$first = (& $ctl --pid 12345 preview-linux-triage --pane 3 | ConvertFrom-Json).result.plan
+$second = (& $ctl --pid 12345 preview-linux-triage --pane 11 | ConvertFrom-Json).result.plan
+& $ctl --pid 12345 linux-triage-many --target "3:$($first.connection_generation)" `
+    --target "11:$($second.connection_generation)" --output-directory '.\fleet-triage'
+```
+
+Every selection must still match its reviewed generation and represent a distinct SSH endpoint. w11term checks the selections and destination before starting the collectors. Each collector runs the existing read-only probes on a separate SSH channel. The interactive shells and window focus stay available during collection.
+
+The new directory contains `summary.json` and a standard Linux triage report for each successful target, named by selection order as `host-01.json`, `host-02.json`, and so on. A failed target has an error in the summary and leaves a gap in the report numbering. A collected report can include individual probe failures, such as permission denied reading the kernel log.
+
+Keep the summary and its reports together in a local Windows folder. Opening a sibling report from the batch requires a regular file with no symbolic links or junctions in its path. The saved batch summary remains available when a report is missing.
+
+In **Diagnostics → Open saved diagnostic**, choose `summary.json` to see every target in selection order. Choose **Open report** beside a collected host, then **Back** to return to the batch. Keep the report files beside the summary when moving the batch. A missing or mismatched report shows an error while the remaining rows stay available. The batch and reports can be opened after all SSH sessions close.
+
+To compare two runs, open the Before batch and choose **Compare with batch…**, then select the After summary. Hosts match by SSH user, host, and port. The comparison preserves Before order and appends hosts found only in the After batch. Each side shows whether the host was collected, failed, or absent. **Compare reports** opens the existing Linux triage comparison for a host with a report on each side. A missing report or changed host key leaves the fleet comparison available. **Back to batch comparison** returns to the same Before and After batches.
+
+```powershell
+& $ctl --pid 12345 open-diagnostic --window 1 --kind triage-batch --file '.\fleet-triage\summary.json'
+```
+
+Use `open-diagnostic --kind triage-report --file PATH` to open an individual report directly.
+
+The JSON pipe request uses `verb: "linux-triage-many"`, a `targets` array of `{pane, connection_generation}` objects, and an absolute `output_directory`. The result includes the absolute `path` and `summary_path`, an `outcome`, and the same ordered `targets` array written to the summary. Each result row includes the original pane and generation, the verified `endpoint`, and either `status: "collected"` with a relative `report` or `status: "failed"` with an `error`.
+
+Exit code `0` means `complete`, `2` means `partial`, and `1` means `failed` or a request error. A finished batch returns its summary even when every remote collection fails. A preflight or local publishing error leaves no new output directory.
+
+#### Compare saved batches from a script
+
+`compare-linux-triage-batches` reads saved batches without a running w11term instance. It lists the hosts in Before order, followed by hosts found only in After. By default it prints a version 1 JSON matrix with the Before and After summaries, their outcomes, and `rows` with a `collected`, `failed`, or `absent` status for each side. `has_report_pair` means both summaries declare a collected report. Use `--format text` for a readable list.
+
+```powershell
+& $ctl compare-linux-triage-batches '.\before\summary.json' '.\after\summary.json'
+& $ctl compare-linux-triage-batches '.\before\summary.json' '.\after\summary.json' `
+    --endpoint 'ops@build.example:22' --format bundle --output-file '.\build.w11triage'
+```
+
+`--endpoint` verifies the selected host’s two report files and host keys. It enables the same scope, filtering, and JSON or text output as `compare-linux-triage`. Use `--format bundle` with an endpoint to save a reopenable per-host `.w11triage` file. `--output-file` saves to a new file and returns its path in the JSON reply.
+
+Valid summaries produce a matrix and exit `0` even when collection failed. An ambiguous endpoint, a missing or mismatched report for a selected host, or a request error exits `1`.
+
+#### Check fleet regression budgets
+
+`check-linux-triage-batches` applies the same limits and settings files as `check-linux-triage` to every endpoint in either saved batch. Supply inline limit flags or a file from `save-linux-triage-budget-settings`. [Linux triage limits and settings](#collect-linux-performance-triage)
+
+In a saved batch comparison in Diagnostics, use **Batch budget actions → Check budgets…** and choose the settings JSON. The comparison shows the fleet verdict and the result for each endpoint. **Compare reports** still opens the original evidence for a host. Use **Batch budget actions → Save verdict…** to save the completed check as the same JSON report the CLI writes.
+
+```powershell
+& $ctl check-linux-triage-batches '.\before\summary.json' '.\after\summary.json' `
+    --max-cpu-busy-increase-pp 10 --output-file '.\fleet-budget-check.json'
+```
+
+The version 1 JSON report contains the aggregate `outcome`, counts by verdict, and host rows in Before order followed by After-only hosts. Each row retains both collection statuses. A verified pair includes the individual limit readings and evidence. An absent host, failed collection, unavailable report, or changed host key makes that row inconclusive.
+
+Exit `2` means at least one verified pair exceeded a limit. Otherwise, exit `1` means at least one row was inconclusive or the request failed. Exit `0` means every host passed. Valid checks produce a report for all three verdicts. Use `--output-file` to save it to a new file and receive its path in the JSON reply.
+
 ### Review terminal text with OpenRouter
 
-Open **Settings → OpenRouter assistance** to save an API key protected by Windows and enter a model ID. **Refresh model catalog** fetches the public model list. **Save OpenRouter settings** remembers the model and routing preference. Zero Data Retention routing is required by default, and each request asks OpenRouter to exclude providers that collect data. [OpenRouter routing and data collection](https://openrouter.ai/docs/guides/routing/provider-selection) · [Zero Data Retention](https://openrouter.ai/docs/guides/features/zdr)
+Open **Settings → OpenRouter assistance** to save an API key protected by Windows and enter a model ID. **Refresh model catalog** fetches the public model list and offers up to 512 distinct text models. Filter the downloaded list locally by name or ID using the command palette’s fuzzy search syntax. For example, `^provider/ !small` excludes small variants. Filtering leaves the chosen model and current review unchanged until you select a different model. The picker keeps the configured model when it appears in the catalog, and you can enter any valid model ID in **Model ID**. **Save OpenRouter settings** remembers the model and routing preference. Zero Data Retention routing is required by default, and each request asks OpenRouter to exclude providers that collect data. [OpenRouter routing and data collection](https://openrouter.ai/docs/guides/routing/provider-selection) · [Zero Data Retention](https://openrouter.ai/docs/guides/features/zdr)
 
-Open **More → Draft a Bash command with OpenRouter** to describe a task, or select terminal text and choose **Explain selected text with OpenRouter**. To capture a pane without selecting text first, focus it and choose **Explain visible pane with OpenRouter** from **More** or the command palette. This snapshots the text rows then on screen, including a scrolled view, with no offscreen history or images. In a Linux performance report, **Review report with OpenRouter…** starts with local findings and excerpts from the selected sample.
+Open **More → Draft a Bash command with OpenRouter** to describe a task, or select terminal text and choose **Explain selected text with OpenRouter**. To capture a pane without selecting text first, focus it and choose **Explain visible pane with OpenRouter** from **More** or the command palette. This snapshots the text rows then on screen, including a scrolled view, with no offscreen history or images. Selection and pane previews omit text concealed by the terminal (SGR 8), preserving gaps between visible characters. Check the preview for any sensitive text that was printed visibly. In a Linux performance report, **Review report with OpenRouter…** starts with local findings and excerpts from the selected sample.
 
 In a triage comparison, **Review comparison with OpenRouter…** drafts an editable preview of the changes, coverage limitations, and paired evidence for the selected row. The default preview leaves out report paths, host addresses, usernames, and host fingerprints from the report headers. It keeps the comparison open beside the review so you can check the output against both sources.
 
@@ -3582,7 +4485,11 @@ In an SSH log comparison, choose **Review comparison with OpenRouter…** to dra
 
 In a saved SSH Health watch comparison, choose **Review watch comparison with OpenRouter…** to draft a review of the filtered hosts. The draft uses numbered hosts in the displayed order and includes up to eight, with coverage, outcome changes, and first breach rounds. It adds peak readings when **Show peak increases** is on. The repeat and regression gates still describe the full comparison. SSH identities, snapshot and policy names, and absolute sample timestamps stay in the comparison.
 
-Edit the preview to remove any details you want to keep local. The preview accepts up to 16 KiB of text. **Review OpenRouter request** shows the destination, model, and privacy policy. **Send reviewed request** submits the displayed text.
+Edit the preview to remove any details you want to keep local. **Redact text…** counts exact, case-sensitive matches in the current preview. **Replace all** substitutes `[redacted]` or your own text locally. **Undo redaction** restores the last change until you edit the preview, close the tool or start review. Canceling a pending replacement leaves earlier changes in place. Opening the tool clears any previous approval.
+
+When the preview contains recognizable IPv4 or IPv6 literals, **Mask IP addresses** replaces them locally with aliases like `ip-1`. Repeated addresses share an alias within that edit. Ports, prefix lengths, scope names and hostnames stay visible. Check the result for unusual formats and other identifying details before sending.
+
+Review and send the revised text when ready. The preview accepts up to 16 KiB of text. **Review OpenRouter request** shows the destination, model, privacy policy, byte count, and a read-only copy of the reviewed input. Invisible formatting and literal backslashes appear as escapes. **Send reviewed request** submits the reviewed input.
 
 The response appears as selectable text. **Copy response** puts it on the Windows clipboard for manual use. Token usage appears when OpenRouter returns it. **Stop waiting** discards the eventual response in w11term. A request already sent can still finish at OpenRouter.
 
@@ -3660,6 +4567,8 @@ Use `verify-cpu-profile-report PROFILE REPORT --save-settings PATH` to recover t
 The defaults are 10 seconds, 99 Hz, and frame pointers. Choose 1–30 seconds, 1–199 Hz, or `dwarf` for DWARF unwinding with an 8 KiB stack snapshot. The remote Linux host needs `perf`, Bash, GNU coreutils, and permission to sample the process. w11term samples user-space CPU activity on the selected process and checks that its start time matches before and after recording. It runs under the signed-in SSH account. [perf record](https://github.com/torvalds/linux/blob/master/tools/perf/Documentation/perf-record.txt) · [Linux perf permissions](https://docs.kernel.org/admin-guide/perf-security.html)
 
 The capture uses a sibling SSH exec channel, with up to 32 MiB for the temporary recording and 4 MiB for the `perf script` output. The worker has a deadline and its private files are removed at completion. w11term folds the captured stacks into a new Windows file and reports the sample count, unresolved frames, and any diagnostics printed by perf, including lost-sample warnings when reported. [perf script](https://github.com/torvalds/linux/blob/master/tools/perf/Documentation/perf-script.txt)
+
+Captures use the flame graph viewer's limits of 16 MiB and 250,000 distinct call-tree frames. If folding exceeds either limit, w11term reports the error and preserves any requested, verified raw perf recording. The folded file and its capture report are only published for a completed fold.
 
 #### View and share the flame graph
 
@@ -3829,7 +4738,7 @@ The command surface covers SFTP v3:
 | `get REMOTE LOCAL --sha256 HEX --resume` | Keep an interrupted download in a `.w11term-download-*.part` file beside `LOCAL`. Repeat with the same local path and digest on any live connection to continue. Success includes `resumed_from`, the byte offset used for the first remote read. The whole file is verified before publication. A digest mismatch discards the partial file. Direct pipe clients set `resume: true` alongside `expected_sha256`. |
 | `sha256 PATH [--max-bytes N]` | Hash a regular remote file over SFTP without creating a local copy. Returns lowercase hexadecimal `sha256` and the number of `bytes` hashed in `result.sftp`. A limit violation, interruption, or observed modification aborts the operation without returning a digest. Direct pipe clients send `{"op":"sha256","path":"PATH","max_bytes":N}` and may omit `max_bytes`. |
 | `put LOCAL REMOTE --atomic [--overwrite]` | Stage a single file next to its destination before publishing it. Replacing a regular file requires both `--overwrite` and `posix-rename@openssh.com`. Success returns `atomic: true`. Direct pipe clients set `atomic: true` on the `put` operation. |
-| `get-dir REMOTE NEW_LOCAL_DIRECTORY` | Recursively download a directory into the exact local path. Its parent must exist. Success returns `files`, `directories` (including the root), `skipped`, and `bytes_transferred`. |
+| `get-dir REMOTE NEW_LOCAL_DIRECTORY` | Recursively download a directory into the exact local path. Its parent must exist. The final rename retries Windows sharing errors within the transfer deadline. If publication still fails and the completed tree can be verified, the error includes its staging path. Success returns `files`, `directories` (including the root), `skipped`, and `bytes_transferred`. |
 | `get … --preserve-mtime`, `get-dir … --preserve-mtime` | Keep the SFTP server’s reported modification time on the staged file or tree before publishing it. File downloads use handle metadata, and folder downloads include files and directories with a reported time. Entries without a time keep their local write time. Direct pipe clients set `preserve_mtime: true`. |
 | `put-dir LOCAL NEW_REMOTE_DIRECTORY` | Recursively upload to the exact remote path. Success returns `files`, `directories` (including the root), `skipped`, and `bytes_transferred`. |
 | `put … --preserve-times`, `put-dir … --preserve-times` | Send the source regular file’s access and modification times after its data. Atomic uploads apply the timestamps before publishing. A timestamp error fails the transfer. A direct file or folder upload may already have written remote data. Direct pipe clients set `preserve_times: true`. |
@@ -3849,6 +4758,8 @@ The command surface covers SFTP v3:
 | `hardlink FROM TO`, `fsync --handle ID`, `statvfs PATH`, `limits`, `expand-path PATH` | Corresponding OpenSSH extensions, only when the required version is advertised |
 
 Underscore command aliases such as `remove_file` and `remove_dir` are accepted by the CLI. `--` ends option parsing for paths beginning with `--`. Reads and writes are limited to the negotiated chunk size (at most 32768 bytes); `info` reports the actual limit. `get`/`put` have no whole-file size cap. Metadata pairs (`uid`/`gid`, `atime`/`mtime`) must be supplied together. Symlink ordering follows [OpenSSH's documented interoperability convention](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL).
+
+Resumable downloads require a destination volume that supports Windows file ownership and access controls. Resumed files retain the checkpoint's protected Windows permissions for your account and SYSTEM when published. An older checkpoint with other permissions, or a checkpoint larger than the remote file's reported size, is kept for inspection. To start over, choose a different local filename or repeat the verified download without `--resume`.
 
 Handles belong to one pane, survive separate CLI invocations, and must be closed explicitly. At most 128 explicit handles may be held per pane (the server can impose a lower limit). After five minutes without SFTP requests, the subsystem closes and all handles expire. Pane closure, channel failure, and operation timeout also invalidate handles. A later command can open a fresh subsystem on the same authenticated SSH connection; failed mutations are never retried automatically. SFTP operations serialize per pane through a bounded queue while terminal input/output continues independently.
 

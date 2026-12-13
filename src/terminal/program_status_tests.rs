@@ -108,6 +108,8 @@ async fn program_status_query_returns_only_the_fixed_capability_reply() {
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(reply, TransportInput::Data(bytes) if bytes == b"\x1b]7501;?\x1b\\"));
+    assert!(
+        matches!(reply, TransportInput::Automatic(bytes) if bytes.as_slice() == b"\x1b]7501;?\x1b\\")
+    );
     assert!(output.try_recv().is_err());
 }

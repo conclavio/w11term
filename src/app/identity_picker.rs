@@ -73,6 +73,7 @@ struct Field<'a> {
 }
 
 pub(super) fn field(
+    input: TextBox,
     target: Target,
     value: &str,
     can_browse: bool,
@@ -117,7 +118,7 @@ pub(super) fn field(
             .columns([GridLength::STAR, GridLength::Auto])
             .column_spacing(8.0)
             .children((
-                TextBox::new()
+                input
                     .text(value)
                     .placeholder_text(match target.kind() {
                         Kind::PrivateKey => "C:\\path\\to\\key or a path beside profiles.json",
@@ -148,6 +149,7 @@ impl TerminalApp {
                 Target::Endpoint(_, kind)
                     if kind.available(draft.authentication) && !draft.generating =>
                 {
+                    draft.clear_feedback();
                     Some(Field {
                         value: kind.field(&mut draft.identity, &mut draft.certificate),
                         error: &mut draft.error,
@@ -168,6 +170,7 @@ impl TerminalApp {
                 if matches!(target, Target::Endpoint(..))
                     && target.kind().available(draft.authentication) =>
             {
+                draft.edited();
                 Some(Field {
                     value: target
                         .kind()

@@ -2,18 +2,34 @@ use super::{health::check_exit_code, offline};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     io::Write,
-    path::{Path, PathBuf},
+    path::{self, Path, PathBuf},
     process::ExitCode,
     sync::Arc,
 };
 use w11term::{
-    ssh::TriageReport,
+    control::{LinuxTriageTarget, Request, validate_linux_triage_targets},
+    ssh::{TriageBatch, TriageBatchComparison, TriageReport},
     triage_comparison::{Budget, Comparison, Filter, Scope},
 };
 
+pub(super) const MANY_VERB: &str = "linux-triage-many";
+pub(super) const MANY_HELP: &str = concat!(
+    "w11term-cli [--pid PID] linux-triage-many --target PANE:GENERATION --target PANE:GENERATION ",
+    "[--target PANE:GENERATION ...] --output-directory NEW_PATH\n",
+    "Supply two to four distinct SSH panes. Exit 0 means complete, 2 means partial, and 1 means failed."
+);
 pub(super) const COMPARE_VERB: &str = "compare-linux-triage";
 pub(super) const COMPARE_HELP: &str = "w11term-cli compare-linux-triage BEFORE AFTER | BUNDLE\n  [--scope summary|disks|interfaces|cpus|processes] [--query TEXT] [--changes-only | --all-rows] [--format json|text|bundle] [--output-file PATH]";
+pub(super) const COMPARE_BATCHES_VERB: &str = "compare-linux-triage-batches";
+pub(super) const COMPARE_BATCHES_HELP: &str = concat!(
+    "w11term-cli compare-linux-triage-batches BEFORE_SUMMARY AFTER_SUMMARY\n",
+    "  [--endpoint USER@HOST:PORT] [--format json|text|bundle] [--output-file PATH]\n",
+    "  [--scope summary|disks|interfaces|cpus|processes] [--query TEXT] [--changes-only | --all-rows]\n",
+    "  Without --endpoint, report fleet collection status in Before order, followed by After-only hosts.\n",
+    "  Scope, filtering, and bundle export require --endpoint."
+);
 pub(super) const CHECK_VERB: &str = "check-linux-triage";
+pub(super) const CHECK_BATCHES_VERB: &str = "check-linux-triage-batches";
 pub(super) const SAVE_SETTINGS_VERB: &str = "save-linux-triage-budget-settings";
 macro_rules! budget_help {
     ($usage:literal, $details:literal) => {
@@ -37,87 +53,190 @@ pub(super) const CHECK_HELP: &str = budget_help!(
     "w11term-cli check-linux-triage BEFORE AFTER | BUNDLE [--settings-file PATH] [--output-file PATH]",
     "Supply a settings file or at least one limit. Exit 0 passes, exit 2 exceeds a limit, and exit 1 is inconclusive or an error."
 );
+pub(super) const CHECK_BATCHES_HELP: &str = budget_help!(
+    "w11term-cli check-linux-triage-batches BEFORE_SUMMARY AFTER_SUMMARY [--settings-file PATH] [--output-file PATH]",
+    "Apply a settings file or at least one limit to the whole fleet. Exit 2 for any verified breach, 1 for inconclusive evidence or an error, and 0 if every host passes."
+);
 pub(super) const SAVE_SETTINGS_HELP: &str = budget_help!(
     "w11term-cli save-linux-triage-budget-settings [--output-file PATH]",
     "Set at least one inclusive limit. Omit --output-file to write the settings JSON to stdout."
 );
 
+pub(super) fn parse_many(args: impl Iterator<Item = String>) -> Result<Request> {
+    let mut args = args.peekable();
+    let mut targets = Vec::new();
+    let mut output_directory = None;
+    while let Some(flag) = args.next() {
+        let mut value = || {
+            args.next_if(|value| !value.is_empty() && !value.starts_with("--"))
+                .with_context(|| format!("{flag} requires a value"))
+        };
+        match flag.as_str() {
+            "--target" => {
+                let value = value()?;
+                let (pane, generation) = value
+                    .split_once(':')
+                    .context("--target requires PANE:GENERATION")?;
+                targets.push(LinuxTriageTarget {
+                    pane: pane
+                        .parse()
+                        .context("--target requires a positive pane ID")?,
+                    connection_generation: generation
+                        .parse()
+                        .context("--target requires a positive connection generation")?,
+                });
+            }
+            "--output-directory" => {
+                ensure!(
+                    output_directory.is_none(),
+                    "specify --output-directory only once"
+                );
+                output_directory = Some(path::absolute(value()?)?);
+            }
+            _ => bail!("unknown option {flag} for {MANY_VERB}"),
+        }
+    }
+    validate_linux_triage_targets(&targets)?;
+    Ok(Request::LinuxTriageMany {
+        targets,
+        output_directory: output_directory
+            .context("Provide --output-directory for the Linux triage reports")?,
+    })
+}
+
 pub(super) fn compare_files(args: &[String], stdout: &mut dyn Write) -> Result<()> {
     let (input, options) = CompareInput::split(args)?;
-    let mut args = options.iter();
-    let mut format = None;
-    let mut scope = None;
-    let mut query = None;
-    let mut changes_only = None;
-    let mut output_file = None;
-    while let Some(flag) = args.next() {
-        if matches!(flag.as_str(), "--changes-only" | "--all-rows") {
-            ensure!(
-                changes_only.replace(flag == "--changes-only").is_none(),
-                "Specify --changes-only or --all-rows once"
-            );
-            continue;
-        }
-        let target = match flag.as_str() {
-            "--format" => &mut format,
-            "--scope" => &mut scope,
-            "--query" => &mut query,
-            "--output-file" => &mut output_file,
-            _ => bail!("unknown option {flag} for {COMPARE_VERB}"),
-        };
-        ensure!(target.is_none(), "specify {flag} only once");
-        *target = Some(
-            args.next()
-                .with_context(|| format!("{flag} requires a value"))?
-                .as_str(),
+    let options = CompareOptions::parse(options, COMPARE_VERB)?;
+    let (comparison, filter) = input.load()?;
+    options.write_comparison(stdout, comparison, filter)
+}
+
+pub(super) fn compare_batches(args: &[String], stdout: &mut dyn Write) -> Result<()> {
+    let (input, options) = BatchInput::split(args)?;
+    let options = CompareOptions::parse(options, COMPARE_BATCHES_VERB)?;
+    if options.endpoint.is_none() {
+        ensure!(
+            options.format != Some("bundle"),
+            "--format bundle requires --endpoint"
+        );
+        ensure!(
+            options.scope.is_none() && options.query.is_none() && options.changes_only.is_none(),
+            "Scope and filtering require --endpoint"
         );
     }
-    ensure!(
-        matches!(format, None | Some("json" | "text" | "bundle")),
-        "--format requires json, text, or bundle"
-    );
-    let scope = match scope {
-        None => None,
-        Some("summary") => Some(Scope::Summary),
-        Some("disks") => Some(Scope::Disks),
-        Some("interfaces") => Some(Scope::Interfaces),
-        Some("cpus") => Some(Scope::Cpus),
-        Some("processes") => Some(Scope::Processes),
-        Some(_) => bail!("--scope requires summary, disks, interfaces, cpus, or processes"),
-    };
-    let (mut comparison, mut filter) = input.load()?;
-    if let Some(scope) = scope.filter(|scope| *scope != comparison.scope()) {
-        comparison = comparison.with_scope(scope);
+    let batches = input.load()?;
+    if let Some(endpoint) = options.endpoint {
+        let (reports, paths) = batches.load_reports(batches.find_row(endpoint)?)?;
+        let comparison = Comparison::new(reports.map(Arc::new), paths.map(Some));
+        return options.write_comparison(stdout, comparison, Filter::default());
     }
-    if let Some(query) = query {
-        filter.query = query.to_owned();
-    }
-    if let Some(changes_only) = changes_only {
-        filter.changes_only = changes_only;
-    }
-    offline::write_report(stdout, output_file, |dest| match format {
-        Some("text") => comparison.write_filtered_report(&filter, dest),
-        Some("bundle") => comparison.write_bundle(&filter, dest),
-        _ => comparison.write_filtered_json(&filter, dest),
+    offline::write_report(stdout, options.output_file, |dest| {
+        if options.format == Some("text") {
+            batches.write_text(dest)
+        } else {
+            batches.write_json(dest)
+        }
     })
+}
+
+#[derive(Default)]
+struct CompareOptions<'a> {
+    endpoint: Option<&'a str>,
+    format: Option<&'a str>,
+    scope: Option<Scope>,
+    query: Option<&'a str>,
+    changes_only: Option<bool>,
+    output_file: Option<&'a str>,
+}
+
+impl<'a> CompareOptions<'a> {
+    fn parse(args: &'a [String], command: &str) -> Result<Self> {
+        let mut parsed = Self::default();
+        let mut args = args.iter().map(String::as_str);
+        let mut scope = None;
+        while let Some(flag) = args.next() {
+            if matches!(flag, "--changes-only" | "--all-rows") {
+                ensure!(
+                    parsed
+                        .changes_only
+                        .replace(flag == "--changes-only")
+                        .is_none(),
+                    "Specify --changes-only or --all-rows once"
+                );
+                continue;
+            }
+            let target = match flag {
+                "--endpoint" if command == COMPARE_BATCHES_VERB => &mut parsed.endpoint,
+                "--format" => &mut parsed.format,
+                "--scope" => &mut scope,
+                "--query" => &mut parsed.query,
+                "--output-file" => &mut parsed.output_file,
+                _ => bail!("unknown option {flag} for {command}"),
+            };
+            ensure!(target.is_none(), "specify {flag} only once");
+            *target = Some(
+                args.next()
+                    .with_context(|| format!("{flag} requires a value"))?,
+            );
+        }
+        ensure!(
+            matches!(parsed.format, None | Some("json" | "text" | "bundle")),
+            "--format requires json, text, or bundle"
+        );
+        parsed.scope = match scope {
+            None => None,
+            Some("summary") => Some(Scope::Summary),
+            Some("disks") => Some(Scope::Disks),
+            Some("interfaces") => Some(Scope::Interfaces),
+            Some("cpus") => Some(Scope::Cpus),
+            Some("processes") => Some(Scope::Processes),
+            Some(_) => bail!("--scope requires summary, disks, interfaces, cpus, or processes"),
+        };
+        Ok(parsed)
+    }
+
+    fn write_comparison(
+        self,
+        stdout: &mut dyn Write,
+        mut comparison: Comparison,
+        mut filter: Filter,
+    ) -> Result<()> {
+        if let Some(scope) = self.scope.filter(|scope| *scope != comparison.scope()) {
+            comparison = comparison.with_scope(scope);
+        }
+        if let Some(query) = self.query {
+            filter.query = query.to_owned();
+        }
+        if let Some(changes_only) = self.changes_only {
+            filter.changes_only = changes_only;
+        }
+        offline::write_report(stdout, self.output_file, |dest| match self.format {
+            Some("text") => comparison.write_filtered_report(&filter, dest),
+            Some("bundle") => comparison.write_bundle(&filter, dest),
+            _ => comparison.write_filtered_json(&filter, dest),
+        })
+    }
 }
 
 pub(super) fn check_files(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
     let (input, options) = CompareInput::split(args)?;
     let options = BudgetOptions::parse(options)?;
-    let budgets = if let Some(file) = options.settings_file {
-        ensure!(
-            options.budgets.is_empty(),
-            "Use --settings-file in place of the triage limit flags"
-        );
-        Budget::load_settings(Path::new(file))?
-    } else {
-        Budget::validate_limits(&options.budgets)?;
-        options.budgets
-    };
+    let output_file = options.output_file;
+    let budgets = options.load_budgets()?;
     let (comparison, _) = input.load()?;
     let report = comparison.check(&budgets);
-    offline::write_report(stdout, options.output_file, |dest| report.write(dest))?;
+    offline::write_report(stdout, output_file, |dest| report.write(dest))?;
+    Ok(check_exit_code(report.outcome))
+}
+
+pub(super) fn check_batches(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode> {
+    let (input, options) = BatchInput::split(args)?;
+    let options = BudgetOptions::parse(options)?;
+    let output_file = options.output_file;
+    let budgets = options.load_budgets()?;
+    let comparison = input.load()?;
+    let report = comparison.check_budgets(&budgets)?;
+    offline::write_report(stdout, output_file, |dest| report.write(dest))?;
     Ok(check_exit_code(report.outcome))
 }
 
@@ -160,6 +279,53 @@ impl<'a> BudgetOptions<'a> {
             ensure!(target.replace(value).is_none(), "Specify {flag} only once");
         }
         Ok(parsed)
+    }
+
+    fn load_budgets(self) -> Result<Vec<Budget>> {
+        if let Some(file) = self.settings_file {
+            ensure!(
+                self.budgets.is_empty(),
+                "Use --settings-file in place of the triage limit flags"
+            );
+            Budget::load_settings(Path::new(file))
+        } else {
+            Budget::validate_limits(&self.budgets)?;
+            Ok(self.budgets)
+        }
+    }
+}
+
+struct BatchInput<'a> {
+    before: &'a Path,
+    after: &'a Path,
+}
+
+impl<'a> BatchInput<'a> {
+    fn split(args: &'a [String]) -> Result<(Self, &'a [String])> {
+        let [before, after, options @ ..] = args else {
+            bail!("Provide the Before and After Linux triage batch summaries");
+        };
+        ensure!(
+            [before, after]
+                .into_iter()
+                .all(|file| !file.is_empty() && !file.starts_with("--")),
+            "Provide the Before and After Linux triage batch summaries"
+        );
+        Ok((
+            Self {
+                before: Path::new(before),
+                after: Path::new(after),
+            },
+            options,
+        ))
+    }
+
+    fn load(self) -> Result<TriageBatchComparison> {
+        let before =
+            TriageBatch::load(self.before).context("Opening the Before Linux triage batch")?;
+        let after =
+            TriageBatch::load(self.after).context("Opening the After Linux triage batch")?;
+        TriageBatchComparison::new(Arc::new(before), Arc::new(after))
     }
 }
 

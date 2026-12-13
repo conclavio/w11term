@@ -17,6 +17,9 @@ pub struct Hyperlink {
 }
 
 impl Hyperlink {
+    pub const MAX_URI_BYTES: usize = vtparse::MAX_OSC_HYPERLINK_URI_BYTES;
+    pub const MAX_PARAMS_BYTES: usize = vtparse::MAX_OSC_HYPERLINK_PARAMS_BYTES;
+
     pub fn uri(&self) -> &str {
         &self.uri
     }
@@ -77,6 +80,17 @@ impl Hyperlink {
         ensure!(osc.len() >= 3, "wrong param count");
         // Take everything after the params, so any further `;…` are counted as part of the URI
         // e.g. `https://example.com/a;b;c=d` would have been split in 3 parts by the OSC splitter.
+        let uri_fields = &osc[2..];
+        let uri_bytes = uri_fields.iter().fold(uri_fields.len() - 1, |len, field| {
+            len.saturating_add(field.len())
+        });
+        let osc = if osc[1].len() > Self::MAX_PARAMS_BYTES || uri_bytes > Self::MAX_URI_BYTES {
+            // Retain a tiny inert marker for explicit cells, including callers
+            // that supply parsed fields directly without the VT parser.
+            &vtparse::REJECTED_OSC_HYPERLINK[..]
+        } else {
+            osc
+        };
         let uri = osc[2..].join(&b';');
         if osc[1].is_empty() && uri.is_empty() {
             // Clearing current hyperlink

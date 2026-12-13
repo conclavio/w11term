@@ -4,11 +4,15 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 use w11term::{
-    openrouter::{self, Model, Preferences, Reply, Review, Task},
+    diagnostic_text::approval_text_preview,
+    openrouter::{self, Model, ModelCatalog, Preferences, Reply, Review, Task},
+    search::query::Query,
     ssh::TriageReport,
-    terminal::{Snapshot, viewport_text},
+    terminal::{Snapshot, export_viewport},
 };
 use zeroize::Zeroizing;
+
+mod redaction;
 
 pub(super) const LABEL: &str = "OpenRouter assistance";
 pub(super) const EXPLAIN: &str = "Explain selected text with OpenRouter";
@@ -22,15 +26,18 @@ pub enum Action {
     SaveKey(TabId),
     RemoveKey(TabId),
     Model(TabId, String),
+    FilterModels(TabId, String),
+    PickModel(TabId, Arc<[String]>, usize),
     Zdr(TabId, bool),
     SaveSettings(TabId),
     Catalog(TabId),
     Edit(TabId, String),
+    Redact(TabId, redaction::Edit),
     Review(TabId),
     Send(TabId),
     Cancel(TabId),
     Copy(TabId),
-    BackToSyscall(TabId),
+    BackToSource(TabId),
     Ready(TabId, Arc<()>, Result<Outcome, String>),
 }
 
@@ -42,7 +49,7 @@ pub enum Outcome {
     },
     Key(bool),
     SettingsSaved,
-    Models(Vec<Model>),
+    Models(ModelCatalog),
     Reply(Reply),
 }
 
@@ -51,22 +58,93 @@ struct Pending {
     cancel: Option<Arc<AtomicBool>>,
 }
 
+struct ModelPicker {
+    catalog: Vec<Model>,
+    filter: String,
+    control: ComboBox,
+    ids: Arc<[String]>,
+}
+
+impl ModelPicker {
+    fn new(mut catalog: Vec<Model>) -> Self {
+        for model in &mut catalog {
+            model.name = approval_text_preview(&model.name, 120);
+        }
+        let mut picker = Self {
+            catalog,
+            filter: String::new(),
+            control: ComboBox::new(),
+            ids: Arc::default(),
+        };
+        picker.filter(String::new());
+        picker
+    }
+
+    fn filter(&mut self, filter: String) {
+        let query = Query::names_and_details(&filter);
+        let mut results: Vec<_> = self
+            .catalog
+            .iter()
+            .filter_map(|model| {
+                let fields = [(model.name.as_str(), true), (model.id.as_str(), true)];
+                let rank = query.rank_text_fields(fields.into_iter())?;
+                Some((rank, model))
+            })
+            .collect();
+        // Catalog order breaks ties, including when the filter is empty.
+        results.sort_by_key(|(rank, _)| *rank);
+        let mut labels = Vec::with_capacity(results.len());
+        let mut ids = Vec::with_capacity(results.len());
+        for (_, Model { id, name }) in results {
+            labels.push(if name.is_empty() {
+                id.clone()
+            } else {
+                format!("{name} · {id}")
+            });
+            ids.push(id.clone());
+        }
+        self.control = ComboBox::new()
+            .automation_name("OpenRouter model catalog")
+            .items_source(labels);
+        // Each filtered list gets a new identity so callbacks from a previous
+        // list can never select the new model at that position.
+        self.ids = ids.into();
+        self.filter = filter;
+    }
+
+    fn index_of(&self, model: &str) -> Option<usize> {
+        self.ids.iter().position(|id| id == model)
+    }
+
+    fn choice(&self, ids: &Arc<[String]>, index: usize) -> Option<String> {
+        if Arc::ptr_eq(&self.ids, ids) {
+            self.ids.get(index).cloned()
+        } else {
+            None
+        }
+    }
+}
+
 enum Evidence {
     Text(String),
-    SyscallComparison { source: TabId, text: String },
+    FromTab { source: TabId, text: String },
     MissingSelection,
+    Selection(tokio::sync::oneshot::Receiver<Result<String, &'static str>>),
     Viewport(Arc<Snapshot>),
 }
 
 impl Evidence {
     fn read(self) -> Result<String, &'static str> {
         match self {
-            Self::Text(text) | Self::SyscallComparison { text, .. } => Ok(text),
+            Self::Text(text) | Self::FromTab { text, .. } => Ok(text),
             Self::MissingSelection => {
                 Err("Select terminal text or paste an excerpt into the preview.")
             }
+            Self::Selection(reply) => reply
+                .blocking_recv()
+                .map_err(|_| "The pane closed before reading the selection.")?,
             Self::Viewport(frame) => {
-                let text = viewport_text(&frame)
+                let text = export_viewport(&frame)
                     .map_err(|_| "The visible pane exceeds the text capture limit. Select an excerpt to explain.")?;
                 if text.is_empty() {
                     return Err("The visible pane contains no text.");
@@ -81,12 +159,13 @@ impl Evidence {
 pub(super) struct PageState {
     loaded: bool,
     task: Option<Task>,
-    syscall_source: Option<TabId>,
+    source_tab: Option<TabId>,
     prefs: Preferences,
-    models: Vec<Model>,
+    model_picker: Option<ModelPicker>,
     key: Zeroizing<String>,
     saved_key: bool,
     evidence: String,
+    redaction: Option<redaction::Editor>,
     review: Option<Review>,
     reply: Option<Reply>,
     pending: Option<Pending>,
@@ -131,6 +210,28 @@ impl TerminalApp {
         self.show_openrouter(Task::TriageComparison, Evidence::Text(evidence), ctx);
     }
 
+    pub(super) fn review_command_output(
+        &mut self,
+        source: TabId,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.show_openrouter(Task::CommandOutput, Evidence::FromTab { source, text }, ctx);
+    }
+
+    pub(super) fn review_command_comparison(
+        &mut self,
+        source: TabId,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.show_openrouter(
+            Task::CommandComparison,
+            Evidence::FromTab { source, text },
+            ctx,
+        );
+    }
+
     pub(super) fn review_syscall_comparison_with_openrouter(
         &mut self,
         source: TabId,
@@ -139,7 +240,7 @@ impl TerminalApp {
     ) {
         self.show_openrouter(
             Task::SyscallComparison,
-            Evidence::SyscallComparison { source, text },
+            Evidence::FromTab { source, text },
             ctx,
         );
     }
@@ -210,19 +311,20 @@ impl TerminalApp {
         page.review = None;
         page.reply = None;
         page.task = Some(task);
-        page.syscall_source = match &evidence {
-            Evidence::SyscallComparison { source, .. } => Some(*source),
+        page.source_tab = match &evidence {
+            Evidence::FromTab { source, .. } => Some(*source),
             _ => None,
         };
         page.evidence.clear();
-        let viewport = matches!(evidence, Evidence::Viewport(_));
+        page.redaction = None;
+        let capture = matches!(evidence, Evidence::Viewport(_) | Evidence::Selection(_));
         let load_settings = !page.loaded;
-        if !viewport && !load_settings {
+        if !capture && !load_settings {
             page.set_evidence(evidence.read());
             return;
         }
-        let status = if viewport {
-            "Preparing visible pane text…"
+        let status = if capture {
+            "Preparing visible terminal text…"
         } else {
             "Loading local OpenRouter settings…"
         };
@@ -236,6 +338,22 @@ impl TerminalApp {
                 evidence: evidence.read(),
             })
         });
+    }
+
+    fn openrouter_selection(&self, origin: clipboard_paste::Origin) -> Option<Evidence> {
+        let tab = self.pane_paste_target(self.tabs.active_id()?, origin)?;
+        let frame = tab.session.frames.load();
+        // Use the visible-only export path, including its checks for changed history rows.
+        let target = self
+            .terminal_selection(tab, &frame)?
+            .comparison_target(&frame, true)?
+            .for_text_file();
+        let (reply, result) = tokio::sync::oneshot::channel();
+        tab.session
+            .input
+            .send(Command::CompareSelection(Box::new(target), reply))
+            .ok()?;
+        Some(Evidence::Selection(result))
     }
 
     pub(super) fn openrouter_viewport(&self) -> Option<(clipboard_paste::Origin, Arc<Snapshot>)> {
@@ -266,8 +384,8 @@ impl TerminalApp {
             Action::Show(task) => {
                 let evidence = if *task == Task::Explain {
                     self.paste_origin()
-                        .and_then(|origin| self.pane_selection_text(origin))
-                        .map_or(Evidence::MissingSelection, Evidence::Text)
+                        .and_then(|origin| self.openrouter_selection(origin))
+                        .unwrap_or(Evidence::MissingSelection)
                 } else {
                     Evidence::Text(String::new())
                 };
@@ -285,18 +403,16 @@ impl TerminalApp {
                 }
                 return;
             }
-            Action::BackToSyscall(id) => {
+            Action::BackToSource(id) => {
                 if self.tabs.active_id() == Some(*id)
-                    && let Some(source) = self
-                        .openrouter_page(*id)
-                        .and_then(|page| page.syscall_source)
+                    && let Some(source) = self.openrouter_page(*id).and_then(|page| page.source_tab)
                 {
                     if self.tabs.get(source).is_some() {
                         self.tabs.select(source);
                         self.sync_selection(ctx);
                         self.activate(ctx);
                     } else if let Some(page) = self.openrouter_page(*id) {
-                        page.status = Some("The source syscall viewer is no longer open.".into());
+                        page.status = Some("The source tab is no longer open.".into());
                     }
                 }
                 return;
@@ -306,10 +422,13 @@ impl TerminalApp {
             | Action::SaveKey(id)
             | Action::RemoveKey(id)
             | Action::Model(id, _)
+            | Action::FilterModels(id, _)
+            | Action::PickModel(id, ..)
             | Action::Zdr(id, _)
             | Action::SaveSettings(id)
             | Action::Catalog(id)
             | Action::Edit(id, _)
+            | Action::Redact(id, _)
             | Action::Review(id)
             | Action::Send(id)
             | Action::Cancel(id)
@@ -413,9 +532,14 @@ impl PageState {
                 );
             }
             Ok(Outcome::SettingsSaved) => self.status = Some("OpenRouter settings saved".into()),
-            Ok(Outcome::Models(models)) => {
-                self.status = Some(format!("Loaded {} OpenRouter models", models.len()));
-                self.models = models;
+            Ok(Outcome::Models(catalog)) => {
+                let count = catalog.models.len();
+                self.status = Some(if catalog.shortened {
+                    format!("Showing {count} OpenRouter models. Enter any other model ID manually.")
+                } else {
+                    format!("Loaded {count} OpenRouter models")
+                });
+                self.model_picker = Some(ModelPicker::new(catalog.models));
             }
             Ok(Outcome::Reply(reply)) => self.reply = Some(reply),
             Err(error) => self.status = Some(error),
@@ -442,9 +566,20 @@ impl PageState {
                     Ok(Outcome::Key(false))
                 });
             }
-            Action::Model(_, model) if self.prefs.model != model => {
-                self.review = None;
-                self.prefs.model = model;
+            Action::Model(_, model) => self.set_model(model),
+            Action::FilterModels(_, filter) => {
+                if let Some(picker) = self.model_picker.as_mut().filter(|p| p.filter != filter) {
+                    picker.filter(filter);
+                }
+            }
+            Action::PickModel(_, ids, index) => {
+                if let Some(model) = self
+                    .model_picker
+                    .as_ref()
+                    .and_then(|picker| picker.choice(&ids, index))
+                {
+                    self.set_model(model);
+                }
             }
             Action::Zdr(_, require) if self.prefs.require_zdr != require => {
                 self.review = None;
@@ -459,18 +594,24 @@ impl PageState {
                 });
             }
             Action::Catalog(_) => {
+                let preferred = self.prefs.model.clone();
                 let (ticket, cancel) = self.begin("Fetching the OpenRouter model catalog…", true);
                 let cancel = cancel.unwrap();
                 run(ctx, id, ticket, move |stopped| {
-                    openrouter::models(|| stopped() || cancel.load(Ordering::Acquire))
+                    openrouter::models(&preferred, || stopped() || cancel.load(Ordering::Acquire))
                         .map(Outcome::Models)
                 });
             }
             Action::Edit(_, evidence) if self.evidence != evidence => {
                 self.review = None;
+                if let Some(editor) = &mut self.redaction {
+                    editor.clear_undo();
+                }
                 self.evidence = evidence;
             }
-            Action::Review(_) => {
+            Action::Redact(_, edit) => self.redact(edit),
+            Action::Review(_) if !self.redaction_pending() => {
+                self.redaction = None;
                 self.status = None;
                 self.review = None;
                 let result = Review::prepare(
@@ -507,6 +648,13 @@ impl PageState {
                 }
             }
             _ => (),
+        }
+    }
+
+    fn set_model(&mut self, model: String) {
+        if self.prefs.model != model {
+            self.review = None;
+            self.prefs.model = model;
         }
     }
 
@@ -572,31 +720,44 @@ impl PageState {
                 button("Refresh model catalog", idle, Action::Catalog),
             ),
         ];
-        if !self.models.is_empty() {
-            let labels = self
-                .models
-                .iter()
-                .map(|model| display_safe(&format!("{} · {}", model.name, model.id)))
-                .collect::<Vec<_>>();
-            let models = self
-                .models
-                .iter()
-                .map(|model| model.id.clone())
-                .collect::<Vec<_>>();
-            let selected = models.iter().position(|model| model == &self.prefs.model);
+        if let Some(picker) = &self.model_picker {
+            fields.push(KeyedView::new(
+                "model-search",
+                Grid::new()
+                    .column_spacing(8.0)
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .children((
+                        TextBox::new()
+                            .automation_name("Filter OpenRouter models")
+                            .placeholder_text("Filter models by name or ID")
+                            .text(&picker.filter)
+                            .is_enabled(idle)
+                            .on_text_changed(
+                                ctx.callback(move |query| message(Action::FilterModels(id, query))),
+                            ),
+                        TextBlock::new()
+                            .grid_column(1)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .text(format!(
+                                "{} of {} models",
+                                picker.ids.len(),
+                                picker.catalog.len()
+                            )),
+                    )),
+            ));
+            let ids = picker.ids.clone();
             fields.push(KeyedView::new(
                 "model-catalog",
-                ComboBox::new()
-                    .automation_name("OpenRouter model catalog")
-                    .items_source(labels)
-                    .selected_index(selected)
-                    .is_enabled(idle)
+                // Cloning the configured control shares the reactor's source strings.
+                picker
+                    .control
+                    .clone()
+                    .selected_index(picker.index_of(&self.prefs.model))
+                    .is_enabled(idle && !picker.ids.is_empty())
                     .on_selection_changed(ctx.callback(move |index: Option<usize>| {
-                        index
-                            .and_then(|index| models.get(index).cloned())
-                            .map_or(Message::ControlIdle, |model| {
-                                message(Action::Model(id, model))
-                            })
+                        index.map_or(Message::ControlIdle, |index| {
+                            message(Action::PickModel(id, ids.clone(), index))
+                        })
                     })),
             ));
         }
@@ -623,6 +784,8 @@ impl PageState {
                 "task",
                 match self.task.unwrap_or(Task::Draft) {
                     Task::Explain => "Explain terminal output",
+                    Task::CommandOutput => "Explain completed command output",
+                    Task::CommandComparison => "Review command output differences",
                     Task::Draft => "Describe the Bash task",
                     Task::Triage => "Review Linux performance evidence",
                     Task::TriageComparison => "Review Linux performance changes",
@@ -644,21 +807,45 @@ impl PageState {
                     .text(&self.evidence)
                     .on_text_changed(ctx.callback(move |text| message(Action::Edit(id, text)))),
             ),
-            KeyedView::new(
-                "review",
-                button(
-                    "Review OpenRouter request",
-                    idle && !self.evidence.trim().is_empty(),
-                    Action::Review,
-                ),
-            ),
         ]);
-        if self.syscall_source.is_some() {
+        if let Some(editor) = &self.redaction {
+            fields.push(editor.view(id, ctx, &self.evidence, idle));
+        }
+        let pending = self.redaction_pending();
+        let redact = if pending {
+            "Cancel redaction"
+        } else if self.redaction.is_some() {
+            "Done redacting"
+        } else {
+            "Redact text…"
+        };
+        fields.push(KeyedView::new(
+            "review",
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children((
+                    button(
+                        "Review OpenRouter request",
+                        idle && !pending && !self.evidence.trim().is_empty(),
+                        Action::Review,
+                    ),
+                    button(redact, idle, |id| {
+                        Action::Redact(id, redaction::Edit::Toggle)
+                    }),
+                )),
+        ));
+        if self.source_tab.is_some() {
+            let label = match self.task {
+                Some(Task::SyscallComparison) => "Back to syscall viewer",
+                Some(Task::CommandComparison) => "Back to command differences",
+                _ => "Back to command history",
+            };
             fields.insert(
                 1,
                 KeyedView::new(
-                    "return-to-syscall",
-                    button("Back to syscall viewer", true, Action::BackToSyscall),
+                    "return-to-source",
+                    button(label, true, Action::BackToSource),
                 ),
             );
         }
@@ -680,6 +867,17 @@ impl PageState {
                 line(
                     "review-bytes",
                     format!("{} bytes of reviewed input", review.bytes()),
+                ),
+                line("reviewed-input-heading", "Reviewed input"),
+                KeyedView::new(
+                    "reviewed-input",
+                    ScrollViewer::new().max_height(170.0).content(
+                        TextBlock::new()
+                            .automation_id("openrouter-reviewed-input")
+                            .text(review.preview())
+                            .text_wrapping(TextWrapping::Wrap)
+                            .is_text_selection_enabled(true),
+                    ),
                 ),
                 KeyedView::new(
                     "send",
@@ -784,7 +982,7 @@ pub(super) fn clip(text: &str, bytes: usize) -> &str {
     &text[..text.floor_char_boundary(bytes.min(text.len()))]
 }
 
-fn display_safe(text: &str) -> String {
+pub(super) fn display_safe(text: &str) -> String {
     text.chars().fold(String::new(), |mut buffer, c| {
         if (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
             || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
@@ -837,4 +1035,57 @@ fn triage_preview(report: &TriageReport, selected: Option<usize>) -> String {
         }
     }
     text
+}
+
+#[cfg(test)]
+mod model_picker_tests {
+    use super::*;
+
+    fn model(id: &str) -> Model {
+        Model {
+            id: id.into(),
+            name: "Fixture".into(),
+        }
+    }
+
+    #[test]
+    fn model_search_matches_abbreviated_names_and_ids_and_ignores_stale_positions() {
+        let mut picker = ModelPicker::new(vec![
+            model("alpha/base"),
+            Model {
+                id: "beta/large".into(),
+                name: "Nightly Build".into(),
+            },
+            Model {
+                id: "beta/small".into(),
+                name: "Nightly Build".into(),
+            },
+        ]);
+        let unfiltered = picker.ids.clone();
+        picker.filter("nght ^BETA !small".into());
+        assert_eq!(picker.index_of("beta/large"), Some(0));
+        assert_eq!(picker.index_of("alpha/base"), None);
+        assert_eq!(picker.choice(&unfiltered, 0), None);
+        let filtered = picker.ids.clone();
+        picker.filter("missing-model".into());
+        assert!(picker.ids.is_empty());
+        picker.filter(String::new());
+        assert_eq!(picker.ids, unfiltered);
+        assert_eq!(picker.choice(&filtered, 0), None);
+    }
+
+    #[test]
+    fn model_picker_preserves_manual_ids_and_ignores_choices_from_an_old_catalog() {
+        let picker = ModelPicker::new(vec![model("alpha/first"), model("beta/second")]);
+        let previous = ModelPicker::new(vec![model("older/removed")]);
+
+        assert_eq!(picker.index_of("beta/second"), Some(1));
+        assert_eq!(picker.index_of("manual/model"), None);
+        assert_eq!(
+            picker.choice(&picker.ids, 0).as_deref(),
+            Some("alpha/first")
+        );
+        assert_eq!(picker.choice(&picker.ids, 2), None);
+        assert_eq!(picker.choice(&previous.ids, 0), None);
+    }
 }

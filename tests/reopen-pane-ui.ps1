@@ -84,6 +84,12 @@ try {
     Press-Key 0x73 # F4 moves focus to the SSH pane on the left.
     Wait-Focus $sourceSsh.id
 
+    # Close both rows of the right column. Reopening the inner row must
+    # recognize the new pane ID assigned to its restored sibling.
+    $inner = (Control @('split-pane','--pane',"$($restored.id)",'--profile','Palette PowerShell','--axis','rows')).pane
+    Wait-Text $inner 'PS '
+    $null = Control @('close-pane','--pane',"$inner")
+    Wait-Focus $sourceSsh.id
     $closed = Control @('close-pane','--pane',"$($restored.id)")
     $running = @(Sessions)
     if ($closed.pane -ne $restored.id -or $closed.tab_closed -or
@@ -113,6 +119,27 @@ try {
     Wait-Focus $sourceSsh.id
     Type-Text 'after-control-close/'
     Wait-Text $sourceSsh.id 'after-control-close/'
+
+    Run-Palette 'Reopen last closed pane'
+    $top = Wait-Until 'most recent pane returns to the right of SSH' {
+        $row = Sessions | Where-Object pane_name -ceq 'Local build'
+        if ($row.active -and $row.tab_id -eq $sourceSsh.tab_id -and $row.id -ne $restored.id) { $row }
+    }
+    Wait-Text $top.id 'PS '
+    Invoke-Button (Tab-MenuItem 'Reopen last closed pane')
+    $bottom = Wait-Until 'earlier pane restored below the fresh PowerShell neighbor' {
+        $rows = @(Sessions)
+        $ssh = $rows | Where-Object id -eq $sourceSsh.id
+        $first = $rows | Where-Object id -eq $top.id
+        $second = $rows | Where-Object active
+        if ($rows.Count -eq 3 -and $ssh.visible -and $first.visible -and
+            $second.label -ceq 'Palette PowerShell' -and $second.id -notin @($inner,$top.id) -and
+            $second.tab_id -eq $ssh.tab_id -and $second.cols -eq $first.cols -and
+            $first.rows -lt $ssh.rows -and $second.rows -lt $ssh.rows -and
+            $ssh.connection_generation -eq $sourceSsh.connection_generation) { $second }
+    }
+    Wait-Text $bottom.id 'PS '
+    if ((Tab-MenuItem 'Reopen last closed pane').Current.IsEnabled) { throw 'Expected empty pane history' }
 } finally {
     Close-FixtureApp $app
 }

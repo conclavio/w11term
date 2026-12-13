@@ -284,7 +284,7 @@ impl Projects {
                 },
             );
             KeyedView::new(
-                *name,
+                DockerRow::ComposeProject.key(name),
                 Button::new()
                     .style(ButtonStyle::Subtle)
                     .automation_name(format!("Open Compose project {name}"))

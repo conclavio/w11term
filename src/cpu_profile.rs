@@ -10,8 +10,8 @@ pub use compare::{
     SymbolComparison,
 };
 pub use hotspots::{Hotspot, HotspotSort, HotspotSummary, SymbolCallPath, SymbolCallPaths};
-pub(crate) use profile::MAX_FILE_BYTES;
 pub use profile::{Frame, Profile, Search};
+pub(crate) use profile::{MAX_DEPTH, MAX_FILE_BYTES, MAX_FRAMES};
 
 pub fn sample_share(samples: u64, total: u64) -> f64 {
     100.0 * samples as f64 / total as f64

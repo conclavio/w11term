@@ -1,9 +1,12 @@
 use super::*;
-use command_history::{HistoryOrder, ORDER_OPTIONS, STATUS_OPTIONS, WindowHistoryOptions};
-use std::ops::Range;
+use command_history::{
+    HistoryOrder, ORDER_OPTIONS, OutputCapture, STATUS_OPTIONS, WindowHistoryOptions,
+};
+use command_history::{HistoryTerms, OutputHit};
 use w11term::control::CommandStatus;
 use w11term::events::CommandLink;
 mod export;
+mod matches;
 
 type Selection = (u64, CommandLink);
 
@@ -12,7 +15,22 @@ pub(in crate::app) struct WindowHistoryReturn {
     origin: Option<TabId>,
     pub(super) query: String,
     pub(super) options: WindowHistoryOptions,
-    pub(super) selection: Selection,
+    pub(super) selection: (Selection, Option<Box<OutputHit>>),
+}
+
+impl WindowHistoryReturn {
+    pub(in crate::app) fn output_terms(&self, pane: u64, link: CommandLink) -> Option<&str> {
+        (self.selection.0 == (pane, link) && self.selection.1.is_some())
+            .then(|| HistoryTerms::window(&self.query, false).text)
+    }
+
+    pub(in crate::app) fn remember_hit(&mut self, pane: u64, link: CommandLink, hit: &OutputHit) {
+        if self.selection.0 == (pane, link)
+            && let Some(current) = &mut self.selection.1
+        {
+            **current = hit.clone();
+        }
+    }
 }
 
 pub enum Action {
@@ -20,6 +38,10 @@ pub enum Action {
     Ready(Arc<()>, Option<Report>),
     Save(Arc<()>),
     Manual(Arc<()>, Selection),
+    Compare(Arc<()>, Selection, Option<OutputCapture>),
+    ClearReference(Arc<()>, OutputCapture),
+    Step(Arc<()>, Selection, bool),
+    Stepped(Arc<()>, Selection, Option<OutputHit>),
 }
 
 pub enum Edit {
@@ -31,7 +53,7 @@ pub enum Edit {
 
 pub struct Report {
     rows: Vec<command_palette::Row>,
-    selection: Option<Selection>,
+    selection: Option<(Selection, Option<Box<OutputHit>>)>,
 }
 
 #[derive(Default)]
@@ -59,7 +81,7 @@ impl Drop for Search {
 }
 
 impl Picker {
-    fn selected_window_command(&self) -> Option<(Selection, Option<Range<usize>>)> {
+    fn selected_window_command(&self) -> Option<(Selection, Option<Box<OutputHit>>)> {
         let row = self
             .commands
             .rows
@@ -92,9 +114,15 @@ impl Picker {
         self.commands = rows.into();
     }
 
+    fn history_output_only(&self) -> bool {
+        HistoryTerms::window(&self.query, self.window_history.options.fuzzy).output_only
+    }
+
     pub(super) fn uses_history_worker(&self) -> bool {
         self.mode == Mode::Commands(command_palette::Search::CommandHistory)
-            && (self.window_history.options.fuzzy || self.window_history.options.searches_output())
+            && (self.window_history.options.fuzzy
+                || self.window_history.options.searches_output()
+                || self.history_output_only())
             && !self.query.trim().is_empty()
     }
 
@@ -109,6 +137,7 @@ impl Picker {
     ) -> View {
         let launch = self.launch.clone();
         let options = self.window_history.options;
+        let output_only = self.history_output_only();
         let message = move |edit| Message::WindowHistory(Action::Edit(launch.clone(), edit));
         let order = message.clone();
         let status = message.clone();
@@ -126,14 +155,20 @@ impl Picker {
             .grid_column(i32::from(!narrow))
             .grid_column_span(if narrow { 2 } else { 1 })
             .min_width(0.0)
-            .is_enabled(!options.fuzzy)
+            .is_enabled(!options.fuzzy && !output_only)
             .automation_name("Include retained command output")
-            .is_checked(options.include_output)
+            .is_checked(options.include_output || output_only)
             .on_is_checked_changed(
                 ctx.callback(move |checked| message(Edit::IncludeOutput(checked))),
             )
-            .content("Include command output")
-            .tooltip_with(title_tools::below(if options.fuzzy {
+            .content(if output_only {
+                "Output only"
+            } else {
+                "Include command output"
+            })
+            .tooltip_with(title_tools::below(if output_only {
+                "Remove out: to search command lines again"
+            } else if options.fuzzy {
                 "Switch to literal search to include command output"
             } else {
                 "Include command output · F9"
@@ -186,43 +221,117 @@ impl Picker {
 
     pub(in crate::app) fn window_history_actions(
         &self,
-        narrow: bool,
         app: &TerminalApp,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let launch = self.launch.clone();
-        let target = self
-            .selected_window_command()
-            .map(|(target, _)| target)
-            .filter(|&(pane, link)| app.captured_reference_query(pane, link).is_some());
-        StackPanel::new()
-            .orientation(if narrow {
-                Orientation::Vertical
-            } else {
-                Orientation::Horizontal
-            })
+        let selected = self.selected_window_command().map(|(target, _)| target);
+        let target =
+            selected.filter(|&(pane, link)| app.captured_reference_query(pane, link).is_some());
+        let reference = app.history_reference;
+        let retained = reference.and_then(|capture| app.capture_output(capture));
+        let caption = reference.map_or_else(View::empty, |capture| {
+            let heading = retained.as_ref().map_or_else(
+                || "The reference capture is no longer retained.".into(),
+                |entry| format!("Reference · {}", app.capture_heading(capture, entry)),
+            );
+            let launch = self.launch.clone();
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    TextBlock::new()
+                        .text(&heading)
+                        .text_trimming(TextTrimming::CharacterEllipsis)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .tooltip_with(title_tools::below(heading)),
+                    title_tools::button("Clear reference")
+                        .grid_column(1)
+                        .on_click(ctx.callback(move |_| {
+                            Message::WindowHistory(Action::ClearReference(launch.clone(), capture))
+                        }))
+                        .content(FontIcon::new().glyph("\u{e711}"))
+                        .tooltip_with(title_tools::below("Clear reference")),
+                ))
+        });
+        let label = if reference.is_some() {
+            "Compare with reference"
+        } else {
+            "Use output as reference"
+        };
+        let available = selected.filter(|&(pane, link)| {
+            let capture = OutputCapture { pane, link };
+            Some(capture) != reference
+                && (reference.is_none() || retained.is_some())
+                && app.capture_output(capture).is_some()
+        });
+        let compare_launch = self.launch.clone();
+        let tools = StackPanel::new()
+            .grid_column(1)
+            .orientation(Orientation::Horizontal)
             .spacing(4.0)
             .horizontal_alignment(HorizontalAlignment::Right)
             .children((
                 Button::new()
                     .style(ButtonStyle::Subtle)
-                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .is_enabled(available.is_some())
+                    .on_click(ctx.callback(move |_| {
+                        available.map_or(Message::ControlIdle, |selection| {
+                            Message::WindowHistory(Action::Compare(
+                                compare_launch.clone(),
+                                selection,
+                                reference,
+                            ))
+                        })
+                    }))
+                    .content(label)
+                    .tooltip_with(title_tools::below(format!("{label} · Ctrl+Enter"))),
+                title_tools::button("Look up command manual")
                     .is_enabled(target.is_some())
                     .on_click(ctx.callback(move |_| {
                         target.map_or(Message::ControlIdle, |target| {
                             Message::WindowHistory(Action::Manual(launch.clone(), target))
                         })
                     }))
-                    .content("Look up command manual"),
+                    .content(FontIcon::new().glyph("\u{e82d}"))
+                    .tooltip_with(title_tools::below("Look up command manual")),
                 self.history_export_button(app, ctx),
-            ))
+            ));
+        StackPanel::new().spacing(4.0).children((
+            caption,
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((self.output_match_controls(ctx), tools)),
+        ))
     }
 }
 
 impl TerminalApp {
+    pub(super) fn history_result_available(&self, pane: u64, link: CommandLink) -> bool {
+        let Some(picker) = &self.picker else {
+            return false;
+        };
+        let (scope, _) = Here::command_query(&picker.query, picker.window_history.options.fuzzy);
+        let Some(filter) = scope.filter(self) else {
+            return false;
+        };
+        let Some(Page::Terminal(live)) = self
+            .tab_for_pane(pane)
+            .and_then(|id| self.tabs.get(id))
+            .map(|tab| &tab.page)
+        else {
+            return false;
+        };
+        let frame = live.session.frames.load();
+        let Some(command) = frame.command_for_link(link) else {
+            return false;
+        };
+        filter.includes_command(pane, &live.source, command.reported_directory.as_deref())
+    }
+
     pub(in crate::app) fn window_history_return(
         &self,
         selection: Selection,
+        hit: Option<&OutputHit>,
     ) -> Option<WindowHistoryReturn> {
         let picker = self.picker.as_ref().filter(|picker| {
             picker.mode == Mode::Commands(command_palette::Search::CommandHistory)
@@ -231,7 +340,8 @@ impl TerminalApp {
             origin: self.tabs.active_id(),
             query: picker.query.clone(),
             options: picker.window_history.options,
-            selection,
+            // A pointer can open a different row from the keyboard highlight.
+            selection: (selection, hit.cloned().map(Box::new)),
         })
     }
 
@@ -252,8 +362,21 @@ impl TerminalApp {
         self.start_picker_from(
             Mode::Commands(command_palette::Search::CommandHistory),
             Some(saved),
+            None,
+            "",
             ctx,
         );
+    }
+
+    pub(in crate::app) fn compare_window_command(&mut self, ctx: &ComponentContext<Self>) {
+        if let Some(picker) = &self.picker
+            && let Some((selection, _)) = picker.selected_window_command()
+        {
+            self.window_history_action(
+                Action::Compare(picker.launch.clone(), selection, self.history_reference),
+                ctx,
+            );
+        }
     }
 
     pub(in crate::app) fn window_history_action(
@@ -270,11 +393,12 @@ impl TerminalApp {
                     && picker.mode == Mode::Commands(command_palette::Search::CommandHistory) =>
             {
                 let previous = picker.window_history.options;
+                let output_only = picker.history_output_only();
                 let options = &mut picker.window_history.options;
                 match edit {
                     Edit::Status(status) => options.status = status,
                     Edit::Order(order) => options.order = order,
-                    Edit::IncludeOutput(include) if !options.fuzzy => {
+                    Edit::IncludeOutput(include) if !options.fuzzy && !output_only => {
                         options.include_output = include;
                     }
                     Edit::IncludeOutput(_) => {}
@@ -297,7 +421,36 @@ impl TerminalApp {
                     .is_none()
                     .then_some("Could not search command history. Edit the query to try again.");
                 if let Some(report) = rows {
-                    picker.set_window_history_rows(report.rows, report.selection);
+                    picker.set_window_history_rows(
+                        report.rows,
+                        report.selection.as_ref().map(|(selection, _)| *selection),
+                    );
+                    if let Some((selection, Some(hit))) = report.selection
+                        && hit.position.is_some()
+                    {
+                        self.apply_history_hit(selection, *hit, ctx);
+                    }
+                }
+            }
+            Action::Step(launch, target, previous)
+                if Arc::ptr_eq(&launch, &picker.launch)
+                    && picker
+                        .selected_window_command()
+                        .is_some_and(|(selection, _)| selection == target) =>
+            {
+                self.step_history_output(previous, ctx);
+            }
+            Action::Stepped(request, target, hit)
+                if picker
+                    .window_history
+                    .request
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &request)) =>
+            {
+                picker.window_history.request = None;
+                picker.window_history.task = None;
+                if let Some(hit) = hit {
+                    self.apply_history_hit(target, hit, ctx);
                 }
             }
             Action::Save(launch)
@@ -305,6 +458,59 @@ impl TerminalApp {
                     && picker.mode == Mode::Commands(command_palette::Search::CommandHistory) =>
             {
                 self.save_window_history(ctx);
+            }
+            Action::ClearReference(launch, reference)
+                if Arc::ptr_eq(&launch, &picker.launch)
+                    && picker.mode == Mode::Commands(command_palette::Search::CommandHistory)
+                    && self.history_reference == Some(reference) =>
+            {
+                self.history_reference = None;
+            }
+            Action::Compare(launch, target, expected)
+                if Arc::ptr_eq(&launch, &picker.launch)
+                    && picker.mode == Mode::Commands(command_palette::Search::CommandHistory)
+                    && self.history_reference == expected =>
+            {
+                let Some((selection @ (pane, link), hit)) = picker.selected_window_command() else {
+                    return;
+                };
+                let selected = OutputCapture { pane, link };
+                if selection != target || expected == Some(selected) {
+                    return;
+                }
+                if !self.history_result_available(pane, link) {
+                    self.search_window_history(None, ctx);
+                    return;
+                }
+                if self.capture_output(selected).is_none() {
+                    return;
+                }
+                let Some(reference) = expected else {
+                    self.history_reference = Some(selected);
+                    return;
+                };
+                if self.capture_output(reference).is_none() {
+                    return;
+                }
+                let search = self.window_history_return(selection, hit.as_deref());
+                self.close_picker(ctx);
+                if self.open_command_history_preview(pane, Some(link), hit, search, ctx) {
+                    self.handle_history(
+                        command_history::Action::InPane(
+                            pane,
+                            command_history::HistoryAction::Compare(
+                                command_history::CompareRequest::Show {
+                                    reference,
+                                    selected,
+                                },
+                            ),
+                        ),
+                        ctx,
+                    );
+                } else {
+                    self.window_error =
+                        Some("That command is no longer retained in its source pane.".into());
+                }
             }
             Action::Manual(launch, target)
                 if Arc::ptr_eq(&launch, &picker.launch)
@@ -316,10 +522,14 @@ impl TerminalApp {
                 if selection != target {
                     return;
                 }
+                if !self.history_result_available(pane, link) {
+                    self.search_window_history(None, ctx);
+                    return;
+                }
                 let Some(lookup) = self.captured_reference_query(pane, link) else {
                     return;
                 };
-                let search = self.window_history_return(selection);
+                let search = self.window_history_return(selection, hit.as_deref());
                 self.close_picker(ctx);
                 if self.open_command_history_preview(pane, Some(link), hit, search, ctx) {
                     self.open_recorded_reference(lookup, ctx);
@@ -362,22 +572,33 @@ impl TerminalApp {
 
     pub(super) fn search_window_history(
         &mut self,
-        selection: Option<Selection>,
+        selection: Option<(Selection, Option<Box<OutputHit>>)>,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(picker) = self.picker.as_ref() else {
             return;
         };
-        let query = picker.query.trim().to_owned();
         let use_worker = picker.uses_history_worker();
         let options = picker.window_history.options;
-        let candidates = self.window_command_captures();
+        let (scope, terms) = Here::command_query(&picker.query, options.fuzzy);
+        let query = terms.to_owned();
+        let filter = scope.filter(self);
+        let candidates = filter
+            .as_ref()
+            .map(|filter| self.window_command_captures(filter));
         let picker = self.picker.as_mut().unwrap();
         picker.window_history.cancel();
         picker.selected = 0;
+        let (Some(filter), Some(candidates)) = (filter, candidates) else {
+            picker.commands = CommandResults::default();
+            return;
+        };
         if !use_worker {
-            let rows = command_history::window_history_rows(candidates, &query, options, || false);
-            picker.set_window_history_rows(rows, selection);
+            let rows =
+                command_history::window_history_rows(candidates, &query, options, &filter, || {
+                    false
+                });
+            picker.set_window_history_rows(rows, selection.map(|(selection, _)| selection));
             return;
         }
         picker.commands = CommandResults::default();
@@ -391,10 +612,13 @@ impl TerminalApp {
         });
         picker.window_history.task = Some(ctx.spawn_background_with_rejection(
             move |cancel| {
-                let rows =
-                    command_history::window_history_rows(candidates, &query, options, || {
-                        cancel.is_cancelled()
-                    });
+                let rows = command_history::window_history_rows(
+                    candidates,
+                    &query,
+                    options,
+                    &filter,
+                    || cancel.is_cancelled(),
+                );
                 Message::WindowHistory(Action::Ready(request, Some(Report { rows, selection })))
             },
             rejected,

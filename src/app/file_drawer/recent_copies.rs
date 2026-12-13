@@ -6,6 +6,7 @@ use vscode::{
     recent::{self, Files, LocalComparison, LocalReview, LocalTarget, SavedFile},
 };
 
+mod deletion;
 mod edit;
 mod export;
 mod live;
@@ -37,6 +38,7 @@ pub enum Action {
     Name(Arc<()>, names::Action),
     ShowVersionActions(Arc<()>, PathBuf, bool),
     SetArchived(Arc<()>, PathBuf, bool),
+    DeleteVersion(Arc<()>, deletion::Action),
     Merge(Arc<()>, merge::Action),
     LocalReady(Arc<()>, Result<LocalUpdate, String>),
     ReviewOnSsh(Arc<()>, Arc<LocalReview>),
@@ -72,6 +74,7 @@ pub enum LocalUpdate {
     Editing(Arc<recent::EditSource>),
     Named(Arc<CopyEntry>),
     ArchiveChanged(Arc<CopyEntry>),
+    Deleted(PathBuf),
     NewVersion {
         entry: Arc<CopyEntry>,
         catalog: Arc<Catalog>,
@@ -105,6 +108,7 @@ struct LocalSelection {
     merge: Option<merge::State>,
     edit: Option<edit::State>,
     naming: Option<names::State>,
+    delete_confirmation: Option<Arc<()>>,
 }
 
 struct SavedComparison {
@@ -138,6 +142,7 @@ impl LocalSelection {
             merge: None,
             edit: None,
             naming: None,
+            delete_confirmation: None,
         }
     }
 
@@ -754,6 +759,16 @@ impl LocalCopies {
             ));
         }
         if let Some(selected) = &self.selected {
+            if let Some(confirmation) = &selected.delete_confirmation {
+                rows.extend(deletion::rows(
+                    &self.ticket,
+                    selected,
+                    confirmation,
+                    message,
+                    context,
+                ));
+                return rows;
+            }
             if let Some(naming) = &selected.naming {
                 rows.extend(naming.rows(
                     &self.ticket,
@@ -802,7 +817,16 @@ impl LocalCopies {
                     ),
                 ),
             ];
-            if !selected.archived {
+            if selected.archived {
+                version_actions.push((
+                    "delete-version",
+                    "Delete archived version…",
+                    Action::DeleteVersion(
+                        self.ticket.clone(),
+                        deletion::Action::Review(selected.path.clone()),
+                    ),
+                ));
+            } else {
                 version_actions.insert(
                     0,
                     (
@@ -1436,21 +1460,6 @@ impl TerminalApp {
         tab.files.can_show_recent_copies().then_some(origin)
     }
 
-    pub(in crate::app) fn can_show_offline_file_dialog(&self) -> bool {
-        self.offline_copies.is_none()
-            && self.saved_file_comparison.is_none()
-            && self.saved_folder_comparison.is_none()
-            && self.title_editor.is_none()
-            && self.disconnect_review.is_none()
-            && !self.clipboard.is_open()
-            && !matches!(
-                self.tabs.active().map(|tab| &tab.page),
-                Some(Page::Terminal(tab)) if tab.files.entry_dialog_open()
-                    || tab.session.frames.load().prompt.is_some()
-                    || tab.session.prompts.current().is_some()
-            )
-    }
-
     pub(in crate::app) fn offline_sftp_copies_action(
         &mut self,
         action: Action,
@@ -1458,7 +1467,7 @@ impl TerminalApp {
     ) {
         match action {
             Action::Show => {
-                if self.can_show_offline_file_dialog() {
+                if self.can_open_window_dialog() {
                     self.keyboard.set_modal(true);
                     show_panel(
                         &mut self.offline_copies,
@@ -1549,6 +1558,15 @@ fn update_panel(
     let Some(panel) = current.as_mut() else {
         return;
     };
+    if panel
+        .local
+        .as_ref()
+        .and_then(|local| local.selected.as_ref())
+        .is_some_and(|selected| selected.delete_confirmation.is_some())
+        && !matches!(action, Action::DeleteVersion(..) | Action::BackFromLocal(_))
+    {
+        return;
+    }
     match action {
         Action::Listed(ticket, result) if Arc::ptr_eq(&panel.ticket, &ticket) => {
             panel.files = Some(result);
@@ -1906,6 +1924,9 @@ fn update_panel(
                 Ok(LocalUpdate::ArchiveChanged(Arc::new(entry)))
             });
         }
+        Action::DeleteVersion(ticket, action) if !panel.opening => {
+            deletion::update(panel, ticket, action, message, context);
+        }
         Action::LocalReady(ticket, result) => {
             let Some(local) = panel
                 .local
@@ -2042,6 +2063,14 @@ fn update_panel(
                         "Version returned to active copies."
                     }
                     .into();
+                }
+                Ok(LocalUpdate::Deleted(path)) => {
+                    if let Some(Ok(files)) = &mut panel.files {
+                        Arc::make_mut(files).remove_version(&local.target.digest, &path);
+                    }
+                    panel.local = None;
+                    panel.refresh_hits();
+                    panel.status = "Archived version deleted.".into();
                 }
                 Ok(LocalUpdate::NewVersion {
                     entry,

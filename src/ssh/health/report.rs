@@ -139,6 +139,12 @@ impl Report {
             "network": self.network(),
             "processes": self.processes()
         });
+        if let Some(coverage) = current.mount_coverage {
+            report["mount_coverage"] = json!(coverage);
+        }
+        if let Some(coverage) = current.capacity_coverage {
+            report["capacity_coverage"] = json!(coverage);
+        }
         let activity = current.memory_activity(self.previous.as_deref());
         if activity.available() {
             report["memory"]["activity"] = json!(activity);

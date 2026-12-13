@@ -10,6 +10,35 @@ async fn assert_pending<F: Future>(mut future: Pin<&mut F>) {
     );
 }
 
+#[test]
+fn inspection_directory_follows_live_reports_only_for_the_current_shell() {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut term = terminal::create(TerminalSize::default(), tx);
+    let events = crate::events::Events::default();
+    let slot = ssh::ShareSlot::default();
+    let read = |term: &wezterm_term::Terminal, generation| {
+        PaneInspection::read(term, generation, &slot, &events, None).0
+    };
+    events.command_stream(Some(7));
+    assert!(read(&term, 7).reported_directory.is_none());
+    term.advance_bytes(b"\x1b[?2026h\x1b]7;file://other.example/work%20tree\x07");
+    let pending = read(&term, 7);
+    assert!(pending.modes.synchronized);
+    assert_eq!(
+        pending.reported_directory.as_deref(),
+        Some("file://other.example/work%20tree")
+    );
+    assert!(pending.running_command.is_none());
+    assert!(read(&term, 8).reported_directory.is_none());
+    term.advance_bytes(b"\x1b[?2026l");
+    assert_eq!(
+        read(&term, 7).reported_directory,
+        pending.reported_directory
+    );
+    events.command_stream(None);
+    assert!(read(&term, 7).reported_directory.is_none());
+}
+
 #[tokio::test(start_paused = true)]
 async fn inspect_reads_live_modes_during_a_held_frame_without_enabling_the_gui_inspector() {
     let size = TerminalSize {
@@ -171,6 +200,15 @@ async fn fragmented_update_and_control_capture_share_the_committed_frame() {
         assert!(screen["text"].as_str().unwrap().contains("old HUD"));
         assert_eq!(screen["generation"], old.generation);
         assert_eq!(screen["connection_generation"], 0);
+        for view in [TextView::Screen, TextView::Viewport] {
+            let (reply, receive) = tokio::sync::oneshot::channel();
+            input.send(Command::TextFrame { view, reply }).unwrap();
+            let committed = receive.await.unwrap().unwrap().frame;
+            assert_eq!(committed.generation, old.generation);
+            let visible = terminal::export_viewport(&committed).unwrap();
+            assert!(visible.contains("old HUD"));
+            assert!(!visible.contains("new picture"));
+        }
         // The callback inspects the snapshot without writing a PNG. No
         // temporary directory or filesystem access is needed for this capture.
         let image = Box::pin(registry.execute(

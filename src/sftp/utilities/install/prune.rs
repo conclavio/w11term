@@ -71,7 +71,7 @@ impl Engine {
 
     pub(in crate::sftp) async fn prune_tool_bundle_release(
         &self,
-        session: &Ssh,
+        opener: &SessionOpener,
         name: &str,
         id: &str,
         review: Option<&str>,
@@ -147,7 +147,7 @@ impl Engine {
         };
         if review.is_some() {
             self.check_entry_parent(&store).await?;
-            with_lock(session, &store, work).await
+            with_lock(opener, &store, work).await
         } else {
             work.await
         }

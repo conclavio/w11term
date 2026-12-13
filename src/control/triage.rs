@@ -1,9 +1,10 @@
 use super::*;
+use crate::sftp::TransferCancel;
 use crate::ssh::{
     CaptureStop, TriageReport, TriageTarget,
     health::{
-        InvocationId, JournalBootId, JournalSeverity, LogRange, OomIncrease, ProcessScope,
-        ServiceRunList, ServiceUnit, SystemdTimer, Target as HealthTarget, TimerUnit,
+        ContainerId, InvocationId, JournalBootId, JournalSeverity, LogRange, OomIncrease,
+        ProcessScope, ServiceRunList, ServiceUnit, SystemdTimer, Target as HealthTarget, TimerUnit,
         group::{
             SnapshotPlan,
             report::Report as GroupHealthReport,
@@ -18,9 +19,13 @@ use crate::ssh::{
         },
         log_snapshot::{
             capture as health_log,
-            comparison::{CaptureRequest, CaptureSource, save_journal_archive},
+            comparison::{CaptureRequest, CaptureSource, save_journal_archive, save_live_archive},
         },
-        saved::docker_usage::{Scope as DockerUsageScope, Sort as DockerUsageSort},
+        saved::docker_usage::{
+            Budget as DockerBudget, DockerPeakEvidencePlan, DockerPeakEvidenceSample,
+            Recording as DockerUsageRecording, RecordingComparisonOptions,
+            Scope as DockerUsageScope, Sort as DockerUsageSort, validate_recording_budgets,
+        },
         saved::history::{
             SavedHistory, SavedOomIncrease,
             oom::{latest_increase, select_increase},
@@ -37,9 +42,20 @@ use std::{
     num::{NonZeroU32, NonZeroU64},
 };
 
+mod fleet;
+pub use fleet::LinuxTriageBatchReceipt;
+
 pub(super) struct CapturePaths {
     pub capture: PathBuf,
     pub report: Option<PathBuf>,
+}
+
+struct CancelDiagnosticArchive(TransferCancel);
+
+impl Drop for CancelDiagnosticArchive {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 pub struct RetainedGroupRollout {
@@ -109,6 +125,49 @@ fn timer_value(timer: &SystemdTimer, state: Option<&str>) -> Value {
     })
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaitForSshLog {
+    pub pane: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_generation: Option<NonZeroU64>,
+    pub source: health_log::Source,
+    pub pattern: String,
+    #[serde(default)]
+    pub regex: bool,
+    #[serde(default)]
+    pub match_case: bool,
+    #[serde(default)]
+    pub original_timestamps: bool,
+    #[serde(default = "super::default_wait_timeout")]
+    pub timeout_seconds: u64,
+}
+
+impl WaitForSshLog {
+    fn prepare(&self) -> Result<((String, bool), regex::Regex)> {
+        ensure!(self.pane != 0, "Provide a positive pane ID");
+        ensure!(
+            (1..=3600).contains(&self.timeout_seconds),
+            "Log wait timeout must be 1..=3600 seconds"
+        );
+        let query = crate::ssh::health::log_snapshot::text::Query {
+            text: self.pattern.clone(),
+            regex: self.regex,
+            match_case: self.match_case,
+        };
+        Ok((
+            self.source.new_entries_command()?,
+            query.compile().context("Invalid log search")?,
+        ))
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        self.prepare().map(drop)
+    }
+}
+
 async fn save_ssh_health_log(
     pane: u64,
     target: HealthTarget,
@@ -122,13 +181,18 @@ async fn save_ssh_health_log(
         crate::transcript::save_with(&output_file, false, |file| {
             snapshot.write(std::io::BufWriter::new(file))
         })?;
-        Ok(json!({
+        let mut receipt = json!({
             "pane": pane,
             "connection_generation": generation,
             "endpoint": snapshot.header.endpoint,
             "source": snapshot.header.source,
             "snapshot_path": output_file,
-        }))
+        });
+        if snapshot.header.dropped != 0 || snapshot.header.shortened {
+            receipt["dropped_lines"] = json!(snapshot.header.dropped);
+            receipt["some_lines_shortened"] = json!(snapshot.header.shortened);
+        }
+        Ok(receipt)
     })
     .await
     .context("Collecting the SSH log snapshot")?
@@ -706,6 +770,66 @@ impl Registry {
         }))
     }
 
+    pub(super) async fn wait_for_ssh_log(&self, request: WaitForSshLog) -> Result<Value> {
+        use crate::ssh::health::log_snapshot::text::TimestampFormat;
+        let ((command, docker), pattern) = request.prepare()?;
+        if let Some(path) = &request.output_file {
+            diagnostic_destination(path, "SSH log snapshot")?;
+        }
+        let target = self
+            .ssh_health_target(request.pane, request.connection_generation)
+            .await?;
+        let generation = target.connection_generation();
+        let destination = request
+            .output_file
+            .map(|path| {
+                health_log::Snapshot::wait_header(
+                    &target,
+                    &request.source,
+                    request.original_timestamps,
+                )
+                .map(|header| (path, header))
+            })
+            .transpose()?;
+        let timestamps = if request.original_timestamps {
+            TimestampFormat::Server
+        } else {
+            TimestampFormat::Windows
+        };
+        let (capture, byte) = target
+            .wait_for_new_log_entry(
+                command,
+                docker,
+                pattern,
+                timestamps,
+                Duration::from_secs(request.timeout_seconds),
+            )
+            .await?;
+        let line = capture
+            .lines
+            .last()
+            .context("Missing matching SSH log line")?;
+        let mut reply = json!({
+            "pane": request.pane, "connection_generation": generation, "source": request.source,
+            "line_number": capture.first + capture.lines.len(), "line": timestamps.for_line(line),
+            "match_start_byte": byte, "original_timestamps": request.original_timestamps,
+        });
+        if let Some((path, header)) = destination {
+            reply["dropped_lines"] = json!(capture.first);
+            reply["some_lines_shortened"] = json!(capture.shortened);
+            reply["snapshot_path"] = json!(&path);
+            tokio::task::spawn_blocking(move || {
+                let mut snapshot = health_log::Snapshot::from_wait(header, capture);
+                crate::transcript::save_with(&path, false, |file| {
+                    snapshot.write(std::io::BufWriter::new(file))
+                })
+            })
+            .await
+            .context("Saving matched log snapshot")??;
+        }
+        Ok(reply)
+    }
+
     pub(super) async fn ssh_health_log(
         &self,
         pane: u64,
@@ -884,6 +1008,191 @@ impl Registry {
         .await?
     }
 
+    pub(super) async fn ssh_check_docker_usage_repeat(
+        &self,
+        request: DockerUsageRepeatRequest,
+    ) -> Result<Value> {
+        let DockerUsageRepeatRequest {
+            pane,
+            connection_generation,
+            baseline,
+            budgets,
+            match_replacements_by_name,
+            output_file,
+        } = request;
+        validate_recording_budgets(&budgets)?;
+        ensure!(
+            baseline.is_absolute(),
+            "Choose an absolute Docker baseline path"
+        );
+        let (baseline_path, before, output_file) = tokio::task::spawn_blocking(move || {
+            diagnostic_destination(&output_file, "checked Docker recording archive")?;
+            let before = DockerUsageRecording::open(&baseline)
+                .context("Opening the Docker baseline recording")?;
+            Ok::<_, anyhow::Error>((baseline, before, output_file))
+        })
+        .await
+        .context("Reading the saved Docker baseline")??;
+
+        let target = self.ssh_health_target(pane, connection_generation).await?;
+        let generation = target.connection_generation();
+        let (host, user, port) = target.endpoint();
+        let endpoint = before.endpoint();
+        ensure!(
+            endpoint.host == host && endpoint.user == user && endpoint.port == port,
+            "The selected SSH pane does not match the Docker baseline endpoint {}",
+            crate::diagnostic_text::safe_text(&crate::diagnostic_text::ssh_endpoint(
+                &endpoint.user,
+                &endpoint.host,
+                endpoint.port,
+            ))
+        );
+        let duration_seconds = before.duration_seconds();
+        let sort = before.sort();
+        let after = target
+            .record_docker_usage(before.scope().clone(), sort, duration_seconds)
+            .await
+            .context("Repeating the Docker baseline capture")?;
+        let cancel_archive = CancelDiagnosticArchive(TransferCancel::default());
+        let cancel = cancel_archive.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let archive = before.checked_comparison_archive(
+                &after,
+                [&baseline_path, Path::new("candidate.json")],
+                RecordingComparisonOptions {
+                    filter: "",
+                    sort,
+                    match_replacements_by_name,
+                },
+                &budgets,
+            )?;
+            let gate = archive
+                .gate()
+                .context("The Docker archive has no recorded budget verdict")?;
+            crate::transcript::save_with_before_publish(
+                &output_file,
+                false,
+                |file| archive.write(file),
+                || {
+                    ensure!(
+                        !cancel.is_cancelled(),
+                        "Saving the checked Docker archive was canceled"
+                    );
+                    Ok(())
+                },
+            )?;
+            Ok(json!({
+                "pane": pane,
+                "connection_generation": generation,
+                "endpoint": before.endpoint(),
+                "scope": before.scope(),
+                "sort": sort,
+                "duration_seconds": duration_seconds,
+                "scheduled_samples": after.scheduled_samples(),
+                "captured_samples": after.captured_samples(),
+                "outcome": gate.outcome,
+                "budgets": gate.budgets,
+                "path": output_file,
+            }))
+        })
+        .await
+        .context("Saving the checked Docker recording archive")?
+    }
+
+    pub(super) async fn compare_ssh_docker_peak_evidence(
+        &self,
+        request: DockerPeakEvidenceRequest,
+    ) -> Result<Value> {
+        let DockerPeakEvidenceRequest {
+            pane,
+            connection_generation,
+            before,
+            after,
+            before_id,
+            after_id,
+            metric,
+            maximum,
+            source,
+            output_file,
+        } = request;
+        ensure!(
+            before.is_absolute() && after.as_ref().is_none_or(|path| path.is_absolute()),
+            "Choose absolute paths for the Docker recordings or comparison archive"
+        );
+        let before_id = ContainerId::parse(before_id).context("Invalid Before container ID")?;
+        let after_id = after_id
+            .map(ContainerId::parse)
+            .transpose()
+            .context("Invalid After container ID")?
+            .unwrap_or_else(|| before_id.clone());
+        let before_target = self.ssh_health_target(pane, connection_generation).await?;
+        let generation = NonZeroU64::new(before_target.connection_generation())
+            .context("Missing SSH connection generation")?;
+        let after_target = self.ssh_health_target(pane, Some(generation)).await?;
+        let (_cancel_before, before_canceled) = oneshot::channel();
+        let (_cancel_after, after_canceled) = oneshot::channel();
+        let cancel_capture = CancelDiagnosticArchive(TransferCancel::default());
+        let cancel = cancel_capture.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let artifact = "Docker peak evidence comparison bundle";
+            diagnostic_destination(&output_file, artifact)?;
+            let plan = DockerPeakEvidencePlan::open(
+                &before,
+                after.as_deref(),
+                [&before_id, &after_id],
+                DockerBudget { metric, maximum },
+            )?;
+            let (host, user, port) = before_target.endpoint();
+            ensure!(
+                plan.endpoint.host.eq_ignore_ascii_case(host)
+                    && plan.endpoint.user == user
+                    && plan.endpoint.port == port,
+                "The selected SSH pane does not match the Docker recording endpoint {}",
+                crate::diagnostic_text::safe_text(&crate::diagnostic_text::ssh_endpoint(
+                    &plan.endpoint.user,
+                    &plan.endpoint.host,
+                    plan.endpoint.port,
+                ))
+            );
+            let endpoint = json!({ "host": host, "user": user, "port": port });
+            let [before_info, after_info] = plan.samples.each_ref().map(|capture| {
+                json!({
+                    "container_id": capture.id.full(),
+                    "sampled_at": capture.sample.sampled_at.to_rfc3339_opts(SecondsFormat::AutoSi, true),
+                    "offset_seconds": capture.sample.offset_seconds,
+                    "range": health_log::Bounds::from(capture.range),
+                })
+            });
+            let capture_request = |target, capture: DockerPeakEvidenceSample, canceled| {
+                let DockerPeakEvidenceSample { id, range, sample } = capture;
+                let source = match source {
+                    DockerPeakEvidenceSource::Logs => CaptureSource::DockerSample { id, range, sample },
+                    DockerPeakEvidenceSource::Events => CaptureSource::DockerSampleEvents { id, range, sample },
+                };
+                CaptureRequest { target, source, canceled }
+            };
+            let [before_sample, after_sample] = plan.samples;
+            let requests = [
+                capture_request(before_target, before_sample, before_canceled),
+                capture_request(after_target, after_sample, after_canceled),
+            ];
+            save_live_archive(requests, &output_file, None, &cancel)?;
+            Ok(json!({
+                "pane": pane,
+                "connection_generation": generation,
+                "endpoint": endpoint,
+                "source": source,
+                "metric": metric,
+                "verdict": plan.verdict,
+                "before": before_info,
+                "after": after_info,
+                "path": output_file,
+            }))
+        })
+        .await
+        .context("Saving the Docker peak evidence comparison")?
+    }
+
     pub(super) async fn get_retained_group_rollout(
         &self,
         window_id: WindowId,
@@ -1054,6 +1363,14 @@ impl Registry {
             .await?;
         let generation = target.connection_generation();
         let mut receipt = json!({"pane": pane, "connection_generation": generation});
+        if let Some(end) = report
+            .current
+            .descriptor_history
+            .as_ref()
+            .and_then(|history| history.termination)
+        {
+            receipt["termination"] = json!(end);
+        }
         if let Some(path) = output_file {
             let path = tokio::task::spawn_blocking(move || -> Result<_> {
                 crate::transcript::save_with(&path, false, |file| {
@@ -1091,6 +1408,9 @@ impl Registry {
             "pane": pane,
             "connection_generation": target.connection_generation(),
         });
+        if let Some(end) = report.termination {
+            receipt["termination"] = json!(end);
+        }
         if let Some(path) = output_file {
             let path = tokio::task::spawn_blocking(move || -> Result<_> {
                 crate::transcript::save_with(&path, false, |file| report.write(file))?;
@@ -1141,13 +1461,18 @@ impl Registry {
         let history = target
             .record_process_memory_history(pid, started, seconds)
             .await?;
-        process_memory_receipt(
+        let termination = history.termination();
+        let mut receipt = process_memory_receipt(
             pane,
             target.connection_generation(),
             output_file,
             move |output| history.write(output),
         )
-        .await
+        .await?;
+        if let Some(end) = termination {
+            receipt["termination"] = json!(end);
+        }
+        Ok(receipt)
     }
 
     async fn ssh_health_target(
@@ -1192,6 +1517,70 @@ impl Registry {
         })
         .await??;
         Ok(json!({ "pane": pane, "report_path": path }))
+    }
+
+    /// Collect and publish Linux triage for pinned SSH panes in the caller's order.
+    /// Dropping the future aborts outstanding captures and cancels publication before the final check.
+    pub async fn collect_linux_triage(
+        &self,
+        targets: Vec<LinuxTriageTarget>,
+        output_directory: PathBuf,
+    ) -> Result<LinuxTriageBatchReceipt> {
+        validate_linux_triage_targets(&targets)?;
+        let output_directory = tokio::task::spawn_blocking(move || {
+            diagnostic_destination(&output_directory, "Linux triage output directory")?;
+            Ok::<_, anyhow::Error>(output_directory)
+        })
+        .await
+        .context("Checking the Linux triage output directory")??;
+
+        // Resolve every pinned pane before starting any remote reads.
+        let mut leases = tokio::task::JoinSet::new();
+        for (index, selection) in targets.into_iter().enumerate() {
+            let registry = self.clone();
+            leases.spawn(async move {
+                let pane = selection.pane.get();
+                let target = registry
+                    .diagnostic_target(pane, Some(selection.connection_generation))
+                    .await
+                    .with_context(|| format!("Selecting Linux triage pane {pane}"))?;
+                Ok::<_, anyhow::Error>((index, selection, target))
+            });
+        }
+        let mut prepared = Vec::new();
+        while let Some(lease) = leases.join_next().await {
+            let (index, selection, target) = lease.context("Resolving Linux triage panes")??;
+            let plan = target.preview();
+            prepared.push((index, selection, plan, target));
+        }
+        validate_linux_triage_endpoints(prepared.iter().map(|(_, _, plan, _)| plan))?;
+
+        let mut workers = tokio::task::JoinSet::new();
+        for (index, selection, plan, target) in prepared {
+            let endpoint = crate::diagnostic_text::ssh_endpoint(&plan.user, &plan.host, plan.port);
+            workers.spawn(async move {
+                let result = target.collect().await;
+                (
+                    index,
+                    fleet::Capture {
+                        target: selection,
+                        endpoint,
+                        result,
+                    },
+                )
+            });
+        }
+        let mut captures = Vec::new();
+        while let Some(capture) = workers.join_next().await {
+            captures.push(capture.context("Collecting Linux triage reports")?);
+        }
+        captures.sort_unstable_by_key(|(index, _)| *index);
+        let captures = captures.into_iter().map(|(_, capture)| capture).collect();
+        let cancel_archive = CancelDiagnosticArchive(TransferCancel::default());
+        let cancel = cancel_archive.0.clone();
+        tokio::task::spawn_blocking(move || fleet::publish(&output_directory, captures, &cancel))
+            .await
+            .context("Publishing the Linux triage reports")?
     }
 
     pub(super) async fn preview_cpu_profile(

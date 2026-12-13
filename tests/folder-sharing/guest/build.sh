@@ -97,9 +97,12 @@ while read -r path; do
 done < <(awk '$1 == "insmod" && !seen[$2]++ {print $2}' "$work/module-list")
 
 chroot "$root" useradd --create-home --user-group --shell /bin/sh w11fixture
+chroot "$root" useradd --create-home --home-dir "/home/w11fixture's workspace" \
+    --user-group --shell /bin/sh w11fixture-path
 # A locked account is ineligible for public-key login with UsePAM=no.
 # This non-crypt value cannot match a password; sshd requires publickey.
 chroot "$root" usermod --password 'x' w11fixture
+chroot "$root" usermod --password 'x' w11fixture-path
 install -m 0755 "$here/init" "$root/init"
 install -m 0644 "$here/sshd_config" "$root/etc/ssh/w11term-fixture.conf"
 # An initramfs boot has no distro service to populate the mount table link.
@@ -109,7 +112,7 @@ rm -rf "$root/var/lib/apt/lists" "$root/var/cache/apt/archives" "$root/var/log"
 mkdir -p "$root/var/log" "$root/dev"
 [[ -c $root/dev/console ]] || mknod -m 600 "$root/dev/console" c 5 1
 [[ -u $root/usr/bin/fusermount3 ]] || { echo 'fusermount3 must be setuid root' >&2; exit 1; }
-for tool in findmnt sha256sum sshfs fusermount3 ssh-keygen; do
+for tool in findmnt sha256sum stat sshfs fusermount3 ssh-keygen; do
     [[ -x $root/usr/bin/$tool ]] || { echo "Missing guest tool: $tool" >&2; exit 1; }
 done
 chroot "$root" sshfs -h >"$work/sshfs-help" 2>&1

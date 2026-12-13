@@ -1,4 +1,4 @@
-use wezterm_term::{ProgramBlockKind, ProgramState, ProgramStatus, Progress};
+use wezterm_term::{ProgramStatus, Progress};
 use windows::Win32::{
     Foundation::HWND,
     System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
@@ -8,68 +8,52 @@ use windows::Win32::{
     },
 };
 
-// Use Explorer's own grouping order for splits within a tab and tabs within a window.
-pub(super) fn most_important(left: Progress, right: Progress) -> Progress {
-    fn priority(progress: Progress) -> (u8, u8) {
-        match progress {
-            Progress::Error(value) => (0, value),
-            Progress::Paused(value) => (1, value),
-            Progress::Percentage(value) => (2, value),
-            Progress::Indeterminate => (3, 0),
-            Progress::None => (4, 0),
+pub(super) use w11term::events::activity::{
+    ActivityKind, most_important, prefer_program, program_progress,
+};
+use w11term::events::activity::{Report, RequestKind};
+
+pub(super) fn tab_header(label: &str, activity: Option<&Activity>) -> String {
+    activity.map_or_else(
+        || label.into(),
+        |activity| format!("{} · {label}", activity.label),
+    )
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct Activity {
+    pub(super) kind: ActivityKind,
+    pub(super) label: String,
+}
+
+pub(super) fn pane_activity(legacy: Progress, program: Option<&ProgramStatus>) -> Option<Activity> {
+    let report = Report::from_reports(legacy, program)?;
+    Some(Activity {
+        kind: report.state,
+        label: activity_label(report),
+    })
+}
+
+fn activity_label(report: Report) -> String {
+    let state = match report.state {
+        ActivityKind::Working => {
+            return report
+                .percent
+                .map_or_else(|| "In progress".into(), |n| format!("{n}%"));
         }
-    }
-    if priority(right) < priority(left) {
-        right
-    } else {
-        left
-    }
-}
-
-pub(super) fn tab_header(label: &str, progress: Progress) -> String {
-    match progress {
-        Progress::None => label.into(),
-        Progress::Percentage(value) => format!("{value}% · {label}"),
-        Progress::Error(value) => format!("Error {value}% · {label}"),
-        Progress::Paused(value) => format!("Paused {value}% · {label}"),
-        Progress::Indeterminate => format!("In progress · {label}"),
-    }
-}
-
-pub(super) fn program_progress(status: &ProgramStatus) -> Progress {
-    match status.state {
-        ProgramState::Idle | ProgramState::Done => Progress::None,
-        ProgramState::Working => status
-            .progress
-            .map_or(Progress::Indeterminate, Progress::Percentage),
-        ProgramState::Blocked => Progress::Paused(status.progress.unwrap_or(100)),
-        ProgramState::Error => Progress::Error(100),
-    }
-}
-
-pub(super) fn prefer_program(status: &ProgramStatus, legacy: Progress) -> bool {
-    let progress = program_progress(status);
-    legacy == Progress::None || most_important(progress, legacy) == progress
-}
-
-pub(super) fn program_tab_header(label: &str, status: &ProgramStatus) -> String {
-    let state = match status.state {
-        ProgramState::Idle => return label.into(),
-        ProgramState::Working => return tab_header(label, program_progress(status)),
-        ProgramState::Done => "Done",
-        ProgramState::Error => "Error",
-        ProgramState::Blocked => match status.kind {
-            Some(ProgramBlockKind::Permission) => "Needs approval",
-            Some(ProgramBlockKind::Question) => "Needs an answer",
-            Some(ProgramBlockKind::Auth) => "Needs sign-in",
+        ActivityKind::Paused => "Paused",
+        ActivityKind::Done => "Done",
+        ActivityKind::Error => "Error",
+        ActivityKind::Waiting => match report.request {
+            Some(RequestKind::Permission) => "Needs approval",
+            Some(RequestKind::Question) => "Needs an answer",
+            Some(RequestKind::Auth) => "Needs sign-in",
             None => "Waiting for input",
         },
     };
-    if let Some(value) = status.progress {
-        format!("{state} {value}% · {label}")
-    } else {
-        format!("{state} · {label}")
-    }
+    report
+        .percent
+        .map_or_else(|| state.into(), |n| format!("{state} {n}%"))
 }
 
 pub(super) fn program_tooltip(label: &str, pane: u64, status: &ProgramStatus) -> String {
@@ -161,6 +145,7 @@ impl Taskbar {
 mod tests {
     use super::*;
     use Progress::*;
+    use wezterm_term::{ProgramBlockKind, ProgramState};
 
     #[test]
     fn program_header_and_tooltip_attribute_a_plain_text_report_to_its_pane() {
@@ -173,12 +158,27 @@ mod tests {
             message: Some("Proceed?\u{2028}Confirm in the terminal.".into()),
         };
         assert_eq!(
-            program_tab_header("SSH", &status),
+            tab_header("SSH", pane_activity(Progress::None, Some(&status)).as_ref()),
             "Needs approval 31% · SSH"
         );
         assert_eq!(program_progress(&status), Paused(31));
         assert!(prefer_program(&status, Percentage(20)));
         assert!(!prefer_program(&status, Error(23)));
+        assert_eq!(
+            pane_activity(Percentage(20), Some(&status)),
+            Some(Activity {
+                kind: ActivityKind::Waiting,
+                label: "Needs approval 31%".into()
+            })
+        );
+        assert_eq!(
+            pane_activity(Error(23), Some(&status)),
+            Some(Activity {
+                kind: ActivityKind::Error,
+                label: "Error 23%".into()
+            })
+        );
+        assert_eq!(pane_activity(None, Option::None), Option::None);
         assert_eq!(
             program_tooltip("Needs approval 31% · SSH", 7, &status),
             "Needs approval 31% · SSH (pane 7)\nBuild tests\nProceed? Confirm in the terminal.",
@@ -218,7 +218,10 @@ mod tests {
             (Paused(12), "Paused 12% · Build", TBPF_PAUSED, Some(12)),
             (Error(71), "Error 71% · Build", TBPF_ERROR, Some(71)),
         ] {
-            assert_eq!(tab_header("Build", state), title);
+            assert_eq!(
+                tab_header("Build", pane_activity(state, Option::None).as_ref()),
+                title
+            );
             assert_eq!(button(state), (flag, value));
         }
     }

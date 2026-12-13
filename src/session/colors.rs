@@ -99,7 +99,7 @@ mod tests {
         let Some(TransportInput::Automatic(reply)) = replies.recv().await else {
             panic!("missing automatic theme report");
         };
-        assert_eq!(reply, expected);
+        assert_eq!(reply.as_slice(), expected);
     }
 
     #[tokio::test(start_paused = true)]

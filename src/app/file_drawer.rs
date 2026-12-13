@@ -3,6 +3,7 @@ use anyhow::{Result, anyhow, bail, ensure};
 use serde_json::Value;
 use std::{
     collections::{BTreeSet, VecDeque},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::Weak,
 };
@@ -22,6 +23,7 @@ use w11term::sftp::{
 mod bookmarks;
 pub(super) mod comparison_archive;
 mod comparison_export;
+mod comparison_view;
 mod destination;
 mod downloads;
 mod editor;
@@ -33,7 +35,7 @@ pub(super) mod folder_report;
 mod history;
 mod link_target;
 mod listing;
-mod log_document;
+pub(super) mod log_document;
 mod markdown;
 mod options;
 mod preview;
@@ -115,6 +117,62 @@ fn focus_file_input(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentView {
+    File,
+    Log,
+    Compare(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogStart {
+    Page(Option<NonZeroUsize>),
+    Follow,
+}
+
+impl LogStart {
+    fn line(self) -> Option<NonZeroUsize> {
+        match self {
+            Self::Page(line) => line,
+            Self::Follow => None,
+        }
+    }
+}
+
+impl DocumentView {
+    fn reference(
+        self,
+        reference: Option<&Arc<WindowReference>>,
+    ) -> Result<Option<&Arc<WindowReference>>> {
+        match self {
+            Self::Compare(id) => reference
+                .filter(|r| r.id == id)
+                .map(Some)
+                .context("The window reference changed. Reopen the comparison."),
+            Self::File | Self::Log => Ok(None),
+        }
+    }
+
+    pub(super) fn is_image(self, path: &str) -> bool {
+        self == Self::File && image_preview_name(path)
+    }
+
+    fn parse_line(self, path: &str, text: &str) -> Result<Option<NonZeroUsize>> {
+        if self.is_image(path) || matches!(self, Self::Compare(_)) {
+            return Ok(None);
+        }
+        document_line_number(text)
+    }
+
+    pub(super) fn preview(self, path: &str, line: Option<NonZeroUsize>) -> PreviewKind {
+        match self {
+            Self::File if self.is_image(path) => PreviewKind::Image,
+            Self::File | Self::Compare(_) => PreviewKind::Text(line),
+            Self::Log => PreviewKind::Log(LogStart::Page(line)),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum FileAction {
     Toggle,
@@ -122,7 +180,9 @@ pub enum FileAction {
     ShowTransfer(u64),
     ShowSavedDownload(u64, SavedDownload),
     Bookmarks(u64, u64, bookmarks::Action),
-    OpenSftpFolder(u64, u64, FolderSource, String),
+    OpenSftpFolder(u64, u64, FolderSource, String, PickerOpen),
+    OpenFilePath(u64, u64, DocumentView),
+    CompareFolderPath(u64, u64, u64),
     OpenSavedSftpCopies(u64, u64),
     RunSavedSftpSearch(u64, u64, find::saved::Choice),
     ResetDefaultFolder(u64, u64, SftpStartFolder),
@@ -131,7 +191,7 @@ pub enum FileAction {
     FocusSearch(u64, u64, u64, u8),
     Follow(u64, u64, bool),
     Reveal(u64, u64, String, Option<String>),
-    RevealText(u64, u64, String, String),
+    RevealPreview(u64, u64, String, String, PreviewKind),
     Close(u64),
     CancelTransfer(TransferId),
     Browse(u64, u64, String),
@@ -176,6 +236,8 @@ pub enum FileAction {
     LinkTargetListed(u64, u64, u64, Result<link_target::Listing, String>),
     ShowFullPreview(u64, u64, u64, bool),
     MovePreviewMatch(u64, u64, u64, bool),
+    FindInPreview(u64, u64, u64, String),
+    CopySourceLocation(u64, u64, u64, usize),
     CopyChecksum(u64, u64, u64),
     VerifyChecksum(u64, u64, u64),
     ComparisonReady(
@@ -186,6 +248,8 @@ pub enum FileAction {
         Result<preview::ComparisonOutput, String>,
     ),
     DismissComparison(u64, u64, u64),
+    RefreshComparison(u64, u64, u64, u64),
+    ReviewComparison(u64, u64, u64, u64, comparison_view::Action),
     PreviewComparisonExport(u64, u64, u64, preview::ExportAction),
     TextReference(u64, u64, preview::ReferenceAction),
     UseDotfilePreview(u64, u64, u64),
@@ -208,6 +272,8 @@ pub enum FileAction {
     NewFolder(u64, u64, String),
     NewTextFile(u64, u64, u64),
     EditName(u64, u64, u64, String),
+    EditFileLine(u64, u64, u64, String),
+    UseSourceLocation(u64, u64, u64, String),
     ResumeDownload(u64, u64, u64, bool),
     FinishEdit(u64, u64, u64, ContentDialogResult),
     Page(u64, u64, u64, usize),
@@ -302,6 +368,7 @@ pub(super) struct FileDrawer {
 struct CachedPanel {
     profile: Option<String>,
     shell_ready: bool,
+    profile_ready: bool,
     layout: DrawerLayout,
     window_reference: Option<Weak<WindowReference>>,
     window_folder_reference: Option<Weak<WindowFolderReference>>,
@@ -310,6 +377,8 @@ struct CachedPanel {
 
 #[derive(Clone, Copy)]
 struct DrawerViewport<'a> {
+    shell_ready: bool,
+    profile_ready: bool,
     layout: DrawerLayout,
     window_reference: Option<&'a Arc<WindowReference>>,
     window_folder_reference: Option<&'a Arc<WindowFolderReference>>,
@@ -457,17 +526,49 @@ impl TransferPicker {
     }
 }
 
+#[derive(Clone)]
+enum DocumentRequest {
+    Preview(PreviewKind),
+    Compare(Weak<WindowReference>),
+}
+
+#[derive(Clone, Copy)]
+pub enum PickerOpen {
+    Preview(LogStart),
+    Reveal,
+}
+
+impl PickerOpen {
+    fn request(self, kind: impl FnOnce(LogStart) -> PreviewKind) -> Option<DocumentRequest> {
+        match self {
+            Self::Preview(start) => Some(DocumentRequest::Preview(kind(start))),
+            Self::Reveal => None,
+        }
+    }
+}
+
+fn next_comparison_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_REFERENCE: AtomicU64 = AtomicU64::new(1);
+    NEXT_REFERENCE.fetch_add(1, Ordering::Relaxed)
+}
+
 enum RevealTarget {
     Existing(String),
-    PreviewText(String),
+    Preview(String, DocumentRequest),
+    CompareFolder {
+        path: String,
+        expected: Weak<WindowFolderReference>,
+    },
     Changed(EntryChange),
 }
 impl RevealTarget {
-    fn name(&self) -> &str {
-        match self {
-            Self::Existing(name) | Self::PreviewText(name) => name,
+    fn name(&self) -> Option<&str> {
+        Some(match self {
+            Self::Existing(name) | Self::Preview(name, _) => name,
+            Self::CompareFolder { .. } => return None,
             Self::Changed(change) => change.name(),
-        }
+        })
     }
 }
 
@@ -487,7 +588,20 @@ struct EntryDialog {
 }
 
 enum EditAction {
-    GoToFolder { revision: u64 },
+    GoToFolder {
+        revision: u64,
+    },
+    CompareFolder {
+        revision: u64,
+        expected: Weak<WindowFolderReference>,
+        base: Option<String>,
+    },
+    OpenFile {
+        view: DocumentView,
+        revision: u64,
+        base: Option<String>,
+        line: String,
+    },
     RestoreCopy(Arc<vscode::recent::LocalReview>),
     Create,
     Rename(ListedEntry),
@@ -514,6 +628,8 @@ impl EditAction {
     fn original(&self) -> Option<&ListedEntry> {
         match self {
             Self::GoToFolder { .. }
+            | Self::CompareFolder { .. }
+            | Self::OpenFile { .. }
             | Self::RestoreCopy(_)
             | Self::Create
             | Self::VerifyDownload(_)
@@ -542,6 +658,51 @@ impl EditAction {
 }
 
 impl EntryDialog {
+    // Colons are valid in a remote name. Only split a location on explicit
+    // request, and never reinterpret a separately entered line number.
+    fn suggested_location(&self) -> Option<(&str, NonZeroUsize)> {
+        let EditAction::OpenFile {
+            view, base, line, ..
+        } = &self.action
+        else {
+            return None;
+        };
+        if !line.trim().is_empty() || self.name.len() > 4096 || self.name.contains(char::is_control)
+        {
+            return None;
+        }
+        let (path, number) = match w11term::hints::selected_file_location(&self.name) {
+            Some((path, Some(number))) => (path, number),
+            // Explicit SFTP paths also include bare filenames and literal
+            // characters that the terminal's automatic hints deliberately skip.
+            _ => {
+                let (path, digits) = self.name.rsplit_once(':')?;
+                if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                (path, digits.parse().ok()?)
+            }
+        };
+        if path.starts_with('~') || view.is_image(path) {
+            return None;
+        }
+        document_path(path, base.as_deref()).ok()?;
+        Some((path, number))
+    }
+
+    fn use_source_location(&mut self, original: &str) {
+        if self.name != original {
+            return;
+        }
+        let Some((path, number)) = self.suggested_location() else {
+            return;
+        };
+        self.name = path.to_owned();
+        if let EditAction::OpenFile { line, .. } = &mut self.action {
+            *line = number.to_string();
+        }
+    }
+
     fn check_destination_folder(&self, folder: &str) -> Result<()> {
         let check = |parent: &str, name: &str, kind| {
             ensure!(
@@ -587,6 +748,16 @@ impl EntryDialog {
     fn destination(&self) -> Result<String> {
         let parent = || self.parent.as_deref().context("Missing remote directory");
         match &self.action {
+            EditAction::OpenFile {
+                view, base, line, ..
+            } => {
+                let path = document_path(&self.name, base.as_deref())?;
+                view.parse_line(&path, line)?;
+                Ok(path)
+            }
+            EditAction::CompareFolder { base, .. } => {
+                comparison_folder_path(&self.name, base.as_deref())
+            }
             EditAction::GoToFolder { .. } => {
                 ensure!(!self.name.is_empty(), "Enter a remote folder path");
                 ensure!(!self.name.contains('\0'), "A path cannot contain NUL");
@@ -712,6 +883,7 @@ enum Step {
     Preview(u64),
     Log(u64),
     CompareReference(u64, preview::ComparisonReference),
+    RefreshComparison(u64, u64),
     OpenLinkTarget(u64),
     FolderReport(u64),
     RevealCompared(u64, u64),
@@ -732,6 +904,33 @@ enum Step {
         change: EntryChange,
         search_origin: Option<(u64, FilenameMatch)>,
     },
+}
+
+impl Step {
+    fn timeout(&self, operation: &Operation, cancel: Option<&TransferCancel>) -> Duration {
+        let seconds = match self {
+            Self::MoveDestination(..) => 30,
+            Self::Transfer(_) => TRANSFER_TIMEOUT,
+            _ if cancel.is_some()
+                && matches!(
+                    operation,
+                    Operation::CaptureLog {
+                        output: Some(_),
+                        ..
+                    } | Operation::Sha256 {
+                        max_bytes: None,
+                        ..
+                    } | Operation::HashFolderReference { .. }
+                        | Operation::VerifyComparedFile { .. }
+                        | Operation::VerifySavedComparedFile { .. }
+                ) =>
+            {
+                TRANSFER_TIMEOUT
+            }
+            _ => DEFAULT_TIMEOUT,
+        };
+        Duration::from_secs(seconds)
+    }
 }
 
 enum TransferFile {
@@ -1086,6 +1285,57 @@ fn entry_path(parent: &str, name: &str) -> Result<String> {
     remote_child(parent, name)
 }
 
+fn document_line_number(text: &str) -> Result<Option<NonZeroUsize>> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    const INVALID: &str = "Enter a positive line number or leave it blank";
+    ensure!(text.bytes().all(|b| b.is_ascii_digit()), INVALID);
+    text.parse().map(Some).context(INVALID)
+}
+
+fn absolute_document_path(input: &str, base: Option<&str>) -> Result<String> {
+    ensure!(
+        !input.contains('\\') && !input.chars().any(char::is_control),
+        "Use forward slashes and omit control characters"
+    );
+    ensure!(!input.contains("//"), "Use a single slash between folders");
+    Ok(if input.starts_with('/') {
+        input.to_owned()
+    } else {
+        let folder = base
+            .filter(|s| s.starts_with('/'))
+            .context("Enter an absolute remote path")?;
+        format!("{}/{input}", folder.trim_end_matches('/'))
+    })
+}
+
+fn comparison_folder_path(input: &str, base: Option<&str>) -> Result<String> {
+    ensure!(!input.trim().is_empty(), "Enter a remote folder path");
+    let path = absolute_document_path(input, base)?;
+    w11term::profiles::bookmark_directory(&path)
+        .map(str::to_owned)
+        .context("Use a folder path without . or .. components")
+}
+
+fn check_comparison_directory(requested: &str, resolved: &str) -> Result<()> {
+    ensure!(
+        w11term::profiles::bookmark_directory(resolved) == Some(requested),
+        "This folder resolves to {}. Review the resolved path before comparing.",
+        w11term::diagnostic_text::approval_text(resolved)
+    );
+    Ok(())
+}
+
+fn document_path(input: &str, base: Option<&str>) -> Result<String> {
+    ensure!(!input.is_empty(), "Enter a remote file path");
+    let path = absolute_document_path(input, base)?;
+    let (parent, name) = path.rsplit_once('/').context("Enter a remote file path")?;
+    ensure!(!matches!(name, "" | "." | ".."), "Include the filename");
+    entry_path(parent, name)
+}
+
 fn suggested_duplicate_name(name: &str) -> String {
     match name.rsplit_once('.') {
         Some((stem, suffix)) if !stem.is_empty() && !suffix.is_empty() => {
@@ -1262,6 +1512,18 @@ fn dialog_filename(remote: &str) -> &str {
 
 impl FileDrawer {
     pub(super) fn keyboard_search(&self, pane: u64) -> Option<SearchField> {
+        if let Some(field) = self
+            .preview_change_field()
+            .or_else(|| self.folder_change_field())
+        {
+            return Some(field);
+        }
+        if let Some(serial) = self.log_preview_serial() {
+            return Some(SearchField::FileLog(pane, self.generation, serial));
+        }
+        if let Some(serial) = self.text_preview_serial() {
+            return Some(SearchField::FilePreview(pane, self.generation, serial));
+        }
         self.search_serial()
             .map(|serial| SearchField::Files(pane, self.generation, serial))
     }
@@ -1611,7 +1873,9 @@ impl FileDrawer {
         ) {
             return;
         }
-        let name = target.name();
+        let Some(name) = target.name() else {
+            return;
+        };
         if let Some(i) = self.entries.iter().position(|entry| {
             entry.name == name
                 && (!matches!(target, RevealTarget::Changed(EntryChange::CreateFolder(_)))
@@ -1778,14 +2042,18 @@ impl FileDrawer {
             return Ok(None);
         }
         ensure!(
-            self.open
+            (self.open
+                || matches!(
+                    dialog.action,
+                    EditAction::OpenFile { .. } | EditAction::CompareFolder { .. }
+                ))
                 && (dialog.action.search_hit().is_some()
                     || matches!(
                         dialog.action,
                         EditAction::FolderBatch(_, FolderBatchOrigin::Search(_), _)
                     )
                     || self.directory == dialog.parent)
-                && !matches!(dialog.action, EditAction::GoToFolder { revision } if revision != self.listing_revision),
+                && !matches!(dialog.action, EditAction::GoToFolder { revision } | EditAction::OpenFile { revision, .. } | EditAction::CompareFolder { revision, .. } if revision != self.listing_revision),
             "The directory changed. Open the file action again."
         );
         if let Some(entry) = dialog.action.original() {
@@ -1909,7 +2177,7 @@ impl FileDrawer {
                     ),
             );
         }
-        let valid = dialog.destination();
+        let mut valid = dialog.destination();
         if let EditAction::Delete(_, kind) = &dialog.action {
             let title = match kind {
                 EntryKind::File => "Delete remote file?",
@@ -1940,6 +2208,21 @@ impl FileDrawer {
         }
         let (title, label, confirm) = match dialog.action {
             EditAction::GoToFolder { .. } => ("Go to folder", "Remote folder path", "Open"),
+            EditAction::CompareFolder { .. } => (
+                "Compare SFTP folder",
+                "Folder to compare",
+                "Compare folders",
+            ),
+            EditAction::OpenFile { view, .. } => match view {
+                DocumentView::File if view.is_image(&dialog.name) => {
+                    ("Preview SFTP file", "Remote file path", "Preview image")
+                }
+                DocumentView::File => ("Preview SFTP file", "Remote file path", "Preview file"),
+                DocumentView::Log => ("Open SFTP log", "Remote log path", "Open log"),
+                DocumentView::Compare(_) => {
+                    ("Compare SFTP file", "File to compare", "Compare files")
+                }
+            },
             EditAction::RestoreCopy(_) => (
                 "Restore saved copy",
                 "Destination folder",
@@ -1983,6 +2266,121 @@ impl FileDrawer {
                     Message::Files(FileAction::EditName(pane, generation, serial, name))
                 })),
         )];
+        if let EditAction::CompareFolder { expected, base, .. } = &dialog.action {
+            if let Some(reference) = expected.upgrade() {
+                let display = w11term::diagnostic_text::approval_text;
+                let target = format!("{}@{}:{}", ssh.user, ssh.host, ssh.port);
+                let hint = base.as_ref().map_or_else(
+                    || "Enter an absolute folder path.".to_owned(),
+                    |folder| format!("Enter an absolute path or a path relative to {folder}."),
+                );
+                fields.insert(
+                    0,
+                    KeyedView::new(
+                        "folder-comparison-source",
+                        TextBlock::new()
+                            .text(format!(
+                                "{}\nCompare on  {}\nCompare metadata including subfolders. {}",
+                                display(&reference.label()),
+                                display(&target),
+                                display(&hint)
+                            ))
+                            .text_wrapping(TextWrapping::Wrap),
+                    ),
+                );
+            } else {
+                valid = Err(anyhow!(
+                    "The window folder reference changed. Reopen the comparison."
+                ));
+            }
+        }
+        if let EditAction::OpenFile {
+            view, base, line, ..
+        } = &dialog.action
+        {
+            let hint = base.as_ref().map_or_else(
+                || {
+                    match view {
+                        DocumentView::Log => "Enter an absolute path, such as /var/log/syslog.",
+                        DocumentView::File | DocumentView::Compare(_) => {
+                            "Enter an absolute path, such as /etc/hosts."
+                        }
+                    }
+                    .to_owned()
+                },
+                |folder| format!("Enter an absolute path or a path relative to {folder}"),
+            );
+            let source = match view.reference(window_reference) {
+                Ok(Some(reference)) => {
+                    let display = w11term::diagnostic_text::approval_text;
+                    let target = format!("{}@{}:{}", ssh.user, ssh.host, ssh.port);
+                    format!(
+                        "Reference  {}\nCompare on  {}\n{}",
+                        display(&reference.label),
+                        display(&target),
+                        display(&hint)
+                    )
+                }
+                Err(error) => {
+                    valid = Err(error);
+                    String::new()
+                }
+                Ok(None) => format!("{}@{}:{}\n{hint}", ssh.user, ssh.host, ssh.port),
+            };
+            fields.insert(
+                0,
+                KeyedView::new(
+                    "document-source",
+                    TextBlock::new()
+                        .text(source)
+                        .text_wrapping(TextWrapping::Wrap),
+                ),
+            );
+            if !view.is_image(&dialog.name) && !matches!(view, DocumentView::Compare(_)) {
+                fields.push(KeyedView::new(
+                    "document-line",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(10.0)
+                        .children((
+                            TextBlock::new()
+                                .text("Line number")
+                                .vertical_alignment(VerticalAlignment::Center),
+                            TextBox::new()
+                                .width(164.0)
+                                .automation_name("Open at line")
+                                .placeholder_text(match view {
+                                    DocumentView::Log => "Newest page",
+                                    DocumentView::File | DocumentView::Compare(_) => "Full file",
+                                })
+                                .text(line)
+                                .on_text_changed(context.callback(move |text| {
+                                    Message::Files(FileAction::EditFileLine(
+                                        pane, generation, serial, text,
+                                    ))
+                                })),
+                        )),
+                ));
+                if let Some((_, number)) = dialog.suggested_location() {
+                    let original = dialog.name.clone();
+                    fields.push(KeyedView::new(
+                        "document-location",
+                        Button::new()
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .style(ButtonStyle::Subtle)
+                            .on_click(context.callback(move |_| {
+                                Message::Files(FileAction::UseSourceLocation(
+                                    pane,
+                                    generation,
+                                    serial,
+                                    original.clone(),
+                                ))
+                            }))
+                            .content(format!("Use line {number}")),
+                    ));
+                }
+            }
+        }
         if let EditAction::RenameSearch(_, hit) = &dialog.action {
             fields.insert(
                 0,
@@ -2431,11 +2829,12 @@ impl FileDrawer {
         pane: u64,
         ssh: &SshOptions,
         profile: Option<&str>,
-        shell_ready: bool,
         viewport: DrawerViewport<'_>,
         context: &ViewContext<TerminalApp>,
     ) -> View {
         let DrawerViewport {
+            shell_ready,
+            profile_ready,
             layout,
             window_reference,
             window_folder_reference,
@@ -2443,6 +2842,7 @@ impl FileDrawer {
         if let Some(cached) = self.cached.borrow().as_ref().filter(|saved| {
             saved.profile.as_deref() == profile
                 && saved.shell_ready == shell_ready
+                && saved.profile_ready == profile_ready
                 && saved.layout == layout
                 && saved.window_reference.as_ref().map(Weak::as_ptr)
                     == window_reference.map(Arc::as_ptr)
@@ -2455,6 +2855,7 @@ impl FileDrawer {
             *self.cached.borrow_mut() = Some(CachedPanel {
                 profile: profile.map(str::to_owned),
                 shell_ready,
+                profile_ready,
                 layout,
                 window_reference: window_reference.map(Arc::downgrade),
                 window_folder_reference: window_folder_reference.map(Arc::downgrade),
@@ -2987,47 +3388,40 @@ impl FileDrawer {
         let pending = Pending::new(id, step, reply, transfer, search_progress, context)?;
         let step = &pending.step;
         let transfer = pending.transfer.as_ref();
-        let move_picker = matches!(step, Step::MoveDestination(..));
+        let cancel = match step {
+            Step::Log(_) => self
+                .preview
+                .as_ref()
+                .map(preview::EntryPreview::log_capture_cancel),
+            Step::Preview(_) | Step::CompareReference(..) | Step::OpenLinkTarget(_) => {
+                self.preview.as_ref().map(|p| p.cancel.clone())
+            }
+            Step::RefreshComparison(..) => self.comparison_cancel(),
+            Step::RenamePreflight(batch) => batch.preflight_cancel(),
+            Step::Search(..) => self.search.as_ref().and_then(|p| p.cancel.clone()),
+            Step::FolderReport(_) | Step::RevealCompared(..) => self
+                .folder_report
+                .as_ref()
+                .map(|panel| panel.cancel.clone()),
+            Step::VerifyCompared(_) | Step::ReadComparedText(_) => {
+                self.comparison_verification_cancel()
+            }
+            Step::MoveDestination(..) => self
+                .dialog
+                .as_ref()
+                .and_then(|d| d.destination_picker.as_ref())
+                .map(|p| p.cancel.clone()),
+            _ => transfer.map(|active| active.cancel.clone()),
+        };
+        let deadline = tokio::time::Instant::now() + step.timeout(&operation, cancel.as_ref());
         session
             .input
             .send(Command::Sftp(Job {
                 expected_generation: request_generation(&operation, self.generation),
                 operation,
                 progress: tx_progress,
-                cancel: if matches!(
-                    step,
-                    Step::Preview(_)
-                        | Step::Log(_)
-                        | Step::CompareReference(..)
-                        | Step::OpenLinkTarget(_)
-                ) {
-                    self.preview.as_ref().map(|p| p.cancel.clone())
-                } else if let Step::RenamePreflight(batch) = step {
-                    batch.preflight_cancel()
-                } else if matches!(step, Step::Search(..)) {
-                    self.search.as_ref().and_then(|p| p.cancel.clone())
-                } else if matches!(step, Step::FolderReport(_) | Step::RevealCompared(..)) {
-                    self.folder_report
-                        .as_ref()
-                        .map(|panel| panel.cancel.clone())
-                } else if matches!(step, Step::VerifyCompared(_) | Step::ReadComparedText(_)) {
-                    self.comparison_verification_cancel()
-                } else if move_picker {
-                    self.dialog
-                        .as_ref()
-                        .and_then(|d| d.destination_picker.as_ref())
-                        .map(|p| p.cancel.clone())
-                } else {
-                    transfer.map(|active| active.cancel.clone())
-                },
-                deadline: tokio::time::Instant::now()
-                    + Duration::from_secs(if move_picker {
-                        30
-                    } else if transfer.is_some() {
-                        TRANSFER_TIMEOUT
-                    } else {
-                        DEFAULT_TIMEOUT
-                    }),
+                cancel,
+                deadline,
                 reply: tx,
             }))
             .map_err(|_| anyhow!("SSH session has closed"))?;
@@ -3063,6 +3457,39 @@ impl FileDrawer {
             Step::Canonical(direction),
             context,
         )
+    }
+
+    fn browse_document(
+        &mut self,
+        pane: u64,
+        session: &Session,
+        path: &str,
+        request: Option<DocumentRequest>,
+        context: &ComponentContext<TerminalApp>,
+    ) -> Result<()> {
+        let (parent, name) = path.rsplit_once('/').context("Missing remote folder")?;
+        let folder = if parent.is_empty() { "/" } else { parent };
+        self.browse_named(
+            pane,
+            session,
+            folder.into(),
+            match request {
+                None => format!("folder containing {path}"),
+                Some(DocumentRequest::Preview(PreviewKind::Log(_))) => format!("log {path}"),
+                Some(DocumentRequest::Preview(PreviewKind::Text(_) | PreviewKind::Image)) => {
+                    format!("preview {path}")
+                }
+                Some(DocumentRequest::Compare(_)) => format!("comparison file {path}"),
+                _ => bail!("Choose a text file, image or log to preview"),
+            },
+            None,
+            context,
+        )?;
+        self.reveal = Some(match request {
+            Some(request) => RevealTarget::Preview(name.to_owned(), request),
+            None => RevealTarget::Existing(name.to_owned()),
+        });
+        Ok(())
     }
 
     fn browse_named(
@@ -3163,6 +3590,9 @@ impl FileDrawer {
                 if may_open_dialog {
                     self.compare_requested_reference(id, serial, reference, context);
                 }
+            }
+            (Step::RefreshComparison(serial, attempt), reply) => {
+                self.compare_refreshed_text(id, serial, attempt, reply, context);
             }
             (Step::FolderReport(serial), reply) => self.finish_folder_report(serial, reply),
             (Step::RevealCompared(serial, revision), reply) => {
@@ -3280,6 +3710,12 @@ impl FileDrawer {
                     !path.is_empty() && !path.contains('\0'),
                     "Invalid canonical directory"
                 );
+                if let Some(RevealTarget::CompareFolder {
+                    path: requested, ..
+                }) = &self.reveal
+                {
+                    check_comparison_directory(requested, &path)?;
+                }
                 self.job(
                     id,
                     session,
@@ -3613,7 +4049,10 @@ impl TerminalApp {
         });
         let shell_ready =
             connection.is_some() && self.drawer_shell_eligible(tab, tab.files.generation);
-        let layout = DrawerLayout::for_window(self.width, self.window_height);
+        let profile_ready = shell_ready
+            && self.can_use_profile_catalog()
+            && self.ssh_folder_profile(tab, tab.files.generation).is_some();
+        let layout = DrawerLayout::for_window(self.workspace_width(), self.window_height);
         tab.files.publish_search_focus(tab.session.pane_id, context);
         Grid::new()
             .columns([GridLength::Star(1.0), GridLength::Pixel(layout.width)])
@@ -3628,8 +4067,9 @@ impl TerminalApp {
                             tab.session.pane_id,
                             ssh,
                             bookmark_profile,
-                            shell_ready,
                             DrawerViewport {
+                                shell_ready,
+                                profile_ready,
                                 layout,
                                 window_reference: self.window_file_reference.as_ref(),
                                 window_folder_reference: self.window_folder_reference.as_ref(),
@@ -3638,6 +4078,33 @@ impl TerminalApp {
                         )),
                 ),
             ])
+    }
+
+    fn selected_document_location(&self, id: TabId, generation: u64) -> Option<(String, String)> {
+        let super::Page::Terminal(tab) = &self.tabs.get(id)?.page else {
+            return None;
+        };
+        let Source::Ssh(ssh) = &tab.source else {
+            return None;
+        };
+        let frame = tab.session.frames.load();
+        if frame.connection_generation != generation {
+            return None;
+        }
+        let text = self
+            .terminal_selection(tab, &frame)?
+            .text_bounded(&frame, true, 4096)
+            .ok()?;
+        let (path, line) = w11term::hints::selected_file_location(&text)?;
+        if path.starts_with('~') || path.contains(':') {
+            return None;
+        }
+        // Relative terminal output belongs to the shell, even if Files is browsing elsewhere.
+        let cwd = shell_directory(frame.reported_directory.as_deref(), &ssh.host);
+        Some((
+            document_path(path, cwd.as_deref()).ok()?,
+            line.map(|n| n.to_string()).unwrap_or_default(),
+        ))
     }
 
     pub(super) fn file_action(&mut self, action: FileAction, context: &ComponentContext<Self>) {
@@ -3656,6 +4123,8 @@ impl TerminalApp {
             | Close(id)
             | Bookmarks(id, ..)
             | OpenSftpFolder(id, ..)
+            | OpenFilePath(id, ..)
+            | CompareFolderPath(id, ..)
             | OpenSavedSftpCopies(id, ..)
             | RunSavedSftpSearch(id, ..)
             | ResetDefaultFolder(id, ..)
@@ -3664,7 +4133,7 @@ impl TerminalApp {
             | FocusSearch(id, ..)
             | Follow(id, ..)
             | Reveal(id, ..)
-            | RevealText(id, ..)
+            | RevealPreview(id, ..)
             | Browse(id, ..)
             | History(id, ..)
             | GoToFolder(id, ..)
@@ -3701,10 +4170,14 @@ impl TerminalApp {
             | LinkTargetListed(id, ..)
             | ShowFullPreview(id, ..)
             | MovePreviewMatch(id, ..)
+            | FindInPreview(id, ..)
+            | CopySourceLocation(id, ..)
             | CopyChecksum(id, ..)
             | VerifyChecksum(id, ..)
             | ComparisonReady(id, ..)
             | DismissComparison(id, ..)
+            | RefreshComparison(id, ..)
+            | ReviewComparison(id, ..)
             | PreviewComparisonExport(id, ..)
             | TextReference(id, ..)
             | UseDotfilePreview(id, ..)
@@ -3727,6 +4200,8 @@ impl TerminalApp {
             | NewFolder(id, ..)
             | NewTextFile(id, ..)
             | EditName(id, ..)
+            | EditFileLine(id, ..)
+            | UseSourceLocation(id, ..)
             | ResumeDownload(id, ..)
             | FinishEdit(id, ..)
             | Page(id, ..)
@@ -3744,6 +4219,12 @@ impl TerminalApp {
             return;
         };
         let visible = self.tabs.active_id() == Some(id);
+        let selected_document = match &action {
+            OpenFilePath(_, generation, DocumentView::File | DocumentView::Log) if visible => {
+                self.selected_document_location(id, *generation)
+            }
+            _ => None,
+        };
         let transferring = self.outgoing.as_ref().is_some_and(|transfer| {
             self.tabs
                 .group_id(id)
@@ -3771,6 +4252,9 @@ impl TerminalApp {
                     | OpenHere
                     | ShowTransfer(_)
                     | OpenSftpFolder(..)
+                    | OpenFilePath(..)
+                    | CompareFolderPath(..)
+                    | RevealPreview(..)
                     | OpenSavedSftpCopies(..)
                     | RunSavedSftpSearch(..)
             )
@@ -3808,7 +4292,7 @@ impl TerminalApp {
                 && frame.prompt.is_none()
                 && session.prompts.current().is_none());
         let was_editing = files.filter_editing();
-        let search_before = files.search_serial();
+        let search_before = files.keyboard_search(pane);
         let finish_filter =
             may_open_dialog && was_editing && matches!(action, EditFilter(_, _, _, false));
         files.observe_transfer_connection(session, frame.connection_generation, visible);
@@ -3857,12 +4341,12 @@ impl TerminalApp {
         {
             return;
         }
-        if matches!(&action, Preview(_, g, ..) | ClosePreview(_, g, ..) | OpenLinkTarget(_, g, ..) | LinkTargetListed(_, g, ..) | ShowFullPreview(_, g, ..) | MovePreviewMatch(_, g, ..) | CopyChecksum(_, g, ..) | VerifyChecksum(_, g, ..) | ComparisonReady(_, g, ..) | Permissions(_, g, ..) | NewFolder(_, g, ..) | NewTextFile(_, g, ..) | Choose(_, g, ..) | SelectDownloads(_, g, ..) | MarkDownload(_, g, ..) | BulkListingMarks(_, g, ..) | Rename(_, g, ..) | RenameMarkedText(_, g, ..) | ConfirmRenameMarked(_, g, ..) | MoveEntry(_, g, ..) | CopyEntry(_, g, ..) | StartFolderBatch(_, g, ..) | StopFolderBatch(_, g, ..) | MoveDestination(_, g, ..) | VerifyDownload(_, g, ..) | Delete(_, g, ..) | EditName(_, g, ..) | ResumeDownload(_, g, ..) | FinishEdit(_, g, ..) | Follow(_, g, ..) | Reveal(_, g, ..) | RevealText(_, g, ..) | Browse(_, g, ..) | GoToFolder(_, g, ..) | ShowFolderReport(_, g, ..) | FolderReport(_, g, ..) | OpenEntry(_, g, ..) | Replace(_, g, ..) | PreserveMtime(_, g, ..) | AtomicUploads(_, g, ..) | PreserveUploadTimes(_, g, ..) | Pick(_, g, ..) | Picked(_, g, ..) | Listed(_, g, ..) | Filter(_, g, ..) | ClearFilter(_, g, ..) | FocusFilter(_, g, ..) | EditFilter(_, g, ..) | Page(_, g, ..) | Sort(_, g, ..) if *g != files.generation)
+        if matches!(&action, Preview(_, g, ..) | ClosePreview(_, g, ..) | OpenLinkTarget(_, g, ..) | LinkTargetListed(_, g, ..) | ShowFullPreview(_, g, ..) | MovePreviewMatch(_, g, ..) | FindInPreview(_, g, ..) | CopyChecksum(_, g, ..) | VerifyChecksum(_, g, ..) | ComparisonReady(_, g, ..) | Permissions(_, g, ..) | NewFolder(_, g, ..) | NewTextFile(_, g, ..) | Choose(_, g, ..) | SelectDownloads(_, g, ..) | MarkDownload(_, g, ..) | BulkListingMarks(_, g, ..) | Rename(_, g, ..) | RenameMarkedText(_, g, ..) | ConfirmRenameMarked(_, g, ..) | MoveEntry(_, g, ..) | CopyEntry(_, g, ..) | StartFolderBatch(_, g, ..) | StopFolderBatch(_, g, ..) | MoveDestination(_, g, ..) | VerifyDownload(_, g, ..) | Delete(_, g, ..) | EditName(_, g, ..) | ResumeDownload(_, g, ..) | FinishEdit(_, g, ..) | Follow(_, g, ..) | Reveal(_, g, ..) | RevealPreview(_, g, ..) | Browse(_, g, ..) | GoToFolder(_, g, ..) | ShowFolderReport(_, g, ..) | FolderReport(_, g, ..) | OpenEntry(_, g, ..) | Replace(_, g, ..) | PreserveMtime(_, g, ..) | AtomicUploads(_, g, ..) | PreserveUploadTimes(_, g, ..) | Pick(_, g, ..) | Picked(_, g, ..) | Listed(_, g, ..) | Filter(_, g, ..) | ClearFilter(_, g, ..) | FocusFilter(_, g, ..) | EditFilter(_, g, ..) | Page(_, g, ..) | Sort(_, g, ..) if *g != files.generation)
         {
             if visible
                 && (dialog_was_open != files.entry_dialog_open()
                     || was_editing != files.filter_editing()
-                    || search_before != files.search_serial())
+                    || search_before != files.keyboard_search(pane))
             {
                 self.connection_ui(id);
             }
@@ -3922,6 +4406,8 @@ impl TerminalApp {
                     | PollTail(..)
                     | Log(_, _, _, log_document::Action::Poll)
                     | EditName(..)
+                    | EditFileLine(..)
+                    | UseSourceLocation(..)
                     | FocusFilter(..)
                     | FocusSearch(..)
                     | OpenDefaultFolder(..)
@@ -3964,7 +4450,7 @@ impl TerminalApp {
                     )?;
                 }
                 Bookmarks(..) => {}
-                OpenSftpFolder(_, generation, source, path)
+                OpenSftpFolder(_, generation, source, path, opening)
                     if may_open_dialog
                         && generation == files.generation
                         && files.can_reveal_path() =>
@@ -3973,6 +4459,50 @@ impl TerminalApp {
                     self.initial_grid.set(None);
                     crate::input::clear_grid();
                     let label = match source {
+                        FolderSource::PinnedFile(profile, expected) => {
+                            let (current, peer) = transfer_profile(generation)
+                                .context("The SSH connection has changed")?;
+                            ensure!(current == profile, "The active SSH profile changed");
+                            let pins = self.store.sftp_pins(&profile, &peer, expected.list())?;
+                            ensure!(
+                                pins.get(&path) == Some(&expected),
+                                "The pinned location changed. Reopen the file picker."
+                            );
+                            let request = opening.request(|start| match expected {
+                                w11term::profiles::SftpFilePin::Log => PreviewKind::Log(start),
+                                w11term::profiles::SftpFilePin::Image => PreviewKind::Image,
+                                w11term::profiles::SftpFilePin::Text { line } => {
+                                    PreviewKind::Text(line)
+                                }
+                            });
+                            return files.browse_document(pane, session, &path, request, context);
+                        }
+                        FolderSource::RecentFile(_) => {
+                            let kind = files
+                                .history
+                                .recent_preview(&path)
+                                .context("The file is no longer in this connection's history")?;
+                            return files.browse_document(
+                                pane,
+                                session,
+                                &path,
+                                opening.request(|_| kind),
+                                context,
+                            );
+                        }
+                        FolderSource::RecentLog(_) => {
+                            ensure!(
+                                files.history.recent_logs().any(|recent| recent == path),
+                                "The log is no longer in this connection's history"
+                            );
+                            return files.browse_document(
+                                pane,
+                                session,
+                                &path,
+                                opening.request(PreviewKind::Log),
+                                context,
+                            );
+                        }
                         FolderSource::Bookmark(profile) => {
                             let (current, peer) = transfer_profile(generation)
                                 .context("The SSH connection has changed")?;
@@ -3980,7 +4510,7 @@ impl TerminalApp {
                             files.check_bookmark(&self.store, &profile, &peer, &path)?;
                             "bookmark"
                         }
-                        FolderSource::Visited => {
+                        FolderSource::Visited { .. } => {
                             ensure!(
                                 files.history.visited().any(|visited| visited == path),
                                 "The folder is no longer in this connection's history"
@@ -3992,6 +4522,60 @@ impl TerminalApp {
                     files.browse_named(pane, session, path, description, None, context)?;
                 }
                 OpenSftpFolder(..) => {}
+                opening
+                @ (OpenFilePath(_, generation, _) | CompareFolderPath(_, generation, _))
+                    if may_open_dialog
+                        && generation == files.generation
+                        && files.can_reveal_path() =>
+                {
+                    let base = files
+                        .directory
+                        .clone()
+                        .filter(|path| files.open && path.starts_with('/'))
+                        .or_else(|| {
+                            shell_directory(frame.reported_directory.as_deref(), &ssh.host)
+                        });
+                    let revision = files.listing_revision;
+                    let (name, edit) = match opening {
+                        CompareFolderPath(_, _, id) => {
+                            let Some(reference) =
+                                self.window_folder_reference.as_ref().filter(|r| r.id == id)
+                            else {
+                                return Ok(());
+                            };
+                            (
+                                reference.root().to_owned(),
+                                EditAction::CompareFolder {
+                                    revision,
+                                    expected: Arc::downgrade(reference),
+                                    base,
+                                },
+                            )
+                        }
+                        OpenFilePath(_, _, view) => {
+                            let (name, line) =
+                                match view.reference(self.window_file_reference.as_ref())? {
+                                    Some(reference) => (reference.path.clone(), String::new()),
+                                    None => selected_document.unwrap_or_default(),
+                                };
+                            (
+                                name,
+                                EditAction::OpenFile {
+                                    view,
+                                    revision,
+                                    base,
+                                    line,
+                                },
+                            )
+                        }
+                        _ => unreachable!(),
+                    };
+                    files.show_entry_dialog(files.directory.clone(), edit);
+                    if let Some(dialog) = &mut files.dialog {
+                        dialog.name = name;
+                    }
+                }
+                OpenFilePath(..) | CompareFolderPath(..) => {}
                 OpenSavedSftpCopies(_, generation)
                     if may_open_dialog
                         && generation == files.generation
@@ -4230,8 +4814,14 @@ impl TerminalApp {
                     }
                 }
                 ShowFullPreview(_, _, serial, full) => files.show_full_preview(serial, full),
+                FindInPreview(_, _, serial, query) => files.find_in_preview(serial, query),
                 MovePreviewMatch(_, _, serial, forward) => {
                     files.move_preview_match(serial, forward)
+                }
+                CopySourceLocation(_, generation, serial, line) => {
+                    if may_open_dialog && generation == files.generation {
+                        files.copy_source_location(serial, line);
+                    }
                 }
                 CopyChecksum(_, _, serial) => {
                     if may_open_dialog {
@@ -4298,7 +4888,11 @@ impl TerminalApp {
                 }
                 FolderReport(_, _, serial, folder_report::Action::Text(action)) => {
                     if may_open_dialog
-                        || !matches!(&action, folder_report::text::Action::Export(..))
+                        || matches!(
+                            &action,
+                            folder_report::text::Action::Prepared(..)
+                                | folder_report::text::Action::Exported(..)
+                        )
                     {
                         files.compared_text_action(pane, serial, action, context);
                     }
@@ -4542,14 +5136,15 @@ impl TerminalApp {
                         files.last_report = None;
                     }
                 }
-                action @ (Reveal(..) | RevealText(..)) => {
+                action @ (Reveal(..) | RevealPreview(..)) => {
                     let (directory, reveal) = match action {
                         Reveal(_, _, directory, name) => {
                             (directory, name.map(RevealTarget::Existing))
                         }
-                        RevealText(_, _, directory, name) if may_open_dialog => {
-                            (directory, Some(RevealTarget::PreviewText(name)))
-                        }
+                        RevealPreview(_, _, directory, name, kind) if may_open_dialog => (
+                            directory,
+                            Some(RevealTarget::Preview(name, DocumentRequest::Preview(kind))),
+                        ),
                         _ => return Ok(()),
                     };
                     if !files.busy() {
@@ -4584,6 +5179,28 @@ impl TerminalApp {
                         }
                     }
                 }
+                ReviewComparison(_, generation, serial, id, action) => {
+                    if may_open_dialog && generation == files.generation {
+                        files.review_comparison(serial, id, action);
+                    }
+                }
+                RefreshComparison(_, generation, serial, id) => {
+                    if may_open_dialog
+                        && generation == files.generation
+                        && session.ssh_connection_at(generation).is_some()
+                        && let Some((attempt, operation)) =
+                            files.begin_comparison_refresh(serial, id)
+                        && let Err(error) = files.job(
+                            pane,
+                            session,
+                            operation,
+                            Step::RefreshComparison(serial, attempt),
+                            context,
+                        )
+                    {
+                        files.finish_comparison(serial, attempt, Err(format!("{error:#}")));
+                    }
+                }
                 DismissComparison(_, generation, serial) => {
                     if may_open_dialog && generation == files.generation {
                         files.dismiss_comparison(serial);
@@ -4591,14 +5208,42 @@ impl TerminalApp {
                 }
                 Listed(_, _, path, direction, result) if files.parsing => {
                     files.parsing = false;
-                    let preview = matches!(files.reveal, Some(RevealTarget::PreviewText(_)))
-                        && may_open_dialog
-                        && files.open;
+                    let comparison = match &files.reveal {
+                        Some(RevealTarget::CompareFolder {
+                            path: requested,
+                            expected,
+                        }) if may_open_dialog && files.open => {
+                            check_comparison_directory(requested, &path)?;
+                            Some(expected.clone())
+                        }
+                        _ => None,
+                    };
+                    let preview = match &files.reveal {
+                        Some(RevealTarget::Preview(name, kind))
+                            if may_open_dialog && files.open =>
+                        {
+                            Some((name.clone(), kind.clone()))
+                        }
+                        _ => None,
+                    };
                     files.accept_listing(direction, path, result.map_err(|e| anyhow!("{e}"))?);
-                    if preview {
+                    if let Some(expected) = comparison {
+                        context.sender().send(Message::Files(WindowFolderReference(
+                            pane,
+                            files.generation,
+                            folder_report::window::Action::Compare {
+                                revision: files.listing_revision,
+                                expected,
+                            },
+                        )));
+                    }
+                    if let Some((requested, preview)) = preview {
                         let entry = files
                             .page_entries()
-                            .find(|entry| Some(&entry.name) == files.selected.as_ref())
+                            .find(|entry| {
+                                entry.name == requested
+                                    && Some(&entry.name) == files.selected.as_ref()
+                            })
                             .map(|entry| (entry.name.clone(), entry.kind));
                         if let Some((name, kind)) = entry
                             && let Some(parent) = &files.directory
@@ -4610,12 +5255,17 @@ impl TerminalApp {
                                     name,
                                     kind,
                                 });
-                                context.sender().send(Message::Files(Preview(
-                                    pane,
-                                    files.generation,
-                                    target,
-                                    PreviewKind::Text,
-                                )));
+                                let action = match preview {
+                                    DocumentRequest::Preview(kind) => {
+                                        Preview(pane, files.generation, target, kind)
+                                    }
+                                    DocumentRequest::Compare(expected) => TextReference(
+                                        pane,
+                                        files.generation,
+                                        preview::ReferenceAction::OpenWindow(target, expected),
+                                    ),
+                                };
+                                context.sender().send(Message::Files(action));
                             } else {
                                 files.status = "Select a regular file to preview".into();
                             }
@@ -4766,6 +5416,23 @@ impl TerminalApp {
                         }
                     }
                 }
+                UseSourceLocation(_, generation, serial, original) => {
+                    if may_open_dialog
+                        && generation == files.generation
+                        && let Some(dialog) = files.dialog.as_mut().filter(|d| d.serial == serial)
+                        && matches!(&dialog.action, EditAction::OpenFile { revision, .. } if *revision == files.listing_revision)
+                    {
+                        dialog.use_source_location(&original);
+                    }
+                }
+                EditFileLine(_, generation, serial, text) => {
+                    if generation == files.generation
+                        && let Some(dialog) = files.dialog.as_mut().filter(|d| d.serial == serial)
+                        && let EditAction::OpenFile { line, .. } = &mut dialog.action
+                    {
+                        *line = text;
+                    }
+                }
                 EditName(_, _, serial, name) => {
                     if let Some(dialog) = files.dialog.as_mut().filter(|e| {
                         e.serial == serial
@@ -4823,6 +5490,48 @@ impl TerminalApp {
                             .search_hit()
                             .map(|(serial, hit)| (serial, hit.clone()));
                         let (change, operation) = match action {
+                            EditAction::OpenFile { view, line, .. } => {
+                                let request =
+                                    match view.reference(self.window_file_reference.as_ref())? {
+                                        Some(reference) => {
+                                            DocumentRequest::Compare(Arc::downgrade(reference))
+                                        }
+                                        None => DocumentRequest::Preview(
+                                            view.preview(&path, view.parse_line(&path, &line)?),
+                                        ),
+                                    };
+                                files.open = true;
+                                self.initial_grid.set(None);
+                                crate::input::clear_grid();
+                                return files.browse_document(
+                                    pane,
+                                    session,
+                                    &path,
+                                    Some(request),
+                                    context,
+                                );
+                            }
+                            EditAction::CompareFolder { expected, .. } => {
+                                ensure!(
+                                    self.window_folder_reference.as_ref().is_some_and(
+                                        |reference| { Arc::as_ptr(reference) == expected.as_ptr() }
+                                    ),
+                                    "The window folder reference changed. Reopen the comparison."
+                                );
+                                files.open = true;
+                                self.initial_grid.set(None);
+                                crate::input::clear_grid();
+                                files.browse_named(
+                                    pane,
+                                    session,
+                                    path.clone(),
+                                    format!("comparison folder {path}"),
+                                    None,
+                                    context,
+                                )?;
+                                files.reveal = Some(RevealTarget::CompareFolder { path, expected });
+                                return Ok(());
+                            }
                             EditAction::GoToFolder { .. } => {
                                 return files.browse_named(
                                     pane,
@@ -4987,14 +5696,14 @@ impl TerminalApp {
                         && (!files.busy() || matches!(kind, PreviewKind::Checksum(_)))
                     {
                         let (serial, operation) = files.begin_preview(target, kind)?;
-                        let step = if kind == PreviewKind::Log {
+                        let step = if matches!(kind, PreviewKind::Log(_)) {
                             Step::Log(serial)
                         } else {
                             Step::Preview(serial)
                         };
                         if let Err(error) = files.job(pane, session, operation, step, context) {
                             let reply = Err(format!("{error:#}"));
-                            if kind == PreviewKind::Log {
+                            if matches!(kind, PreviewKind::Log(_)) {
                                 files.update_log(pane, serial, reply, context);
                             } else {
                                 files.finish_preview(serial, reply);
@@ -5312,7 +6021,7 @@ impl TerminalApp {
             if drawer_was_open != tab.files.open
                 || dialog_was_open != tab.files.entry_dialog_open()
                 || was_editing != tab.files.filter_editing()
-                || search_before != tab.files.search_serial()
+                || search_before != tab.files.keyboard_search(pane)
             {
                 self.connection_ui(id);
             }
@@ -5333,6 +6042,7 @@ impl TerminalApp {
             );
         }
         if let Some((generation, serial, kind, capture)) = log_export {
+            let wake = self.ui_wake.clone();
             self.begin_text_export(
                 text_export::Subject::SftpLog {
                     pane,
@@ -5340,7 +6050,17 @@ impl TerminalApp {
                     serial,
                     kind,
                 },
-                move |file| capture.write(file),
+                move |file| {
+                    // Progress is optional. Completion always uses the export task.
+                    let _ = wake.try_send(UiWork::SftpLogWriting(
+                        pane,
+                        generation,
+                        serial,
+                        kind,
+                        capture.ticket.clone(),
+                    ));
+                    capture.write(file)
+                },
                 context,
             );
         }
@@ -5601,6 +6321,82 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_cancellable_bulk_reads_use_the_transfer_timeout() {
+        let cancel = TransferCancel::default();
+        let path = "/var/log/server.log".to_owned();
+        let (_, full_log) = log_document::Document::open(path.clone(), LogStart::Page(None));
+        let whole_file = Operation::Sha256 {
+            path: path.clone(),
+            max_bytes: None,
+        };
+        let reference = Arc::new(FolderInventory {
+            root: "/baseline".into(),
+            origin: Default::default(),
+            entries: Default::default(),
+            saved_source: None,
+            sha256: Default::default(),
+            inventory_scope: None,
+        });
+        for (step, operation) in [
+            (Step::Log(1), full_log),
+            (Step::Preview(2), whole_file),
+            (
+                Step::FolderReport(3),
+                Operation::HashFolderReference {
+                    reference,
+                    sha256_paths: vec!["server.log".into()],
+                },
+            ),
+            (
+                Step::VerifyCompared(4),
+                Operation::VerifyComparedFile {
+                    reference_root: "/baseline".into(),
+                    reference_origin: Default::default(),
+                    current_root: "/var/log".into(),
+                    relative: "server.log".into(),
+                },
+            ),
+        ] {
+            assert_eq!(
+                step.timeout(&operation, Some(&cancel)),
+                Duration::from_secs(TRANSFER_TIMEOUT)
+            );
+            assert_eq!(
+                step.timeout(&operation, None),
+                Duration::from_secs(DEFAULT_TIMEOUT)
+            );
+        }
+        for (step, operation) in [
+            (
+                Step::Log(1),
+                Operation::CaptureLog {
+                    path: path.clone(),
+                    output: None,
+                    previous: None,
+                },
+            ),
+            (
+                Step::Preview(2),
+                Operation::Sha256 {
+                    path: path.clone(),
+                    max_bytes: Some(4096),
+                },
+            ),
+            (Step::Preview(3), Operation::PreviewTail { path }),
+        ] {
+            assert_eq!(
+                step.timeout(&operation, Some(&cancel)),
+                Duration::from_secs(DEFAULT_TIMEOUT)
+            );
+        }
+        assert_eq!(
+            Step::MoveDestination(4, 2).timeout(&Operation::Realpath { path: "/".into() }, None),
+            Duration::from_secs(30)
+        );
+    }
 
     #[test]
     fn listing_sizes_round_to_short_binary_units_without_losing_zero() {
@@ -5618,8 +6414,6 @@ mod tests {
             assert_eq!(listing_size_label(size), label);
         }
     }
-    use serde_json::json;
-
     fn listing() -> Vec<Entry> {
         (0..78)
             .map(|index| Entry {
@@ -5856,6 +6650,19 @@ mod tests {
     }
 
     #[test]
+    fn picker_reveal_never_requests_a_document_and_follow_preserves_its_mode() {
+        assert!(
+            PickerOpen::Reveal
+                .request(|_| panic!("unexpected preview"))
+                .is_none()
+        );
+        assert!(matches!(
+            PickerOpen::Preview(LogStart::Follow).request(PreviewKind::Log),
+            Some(DocumentRequest::Preview(PreviewKind::Log(LogStart::Follow)))
+        ));
+    }
+
+    #[test]
     fn filter_follows_canonical_directory_and_explicit_reveals_use_the_right_page() {
         let mut drawer = FileDrawer {
             open: true,
@@ -6035,6 +6842,231 @@ mod tests {
             "line\nbreak",
         ] {
             assert!(entry_path("/work", name).is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn open_log_uses_a_fixed_folder_and_literal_filename() {
+        assert_eq!(document_path("/first.log", None).unwrap(), "/first.log");
+        let name = "night shift [1] 雪 $HOME.log";
+        assert_eq!(
+            document_path(name, Some("/var/log/")).unwrap(),
+            format!("/var/log/{name}")
+        );
+        assert_eq!(
+            document_path("../a.log", Some("/var")).unwrap(),
+            "/var/../a.log"
+        );
+        assert_eq!(document_path("/a.log", Some("/var")).unwrap(), "/a.log");
+        assert!(document_path("a.log", None).is_err());
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "a/.",
+            "/",
+            "/var/log/",
+            "/a//file",
+            "a\nb/log",
+            "a\\b/log",
+            "f\0",
+        ] {
+            assert!(document_path(invalid, Some("/var")).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn log_dialog_accepts_only_positive_decimal_line_numbers_or_no_number() {
+        assert_eq!(document_line_number(" ").unwrap(), None);
+        assert_eq!(
+            document_line_number(" 011 ").unwrap(),
+            NonZeroUsize::new(11)
+        );
+        for invalid in ["0", "-1", "+1", "11:1", "1.0", "18446744073709551616"] {
+            assert!(document_line_number(invalid).is_err(), "{invalid}");
+        }
+        assert_eq!(document_path("/srv/log:12", None).unwrap(), "/srv/log:12");
+    }
+
+    #[test]
+    fn pasted_source_locations_are_explicit_and_leave_the_review_editable() {
+        for view in [DocumentView::File, DocumentView::Log] {
+            let mut files = FileDrawer::default();
+            files.show_entry_dialog(
+                None,
+                EditAction::OpenFile {
+                    view,
+                    revision: 0,
+                    base: Some("/home".into()),
+                    line: String::new(),
+                },
+            );
+            let draft = files.dialog.as_mut().unwrap();
+            for (input, path, line) in [
+                ("/srv/night shift/雪.log:42", "/srv/night shift/雪.log", 42),
+                ("src/lib.rs:12:2", "src/lib.rs", 12),
+                ("README:8", "README", 8),
+                ("./foo=a:6", "./foo=a", 6),
+                ("src/test.cs(23,4)", "src/test.cs", 23),
+                (
+                    r#"File "src/task runner.py", line 7, in main"#,
+                    "src/task runner.py",
+                    7,
+                ),
+            ] {
+                draft.name = input.to_owned();
+                assert_eq!(
+                    draft.suggested_location(),
+                    Some((path, NonZeroUsize::new(line).unwrap()))
+                );
+            }
+            for input in [
+                "/var/log:0",
+                "/a:18446744073709551616",
+                "/tmp/:2",
+                "a\nb:4",
+                "https://host/a:7",
+                "~/x:7",
+                "/etc/hosts",
+                "/tmp:",
+            ] {
+                draft.name = input.into();
+                assert_eq!(draft.suggested_location(), None, "{input}");
+            }
+            draft.name = "/srv/log:12".into();
+            assert_eq!(draft.destination().unwrap(), "/srv/log:12");
+            draft.use_source_location("/srv/log:11");
+            assert_eq!(draft.name, "/srv/log:12");
+            draft.use_source_location("/srv/log:12");
+            assert_eq!(draft.destination().unwrap(), "/srv/log");
+            assert!(matches!(&draft.action, EditAction::OpenFile { line, .. } if line == "12"));
+            draft.name = "/srv/new:13".into();
+            draft.use_source_location("/srv/new:13");
+            assert_eq!(draft.name, "/srv/new:13");
+        }
+    }
+
+    #[test]
+    fn file_preview_ignores_hidden_line_numbers_only_for_supported_images() {
+        let file = DocumentView::File;
+        let line = NonZeroUsize::new(5);
+        for name in ["chart.PNG", "/tmp/二.jpg", "a b.Jpeg", "/tmp/test.GIF"] {
+            assert_eq!(file.preview(name, line), PreviewKind::Image);
+            assert_eq!(file.parse_line(name, "0").unwrap(), None);
+            assert_eq!(
+                DocumentView::Log.preview(name, line),
+                PreviewKind::Log(LogStart::Page(line))
+            );
+            assert!(DocumentView::Log.parse_line(name, "0").is_err());
+        }
+        for name in ["chart.PNG.txt", "/tmp.jpg/log", "image.svg", "foo"] {
+            assert_eq!(file.preview(name, line), PreviewKind::Text(line));
+            assert!(file.parse_line(name, "0").is_err());
+        }
+    }
+
+    #[test]
+    fn open_document_from_terminal_can_cancel_and_rejects_a_changed_listing() {
+        for view in [DocumentView::File, DocumentView::Log] {
+            let mut drawer = FileDrawer::default();
+            let start = |drawer: &mut FileDrawer| {
+                drawer.show_entry_dialog(
+                    drawer.directory.clone(),
+                    EditAction::OpenFile {
+                        view,
+                        revision: drawer.listing_revision,
+                        base: Some("/tmp".into()),
+                        line: String::new(),
+                    },
+                );
+                drawer.dialog.as_mut().unwrap().name = "server.log".into();
+                drawer.dialog_serial
+            };
+            let cancel = start(&mut drawer);
+            assert!(
+                drawer
+                    .finish_edit(cancel, ContentDialogResult::None)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(!drawer.open && drawer.dialog.is_none() && !drawer.busy());
+            let serial = start(&mut drawer);
+            assert!(
+                drawer
+                    .finish_edit(cancel, ContentDialogResult::Primary)
+                    .unwrap()
+                    .is_none()
+            );
+            let (_, path) = drawer
+                .finish_edit(serial, ContentDialogResult::Primary)
+                .unwrap()
+                .unwrap();
+            assert_eq!(path, "/tmp/server.log");
+            drawer.open = true;
+            drawer.accept_listing(None, "/tmp".into(), listing());
+            let serial = start(&mut drawer);
+            drawer.accept_listing(None, "/tmp".into(), listing());
+            assert!(
+                drawer
+                    .finish_edit(serial, ContentDialogResult::Primary)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn comparison_folder_paths_keep_the_reviewed_scan_root() {
+        for (input, base, expected) in [
+            ("/", None, "/"),
+            ("/work/雪 $HOME/", None, "/work/雪 $HOME"),
+            ("local dir", Some("/srv/"), "/srv/local dir"),
+            ("local dir/", Some("/"), "/local dir"),
+        ] {
+            assert_eq!(comparison_folder_path(input, base).unwrap(), expected);
+            check_comparison_directory(expected, expected).unwrap();
+        }
+        for invalid in [
+            "",
+            " ",
+            "/../",
+            "team/./src",
+            "//",
+            "/a//b",
+            "\\root",
+            "a\nb",
+        ] {
+            assert!(comparison_folder_path(invalid, Some("/home")).is_err());
+        }
+        assert!(comparison_folder_path("src", None).is_err());
+        check_comparison_directory("/data", "/data/").unwrap();
+        assert!(check_comparison_directory("/data", "/somewhere/else").is_err());
+    }
+
+    #[test]
+    fn comparison_folder_dialog_allows_a_closed_drawer_but_rejects_a_changed_directory() {
+        let mut drawer = FileDrawer {
+            generation: 4,
+            ..Default::default()
+        };
+        for changed in [false, true] {
+            drawer.show_entry_dialog(
+                None,
+                EditAction::CompareFolder {
+                    revision: drawer.listing_revision,
+                    expected: Weak::new(),
+                    base: Some("/work".into()),
+                },
+            );
+            drawer.dialog.as_mut().unwrap().name = "team".into();
+            if changed {
+                drawer.listing_revision += 1;
+            }
+            let result = drawer.finish_edit(drawer.dialog_serial, ContentDialogResult::Primary);
+            if changed {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result.unwrap().unwrap().1, "/work/team");
+            }
         }
     }
 
@@ -6950,8 +7982,18 @@ mod tests {
             .unwrap(),
             ..Default::default()
         };
+        drawer.history.opened_log("/old/private.log");
+        drawer
+            .history
+            .viewed_file("/old/private.txt", PreviewKind::Text(None));
+        drawer.close();
+        assert_eq!(drawer.history.recent_files().count(), 1);
+        assert_eq!(drawer.history.recent_logs().count(), 1);
+        drawer.open = true;
         drawer.observe_connection(2);
         assert!(drawer.open);
+        assert_eq!(drawer.history.recent_files().count(), 0);
+        assert_eq!(drawer.history.recent_logs().count(), 0);
         assert!(drawer.directory.is_none() && drawer.queue.remaining.is_empty());
         assert!(!drawer.replace && !drawer.busy());
         assert_eq!(drawer.generation, 2);

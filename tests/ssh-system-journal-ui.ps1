@@ -16,6 +16,9 @@ $warningOutput = Join-Path $fixture 'live-log-warning-output'
 $errorOutput = Join-Path $fixture 'live-log-error-output'
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
 $dot = ' ' + [char]0xb7 + ' '
+$recentOutput = Join-Path $fixture 'system-journal-output'
+$oversized = '2026-07-01T00:04:59+0000 kernel: oversized old entry ' + ('x' * (256 * 1024))
+[IO.File]::WriteAllText($recentOutput, $oversized + "`n" + [IO.File]::ReadAllText($recentOutput))
 
 function Click-Journal([string]$Name) {
     $scroll = @{ scroll = $null }
@@ -72,18 +75,21 @@ try {
         (Read-LiveLogTrace $services) -like 'services *'
     }
     Click-Journal 'System journal'
-    Wait-Journal 'kernel: recent system event'
+    Wait-Journal 'kernel: recent system event' 'oversized old entry'
     Wait-Journal 'sshd[22]: recent system login'
+    $null = Wait-Until 'the recent journal identifies its omitted prefix' {
+        Find-Element '1 earlier log line omitted from this snapshot'
+    }
     Set-Field 'Find in system journal' 'recent system login'
-    Click-Journal 'Find'
+    Submit-LogField 'Find in system journal'
     $null = Wait-Until 'whole-journal search includes the SSH daemon entry' {
-        Find-Element "Match 1 of 1${dot}line 2"
+        Find-Element "Match 1 of 1${dot}line 3"
     }
     Click-Journal 'Show matches'
     $null = Wait-Until 'the live journal lists only the matching entry' {
-        (Find-Element 'Open matching line 2' $button) -and !(Find-Element 'Open matching line 1' $button)
+        (Find-Element 'Open matching line 3' $button) -and !(Find-Element 'Open matching line 2' $button)
     }
-    Click-Journal 'Open matching line 2'
+    Click-Journal 'Open matching line 3'
     Wait-Journal 'kernel: recent system event'
     Wait-Journal 'sshd[22]: recent system login'
     $invariant = [Globalization.CultureInfo]::InvariantCulture
@@ -91,23 +97,30 @@ try {
     Set-Field 'Log timestamp' $firstTime
     Click-Journal 'Go to time'
     $null = Wait-Until 'the in-memory journal opens the entry at the Windows-local time' {
-        (Find-Element 'Showing line 1') -and (Read-DisplayedHealthLog $window) -like '*1  *kernel: recent system event*'
+        (Find-Element 'Showing line 2') -and (Read-DisplayedHealthLog $window) -like '*2  *kernel: recent system event*'
     }
     $null = Wait-Until 'the highlighted entry can be copied from the live journal' {
         $copy = Find-Element 'Copy log entry' $button
         $copy -and $copy.Current.IsEnabled
     }
+    Click-Journal 'Back in log'
+    $null = Wait-Until 'restore the earlier journal match on the same retained page' {
+        (Find-Element "Match 1 of 1${dot}line 3") -and !(Find-Element 'Showing line 2')
+    }
+    Click-Journal 'Forward in log'
+    $null = Wait-Until 'return to the timestamp with original numbering' { Find-Element 'Showing line 2' }
 
     [IO.File]::WriteAllText($mode, 'denied')
     Select-NativeComboItem 'Journal severity' 'Warnings and above' -Close
     $null = Wait-Until 'permission denial retains the previous journal' {
-        (Find-Element "Match 1 of 1${dot}line 2") -and
+        (Find-Element "Match 1 of 1${dot}line 3") -and
             (Find-Element "Displayed result${dot}All severities") -and
             (Get-NativeTextLabels | Where-Object { $_ -like '*Failed to open system journals: Permission denied*' })
     }
     [IO.File]::WriteAllText($mode, 'ok')
     Click-Journal 'Refresh system journal'
     Wait-Journal 'recent system warning' 'recent system login'
+    if (Find-Element 'Back in log' $button) { throw 'A refreshed journal kept its old history' }
 
     Click-Journal 'Follow log'
     $warning = Wait-LiveLogChannel $followTrace 1
@@ -115,6 +128,32 @@ try {
     Confirm-Shell $remote '/system-journal-shell-active/'
     [IO.File]::AppendAllText($warningOutput, "new warning on follow`n")
     Wait-Journal 'new warning on follow'
+    Set-Field 'Find in system journal' 'NEW WARNING'
+    Click-Journal 'Show only matching live lines'
+    Wait-Journal 'new warning on follow' 'initial warning on follow'
+    [IO.File]::AppendAllText($warningOutput, "unrelated log entry`nnew warning with filter`n")
+    $null = Wait-Until 'live filter preserves the two source line numbers across a gap' {
+        $shown = Read-DisplayedHealthLog $window
+        $shown -like '*2  new warning on follow*4  new warning with filter*' -and
+            !$shown.Contains('unrelated log entry') -and (Find-Element '2 matching live lines')
+    }
+    Confirm-Shell $remote '/filtered-journal-shell-active/'
+    (Wait-CheckBox 'Hide matches' 'Off').Toggle()
+    Wait-Journal 'unrelated log entry' 'new warning with filter'
+    [IO.File]::AppendAllText($warningOutput, "new warning during exclusion`nrare failure`n")
+    $null = Wait-Until 'exclude mode shows new nonmatches with their source numbers' {
+        $shown = Read-DisplayedHealthLog $window
+        $shown -like '*1  *initial warning on follow*3  unrelated log entry*6  rare failure*' -and
+            !$shown.Contains('new warning')
+    }
+    (Wait-CheckBox 'Hide matches' 'On').Toggle()
+    Wait-Journal 'new warning during exclusion' 'rare failure'
+    Click-Journal 'Show all live lines'
+    Wait-Journal 'unrelated log entry'
+    Click-Journal 'Show only matching live lines'
+    Wait-Journal 'new warning with filter' 'unrelated log entry'
+    Set-Field 'Find in system journal' 'error'
+    Wait-Journal 'initial warning on follow'
 
     Select-NativeComboItem 'Journal severity' 'Errors and above' -Close
     Wait-LiveLogClose $followTrace $warning
@@ -194,9 +233,33 @@ try {
     Wait-Journal 'live driver error'
     Confirm-Shell $remote '/kernel-follow-shell-active/'
 
+    # Match only future entries, even when the current tail already matches.
+    Set-Field 'Find in kernel journal' 'LIVE DRIVER ERROR'
+    Click-Journal 'Pause on next match'
+    $null = Wait-Until 'armed log pause' { Find-Element 'Following until the next match' }
+    Click-Journal 'Cancel pause on match'
+    [IO.File]::AppendAllText((Join-Path $fixture 'live-log-kernel-output'),
+        "kernel: live driver error after cancellation`n")
+    Wait-Journal 'live driver error after cancellation'
+    Click-Journal 'Pause on next match'
+    $null = Wait-Until 'rearmed log pause' { Find-Element 'Cancel pause on match' $button }
+    Set-Field 'Find in kernel journal' 'driver error'
+    $null = Wait-Until 'editing disarms the old rule' { Find-Element 'Pause on next match' $button }
+    Click-Journal 'Pause on next match'
+    $null = Wait-Until 'new search armed' { Find-Element 'Following until the next match' }
+    [IO.File]::AppendAllText((Join-Path $fixture 'live-log-kernel-output'),
+        "kernel: DRIVER ERROR from new event`nkernel: later noise`n")
+    Wait-LiveLogClose $followTrace $kernelChannel
+    Wait-Journal 'DRIVER ERROR from new event' 'later noise'
+    $null = Wait-Until 'first newly matched row is highlighted and copyable' {
+        $copy = Find-Element 'Copy log entry' $button
+        (Find-Element ("Paused on match" + $dot + 'line 4')) -and (Find-Element 'Showing line 4') -and
+            $copy -and $copy.Current.IsEnabled -and (Find-Element 'Follow log' $button)
+    }
+    Confirm-Shell $remote '/paused-journal-shell-active/'
+
     Set-NativeExpansion 'Journal boots' $true
     Select-NativeComboItem 'Journal boot' ('Boot -2' + $dot + $bootTime) -Close
-    Wait-LiveLogClose $followTrace $kernelChannel
     Wait-Journal 'previous boot out-of-memory error' 'live driver error'
     Click-Journal ('Time range' + [char]0x2026)
     Set-Field 'Log range from' '2026-07-01T00:05:00Z'

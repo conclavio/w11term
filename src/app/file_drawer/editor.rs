@@ -14,6 +14,7 @@ pub(super) struct Editor {
     parent: String,
     name: String,
     original: Option<String>,
+    source_line: Option<NonZeroUsize>,
     peer: Option<BookmarkPeer>,
     draft: TextDraft,
     open: bool,
@@ -100,6 +101,11 @@ impl Save {
 }
 
 impl Editor {
+    fn working_copy_line(&self, text: &str) -> Option<NonZeroUsize> {
+        self.source_line
+            .filter(|_| self.original.as_deref() == Some(text))
+    }
+
     pub(super) fn is_open(&self) -> bool {
         self.open
     }
@@ -223,6 +229,7 @@ impl Editor {
         // review must still compare the merged draft with the refreshed file.
         self.return_to_edit();
         self.original = Some(current);
+        self.source_line = None;
         self.draft = review.draft.clone();
         if self.open {
             self.status = "Refreshed the remote file and merged the draft.".into();
@@ -631,6 +638,29 @@ impl Editor {
 }
 
 impl FileDrawer {
+    // The command palette only needs the current dialog identity and filename.
+    // Never reconstruct the draft contents while the user types a search.
+    pub(in crate::app) fn stashed_draft(&self) -> Option<(u64, &str)> {
+        let editor = self.editor.as_ref().filter(|editor| !editor.is_open())?;
+        Some((editor.serial, &editor.name))
+    }
+
+    // Only check on a close request or explicit draft search, never on repaint.
+    // Compare the actual bytes so a round trip through the native edit control
+    // does not mark a file with a BOM or mixed line endings as modified.
+    pub(in crate::app) fn at_risk_draft(&self) -> Option<u64> {
+        let editor = self.editor.as_ref()?;
+        let at_risk = editor.sftp_pending
+            || editor.work_pending.is_some()
+            || editor.working_copy.is_some()
+            || matches!(editor.mode, Mode::Review(_) | Mode::Resolve(_))
+            || match &editor.original {
+                Some(original) => editor.draft.contents() != *original,
+                None => !editor.name.is_empty() || !editor.draft.contents().is_empty(),
+            };
+        at_risk.then_some(editor.serial)
+    }
+
     pub(super) fn resume_draft_button(
         &self,
         pane: u64,
@@ -654,11 +684,15 @@ impl FileDrawer {
         if self.editor.is_some() {
             return;
         }
-        let Some((target, original)) = self.take_preview_for_edit(serial) else {
+        let Some((target, original, source_line)) = self.take_preview_for_edit(serial) else {
             return;
         };
         let (parent, name) = target.into_location();
         self.open_editor(parent, name, Some(original), peer);
+        self.editor
+            .as_mut()
+            .expect("opened the SSH editor")
+            .source_line = source_line;
     }
 
     pub(super) fn can_start_new_editor(&self, revision: u64) -> bool {
@@ -713,6 +747,7 @@ impl FileDrawer {
             name,
             draft,
             original,
+            source_line: None,
             peer,
             open: true,
             mode: Mode::Edit,
@@ -735,6 +770,23 @@ impl FileDrawer {
             editor.open = true;
             self.end_filter_edit();
         }
+    }
+
+    // Explicit navigation from another tab may reopen a closed drawer. The
+    // ordinary drawer callback above must still be inert once it is hidden.
+    fn resume_from_window(&mut self, serial: u64) -> bool {
+        if self.awaiting_native_result()
+            || !self
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.serial == serial)
+        {
+            return false;
+        }
+        self.open = true;
+        self.resume_editor(serial);
+        self.cached.get_mut().take();
+        true
     }
 
     pub(super) fn wants_deployment_record(&self, serial: u64) -> bool {
@@ -959,7 +1011,8 @@ impl FileDrawer {
             {
                 let recovery = editor.recovery(session, original);
                 let text = editor.draft.contents();
-                Box::new(move || recovery?.open(&text).map(vscode::Update::Opened))
+                let line = editor.working_copy_line(&text);
+                Box::new(move || recovery?.open(&text, line).map(vscode::Update::Opened))
             }
             Action::RecoverCode
                 if matches!(editor.mode, Mode::Edit) && editor.generation == self.generation =>
@@ -1007,16 +1060,14 @@ impl FileDrawer {
                 let Some(copy) = editor.working_copy.clone() else {
                     return;
                 };
-                let original = original.to_owned();
+                // A saved copy remains reviewable after its SSH connection closes.
+                let recovery = editor
+                    .peer
+                    .as_ref()
+                    .context("The saved SSH identity is unavailable")
+                    .and_then(|peer| editor.recovery_for(peer, original));
                 let base = editor.draft.clone();
-                Box::new(move || {
-                    let review = vscode::Review::read(&copy, base, &original)?;
-                    Ok(vscode::Update::Reviewed {
-                        can_reopen: vscode::deployment::confirmed_draft(&copy)?.is_none(),
-                        copy,
-                        review: Arc::new(review),
-                    })
-                })
+                Box::new(move || recovery?.review(copy, Some(base)))
             }
             Action::ReviewCode if editor.generation == self.generation => {
                 let Mode::Recovery {
@@ -1035,7 +1086,7 @@ impl FileDrawer {
                 };
                 let path = copy.path.clone();
                 let recovery = editor.recovery(session, original);
-                Box::new(move || recovery?.review(path))
+                Box::new(move || recovery?.review(path, None))
             }
             Action::SaveReviewLocally => {
                 let (Mode::Review(review), Some(peer)) = (&editor.mode, &editor.peer) else {
@@ -1324,6 +1375,50 @@ impl FileDrawer {
     }
 }
 
+impl TerminalApp {
+    pub(in crate::app) fn resume_sftp_draft(
+        &mut self,
+        id: TabId,
+        serial: u64,
+        context: &ComponentContext<Self>,
+    ) {
+        if !self.can_open_window_dialog()
+            || self.outgoing.as_ref().is_some_and(|transfer| {
+                self.tabs
+                    .group_id(id)
+                    .is_some_and(|group| transfer.includes_group(group))
+            })
+        {
+            return;
+        }
+        let Some(AppTab {
+            page: crate::app::Page::Terminal(tab),
+            ..
+        }) = self.tabs.get_mut(id)
+        else {
+            return;
+        };
+        if !matches!(tab.source, Source::Ssh(_))
+            || tab.session.frames.load().prompt.is_some()
+            || tab.session.prompts.current().is_some()
+            || !tab.files.resume_from_window(serial)
+        {
+            self.window_error = Some(
+                "The draft changed or the SSH pane is busy. Check Files to resume editing.".into(),
+            );
+            return;
+        }
+        self.command_reference.close();
+        self.health.close(&mut self.diagnostic_control);
+        self.set_diagnostics_drawer(None);
+        self.tabs.select(id);
+        self.initial_grid.set(None);
+        crate::input::clear_grid();
+        self.sync_selection(context);
+        self.activate(context);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1357,13 +1452,32 @@ mod tests {
             revision: files.listing_revision,
         };
         let (preview, _) = files
-            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text)
+            .begin_preview(FileTarget::Listed(entry), PreviewKind::Text(None))
             .unwrap();
         files.finish_preview(preview, Ok(json!({"text":ORIGINAL})));
         files.start_editor(preview, None);
         let serial = files.editor.as_ref().unwrap().serial;
         files.editor_action(serial, Action::Mounted);
         (files, serial)
+    }
+
+    #[test]
+    fn source_jump_requires_the_previewed_bytes_and_expires_on_refresh() {
+        let (mut files, _) = opened();
+        let editor = files.editor.as_mut().unwrap();
+        assert_eq!(editor.working_copy_line(ORIGINAL), None);
+        editor.source_line = NonZeroUsize::new(2);
+        assert_eq!(
+            editor.working_copy_line(&editor.draft.contents()),
+            editor.source_line
+        );
+        assert_eq!(editor.working_copy_line("different\ntext"), None);
+        let text = "new\nremote";
+        editor.accept_refresh(
+            text.into(),
+            Arc::new(vscode::Review::snapshot(text, text).unwrap()),
+        );
+        assert_eq!(editor.working_copy_line(text), None);
     }
 
     #[test]
@@ -1525,6 +1639,60 @@ mod tests {
         assert_eq!(editor.draft.contents(), ORIGINAL);
         assert!(editor.work_pending.is_none());
         Ok(())
+    }
+
+    #[test]
+    fn stashed_draft_tracks_only_hidden_editor_generations() {
+        let (mut files, serial) = opened();
+        assert_eq!(files.stashed_draft(), None);
+        files.close();
+        assert_eq!(files.stashed_draft(), Some((serial, "log [雪].txt")));
+        assert!(files.resume_from_window(serial));
+        assert_eq!(files.stashed_draft(), None);
+        files.close();
+        assert_ne!(files.stashed_draft().unwrap().0, serial);
+        assert!(!files.resume_from_window(serial));
+    }
+
+    #[test]
+    fn explicit_resume_reopens_a_hidden_draft_once_and_preserves_its_connection() {
+        let (mut files, serial) = opened();
+        files.editor_action(serial, Action::Text("local edit".into()));
+        files.close();
+        assert!(!files.resume_from_window(serial + 1));
+        files.resume_editor(serial);
+        assert!(!files.open);
+        assert!(files.resume_from_window(serial));
+        assert!(files.open && files.entry_dialog_open());
+        let resumed = files.editor.as_ref().unwrap();
+        assert_eq!(resumed.generation, 7);
+        assert_eq!(resumed.draft.visible(), "local edit");
+        assert_ne!(resumed.serial, serial);
+        files.close();
+        assert!(!files.resume_from_window(serial));
+        assert!(!files.open);
+    }
+
+    #[test]
+    fn bulk_close_only_flags_file_drafts_with_work_to_lose() {
+        let (mut files, serial) = opened();
+        assert_eq!(files.at_risk_draft(), None);
+        files.editor_action(serial, Action::Text("changed".into()));
+        assert_eq!(files.at_risk_draft(), Some(serial));
+        files.close();
+        assert_eq!(files.at_risk_draft(), Some(serial));
+        files.open = true;
+        files.resume_editor(serial);
+        assert_ne!(files.at_risk_draft(), Some(serial));
+        let editor = files.editor.as_mut().unwrap();
+        editor.draft = TextDraft::new(ORIGINAL);
+        assert_eq!(files.at_risk_draft(), None);
+        files.open_editor("/tmp".into(), String::new(), None, None);
+        assert_eq!(files.at_risk_draft(), None);
+        files.editor.as_mut().unwrap().name = "empty.txt".into();
+        assert!(files.at_risk_draft().is_some());
+        files.open_recovered_editor("/tmp".into(), "recovered");
+        assert!(files.at_risk_draft().is_some());
     }
 
     #[test]

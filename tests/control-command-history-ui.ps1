@@ -111,6 +111,21 @@ try {
         throw "Command summaries, order or nullable fields changed: $($rows | ConvertTo-Json -Compress)"
     }
     $firstId = $rows[2].id
+    $hits = Control @('find-command-output','--pane',"$remote",'--status','failed','--limit','1','--regex','OUT|^end$')
+    if ($hits.connection_generation -ne $v1 -or $hits.total -ne 2 -or $hits.next_offset -ne 1 -or
+        $hits.matches[0].id -ne $firstId -or $hits.matches[0].line -ne 1 -or
+        $hits.matches[0].text -cne ($outputText -split '\r\n')[0] -or $hits.unavailable_ids[0] -ne $rows[0].id) {
+        throw "Unexpected archived search result: $($hits | ConvertTo-Json -Compress)"
+    }
+    $last = Control @('find-command-output','--pane',"$remote",'--connection-generation',"$v1",'--id',"$firstId",'--offset','1','--regex','OUT|^end$','--context','1')
+    if ($last.context.Count -ne 2 -or $last.context[0].line -ne 2 -or $last.context[0].text -cne '' -or
+        $last.context[0].selected -or !$last.context[1].selected -or $last.context[1].text -cne 'end' -or $last.context[1].id -ne $firstId) {
+        throw 'Search context crossed a capture boundary or dropped a blank line'
+    }
+    if ($last.matches[0].line -ne 3 -or $last.matches[0].text -cne 'end' -or $null -ne $last.next_offset) {
+        throw 'The second page lost the blank line in the original command output'
+    }
+    Check-FocusAndLock
     $first = Get-Entry $firstId $v1
     if ($first.command -cne $command -or $first.exit_code -ne 17 -or $first.output -cne $outputText -or $null -ne $first.output_error) {
         throw "Wrapped command or output changed: $($first | ConvertTo-Json -Compress)"
@@ -165,6 +180,7 @@ try {
     $freshId = $next.commands[0].id
     if ($freshId -le $repeated.id) { throw "Expected monotonically assigned command IDs, got $freshId after $($repeated.id)" }
     Expect-Failure @('get-command','--pane',"$remote",'--id',"$firstId",'--connection-generation',"$v1") 'connection generation changed'
+    Expect-Failure @('find-command-output','--pane',"$remote",'--id',"$firstId",'--connection-generation',"$v1",'end') 'connection generation changed'
     Expect-Failure @('get-command','--pane',"$remote",'--id',"$freshId",'--connection-generation',"$v1") 'connection generation changed'
     Expect-Failure @('get-command','--pane',"$remote",'--id',"$firstId",'--connection-generation',"$($next.connection_generation)") 'not retained'
     $fresh = Get-Entry $freshId $next.connection_generation

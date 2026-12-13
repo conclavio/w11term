@@ -688,6 +688,16 @@ pub(super) fn controls(id: TabId, submission: &Submission, ctx: &ViewContext<Ter
                 View::empty()
             },
         ));
+    let review = if paused || matches!(queue.canary, Some(CanaryGate::AwaitingApproval(_))) {
+        submission
+            .content
+            .command()
+            .map_or_else(View::empty, |text| {
+                command_toolbar::command_preview(text, false)
+            })
+    } else {
+        View::empty()
+    };
     StackPanel::new().spacing(4.0).children((
         status.map_or_else(View::empty, |status| {
             TextBlock::new()
@@ -706,6 +716,7 @@ pub(super) fn controls(id: TabId, submission: &Submission, ctx: &ViewContext<Ter
                 })
                 .into()
         }),
+        review,
         buttons,
     ))
 }

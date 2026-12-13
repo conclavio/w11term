@@ -136,7 +136,7 @@ pub(super) struct Prepared {
 impl Prepared {
     pub(super) fn new(
         output: Option<Output>,
-        earlier: Option<EarlierEvidence>,
+        earlier: Option<DeploymentInput<EarlierEvidence>>,
         cancel: &TransferCancel,
     ) -> Result<Self> {
         let (zip, folder) = match output {
@@ -146,7 +146,10 @@ impl Prepared {
         };
         let earlier = earlier
             .map(|input| -> Result<_> {
-                Ok((input.path().to_owned(), EarlierRun::open(&input, cancel)?))
+                Ok((
+                    input.value().path().to_owned(),
+                    EarlierRun::open_input(&input, cancel)?,
+                ))
             })
             .transpose()?;
         let capture = (zip.is_some() || earlier.is_some())

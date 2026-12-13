@@ -2,14 +2,15 @@ use super::{Invocation, SuccessCheck};
 use anyhow::{Context, Result, bail, ensure};
 use w11term::control::{
     CommandOutputFile, CommandStatus, Request, SshGroupExpectedOutput, SshGroupQueueAction,
-    SshGroupReportFormat, WorkspaceProfileReplacement, validate_group_panes,
-    validate_group_submission, validate_split_percent, workspace_profile_replacements,
+    SshGroupReportFormat, SshShellDirectory, WorkspaceProfileReplacement, validate_group_panes,
+    validate_group_submission, validate_split_percent, validate_ssh_group_recording,
+    workspace_profile_replacements,
 };
 use w11term::options::TabColor;
 use w11term::pane_layout::{Axis, Direction};
-use w11term::session::ReplayAction;
+use w11term::session::{ReplayAction, TextView};
 use w11term::tabs::TabTitle;
-pub const HELP: &str = "w11term-cli [--pid PID] inspect --pane ID\nw11term-cli [--pid PID] get-running-output --pane ID --start-token TOKEN\nw11term-cli [--pid PID] interrupt-command --pane ID --start-token TOKEN\nw11term-cli [--pid PID] wait-running-output --pane ID --start-token TOKEN [--regex] [--match-case] [--timeout SECONDS] [--] TEXT\nw11term-cli [--pid PID] playback --pane ID [--pause | --resume | --step]\nw11term-cli [--pid PID] find-text (--pane ID | --all-panes) [--regex] [--match-case] [--] TEXT\nw11term-cli [--pid PID] wait-for-text --pane ID [--regex] [--timeout SECONDS] [--connection-generation N] [--after-frame N] [--screenshot PATH] [--] TEXT\nw11term-cli [--pid PID] wait-ssh-connected --pane ID [--after-generation N] [--timeout SECONDS]\nw11term-cli [--pid PID] wait-pane-exit --pane ID [--after-exit-token N] [--timeout SECONDS]\nw11term-cli [--pid PID] events --pane ID [--since CURSOR] [--kind KIND] [--timeout SECONDS]\nw11term-cli [--pid PID] resize --pane ID --cols N --rows N\nw11term-cli [--pid PID] open --profile NAME [--window ID] [--cols N --rows N] [--activate]\nw11term-cli [--pid PID] open --profile NAME --new-window [--cols N --rows N]\nw11term-cli [--pid PID] close-pane --pane ID\nw11term-cli [--pid PID] split-pane --pane ID --profile NAME --axis columns|rows [--activate]\nw11term-cli [--pid PID] move-pane --pane ID --target-pane ID --direction left|right|up|down [--activate]\nw11term-cli [--pid PID] move-tab --pane ID (--window ID [--activate] | --new-window)\nw11term-cli [--pid PID] focus-pane --pane ID\nw11term-cli [--pid PID] zoom-pane --pane ID (--on | --off)\nw11term-cli [--pid PID] get-tab-layout --pane ID\nw11term-cli [--pid PID] resize-split --pane ID --target-pane ID --percent N\nw11term-cli [--pid PID] record --pane ID ([--timed] PATH | --stop)\nw11term-cli [--pid PID] save-text --pane ID PATH [--overwrite]\nw11term-cli [--pid PID] list-commands --pane ID [--status all|failed|succeeded|unknown]\nw11term-cli [--pid PID] get-command --pane ID --id ID --connection-generation N [--output-file PATH [--overwrite]]\nw11term-cli [--pid PID] wait-command --pane ID --after-id ID --connection-generation N [--timeout SECONDS] [--command TEXT] [--require-success] [--output-file PATH [--overwrite]]\nw11term-cli [--pid PID] wait-command --pane ID --start-token TOKEN [--timeout SECONDS] [--require-success] [--output-file PATH [--overwrite]]\nw11term-cli [--pid PID] list-ssh-groups\nw11term-cli [--pid PID] list-saved-ssh-groups --window ID\nw11term-cli [--pid PID] open-ssh-group --window ID --name NAME\nw11term-cli [--pid PID] get-ssh-group-roster --window ID --tab ID\nw11term-cli [--pid PID] wait-ssh-group-ready --window ID --tab ID [--pane ID ...] [--timeout SECONDS]\nw11term-cli [--pid PID] submit-ssh-group-command --window ID --tab ID --pane ID [--pane ID ...] [--dry-run] [--canary PANE] [--parallel N] [--interval-ms MS] [--queue-expiry-ms MS] [--on-failure stop|continue] [--expect-output TEXT [--regex] [--match-case]] [--record-output PATH] [--] COMMAND\nw11term-cli [--pid PID] get-ssh-group-run --window ID --tab ID --run ID\nw11term-cli [--pid PID] get-ssh-group-retry-plan --window ID --tab ID --run ID\nw11term-cli [--pid PID] retry-ssh-group-run --window ID --tab ID --run ID --pane ID [--pane ID ...]\nw11term-cli [--pid PID] interrupt-ssh-group-command --window ID --tab ID --run ID --pane ID\nw11term-cli [--pid PID] ssh-group-queue --window ID --tab ID --run ID pause|resume|stop\nw11term-cli [--pid PID] ssh-group-queue --window ID --tab ID --run ID approve-canary --pane ID\nw11term-cli [--pid PID] ssh-group-queue --window ID --tab ID --run ID skip --pane ID\nw11term-cli [--pid PID] save-ssh-group-report --window ID --tab ID --run ID [--format json|text] [--overwrite] [--] PATH\nw11term-cli [--pid PID] wait-ssh-group-run --window ID --tab ID --run ID [--timeout SECONDS] [--require-success]\nw11term-cli [--pid PID] wait-ssh-group-approval --window ID --tab ID --run ID [--timeout SECONDS]\nw11term-cli [--pid PID] get-ssh-group-output --window ID --tab ID --run ID [--pane ID] [--after-line ID] [--limit LINES]\nw11term-cli [--pid PID] wait-ssh-group-output --window ID --tab ID --run ID [--pane ID] [--after-line ID] [--regex] [--match-case] [--timeout SECONDS] [--] TEXT\nw11term-cli [--pid PID] follow-ssh-group-output --window ID --tab ID --run ID [--pane ID] [--after-line ID] [--timeout SECONDS]\nw11term-cli [--pid PID] restart --pane ID --exit-token TOKEN\nw11term-cli [--pid PID] stop-ssh-attempt --pane ID --attempt-token TOKEN\nw11term-cli [--pid PID] retry-ssh-now --pane ID --retry-token TOKEN\nw11term-cli [--pid PID] disconnect-ssh-shell --pane ID --connection-generation N";
+pub const HELP: &str = "w11term-cli [--pid PID] inspect --pane ID\nw11term-cli [--pid PID] get-running-output --pane ID --start-token TOKEN\nw11term-cli [--pid PID] interrupt-command --pane ID --start-token TOKEN\nw11term-cli [--pid PID] wait-running-output --pane ID --start-token TOKEN [--regex] [--match-case] [--timeout SECONDS] [--] TEXT\nw11term-cli [--pid PID] playback --pane ID [--pause | --resume | --step]\nw11term-cli [--pid PID] find-text (--pane ID | --all-panes) [--regex] [--match-case] [--whole-word] [--newest-first] [--context N] [--occurrence N | --limit N [--offset N]] [--] TEXT\nw11term-cli [--pid PID] wait-for-activity --pane ID [--state working|paused|waiting|done|error] [--request permission|question|auth] [--after-activity N] [--connection-generation N] [--timeout SECONDS]\nw11term-cli [--pid PID] wait-for-text --pane ID [--regex] [--timeout SECONDS] [--connection-generation N] [--after-frame N] [--screenshot PATH] [--] TEXT\nw11term-cli [--pid PID] wait-ssh-connected --pane ID [--after-generation N] [--timeout SECONDS]\nw11term-cli [--pid PID] wait-ssh-disconnected --pane ID --connection-generation N [--timeout SECONDS]\nw11term-cli [--pid PID] wait-pane-exit --pane ID [--after-exit-token N] [--timeout SECONDS]\nw11term-cli [--pid PID] events --pane ID [--since CURSOR] [--kind KIND] [--timeout SECONDS]\nw11term-cli [--pid PID] resize --pane ID --cols N --rows N\nw11term-cli [--pid PID] open --profile NAME [--directory PATH] [--window ID|@NAME] [--cols N --rows N] [--activate]\nw11term-cli [--pid PID] open --profile NAME --new-window [--window-name TITLE] [--directory PATH] [--cols N --rows N]\nw11term-cli [--pid PID] close-pane --pane ID\nw11term-cli [--pid PID] split-pane --pane ID --profile NAME --axis columns|rows [--directory PATH] [--activate]\nw11term-cli [--pid PID] open-ssh-shell --pane ID --connection-generation N [--current-directory | --command-directory ID | --directory PATH] [--axis columns|rows] [--activate]\nw11term-cli [--pid PID] move-pane --pane ID --target-pane ID --direction left|right|up|down [--activate]\nw11term-cli [--pid PID] move-tab --pane ID (--window ID|@NAME [--activate] | --new-window [--window-name TITLE])\nw11term-cli [--pid PID] focus-pane --pane ID\nw11term-cli [--pid PID] zoom-pane --pane ID (--on | --off)\nw11term-cli [--pid PID] get-tab-layout --pane ID\nw11term-cli [--pid PID] resize-split --pane ID --target-pane ID --percent N\nw11term-cli [--pid PID] record --pane ID ([--timed] PATH | --stop)\nw11term-cli [--pid PID] save-text --pane ID [--screen | --viewport] [--connection-generation N] PATH [--overwrite]\nw11term-cli [--pid PID] find-command-output --pane ID [--connection-generation N [--id ID]] [--status all|failed|succeeded|unknown] [--regex] [--match-case] [--limit LINES] [--offset LINES] [--context N] [--] TEXT\nw11term-cli [--pid PID] list-commands --pane ID [--status all|failed|succeeded|unknown]\nw11term-cli [--pid PID] get-command --pane ID --id ID --connection-generation N [--output-file PATH [--overwrite]]\nw11term-cli [--pid PID] wait-command --pane ID --after-id ID --connection-generation N [--timeout SECONDS] [--command TEXT] [--require-success] [--output-file PATH [--overwrite]]\nw11term-cli [--pid PID] wait-command --pane ID --start-token TOKEN [--timeout SECONDS] [--require-success] [--output-file PATH [--overwrite]]\nw11term-cli [--pid PID] list-ssh-groups\nw11term-cli [--pid PID] list-saved-ssh-groups --window ID\nw11term-cli [--pid PID] open-ssh-group --window ID --name NAME\nw11term-cli [--pid PID] get-ssh-group-roster --window ID --tab ID\nw11term-cli [--pid PID] wait-ssh-group-ready --window ID --tab ID [--pane ID ...] [--timeout SECONDS]\nw11term-cli [--pid PID] submit-ssh-group-command --window ID --tab ID --pane ID [--pane ID ...] [--dry-run] [--canary PANE] [--parallel N] [--interval-ms MS] [--queue-expiry-ms MS] [--on-failure stop|continue] [--expect-output TEXT [--regex] [--match-case]] [--record-output PATH [--record-max-bytes BYTES]] [--] COMMAND\nw11term-cli [--pid PID] get-ssh-group-run --window ID --tab ID --run ID\nw11term-cli [--pid PID] get-ssh-group-retry-plan --window ID --tab ID --run ID\nw11term-cli [--pid PID] retry-ssh-group-run --window ID --tab ID --run ID --pane ID [--pane ID ...]\nw11term-cli [--pid PID] interrupt-ssh-group-command --window ID --tab ID --run ID --pane ID\nw11term-cli [--pid PID] ssh-group-queue --window ID --tab ID --run ID pause|resume|stop\nw11term-cli [--pid PID] ssh-group-queue --window ID --tab ID --run ID approve-canary --pane ID\nw11term-cli [--pid PID] ssh-group-queue --window ID --tab ID --run ID skip --pane ID\nw11term-cli [--pid PID] save-ssh-group-report --window ID --tab ID --run ID [--format json|text] [--overwrite] [--] PATH\nw11term-cli [--pid PID] wait-ssh-group-run --window ID --tab ID --run ID [--timeout SECONDS] [--require-success]\nw11term-cli [--pid PID] wait-ssh-group-approval --window ID --tab ID --run ID [--timeout SECONDS]\nw11term-cli [--pid PID] get-ssh-group-output --window ID --tab ID --run ID [--pane ID] [--after-line ID] [--limit LINES]\nw11term-cli [--pid PID] wait-ssh-group-output --window ID --tab ID --run ID [--pane ID] [--after-line ID] [--regex] [--match-case] [--timeout SECONDS] [--] TEXT\nw11term-cli [--pid PID] follow-ssh-group-output --window ID --tab ID --run ID [--pane ID] [--after-line ID] [--timeout SECONDS]\nw11term-cli [--pid PID] restart --pane ID --exit-token TOKEN\nw11term-cli [--pid PID] stop-ssh-attempt --pane ID --attempt-token TOKEN\nw11term-cli [--pid PID] retry-ssh-now --pane ID --retry-token TOKEN\nw11term-cli [--pid PID] disconnect-ssh-shell --pane ID --connection-generation N";
 pub(super) fn parse(
     verb: &str,
     args: impl Iterator<Item = String>,
@@ -19,7 +20,11 @@ pub(super) fn parse(
     let mut args = args.peekable();
     let pane_wait = matches!(
         verb,
-        "wait-ssh-connected" | "wait-pane-exit" | "wait-command"
+        "wait-ssh-connected"
+            | "wait-ssh-disconnected"
+            | "wait-pane-exit"
+            | "wait-command"
+            | "wait-for-activity"
     );
     let command_detail = matches!(verb, "get-command" | "wait-command");
     let running_output = matches!(verb, "get-running-output" | "wait-running-output");
@@ -29,17 +34,85 @@ pub(super) fn parse(
     );
     let process_diagnostic = process_recording || verb == "ssh-process-memory-snapshot";
     let group_health = verb == "ssh-group-health-snapshot";
+    let accepts_pane_list = matches!(
+        verb,
+        "submit-ssh-group-command" | "wait-ssh-group-ready" | "retry-ssh-group-run"
+    );
+    let accepts_single_pane = pane_wait
+        || running_output
+        || process_diagnostic
+        || matches!(
+            verb,
+            "close-pane"
+                | "list-alerts"
+                | "split-pane"
+                | "open-ssh-shell"
+                | "move-pane"
+                | "move-tab"
+                | "focus-pane"
+                | "zoom-pane"
+                | "get-tab-layout"
+                | "rename-pane"
+                | "resize-split"
+                | "resize"
+                | "events"
+                | "find-text"
+                | "wait-for-text"
+                | "inspect"
+                | "ssh-health-snapshot"
+                | "ssh-health-history"
+                | "ssh-health-record"
+                | "preview-linux-triage"
+                | "linux-triage"
+                | "interrupt-command"
+                | "playback"
+                | "list-commands"
+                | "find-command-output"
+                | "get-command"
+                | "interrupt-ssh-group-command"
+                | "ssh-group-queue"
+                | "get-ssh-group-output"
+                | "wait-ssh-group-output"
+                | "follow-ssh-group-output"
+                | "restart"
+                | "stop-ssh-attempt"
+                | "retry-ssh-now"
+                | "disconnect-ssh-shell"
+                | "save-text"
+                | "record"
+        );
+    if pane.is_some() && !accepts_single_pane {
+        match verb {
+            "submit-ssh-group-command" => {
+                bail!("list recipient panes after submit-ssh-group-command")
+            }
+            "retry-ssh-group-run" => bail!("put --pane after retry-ssh-group-run"),
+            _ => bail!("{verb} does not accept --pane"),
+        }
+    }
     let mut cols = None;
     let mut rows = None;
     let mut profile = None;
     let mut activate = false;
     let mut all_panes = false;
+    let mut occurrence = None;
+    let mut offset = None;
     let mut regex = false;
     let mut match_case = false;
+    let mut whole_word = false;
+    let mut newest_first = false;
+    let mut context = None;
     let mut timeout = None;
     let mut wait_after = None;
+    let mut activity_state = None;
+    let mut activity_request = None;
     let mut success_check = None;
     let mut since = None;
+    let mut unread = false;
+    let mut alert_filter = None;
+    let mut after_arrival = None;
+    let mut arrival_ids = Vec::new();
+    let mut include_text = false;
     let mut event_kind = None;
     let mut after_line = None;
     let mut after_frame = None;
@@ -50,6 +123,7 @@ pub(super) fn parse(
     let mut timed = false;
     let mut playback = None;
     let mut overwrite = false;
+    let mut text_view = None;
     let mut output_path = None;
     let mut processes = false;
     let mut process_io = false;
@@ -66,6 +140,7 @@ pub(super) fn parse(
     let mut status = None;
     let mut connection_generation = None;
     let mut window_id = None;
+    let mut group_window_id = None;
     let mut tab_id = None;
     let mut run_id = None;
     let mut pane_ids = Vec::new();
@@ -77,15 +152,20 @@ pub(super) fn parse(
     let mut stop_on_failure = None;
     let mut expected_query = None;
     let mut record_output = None;
+    let mut record_max_bytes = None;
     let mut name = None;
     let mut new_name = None;
     let mut new_window = false;
+    let mut window_name = None;
     let mut axis = None;
+    let mut shell_directory = None;
+    let mut profile_directory = None;
     let mut target_pane = None;
     let mut direction = None;
     let mut enabled = None;
     let mut percent = None;
     let mut ordered_tabs = Vec::new();
+    let mut tab_position = None;
     let mut reset = false;
     let mut color = None;
     let mut workspace_replacements = Vec::new();
@@ -97,41 +177,12 @@ pub(super) fn parse(
         };
         match arg.as_str() {
             "--pid" => pid = Some(value(&mut args)?.parse()?),
-            "--pane"
-                if matches!(
-                    verb,
-                    "submit-ssh-group-command" | "wait-ssh-group-ready" | "retry-ssh-group-run"
-                ) =>
-            {
-                pane_ids.push(value(&mut args)?.parse()?);
-            }
-            "--pane"
-                if pane_wait
-                    || running_output
-                    || process_recording
-                    || matches!(
-                        verb,
-                        "close-pane"
-                            | "split-pane"
-                            | "move-pane"
-                            | "move-tab"
-                            | "focus-pane"
-                            | "zoom-pane"
-                            | "get-tab-layout"
-                            | "rename-pane"
-                            | "resize-split"
-                            | "ssh-group-queue"
-                            | "interrupt-ssh-group-command"
-                            | "interrupt-command"
-                            | "ssh-health-snapshot"
-                            | "ssh-health-history"
-                            | "ssh-health-record"
-                    ) =>
-            {
+            "--pane" if accepts_pane_list => pane_ids.push(value(&mut args)?.parse()?),
+            "--pane" if accepts_single_pane => {
                 ensure!(pane.is_none(), "specify --pane only once");
                 pane = Some(value(&mut args)?.parse()?);
             }
-            "--pane" => pane = Some(value(&mut args)?.parse()?),
+            "--pane" => bail!("{verb} does not accept --pane"),
             "--dry-run" if verb == "submit-ssh-group-command" => dry_run = true,
             "--canary" if verb == "submit-ssh-group-command" => {
                 ensure!(canary_pane_id.is_none(), "specify --canary only once");
@@ -188,7 +239,43 @@ pub(super) fn parse(
                 );
                 record_output = Some(std::path::absolute(path)?);
             }
+            "--record-max-bytes" if verb == "submit-ssh-group-command" => {
+                ensure!(
+                    record_max_bytes.is_none(),
+                    "specify --record-max-bytes only once"
+                );
+                record_max_bytes = Some(
+                    value(&mut args)?
+                        .parse()
+                        .context("--record-max-bytes requires a byte count")?,
+                );
+            }
             "--all-panes" if verb == "find-text" => all_panes = true,
+            "--whole-word" if verb == "find-text" => whole_word = true,
+            "--newest-first" if verb == "find-text" => newest_first = true,
+            "--context" if matches!(verb, "find-text" | "find-command-output") => {
+                ensure!(context.is_none(), "specify --context only once");
+                context = Some(
+                    value(&mut args)?
+                        .parse()
+                        .context("--context requires a nonnegative integer")?,
+                );
+            }
+            "--occurrence" if verb == "find-text" => {
+                ensure!(occurrence.is_none(), "specify --occurrence only once");
+                let number = value(&mut args)?
+                    .parse::<usize>()
+                    .context("--occurrence requires a positive integer")?;
+                occurrence = Some(number);
+            }
+            "--offset" if matches!(verb, "find-text" | "find-command-output") => {
+                ensure!(offset.is_none(), "specify --offset only once");
+                offset = Some(
+                    value(&mut args)?
+                        .parse()
+                        .context("--offset requires a nonnegative integer")?,
+                );
+            }
             "--cols" if matches!(verb, "open" | "resize") => {
                 cols = Some(value(&mut args)?.parse()?)
             }
@@ -200,7 +287,26 @@ pub(super) fn parse(
                 ensure!(profile.is_none(), "specify --profile only once");
                 profile = Some(value(&mut args)?);
             }
-            "--axis" if verb == "split-pane" => {
+            "--directory" if matches!(verb, "open" | "split-pane") => {
+                ensure!(profile_directory.is_none(), "specify --directory only once");
+                profile_directory = Some(w11term::options::resolve_launch_directory(value(
+                    &mut args,
+                )?)?);
+            }
+            "--directory" | "--current-directory" | "--command-directory"
+                if verb == "open-ssh-shell" =>
+            {
+                ensure!(
+                    shell_directory.is_none(),
+                    "choose only one of --directory, --current-directory or --command-directory"
+                );
+                shell_directory = Some(match arg.as_str() {
+                    "--current-directory" => SshShellDirectory::Current,
+                    "--command-directory" => SshShellDirectory::command(&value(&mut args)?)?,
+                    _ => SshShellDirectory::absolute(value(&mut args)?)?,
+                });
+            }
+            "--axis" if matches!(verb, "split-pane" | "open-ssh-shell") => {
                 ensure!(axis.is_none(), "specify --axis only once");
                 axis = Some(match value(&mut args)?.as_str() {
                     "columns" => Axis::Columns,
@@ -241,6 +347,8 @@ pub(super) fn parse(
                         | "get-workspace"
                         | "rename-workspace"
                         | "repair-workspace"
+                        | "find-window"
+                        | "rename-window"
                         | "rename-tab"
                         | "rename-pane"
                 ) =>
@@ -262,7 +370,12 @@ pub(super) fn parse(
                     replacement,
                 });
             }
-            "--reset" if matches!(verb, "rename-tab" | "rename-pane" | "set-tab-color") => {
+            "--reset"
+                if matches!(
+                    verb,
+                    "rename-window" | "rename-tab" | "rename-pane" | "set-tab-color"
+                ) =>
+            {
                 ensure!(!reset, "specify --reset only once");
                 reset = true;
             }
@@ -281,10 +394,20 @@ pub(super) fn parse(
             "--activate"
                 if matches!(
                     verb,
-                    "open" | "open-workspace" | "split-pane" | "move-pane" | "move-tab"
+                    "open"
+                        | "open-workspace"
+                        | "split-pane"
+                        | "open-ssh-shell"
+                        | "move-pane"
+                        | "move-tab"
                 ) =>
             {
                 activate = true
+            }
+            "--window-name" if matches!(verb, "open" | "open-workspace" | "move-tab") => {
+                ensure!(window_name.is_none(), "specify --window-name only once");
+                window_name =
+                    Some(TabTitle::try_from(value(&mut args)?).map_err(anyhow::Error::msg)?);
             }
             "--new-window" if matches!(verb, "open" | "open-workspace" | "move-tab") => {
                 ensure!(!new_window, "specify --new-window only once");
@@ -294,6 +417,7 @@ pub(super) fn parse(
                 if matches!(
                     verb,
                     "find-text"
+                        | "find-command-output"
                         | "wait-for-text"
                         | "wait-running-output"
                         | "wait-ssh-group-output"
@@ -306,6 +430,7 @@ pub(super) fn parse(
                 if matches!(
                     verb,
                     "find-text"
+                        | "find-command-output"
                         | "wait-running-output"
                         | "wait-ssh-group-output"
                         | "submit-ssh-group-command"
@@ -329,6 +454,8 @@ pub(super) fn parse(
                     || matches!(
                         verb,
                         "wait-for-text"
+                            | "find-window"
+                            | "list-alerts"
                             | "wait-running-output"
                             | "events"
                             | "wait-ssh-group-run"
@@ -338,15 +465,33 @@ pub(super) fn parse(
                             | "follow-ssh-group-output"
                     ) =>
             {
-                if pane_wait || group_health || verb == "wait-running-output" {
+                if pane_wait
+                    || group_health
+                    || matches!(verb, "wait-running-output" | "find-window" | "list-alerts")
+                {
                     ensure!(timeout.is_none(), "specify --timeout only once");
                 }
                 timeout = Some(value(&mut args)?.parse()?)
             }
-            "--after-generation" | "--after-exit-token" | "--after-id"
+            "--state" if verb == "wait-for-activity" => {
+                ensure!(activity_state.is_none(), "specify --state only once");
+                activity_state = Some(
+                    serde_json::from_value(value(&mut args)?.into())
+                        .context("--state expects working, paused, waiting, done or error")?,
+                );
+            }
+            "--request" if verb == "wait-for-activity" => {
+                ensure!(activity_request.is_none(), "specify --request only once");
+                activity_request = Some(
+                    serde_json::from_value(value(&mut args)?.into())
+                        .context("--request expects permission, question or auth")?,
+                );
+            }
+            "--after-generation" | "--after-exit-token" | "--after-id" | "--after-activity"
                 if matches!(
                     (verb, arg.as_str()),
                     ("wait-ssh-connected", "--after-generation")
+                        | ("wait-for-activity", "--after-activity")
                         | ("wait-pane-exit", "--after-exit-token")
                         | ("wait-command", "--after-id")
                 ) =>
@@ -359,6 +504,35 @@ pub(super) fn parse(
                 );
             }
             "--since" if verb == "events" => since = Some(value(&mut args)?.parse()?),
+            "--arrival" if verb == "mark-alerts-read" => {
+                let id = value(&mut args)?
+                    .parse::<u64>()
+                    .context("--arrival expects an ID from list-alerts")?;
+                ensure!(!arrival_ids.contains(&id), "provide each --arrival ID once");
+                arrival_ids.push(id);
+            }
+            "--filter" if verb == "list-alerts" => {
+                ensure!(alert_filter.is_none(), "specify --filter only once");
+                let query = value(&mut args)?;
+                ensure!(!query.starts_with("--"), "--filter requires an alert query");
+                alert_filter = Some(query);
+            }
+            "--after-arrival" if verb == "list-alerts" => {
+                ensure!(after_arrival.is_none(), "specify --after-arrival only once");
+                after_arrival = Some(
+                    value(&mut args)?
+                        .parse()
+                        .context("--after-arrival expects an ID from list-alerts")?,
+                );
+            }
+            "--unread" if verb == "list-alerts" => {
+                ensure!(!unread, "specify --unread only once");
+                unread = true;
+            }
+            "--include-text" if verb == "list-alerts" => {
+                ensure!(!include_text, "specify --include-text only once");
+                include_text = true;
+            }
             "--kind" if verb == "events" => {
                 ensure!(event_kind.is_none(), "specify --kind only once");
                 let kind = value(&mut args)?;
@@ -391,10 +565,15 @@ pub(super) fn parse(
                     "specify --after-line only once"
                 );
             }
-            "--limit" if verb == "get-ssh-group-output" => {
+            "--limit"
+                if matches!(
+                    verb,
+                    "get-ssh-group-output" | "find-text" | "find-command-output"
+                ) =>
+            {
                 let count = value(&mut args)?
                     .parse()
-                    .context("--limit requires a line count")?;
+                    .context("--limit requires a positive integer")?;
                 ensure!(limit.replace(count).is_none(), "specify --limit only once");
             }
             "--stop" if verb == "record" => stop = true,
@@ -405,6 +584,17 @@ pub(super) fn parse(
                     "--pause" => ReplayAction::Pause,
                     "--resume" => ReplayAction::Resume,
                     _ => ReplayAction::Step,
+                });
+            }
+            "--screen" | "--viewport" if verb == "save-text" => {
+                ensure!(
+                    text_view.is_none(),
+                    "choose only one of --screen or --viewport"
+                );
+                text_view = Some(if arg == "--screen" {
+                    TextView::Screen
+                } else {
+                    TextView::Viewport
                 });
             }
             "--overwrite"
@@ -495,7 +685,10 @@ pub(super) fn parse(
                 ensure!(retry_token.is_none(), "specify --retry-token only once");
                 retry_token = Some(value(&mut args)?.parse::<std::num::NonZeroU64>()?.into());
             }
-            "--id" if verb == "get-command" => command_id = Some(value(&mut args)?.parse()?),
+            "--id" if matches!(verb, "get-command" | "find-command-output") => {
+                ensure!(command_id.is_none(), "specify --id only once");
+                command_id = Some(value(&mut args)?.parse()?);
+            }
             "--start-token"
                 if running_output || matches!(verb, "wait-command" | "interrupt-command") =>
             {
@@ -506,7 +699,7 @@ pub(super) fn parse(
                         .context("--start-token requires a positive integer")?,
                 );
             }
-            "--status" if verb == "list-commands" => {
+            "--status" if matches!(verb, "list-commands" | "find-command-output") => {
                 ensure!(status.is_none(), "specify --status only once");
                 status = Some(
                     serde_json::from_value::<CommandStatus>(value(&mut args)?.into())
@@ -520,7 +713,12 @@ pub(super) fn parse(
                 if process_diagnostic
                     || matches!(
                         verb,
-                        "disconnect-ssh-shell"
+                        "find-command-output"
+                            | "disconnect-ssh-shell"
+                            | "save-text"
+                            | "open-ssh-shell"
+                            | "wait-ssh-disconnected"
+                            | "wait-for-activity"
                             | "wait-for-text"
                             | "wait-command"
                             | "linux-triage"
@@ -535,22 +733,40 @@ pub(super) fn parse(
                 );
                 connection_generation = Some(value(&mut args)?.parse()?);
             }
-            "--window" | "--tab" | "--run"
-                if (matches!(
+            "--window"
+                if matches!(
                     verb,
                     "open"
                         | "open-workspace"
                         | "save-workspace"
                         | "get-workspace"
                         | "repair-workspace"
-                        | "open-ssh-group"
-                        | "list-saved-ssh-groups"
                         | "move-tab"
+                        | "list-alerts"
+                        | "mark-alerts-read"
                         | "list-tabs"
                         | "reorder-tabs"
-                ) && arg == "--window")
-                    || (matches!(verb, "rename-tab" | "pin-tab" | "set-tab-color")
-                        && matches!(arg.as_str(), "--window" | "--tab"))
+                        | "set-tab-position"
+                        | "rename-window"
+                        | "rename-tab"
+                        | "pin-tab"
+                        | "set-tab-color"
+                ) =>
+            {
+                ensure!(window_id.is_none(), "specify --window only once");
+                window_id = Some(value(&mut args)?.parse()?);
+            }
+            "--window" | "--tab" | "--run"
+                if (matches!(verb, "open-ssh-group" | "list-saved-ssh-groups")
+                    && arg == "--window")
+                    || (matches!(
+                        verb,
+                        "rename-tab"
+                            | "pin-tab"
+                            | "set-tab-color"
+                            | "set-tab-position"
+                            | "list-alerts"
+                    ) && arg == "--tab")
                     || (group_health && arg != "--run")
                     || matches!(
                         verb,
@@ -584,11 +800,15 @@ pub(super) fn parse(
                     .with_context(|| format!("{arg} requires a positive integer"))?;
                 ensure!(id != 0, "{arg} requires a positive integer");
                 let slot = match arg.as_str() {
-                    "--window" => &mut window_id,
+                    "--window" => &mut group_window_id,
                     "--tab" => &mut tab_id,
                     _ => &mut run_id,
                 };
                 ensure!(slot.replace(id).is_none(), "specify {arg} only once");
+            }
+            "--position" if verb == "set-tab-position" => {
+                ensure!(tab_position.is_none(), "specify --position only once");
+                tab_position = Some(value(&mut args)?.parse()?);
             }
             "--tab" if verb == "reorder-tabs" => {
                 let id: u64 = value(&mut args)?
@@ -612,7 +832,11 @@ pub(super) fn parse(
             }
             "--" if matches!(
                 verb,
-                "find-text" | "wait-for-text" | "wait-running-output" | "wait-ssh-group-output"
+                "find-text"
+                    | "find-command-output"
+                    | "wait-for-text"
+                    | "wait-running-output"
+                    | "wait-ssh-group-output"
             ) =>
             {
                 ensure!(text.is_none(), "only one pattern is accepted");
@@ -623,6 +847,7 @@ pub(super) fn parse(
                 && matches!(
                     verb,
                     "find-text"
+                        | "find-command-output"
                         | "wait-for-text"
                         | "wait-running-output"
                         | "wait-ssh-group-output"
@@ -644,9 +869,12 @@ pub(super) fn parse(
         "--overwrite requires --output-file"
     );
     let output_file = output_path.map(|path| CommandOutputFile { path, overwrite });
+    ensure!(
+        window_name.is_none() || new_window,
+        "--window-name requires --new-window"
+    );
     let request = match verb {
         "open" => {
-            ensure!(pane.is_none(), "open does not accept --pane");
             let profile = profile.context("--profile is required")?;
             if new_window {
                 ensure!(
@@ -655,12 +883,15 @@ pub(super) fn parse(
                 );
                 Request::OpenProfileWindow {
                     profile,
+                    window_name,
+                    directory: profile_directory,
                     cols,
                     rows,
                 }
             } else {
                 Request::Open {
                     profile,
+                    directory: profile_directory,
                     window_id,
                     cols,
                     rows,
@@ -668,8 +899,48 @@ pub(super) fn parse(
                 }
             }
         }
+        "find-window" => {
+            ensure!(
+                timeout.is_none_or(|seconds| (1..=3600).contains(&seconds)),
+                "--timeout must be 1..=3600 seconds"
+            );
+            Request::FindWindow {
+                name: TabTitle::try_from(name.context("--name is required")?)
+                    .map_err(anyhow::Error::msg)?,
+                timeout_seconds: timeout,
+            }
+        }
+        "mark-alerts-read" => {
+            ensure!(
+                !arrival_ids.is_empty(),
+                "provide --arrival ID from list-alerts"
+            );
+            Request::MarkAlertsRead {
+                window_id: window_id.context("--window is required (from list-windows)")?,
+                arrival_ids,
+            }
+        }
+        "list-alerts" => {
+            let options = w11term::control::AlertList {
+                window_id: window_id.context("--window is required (from list-windows)")?,
+                pane,
+                tab_id,
+                unread,
+                include_text,
+                filter: alert_filter,
+                after_arrival,
+                timeout_seconds: timeout,
+            };
+            options.validate()?;
+            Request::ListAlerts(options)
+        }
         "list-tabs" => Request::ListTabs {
             window_id: window_id.context("--window is required (from list-windows)")?,
+        },
+        "set-tab-position" => Request::SetTabPosition {
+            window_id: window_id.context("--window is required (from list-windows)")?,
+            tab_id: tab_id.context("--tab is required (from list-tabs)")?,
+            position: tab_position.context("--position is required")?,
         },
         "reorder-tabs" => {
             ensure!(
@@ -687,17 +958,14 @@ pub(super) fn parse(
                 .context("provide a saved workspace name with --name")?,
             window_id,
         },
-        "rename-workspace" => {
-            ensure!(pane.is_none(), "rename-workspace does not accept --pane");
-            Request::RenameWorkspace {
-                name: name
-                    .filter(|name| !name.trim().is_empty())
-                    .context("provide a saved workspace name with --name")?,
-                new_name: new_name
-                    .filter(|name| !name.trim().is_empty())
-                    .context("provide a new workspace name with --to")?,
-            }
-        }
+        "rename-workspace" => Request::RenameWorkspace {
+            name: name
+                .filter(|name| !name.trim().is_empty())
+                .context("provide a saved workspace name with --name")?,
+            new_name: new_name
+                .filter(|name| !name.trim().is_empty())
+                .context("provide a new workspace name with --to")?,
+        },
         "repair-workspace" => {
             workspace_profile_replacements(&workspace_replacements)?;
             Request::RepairWorkspace {
@@ -715,7 +983,6 @@ pub(super) fn parse(
                 .context("provide a new workspace name with --name")?,
         },
         "open-workspace" => {
-            ensure!(pane.is_none(), "open-workspace does not accept --pane");
             let name = name.context("--name is required")?;
             ensure!(!name.trim().is_empty(), "provide a saved workspace name");
             if new_window {
@@ -723,7 +990,7 @@ pub(super) fn parse(
                     window_id.is_none() && !activate,
                     "--new-window cannot be combined with --window or --activate"
                 );
-                Request::OpenWorkspaceWindow { name }
+                Request::OpenWorkspaceWindow { name, window_name }
             } else {
                 Request::OpenWorkspace {
                     window_id: window_id
@@ -738,7 +1005,19 @@ pub(super) fn parse(
                 .filter(|id| *id > 0)
                 .context("provide a positive --pane ID")?,
         },
+        "open-ssh-shell" => Request::OpenSshShell {
+            pane: pane
+                .filter(|id| *id > 0)
+                .context("provide a positive --pane ID")?,
+            connection_generation: connection_generation
+                .and_then(std::num::NonZeroU64::new)
+                .context("provide a positive --connection-generation from wait-ssh-connected")?,
+            directory: shell_directory,
+            axis,
+            activate,
+        },
         "split-pane" => Request::SplitPane {
+            directory: profile_directory,
             pane: pane
                 .filter(|id| *id > 0)
                 .context("provide a positive --pane ID")?,
@@ -778,6 +1057,7 @@ pub(super) fn parse(
                     .context("provide a positive --pane ID")?,
                 window_id,
                 new_window,
+                window_name,
                 activate,
             }
         }
@@ -792,7 +1072,7 @@ pub(super) fn parse(
                 .context("provide a positive --pane ID")?,
             zoomed: enabled.context("specify --on or --off")?,
         },
-        "rename-tab" | "rename-pane" => {
+        "rename-window" | "rename-tab" | "rename-pane" => {
             ensure!(
                 reset != name.is_some(),
                 "provide exactly one of --name NAME or --reset"
@@ -800,7 +1080,12 @@ pub(super) fn parse(
             let name = name
                 .map(|name| TabTitle::try_from(name).map_err(anyhow::Error::msg))
                 .transpose()?;
-            if verb == "rename-tab" {
+            if verb == "rename-window" {
+                Request::RenameWindow {
+                    window_id: window_id.context("--window is required (from list-windows)")?,
+                    name,
+                }
+            } else if verb == "rename-tab" {
                 Request::RenameTab {
                     window_id: window_id.context("--window is required (from list-windows)")?,
                     tab_id: tab_id.context("--tab is required (from list-tabs)")?,
@@ -881,12 +1166,43 @@ pub(super) fn parse(
                 "search text exceeds {} UTF-8 bytes",
                 w11term::search::MAX_QUERY_BYTES
             );
+            w11term::control::FindResults::from_flags(
+                all_panes, occurrence, offset, limit, context,
+            )?;
             Request::FindText {
                 pattern,
                 pane,
                 all_panes,
+                newest_first,
+                context,
+                occurrence,
+                offset,
+                limit,
                 regex,
                 match_case,
+                whole_word,
+            }
+        }
+        "wait-for-activity" => {
+            let pane = pane.context("--pane is required")?;
+            let timeout_seconds = timeout.unwrap_or(30);
+            w11term::events::activity::validate_wait(
+                pane,
+                activity_state,
+                activity_request,
+                wait_after,
+                timeout_seconds,
+            )?;
+            Request::WaitForActivity {
+                pane,
+                state: activity_state,
+                request: activity_request,
+                after_activity: wait_after,
+                connection_generation: connection_generation
+                    .map(std::num::NonZeroU64::try_from)
+                    .transpose()
+                    .context("--connection-generation requires a positive integer")?,
+                timeout_seconds,
             }
         }
         "wait-for-text" => Request::WaitForText {
@@ -901,7 +1217,7 @@ pub(super) fn parse(
             screenshot_path,
             timeout_seconds: timeout.unwrap_or(30),
         },
-        "wait-ssh-connected" | "wait-pane-exit" => {
+        "wait-ssh-connected" | "wait-ssh-disconnected" | "wait-pane-exit" => {
             let pane = pane
                 .filter(|id| *id > 0)
                 .context("provide a positive --pane ID")?;
@@ -914,6 +1230,16 @@ pub(super) fn parse(
                 Request::WaitSshConnected {
                     pane,
                     after_generation: wait_after.unwrap_or(0),
+                    timeout_seconds,
+                }
+            } else if verb == "wait-ssh-disconnected" {
+                Request::WaitSshDisconnected {
+                    pane,
+                    connection_generation: connection_generation
+                        .and_then(std::num::NonZeroU64::new)
+                        .context(
+                            "provide a positive --connection-generation from wait-ssh-connected",
+                        )?,
                     timeout_seconds,
                 }
             } else {
@@ -943,14 +1269,10 @@ pub(super) fn parse(
             use w11term::ssh::health::group::{
                 default_snapshot_timeout, validate_snapshot_timeout,
             };
-            ensure!(
-                pane.is_none(),
-                "ssh-group-health-snapshot does not accept --pane"
-            );
             let timeout_seconds = timeout.unwrap_or_else(default_snapshot_timeout);
             validate_snapshot_timeout(timeout_seconds)?;
             Request::SshGroupHealthSnapshot {
-                window_id: window_id
+                window_id: group_window_id
                     .and_then(std::num::NonZeroU64::new)
                     .context("--window is required (from list-ssh-groups)")?,
                 tab_id: tab_id
@@ -1100,6 +1422,22 @@ pub(super) fn parse(
             pane: pane.context("--pane is required")?,
             action: playback.unwrap_or_default(),
         },
+        "find-command-output" => {
+            let query = w11term::control::FindCommandOutput {
+                pane: pane.context("--pane is required")?,
+                pattern: text.context("search text or regular expression is required")?,
+                regex,
+                match_case,
+                status: status.unwrap_or_default(),
+                id: command_id,
+                context,
+                connection_generation,
+                offset: offset.unwrap_or_default(),
+                limit,
+            };
+            query.validate()?;
+            Request::FindCommandOutput(query)
+        }
         "list-commands" => Request::ListCommands {
             pane: pane.context("--pane is required")?,
             status: status.unwrap_or_default(),
@@ -1145,41 +1483,30 @@ pub(super) fn parse(
                 }
             }
         }
-        "list-ssh-groups" => {
-            ensure!(pane.is_none(), "list-ssh-groups does not accept --pane");
-            Request::ListSshGroups
-        }
-        "list-saved-ssh-groups" => {
-            ensure!(
-                pane.is_none(),
-                "list-saved-ssh-groups does not accept --pane"
-            );
-            Request::ListSavedSshGroups {
-                window_id: window_id.context("--window is required (from list-ssh-groups)")?,
-            }
-        }
+        "list-ssh-groups" => Request::ListSshGroups,
+        "list-saved-ssh-groups" => Request::ListSavedSshGroups {
+            window_id: group_window_id.context("--window is required (from list-ssh-groups)")?,
+        },
         "open-ssh-group" => {
-            ensure!(pane.is_none(), "open-ssh-group does not accept --pane");
             let name = name.context("--name is required")?;
             ensure!(!name.trim().is_empty(), "provide a saved SSH group name");
             Request::OpenSshGroup {
-                window_id: window_id.context("--window is required (from list-ssh-groups)")?,
+                window_id: group_window_id
+                    .context("--window is required (from list-ssh-groups)")?,
                 name,
             }
         }
         "submit-ssh-group-command" => {
-            ensure!(
-                pane.is_none(),
-                "list recipient panes after submit-ssh-group-command"
-            );
             let command = text.context("provide one quoted shell command line")?;
             validate_group_submission(&pane_ids, &command, canary_pane_id)?;
+            validate_ssh_group_recording(record_output.as_deref(), record_max_bytes)?;
             ensure!(
                 expected_query.is_some() || (!regex && !match_case),
                 "--regex and --match-case require --expect-output for a group submission"
             );
             Request::SubmitSshGroupCommand {
-                window_id: window_id.context("--window is required (from list-ssh-groups)")?,
+                window_id: group_window_id
+                    .context("--window is required (from list-ssh-groups)")?,
                 tab_id: tab_id.context("--tab is required (from list-ssh-groups)")?,
                 pane_ids,
                 command,
@@ -1195,16 +1522,14 @@ pub(super) fn parse(
                     match_case,
                 }),
                 record_output,
+                record_max_bytes,
             }
         }
         "save-ssh-group-report" => {
-            ensure!(
-                pane.is_none(),
-                "save-ssh-group-report does not accept --pane"
-            );
             let path = text.context("save-ssh-group-report requires a destination path")?;
             Request::SaveSshGroupReport {
-                window_id: window_id.context("--window is required (from list-ssh-groups)")?,
+                window_id: group_window_id
+                    .context("--window is required (from list-ssh-groups)")?,
                 tab_id: tab_id.context("--tab is required (from list-ssh-groups)")?,
                 run_id: run_id.context("--run is required (from list-ssh-groups)")?,
                 path: std::path::absolute(path)?,
@@ -1213,17 +1538,17 @@ pub(super) fn parse(
             }
         }
         "retry-ssh-group-run" => {
-            ensure!(pane.is_none(), "put --pane after retry-ssh-group-run");
             validate_group_panes(&pane_ids)?;
             Request::RetrySshGroupRun {
-                window_id: window_id.context("--window is required (from list-ssh-groups)")?,
+                window_id: group_window_id
+                    .context("--window is required (from list-ssh-groups)")?,
                 tab_id: tab_id.context("--tab is required (from list-ssh-groups)")?,
                 run_id: run_id.context("--run is required (from list-ssh-groups)")?,
                 pane_ids,
             }
         }
         "interrupt-ssh-group-command" => Request::InterruptSshGroupCommand {
-            window_id: window_id.context("--window is required (from list-ssh-groups)")?,
+            window_id: group_window_id.context("--window is required (from list-ssh-groups)")?,
             tab_id: tab_id.context("--tab is required (from list-ssh-groups)")?,
             run_id: run_id.context("--run is required (from list-ssh-groups)")?,
             pane_id: pane
@@ -1250,7 +1575,8 @@ pub(super) fn parse(
                 ),
             };
             Request::SshGroupQueue {
-                window_id: window_id.context("--window is required (from list-ssh-groups)")?,
+                window_id: group_window_id
+                    .context("--window is required (from list-ssh-groups)")?,
                 tab_id: tab_id.context("--tab is required (from list-ssh-groups)")?,
                 run_id: run_id.context("--run is required (from list-ssh-groups)")?,
                 action,
@@ -1265,17 +1591,8 @@ pub(super) fn parse(
         | "wait-ssh-group-approval"
         | "wait-ssh-group-output"
         | "wait-ssh-group-ready" => {
-            ensure!(
-                pane.is_none()
-                    || matches!(
-                        verb,
-                        "wait-ssh-group-output"
-                            | "get-ssh-group-output"
-                            | "follow-ssh-group-output"
-                    ),
-                "{verb} does not accept --pane"
-            );
-            let window_id = window_id.context("--window is required (from list-ssh-groups)")?;
+            let window_id =
+                group_window_id.context("--window is required (from list-ssh-groups)")?;
             let tab_id = tab_id.context("--tab is required (from list-ssh-groups)")?;
             if verb == "get-ssh-group-roster" {
                 return Ok(Invocation::new(
@@ -1402,6 +1719,12 @@ pub(super) fn parse(
         "save-text" => Request::SaveText {
             pane: pane.context("--pane is required")?,
             path: std::path::absolute(text.context("save-text requires a destination path")?)?,
+            view: text_view,
+            connection_generation: connection_generation
+                .map(|n| {
+                    std::num::NonZeroU64::new(n).context("--connection-generation must be positive")
+                })
+                .transpose()?,
             overwrite,
         },
         "record" => {
@@ -1423,6 +1746,224 @@ pub(super) fn parse(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_command_line(line: &str) -> Result<Request> {
+        super::super::parse_invocation(line.split_ascii_whitespace().map(str::to_owned))
+            .map(|invocation| invocation.request)
+    }
+
+    #[test]
+    fn activity_wait_validates_the_filter_cursor_and_wire_format() {
+        let request = parse_command_line("wait-for-activity --pane 7 --state waiting --request permission --after-activity 0 --connection-generation 3 --timeout 10").unwrap();
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "verb":"wait-for-activity","pane":7,"state":"waiting","request":"permission",
+                "after_activity":0,"connection_generation":3,"timeout_seconds":10
+            })
+        );
+        assert!(serde_json::from_value::<Request>(json).is_ok());
+        assert!(matches!(
+            parse_command_line("wait-for-activity --pane 7 --after-activity 1").unwrap(),
+            Request::WaitForActivity {
+                state: None,
+                timeout_seconds: 30,
+                ..
+            }
+        ));
+        for args in [
+            "",
+            "--state unknown",
+            "--state done --request auth",
+            "--state waiting --request other",
+            "--state done --state error",
+            "--state working --after-activity -1",
+            "--state working --timeout 3601",
+            "--state error --timeout 0",
+            "--state done --connection-generation 0",
+            "--after-activity 1 --after-activity 2",
+            "--state paused --regex",
+        ] {
+            assert!(
+                parse_command_line(&format!("wait-for-activity --pane 7 {args}")).is_err(),
+                "{args}"
+            );
+        }
+        assert!(parse_command_line("wait-for-activity --state waiting").is_err());
+        assert!(parse_command_line("wait-for-text --pane 7 --after-activity 1 x").is_err());
+    }
+
+    #[test]
+    fn group_recording_byte_limit_requires_a_destination_and_accepts_the_bounds() {
+        let command = "submit-ssh-group-command --window 1 --tab 2 --pane 9";
+        for bytes in [4096, 268_435_456] {
+            let request = parse_command_line(&format!(
+                "{command} --record-max-bytes {bytes} --record-output capture.txt -- ready"
+            ))
+            .unwrap();
+            let wire = serde_json::to_value(request).unwrap();
+            assert_eq!(wire["record_max_bytes"], bytes);
+            assert!(std::path::Path::new(wire["record_output"].as_str().unwrap()).is_absolute());
+        }
+        for options in [
+            "--record-max-bytes 4096",
+            "--record-output capture.txt --record-max-bytes 4095",
+            "--record-output capture.txt --record-max-bytes 268435457",
+            "--record-output capture.txt --record-max-bytes -1",
+            "--record-output capture.txt --record-max-bytes 4096 --record-max-bytes 8192",
+        ] {
+            assert!(parse_command_line(&format!("{command} {options} -- ready")).is_err());
+        }
+    }
+
+    #[test]
+    fn window_and_tab_targets_reject_unused_pane_options() {
+        for (verb, args) in [
+            ("list-tabs", "--window 1"),
+            ("reorder-tabs", "--window 1 --tab 2 --tab 3"),
+            ("set-tab-position", "--window 1 --tab 2 --position first"),
+            ("get-workspace", "--name Build"),
+            (
+                "repair-workspace",
+                "--window 1 --name Build --replace Old New",
+            ),
+            ("save-workspace", "--window 1 --name Build"),
+            ("find-window", "--name Build"),
+            ("rename-window", "--window 1 --name Build"),
+            ("rename-tab", "--window 1 --tab 2 --name Build"),
+            ("pin-tab", "--window 1 --tab 2 --on"),
+            ("set-tab-color", "--window 1 --tab 2 --color blue"),
+        ] {
+            let command = format!("{verb} {args}");
+            assert!(parse_command_line(&command).is_ok(), "{command}");
+            for scoped in [format!("--pane 9 {command}"), format!("{command} --pane 9")] {
+                let Err(error) = parse_command_line(&scoped) else {
+                    panic!("unexpectedly accepted {scoped}");
+                };
+                assert_eq!(error.to_string(), format!("{verb} does not accept --pane"));
+            }
+        }
+    }
+
+    #[test]
+    fn searches_retained_command_output_with_an_optional_generation_bound_id() {
+        let Request::FindCommandOutput(query) = parse_command_line(
+            "--pane 7 find-command-output --status failed --id 3 --connection-generation 0 --regex --match-case --offset 4 --limit 6 --context 3 -- --error"
+        ).unwrap() else { panic!() };
+        assert_eq!(query.pane, 7);
+        assert_eq!(query.status, CommandStatus::Failed);
+        assert_eq!((query.id, query.connection_generation), (Some(3), Some(0)));
+        assert!(query.regex && query.match_case);
+        assert_eq!((query.offset, query.limit), (4, Some(6)));
+        assert_eq!(query.pattern, "--error");
+        assert_eq!(query.context, Some(3));
+        for tail in [
+            "ready",
+            "--pane 0 ready",
+            "--pane 3",
+            "--pane 3 --id 1 ready",
+            "--pane 3 --status running ready",
+            "--pane 3 --limit 0 ready",
+            "--pane 3 --limit 65 ready",
+            "--pane 3 --context 51 ready",
+            "--pane 3 --context 2 --context 3 ready",
+            "--pane 3 --offset -1 ready",
+            "--pane 3 --connection-generation 1 --connection-generation 2 ready",
+            "--pane 3 --output-file history.txt ready",
+            "--pane 3 ready extra",
+        ] {
+            assert!(
+                parse_command_line(&format!("find-command-output {tail}")).is_err(),
+                "{tail}"
+            );
+        }
+    }
+
+    #[test]
+    fn pane_sources_and_optional_output_filters_keep_both_option_positions() {
+        for command in [
+            "--pane 9 move-tab --window 1",
+            "move-tab --window 1 --pane 9",
+        ] {
+            assert!(matches!(
+                parse_command_line(command).unwrap(),
+                Request::MoveTab {
+                    pane: 9,
+                    window_id: Some(w11term::control::WindowTarget::Id(1)),
+                    ..
+                }
+            ));
+        }
+        for (verb, text) in [
+            ("get-ssh-group-output", ""),
+            ("wait-ssh-group-output", " ready"),
+            ("follow-ssh-group-output", ""),
+        ] {
+            let base = format!("{verb} --window 1 --tab 2 --run 3");
+            for (command, expected) in [
+                (format!("{base}{text}"), None),
+                (format!("--pane 9 {base}{text}"), Some(9)),
+                (format!("{base} --pane 9{text}"), Some(9)),
+            ] {
+                let pane = match parse_command_line(&command).unwrap() {
+                    Request::GetSshGroupOutput { pane, .. }
+                    | Request::WaitSshGroupOutput { pane, .. }
+                    | Request::FollowSshGroupOutput { pane, .. } => pane,
+                    _ => panic!("unexpected request for {command}"),
+                };
+                assert_eq!(pane, expected, "{command}");
+            }
+            assert!(parse_command_line(&format!("--pane 9 {base} --pane 10{text}")).is_err());
+        }
+    }
+
+    #[test]
+    fn pane_recipient_lists_and_subcommand_checks_remain_scoped() {
+        for (verb, required) in [
+            ("wait-ssh-group-ready", ""),
+            ("retry-ssh-group-run", " --run 3"),
+            ("submit-ssh-group-command", " -- ready"),
+        ] {
+            let command = format!("{verb} --window 1 --tab 2 --pane 9 --pane 10{required}");
+            let pane_ids = match parse_command_line(&command).unwrap() {
+                Request::WaitSshGroupReady {
+                    pane_ids: Some(panes),
+                    ..
+                }
+                | Request::RetrySshGroupRun {
+                    pane_ids: panes, ..
+                }
+                | Request::SubmitSshGroupCommand {
+                    pane_ids: panes, ..
+                } => panes,
+                _ => panic!("unexpected request for {command}"),
+            };
+            assert_eq!(pane_ids, [9, 10], "{command}");
+            assert!(parse_command_line(&format!("--pane 11 {command}")).is_err());
+        }
+        assert!(matches!(
+            parse_command_line("find-text --all-panes ready").unwrap(),
+            Request::FindText {
+                pane: None,
+                all_panes: true,
+                ..
+            }
+        ));
+        assert!(parse_command_line("--pane 9 find-text --all-panes ready").is_err());
+        assert!(parse_command_line("find-text --pane 9 --all-panes ready").is_err());
+        assert!(matches!(
+            parse_command_line("--pane 9 ssh-group-queue --window 1 --tab 2 --run 3 skip").unwrap(),
+            Request::SshGroupQueue {
+                action: SshGroupQueueAction::Skip { pane_id: 9 },
+                ..
+            }
+        ));
+        assert!(
+            parse_command_line("--pane 9 ssh-group-queue --window 1 --tab 2 --run 3 pause")
+                .is_err()
+        );
+    }
 
     #[test]
     fn retry_requires_a_pane_and_a_positive_retry_token() {
@@ -1810,7 +2351,7 @@ mod tests {
         assert!(p("open", &["--profile", "play", "--pane", "1"]).is_err());
         assert!(
             matches!(p("save-text", &["--pane", "2", "shell log.txt"]).unwrap().1,
-            Request::SaveText { pane: 2, path, overwrite: false } if path.is_absolute())
+            Request::SaveText { pane: 2, path, overwrite: false, view: None, connection_generation: None } if path.is_absolute())
         );
         assert!(matches!(
             p("save-text", &["--overwrite", "--pane", "2", "log.txt"])
@@ -1822,6 +2363,35 @@ mod tests {
             }
         ));
         assert!(p("save-text", &["--pane", "2"]).is_err());
+        for (flag, view) in [
+            ("--screen", TextView::Screen),
+            ("--viewport", TextView::Viewport),
+        ] {
+            let (_, request) = p(
+                "save-text",
+                &[
+                    "--pane",
+                    "2",
+                    flag,
+                    "view.txt",
+                    "--connection-generation",
+                    "7",
+                ],
+            )
+            .unwrap();
+            assert!(
+                matches!(request, Request::SaveText {view: Some(v), connection_generation: Some(g), ..} if v == view && g.get() == 7)
+            );
+            assert!(p("save-text", &["--pane", "2", flag, "--screen", "x"]).is_err());
+            assert!(p("record", &["--pane", "2", flag, "x"]).is_err());
+        }
+        assert!(
+            p(
+                "save-text",
+                &["--pane", "2", "x", "--connection-generation", "0"]
+            )
+            .is_err()
+        );
         assert!(p("record", &["--pane", "2", "--overwrite", "log.txt"]).is_err());
         assert!(matches!(
             p("restart", &["--pane", "2", "--exit-token", "13"])

@@ -139,6 +139,23 @@ function Complete-LocalVersionImport([string]$Path) {
     $null = Wait-Until 'import the selected local file' { [FixtureDialog]::ClickButton($picker, 1) }
 }
 
+function Wait-ImportedFormatReview([string]$Description) {
+    $separator = [char]0xb7
+    Wait-Until $Description {
+        $upload = Find-Element 'Upload reviewed changes' $button
+        if ($upload -and $upload.Current.IsEnabled -and
+            (Text-In 'Reviewed text differences' "Removed line 1 $separator [UTF-8 BOM] #!/bin/sh [CRLF]") -and
+            (Text-In 'Reviewed text differences' "Added line 1 $separator #!/bin/sh [LF]") -and
+            (Text-In 'Reviewed text differences' "Added line 3 $separator last [LF]")) {
+            $local = Find-Element 'VS Code working copy'
+            if ($local) {
+                $path = $local.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+                if ([IO.File]::Exists($path)) { $path }
+            }
+        }
+    }
+}
+
 function Click-VersionAction([string]$Name) {
     $toggle = Wait-Until 'version actions can be expanded' {
         $item = Find-Element 'Version actions'
@@ -235,7 +252,7 @@ function Export-WorkingCopy([string]$Copy, [string]$Exported, [switch]$CheckCanc
 
 function Save-Comparison([string]$Path) {
     Click-Work ('Save comparison as text' + [char]0x2026)
-    $dialog = Wait-OwnedDialog 'Save SFTP comparison as text'
+    $dialog = Wait-OwnedDialog 'Save file comparison as text'
     Enter-OpenDialogPath $dialog $Path
     $null = Wait-Until 'confirm the comparison export' { [FixtureDialog]::ClickButton($dialog, 1) }
 }
@@ -266,7 +283,7 @@ try {
     Click-Work 'Discard draft'
     Open-RemoteEditor
     $connectedSource = Join-Path $State 'existing Windows file.txt'
-    $connectedText = ([char]0xfeff).ToString() + "#!/bin/sh`r`nconnected import from Windows`nlast`r`n"
+    $connectedText = $utf8.GetString($original).TrimStart([char]0xfeff).Replace("`r`n", "`n")
     $connectedBytes = $utf8.GetBytes($connectedText)
     [IO.File]::WriteAllBytes($connectedSource, $connectedBytes)
     Click-Work ('Recover VS Code copy' + [char]0x2026)
@@ -275,14 +292,19 @@ try {
     }
     Click-Work ('Import local version' + [char]0x2026)
     Complete-LocalVersionImport $connectedSource
-    $connectedImport = Wait-Until 'the existing Windows file opens in SSH review as a new copy' {
-        if (Text-In 'Reviewed text differences' 'connected import from Windows') {
-            $local = Find-Element 'VS Code working copy'
-            if ($local) {
-                $path = $local.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
-                if ([IO.File]::Exists($path)) { $path }
-            }
-        }
+    $connectedImport = Wait-ImportedFormatReview 'the initial import offers to upload the BOM and line-ending changes'
+    Click-Work 'Back'
+    Click-Work 'Review saved changes'
+    if ((Wait-ImportedFormatReview 're-review preserves the imported byte-format changes') -cne $connectedImport) {
+        throw 'Re-review opened a different working copy'
+    }
+    Click-Work 'Back'
+    Click-Work 'Back to editor'
+    Click-Work ('Recover VS Code copy' + [char]0x2026)
+    Select-WorkingCopy $connectedImport
+    Click-Work 'Review copy'
+    if ((Wait-ImportedFormatReview 'recovery preserves the imported byte-format changes') -cne $connectedImport) {
+        throw 'Recovery opened a different working copy'
     }
     $connected64 = [Convert]::ToBase64String($connectedBytes)
     if ($connectedImport -ceq $connectedSource -or [IO.Path]::GetFileName($connectedImport) -cne $name -or
@@ -574,6 +596,27 @@ try {
     $null = Wait-Until 'the archived copy still has its name and original diff' {
         (Find-Element $versionLabel) -and
             (Text-In 'Local working-copy differences' "Added line 2 $dot offline correction")
+    }
+    $archivedDraft = (Get-Item -LiteralPath $editedCopy).Directory.Parent
+    $index = Join-Path $env:W11TERM_DATA_DIR 'editor-work/recent'
+    $markers = @(Get-ChildItem -LiteralPath $index -Filter '*.json' -Recurse -File | Where-Object {
+        if ($_.Name -ne 'peer.json') {
+            $record = [IO.File]::ReadAllText($_.FullName) | ConvertFrom-Json
+            $record.draft -ceq $archivedDraft.Name -and $record.path -ceq "/shell directory/$name"
+        }
+    })
+    if ($markers.Count -ne 1) { throw 'Expected one index entry for the selected archived draft' }
+    $archivedMarker = $markers[0].FullName
+    Click-VersionAction ('Delete archived version' + [char]0x2026)
+    Click-Work 'Keep archived version'
+    $null = Wait-Until 'cancel returns to the archived review' {
+        !(Find-Element 'Keep archived version' $button) -and
+            (Find-Element $versionLabel) -and
+            (Text-In 'Local working-copy differences' "Added line 2 $dot offline correction")
+    }
+    if (![IO.File]::Exists($archivedMarker) -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($editedCopy)) -cne [Convert]::ToBase64String($expectedBytes)) {
+        throw 'Cancelling deletion changed the archived draft or its index entry'
     }
     Click-VersionAction 'Return to active copies'
     $null = Wait-Until 'the returned version leaves the archive' {
@@ -1115,6 +1158,30 @@ try {
     Click-Work 'Upload reviewed changes'
     Wait-ReviewedUpload ([Convert]::ToBase64String($utf8.GetBytes($expectedRollback))) `
         'the approved rollback reverses the deployment and keeps the newer remote edit'
+
+    Run-Palette ('Find saved SFTP copies' + [char]0x2026)
+    Review-Version
+    Click-VersionAction 'Archive version'
+    $null = Wait-Until 'the version is archived for deletion' {
+        Find-Element 'Version archived. Find it under Archived versions.'
+    }
+    Review-Version Archived
+    $siblingBeforeDeletion = [Convert]::ToBase64String([IO.File]::ReadAllBytes($savedReview))
+    $wireBeforeDeletion = [IO.File]::ReadAllText($wire)
+    Click-VersionAction ('Delete archived version' + [char]0x2026)
+    Click-Work 'Delete archived version'
+    $null = Wait-Until 'deletion removes the selected version from archived results' {
+        (Find-Element 'Archived version deleted.') -and (Find-Element 'No matching archived versions.')
+    }
+    if ((Test-Path -LiteralPath $archivedDraft.FullName) -or (Test-Path -LiteralPath $archivedMarker)) {
+        throw 'Deleting the archived version left its draft folder or index entry on disk'
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($savedReview)) -cne $siblingBeforeDeletion) {
+        throw 'Deleting one archived version changed a sibling version of the same SSH file'
+    }
+    if ([IO.File]::ReadAllText($wire) -cne $wireBeforeDeletion) {
+        throw 'Deleting the archived version used SFTP'
+    }
 } catch {
     $details = foreach ($log in 'gui.log','gui-offline.log','gui-restarted.log','gui-review-saved.log','data/startup.log') {
         $path = Join-Path $State $log

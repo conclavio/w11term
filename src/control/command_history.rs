@@ -211,7 +211,7 @@ impl Registry {
     }
 }
 
-fn check_generation(frame: &Snapshot, pane: u64, expected: u64) -> Result<()> {
+pub(super) fn check_generation(frame: &Snapshot, pane: u64, expected: u64) -> Result<()> {
     ensure!(
         frame.connection_generation == expected,
         "pane {pane} connection generation changed (requested {expected}, current {})",
@@ -328,6 +328,161 @@ mod tests {
                 Arc::new(|_, _, _| unreachable!()),
             )
             .await
+    }
+
+    #[tokio::test]
+    async fn compares_frozen_commands_with_separate_exit_and_text_checks() {
+        let (registry, _session) = pane(concat!(
+            "\x1b]133;C;cmdline_url=build\x07same\x1b]133;D;0\x07\r\n",
+            "\x1b]133;C;cmdline_url=build\x07different\x1b]133;D;7\x07\r\n",
+            "\x1b]133;C;cmdline_url=other\x07same\x1b]133;D;7\x07\r\n",
+            "\x1b]133;C;cmdline_url=build\x07same\x1b]133;D;7\x07\r\n",
+            "\x1b]133;D;1\x07",
+        ));
+        let list = execute(&registry, json!({"verb":"list-commands","pane":23}))
+            .await
+            .unwrap();
+        let generation = &list["connection_generation"];
+        let mut request = json!({"verb":"compare-command-output","pane":23,"id":4,
+            "connection_generation":generation,"against":{"kind":"previous"}});
+        let result = execute(&registry, request.clone()).await.unwrap();
+        assert_eq!(result["before"]["id"], 2);
+        assert_eq!(result["exit_codes_match"], true);
+        assert_eq!(result["output_matches"], false);
+        assert_eq!(
+            result["first_difference"],
+            json!({"line":1,"reason":"content"})
+        );
+        assert_eq!(result["matches"], false);
+        for private in ["build", "same", "different"] {
+            assert!(!result.to_string().contains(private));
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("test.w11diff");
+        let mut save = request.clone();
+        save["save_comparison"] = json!(path);
+        let saved = execute(&registry, save.clone()).await.unwrap();
+        assert_eq!(saved["saved_comparison"], json!(path));
+        assert!(execute(&registry, save).await.is_err());
+        let archive = crate::sftp::ComparisonArchive::open(&path).unwrap();
+        assert!(archive.is_pane_text());
+        assert!(archive.before().0.ends_with("Capture 2 · exit 7"));
+        assert_eq!(archive.before().1, "different");
+        assert_eq!(archive.after().1, "same");
+        assert!(!std::fs::read_to_string(path).unwrap().contains("build"));
+        request["against"] = json!({"kind":"previous-success"});
+        let result = execute(&registry, request.clone()).await.unwrap();
+        assert_eq!(result["before"]["id"], 1);
+        assert_eq!(result["output_matches"], true);
+        assert_eq!(result["exit_codes_match"], false);
+        assert_eq!(result["matches"], false);
+        assert!(result["first_difference"].is_null());
+        request["against"] =
+            json!({"kind":"capture","pane":23,"connection_generation":generation,"id":3});
+        assert_eq!(
+            execute(&registry, request.clone()).await.unwrap()["matches"],
+            true
+        );
+        for id in [4, 5, 99] {
+            request["against"]["id"] = json!(id);
+            assert!(execute(&registry, request.clone()).await.is_err());
+        }
+        request["against"]["id"] = json!(1);
+        request["against"]["connection_generation"] = json!(generation.as_u64().unwrap() + 1);
+        assert!(execute(&registry, request.clone()).await.is_err());
+        request["id"] = json!(1);
+        request["against"] = json!({"kind":"previous"});
+        assert!(execute(&registry, request).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn output_search_pages_logical_lines_and_does_not_move_the_pane() {
+        let (registry, _session) = pane(concat!(
+            "\x1b]133;C\x07WARN.x WARN.X\n\n  warn.X older\x1b]133;D;7\x07\n",
+            "\x1b]633;C\x07WARNax\n雪 warn.x in the middle of a wrapped line\x1b]633;D;0\x07\n",
+            "\x1b]133;C\x07\x1b[8mwarn.x\x1b[28m ok\x1b]133;D;0\x07\n",
+            "\x1b]133;D;8\x07",
+        ));
+        let target = registry.pane(23).unwrap();
+        let before = Registry::capture(&target).await.unwrap().0;
+        let mut query =
+            json!({"verb":"find-command-output","pane":23,"pattern":"warn.x","limit":2});
+        let first = execute(&registry, query.clone()).await.unwrap();
+        assert_eq!(first["searched_commands"], 3);
+        assert_eq!(first["matched_commands"], 2);
+        assert_eq!(first["unavailable_ids"], json!([4]));
+        assert_eq!(first["total"], 3);
+        assert_eq!(
+            first["matches"],
+            json!([
+                {"id":2,"line":2,"exit_code":0,"text":"雪 warn.x in the middle of a wrapped line"},
+                {"id":1,"line":1,"exit_code":7,"text":"WARN.x WARN.X"},
+            ])
+        );
+        assert_eq!(first["next_offset"], 2);
+        assert!(first.get("context").is_none());
+        query["context"] = json!(50);
+        let expanded = execute(&registry, query.clone()).await.unwrap();
+        assert_eq!(expanded["matches"], first["matches"]);
+        assert_eq!(expanded["next_offset"], first["next_offset"]);
+        assert_eq!(
+            expanded["context"],
+            json!([
+                {"id":2,"line":1,"text":"WARNax","selected":false},
+                {"id":2,"line":2,"text":"雪 warn.x in the middle of a wrapped line","selected":true},
+                {"id":1,"line":1,"text":"WARN.x WARN.X","selected":true},
+                {"id":1,"line":2,"text":"","selected":false},
+                {"id":1,"line":3,"text":"  warn.X older","selected":false},
+            ])
+        );
+        query["context"] = json!(0);
+        query["offset"] = first["next_offset"].clone();
+        let last = execute(&registry, query.clone()).await.unwrap();
+        assert_eq!(
+            last["matches"],
+            json!([{"id":1,"line":3,"exit_code":7,"text":"  warn.X older"}])
+        );
+        assert!(last["next_offset"].is_null());
+        assert_eq!(
+            last["context"],
+            json!([{"id":1,"line":3,"text":"  warn.X older","selected":true}])
+        );
+        query["offset"] = json!(0);
+        query["pattern"] = json!("^WARN.");
+        query["regex"] = json!(true);
+        query["match_case"] = json!(true);
+        query["status"] = json!("failed");
+        let failed = execute(&registry, query.clone()).await.unwrap();
+        assert_eq!(failed["total"], 1);
+        assert_eq!(failed["matches"][0]["id"], 1);
+        query["id"] = json!(1);
+        assert!(execute(&registry, query.clone()).await.is_err());
+        query["connection_generation"] = json!(before.connection_generation);
+        assert_eq!(
+            execute(&registry, query.clone()).await.unwrap()["matches"],
+            failed["matches"]
+        );
+        query["id"] = json!(750);
+        assert!(execute(&registry, query).await.is_err());
+        for fields in [
+            json!({"pattern":""}),
+            json!({"pattern":"a\nb"}),
+            json!({"pattern":"[","regex":true}),
+            json!({"limit":0}),
+            json!({"limit":65}),
+            json!({"connection_generation":before.connection_generation + 1}),
+            json!({"typo":true}),
+        ] {
+            let mut bad = json!({"verb":"find-command-output","pane":23,"pattern":"warn"});
+            bad.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            assert!(execute(&registry, bad).await.is_err(), "{fields}");
+        }
+        let after = Registry::capture(&target).await.unwrap().0;
+        assert_eq!(before.scroll_offset, after.scroll_offset);
+        assert_eq!(before.latest_command_id, after.latest_command_id);
+        assert!(after.search.is_none());
     }
 
     #[tokio::test]

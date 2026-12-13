@@ -23,8 +23,6 @@ $catalog.profiles | Add-Member NoteProperty 'Windows Terminal prompt' @{
 [IO.File]::WriteAllText($profiles, ($catalog | ConvertTo-Json -Depth 12))
 $right = 'Split right in current directory'
 $below = 'Split below in current directory'
-$button = [System.Windows.Automation.ControlType]::Button
-$menuItem = [System.Windows.Automation.ControlType]::MenuItem
 
 function Send-Line([int]$Pane, [string]$Line) {
     $bytes = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Line + [char]13))
@@ -82,13 +80,7 @@ try {
     $childPid = Confirm-Directory $child.id 'right'
     if ($childPid -eq $parentPid) { throw 'Right split reused the parent PowerShell process' }
 
-    Invoke-Button (Wait-Until 'tab menu' { Find-Element 'Tab menu' $button })
-    $panes = Wait-Until 'Panes submenu' { Find-Element 'Panes' $menuItem }
-    $panes.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    Invoke-Button (Wait-Until 'Split below from the new local shell' {
-        $item = Find-Element $below $menuItem
-        if ($item -and $item.Current.IsEnabled) { $item }
-    })
+    Invoke-TabMenuAction $below -Submenu 'Panes'
     $lower = Wait-DirectoryChild $child 4 'below'
     $null = Control @('wait-for-text','--pane',"$($lower.id)",'--timeout','45','PS ')
     $lowerPid = Confirm-Directory $lower.id 'below'

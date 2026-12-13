@@ -1,6 +1,7 @@
 use super::report::{self, FileReport, Report};
 use crate::ssh::health::{
-    HISTORY_INTERVAL, HISTORY_SLOTS, saved::read_bounded, validate_record_duration,
+    HISTORY_INTERVAL, HISTORY_SLOTS, ProcessRecordingEnd, saved::read_bounded,
+    validate_record_duration,
 };
 use anyhow::{Context, Result, ensure};
 use chrono::SecondsFormat;
@@ -23,6 +24,7 @@ const VERSION: u32 = 1;
 pub struct History {
     recording_seconds: u64,
     buckets: Vec<Option<Report>>,
+    termination: Option<ProcessRecordingEnd>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -32,6 +34,8 @@ struct FileHistory<T> {
     recording_seconds: u64,
     bucket_seconds: u64,
     buckets: Vec<Option<FileReport<T>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    termination: Option<ProcessRecordingEnd>,
 }
 
 impl History {
@@ -43,14 +47,23 @@ impl History {
         &self.buckets
     }
 
+    pub fn termination(&self) -> Option<ProcessRecordingEnd> {
+        self.termination
+    }
+
     pub fn coverage_label(&self) -> String {
-        format!(
+        let mut label = format!(
             "{} s · {} of {} samples · Every {} s",
             self.recording_seconds,
             self.buckets.iter().flatten().count(),
             self.buckets.len(),
             HISTORY_INTERVAL.as_secs()
-        )
+        );
+        if let Some(end) = self.termination {
+            label.push_str(" · ");
+            label.push_str(&end.label());
+        }
+        label
     }
 
     pub fn first_reading(&self) -> &Report {
@@ -61,7 +74,11 @@ impl History {
             .expect("validated memory history")
     }
 
-    pub(super) fn new(recording_seconds: u64, buckets: Vec<Option<Report>>) -> Result<Self> {
+    pub(super) fn new(
+        recording_seconds: u64,
+        buckets: Vec<Option<Report>>,
+        termination: Option<ProcessRecordingEnd>,
+    ) -> Result<Self> {
         validate_record_duration(recording_seconds)?;
         let slots = recording_seconds / HISTORY_INTERVAL.as_secs() + 1;
         ensure!(
@@ -79,9 +96,13 @@ impl History {
                     && report.identity() == first.identity()),
             "Process memory history contains stale readings or mixed process identities"
         );
+        if let Some(end) = termination {
+            end.validate(&buckets)?;
+        }
         Ok(Self {
             recording_seconds,
             buckets,
+            termination,
         })
     }
 
@@ -115,7 +136,7 @@ impl History {
                     .with_context(|| format!("Reading process memory history bucket {}", index + 1))
             })
             .collect::<Result<Vec<_>>>()?;
-        Self::new(file.recording_seconds, buckets)
+        Self::new(file.recording_seconds, buckets, file.termination)
     }
 
     pub fn write(&self, mut output: impl Write) -> io::Result<()> {
@@ -152,6 +173,56 @@ impl History {
             recording_seconds: self.recording_seconds,
             bucket_seconds: HISTORY_INTERVAL.as_secs(),
             buckets,
+            termination: self.termination,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh::health::ProcessRecordingEndReason;
+    use chrono::DateTime;
+    use std::{num::NonZeroU32, sync::Arc};
+
+    #[test]
+    fn early_termination_preserves_memory_readings_and_scheduled_gaps() {
+        let reading = Report::new(
+            ("host", "user", 22),
+            (NonZeroU32::new(42).unwrap(), 7),
+            DateTime::parse_from_rfc3339("2026-11-01T01:59:58-07:00").unwrap(),
+            false,
+            Arc::new(
+                super::super::parse(b"w11term-health-process-memory-v1\nVmRSS\t4096\nend\n")
+                    .unwrap(),
+            ),
+        );
+        let end = ProcessRecordingEnd {
+            sample_index: 1,
+            reason: ProcessRecordingEndReason::NoLongerVisible,
+        };
+        let history = History::new(10, vec![Some(reading.clone()), None, None], Some(end)).unwrap();
+        let mut output = Vec::new();
+        history.write(&mut output).unwrap();
+        let file = serde_json::from_slice(&output).unwrap();
+        let opened = History::from_file_history(file).unwrap();
+        assert_eq!(opened.termination(), Some(end));
+        assert!(opened.coverage_label().contains(&end.label()));
+        assert_eq!(
+            opened
+                .buckets()
+                .iter()
+                .filter(|sample| sample.is_some())
+                .count(),
+            1
+        );
+        assert!(
+            History::new(
+                10,
+                vec![Some(reading.clone()), None, Some(reading)],
+                Some(end)
+            )
+            .is_err()
+        );
     }
 }

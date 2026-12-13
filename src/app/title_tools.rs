@@ -3,7 +3,30 @@ use super::*;
 const BUTTON_WIDTH: f64 = 36.0;
 pub(super) const INBOX_WIDTH: f64 = 50.0;
 const GAP: f64 = 2.0;
-const CAPTION_RESERVE: f64 = 180.0;
+const CAPTION_BUTTONS: f64 = 3.0 * 48.0;
+const CAPTION_GAP: f64 = 16.0;
+const CAPTION_RESERVE: f64 = CAPTION_BUTTONS + CAPTION_GAP;
+pub(super) const TAB_PLACEMENTS: [(TabPlacement, &str); 3] = [
+    (TabPlacement::Top, "Top"),
+    (TabPlacement::Left, "Left (when space allows)"),
+    (TabPlacement::Both, "Top and left (when space allows)"),
+];
+pub(super) const TAB_WIDTHS: [(TabWidth, &str); 4] = [
+    (TabWidth::Compact, "Compact"),
+    (TabWidth::Standard, "Standard"),
+    (TabWidth::Wide, "Wide"),
+    (TabWidth::Adaptive, "Adaptive"),
+];
+pub(super) const TAB_NUMBERS: [(TabNumbers, &str); 3] = [
+    (TabNumbers::Duplicates, "Matching titles only"),
+    (TabNumbers::Always, "Always"),
+    (TabNumbers::Never, "Never"),
+];
+pub(super) const TOOLBAR_MODES: [(ToolbarMode, &str); 3] = [
+    (ToolbarMode::Automatic, "Automatic"),
+    (ToolbarMode::Compact, "Compact (tools menu and inbox)"),
+    (ToolbarMode::Minimal, "Minimal (New tab and More only)"),
+];
 const DRAG_RESERVE: f64 = 28.0;
 const TAB_ACTIONS_WIDTH: f64 = 2.0 * BUTTON_WIDTH;
 const FULL_TOOLS_WIDTH: f64 = 4.0 * (BUTTON_WIDTH + GAP) + INBOX_WIDTH;
@@ -29,25 +52,65 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    pub(super) fn new(window_width: f64, tabs: usize) -> Self {
+    pub(super) fn caption_width(&self, tabs: usize, pinned: bool) -> u32 {
+        // WinUI's equal-width tabs scroll at their minimum width. Leave room
+        // for padding and the close button, all in device-independent pixels.
+        let item = ((self.tab_width - 16.0) / tabs.max(1) as f64).max(100.0);
+        (item - if pinned { 20.0 } else { 52.0 }) as u32
+    }
+
+    // WinUI's TitleBar template uses the physical AppWindow right inset as
+    // DIPs and adds a 48 DIP drag column. Reclaim the extra padding while
+    // retaining a gap at the caption buttons and a separate central drag area.
+    pub(super) fn right_margin(dpi: u32) -> f64 {
+        let scale = f64::from(dpi.max(96)) / 96.0;
+        CAPTION_RESERVE - (CAPTION_BUTTONS * scale + 48.0)
+    }
+
+    pub(super) fn new(
+        window_width: f64,
+        tabs: usize,
+        preference: TabWidth,
+        toolbar: ToolbarMode,
+    ) -> Self {
         let width = (window_width - CAPTION_RESERVE).max(TAB_ACTIONS_WIDTH);
-        let tab_width = tabs as f64 * 110.0 + 16.0;
+        let strip = |item: f64| {
+            if tabs == 0 {
+                0.0
+            } else {
+                tabs as f64 * item + 16.0
+            }
+        };
+        let wide = strip(192.0);
+        // Adaptive chooses the same tools as Standard. Only after that
+        // decision can it spend the remaining drag space on wider titles.
+        let preferred = match preference {
+            TabWidth::Compact => strip(110.0),
+            TabWidth::Standard | TabWidth::Adaptive => strip(143.0),
+            TabWidth::Wide => wide,
+        };
         // Keep the former tab-strip budget when the tabs start to crowd. WinUI
         // can leave a newly selected tab outside the realized header range.
         let tab_budget =
-            tab_width.min((window_width - TAB_CHROME_RESERVE).max(MIN_TAB_STRIP_WIDTH));
+            preferred.min((window_width - TAB_CHROME_RESERVE).max(MIN_TAB_STRIP_WIDTH));
         let room_for_tools = width - TAB_ACTIONS_WIDTH - DRAG_RESERVE - tab_budget;
-        let (tools, tool_width) = if room_for_tools >= FULL_TOOLS_WIDTH {
-            (Tools::Full, FULL_TOOLS_WIDTH)
-        } else if room_for_tools >= COMPACT_TOOLS_WIDTH {
-            (Tools::Compact, COMPACT_TOOLS_WIDTH)
-        } else {
-            (Tools::Hidden, 0.0)
-        };
+        let (tools, tool_width) =
+            if toolbar == ToolbarMode::Automatic && room_for_tools >= FULL_TOOLS_WIDTH {
+                (Tools::Full, FULL_TOOLS_WIDTH)
+            } else if toolbar != ToolbarMode::Minimal && room_for_tools >= COMPACT_TOOLS_WIDTH {
+                (Tools::Compact, COMPACT_TOOLS_WIDTH)
+            } else {
+                (Tools::Hidden, 0.0)
+            };
         // New tab and More share the native RightHeader with the optional tools.
         // WinUI can clip Content independently of this tab-width estimate.
         let content_width = width - tool_width - TAB_ACTIONS_WIDTH;
         let tabs_available = (content_width - DRAG_RESERVE).max(0.0);
+        let tab_width = if preference == TabWidth::Adaptive {
+            wide
+        } else {
+            preferred
+        };
         Self {
             content_width,
             tab_width: tab_width.min(tabs_available),
@@ -261,16 +324,95 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wide_tabs_use_the_reclaimed_caption_space_without_touching_window_buttons() {
+        for dpi in [96, 120, 144, 168, 192, 240, 288] {
+            let native_padding = 144.0 * f64::from(dpi) / 96.0 + 48.0;
+            assert_eq!(native_padding + Layout::right_margin(dpi), 160.0);
+        }
+        let layout = Layout::new(1100.0, 4, TabWidth::default(), ToolbarMode::default());
+        assert_eq!(layout.tools, Tools::Full);
+        assert_eq!(layout.tab_width, 4.0 * 143.0 + 16.0);
+        assert!(layout.tab_width + DRAG_RESERVE <= layout.content_width);
+    }
+
+    #[test]
+    fn adaptive_tabs_use_only_space_left_by_the_standard_toolbar() {
+        let width = 1680.0 / 1.5;
+        let adaptive = Layout::new(width, 4, TabWidth::Adaptive, ToolbarMode::Automatic);
+        assert_eq!(adaptive.tools, Tools::Full);
+        assert_eq!(adaptive.tab_width, adaptive.content_width - DRAG_RESERVE);
+        assert!(adaptive.caption_width(4, false) > 143 - 52);
+        assert!(adaptive.caption_width(4, false) < 192 - 52);
+        for mode in [
+            ToolbarMode::Automatic,
+            ToolbarMode::Compact,
+            ToolbarMode::Minimal,
+        ] {
+            for width in (440..=2000).step_by(10) {
+                for count in [0, 1, 3, 4, 8, 24] {
+                    let layout = |preset| Layout::new(f64::from(width), count, preset, mode);
+                    let standard = layout(TabWidth::Standard);
+                    let adaptive = layout(TabWidth::Adaptive);
+                    assert_eq!(adaptive.tools, standard.tools);
+                    assert!(adaptive.tab_width >= standard.tab_width);
+                    assert!(adaptive.tab_width <= layout(TabWidth::Wide).tab_width);
+                    assert!(adaptive.tab_width + DRAG_RESERVE <= adaptive.content_width);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tab_width_presets_share_the_same_caption_and_drag_reserves() {
+        for (preset, preferred) in [
+            (TabWidth::Compact, 110.0),
+            (TabWidth::Standard, 143.0),
+            (TabWidth::Wide, 192.0),
+            (TabWidth::Adaptive, 192.0),
+        ] {
+            let roomy = Layout::new(1500.0, 4, preset, ToolbarMode::default());
+            assert_eq!(roomy.tools, Tools::Full);
+            assert_eq!(roomy.tab_width, preferred * 4.0 + 16.0);
+            for width in [440.0, 640.0, 950.0, 1120.0, 1500.0] {
+                for count in [1, 4, 12, 100] {
+                    let layout = Layout::new(width, count, preset, ToolbarMode::default());
+                    assert!(layout.tab_width + DRAG_RESERVE <= layout.content_width);
+                    assert!(layout.content_width + TAB_ACTIONS_WIDTH + CAPTION_RESERVE <= width);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn toolbar_preferences_limit_tools_but_always_yield_to_narrow_windows() {
+        for (mode, expected) in [
+            (ToolbarMode::Automatic, Tools::Full),
+            (ToolbarMode::Compact, Tools::Compact),
+            (ToolbarMode::Minimal, Tools::Hidden),
+        ] {
+            let wide = Layout::new(1500.0, 4, TabWidth::Wide, mode);
+            assert_eq!(wide.tools, expected);
+            assert_eq!(wide.tab_width, 4.0 * 192.0 + 16.0);
+            let narrow = Layout::new(440.0, 8, TabWidth::Wide, mode);
+            assert_eq!(narrow.tools, Tools::Hidden);
+            assert!(narrow.tab_width + DRAG_RESERVE <= narrow.content_width);
+        }
+        let compact = Layout::new(1120.0, 8, TabWidth::Wide, ToolbarMode::Compact);
+        let minimal = Layout::new(1120.0, 8, TabWidth::Wide, ToolbarMode::Minimal);
+        assert_eq!(minimal.tab_width - compact.tab_width, COMPACT_TOOLS_WIDTH);
+    }
+
+    #[test]
     fn toolbar_yields_space_to_a_crowded_tab_strip() {
-        let single = Layout::new(1120.0, 1);
+        let single = Layout::new(1120.0, 1, TabWidth::default(), ToolbarMode::default());
         assert_eq!(single.tools, Tools::Full);
-        assert_eq!(single.tab_width, 126.0);
+        assert_eq!(single.tab_width, 159.0);
         assert_eq!(
             single.content_width,
             1120.0 - CAPTION_RESERVE - FULL_TOOLS_WIDTH - TAB_ACTIONS_WIDTH
         );
 
-        let crowded = Layout::new(1120.0, 8);
+        let crowded = Layout::new(1120.0, 8, TabWidth::default(), ToolbarMode::default());
         assert_eq!(crowded.tools, Tools::Compact);
         assert!(crowded.tab_width >= 730.0);
         assert_eq!(
@@ -278,7 +420,7 @@ mod tests {
             1120.0 - CAPTION_RESERVE - COMPACT_TOOLS_WIDTH - TAB_ACTIONS_WIDTH
         );
 
-        let narrow = Layout::new(440.0, 8);
+        let narrow = Layout::new(440.0, 8, TabWidth::default(), ToolbarMode::default());
         assert_eq!(narrow.tools, Tools::Hidden);
         assert!(narrow.tab_width >= MIN_TAB_STRIP_WIDTH);
         assert_eq!(

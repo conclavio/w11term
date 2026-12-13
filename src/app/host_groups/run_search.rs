@@ -25,12 +25,14 @@ impl HostGroup {
             && !self.prompt_setup.is_open()
             && !self.transfer.is_open()
             && !self.deployment.is_open()
+            && !self.health_check.is_open()
             && !self.environment.is_open()
     }
 
-    fn can_open_window_run(&self, scope: WindowRunScope, run: u64) -> bool {
+    pub(super) fn can_open_window_run(&self, scope: WindowRunScope, run: u64) -> bool {
         self.can_view_run()
             || (scope == WindowRunScope::ArmedOutputAlerts
+                && !self.health_check.is_open()
                 && self
                     .live_output
                     .as_ref()
@@ -73,7 +75,7 @@ impl TerminalApp {
                     rank,
                     Row {
                         id: CommandId::GroupRun(group, run),
-                        label: format!("Run {run} · {label}"),
+                        label: format!("Run {run} · {}", approval_multiline_text(label)),
                         chord: String::new(),
                         enabled: true,
                     },
@@ -137,6 +139,7 @@ impl TerminalApp {
                 }) else {
                     continue;
                 };
+                let command = run.content.display_label();
                 let label = if alert.is_some() {
                     format!("{title} · Run {} · {host} · {rule} · {command}", run.id)
                 } else {

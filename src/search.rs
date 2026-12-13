@@ -4,16 +4,58 @@ use regex::{Regex, RegexBuilder};
 use std::sync::Arc;
 use wezterm_term::{SemanticType, Terminal};
 
+mod bookmark;
+pub use bookmark::MatchBookmark;
+mod context;
+pub use context::ContextLine;
+mod copy_match;
+pub use copy_match::MatchText;
+mod copy_lines;
+pub use copy_lines::{LineRequest, LineTarget};
+mod line_watch;
+pub use line_watch::MatchLocation;
 mod literal;
+mod newest;
 mod panes;
 pub mod query;
 pub use panes::{PaneSearchAnchor, PaneSearchPreview, PaneSearchQuery};
 
 const LIMIT: usize = 10_000;
+const PAGE_LIMIT: usize = 64;
+
+/// Bound both the number of retained anchors and the size of a control reply.
+pub(crate) fn match_page(offset: usize, limit: usize) -> Result<std::ops::Range<usize>, String> {
+    if offset >= LIMIT {
+        return Err(format!("--offset must be between 0 and {}", LIMIT - 1));
+    }
+    if !(1..=PAGE_LIMIT).contains(&limit) {
+        return Err(format!("--limit must be between 1 and {PAGE_LIMIT}"));
+    }
+    Ok(offset..(offset + limit).min(LIMIT))
+}
 pub const MAX_QUERY_BYTES: usize = 4096;
 // Buffer one logical line and its cell offsets. Each stored cell contributes
 // at least one byte, so this bound also limits the coordinate map.
 const MAX_REGEX_LINE_BYTES: usize = 64 * 1024;
+
+// Mirror bookmark and activity previews. Keep a blank at each concealed
+// cell so visible text on its two sides cannot form a new word.
+fn visible_text<'a>(cell: &'a wezterm_term::CellRef<'_>) -> &'a str {
+    if cell.attrs().invisible() {
+        " "
+    } else {
+        cell.str()
+    }
+}
+
+/// Validate a one-based occurrence number for a retained search result.
+pub fn validate_occurrence(number: usize) -> Result<(), String> {
+    if (1..=LIMIT).contains(&number) {
+        Ok(())
+    } else {
+        Err(format!("occurrence must be between 1 and {LIMIT}"))
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Match {
@@ -43,6 +85,7 @@ pub struct SearchSnapshot {
     pub query: String,
     pub sensitive: bool,
     pub regex: bool,
+    pub whole_word: bool,
     pub error: Option<String>,
     pub incomplete: bool,
     pub total: usize,
@@ -50,7 +93,11 @@ pub struct SearchSnapshot {
     /// Sorted, distinct stable physical rows on which a retained match starts.
     pub match_rows: Arc<[isize]>,
     pub selected_row: Option<isize>,
+    pub bookmark: Option<MatchBookmark>,
+    pub matched_text: Option<MatchText>,
+    pub line_target: Option<LineTarget>,
     pub truncated: bool,
+    pub newest_window: bool,
     pub visible: Vec<(bool, Match)>,
 }
 #[derive(Default)]
@@ -59,14 +106,18 @@ pub struct Search {
     pub query: String,
     sensitive: bool,
     regex: bool,
+    whole_word: bool,
     compiled: Option<Regex>,
     error: Option<String>,
     incomplete: bool,
     matches: Vec<Match>,
     match_rows: Arc<[isize]>,
     match_row_epoch: u64,
+    match_seqno: usize,
+    matched_text: Option<MatchText>,
     selected: Option<usize>,
     truncated: bool,
+    newest_window: bool,
     alternate: bool,
 }
 struct Cell {
@@ -74,6 +125,56 @@ struct Cell {
     end: usize,
     point: Point,
     width: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SearchOptions {
+    pub sensitive: bool,
+    pub regex: bool,
+    pub whole_word: bool,
+}
+
+impl SearchOptions {
+    fn compile(self, query: &str) -> Result<Option<Regex>, String> {
+        if query.len() > MAX_QUERY_BYTES {
+            return Err(format!("Search text exceeds {MAX_QUERY_BYTES} UTF-8 bytes"));
+        }
+        if !self.regex || query.is_empty() {
+            return Ok(None);
+        }
+        if !self.whole_word {
+            return compile_regex(query, self.sensitive).map(Some);
+        }
+        // Parse first so a malformed group cannot close the wrapper. A final
+        // extended-mode comment would otherwise eat its closing parenthesis.
+        let parsed = regex_syntax::ast::parse::Parser::new()
+            .parse_with_comments(query)
+            .map_err(|error| {
+                error
+                    .kind()
+                    .to_string()
+                    .chars()
+                    .take(160)
+                    .collect::<String>()
+            })?;
+        let newline = if parsed
+            .comments
+            .last()
+            .is_some_and(|c| c.span.end.offset == query.len())
+        {
+            "\n"
+        } else {
+            ""
+        };
+        // Half boundaries test only the outside characters, so CLI flags
+        // and paths can start or end with punctuation. Keep both assertions
+        // inside the regex engine so it can try a longer alternative.
+        compile_regex(
+            &format!(r"\b{{start-half}}(?:{query}{newline})\b{{end-half}}"),
+            self.sensitive,
+        )
+        .map(Some)
+    }
 }
 
 impl Search {
@@ -95,24 +196,44 @@ impl Search {
         terminal: &Terminal,
         offset: usize,
     ) -> usize {
-        let changed = self.query != query || self.sensitive != sensitive || self.regex != regex;
+        self.configure_with_options(
+            query,
+            SearchOptions {
+                sensitive,
+                regex,
+                whole_word: false,
+            },
+            terminal,
+            offset,
+        )
+    }
+
+    pub fn configure_with_options(
+        &mut self,
+        query: String,
+        options: SearchOptions,
+        terminal: &Terminal,
+        offset: usize,
+    ) -> usize {
+        let changed = self.query != query
+            || self.sensitive != options.sensitive
+            || self.regex != options.regex
+            || self.whole_word != options.whole_word;
         if changed || !self.open {
             self.selected = None;
+            self.newest_window = false;
         }
         self.open = true;
         self.query = query;
-        self.sensitive = sensitive;
-        self.regex = regex;
+        self.sensitive = options.sensitive;
+        self.regex = options.regex;
+        self.whole_word = options.whole_word;
         if changed {
             self.compiled = None;
             self.error = None;
-            if self.query.len() > MAX_QUERY_BYTES {
-                self.error = Some(format!("Search text exceeds {MAX_QUERY_BYTES} UTF-8 bytes"));
-            } else if regex && !self.query.is_empty() {
-                match compile_regex(&self.query, sensitive) {
-                    Ok(pattern) => self.compiled = Some(pattern),
-                    Err(error) => self.error = Some(error),
-                }
+            match options.compile(&self.query) {
+                Ok(pattern) => self.compiled = pattern,
+                Err(error) => self.error = Some(error),
             }
         }
         self.refresh(terminal, offset);
@@ -130,6 +251,7 @@ impl Search {
         if !self.open || self.query.is_empty() || self.error.is_some() {
             self.update_match_rows(terminal.screen().row_epoch());
             self.selected = None;
+            self.matched_text = None;
             return;
         }
         self.collect_matches(terminal, || false);
@@ -144,18 +266,45 @@ impl Search {
             .iter()
             .position(|m| m.start() >= anchor)
             .or_else(|| self.matches.len().checked_sub(1));
+        self.capture_match_text(terminal);
     }
     fn collect_matches(&mut self, terminal: &Terminal, cancelled: impl Fn() -> bool) {
-        if let Some(pattern) = &self.compiled {
-            (self.truncated, self.incomplete) = scan_regex(terminal, pattern, cancelled, |cells| {
-                if self.matches.len() == LIMIT {
-                    return false;
-                }
-                if let Some(hit) = Match::from_cells(cells.iter()) {
-                    self.matches.push(hit);
-                }
-                true
-            });
+        self.match_seqno = terminal.current_seqno();
+        if self.newest_window {
+            let recent = newest::scan(
+                terminal,
+                &self.query,
+                SearchOptions {
+                    sensitive: self.sensitive,
+                    regex: self.regex,
+                    whole_word: self.whole_word,
+                },
+                self.compiled.as_ref(),
+                LIMIT,
+                cancelled,
+            );
+            self.truncated = recent.truncated;
+            self.incomplete = recent.incomplete;
+            self.matches = recent.hits;
+            // Find navigation, visible spans and scrollbar marks all use
+            // screen order, regardless of which end we retained.
+            self.matches.reverse();
+        } else if let Some(pattern) = &self.compiled {
+            (self.truncated, self.incomplete) = scan_regex(
+                terminal,
+                0..terminal.screen().scrollback_rows(),
+                pattern,
+                cancelled,
+                |cells| {
+                    if self.matches.len() == LIMIT {
+                        return false;
+                    }
+                    if let Some(hit) = Match::from_cells(cells.iter()) {
+                        self.matches.push(hit);
+                    }
+                    true
+                },
+            );
         } else {
             self.collect_literal(terminal, cancelled);
         }
@@ -176,15 +325,23 @@ impl Search {
     }
 
     fn collect_literal(&mut self, terminal: &Terminal, cancelled: impl Fn() -> bool) {
-        self.truncated = literal::scan(terminal, &self.query, self.sensitive, cancelled, |cells| {
-            if self.matches.len() == LIMIT {
-                return false;
-            }
-            if let Some(hit) = Match::from_cells(cells.iter()) {
-                self.matches.push(hit);
-            }
-            true
-        });
+        self.truncated = literal::scan(
+            terminal,
+            0..terminal.screen().scrollback_rows(),
+            &self.query,
+            self.sensitive,
+            self.whole_word,
+            cancelled,
+            |cells| {
+                if self.matches.len() == LIMIT {
+                    return false;
+                }
+                if let Some(hit) = Match::from_cells(cells) {
+                    self.matches.push(hit);
+                }
+                true
+            },
+        );
     }
 
     pub fn navigate(&mut self, direction: isize, terminal: &Terminal, offset: usize) -> usize {
@@ -192,6 +349,20 @@ impl Search {
             let n = self.matches.len() as isize;
             self.selected =
                 Some((self.selected.unwrap_or(0) as isize + direction).rem_euclid(n) as usize);
+            self.capture_match_text(terminal);
+        }
+        self.reveal(terminal, offset)
+    }
+    pub fn jump_to_edge(&mut self, newest: bool, terminal: &Terminal, offset: usize) -> usize {
+        // A capped search may have discarded the requested edge. Rebuild
+        // only when the retained range does not contain it.
+        if self.truncated && self.newest_window != newest {
+            self.newest_window = newest;
+            self.refresh(terminal, offset);
+        }
+        if !self.matches.is_empty() {
+            self.selected = Some(if newest { self.matches.len() - 1 } else { 0 });
+            self.capture_match_text(terminal);
         }
         self.reveal(terminal, offset)
     }
@@ -215,6 +386,7 @@ impl Search {
     pub(crate) fn snapshot_for_frame(
         &self,
         frame: &crate::terminal::Snapshot,
+        terminal: &Terminal,
     ) -> Option<SearchSnapshot> {
         let mut result =
             self.snapshot(frame.first_stable_row, frame.rows.len(), frame.alternate)?;
@@ -223,6 +395,13 @@ impl Search {
         if frame.row_epoch != self.match_row_epoch {
             result.match_rows = Arc::default();
             result.selected_row = None;
+        } else {
+            result.matched_text = self.current_match_text(terminal);
+            result.line_target = self.line_target(terminal);
+            if let Some(screen) = frame.bookmark_screen() {
+                result.bookmark =
+                    self.match_bookmark(terminal, screen, frame.connection_generation);
+            }
         }
         Some(result)
     }
@@ -244,13 +423,18 @@ impl Search {
             query: self.query.clone(),
             sensitive: self.sensitive,
             regex: self.regex,
+            whole_word: self.whole_word,
             error: self.error.clone(),
             incomplete: self.incomplete,
             total: self.matches.len(),
             selected: self.selected,
             match_rows: self.match_rows.clone(),
             selected_row: self.selected.map(|i| self.matches[i].start().row),
+            bookmark: None,
+            matched_text: None,
+            line_target: None,
             truncated: self.truncated,
+            newest_window: self.newest_window,
             visible: visible
                 .enumerate()
                 .map(|(i, m)| (Some(start_index + i) == self.selected, m.clone()))
@@ -285,6 +469,7 @@ pub fn compile_regex(query: &str, sensitive: bool) -> Result<Regex, String> {
 /// fabricate an end anchor, a word boundary, or a shorter greedy match.
 fn scan_regex(
     terminal: &Terminal,
+    rows: std::ops::Range<usize>,
     pattern: &Regex,
     cancelled: impl Fn() -> bool,
     mut emit: impl FnMut(&[Cell]) -> bool,
@@ -294,14 +479,19 @@ fn scan_regex(
     let mut cells = Vec::new();
     let mut skip_line = false;
     let mut incomplete = false;
-    for (row, line) in screen.physical_lines().enumerate() {
+    for (row, line) in screen
+        .physical_lines()
+        .enumerate()
+        .take(rows.end)
+        .skip(rows.start)
+    {
         if cancelled() {
             break;
         }
         if !skip_line {
             let stable = screen.phys_to_stable_row_index(row);
             for cell in line.visible_cells() {
-                let value = cell.str();
+                let value = visible_text(&cell);
                 if value.is_empty() {
                     continue;
                 }
@@ -383,6 +573,100 @@ mod tests {
     use crate::terminal;
     use tokio::sync::mpsc;
     use wezterm_term::TerminalSize;
+    #[test]
+    fn whole_words_match_across_wraps_and_exclude_adjacent_unicode_word_chars() {
+        let term = screen(
+            6,
+            14,
+            "error1 ERROR!\r\n_xerror error_ error界\r\n雪error error\u{301}\r\nx error\r\nerror",
+        );
+        for regex in [false, true] {
+            let mut search = Search::default();
+            let options = SearchOptions {
+                whole_word: true,
+                sensitive: false,
+                regex,
+            };
+            search.configure_with_options("error".into(), options, &term, 0);
+            let hits = search.snapshot(0, 14, false).unwrap();
+            assert!(hits.whole_word && hits.error.is_none());
+            assert_eq!(hits.total, 3);
+            assert_eq!(hits.visible[1].1.spans.len(), 2);
+            search.configure_with_options(
+                "error".into(),
+                SearchOptions {
+                    sensitive: true,
+                    ..options
+                },
+                &term,
+                0,
+            );
+            assert_eq!(search.matches.len(), 2);
+            search.configure_with_mode("error".into(), true, regex, &term, 0);
+            assert!(!search.whole_word && search.matches.len() > 2);
+        }
+    }
+
+    #[test]
+    fn whole_word_search_handles_punctuation_overlaps_and_surrounding_cells() {
+        let term = screen(30, 4, "xa-a-a! --debug=1 x--debug\r\n[雪] 雪人");
+        for regex in [false, true] {
+            let mut search = Search::default();
+            let options = SearchOptions {
+                whole_word: true,
+                sensitive: true,
+                regex,
+            };
+            for (query, col) in [("a-a", 3), ("--debug", 8), ("雪", 1)] {
+                search.configure_with_options(query.into(), options, &term, 0);
+                assert_eq!(search.matches.len(), 1, "{query}");
+                let hit = &search.matches[0];
+                assert_eq!(hit.start().col, col);
+                assert_eq!(
+                    hit.spans[0].1,
+                    col + if query == "雪" { 2 } else { query.len() }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn whole_word_regex_keeps_alternatives_and_extended_comments_scoped() {
+        let term = screen(40, 3, "logs logger xlog");
+        let options = SearchOptions {
+            whole_word: true,
+            regex: true,
+            sensitive: true,
+        };
+        let mut search = Search::default();
+        for pattern in ["log|logs", "(?x) log | logs # trailing comment"] {
+            search.configure_with_options(pattern.into(), options, &term, 0);
+            assert_eq!(search.error, None);
+            assert_eq!(search.matches.len(), 1);
+            assert_eq!(search.matches[0].spans[0].1, 4);
+        }
+        search.configure_with_options("log)|xlog(?:".into(), options, &term, 0);
+        assert!(search.error.is_some() && search.matches.is_empty());
+    }
+
+    #[test]
+    fn long_wrapped_literal_whole_words_keep_the_streaming_search_path() {
+        let input = format!("{} hit tail", "a".repeat(MAX_REGEX_LINE_BYTES + 3));
+        let term = screen(100, 8, &input);
+        let mut search = Search::default();
+        search.configure_with_options(
+            "hit".into(),
+            SearchOptions {
+                whole_word: true,
+                ..Default::default()
+            },
+            &term,
+            0,
+        );
+        assert_eq!(search.matches.len(), 1);
+        assert!(!search.incomplete);
+    }
+
     #[test]
     fn find_marks_share_sorted_start_rows_across_navigation_and_paints() {
         let term = screen(8, 3, "aa aa\r\n.......aa\r\nnone\r\naa aa");
@@ -517,7 +801,35 @@ mod tests {
         assert_eq!(search.matches.len(), LIMIT);
         assert!(search.truncated);
     }
-    fn screen(cols: usize, rows: usize, text: &str) -> Terminal {
+    #[test]
+    fn find_edges_switch_capped_ranges_and_keep_copy_and_marks_in_screen_order() {
+        let text = format!("Hit\r\n{}\r\nHIT", "hit ".repeat(LIMIT + 1));
+        let term = screen(100, 4, &text);
+        for regex in [false, true] {
+            let mut search = Search::default();
+            search.configure_with_mode("hit".into(), false, regex, &term, 0);
+            assert!(search.truncated && !search.newest_window);
+            let oldest = search.jump_to_edge(false, &term, 0);
+            assert!(oldest > 0);
+            for (newest, expected, index) in [(true, "HIT", LIMIT - 1), (false, "Hit", 0)] {
+                let offset = search.jump_to_edge(newest, &term, if newest { oldest } else { 0 });
+                assert_eq!(offset, if newest { 0 } else { oldest });
+                assert_eq!(search.newest_window, newest);
+                assert_eq!(search.selected, Some(index));
+                assert_eq!(
+                    search.matched_text,
+                    Some(MatchText::Complete(expected.into()))
+                );
+                assert!(search.match_rows.windows(2).all(|w| w[0] < w[1]));
+            }
+            search.jump_to_edge(true, &term, oldest);
+            search.configure("absent".into(), true, &term, oldest);
+            assert!(!search.newest_window);
+            assert_eq!(search.jump_to_edge(true, &term, oldest), oldest);
+            assert!(search.selected.is_none() && search.matched_text.is_none());
+        }
+    }
+    pub(super) fn screen(cols: usize, rows: usize, text: &str) -> Terminal {
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut term = terminal::create(
             TerminalSize {

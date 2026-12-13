@@ -44,16 +44,18 @@ impl server::Handler for Peer {
     async fn auth_publickey(
         &mut self,
         user: &str,
-        key: &PublicKey,
+        key: server::VerifiedPublicKey<'_>,
     ) -> Result<server::Auth, Self::Error> {
-        Ok(if user == "terminal-test" && key == &self.identity {
-            server::Auth::Accept
-        } else {
-            server::Auth::Reject {
-                proceed_with_methods: None,
-                partial_success: false,
-            }
-        })
+        Ok(
+            if user == "terminal-test" && key.public_key == &self.identity {
+                server::Auth::Accept
+            } else {
+                server::Auth::Reject {
+                    proceed_with_methods: None,
+                    partial_success: false,
+                }
+            },
+        )
     }
     async fn channel_open_session(
         &mut self,
@@ -280,6 +282,7 @@ async fn roundtrip(
                 dotfiles: None,
                 tool_bundle: None,
                 group_prompt: None,
+                remote_starting_directory: String::new(),
                 player: Default::default(),
             }),
             initial_size,

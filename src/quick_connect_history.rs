@@ -88,6 +88,17 @@ impl Store {
         Ok(())
     }
 
+    pub fn forget(&self, address: &str) -> Result<Vec<String>> {
+        let updated = crate::stored_json::update(&self.path, LABEL, || {
+            let mut document = self.load()?;
+            // A stale flyout must not remove a different entry at the same
+            // position, or a replacement with a newly edited spelling.
+            document.addresses.retain(|item| item != address);
+            Ok(document)
+        })?;
+        Ok(updated.addresses)
+    }
+
     pub fn clear(&self) -> Result<()> {
         crate::stored_json::update(&self.path, LABEL, || Ok(Document::default()))?;
         Ok(())
@@ -140,6 +151,26 @@ mod tests {
             ["other@[2001:db8::1]:2222", "ssh://acct@host.example:22/"]
         );
         first.clear().unwrap();
+        assert!(second.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn forgetting_a_recent_address_preserves_other_windows_changes_and_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("addresses.json");
+        let first = Store { path: path.clone() };
+        let second = Store { path };
+        first.remember("ops@conclav.dev:22").unwrap();
+        first.remember("ops@conclav.dev:2222").unwrap();
+        second.remember("ops@conclav.io:22").unwrap();
+        let remaining = first.forget("ops@conclav.dev:2222").unwrap();
+        assert_eq!(remaining, ["ops@conclav.io:22", "ops@conclav.dev:22"]);
+        assert_eq!(second.list().unwrap(), remaining);
+        second.remember("ssh://ops@conclav.dev").unwrap();
+        let current = first.forget("ops@conclav.dev:22").unwrap();
+        assert_eq!(current, ["ssh://ops@conclav.dev", "ops@conclav.io:22"]);
+        second.forget("ssh://ops@conclav.dev").unwrap();
+        assert!(first.forget("ops@conclav.io:22").unwrap().is_empty());
         assert!(second.list().unwrap().is_empty());
     }
 

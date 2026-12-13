@@ -2,10 +2,14 @@
 use super::{ConnectionShare, ShareSlot, triage};
 use anyhow::{Context, Result, bail, ensure};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
-use tokio::sync::{oneshot, watch};
+use tokio::{
+    sync::{MutexGuard, oneshot, watch},
+    time,
+};
 
 mod block_io;
 mod change;
+mod diagnostic_scratch;
 mod disk;
 mod docker;
 mod follow;
@@ -47,15 +51,18 @@ mod process_details;
 pub mod process_handles;
 pub mod process_io;
 pub mod process_memory;
+mod process_recording;
 pub mod process_threads;
 mod processes;
 mod record;
 mod report;
 pub mod saved;
 mod services;
+mod snapshot_tail;
 pub use pressure::{PressureStalls, ResourceStalls};
 pub use process_details::{ProcessDetails, ServiceMainProcess};
 pub use process_handles::{HandleChange, HandleRow, ProcessHandle, ProcessHandles, SocketDetails};
+pub use process_recording::{ProcessRecordingEnd, ProcessRecordingEndReason};
 pub use processes::{Process, ProcessSample, ProcessScope, Processes, StorageRates};
 pub use record::{
     HISTORY_INTERVAL, HISTORY_SLOTS, RECORD_MAX_SECONDS, Recording, validate_record_duration,
@@ -67,15 +74,60 @@ pub use services::{
     ServiceRunList, ServiceUnit, SystemdTimer, SystemdTimerDetails, SystemdTimerList, TimerAction,
     TimerControlTarget, TimerUnit, UnitFileAction,
 };
+pub use snapshot_tail::RecentLogSnapshot;
+pub type JournalSnapshot = RecentLogSnapshot;
 
-const PROBE: &str = include_str!("health-probe.sh");
+const PROBE: &str = concat!(
+    "# w11term-health-v1\n",
+    include_str!("health-scan-frames.sh"),
+    include_str!("health-probe.sh"),
+);
 const DEADLINE: Duration = Duration::from_secs(4);
+pub(crate) const QUEUE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_OUTPUT: usize = 256 * 1024;
 const PROCESS_DEADLINE: Duration = Duration::from_secs(7);
 const PROCESS_MAX_OUTPUT: usize = 768 * 1024;
 const STORAGE_MAX_OUTPUT: usize = 1024 * 1024;
 const MAX_CPUS: usize = 4096;
-const MAX_MOUNTS: usize = 2048;
+const MAX_FILESYSTEM_ROWS: usize = 2048;
+const MAX_FILESYSTEM_BYTES: usize = 48 * 1024;
+
+#[derive(Debug)]
+enum HealthTimeout {
+    Queue,
+    Probe(&'static str),
+}
+
+impl std::fmt::Display for HealthTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Queue => f.write_str("Waiting for the SSH Health channel timed out"),
+            Self::Probe(operation) => write!(f, "{operation} timed out"),
+        }
+    }
+}
+
+fn is_health_timeout(error: &anyhow::Error) -> bool {
+    error.is::<HealthTimeout>()
+}
+
+async fn run_queued<'a, T>(
+    mut lease: watch::Receiver<()>,
+    lock: impl Future<Output = MutexGuard<'a, ()>>,
+    request: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let run = async {
+        let _permit = time::timeout(QUEUE_TIMEOUT, lock)
+            .await
+            .context(HealthTimeout::Queue)?;
+        request.await
+    };
+    tokio::select! {
+        biased;
+        _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
+        response = run => response,
+    }
+}
 
 fn comparable_interval(now: Duration, previous: Duration) -> Option<Duration> {
     let elapsed = now.checked_sub(previous)?;
@@ -211,21 +263,19 @@ impl Target {
         combined: bool,
         stdout: &mut impl triage::DiagnosticStdout,
     ) -> Result<()> {
-        let mut lease = self.lease.clone();
         let link = &self.link;
-        let sample = async {
-            let _permit = link.lock_health().await;
-            triage::read_diagnostic_streams(
-                link, operation, command, limit, stdout, None, combined,
+        run_queued(self.lease.clone(), link.lock_health(), async {
+            time::timeout(
+                deadline,
+                triage::read_diagnostic_streams(
+                    link, operation, command, limit, stdout, None, combined,
+                ),
             )
-            .await?;
+            .await
+            .context(HealthTimeout::Probe(operation))??;
             Ok(())
-        };
-        tokio::select! {
-            biased;
-            _ = lease.changed() => bail!("The selected SSH connection closed or changed"),
-            response = tokio::time::timeout(deadline, sample) => response.with_context(|| format!("{operation} timed out"))?,
-        }
+        })
+        .await
     }
 }
 
@@ -301,6 +351,15 @@ pub struct Mount {
     pub space: Option<Space>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilesystemScan {
+    Complete,
+    Partial,
+    TimedOut,
+    Unavailable,
+}
+
 #[derive(Debug)]
 pub struct Snapshot {
     pub uptime_seconds: u64,
@@ -316,6 +375,8 @@ pub struct Snapshot {
     pub network: Option<NetworkSample>,
     pub block_io: Option<BlockIoSample>,
     pub mounts: Vec<Mount>,
+    pub mount_coverage: Option<FilesystemScan>,
+    pub capacity_coverage: Option<FilesystemScan>,
     pub processes: Processes,
 }
 
@@ -411,6 +472,52 @@ fn memory(fields: BTreeMap<String, u64>) -> Result<Memory> {
     })
 }
 
+#[derive(Default)]
+struct FilesystemSection {
+    rows: usize,
+    bytes: usize,
+    end: Option<FilesystemScan>,
+    partial: bool,
+}
+
+impl FilesystemSection {
+    fn accept(&mut self, line: &[u8]) -> bool {
+        // The frame splitter leaves out the terminating LF.
+        let bytes = line.len() + 1;
+        if self.partial
+            || self.end.is_some()
+            || self.rows == MAX_FILESYSTEM_ROWS
+            || bytes > MAX_FILESYSTEM_BYTES - self.bytes
+        {
+            self.partial = true;
+            return false;
+        }
+        self.rows += 1;
+        self.bytes += bytes;
+        true
+    }
+
+    fn record_end(&mut self, mut fields: std::str::Split<'_, char>, can_time_out: bool) {
+        let status = match (fields.next(), fields.next()) {
+            (Some("complete"), None) => FilesystemScan::Complete,
+            (Some("unavailable"), None) if self.rows == 0 => FilesystemScan::Unavailable,
+            (Some("timed-out"), None) if can_time_out => FilesystemScan::TimedOut,
+            _ => FilesystemScan::Partial,
+        };
+        if self.end.replace(status).is_some() {
+            self.partial = true;
+        }
+    }
+
+    fn coverage(self) -> Option<FilesystemScan> {
+        if self.partial {
+            Some(FilesystemScan::Partial)
+        } else {
+            self.end
+        }
+    }
+}
+
 fn parse(raw: &[u8]) -> Result<Snapshot> {
     let body = raw
         .strip_prefix(b"w11term-health-v1\n")
@@ -426,11 +533,22 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
     let mut memory_activity = memory_activity::Counters::default();
     let mut mounts = BTreeMap::new();
     let mut spaces = BTreeMap::new();
+    let mut mount_section = FilesystemSection::default();
+    let mut capacity_section = FilesystemSection::default();
     let mut processes = processes::Decoder::default();
     let mut pressure = PressureStalls::default();
     let mut network = network::Decoder::default();
     let mut block_io = block_io::Decoder::default();
     for raw_line in body.split(|&byte| byte == b'\n') {
+        // Bound the raw records before decoding any non-UTF-8 bytes.
+        let accepted = match raw_line.split(|&byte| byte == b'\t').next() {
+            Some(b"mount") => mount_section.accept(raw_line),
+            Some(b"space") => capacity_section.accept(raw_line),
+            _ => true,
+        };
+        if !accepted {
+            continue;
+        }
         let line = String::from_utf8_lossy(raw_line);
         let mut fields = line.split('\t');
         match fields.next().context("Missing Health record type")? {
@@ -511,10 +629,6 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
                     .and_then(|value| value.split_once(':'))
                     .and_then(|(major, minor)| Some((major.parse().ok()?, minor.parse().ok()?)));
                 ensure!(
-                    mounts.len() < MAX_MOUNTS,
-                    "Too many mountpoints in Health reply"
-                );
-                ensure!(
                     mounts
                         .insert(
                             id,
@@ -530,6 +644,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
                     "Duplicate mount ID"
                 );
             }
+            "mount-end" => mount_section.record_end(fields, false),
             "space" => {
                 let total = fields.next().context("Missing filesystem size")?.parse()?;
                 let used = fields.next().context("Missing used space")?.parse()?;
@@ -547,6 +662,7 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
                     },
                 );
             }
+            "space-end" => capacity_section.record_end(fields, true),
             "pressure" => pressure.record(fields),
             "network" | "network-end" => network.record(raw_line),
             "block-io" | "block-io-end" => block_io.record(raw_line),
@@ -576,6 +692,8 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
         network: network.finish(),
         block_io: block_io.finish(),
         mounts,
+        mount_coverage: mount_section.coverage(),
+        capacity_coverage: capacity_section.coverage(),
         processes: processes.finish()?,
     })
 }
@@ -583,6 +701,203 @@ fn parse(raw: &[u8]) -> Result<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn health_queue_timeout_does_not_start_the_request() {
+        let lock = tokio::sync::Mutex::new(());
+        let _held = lock.lock().await;
+        let (_connection, lease) = watch::channel(());
+        let started = time::Instant::now();
+        let result: Result<()> = run_queued(lease, lock.lock(), async {
+            panic!("a request timed out in the queue must never start")
+        })
+        .await;
+        let error = result.unwrap_err();
+        assert_eq!(started.elapsed(), QUEUE_TIMEOUT);
+        assert!(matches!(error.downcast_ref(), Some(HealthTimeout::Queue)));
+        assert!(is_health_timeout(&error));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retiring_the_lease_cancels_a_queued_health_request() {
+        let lock = tokio::sync::Mutex::new(());
+        let held = lock.lock().await;
+        let (connection, lease) = watch::channel(());
+        let retire = async {
+            time::sleep(DEADLINE).await;
+            drop(connection);
+        };
+        let query = run_queued(lease, lock.lock(), async {
+            panic!("the retired request must never run")
+        });
+        let ((), result): ((), Result<()>) = tokio::join!(retire, query);
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("connection closed or changed"));
+        assert!(!is_health_timeout(&error));
+        drop(held);
+        assert!(lock.try_lock().is_ok());
+    }
+
+    fn filesystem_reply(records: &str) -> Result<Snapshot> {
+        parse(
+            format!(
+                "w11term-health-v1\nuptime\t105.5\nload\t1\t2\t3\ncpu\tcpu\t10\t0\t20\t50\n\
+                 memory\tMemTotal\t8192\nmemory\tMemFree\t2048\n{records}\
+                 process-units\t105.5\t100\t4096\nprocess-linked\t42\t1\t100\t5\t2\t8\tworker\t0\n\
+                 process-end\tcomplete\nend\n"
+            )
+            .as_bytes(),
+        )
+    }
+
+    #[test]
+    fn filesystem_markers_preserve_mount_visibility_and_capacity() {
+        let snapshot = filesystem_reply(
+            "mount\t4\t/stacked\text4\t8:1\nmount\t5\t/stacked\txfs\t8:2\nmount-end\tcomplete\n\
+             space\t100\t30\t60\t/stacked\nspace-end\tcomplete\n",
+        )
+        .unwrap();
+        assert_eq!(snapshot.mount_coverage, Some(FilesystemScan::Complete));
+        assert_eq!(snapshot.capacity_coverage, Some(FilesystemScan::Complete));
+        assert_eq!(snapshot.mounts.len(), 2);
+        assert!(snapshot.mounts[0].space.is_none());
+        assert_eq!(snapshot.mounts[1].space.as_ref().unwrap().used, 30);
+    }
+
+    #[test]
+    fn filesystem_partial_and_timed_out_status_leave_other_resources_usable() {
+        let snapshot = filesystem_reply(
+            "mount\t4\t/\text4\t8:1\nmount-end\tpartial\n\
+             space\t100\t30\t60\t/\nspace-end\ttimed-out\n",
+        )
+        .unwrap();
+        assert_eq!(snapshot.mount_coverage, Some(FilesystemScan::Partial));
+        assert_eq!(snapshot.capacity_coverage, Some(FilesystemScan::TimedOut));
+        assert_eq!(snapshot.mounts[0].space.as_ref().unwrap().available, 60);
+        assert_eq!(snapshot.load, [1.0, 2.0, 3.0]);
+        assert_eq!(snapshot.cpu, CpuTicks([10, 0, 20, 50, 0, 0, 0, 0]));
+        assert_eq!(snapshot.memory.total, 8192 * 1024);
+        let Processes::Sample(processes) = snapshot.processes else {
+            panic!("expected a process sample");
+        };
+        assert_eq!(processes.readings(None).iter().next().unwrap().0.pid, 42);
+
+        let unavailable =
+            filesystem_reply("mount-end\tunavailable\nspace-end\tunavailable\n").unwrap();
+        assert_eq!(
+            unavailable.mount_coverage,
+            Some(FilesystemScan::Unavailable)
+        );
+        assert_eq!(
+            unavailable.capacity_coverage,
+            Some(FilesystemScan::Unavailable)
+        );
+        assert!(unavailable.mounts.is_empty());
+    }
+
+    #[test]
+    fn filesystem_row_caps_drop_whole_excess_records() {
+        let mounts: String = (1..=MAX_FILESYSTEM_ROWS)
+            .map(|id| format!("mount\t{id}\t/\tx\n"))
+            .collect();
+        let spaces = "space\t2\t1\t1\t/\n".repeat(MAX_FILESYSTEM_ROWS);
+        let snapshot = filesystem_reply(&format!(
+            "{mounts}mount\tnot-a-mount\nmount-end\tcomplete\n\
+             {spaces}space\t99\t1\t98\t/\n"
+        ))
+        .unwrap();
+        assert!(mounts.len() < MAX_FILESYSTEM_BYTES && spaces.len() < MAX_FILESYSTEM_BYTES);
+        assert_eq!(snapshot.mounts.len(), MAX_FILESYSTEM_ROWS);
+        assert_eq!(snapshot.mount_coverage, Some(FilesystemScan::Partial));
+        assert_eq!(snapshot.capacity_coverage, Some(FilesystemScan::Partial));
+        assert_eq!(
+            snapshot
+                .mounts
+                .last()
+                .unwrap()
+                .space
+                .as_ref()
+                .unwrap()
+                .total,
+            2
+        );
+    }
+
+    #[test]
+    fn filesystem_byte_budgets_include_line_breaks_and_are_independent() {
+        let mount = "mount\t1\t/\tx\n";
+        let prefix = "mount\t2\t/overflow\t";
+        let one_byte_too_many = "x".repeat(MAX_FILESYSTEM_BYTES - mount.len() - prefix.len());
+        let space = "space\t2\t1\t1\t/\n";
+        let snapshot = filesystem_reply(&format!(
+            "{mount}{prefix}{one_byte_too_many}\nmount-end\tcomplete\n\
+             {space}space-end\tcomplete\n"
+        ))
+        .unwrap();
+        assert_eq!(snapshot.mounts.len(), 1);
+        assert_eq!(snapshot.mount_coverage, Some(FilesystemScan::Partial));
+        assert_eq!(snapshot.capacity_coverage, Some(FilesystemScan::Complete));
+        assert_eq!(snapshot.mounts[0].space.as_ref().unwrap().total, 2);
+
+        let prefix = "space\t3\t1\t2\t/";
+        let exact_fit = "x".repeat(MAX_FILESYSTEM_BYTES - space.len() - prefix.len() - 1);
+        let snapshot = filesystem_reply(&format!(
+            "{mount}mount-end\tcomplete\n\
+             {space}{prefix}{exact_fit}\nspace-end\tcomplete\n"
+        ))
+        .unwrap();
+        assert_eq!(snapshot.capacity_coverage, Some(FilesystemScan::Complete));
+        let overflowed = filesystem_reply(&format!(
+            "{mount}mount-end\tcomplete\n\
+             {space}{prefix}{exact_fit}\nspace\t99\t1\t98\t/\nspace-end\tcomplete\n"
+        ))
+        .unwrap();
+        assert_eq!(overflowed.mount_coverage, Some(FilesystemScan::Complete));
+        assert_eq!(overflowed.capacity_coverage, Some(FilesystemScan::Partial));
+        assert_eq!(overflowed.mounts[0].space.as_ref().unwrap().total, 2);
+    }
+
+    #[test]
+    fn filesystem_markers_degrade_contradictory_sections_without_promoting_them() {
+        let snapshot = filesystem_reply(
+            "mount\t4\t/\tx\nmount-end\tunavailable\nmount-end\tcomplete\n\
+             mount\t5\t/late\tx\nspace-end\tcomplete\textra\n",
+        )
+        .unwrap();
+        assert_eq!(snapshot.mounts.len(), 1);
+        assert_eq!(snapshot.mount_coverage, Some(FilesystemScan::Partial));
+        assert_eq!(snapshot.capacity_coverage, Some(FilesystemScan::Partial));
+        assert!(filesystem_reply("mount\tinvalid\t/\tx\n").is_err());
+        assert!(filesystem_reply("space\tinvalid\t1\t1\t/\n").is_err());
+    }
+
+    #[test]
+    fn a_framed_partial_process_scan_keeps_complete_rows_and_resource_metrics() {
+        let snapshot = parse(
+            b"w11term-health-v1\n\
+            uptime\t105.50\nload\t1\t2\t3\ncpu\tcpu\t10\t0\t20\t50\n\
+            memory\tMemTotal\t8192\nmemory\tMemAvailable\t4096\nmemory\tMemFree\t2048\n\
+            process-units\t105.50\t100\t4096\n\
+            process-linked\t42\t1\t100\t5\t2\t8\tworker\t0\n\
+            process-end\tpartial\nend\n",
+        )
+        .unwrap();
+        let Processes::Sample(processes) = &snapshot.processes else {
+            panic!("expected a partial process sample");
+        };
+        assert!(processes.partial);
+        let readings = processes.readings(None);
+        assert_eq!(
+            readings
+                .iter()
+                .map(|(process, _)| (process.pid, process.name.as_str()))
+                .collect::<Vec<_>>(),
+            [(42, "worker")]
+        );
+        assert_eq!(snapshot.load, [1.0, 2.0, 3.0]);
+        assert_eq!(snapshot.cpu, CpuTicks([10, 0, 20, 50, 0, 0, 0, 0]));
+        assert_eq!(snapshot.memory.used(), 4096 * 1024);
+    }
 
     #[test]
     fn memory_activity_preserves_fractional_rates_and_ignores_unusable_counters() {
@@ -712,6 +1027,8 @@ mod tests {
         assert_eq!(snapshot.mounts[2].device_number, None);
         assert_eq!(snapshot.mounts[1].space.as_ref().unwrap().total, 500);
         assert!(snapshot.mounts[2].space.is_none());
+        assert_eq!(snapshot.mount_coverage, None);
+        assert_eq!(snapshot.capacity_coverage, None);
     }
 
     #[test]

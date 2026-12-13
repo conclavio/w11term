@@ -57,6 +57,189 @@ use w11term::ssh::health::log_snapshot::{
 const PAGE: usize = 20;
 const MAX_INSPECTION_DEPTH: usize = 8;
 
+#[derive(Clone, Copy)]
+enum DockerRow {
+    ComposeProject,
+    DiskUsageCategory,
+}
+
+impl DockerRow {
+    fn key(self, name: &str) -> Key {
+        let namespace = match self {
+            Self::ComposeProject => "compose-project",
+            Self::DiskUsageCategory => "docker-disk-category",
+        };
+        format!("{namespace}:{name}").into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn start_request(browser: &mut Browser) -> (Arc<()>, oneshot::Receiver<()>) {
+        let request = browser.next_request().expect("a request is ready");
+        let refresh = browser.inventory_refresh_ticket(&request);
+        let ticket = Arc::new(());
+        let (cancel, canceled) = oneshot::channel();
+        browser.pending = Some(Pending {
+            ticket: ticket.clone(),
+            _cancel: cancel,
+            request,
+            refresh,
+        });
+        (ticket, canceled)
+    }
+
+    fn open_journal(browser: &mut Browser, scope: HostJournal) {
+        browser.select_log(
+            LogSource::Host(scope, JournalFilter::default()),
+            scope.label().into(),
+        );
+    }
+
+    #[test]
+    fn inventory_refresh_survives_back_to_list_and_switching_logs() {
+        let mut browser = Browser::new(Kind::Systemd);
+        browser.set_rows(Vec::new());
+        open_journal(&mut browser, HostJournal::System);
+        let (log, _canceled) = start_request(&mut browser);
+        assert!(browser.finish_request(&log, true).is_some());
+
+        browser.refresh_inventory_state(Kind::Systemd);
+        let (first_refresh, mut canceled) = start_request(&mut browser);
+        browser.return_to_listing();
+        assert!(matches!(
+            canceled.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        assert!(browser.finish_request(&first_refresh, true).is_some());
+        assert!(browser.next_request().is_none());
+
+        open_journal(&mut browser, HostJournal::System);
+        let (log, _canceled) = start_request(&mut browser);
+        assert!(browser.finish_request(&log, true).is_some());
+        browser.refresh_inventory_state(Kind::Systemd);
+        let (outdated, mut canceled) = start_request(&mut browser);
+        open_journal(&mut browser, HostJournal::Kernel);
+        assert!(matches!(
+            canceled.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        let (new_log, _canceled) = start_request(&mut browser);
+        assert!(matches!(
+            browser.pending.as_ref().unwrap().request,
+            Request::Log(LogSource::Host(HostJournal::Kernel, _), _)
+        ));
+        assert!(browser.finish_request(&outdated, true).is_none());
+        assert!(browser.finish_request(&new_log, true).is_some());
+        let (reissued, _canceled) = start_request(&mut browser);
+        let pending = browser.finish_request(&reissued, true).unwrap();
+        assert!(pending.request.reads_inventory_list());
+        assert!(pending.refresh.is_some());
+        assert!(browser.next_request().is_none());
+    }
+
+    #[test]
+    fn inventory_refresh_receipts_are_scoped_to_one_attempt_and_failed_reads_wait() {
+        let mut browser = Browser::new(Kind::Systemd);
+        let (initial, _canceled) = start_request(&mut browser);
+        browser.refresh_inventory_state(Kind::Systemd);
+        assert!(
+            browser
+                .finish_request(&initial, true)
+                .unwrap()
+                .refresh
+                .is_none()
+        );
+        browser.set_rows(Vec::new());
+        let (old, _canceled) = start_request(&mut browser);
+
+        browser.refresh_inventory_state(Kind::Systemd);
+        assert!(
+            browser
+                .finish_request(&old, true)
+                .unwrap()
+                .refresh
+                .is_some()
+        );
+        let (latest, _canceled) = start_request(&mut browser);
+        assert!(
+            browser
+                .finish_request(&latest, false)
+                .unwrap()
+                .refresh
+                .is_some()
+        );
+        assert!(browser.next_request().is_none());
+        assert!(browser.next_request().is_none());
+
+        browser.return_to_listing();
+        let attempt = browser.next_request().unwrap();
+        let refresh = browser.inventory_refresh_ticket(&attempt).unwrap();
+        // Target lookup can fail before a worker ticket is allocated.
+        browser.inventory_refresh.finish(&refresh, false);
+        assert!(browser.next_request().is_none());
+
+        browser.return_to_listing();
+        let (retry, _canceled) = start_request(&mut browser);
+        assert!(
+            browser
+                .finish_request(&retry, true)
+                .unwrap()
+                .refresh
+                .is_some()
+        );
+        assert!(browser.next_request().is_none());
+    }
+
+    #[test]
+    fn inventory_refresh_reaches_the_listing_owner_under_a_direct_log() {
+        let mut parent = Browser::new(Kind::Docker);
+        parent.set_rows(Vec::new());
+        parent.started = true;
+        let mut child = Browser {
+            direct: true,
+            return_browser: Some(Box::new(parent)),
+            ..Browser::new(Kind::Docker)
+        };
+
+        child.refresh_inventory_state(Kind::Docker);
+        assert!(matches!(child.inventory_refresh, InventoryRefresh::Idle));
+        let parent = child.return_browser.as_deref_mut().unwrap();
+        let (ticket, _canceled) = start_request(parent);
+        let pending = parent.finish_request(&ticket, true).unwrap();
+        assert!(matches!(pending.request, Request::Inventory(Kind::Docker)));
+        assert!(pending.refresh.is_some());
+    }
+
+    #[test]
+    fn docker_row_keys_are_stable_and_distinct_from_controls() {
+        let controls = [
+            "back",
+            "pending",
+            "error",
+            "starting-range",
+            "compose-filter",
+            "compose-empty",
+            "compose-count",
+            "compose-pages",
+            "docker-disk-loading",
+            "docker-disk-error",
+            "docker-disk-time",
+        ];
+        let mut keys: HashSet<_> = controls.into_iter().map(Key::from).collect();
+        for kind in [DockerRow::ComposeProject, DockerRow::DiskUsageCategory] {
+            for name in controls {
+                let key = kind.key(name);
+                assert_eq!(key, kind.key(name));
+                assert!(keys.insert(key), "Duplicate row key for {name}");
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Systemd,
@@ -275,25 +458,25 @@ impl LogSource {
             }?;
             Ok((log::Snapshot::from_file(file, &mut cancel)?, Vec::new()))
         } else {
-            let text = match self {
-                Self::Host(scope, filter) => {
-                    target.journal_blocking(scope.journal(&filter), cancel)
-                }
-                Self::Timer(unit, filter) => {
-                    target.journal_blocking(Journal::Timer(&unit, &filter), cancel)
-                }
-                Self::Invocation(unit, id, filter) => {
-                    target.journal_blocking(Journal::Invocation(&unit, &id, &filter), cancel)
-                }
-                Self::Target(InventoryTarget::Service(unit), filter) => {
-                    target.journal_blocking(Journal::Service(&unit, &filter), cancel)
-                }
-                Self::Target(InventoryTarget::Container(id), _) => {
-                    target.container_logs_blocking(id, cancel)
-                }
+            let snapshot = match self {
+                Self::Host(scope, filter) => target
+                    .journal_snapshot_blocking(scope.journal(&filter), cancel)
+                    .map(log::Snapshot::from_recent),
+                Self::Timer(unit, filter) => target
+                    .journal_snapshot_blocking(Journal::Timer(&unit, &filter), cancel)
+                    .map(log::Snapshot::from_recent),
+                Self::Invocation(unit, id, filter) => target
+                    .journal_snapshot_blocking(Journal::Invocation(&unit, &id, &filter), cancel)
+                    .map(log::Snapshot::from_recent),
+                Self::Target(InventoryTarget::Service(unit), filter) => target
+                    .journal_snapshot_blocking(Journal::Service(&unit, &filter), cancel)
+                    .map(log::Snapshot::from_recent),
+                Self::Target(InventoryTarget::Container(id), _) => target
+                    .container_log_snapshot_blocking(id, cancel)
+                    .map(log::Snapshot::from_recent),
                 Self::Compose(_) => unreachable!("Compose sources have their own bounded reader"),
             }?;
-            Ok((log::Snapshot::new(&text), Vec::new()))
+            Ok((snapshot, Vec::new()))
         }
     }
 }
@@ -448,6 +631,34 @@ struct Pending {
     ticket: Arc<()>,
     _cancel: oneshot::Sender<()>,
     request: Request,
+    refresh: Option<Arc<()>>,
+}
+
+#[derive(Default)]
+enum InventoryRefresh {
+    #[default]
+    Idle,
+    // Only the matching list result can satisfy a request made after a change.
+    Requested(Arc<()>),
+    Failed,
+}
+
+impl InventoryRefresh {
+    fn request(&mut self) {
+        *self = Self::Requested(Arc::new(()));
+    }
+
+    fn retry(&mut self) {
+        if matches!(self, Self::Failed) {
+            self.request();
+        }
+    }
+
+    fn finish(&mut self, ticket: &Arc<()>, succeeded: bool) {
+        if matches!(self, Self::Requested(current) if Arc::ptr_eq(current, ticket)) {
+            *self = if succeeded { Self::Idle } else { Self::Failed };
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -481,7 +692,7 @@ enum Request {
     ContainerUsage(ContainerId),
     ContainerUsageSnapshot(Vec<ContainerId>),
     ContainerHealthChecks(ContainerId),
-    ContainerEvents(ContainerId, ContainerEventsWindow),
+    ContainerEvents(ContainerId, container_events::Query),
     ContainerFilesystemChanges(ContainerId),
     ContainerProcesses(ContainerId),
     ContainerNetwork(DockerNetworkId),
@@ -491,6 +702,10 @@ enum Request {
 }
 
 impl Request {
+    fn reads_inventory_list(&self) -> bool {
+        matches!(self, Self::Inventory(_) | Self::JournalServices(..))
+    }
+
     fn run(self, target: Target, canceled: oneshot::Receiver<()>) -> anyhow::Result<Data> {
         match self {
             Self::Log(source, range) => {
@@ -582,9 +797,15 @@ impl Request {
             Self::ContainerHealthChecks(id) => target
                 .container_health_checks_blocking(id, canceled)
                 .map(|checks| Data::ContainerHealthChecks(Box::new(checks))),
-            Self::ContainerEvents(id, window) => target
-                .container_events_blocking(id, window, canceled)
-                .map(Data::ContainerEvents),
+            Self::ContainerEvents(id, query) => match query {
+                container_events::Query::Recent(window) => {
+                    target.container_events_blocking(id, window, canceled)
+                }
+                container_events::Query::Historical(range) => {
+                    target.container_event_range_blocking(id, range, canceled)
+                }
+            }
+            .map(Data::ContainerEvents),
             Self::ContainerFilesystemChanges(id) => target
                 .container_filesystem_changes_blocking(id, canceled)
                 .map(Data::ContainerFilesystemChanges),
@@ -686,6 +907,7 @@ pub(super) struct Browser {
     loaded_filter: JournalFilter,
     boots: boots::Picker,
     resume_follow_on_load: bool,
+    deferred_follow: Option<Arc<()>>,
     start_range: Option<LogRange>,
     start_boot: Option<JournalBootId>,
     interval_services: Option<IntervalServices>,
@@ -703,7 +925,7 @@ pub(super) struct Browser {
     error: Option<String>,
     action_review: Option<Arc<inventory_control::Review>>,
     oom_evidence: Option<oom::Evidence>,
-    refresh_state: bool,
+    inventory_refresh: InventoryRefresh,
 }
 
 fn message(action: Action) -> Message {
@@ -783,6 +1005,36 @@ impl LogDestination {
 }
 
 impl Browser {
+    pub(super) fn historical_container_events(
+        id: ContainerId,
+        name: String,
+        range: LogRange,
+        return_label: &'static str,
+    ) -> Self {
+        Self {
+            inspection: Some(inspection::Inspection::historical_events(id, name, range)),
+            return_label,
+            direct: true,
+            ..Self::new(Kind::Docker)
+        }
+    }
+
+    pub(super) fn historical_container_log(
+        id: ContainerId,
+        name: String,
+        range: LogRange,
+        return_label: &'static str,
+    ) -> Self {
+        let mut browser = Self {
+            return_label,
+            start_range: Some(range),
+            direct: true,
+            ..Self::new(Kind::Docker)
+        };
+        browser.select_target_log(InventoryTarget::Container(id), name);
+        browser
+    }
+
     fn historical_host_journal(
         scope: HostJournal,
         range: LogRange,
@@ -820,6 +1072,7 @@ impl Browser {
             loaded_filter: JournalFilter::default(),
             boots: boots::Picker::default(),
             resume_follow_on_load: false,
+            deferred_follow: None,
             start_range: None,
             start_boot: None,
             interval_services: None,
@@ -837,7 +1090,7 @@ impl Browser {
             error: None,
             action_review: None,
             oom_evidence: None,
-            refresh_state: false,
+            inventory_refresh: InventoryRefresh::default(),
         }
     }
 
@@ -861,11 +1114,36 @@ impl Browser {
 
     fn select_log(&mut self, source: LogSource, name: String) {
         self.pending = None;
+        self.inventory_refresh.retry();
+        self.deferred_follow = None;
         self.selected = Some((source, name));
         self.compose_log_failures.clear();
         self.history.requested = self.start_range;
         self.started = false;
         self.error = None;
+    }
+
+    fn return_to_listing(&mut self) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| !pending.request.reads_inventory_list())
+        {
+            self.pending = None;
+        }
+        self.selected = None;
+        self.visit = Arc::new(());
+        self.log = None;
+        self.compose_log_failures.clear();
+        self.loaded_filter = JournalFilter::default();
+        self.boots = boots::Picker::default();
+        self.resume_follow_on_load = false;
+        self.deferred_follow = None;
+        self.history = history::History::default();
+        self.error = None;
+        self.started = self.list_loaded || self.pending();
+        self.action_review = None;
+        self.inventory_refresh.retry();
     }
 
     fn select_target_log(&mut self, target: InventoryTarget, name: String) {
@@ -920,6 +1198,26 @@ impl Browser {
         self.update_matches();
     }
 
+    fn inventory_refresh_ticket(&self, request: &Request) -> Option<Arc<()>> {
+        if request.reads_inventory_list()
+            && let InventoryRefresh::Requested(ticket) = &self.inventory_refresh
+        {
+            Some(ticket.clone())
+        } else {
+            None
+        }
+    }
+
+    fn finish_request(&mut self, ticket: &Arc<()>, succeeded: bool) -> Option<Pending> {
+        let pending = self
+            .pending
+            .take_if(|current| Arc::ptr_eq(&current.ticket, ticket))?;
+        if let Some(refresh) = &pending.refresh {
+            self.inventory_refresh.finish(refresh, succeeded);
+        }
+        Some(pending)
+    }
+
     fn next_request(&mut self) -> Option<Request> {
         if self.pending() {
             return None;
@@ -948,22 +1246,19 @@ impl Browser {
         if let Some(dependencies) = &mut self.compose_dependencies {
             return dependencies.next_request();
         }
-        if !self.started || self.refresh_state {
+        if !self.started || matches!(self.inventory_refresh, InventoryRefresh::Requested(_)) {
             let request = if !self.started
                 && let Some((source, _)) = &self.selected
             {
                 Request::Log(source.clone(), self.history.requested)
             } else if let Some((pid, started)) = self.process {
                 Request::ProcessService(pid, started)
+            } else if self.lists_journal_services()
+                && let Some(range) = self.start_range
+            {
+                Request::JournalServices(range, self.start_boot.clone())
             } else {
-                self.refresh_state = false;
-                if self.lists_journal_services()
-                    && let Some(range) = self.start_range
-                {
-                    Request::JournalServices(range, self.start_boot.clone())
-                } else {
-                    Request::Inventory(self.kind)
-                }
+                Request::Inventory(self.kind)
             };
             self.started = true;
             Some(request)
@@ -1270,8 +1565,14 @@ impl Browser {
         matches!(self.selected, Some((LogSource::Invocation(..), _)))
     }
 
-    fn usage_peak_log(&self) -> bool {
-        self.kind == Kind::Docker && self.return_browser.is_some()
+    fn direct_container_log(&self) -> bool {
+        self.kind == Kind::Docker && self.direct
+    }
+
+    fn showing_historical_events(&self) -> bool {
+        self.inspection
+            .as_ref()
+            .is_some_and(inspection::Inspection::showing_historical_events)
     }
 
     fn log_labels(&self) -> &LogLabels {
@@ -1487,9 +1788,13 @@ impl Browser {
     }
 
     pub(super) fn refresh_inventory_state(&mut self, kind: Kind) {
-        if self.kind == kind && !self.direct {
-            self.action_review = None;
-            self.refresh_state = true;
+        let mut browser = self;
+        while let Some(parent) = browser.return_browser.as_deref_mut() {
+            browser = parent;
+        }
+        if browser.kind == kind && !browser.direct {
+            browser.action_review = None;
+            browser.inventory_refresh.request();
         }
     }
 
@@ -1511,9 +1816,9 @@ impl Browser {
         change: &ServiceEnablement,
         completed: bool,
     ) {
+        self.refresh_inventory_state(Kind::Systemd);
         let mut browser = self;
         loop {
-            browser.refresh_inventory_state(Kind::Systemd);
             for inspection in browser
                 .inspection
                 .iter_mut()
@@ -1554,7 +1859,9 @@ impl Browser {
             && !self.pending()
             && !self.history.editing()
             && self.action_review.is_none();
-        let back = if let Some(inspection) = &self.inspection {
+        let back = if self.showing_historical_events() {
+            self.return_label.into()
+        } else if let Some(inspection) = &self.inspection {
             if inspection.editing_container_restart_policy() {
                 if self.action_review.is_some() {
                     "Back to restart policy".into()
@@ -1772,7 +2079,7 @@ impl Browser {
                     self.selected_target_view(&mut body, target, change_allowed, ctx);
                     if target.available()
                         && self.action_review.is_none()
-                        && !self.usage_peak_log()
+                        && !self.direct_container_log()
                         && !self.lists_journal_services()
                     {
                         body.push(KeyedView::new(
@@ -2054,7 +2361,7 @@ impl Browser {
             if let Some(service) = service {
                 body.push(KeyedView::new(
                     "service-name",
-                    detail(service, "Compose service"),
+                    detail(&diagnostics::safe_text(service), "Compose service"),
                 ));
             } else {
                 let visit = self.visit.clone();
@@ -2493,6 +2800,7 @@ impl TerminalApp {
             dotfiles: None,
             tool_bundle: None,
             group_prompt: None,
+            remote_starting_directory: String::new(),
             durable: false,
             player: live.session.player.read().unwrap().clone(),
             ..connection.options().clone()
@@ -2550,11 +2858,12 @@ impl TerminalApp {
             self.close_health();
             return;
         }
-        if let Action::SaveDockerUsageSnapshot(visit) = &action {
-            return self.save_docker_usage_snapshot(visit, ctx);
-        }
         if let Action::Document(visit, log::Action::Save(kind)) = &action {
             self.save_health_log(visit, *kind, ctx);
+            return;
+        }
+        if let Action::Document(visit, log::Action::SaveFiltered(ticket)) = &action {
+            self.save_filtered_log(visit, ticket, ctx);
             return;
         }
         if let Action::Document(visit, log::Action::SaveBookmarks(kind)) = &action {
@@ -2569,20 +2878,34 @@ impl TerminalApp {
             self.copy_health_log_entry(visit);
             return;
         }
-        if let Some(saved::ViewState::Log(snapshot)) = &mut self.health.saved {
+        // A saved view leaves the live browser and its outstanding reads in place.
+        if self.health.saved.is_some() && !matches!(&action, Action::Finished(..)) {
             if let Action::Document(visit, action) = action {
-                snapshot.update(&visit, action, self.export.pending.is_none(), ctx);
+                if matches!(
+                    &action,
+                    log::Action::Found(..)
+                        | log::Action::Filtered(..)
+                        | log::Action::MatchResultsReady(..)
+                        | log::Action::PageReady(..)
+                ) && let Some(document) = self
+                    .health
+                    .inventory
+                    .as_mut()
+                    .and_then(|browser| browser.log.as_mut())
+                    .filter(|document| document.matches_visit(&visit))
+                {
+                    document.update(&visit, action, ctx);
+                } else if let Some(saved::ViewState::Log(snapshot)) = &mut self.health.saved {
+                    snapshot.update(&visit, action, self.export.pending.is_none(), ctx);
+                }
             }
             return;
         }
-        if self.health.saved.is_some() {
-            return;
+        if let Action::SaveDockerUsageSnapshot(visit) = &action {
+            return self.save_docker_usage_snapshot(visit, ctx);
         }
         if let Action::Open(kind) = action {
-            if self.health.saved.is_none()
-                && self.health.log_inspection.is_none()
-                && self.health.command_logs.is_none()
-            {
+            if self.health.log_inspection.is_none() && self.health.command_logs.is_none() {
                 self.open_health_inventory(Browser::new(kind));
             }
             return;
@@ -2643,6 +2966,9 @@ impl TerminalApp {
             return;
         };
         match action {
+            Action::Back if browser.showing_historical_events() => {
+                self.return_from_saved_health_logs();
+            }
             Action::Back
                 if (browser.timers.is_some() || browser.inspection.is_some())
                     && browser.action_review.is_some() =>
@@ -2805,18 +3131,7 @@ impl TerminalApp {
                 browser.pending = None;
             }
             Action::Back if !browser.listing() && !browser.direct => {
-                browser.pending = None;
-                browser.selected = None;
-                browser.visit = Arc::new(());
-                browser.log = None;
-                browser.compose_log_failures.clear();
-                browser.loaded_filter = JournalFilter::default();
-                browser.boots = boots::Picker::default();
-                browser.resume_follow_on_load = false;
-                browser.history = history::History::default();
-                browser.error = None;
-                browser.started = browser.list_loaded;
-                browser.action_review = None;
+                browser.return_to_listing();
             }
             Action::Back if browser.compose_projects.is_some() => browser.leave_compose_view(),
             Action::Back => {
@@ -2824,7 +3139,7 @@ impl TerminalApp {
                     self.close_health();
                 } else if !self.return_from_saved_health_logs() {
                     self.health.inventory = None;
-                    self.health.next_sample = None;
+                    self.health.refresh_live_sample();
                 }
             }
             Action::Refresh if browser.can_refresh() => {
@@ -2864,6 +3179,7 @@ impl TerminalApp {
                 if let Some(log) = browser.log.as_mut() {
                     log.pause_follow();
                 }
+                browser.inventory_refresh.retry();
                 browser.started = false;
                 browser.action_review = None;
             }
@@ -3077,7 +3393,7 @@ impl TerminalApp {
                     && browser.inspection.is_none()
                     && browser.timers.is_none()
                     && browser.action_review.is_none()
-                    && !browser.usage_peak_log()
+                    && !browser.direct_container_log()
                     && browser.can_inspect_target()
                     && !browser.lists_journal_services()
                     && !browser.shows_compose_index()
@@ -3160,6 +3476,7 @@ impl TerminalApp {
                 browser.rows.clear();
                 browser.update_matches();
                 browser.list_loaded = false;
+                browser.inventory_refresh.retry();
                 browser.started = false;
                 browser.error = None;
             }
@@ -3269,10 +3586,7 @@ impl TerminalApp {
             | Action::SaveDockerUsageSnapshot(_)
             | Action::SaveContainerFile(..) => (),
             Action::Finished(ticket, result) => {
-                let Some(pending) = browser
-                    .pending
-                    .take_if(|current| Arc::ptr_eq(&current.ticket, &ticket))
-                else {
+                let Some(pending) = browser.finish_request(&ticket, result.is_ok()) else {
                     return;
                 };
                 if let Some(inspection) = &mut browser.inspection {
@@ -3349,8 +3663,8 @@ impl TerminalApp {
                             browser.log = Some(log::Document::new(snapshot));
                         }
                         if resume_follow && let Some(log) = &browser.log {
-                            let visit = log.visit();
-                            self.follow_health_log(&visit, ctx);
+                            // Resume only when reconcile_inventory can run with the live view visible.
+                            browser.deferred_follow = Some(log.visit());
                         }
                     }
                     Ok(Data::ProcessService(unit)) => {
@@ -3434,8 +3748,8 @@ impl TerminalApp {
         {
             log.pause_follow();
         }
-        self.compare_health_journals(
-            log_comparison::JournalOrigin::ServiceRuns,
+        self.compare_health_logs(
+            log_comparison::Origin::ServiceRuns,
             targets,
             selection
                 .runs
@@ -3499,7 +3813,7 @@ impl TerminalApp {
         visit: &Arc<()>,
         metric: container_details::UsageMetric,
     ) {
-        let Some((target, name, range)) =
+        let Some((id, name, range)) =
             self.health
                 .inventory
                 .as_ref()
@@ -3528,14 +3842,9 @@ impl TerminalApp {
         if let Some(log) = &mut parent.log {
             log.pause_follow();
         }
-        let mut browser = Browser {
-            return_browser: Some(Box::new(parent)),
-            return_label: "Back to container details",
-            start_range: Some(range),
-            direct: true,
-            ..Browser::new(Kind::Docker)
-        };
-        browser.select_target_log(target, name);
+        let mut browser =
+            Browser::historical_container_log(id, name, range, "Back to container details");
+        browser.return_browser = Some(Box::new(parent));
         self.health.inventory = Some(browser);
     }
 
@@ -3561,11 +3870,12 @@ impl TerminalApp {
                     .or_else(|| browser.timers.as_ref()?.configuration_location(visit, path))
             });
         if let Some((directory, name)) = location {
-            let action = FileAction::RevealText(
+            let action = FileAction::RevealPreview(
                 source.pane,
                 source.generation,
                 directory.into(),
                 name.into(),
+                crate::app::file_drawer::PreviewKind::Text(None),
             );
             self.close_health();
             self.file_action(action, ctx);
@@ -3614,7 +3924,13 @@ impl TerminalApp {
             return;
         };
         let action = if let Some(file) = file {
-            FileAction::RevealText(source.pane, source.generation, directory, file)
+            FileAction::RevealPreview(
+                source.pane,
+                source.generation,
+                directory,
+                file,
+                crate::app::file_drawer::PreviewKind::Text(None),
+            )
         } else {
             FileAction::Reveal(source.pane, source.generation, directory, None)
         };
@@ -3692,11 +4008,19 @@ impl TerminalApp {
         connection: Connection,
         ctx: &ComponentContext<Self>,
     ) {
+        if let Some(visit) = self
+            .health
+            .inventory
+            .as_mut()
+            .and_then(|browser| browser.deferred_follow.take())
+        {
+            self.follow_health_log(&visit, ctx);
+        }
         let Some(browser) = &mut self.health.inventory else {
             return;
         };
         if let Some(log) = &mut browser.log {
-            log.poll_follow();
+            log.poll_follow(ctx);
         }
         if let Some(activity) = &mut browser.docker_activity {
             activity.poll_follow();
@@ -3714,10 +4038,14 @@ impl TerminalApp {
                 .and_then(|session| session.health_target(connection.generation)),
         };
         let browser = self.health.inventory.as_mut().unwrap();
+        let refresh = browser.inventory_refresh_ticket(&request);
         let loading_boots = matches!(request, Request::JournalBoots);
         let target = match target {
             Ok(target) => target,
             Err(error) => {
+                if let Some(refresh) = &refresh {
+                    browser.inventory_refresh.finish(refresh, false);
+                }
                 if let Some(inspection) = &mut browser.inspection {
                     inspection.finish(&request, Err(error.to_string()));
                 } else if let Some(timers) = &mut browser.timers {
@@ -3749,6 +4077,7 @@ impl TerminalApp {
             ticket: ticket.clone(),
             _cancel: cancel,
             request: request.clone(),
+            refresh,
         });
         if let Some(timers) = &mut browser.timers {
             timers.clear_error();

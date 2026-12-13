@@ -116,6 +116,7 @@ impl Launcher {
             | Source::ViewRecording(_)
             | Source::TimedReplay(_)
             | Source::PausedReplay(_)
+            | Source::WorkspaceRecording(_)
             | Source::Demo => {
                 unreachable!("only live transports are launched")
             }

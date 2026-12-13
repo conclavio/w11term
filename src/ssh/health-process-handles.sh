@@ -1,8 +1,10 @@
 limit=$3
 scan_limit=$4
 check_process
-[ -r "$process/fd" ] && [ -x "$process/fd" ] ||
+[ -r "$process/fd" ] && [ -x "$process/fd" ] || {
+    check_process
     fail 'Open files are unavailable to this SSH account.'
+}
 command -v find >/dev/null || fail 'The host needs find to list open files.'
 
 # The trailing marker proves find reached the end. Keep only the first detail rows.

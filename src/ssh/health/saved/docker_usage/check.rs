@@ -1,7 +1,7 @@
 use super::{Change, Endpoint, Report, Scope, Selection, Sort};
 use crate::ssh::health::saved::Outcome;
 use anyhow::{Result, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
     cmp::Reverse,
@@ -9,11 +9,25 @@ use std::{
     path::Path,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Budget {
     pub metric: Sort,
-    /// Bytes for memory used, hundredths of a percentage point for CPU and memory-limit usage.
+    /// Bytes for memory used, hundredths of a percent (or percentage point for an increase).
     pub maximum: u64,
+}
+
+impl Budget {
+    pub fn parse(metric: Sort, text: &str) -> Option<Self> {
+        let maximum = match metric {
+            Sort::Memory if text.bytes().all(|byte| byte.is_ascii_digit()) => text.parse().ok()?,
+            Sort::Memory => return None,
+            Sort::Cpu | Sort::MemoryLimit => {
+                crate::diagnostic_text::parse_unsigned_hundredths(text)?
+            }
+        };
+        Some(Self { metric, maximum })
+    }
 }
 
 #[derive(Serialize)]
@@ -118,10 +132,7 @@ impl<'a> MetricCheck<'a> {
         } else {
             Outcome::Inconclusive
         };
-        let unit = match budget.metric {
-            Sort::Memory => "bytes",
-            Sort::Cpu | Sort::MemoryLimit => "hundredths-of-a-percentage-point",
-        };
+        let unit = budget.metric.increase_unit();
         missing_container_ids.sort_unstable();
         over_limit_container_ids.sort_unstable();
         Self {

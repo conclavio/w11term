@@ -1,0 +1,196 @@
+//! Freeze one bounded tail at ingestion. The viewer polls at 5 Hz and can
+//! miss an entire window of short lines between two paints.
+use super::super::log_snapshot::text::{Query, TimestampFormat};
+use super::{FollowMode, LogFollow, LogFollowSnapshot, Output, Tail, Target};
+use anyhow::{Context, Result, bail};
+use std::sync::{Arc, OnceLock};
+use tokio::sync::Notify;
+
+pub(super) struct Rule {
+    pattern: regex::Regex,
+    timestamps: TimestampFormat,
+    hit: OnceLock<(LogFollowSnapshot, usize)>,
+    ready: Notify,
+}
+
+impl Rule {
+    pub(super) fn observe(&self, tail: &Tail) {
+        if self.hit.get().is_none()
+            && let Some(line) = tail.lines.back()
+            && let Some(hit) = self.pattern.find(&self.timestamps.for_line(line))
+        {
+            let _ = self.hit.set((tail.snapshot(), hit.start()));
+            self.ready.notify_one();
+        }
+    }
+}
+
+impl LogFollow {
+    /// Match future complete entries in the same timestamp format as Find.
+    pub fn pause_on_match(
+        &mut self,
+        query: &Query,
+        timestamps: TimestampFormat,
+    ) -> anyhow::Result<()> {
+        let pattern = query.compile()?;
+        self.arm(pattern, timestamps);
+        Ok(())
+    }
+
+    fn arm(&mut self, pattern: regex::Regex, timestamps: TimestampFormat) {
+        self.pause.send_replace(Some(Arc::new(Rule {
+            pattern,
+            timestamps,
+            hit: OnceLock::new(),
+            ready: Notify::new(),
+        })));
+    }
+
+    pub fn pause_armed(&self) -> bool {
+        self.pause.borrow().is_some()
+    }
+
+    pub fn cancel_pause(&mut self) {
+        self.pause.send_replace(None);
+    }
+
+    /// The last retained row is the matching line. The offset is measured
+    /// in UTF-8 bytes of the displayed line, just like the log search hits.
+    pub fn take_pause(&mut self) -> Option<(LogFollowSnapshot, usize)> {
+        let hit = self.pause.borrow().as_ref()?.hit.get()?.clone();
+        self.cancel_pause();
+        Some(hit)
+    }
+}
+
+impl Target {
+    pub(crate) async fn wait_for_new_log_entry(
+        self,
+        command: String,
+        docker: bool,
+        pattern: regex::Regex,
+        timestamps: TimestampFormat,
+        timeout: std::time::Duration,
+    ) -> Result<(LogFollowSnapshot, usize)> {
+        let (mut follow, cancel, mut output) = Output::channel();
+        // Arm before opening the channel so the first packet is eligible.
+        // Dropping the request cancels run_follow even if the CLI disconnects.
+        follow.arm(pattern, timestamps);
+        let rule = follow.pause.borrow().clone().expect("just armed");
+        let worker = crate::ssh::NETWORK.spawn(async move {
+            self.run_follow(
+                "SSH log wait",
+                command,
+                FollowMode::NewEntries { docker },
+                cancel,
+                &mut output,
+                None,
+            )
+            .await
+        });
+        let finished = tokio::select! {
+            biased;
+            _ = rule.ready.notified() => None,
+            result = worker => Some(result.context("The SSH log wait worker stopped")?),
+            _ = tokio::time::sleep(timeout) => bail!("Timed out waiting for a new matching SSH log entry"),
+        };
+        if let Some(hit) = follow.take_pause() {
+            return Ok(hit);
+        }
+        if let Some(result) = finished {
+            result?;
+        }
+        bail!("SSH log stream ended before a new matching entry arrived")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{LineBuffer, MAX_LINE, MAX_LINES, Output};
+    use super::*;
+
+    fn query() -> Query {
+        Query {
+            text: r"warn\s+雪\d+$".into(),
+            regex: true,
+            match_case: true,
+        }
+    }
+
+    #[test]
+    fn first_match_survives_a_burst_before_publication_and_ignores_existing_rows() {
+        let (mut stream, _cancel, mut output) = Output::channel();
+        let mut bytes = LineBuffer::default();
+        bytes.input("warn 雪0\n".as_bytes(), &mut output.tail);
+        stream
+            .pause_on_match(&query(), TimestampFormat::Server)
+            .unwrap();
+        bytes.input("WARN 雪2\nbefore warn ".as_bytes(), &mut output.tail);
+        bytes.input(&[0xe9, 0x9b], &mut output.tail);
+        assert!(stream.take_pause().is_none());
+        bytes.input(b"\xaa3\r\n", &mut output.tail);
+        bytes.input("warn 雪4\n".as_bytes(), &mut output.tail);
+        for _ in 0..=MAX_LINES {
+            output.tail.push("after".into(), false);
+        }
+        output.publish(None);
+        let (capture, byte) = stream.take_pause().unwrap();
+        assert_eq!(capture.first, 0);
+        assert_eq!(capture.lines.len(), 3);
+        assert_eq!(&capture.lines[2][byte..], "warn 雪3");
+        assert!(!stream.pause_armed());
+        assert!(stream.take_pause().is_none());
+        assert!(stream.poll().unwrap().snapshot.unwrap().first > 3);
+    }
+
+    #[test]
+    fn cancelled_or_replaced_rules_cannot_deliver_and_shortened_lines_are_skipped() {
+        let (mut stream, _cancel, mut output) = Output::channel();
+        let invalid = Query {
+            text: "[".into(),
+            ..query()
+        };
+        assert!(
+            stream
+                .pause_on_match(&invalid, TimestampFormat::Server)
+                .is_err()
+        );
+        assert!(!stream.pause_armed());
+        let literal = Query {
+            text: "[ok]".into(),
+            ..Query::default()
+        };
+        stream
+            .pause_on_match(&literal, TimestampFormat::Server)
+            .unwrap();
+        output.tail.push("[ok]".into(), false);
+        stream.cancel_pause();
+        assert!(stream.take_pause().is_none());
+        stream
+            .pause_on_match(&literal, TimestampFormat::Server)
+            .unwrap();
+        let mut buffer = LineBuffer::default();
+        buffer.input(
+            format!("[ok]{}\n", "x".repeat(MAX_LINE)).as_bytes(),
+            &mut output.tail,
+        );
+        assert!(stream.take_pause().is_none());
+        output.tail.push("x [OK]".into(), false);
+        assert_eq!(stream.take_pause().unwrap().1, 2);
+    }
+
+    #[test]
+    fn matching_uses_the_timestamp_shown_by_the_windows_viewer() {
+        let line = "2026-04-01T01:02:03+0000 ok";
+        let query = Query {
+            text: TimestampFormat::Windows.for_line(line).into_owned(),
+            ..Query::default()
+        };
+        let (mut stream, _cancel, mut output) = Output::channel();
+        stream
+            .pause_on_match(&query, TimestampFormat::Windows)
+            .unwrap();
+        output.tail.push(line.into(), false);
+        assert_eq!(stream.take_pause().unwrap().1, 0);
+    }
+}

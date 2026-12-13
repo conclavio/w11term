@@ -1,3 +1,4 @@
+use super::archive::Side;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -16,11 +17,15 @@ const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_SOURCE_CHARS: usize = 1024;
 
 pub mod portable;
+mod verified;
+pub use verified::VerifiedSnapshot;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
     pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<Side>,
     pub endpoint: String,
     pub name: String,
 }
@@ -33,6 +38,7 @@ impl Source {
     pub(super) fn new(path: PathBuf, endpoint: &str, name: &str) -> Self {
         Self {
             path: std::path::absolute(&path).unwrap_or(path),
+            side: None,
             endpoint: endpoint.chars().take(MAX_SOURCE_CHARS).collect(),
             name: name.chars().take(MAX_SOURCE_CHARS).collect(),
         }
@@ -65,6 +71,7 @@ pub struct Catalog {
 pub struct Target {
     pub digest: Digest,
     pub path: PathBuf,
+    pub side: Option<Side>,
     pub line: usize,
 }
 
@@ -344,6 +351,7 @@ mod tests {
         let digest = [5; 32];
         let original = Source {
             path: directory.path().join("original.txt"),
+            side: None,
             endpoint: "test@example:22".into(),
             name: "Kernel journal".into(),
         };
@@ -369,6 +377,19 @@ mod tests {
         assert_eq!(snapshot.digest, digest);
         assert_eq!(snapshot.source, moved);
         assert_eq!(snapshot.entries[&108], "I/O resumed");
+        assert!(serde_json::to_value(&original)?.get("side").is_none());
+        let archived = Source {
+            path: directory.path().join("pair.w11log"),
+            side: Some(Side::After),
+            ..original.clone()
+        };
+        store.open(&digest, Some(&archived))?;
+        assert_eq!(store.catalog()?.snapshots[0].source, archived);
+        // A temporary capture may share the bytes without having a durable location.
+        store.open(&digest, None)?;
+        assert_eq!(store.catalog()?.snapshots[0].source, archived);
+        store.open(&digest, Some(&original))?;
+        assert_eq!(store.catalog()?.snapshots[0].source, original);
         store.update(&digest, Change::Remove { line: 108 }, None)?;
         assert!(store.catalog()?.snapshots.is_empty());
         Ok(())

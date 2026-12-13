@@ -7,6 +7,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub type TabId = u64;
 
+/// A specific move offered by the position picker. Check both ends before
+/// committing since another client can rearrange tabs while it is open.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TabMove {
+    source: TabId,
+    target: TabId,
+    pinned: bool,
+    pub from: usize,
+    pub to: usize,
+}
+
 /// The divider removed when closing one leaf of a split.
 #[derive(Debug)]
 pub struct ClosedPaneLocation {
@@ -16,6 +27,30 @@ pub struct ClosedPaneLocation {
     axis: Axis,
     ratio: f64,
     was_second: bool,
+}
+
+impl ClosedPaneLocation {
+    fn matches(&self, node: &Layout) -> bool {
+        node.leaves() == self.sibling_panes
+    }
+
+    pub fn side(&self) -> Direction {
+        match (self.axis, self.was_second) {
+            (Axis::Columns, false) => Direction::Left,
+            (Axis::Columns, true) => Direction::Right,
+            (Axis::Rows, false) => Direction::Up,
+            (Axis::Rows, true) => Direction::Down,
+        }
+    }
+
+    /// A fresh shell takes the place of a pane referenced by an older split.
+    pub fn replace_sibling(&mut self, closed: TabId, reopened: TabId) {
+        for id in &mut self.sibling_panes {
+            if *id == closed {
+                *id = reopened;
+            }
+        }
+    }
 }
 
 /// The exact split tree that was visible when the balance action was offered.
@@ -217,6 +252,12 @@ impl<T> Tabs<T> {
     pub fn entries(&self) -> &[Tab<T>] {
         &self.entries
     }
+    /// Split roots in strip order, even when one leaf is zoomed.
+    pub fn split_group_ids(&self) -> impl Iterator<Item = TabId> + '_ {
+        self.groups
+            .iter()
+            .filter_map(|group| matches!(group.layout, Layout::Split { .. }).then_some(group.id))
+    }
     /// The focused entry supplies each tab header's current label and content.
     pub fn headers(&self) -> Vec<&Tab<T>> {
         self.groups
@@ -347,6 +388,9 @@ impl<T> Tabs<T> {
     pub fn active_index(&self) -> Option<usize> {
         let id = self.active_group?;
         self.groups.iter().position(|g| g.id == id)
+    }
+    pub fn group_at(&self, index: usize) -> Option<TabId> {
+        self.groups.get(index).map(|group| group.id)
     }
     pub fn active_layout(&self) -> Option<&Layout> {
         Some(&self.groups.get(self.active_index()?)?.layout)
@@ -573,6 +617,40 @@ impl<T> Tabs<T> {
             (None, None) => recipe.index,
         };
         Ok(self.insert_fresh_group(index, recipe.group.clone(), panes, launch))
+    }
+
+    /// When a whole tab is reopened in this window, earlier split closures
+    /// still refer to the old tab and leaf IDs. Preserve their original paths.
+    pub fn reopen_group_with_locations<'a, P, L, E>(
+        &mut self,
+        recipe: &TabLayoutRecipe<P>,
+        locations: impl IntoIterator<Item = &'a mut ClosedPaneLocation>,
+        prepare: impl FnMut(&P) -> Result<L, E>,
+        launch: impl FnMut(L) -> T,
+    ) -> Result<TabId, E> {
+        let reopened = self.reopen_group(recipe, prepare, launch)?;
+        let mut replacements = None;
+        for location in locations {
+            if location.group == recipe.group.id {
+                let ids = replacements.get_or_insert_with(|| {
+                    let layout = self.group_layout(reopened).expect("just reopened this tab");
+                    recipe
+                        .group
+                        .layout
+                        .leaves()
+                        .into_iter()
+                        .zip(layout.leaves())
+                        .collect::<HashMap<_, _>>()
+                });
+                location.group = reopened;
+                for id in &mut location.sibling_panes {
+                    if let Some(new_id) = ids.get(id) {
+                        *id = *new_id;
+                    }
+                }
+            }
+        }
+        Ok(reopened)
     }
 
     pub fn duplicate_active_group<P, E>(
@@ -865,10 +943,10 @@ impl<T> Tabs<T> {
         true
     }
     pub fn select_index(&mut self, index: usize) -> bool {
-        let Some(group) = self.groups.get(index) else {
+        let Some(group) = self.group_at(index) else {
             return false;
         };
-        self.active_group = Some(group.id);
+        self.active_group = Some(group);
         true
     }
     pub fn cycle(&mut self, offset: isize) {
@@ -906,13 +984,19 @@ impl<T> Tabs<T> {
         })
     }
 
+    pub fn can_reopen_in_place(&self, location: &ClosedPaneLocation) -> bool {
+        self.group_layout(location.group)
+            .and_then(|layout| layout.node_at(&location.path))
+            .is_some_and(|node| location.matches(node))
+    }
+
     /// Restore the removed split if the surviving subtree is still there.
     /// Open a separate tab if reopening would split an unrelated set of panes.
     pub fn reopen_pane(&mut self, location: &ClosedPaneLocation, value: T) -> TabId {
         let original = self.groups.iter_mut().find(|g| g.id == location.group);
         if let Some(group) = original
             && let Some(node) = group.layout.node_mut(&location.path)
-            && node.leaves() == location.sibling_panes
+            && location.matches(node)
         {
             let id = next_id();
             let old = Box::new(std::mem::replace(node, Layout::Leaf(id)));
@@ -1049,6 +1133,53 @@ impl<T> Tabs<T> {
         true
     }
 
+    pub fn can_reposition(&self, id: TabId) -> bool {
+        self.groups.iter().find(|g| g.id == id).is_some_and(|g| {
+            let boundary = self.pinned_group_count();
+            if g.pinned {
+                boundary > 1
+            } else {
+                self.groups.len() - boundary > 1
+            }
+        })
+    }
+
+    pub fn tab_positions(&self, source: TabId) -> Vec<TabMove> {
+        let Some(from) = self.groups.iter().position(|g| g.id == source) else {
+            return Vec::new();
+        };
+        let pinned = self.groups[from].pinned;
+        self.groups
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.pinned == pinned)
+            .map(|(to, g)| TabMove {
+                source,
+                target: g.id,
+                pinned,
+                from,
+                to,
+            })
+            .collect()
+    }
+
+    pub fn place_tab(&mut self, choice: TabMove) -> bool {
+        let matches = |index, id| {
+            self.groups
+                .get(index)
+                .is_some_and(|g: &Group| g.id == id && g.pinned == choice.pinned)
+        };
+        if choice.from == choice.to
+            || !matches(choice.from, choice.source)
+            || !matches(choice.to, choice.target)
+        {
+            return false;
+        }
+        let tab = self.groups.remove(choice.from);
+        self.groups.insert(choice.to, tab);
+        true
+    }
+
     fn active_tab_move(&self, direction: Direction) -> Option<(usize, usize)> {
         let index = self.active_index()?;
         let neighbor = match direction {
@@ -1075,6 +1206,46 @@ impl<T> Tabs<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_tab_positions_preserve_the_active_split_and_refuse_stale_targets() {
+        let mut tabs = Tabs::default();
+        let pinned = tabs.insert("Pin");
+        let a = tabs.insert("SSH");
+        let split = tabs.split(a, "PowerShell", Axis::Columns).unwrap();
+        let b = tabs.insert("Logs");
+        let c = tabs.insert("Settings");
+        tabs.set_group_pinned(pinned, true);
+        tabs.select(split);
+        tabs.set_zoom(split, true);
+        assert!(!tabs.can_reposition(pinned));
+        assert!(tabs.can_reposition(a));
+        let positions = tabs.tab_positions(c);
+        assert_eq!(
+            positions.iter().map(|choice| choice.to).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        let stale = tabs.tab_positions(b)[0];
+        assert!(tabs.place_tab(positions[0]));
+        assert!(!tabs.place_tab(stale));
+        assert_eq!(tabs.active_id(), Some(split));
+        assert!(tabs.zoomed());
+        assert_eq!(tabs.group_at(1), Some(c));
+        let last = tabs.tab_positions(c)[2];
+        assert!(tabs.place_tab(last));
+        assert_eq!(tabs.group_at(3), Some(c));
+        let replaced = tabs.tab_positions(c)[1];
+        let removed = tabs.tab_positions(c)[0];
+        tabs.remove_group(b);
+        tabs.insert("New");
+        assert!(!tabs.place_tab(replaced));
+        assert!(!tabs.place_tab(removed));
+        tabs.set_group_pinned(a, true);
+        let pinned_move = tabs.tab_positions(a)[0];
+        assert!(tabs.place_tab(pinned_move));
+        assert_eq!(tabs.group_at(0), Some(a));
+        assert_eq!(tabs.group_focus(a), Some(split));
+    }
 
     #[test]
     fn tab_color_override_follows_the_group_and_its_layout_recipe() {
@@ -1946,6 +2117,58 @@ mod tests {
     }
 
     #[test]
+    fn reopening_a_tab_and_its_earlier_panes_rebuilds_nested_splits_with_fresh_ids() {
+        let mut tabs = Tabs::default();
+        let left = tabs.insert("ssh");
+        let top = tabs.split(left, "top", Axis::Columns).unwrap();
+        let bottom = tabs.split(top, "bottom", Axis::Rows).unwrap();
+        tabs.set_ratio(&[], 0.375);
+        tabs.set_ratio(&[true], 0.62);
+        let mut inner = tabs.closed_pane_location(bottom).unwrap();
+        tabs.remove(bottom);
+        let mut outer = tabs.closed_pane_location(top).unwrap();
+        tabs.remove(top);
+        let tab = tabs
+            .capture_group(left, |pane| Ok::<_, ()>(*pane))
+            .unwrap()
+            .unwrap();
+        let other = tabs.insert("untouched");
+        assert!(tabs.remove_group(left));
+
+        let group = tabs
+            .reopen_group_with_locations(
+                &tab,
+                [&mut inner, &mut outer],
+                |pane| Ok::<_, ()>(*pane),
+                |value| value,
+            )
+            .unwrap();
+        let fresh_left = tabs.active_id().unwrap();
+        let fresh_top = tabs.reopen_pane(&outer, "new top");
+        inner.replace_sibling(top, fresh_top);
+        let fresh_bottom = tabs.reopen_pane(&inner, "new bottom");
+        assert_ne!(group, left);
+        assert_eq!(tabs.headers().len(), 2);
+        assert_eq!(tabs.get(other), Some(&"untouched"));
+        assert_eq!(tabs.active_group_id(), Some(group));
+        assert_eq!(tabs.active_id(), Some(fresh_bottom));
+        assert_eq!(
+            tabs.active_layout(),
+            Some(&Layout::Split {
+                axis: Axis::Columns,
+                ratio: 0.375,
+                first: Box::new(Layout::Leaf(fresh_left)),
+                second: Box::new(Layout::Split {
+                    axis: Axis::Rows,
+                    ratio: 0.62,
+                    first: Box::new(Layout::Leaf(fresh_top)),
+                    second: Box::new(Layout::Leaf(fresh_bottom)),
+                }),
+            })
+        );
+    }
+
+    #[test]
     fn reopening_one_pane_restores_its_divider_without_replacing_surviving_panes() {
         let mut tabs = Tabs::default();
         let closed = tabs.insert("local");
@@ -1958,6 +2181,7 @@ mod tests {
         assert!(tabs.set_ratio(&[], 0.7));
         let unrelated = tabs.insert("unrelated");
 
+        assert!(tabs.can_reopen_in_place(&location));
         let reopened = tabs.reopen_pane(&location, "fresh local");
         assert_ne!(reopened, closed);
         assert_eq!(tabs.active_id(), Some(reopened));
@@ -1987,6 +2211,7 @@ mod tests {
         assert!(tabs.move_to_existing_tab(ssh, other, Direction::Right));
         let existing = tabs.active_layout().unwrap().clone();
 
+        assert!(!tabs.can_reopen_in_place(&location));
         let reopened = tabs.reopen_pane(&location, "fresh local");
         assert_eq!(tabs.active_layout(), Some(&Layout::Leaf(reopened)));
         assert_eq!(tabs.layout_for(other), Some(&existing));

@@ -67,6 +67,7 @@ public static class TabFixtureWindows {
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
+if ($FirstClose -in 'PaneSearch','Search') { $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'pane-address.txt' }
 
 function Find-Here([IntPtr]$Hwnd, [string]$Name, [System.Windows.Automation.ControlType]$Type) {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($Hwnd)
@@ -191,11 +192,15 @@ function Set-FixtureWindowName([IntPtr]$Hwnd, [string]$Name) {
     })
 }
 
-function Open-CrossWindowPaneSearch([IntPtr]$Hwnd, [string]$Query, [string]$Match) {
+function Open-CrossWindowPaneSearch([IntPtr]$Hwnd, [string]$Query, [string]$Match, [switch]$AfterDialog) {
     Use-Window $Hwnd
     $window = $Hwnd
-    Press-Key 0x75 # F6, fixture Find pane shortcut
-    $field = Wait-PickerEditor 'Find pane' "F6 for '$Query'"
+    if ($AfterDialog) {
+        $field = Open-PickerAfterDialog 'Find pane' 0x75
+    } else {
+        Press-Key 0x75 # F6, fixture Find pane shortcut
+        $field = Wait-PickerEditor 'Find pane' "F6 for '$Query'"
+    }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
     $null = Wait-Until "one pane matching '$Match'" {
         $rows = @(Get-PickerRows)
@@ -218,7 +223,7 @@ function Wait-RemotePreview([IntPtr]$Hwnd, [string]$Marker, [long]$WindowId) {
     }
 }
 
-function Open-WindowTextSearch([IntPtr]$Hwnd, [int]$LocalPane, [int]$RemotePane, [long]$RemoteWindow) {
+function Open-WindowTextSearch([IntPtr]$Hwnd, [int]$LocalPane, [int]$RemotePane, [long]$RemoteWindow, [int]$LocalHits = 1) {
     Use-Window $Hwnd
     $window = $Hwnd
     Press-Key 0x73 # F4, fixture Find in all panes shortcut
@@ -226,7 +231,7 @@ function Open-WindowTextSearch([IntPtr]$Hwnd, [int]$LocalPane, [int]$RemotePane,
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('fleet needle')
     $null = Wait-Until 'local PowerShell text and hidden sibling SSH history in order' {
         $rows = @(Get-PickerRows)
-        $rows.Count -eq 2 -and $rows[0] -like "Pane $LocalPane *1 match*local fleet needle*" -and
+        $rows.Count -eq 2 -and $rows[0] -like "Pane $LocalPane *$LocalHits match*local fleet needle*" -and
             $rows[1] -like "Pane $RemotePane *Window $RemoteWindow*1 match*old fleet needle*"
     }
 }
@@ -420,7 +425,29 @@ function Open-ProfileWindowPicker([IntPtr]$Source, [switch]$FromPalette) {
         Run-WindowCommand $Source $action
     } else {
         Use-Window $Source
-        Invoke-Button (Get-NativeMenuAction 'New tab' $action)
+        $button = [System.Windows.Automation.ControlType]::Button
+        $menu = [System.Windows.Automation.ControlType]::MenuItem
+        $attempt = @{ count = 0; clock = [Diagnostics.Stopwatch]::new() }
+        $null = Wait-Until "open '$action' from the New tab menu on HWND $Source" {
+            try {
+                $item = if ($attempt.count) { Find-Element $action $menu -Visible }
+                if ($item) {
+                    if (!$item.Current.IsEnabled) { return }
+                    Invoke-Button $item
+                    return $true
+                }
+                # WinUI can retire the flyout during activation or picker dismissal.
+                # Retry the trigger once, never the profile or window creation.
+                if ($attempt.count -ge 2 -or ($attempt.count -and $attempt.clock.ElapsedMilliseconds -lt 1000)) { return }
+                $trigger = Find-Here $Source 'New tab' $button
+                if (!$trigger -or !$trigger.Current.IsEnabled -or $trigger.Current.IsOffscreen) { return }
+                Invoke-Button $trigger
+                $attempt.count++
+                $attempt.clock.Restart()
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+            }
+        }
     }
     Wait-PickerEditor 'Search profiles for a new window' 'the new-window profile picker'
 }
@@ -484,8 +511,86 @@ function Test-ProfileInNewWindow {
         throw 'New-window input reached the original SSH channel'
     }
 
+    # The profile finder can switch to a particular existing login, even
+    # though this picker normally launches an additional window.
+    $field = Open-ProfileWindowPicker $origin
+    $window = $origin
+    $field.GetCurrentPattern($value).SetValue('is:multiple type:local destination')
+    $null = Wait-Until 'one existing PowerShell pane does not count as multiple' {
+        Find-Here $origin 'No matching profiles'
+    }
+    $extra = Control @('open','--window',"$($local.window_id)",'--profile','Destination PowerShell')
+    $null = Wait-Until 'a second PowerShell in another window adds a match without typing' {
+        Find-Here $origin 'Find 2 open panes for Destination PowerShell'
+    }
+    $null = Control @('close-pane','--pane',"$($extra.pane)")
+    $null = Wait-Until 'closing the sibling removes the match without clearing the filter' {
+        (Find-Here $origin 'No matching profiles') -and
+            $field.GetCurrentPattern($value).Current.Value -ceq 'is:multiple type:local destination'
+    }
+    Expect-Focus $origin $ssh.id 'Changes to other windows keep the profile picker active'
+    $field.GetCurrentPattern($value).SetValue('is:multiple window-ssh')
+    $null = Wait-Until 'the profile count includes the sibling login' {
+        Find-Here $origin 'Find 2 open panes for window-ssh'
+    }
+    Press-Key 0x73
+    $paneField = Wait-PickerEditor 'Find pane' 'existing SSH windows for this exact profile'
+    $paneField.GetCurrentPattern($value).SetValue("Window $($remote.window_id)")
+    $null = Wait-Until 'only the new SSH login matches the window filter' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like "*window-ssh*Window $($remote.window_id)*"
+    }
+    Expect-Focus $origin $ssh.id 'Previewing another login keeps the source in front'
+    Press-Key 13
+    Expect-Focus $remoteWindow $remote.id 'Enter activates the selected existing SSH window'
+    if ([TabFixtureWindows]::OwnedBy($app.Id).Count -ne 3) { throw 'Pane search launched a fourth window' }
+    Expect-Text $remote.id 'fresh-window/'
+
     Use-Window $origin
     Expect-Focus $origin $ssh.id 'Each new-window launch keeps the source selection'
+    Send-Line $local.id 'Write-Output ("fresh-" + "window/")'
+    Expect-Text $local.id 'fresh-window/'
+    Press-Key 0x73
+    $field = Wait-PickerEditor 'Find in all panes' 'search outside the source SSH login'
+    $field.GetCurrentPattern($value).SetValue('fresh-window/')
+    $null = Wait-Until 'both the sibling PowerShell and SSH windows match' {
+        @(Get-PickerRows).Count -eq 2
+    }
+    Select-NativeComboItem 'Pane search scope' 'This profile' -Close
+    $null = Wait-Until 'profile search isolates the other independent SSH login' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like "Pane $($remote.id) *fresh-window/*"
+    }
+    Press-Key 13
+    Expect-Focus $remoteWindow $remote.id 'Open the exact cross-window profile match'
+    $window = $remoteWindow
+    $null = Wait-PickerEditor 'Find in scrollback' 'destination search after a profile match'
+    Press-Key 27
+    $null = Wait-Until 'close the destination search' { !(Find-Here $remoteWindow 'Find in scrollback') }
+    Use-Window $origin
+    $window = $origin
+    Report-TabFolder $ssh.id 'file:///srv/Build%20Logs' 'origin-folder/'
+    Report-TabFolder $remote.id 'file://127.0.0.1/srv/Build%20Logs/' 'peer-folder/'
+    Open-CrossWindowPaneSearch $origin "cwd:here Window $($remote.window_id)" "Window $($remote.window_id)"
+    Press-Key 27
+    $null = Wait-Until 'dismiss the cross-window folder picker' { !(Find-Here $origin 'Find pane') }
+    Press-Key 0x73
+    $field = Wait-PickerEditor 'Find in all panes' 'search the same folder across windows'
+    $field.GetCurrentPattern($value).SetValue('fresh-window/')
+    $null = Wait-Until 'the text is in both sibling windows before filtering' { @(Get-PickerRows).Count -eq 2 }
+    Select-NativeComboItem 'Pane search scope' 'This folder' -Close
+    $null = Wait-Until 'only SSH has the same folder as the original window' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like "Pane $($remote.id) *fresh-window/*"
+    }
+    Press-Key 13
+    Expect-Focus $remoteWindow $remote.id 'open the same-folder match in its original window'
+    $window = $remoteWindow
+    $null = Wait-PickerEditor 'Find in scrollback' 'destination search after a folder match'
+    Press-Key 27
+    $null = Wait-Until 'close the folder match' { !(Find-Here $remoteWindow 'Find in scrollback') }
+    Use-Window $origin
+    $window = $origin
     $original = (Control @('list')).sessions | Where-Object id -eq $ssh.id
     if ($original.tab_id -ne $ssh.tab_id -or $original.window_id -ne $ssh.window_id -or
         $original.connection_generation -ne $ssh.connection_generation -or
@@ -497,6 +602,10 @@ function Test-ProfileInNewWindow {
     $bounds = [TabFixtureWindows]::Bounds($origin)
     Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Always on top: Off    F13')
     $null = Wait-Until 'the source window is topmost' { [TabFixtureWindows]::IsTopmost($origin) }
+    $null = Wait-Until 'only the source window publishes Always on top' {
+        $topmost = @((Control @('list-windows')).windows | Where-Object always_on_top)
+        $topmost.Count -eq 1 -and $topmost[0].window_id -eq $ssh.window_id
+    }
     if ([TabFixtureWindows]::IsTopmost($localWindow) -or [TabFixtureWindows]::IsTopmost($remoteWindow) -or
         [TabFixtureWindows]::Bounds($origin) -cne $bounds -or
         [TabFixtureWindows]::GetForegroundWindow() -ne $origin) {
@@ -526,14 +635,53 @@ function Test-ProfileInNewWindow {
 
     Type-In $origin 'source-window/'
     Expect-Text $ssh.id 'source-window/'
+    $window = $localWindow
+    Run-WindowCommand $localWindow ('Quick connect' + [char]0x2026)
+    $endpoint = "$($target.user)@$($target.host):$($target.port)"
+    $field = Wait-PickerEditor 'SSH destination' 'Quick Connect from the PowerShell window'
+    $field.GetCurrentPattern($value).SetValue($endpoint)
+    $null = Wait-Until 'Quick Connect counts both SSH windows' {
+        Find-Here $localWindow "Find 2 open panes for $endpoint"
+    }
     Close-FixtureWindow $origin
     $null = Wait-Until 'both new windows outlive their source' {
         $panes = @((Control @('list')).sessions)
         $panes.Count -eq 2 -and $remote.id -in $panes.id -and $local.id -in $panes.id
     }
     if ((Shell-State $local.id 'stillLocal') -ne $localProof) { throw 'The new PowerShell process restarted' }
+    Invoke-Button (Wait-Until 'Quick Connect removes the closed source from its count' {
+        Find-Here $localWindow "Find 1 open pane for $endpoint"
+    })
+    $null = Wait-PickerEditor 'Find pane' 'the remaining SSH address match'
+    $null = Wait-Until 'the surviving pane is the only Quick Connect result' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like "*window-ssh*Window $($remote.window_id)*"
+    }
+    Press-Key 13
+    Expect-Focus $remoteWindow $remote.id 'Quick Connect switches to the original remote pane'
+    $remaining = @((Control @('list')).sessions)
+    if ($remaining.Count -ne 2 -or
+        ($remaining | Where-Object id -eq $remote.id).connection_generation -ne $remote.connection_generation) {
+        throw 'Browsing Quick Connect matches started a new SSH login'
+    }
     Expect-Text $remote.id 'fresh-window/'
+    # Switching to the SSH match leaves the populated Quick Connect form
+    # open in the PowerShell window. Only that window should ask to discard it.
+    $window = $localWindow
     Close-FixtureWindow $localWindow
+    $button = [System.Windows.Automation.ControlType]::Button
+    Invoke-Button (Wait-Until 'the PowerShell window protects its Quick Connect form' {
+        $discard = Find-Element 'Discard and close' $button -Visible
+        if ($discard -and $discard.Current.IsEnabled -and
+            (Find-Element 'Closing this window will discard 1 Quick Connect form, including any in pinned tabs.' -Visible)) {
+            $discard
+        }
+    })
+    $null = Wait-Until 'only the selected SSH window survives discarding the form' {
+        $handles = [TabFixtureWindows]::OwnedBy($app.Id)
+        $handles.Count -eq 1 -and $handles[0] -eq $remoteWindow
+    }
+    Expect-Text $remote.id 'fresh-window/'
     Close-FixtureWindow $remoteWindow
 }
 
@@ -565,6 +713,12 @@ function Test-WindowFocusMode([IntPtr]$Sibling) {
         throw "Focus mode changed the native window identity. Title '$([TabFixtureWindows]::Title($origin))'."
     }
     Expect-Focus $origin $ssh.id 'Entering focus mode keeps the active SSH pane'
+    $dot = " $([char]0xb7) "
+    $compactResult = "Window $($ssh.window_id)    Focus mode$($dot)Cockpit tools$($dot)Current"
+    Open-WindowSearch $origin '^focus\ mode$ !always' $compactResult
+    Press-Key 27
+    $null = Wait-Until 'Escape returns to the compact terminal' { !(Find-Here $origin 'Search windows') }
+    Expect-Focus $origin $ssh.id 'Searching by window settings preserves the SSH selection'
     Open-TabSearch $origin 'source powershell' 'Source PowerShell    Tab 2'
     Press-Key 13
     Expect-Focus $origin $anchor.id 'Find tab works with the tab strip hidden'
@@ -615,9 +769,7 @@ function Test-WorkspaceInNewWindow {
         throw 'The existing append action is missing'
     }
 
-    Invoke-Button (Wait-Until 'the saved workspace offers a new window' {
-        Find-Here $origin 'Open workspace two-windows in new window'
-    })
+    Open-FixtureWorkspaceWindow $origin 'two-windows'
     $child = Wait-DetachedWindow $origin
     $copy = @(Wait-Until 'all three fresh panes and their two tabs are registered' {
         $panes = @((Control @('list')).sessions)
@@ -895,6 +1047,13 @@ function Test-ManageWorkspace {
     Close-FixtureWindow $origin
 }
 
+function Open-FixtureWorkspaceWindow([IntPtr]$Hwnd, [string]$Name) {
+    # InvokePattern can click a background button. Only a foreground source
+    # can pass focus to its child. Leave the actual handoff to the application.
+    Use-Window $Hwnd
+    Invoke-WorkspaceButton $Hwnd "Open workspace $Name in new window"
+}
+
 function Invoke-WorkspaceButton([IntPtr]$Hwnd, [string]$Name) {
     Invoke-Button (Wait-Until "enabled workspace action '$Name'" {
         $button = Find-Here $Hwnd $Name
@@ -934,7 +1093,7 @@ function Test-ExplicitControlWindow {
     }
     Expect-Focus $origin $ssh.id 'The source SSH pane is foreground for CLI tests' -PrepareWindow
 
-    $local = Control @('open','--window',"$targetId",'--profile','Destination PowerShell')
+    $local = Control @('open','--window','@Automation helper','--profile','Destination PowerShell')
     if ($local.window_id -ne $targetId -or $local.active) {
         throw 'The background open did not target the utility window without selecting the tab'
     }
@@ -1366,6 +1525,43 @@ function Test-ControlTabOrder {
         ($order.tab_ids -join ',') -cne ($expected -join ',') -or (Control $arguments).changed) {
         throw 'The absolute order was not applied idempotently'
     }
+    $null = Control @('rename-window','--window',$sourceId,'--name','Tab strip')
+    $before = (Control @('list-tabs','--window',$sourceId)).tabs
+    $savedPosition = ($before | Where-Object tab_id -eq $settings.tab_id).position
+    if (($before.position -join ',') -cne '1,2,3,4' -or $savedPosition -ne 3) {
+        throw 'list-tabs did not return one-based positions across the pin boundary'
+    }
+    $moveSettings = @('set-tab-position','--window','@Tab strip','--tab',"$($settings.tab_id)",'--position')
+    $first = Control ($moveSettings + 'first')
+    $again = Control ($moveSettings + 'first')
+    $after = (Control @('list-tabs','--window',$sourceId)).tabs
+    if (!$first.changed -or $first.window_id -ne $ssh.window_id -or $first.tab_id -ne $settings.tab_id -or
+        $first.previous_position -ne 3 -or $first.position -ne 2 -or $again.changed -or
+        $again.previous_position -ne 2 -or $after[1].tab_id -ne $settings.tab_id -or !$after[3].selected) {
+        throw 'Moving Settings to the first unpinned slot changed the pin or selection'
+    }
+    $last = Control ($moveSettings + 'last')
+    $after = (Control @('list-tabs','--window',$sourceId)).tabs
+    if ($last.position -ne 4 -or $after[3].tab_id -ne $settings.tab_id -or !$after[2].selected) {
+        throw 'Moving Settings past the selected terminal lost its focus'
+    }
+    $restore = Control ($moveSettings + "$savedPosition")
+    if ($restore.previous_position -ne 4 -or $restore.position -ne 3 -or !$restore.changed) {
+        throw 'Moving one tab back to its numbered slot failed'
+    }
+    foreach ($invalid in @(
+        @{ tab = $settings.tab_id; position = 1; error = '*positions 2 through 4*' },
+        @{ tab = $ssh.tab_id; position = 2; error = '*only valid position for pinned tab*is 1' },
+        @{ tab = $anchor.tab_id; position = 5; error = '*positions 2 through 4*' },
+        @{ tab = $otherTab.tab_id; position = 2; error = '*unknown tab*' }
+    )) {
+        $failed = & $Cli --pid $app.Id set-tab-position --window $sourceId --tab $invalid.tab --position $invalid.position | ConvertFrom-Json
+        if ($LASTEXITCODE -eq 0 -or $failed.ok -or $failed.error -notlike $invalid.error) {
+            throw "Accepted the wrong position for tab $($invalid.tab) or returned the wrong error"
+        }
+    }
+    Expect-Focus $otherWindow $other.pane 'Moving a background tab preserves desktop focus'
+    $null = Control @('rename-window','--window',$sourceId,'--reset')
     foreach ($invalid in @(
         @{ tabs = @($anchor.tab_id,$ssh.tab_id,$spareTab.tab_id,$settings.tab_id); error = '*Pinned tabs*' },
         @{ tabs = @($ssh.tab_id,$spareTab.tab_id,$spareTab.tab_id,$anchor.tab_id); error = '*exactly once*' },
@@ -1412,11 +1608,20 @@ function Test-ControlTabOrder {
     Close-FixtureWindow $origin
 }
 
+function Assert-WindowNameAtLaunch([long]$Id, [string]$Expected) {
+    # The first lookup after the command returns must already have the new name.
+    $windows = @((Control @('list-windows')).windows)
+    $named = @($windows | Where-Object name -ceq $Expected)
+    if ($named.Count -ne 1 -or $named[0].window_id -ne $Id -or $named[0].active) {
+        throw "Expected a background window $Id named '$Expected'. Saw $($windows | ConvertTo-Json -Compress)"
+    }
+}
+
 function Test-ControlMoveTab {
     Expect-Focus $origin $ssh.id 'The original SSH pane has desktop focus before moving its tab' -PrepareWindow
     Type-In $origin 'before-tab/'
     Expect-Text $ssh.id 'before-tab/'
-    $other = Control @('open','--profile','Destination PowerShell','--new-window')
+    $other = Control @('open','--profile','Destination PowerShell','--new-window','--window-name','Split host')
     $otherWindow = Wait-DetachedWindow $origin
     $null = Control @('zoom-pane','--pane',"$($moved.id)",'--on')
     Expect-Focus $origin $moved.id 'PowerShell is the zoomed pane before transferring its tab'
@@ -1427,7 +1632,7 @@ function Test-ControlMoveTab {
     if ($LASTEXITCODE -eq 0 -or $failed.ok -or $failed.error -cne 'Choose a different destination window') {
         throw 'A move to the source window did not fail cleanly'
     }
-    $move = Control @('move-tab','--pane',"$($ssh.id)",'--window',"$($other.window_id)")
+    $move = Control @('move-tab','--pane',"$($ssh.id)",'--window','@Split host')
     if ($move.tab_id -ne $ssh.tab_id -or $move.window_id -ne $other.window_id -or $move.active -or
         ($move.panes -join ',') -cne "$($ssh.id),$($moved.id)") { throw 'The tab moved without its exact pane IDs and order' }
     $background = Control @('get-tab-layout','--pane',"$($ssh.id)")
@@ -1450,7 +1655,8 @@ function Test-ControlMoveTab {
     $null = Wait-Until 'only the source window remains before opening another' {
         @((Control @('list-windows')).windows).Count -eq 1
     }
-    $move = Control @('move-tab','--pane',"$($moved.id)",'--new-window')
+    $move = Control @('move-tab','--pane',"$($moved.id)",'--new-window','--window-name','Live split')
+    Assert-WindowNameAtLaunch $move.window_id 'Live split'
     $newWindow = Wait-DetachedWindow $origin
     $fresh = Control @('get-tab-layout','--pane',"$($moved.id)")
     if (!$move.active -or $move.window_id -eq $ssh.window_id -or $move.tab_id -ne $ssh.tab_id -or
@@ -1664,10 +1870,70 @@ function Test-ControlProfileWindows {
         throw 'The new window did not create and select an independent PowerShell process'
     }
     Expect-Focus $origin $ssh.id 'Restoring saved profile geometry leaves desktop focus alone'
+    $localId = "$($local.window_id)"
+    $name = 'Background ' + [char]0x0394
+    $rename = @('rename-window','--window',$localId,'--name',$name)
+    $null = [TabFixtureWindows]::ShowWindowAsync($localWindow, 7)
+    $null = Wait-Until 'the PowerShell window is minimized' { [TabFixtureWindows]::IsIconic($localWindow) }
+    $beforeName = (Control @('list-windows')).windows | Where-Object window_id -eq $local.window_id
+    $matchPath = Join-Path $State 'window-match.json'
+    $waiter = Start-Process -FilePath $Cli -WindowStyle Hidden -PassThru -RedirectStandardOutput $matchPath -ArgumentList @(
+        '--pid',"$($app.Id)",'find-window','--name',('"' + $name + '"'),'--timeout','8'
+    )
+    # Cover the delayed profile placement before testing changes sent over the pipe.
+    Start-Sleep -Milliseconds 600
+    if (![TabFixtureWindows]::IsIconic($localWindow)) { throw 'A delayed launch restored the window before the rename request' }
+    $named = Control $rename
+    if (!$waiter.WaitForExit(12000)) { throw 'find-window did not return after the rename' }
+    $waiter.WaitForExit()
+    $matchReply = Get-Content -Raw -Encoding UTF8 $matchPath | ConvertFrom-Json
+    if (!$matchReply.ok -or $matchReply.result.window_id -ne $local.window_id -or
+        !$matchReply.result.minimized -or $matchReply.result.active) {
+        throw "Unexpected window match $(Get-Content -Raw $matchPath)"
+    }
+    if (!$named.changed -or $named.name -cne $name -or $named.window_id -ne $local.window_id -or
+        (Control $rename).changed) { throw 'The background window rename was not exact and idempotent' }
+    $listing = (Control @('list-windows')).windows | Where-Object name -ceq $name
+    if (!$listing.minimized -or $listing.active -or $listing.window_id -ne $local.window_id -or
+        $listing.active_tab_title -cne $beforeName.active_tab_title) {
+        throw "Unexpected change to minimized PowerShell. Before $($beforeName | ConvertTo-Json -Compress) after $($listing | ConvertTo-Json -Compress)"
+    }
+    $null = Wait-Until 'the renamed native caption includes the existing active tab' {
+        [TabFixtureWindows]::Title($localWindow).Contains($name)
+    }
+    $reset = Control @('rename-window','--window',('@' + $name),'--reset')
+    if (!$reset.changed -or $null -ne $reset.name -or ![TabFixtureWindows]::IsIconic($localWindow)) {
+        throw 'Resetting a name should leave the target minimized'
+    }
+    Expect-Focus $origin $ssh.id 'Naming a background window keeps keyboard focus in the source'
+    $missing = & $Cli --pid $app.Id find-window --name $name | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $missing.error -notlike '*no window named*') {
+        throw 'find-window should forget a cleared name immediately'
+    }
 
-    $remote = Control @('open','--profile','window-ssh','--new-window','--cols','88','--rows','27')
+    $consoleName = 'Build ' + [char]0x0394
+    $remote = Control @('open','--profile','window-ssh','--new-window','--window-name',$consoleName,'--cols','88','--rows','27')
+    Assert-WindowNameAtLaunch $remote.window_id $consoleName
+    $null = Control @('rename-window','--window',$localId,'--name',$consoleName)
+    $duplicate = & $Cli --pid $app.Id find-window --name $consoleName --timeout 3 | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $duplicate.error -notlike '*multiple windows*') {
+        throw 'find-window should reject duplicate names even with a timeout'
+    }
+    $ambiguous = & $Cli --pid $app.Id rename-window --window ('@' + $consoleName) --reset | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $ambiguous.error -notlike '*multiple windows*' -or
+        @((Control @('list-windows')).windows | Where-Object name -ceq $consoleName).Count -ne 2) {
+        throw 'An ambiguous name must never dispatch a rename'
+    }
+    $null = Control @('rename-window','--window',$localId,'--reset')
+    $resolved = Control @('find-window','--name',$consoleName)
+    if ($resolved.window_id -ne $remote.window_id -or $resolved.name -cne $consoleName) {
+        throw 'find-window should resolve the unique SSH window after clearing the duplicate'
+    }
     $remoteWindow = Wait-Until 'a third same-process HWND for SSH' {
         [TabFixtureWindows]::OwnedBy($app.Id) | Where-Object { $_ -notin @($origin,$localWindow) }
+    }
+    $null = Wait-Until 'the new SSH window title includes the requested name' {
+        [TabFixtureWindows]::Title($remoteWindow).Contains($consoleName)
     }
     if ($remote.window_id -in @($ssh.window_id,$local.window_id) -or
         !$remote.active -or $remote.cols -ne 88 -or $remote.rows -ne 27) {
@@ -1699,6 +1965,9 @@ function Test-ControlProfileWindows {
         $windows = @((Control @('list-windows')).windows)
         $windows.Count -eq 1 -and $windows[0].window_id -eq $remote.window_id
     }
+    $failed = & $Cli --pid $app.Id rename-window --window $localId --name Stale | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $failed.ok -or $failed.error -notlike "*unknown window $localId*" -or
+        (Control @('list-windows')).windows.name -eq 'Stale') { throw 'A closed window ID changed a different window' }
     Close-FixtureWindow $remoteWindow
 }
 
@@ -1925,6 +2194,9 @@ function Test-ControlWorkspace {
         (Control @('list')).sessions | Where-Object label -eq 'Destination PowerShell'
     }
     $targetId = $initialChild.window_id
+    # The interactive picker registers the child before handing it focus.
+    # Finish that launch before setting the baseline for focus-neutral CLI reads.
+    Expect-Focus $child $initialChild.id 'The interactive profile launch activates the destination window'
     Expect-Focus $origin $ssh.id 'The source SSH pane is foreground before workspace restore' -PrepareWindow
 
     $catalog = @((Control @('list-workspaces')).workspaces)
@@ -1971,7 +2243,8 @@ function Test-ControlWorkspace {
         throw 'The failed restore appended a partial layout'
     }
 
-    $restored = Control @('open-workspace','--window',"$targetId",'--name','two-windows')
+    $null = Control @('rename-window','--window',"$targetId",'--name','Workspace target')
+    $restored = Control @('open-workspace','--window','@Workspace target','--name','two-windows')
     $remote = $restored.tabs[0].panes[0]
     $local = $restored.tabs[0].panes[1]
     if ($restored.name -cne 'two-windows' -or $restored.window_id -ne $targetId -or $restored.active -or
@@ -2035,7 +2308,8 @@ function Test-ControlWorkspaceWindow {
         throw 'An invalid workspace added a window or panes'
     }
 
-    $restored = Control @('open-workspace','--new-window','--name','two-windows')
+    $restored = Control @('open-workspace','--new-window','--name','two-windows','--window-name','Fleet review')
+    Assert-WindowNameAtLaunch $restored.window_id 'Fleet review'
     $id = $restored.window_id
     $remote = $restored.tabs[0].panes[0]
     $shell = $restored.tabs[0].panes[1]
@@ -2126,7 +2400,7 @@ function Test-RepairWorkspace {
         throw 'Repair changed the saved layout or opened sessions'
     }
 
-    Invoke-WorkspaceButton $origin 'Open workspace broken-copy in new window'
+    Open-FixtureWorkspaceWindow $origin 'broken-copy'
     $child = Wait-DetachedWindow $origin
     $opened = @(Wait-Until 'the repaired layout opens both tabs and all three panes' {
         $new = @((Control @('list')).sessions | Where-Object window_id -ne $ssh.window_id)
@@ -2206,7 +2480,7 @@ function Test-CopySavedWorkspace {
         throw 'Saving a workspace copy opened panes or changed the original window registration'
     }
 
-    Invoke-WorkspaceButton $origin "Open workspace $copyName in new window"
+    Open-FixtureWorkspaceWindow $origin $copyName
     $copied = Wait-DetachedWindow $origin
     $panes = @(Wait-Until 'all panes of the duplicate are open' {
         $new = @((Control @('list')).sessions | Where-Object window_id -ne $ssh.window_id)
@@ -2642,7 +2916,8 @@ try {
         return
     }
     Write-Output "Moving split from source $origin"
-    if ($FirstClose -in 'Search','WindowName','WindowSearch') {
+    $openedThroughControl = $FirstClose -in 'Search','WindowName','WindowSearch'
+    if ($openedThroughControl) {
         $null = Control @('move-tab','--pane',"$($ssh.id)",'--new-window')
     } elseif ($FirstClose -eq 'Context') {
         $window = $origin
@@ -2660,7 +2935,7 @@ try {
     if ($sourceAfter.window_id -ne $anchor.window_id -or $sourceAfter.tab_id -ne $anchor.tab_id) {
         throw 'The source tab identity changed'
     }
-    Expect-Focus $destination $ssh.id 'Destination initially keeps the SSH pane focused' -PrepareWindow
+    Expect-Focus $destination $ssh.id 'Destination initially keeps the SSH pane focused' -PrepareWindow:$openedThroughControl
     Type-In $destination 'ssh-probe/'
     Expect-Text $ssh.id 'ssh-probe/'
     $window = $destination
@@ -2758,6 +3033,12 @@ try {
         Open-WindowTextSearch $origin $anchor.id $ssh.id $newOwner
         Expect-Focus $origin $anchor.id 'Previewing a remote match leaves the source pane focused'
         $window = $origin
+        Press-Key 0x76 # F7 limits the same query to This window.
+        $null = Wait-Until 'window scope excludes the minimized sibling SSH history' {
+            $rows = @(Get-PickerRows)
+            $rows.Count -eq 1 -and $rows[0] -like "Pane $($anchor.id) *local fleet needle*"
+        }
+        Expect-Focus $origin $anchor.id 'Changing search scope leaves the source pane focused'
         Press-Key 27
         $null = Wait-Until 'Escape closes the cross-window text search' { !(Find-Here $origin 'Find in all panes') }
         Expect-Focus $origin $anchor.id 'Escape keeps the original pane'
@@ -2766,6 +3047,16 @@ try {
 
         Open-WindowTextSearch $origin $anchor.id $ssh.id $newOwner
         Press-Key 40
+        Send-Line $anchor.id 'Write-Output ("updated fleet" + " needle")'
+        Expect-Text $anchor.id 'updated fleet needle'
+        Press-Key 0x74 # F5, then repeat before the debounced search completes.
+        Press-Key 0x74
+        $null = Wait-Until 'refresh includes later local output alongside the selected sibling' {
+            $rows = @(Get-PickerRows)
+            $rows.Count -eq 2 -and $rows[0] -like "Pane $($anchor.id) *2 matches*" -and
+                $rows[1] -like "Pane $($ssh.id) *old fleet needle*"
+        }
+        if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Refresh activated the sibling' }
         Press-Key 13
         Expect-Focus $destination $ssh.id 'Reveal restores the other window and selects the SSH pane'
         $window = $destination
@@ -2789,7 +3080,7 @@ try {
             }
         }
 
-        Open-WindowTextSearch $origin $anchor.id $ssh.id $newOwner
+        Open-WindowTextSearch $origin $anchor.id $ssh.id $newOwner -LocalHits 2
         Close-FixtureWindow $destination
         $null = Wait-Until 'the matched sibling window closes' { [TabFixtureWindows]::OwnedBy($app.Id) -notcontains $destination }
         $window = $origin
@@ -2809,6 +3100,21 @@ try {
         Open-CrossWindowPaneSearch $origin $sshQuery "Window $newOwner"
         Wait-RemotePreview $origin 'preview-before' $newOwner
         $window = $origin
+        $target = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'window-ssh'
+        $address = "$($target.user)@$($target.host):$($target.port)"
+        $copy = 'Copy selected pane address'
+        $button = [System.Windows.Automation.ControlType]::Button
+        Invoke-Button (Wait-Until 'copy the address of an SSH pane in a minimized window' {
+            $entry = Find-Here $origin $copy $button
+            if ($entry -and $entry.Current.IsEnabled) { $entry }
+        })
+        $null = Wait-Until 'copy keeps the original query and keyboard focus' {
+            $field = Find-Here $origin 'Find pane' ([System.Windows.Automation.ControlType]::Edit)
+            $field -and $field.Current.HasKeyboardFocus -and
+                $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $sshQuery -and
+                (Read-ClipboardFixture) -ceq $address
+        }
+        if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Copy restored the target window' }
         Press-Key 0x70 # F1 shows syntax help alongside the pane preview.
         $null = Wait-Until 'Open pane search shows syntax without dropping its result' {
             (Find-Here $origin 'Pane search syntax') -and @(Get-PickerRows).Count -eq 1
@@ -2819,6 +3125,99 @@ try {
         Expect-Focus $origin $anchor.id 'Preview leaves focus on the original PowerShell pane'
         $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','-live/')
         Wait-RemotePreview $origin 'preview-before-live/' $newOwner
+        Invoke-Button (Wait-Until 'compare with the minimized SSH window' {
+            $entry = Find-Here $origin 'Compare selected pane with active pane' $button
+            if ($entry -and $entry.Current.IsEnabled) { $entry }
+        })
+        $null = Wait-Until 'the sibling preview appears in the original window comparison' {
+            $item = Find-Here $origin 'Text differences'
+            $item -and $item.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains('preview-before-live/')
+        }
+        $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','refresh/')
+        Expect-Text $ssh.id 'preview-before-live/refresh/'
+        Invoke-Button (Wait-Until 'refresh without restoring the sibling window' {
+            $entry = Find-Here $origin 'Refresh both panes' $button
+            if ($entry -and $entry.Current.IsEnabled) { $entry }
+        })
+        $null = Wait-Until 'the sibling comparison now includes newer output' {
+            $item = Find-Here $origin 'Text differences'
+            $item -and $item.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains('preview-before-live/refresh/')
+        }
+        if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Comparing restored the target window' }
+        if ((Read-ClipboardFixture) -cne $address) { throw 'Comparing changed the copied address' }
+        Invoke-Button (Wait-Until 'close the pane comparison' { Find-Here $origin 'Close comparison' $button })
+        $null = Wait-Until 'return from the pane comparison' { !(Find-Here $origin 'Close comparison') }
+        Expect-Focus $origin $anchor.id 'Comparing kept focus on the source PowerShell pane'
+        Open-CrossWindowPaneSearch $origin $sshQuery "Window $newOwner" -AfterDialog
+        $filter = (Wait-PickerEditor 'Find pane' 'progress search in sibling window').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $filter.SetValue("is:paused Window $newOwner")
+        $null = Wait-Until 'no progress yet in the minimized sibling' {
+            @(Get-PickerRows).Count -eq 0 -and (Find-Here $origin 'No matching panes')
+        }
+        $report = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$([char]27)]9;4;4;17$([char]7)"))
+        $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','--base64',$report)
+        $null = Wait-Until 'the sibling progress report reaches the original window' {
+            $rows = @(Get-PickerRows)
+            $rows.Count -eq 1 -and $rows[0].Contains('Paused 17%') -and $rows[0].Contains("Window $newOwner")
+        }
+        $clear = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$([char]27)]9;4;0$([char]7)"))
+        $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','--base64',$clear)
+        $null = Wait-Until 'the sibling clearing its progress removes the match' {
+            @(Get-PickerRows).Count -eq 0 -and (Find-Here $origin 'No matching panes')
+        }
+        $filter.SetValue("is:unread Window $newOwner")
+        $null = Wait-Until 'no unread pane before a notice arrives' {
+            @(Get-PickerRows).Count -eq 0 -and (Find-Here $origin 'No matching panes')
+        }
+        foreach ($n in 1,2) {
+            $notice = "$([char]27)]99;i=test$n;Ping$([char]27)\"
+            $encoded = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($notice))
+            $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','--base64',$encoded)
+            $null = Wait-Until "live unread count reaches $n in the background window" {
+                $hits = @(Get-PickerRows)
+                $hits.Count -eq 1 -and $hits[0].Contains("$n unread alert") -and $hits[0].Contains("Window $newOwner")
+            }
+            $peer = (Control @('list-windows')).windows | Where-Object window_id -eq $newOwner
+            if ($peer.unread_alerts -ne $n) { throw "Window $newOwner should report $n unread alerts" }
+            $alerts = (Control @('list-alerts','--window',"$newOwner",'--pane',"$($ssh.id)",'--unread','--include-text')).alerts
+            if ($alerts.Count -ne $n -or $alerts[0].message -cne 'Ping') {
+                throw 'The unread alert listing disagrees with the minimized window'
+            }
+            if ($n -eq 1) {
+                $firstArrival = $alerts[0].arrival_id
+                $alertPath = Join-Path $State 'next-alert.json'
+                $arrivalWait = Start-Process -FilePath $Cli -WindowStyle Hidden -PassThru -RedirectStandardOutput $alertPath -ArgumentList @(
+                    '--pid',"$($app.Id)",'list-alerts','--window',"$newOwner",'--unread',
+                    '--filter','"type:notification Ping"','--after-arrival',"$firstArrival",'--timeout','10'
+                )
+                # The command pipe remains usable while the other client waits.
+                $snapshot = Control @('list-alerts','--window',"$newOwner",'--unread')
+                if ($snapshot.alerts.Count -ne 1 -or $arrivalWait.HasExited) {
+                    throw 'The alert wait should stay pending through an unrelated snapshot'
+                }
+            }
+        }
+        if (!$arrivalWait.WaitForExit(12000)) { throw 'Waiting for the newer SSH notification did not finish' }
+        $arrivalWait.WaitForExit()
+        $waited = Get-Content -Raw -Encoding UTF8 $alertPath | ConvertFrom-Json
+        if (!$waited.ok -or $waited.result.window_id -ne $newOwner -or $waited.result.alerts.Count -ne 1 -or
+            $waited.result.alerts[0].arrival_id -ne $alerts[0].arrival_id) {
+            throw "Unexpected background alert result $(Get-Content -Raw $alertPath)"
+        }
+        $next = (Control @('list-alerts','--window',"$newOwner",'--unread','--filter','type:notification Ping','--after-arrival',"$firstArrival")).alerts
+        if ($next.Count -ne 1 -or $next[0].arrival_id -ne $alerts[0].arrival_id) {
+            throw 'Expected only the newer of two identical notifications in the minimized window'
+        }
+        $ack = Control @('mark-alerts-read','--window',"$newOwner",'--arrival',"$firstArrival")
+        if ($ack.marked -ne 1) { throw 'Failed to acknowledge the first background alert' }
+        $null = Wait-Until 'the sibling search still shows the later notice' {
+            $hits = @(Get-PickerRows)
+            $hits.Count -eq 1 -and $hits[0].Contains('1 unread alert') -and $hits[0].Contains("Window $newOwner")
+        }
+        $unread = (Control @('list-alerts','--window',"$newOwner",'--unread')).alerts
+        if ($unread.Count -ne 1 -or $unread[0].arrival_id -ne $alerts[0].arrival_id) {
+            throw 'Acknowledging an old snapshot changed the new notice'
+        }
         $current = Control @('get-text','--pane',"$($ssh.id)")
         if ($current.cols -ne $grid.cols -or $current.rows -ne $grid.rows -or
             ![TabFixtureWindows]::IsIconic($destination)) { throw 'Preview changed the hidden pane or its window' }
@@ -2828,7 +3227,11 @@ try {
         $newLine = [Convert]::ToBase64String([byte[]]@(13,10))
         $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','--base64',$newLine)
 
-        Open-CrossWindowPaneSearch $origin ('Window {0} MvdPSh ^pane\ 2$ !window-ssh' -f $newOwner) 'Tab 1 / pane 2'
+        Open-CrossWindowPaneSearch $origin ('Window {0} Tab 1 Pane 2 MvdPSh !window-ssh' -f $newOwner) 'Tab 1 / pane 2'
+        $null = Wait-Until 'PowerShell has no SSH address to copy' {
+            $entry = Find-Here $origin $copy $button
+            $entry -and !$entry.Current.IsEnabled
+        }
         Press-Key 13
         Expect-Focus $destination $moved.id 'Enter restores the other window and selects the exact split pane'
         if ((Shell-State $moved.id 'afterPaneSearch' $destination) -ne $localIdentity) {
@@ -2871,13 +3274,53 @@ try {
         Use-Window $origin
         $null = [TabFixtureWindows]::ShowWindowAsync($destination, 7)
         $null = Wait-Until 'inactive destination window minimizes' { [TabFixtureWindows]::IsIconic($destination) }
-        $result = "Window ${newOwner}${separator}Production Fleet    Destination PowerShell"
+        $restoredResult = "Window ${newOwner}${separator}Production Fleet    Destination PowerShell"
+        $result = "Window ${newOwner}${separator}Production Fleet    Minimized${separator}Destination PowerShell"
         Open-WindowSearch $origin '^production\ fleet$ DstPS !cockpit' $result
         $window = $origin
         Press-Key 0x70 # F1 shows syntax help once Find window is open.
         $null = Wait-Until 'window search help keeps the filtered result visible' {
             (Find-Here $origin 'Window search syntax') -and (Find-Here $origin $result)
         }
+        $tabLabel = "Window $newOwner$($separator)Production Fleet$($separator)Tab"
+        $cockpitResult = "Cockpit tools    $tabLabel 1"
+        $foregroundResult = "Destination PowerShell    $tabLabel 2"
+        $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+        Press-Key 0x73 # F4 on the minimized window
+        $null = Wait-PickerEditor 'Search tabs' 'F4 on a minimized window'
+        $null = Wait-Until 'both tabs from the selected window appear' {
+            (Find-Here $origin $cockpitResult) -and (Find-Here $origin $foregroundResult)
+        }
+        Press-Key 0x73
+        $null = Wait-PickerEditor 'Find pane' 'F4 on the active tab'
+        $null = Wait-Until 'the second tab was selected initially' {
+            $rows = @(Get-PickerRows)
+            $rows.Count -eq 1 -and $rows[0].Contains('Tab 2 / pane 1')
+        }
+        Press-Key 27
+        $field = Wait-PickerEditor 'Search tabs' 'back from the active tab preview'
+        $field.GetCurrentPattern($valuePattern).SetValue('^source')
+        $null = Wait-Until 'the source window is outside this search' { Find-Here $origin 'No matching tabs' }
+        $field.GetCurrentPattern($valuePattern).SetValue('ckpttls')
+        $null = Wait-Until 'the scoped search finds the SSH split' { Find-Here $origin $cockpitResult }
+        Press-Key 0x73
+        $null = Wait-PickerEditor 'Find pane' 'F4 on the background tab'
+        $null = Wait-Until 'the background SSH and PowerShell splits are available' {
+            $rows = @(Get-PickerRows)
+            $rows.Count -eq 2 -and $rows[0].Contains('Tab 1 / pane 1') -and $rows[1].Contains('Tab 1 / pane 2')
+        }
+        Press-Key 27
+        $field = Wait-PickerEditor 'Search tabs' 'back from the background split'
+        $null = Wait-Until 'the tab filter survives the pane preview' {
+            $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'ckpttls' -and (Find-Here $origin $cockpitResult)
+        }
+        Invoke-Button (Wait-Until 'the back arrow for the window results' { Find-Here $origin 'Back to window search' })
+        $field = Wait-PickerEditor 'Search windows' 'return to the window results'
+        $null = Wait-Until 'the window query, help and result are restored together' {
+            $field.GetCurrentPattern($valuePattern).Current.Value -ceq '^production\ fleet$ DstPS !cockpit' -and
+                (Find-Here $origin 'Window search syntax') -and (Find-Here $origin $result)
+        }
+        if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Previewing nested results restored the destination' }
         Press-Key 0x70
         $null = Wait-Until 'F1 closes the window search guide' { !(Find-Here $origin 'Window search syntax') }
         Press-Key 27
@@ -2885,7 +3328,33 @@ try {
         Expect-Focus $origin $anchor.id 'Escape leaves the original window active'
         if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Escape restored the destination window' }
 
-        Open-WindowSearch $origin ("Window {0} 'powershell' !source" -f $newOwner) $result
+        Open-WindowSearch $origin ("Window {0} ^minimized$ 'powershell' !source" -f $newOwner) $result
+        $search = Wait-PickerEditor 'Search windows' 'switch to a background title'
+        $backgroundQuery = "Window $newOwner minimized Tab 1 ckpttls is:split"
+        $backgroundMatch = "Window ${newOwner}${separator}Production Fleet    Minimized${separator}Tab 1${separator}Split${separator}Cockpit tools${separator}Active${separator}Destination PowerShell"
+        $search.GetCurrentPattern($valuePattern).SetValue($backgroundQuery)
+        $null = Wait-Until 'a background title and split match in the minimized window' {
+            Find-Here $origin $backgroundMatch
+        }
+        Press-Key 0x73
+        $null = Wait-PickerEditor 'Search tabs' 'browse a window by its hidden tab'
+        $null = Wait-Until 'both tabs stay available after matching a background tab' {
+            (Find-Here $origin $cockpitResult) -and (Find-Here $origin $foregroundResult)
+        }
+        Press-Key 0x73
+        $null = Wait-PickerEditor 'Find pane' 'the matching background tab is selected'
+        $null = Wait-Until 'preview opens directly on the matching split' {
+            $hits = @(Get-PickerRows)
+            $hits.Count -eq 2 -and $hits[0].Contains('Tab 1 / pane 1') -and $hits[1].Contains('Tab 1 / pane 2')
+        }
+        Press-Key 27
+        $null = Wait-PickerEditor 'Search tabs' 'return from the matched pane preview'
+        Press-Key 27
+        $search = Wait-PickerEditor 'Search windows' 'return from the matched tab preview'
+        $null = Wait-Until 'the background query survives both previews without activating the window' {
+            $search.GetCurrentPattern($valuePattern).Current.Value -ceq $backgroundQuery -and
+            (Find-Here $origin $backgroundMatch) -and [TabFixtureWindows]::IsIconic($destination)
+        }
         Press-Key 13
         Expect-Focus $destination $helper.id 'Find window restores the last active PowerShell tab'
         if ([TabFixtureWindows]::IsIconic($destination)) { throw 'The destination did not restore' }
@@ -2895,12 +3364,40 @@ try {
             throw 'Window activation switched to or changed the background SSH tab'
         }
 
-        Open-WindowSearch $origin ('Window {0} ^production\ fleet$' -f $newOwner) $result
+        Use-Window $origin
+        $null = [TabFixtureWindows]::ShowWindowAsync($destination, 7)
+        $null = Wait-Until 'minimize again for the direct tab jump' { [TabFixtureWindows]::IsIconic($destination) }
+        Open-WindowSearch $origin $backgroundQuery $backgroundMatch
+        Invoke-Button (Wait-Until 'jump straight to the hidden SSH tab from window search' {
+            Find-Here $origin 'Focus matching tab'
+        })
+        Expect-Focus $destination $ssh.id 'The direct action restored the remembered split on the matched tab'
+        $resumed = (Control @('list')).sessions | Where-Object id -eq $ssh.id
+        if ($resumed.tab_id -ne $background.tab_id -or $resumed.connection_generation -ne $background.connection_generation) {
+            throw 'Direct navigation replaced the SSH session'
+        }
+        $localResult = "Window ${newOwner}${separator}Production Fleet    Tab 2${separator}Destination PowerShell${separator}Active${separator}Cockpit tools${separator}Current"
+        Open-WindowSearch $destination 'Tab 2 ^destination' $localResult
+        Invoke-Button (Wait-Until 'jump to the matching local PowerShell tab' {
+            Find-Here $destination 'Focus matching tab'
+        })
+        Expect-Focus $destination $helper.id 'The same-window jump selected the existing PowerShell tab'
+
+        Open-WindowSearch $origin ('Window {0} ^production\ fleet$ !minimized' -f $newOwner) $restoredResult
+        if (Find-Here $origin 'Focus matching tab') { throw 'A window-only match offered a tab jump' }
         $null = Control @('close-pane','--pane',"$($helper.id)")
         $null = Wait-Until 'the open window picker shows the new active tab' {
             Find-Here $origin "Window ${newOwner}${separator}Production Fleet    Cockpit tools"
         }
+        $window = $origin
+        Invoke-Button (Wait-Until 'the window count updates to one tab' {
+            Find-Here $origin "Find 1 tab in Window $newOwner$($separator)Production Fleet    Cockpit tools"
+        })
+        $null = Wait-PickerEditor 'Search tabs' 'clicking the window tab count'
+        $null = Wait-Until 'the edited window contains the remaining split' { Find-Here $origin $cockpitResult }
         Close-FixtureWindow $destination
+        $null = Wait-Until 'a closed window leaves no scoped tabs' { Find-Here $origin 'No matching tabs' }
+        Press-Key 27
         $null = Wait-Until 'closed windows disappear from the existing picker' {
             Find-Here $origin 'No matching windows'
         }
@@ -2956,6 +3453,12 @@ try {
             $entry = Find-Here $destination 'Window name'
             if ($entry -and $entry.GetCurrentPattern($valuePattern).Current.Value -ceq $name) { $entry }
         }
+        $field.GetCurrentPattern($valuePattern).SetValue('In progress')
+        $blocked = & $Cli --pid $app.Id rename-window --window "$newOwner" --name Conflict | ConvertFrom-Json
+        if ($LASTEXITCODE -eq 0 -or $blocked.ok -or $blocked.error -notlike '*window name edit*' -or
+            (Find-Here $destination 'Window name').GetCurrentPattern($valuePattern).Current.Value -cne 'In progress') {
+            throw 'The pipe replaced the in-progress window name edit'
+        }
         Invoke-Button (Wait-Until 'Use default window name' { Find-Here $destination 'Use default' })
         $null = Wait-Until 'native title returns to the active tab title' {
             [TabFixtureWindows]::Title($destination) -ceq $defaultTitle
@@ -2968,6 +3471,23 @@ try {
         $last = $origin
     } elseif ($FirstClose -eq 'Search') {
         $join = [char]0x00b7
+        $window = $origin
+        $peer = (Control @('list')).sessions | Where-Object id -eq $ssh.id
+        $targetTab = @('--window',"$newOwner",'--tab',"$($peer.tab_id)")
+        $null = Control (@('pin-tab') + $targetTab + @('--on'))
+        $null = Control (@('set-tab-color') + $targetTab + @('--color','blue'))
+        $colored = "Cockpit tools    Window $newOwner $join Tab 1 $join Pinned $join Split $join Blue"
+        Open-TabSearch $origin "Window $newOwner is:pinned is:split color:blue cockpit" $colored
+        $null = Control (@('set-tab-color') + $targetTab + @('--color','none'))
+        $null = Wait-Until 'changing a color in a minimized sibling refreshes the open picker' {
+            (Find-Here $origin 'No matching tabs') -and !(Find-Here $origin $colored)
+        }
+        $null = Control (@('set-tab-color') + $targetTab + @('--reset'))
+        $null = Control (@('pin-tab') + $targetTab + @('--off'))
+        Press-Key 27
+        $null = Wait-Until 'close the filtered tab search' { !(Find-Here $origin 'Search tabs') }
+        Expect-Focus $origin $anchor.id 'Inspecting the pinned split leaves the source selected'
+        if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Tab filters restored the destination' }
         $splitQuery = 'Window {0} ^cockpit CkptTls ^tab\ 1$ !powershell' -f $newOwner
         $splitResult = "Cockpit tools    Window $newOwner $join Tab 1"
         Open-TabSearch $origin $splitQuery $splitResult
@@ -2976,6 +3496,24 @@ try {
         $null = Wait-Until 'tab search help keeps the filtered match visible' {
             (Find-Here $origin 'Tab search syntax') -and (Find-Here $origin $splitResult)
         }
+        Press-Key 0x73 # F4 browses the tab without switching windows
+        $field = Wait-PickerEditor 'Find pane' 'F4 on the selected tab'
+        $null = Wait-Until 'only the two splits in the selected tab' {
+            $rows = @(Get-PickerRows)
+            $rows.Count -eq 2 -and $rows[0].Contains("Window $newOwner") -and
+                $rows[0].Contains('Tab 1 / pane 1') -and $rows[1].Contains('Tab 1 / pane 2')
+        }
+        $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Destination')
+        $null = Wait-Until 'a sibling tab is excluded even when its profile matches' {
+            Find-Here $origin 'No matching panes in this tab. Press Escape to return.'
+        }
+        Press-Key 27
+        $field = Wait-PickerEditor 'Search tabs' 'return to the tab query'
+        $null = Wait-Until 'Escape restores the tab query, result and help' {
+            $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $splitQuery -and
+                (Find-Here $origin 'Tab search syntax') -and (Find-Here $origin $splitResult)
+        }
+        if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Browsing panes restored the minimized tab' }
         Press-Key 0x70
         $null = Wait-Until 'F1 closes the tab search guide' { !(Find-Here $origin 'Tab search syntax') }
         Press-Key 27
@@ -2983,9 +3521,29 @@ try {
         Expect-Focus $origin $anchor.id 'Escape leaves the source tab and window focused'
         if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Escape restored the destination' }
 
-        Open-TabSearch $origin $splitQuery $splitResult
+        $target = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'window-ssh'
+        $address = "$($target.user)@$($target.host):$($target.port)"
+        $report = [Text.Encoding]::UTF8.GetBytes("$([char]27)]7;file:///srv/Window%20Search$([char]7)folder-ready/")
+        $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','--base64',[Convert]::ToBase64String($report))
+        Expect-Text $ssh.id 'folder-ready/'
+        $byHost = "Cockpit tools $join window-ssh $join $address    Window $newOwner $join Tab 1"
+        Open-TabSearch $origin "Window $newOwner window-ssh $address" $byHost
+        Press-Key 27
+        $null = Wait-Until 'connection-only lookup closes without a folder in the label' { !(Find-Here $origin 'Search tabs') }
+        $byFolder = "Cockpit tools $join window-ssh $join $address $join /srv/Window Search    Window $newOwner $join Tab 1"
+        Open-TabSearch $origin "Window $newOwner $address ^/srv/ Search$" $byFolder
+        Invoke-Button (Wait-Until 'copy the SSH folder match from a minimized tab' {
+            $copy = Find-Here $origin 'Copy selected tab address'
+            if ($copy -and $copy.Current.IsEnabled) { $copy }
+        })
+        $null = Wait-Until 'the tab address is copied without leaving the filtered search' {
+            $field = Find-Here $origin 'Search tabs'
+            $field -and $field.Current.HasKeyboardFocus -and
+                (Find-Here $origin $byFolder) -and (Read-ClipboardFixture) -ceq $address
+        }
+        if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Directory search restored the other window before Enter' }
         Press-Key 13
-        Expect-Focus $destination $ssh.id 'Enter restores the other HWND and selects its background split'
+        Expect-Focus $destination $ssh.id 'Enter restores the renamed background split by SSH address and directory'
         if ([TabFixtureWindows]::IsIconic($destination)) { throw 'Destination still minimized after search' }
         Type-In $destination 'searched-window/'
         Expect-Text $ssh.id 'searched-window/'
@@ -2995,6 +3553,77 @@ try {
         $window = $destination
         Press-Key 13
         Expect-Focus $origin $anchor.id 'Find tab also brings the original HWND forward'
+
+        $byShell = "Cockpit tools $join Moved PowerShell $join powershell.exe    Window $newOwner $join Tab 1"
+        Open-TabSearch $origin "Window $newOwner MvdPSh" $byShell
+        $window = $origin
+        $null = Wait-Until 'a local split match cannot copy the other SSH pane address' {
+            $copy = Find-Here $origin 'Copy selected tab address'
+            $copy -and !$copy.Current.IsEnabled
+        }
+        Invoke-Button (Wait-Until 'the split count opens the pane picker' {
+            Find-Here $origin "Find 2 panes in $byShell"
+        })
+        $null = Wait-PickerEditor 'Find pane' 'the split count'
+        $null = Wait-Until 'the matching local pane is selected while both splits remain available' {
+            $copy = Find-Here $origin 'Copy selected pane address'
+            @(Get-PickerRows).Count -eq 2 -and $copy -and !$copy.Current.IsEnabled
+        }
+        Press-Key 13
+        Expect-Focus $destination $moved.id 'Enter in the nested picker selects the exact pane'
+        if ((Shell-State $moved.id 'viaTabSearch' $destination) -ne $localIdentity) {
+            throw 'Browsing the split replaced the PowerShell process'
+        }
+
+        Open-TabSearch $origin "Window $newOwner cockpit" $splitResult
+        $window = $origin
+        Press-Key 0x73
+        $null = Wait-PickerEditor 'Find pane' 'the last used split for a title-only match'
+        $null = Wait-Until 'a title match remembers the PowerShell split' {
+            $copy = Find-Here $origin 'Copy selected pane address'
+            @(Get-PickerRows).Count -eq 2 -and $copy -and !$copy.Current.IsEnabled
+        }
+        Press-Key 27
+        $field = Wait-PickerEditor 'Search tabs' 'return to search by folder'
+        $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue("Window $newOwner $address ^/srv/ Search$")
+        $null = Wait-Until 'the SSH folder wins over the remembered pane' { Find-Here $origin $byFolder }
+        [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'unchanged')
+        Invoke-Button (Wait-Until 'both copy and direct focus are available for the other split' {
+            $copy = Find-Here $origin 'Copy selected tab address'
+            if ($copy -and $copy.Current.IsEnabled -and (Find-Here $origin 'Focus matching pane')) { $copy }
+        })
+        $null = Wait-Until 'the copy follows the query instead of the last focused local pane' {
+            (Read-ClipboardFixture) -ceq $address -and (Find-Here $origin 'Search tabs').Current.HasKeyboardFocus
+        }
+        Press-Key 0x73
+        $null = Wait-PickerEditor 'Find pane' 'the matching SSH folder'
+        $null = Wait-Until 'the SSH split is selected while both panes remain available' {
+            $copy = Find-Here $origin 'Copy selected pane address'
+            @(Get-PickerRows).Count -eq 2 -and $copy -and $copy.Current.IsEnabled
+        }
+        Press-Key 13
+        Expect-Focus $destination $ssh.id 'Enter selects the split that supplied the folder match'
+
+        # Plain Enter still restores the last focused pane even when the
+        # selected result was found through its other split.
+        Open-TabSearch $origin "Window $newOwner MvdPSh" $byShell
+        $window = $origin
+        $null = Wait-Until 'a nonfocused match offers a direct shortcut' { Find-Here $origin 'Focus matching pane' }
+        Press-Key 13
+        Expect-Focus $destination $ssh.id 'plain Enter preserves the last active SSH pane'
+        Open-TabSearch $origin "Window $newOwner MvdPSh" $byShell
+        Invoke-Button (Wait-Until 'focus the matching PowerShell pane directly' {
+            Find-Here $origin 'Focus matching pane'
+        })
+        Expect-Focus $destination $moved.id 'a direct match selects the original local split across windows'
+        if ((Shell-State $moved.id 'directSplit' $destination) -ne $localIdentity) {
+            throw 'Focusing a matched split replaced its shell'
+        }
+        Open-TabSearch $destination "$address ^/srv/ Search$" "Cockpit tools $join window-ssh $join $address $join /srv/Window Search    Tab 1 $join Current"
+        Invoke-Button (Wait-Until 'focus the matching SSH pane in the same window' {
+            Find-Here $destination 'Focus matching pane'
+        })
+        Expect-Focus $destination $ssh.id 'a direct folder match selects the local SSH split'
 
         $helperResult = "Destination PowerShell    Window $newOwner $join Tab 2"
         Open-TabSearch $origin "Window $newOwner destination" $helperResult
@@ -3008,7 +3637,15 @@ try {
         $null = Wait-Until 'the picker closes after the result disappears' { !(Find-Here $origin 'Search tabs') }
 
         Open-TabSearch $origin $splitQuery $splitResult
+        $window = $origin
+        Press-Key 0x73
+        $null = Wait-PickerEditor 'Find pane' 'the closing sibling'
         Close-FixtureWindow $destination
+        Invoke-Button (Wait-Until 'a closed sibling leaves the nested picker empty' {
+            if (Find-Here $origin 'No matching panes in this tab. Press Escape to return.') {
+                Find-Here $origin 'Back to tab search'
+            }
+        })
         $null = Wait-Until 'closed sibling tabs disappear from the open search' {
             Find-Here $origin 'No matching tabs'
         }

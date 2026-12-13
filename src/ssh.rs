@@ -25,10 +25,15 @@ pub use folder_share::{
 };
 pub use local_forward::{LocalForward, LocalForwardStatus};
 pub use negotiation::InitialSshAlgorithms;
-pub(crate) use sharing::{ConnectionOffer, LoginGate, NETWORK, ShareSlot, Sharing, TransportWatch};
+pub(crate) use sharing::{
+    ConnectionOffer, LoginGate, NETWORK, SessionOpener, ShareSlot, Sharing, TransportWatch,
+};
 pub use sharing::{ConnectionShare, SshTransport, VerifiedSshPeer, VerifiedSshRoute};
 pub(crate) use transport::{AttemptStopped, Handler, run_with_sharing};
-pub use transport::{Event, run, run_configured};
+pub use transport::{
+    Event, run, run_configured, test_connection, test_connection_route,
+    test_connection_with_progress,
+};
 pub use triage::capture_job::CaptureStop;
 pub use triage::capture_job::CaptureStop as SyscallCaptureStop;
 pub use triage::cpu_profile::launch::{CpuLaunchOptions, CpuLaunchPlan, CpuWorkloadOutcome};
@@ -61,6 +66,9 @@ pub use triage::syscall_capture::{
 pub use triage::{
     Delta as TriageDelta, Finding as TriageFinding, Plan as TriagePlan, Report as TriageReport,
     Resource as TriageResource, SampleStatus as TriageSampleStatus, Target as TriageTarget,
+    TriageBatch, TriageBatchComparison, TriageBatchComparisonRow, TriageBatchOutcome,
+    TriageBatchStatus, TriageBatchTarget, TriageFleetBudgetIssue, TriageFleetBudgetLimit,
+    TriageFleetBudgetReport, TriageFleetBudgetRow,
 };
 
 const SESSION_SETUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
@@ -79,6 +87,9 @@ pub enum ConnectionStep {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ConnectionProgress {
+    /// Local monotonic time at the transport, before UI delivery or coalescing.
+    #[serde(skip)]
+    pub started_at: std::time::Instant,
     pub step: ConnectionStep,
     pub host: String,
     pub port: u16,

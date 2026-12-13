@@ -184,11 +184,20 @@ impl Report {
     }
 
     fn write(&self, mut output: impl Write) -> io::Result<()> {
-        writeln!(output, "# SSH log comparison\n")?;
+        if is_docker_event_comparison(&self.model) {
+            writeln!(output, "# {DOCKER_EVENT_TITLE}\n")?;
+            writeln!(output, "{DOCKER_EVENT_RETENTION}\n")?;
+        } else {
+            writeln!(output, "# {TITLE}\n")?;
+        }
         writeln!(
             output,
             "Counts refer to captured entries after removing recognized leading timestamps. Time ranges use the Windows time zone.\n"
         )?;
+        let verdict = self.model.docker_peak_verdict();
+        if let Some(verdict) = &verdict {
+            writeln!(output, "- {}", docker_verdict_caption(verdict))?;
+        }
         if let Some(pattern) = self.model.grouping.as_deref() {
             writeln!(output, "- Grouping regex {}", literal(pattern))?;
             writeln!(output, "- Matching text replaced with `*` before counting")?;
@@ -232,17 +241,20 @@ impl Report {
             )?;
         }
         let [before, after] = self.sides;
+        let [before_role, after_role] = reversed_verdict_roles(verdict.as_ref(), before);
         write_capture(
             &mut output,
             "Before",
             &self.model.captures[before],
             &self.ranges[0],
+            before_role,
         )?;
         write_capture(
             &mut output,
             "After",
             &self.model.captures[after],
             &self.ranges[1],
+            after_role,
         )?;
         self.sections(|group, table| self.write_section(&mut output, group, table))?;
         output.flush()
@@ -262,7 +274,7 @@ impl Report {
             .visit(&TransferCancel::default(), |row| {
                 let [a, b] = self.sides;
                 let [before, after] = [row.occurrences.count[a], row.occurrences.count[b]];
-                let line = |side: usize| match row.occurrences.first[side] {
+                let line = |number: usize| match number {
                     0 => "—".into(),
                     n => n.to_string(),
                 };
@@ -279,11 +291,19 @@ impl Report {
                     output,
                     "Before {before} · After {after} · Change {} · First entry · Before line {} · After line {}",
                     signed_delta(before as u64, after as u64, |n| n.to_string()),
-                    line(a),
-                    line(b),
+                    line(row.occurrences.first[a]),
+                    line(row.occurrences.first[b]),
                 )?;
                 if let Some(timing) = row.occurrences.first_timing(self.sides) {
                     writeln!(output, "  {}", timing_caption(timing))?;
+                }
+                if before > 1 || after > 1 {
+                    writeln!(
+                        output,
+                        "  Last entry · Before line {} · After line {}",
+                        line(row.occurrences.last[a]),
+                        line(row.occurrences.last[b]),
+                    )?;
                 }
                 Ok(())
             })
@@ -296,12 +316,20 @@ fn write_capture(
     side: &str,
     capture: &Capture,
     range: &str,
+    original_role: Option<&str>,
 ) -> io::Result<()> {
     let header = &capture.header;
     writeln!(output, "\n## {side}\n")?;
+    if let Some(role) = original_role {
+        writeln!(output, "- Original verdict side · {role}")?;
+    }
     writeln!(output, "- File {}", literal(&capture.name()))?;
     writeln!(output, "- SSH endpoint {}", literal(&header.endpoint))?;
     writeln!(output, "- Source {}", literal(&header.source))?;
+    if let Some(sample) = &header.docker_sample {
+        writeln!(output, "- Recording {}", literal(&sample.recording_name))?;
+        writeln!(output, "- {}", docker_sample_caption(sample))?;
+    }
     if let Some(round) = &header.watch_round {
         writeln!(
             output,
@@ -331,7 +359,7 @@ fn write_capture(
         writeln!(output, "- {} lines over 64 KiB skipped", capture.skipped)?;
     }
     if header.shortened {
-        writeln!(output, "- Some live lines were shortened")?;
+        writeln!(output, "- {}", header.shortened_label())?;
     }
     Ok(())
 }

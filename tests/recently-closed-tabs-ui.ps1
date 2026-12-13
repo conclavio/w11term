@@ -124,6 +124,35 @@ try {
     Press-Key 0x72
     $null = Wait-PickerEditor 'Search closed tabs' 'empty history after both layouts reopened'
     $null = Wait-Until 'the history is exhausted' { Find-Element 'No recently closed tab layouts' }
+    Press-Key 27
+    $scratchPane = Wait-Until 'Scratch regains focus' {
+        Sessions | Where-Object { $_.tab_title -ceq 'Scratch' -and $_.active }
+    }
+    $null = Control @('close-pane','--pane',"$($scratchPane.id)")
+    $null = Control @('close-pane','--pane',"$neighbor")
+    Wait-Focus $newShell.id
+    Press-Key 0x72
+    $field = Wait-PickerEditor 'Search closed tabs' 'two new closures'
+    $field.GetCurrentPattern($value).SetValue('scratch')
+    Invoke-Button (Wait-Until 'remove only the filtered older layout' {
+        $item = Find-Element 'Remove from history' $button -Visible
+        if ($item -and $item.Current.IsEnabled -and (Find-Element $scratch $button) -and
+            !(Find-Element "Palette PowerShell    1 pane $dot Tab 2" $button)) { $item }
+    })
+    $field = Wait-PickerEditor 'Search closed tabs' 'focus returns to the same query'
+    $null = Wait-Until 'no matches after removal' {
+        (Find-Element 'No matching closed tabs') -and !(Find-Element 'Remove from history' $button)
+    }
+    if ($field.GetCurrentPattern($value).Current.Value -cne 'scratch') { throw 'Removal changed the query' }
+    $field.GetCurrentPattern($value).SetValue('')
+    $null = Wait-Until 'newer closure remains available' {
+        (Find-Element "Palette PowerShell    1 pane $dot Tab 2" $button) -and !(Find-Element $scratch $button)
+    }
+    Press-Key 27
+    Wait-Focus $newShell.id
+    if (@((Sessions)).Count -ne 2 -or !(Sessions | Where-Object id -eq $newSsh.id)) {
+        throw 'Removing a closed tab affected the surviving layout'
+    }
 } finally {
     Close-FixtureApp $app
 }

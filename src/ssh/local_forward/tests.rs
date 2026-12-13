@@ -64,6 +64,7 @@ async fn peer() -> Result<(ConnectionShare, mpsc::UnboundedReceiver<Offer>)> {
         None,
         &mut Default::default(),
         None,
+        &mut Default::default(),
     )
     .await?;
     Ok((

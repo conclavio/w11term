@@ -130,6 +130,11 @@ for ($launch = 1; $launch -le 2; $launch++) {
             Click "Move $sshName down" $button
             Wait-SettingsOrder $localName $sshName
             Select-StartupProfile $localLabel
+            Set-ProfileFilter 'is:startup type:local'
+            $null = Wait-Until 'the startup profile is searchable as soon as it changes' {
+                (Find-Element "Edit local profile $localName" $button) -and !(Find-Element "Edit profile $sshName" $button)
+            }
+            Set-ProfileFilter ''
         } else {
             $startup = Active-Pane $localName
             $null = Control @('wait-for-text','--pane',"$startup",'--timeout','15','PS ')
@@ -151,6 +156,12 @@ for ($launch = 1; $launch -le 2; $launch++) {
             $null = Wait-Until 'SSH pin survives restart' {
                 Find-Element "Unpin $sshName from New Tab" $button
             }
+            Set-ProfileFilter 'is:pinned type:ssh'
+            $null = Wait-Until 'the saved SSH pin matches after a restart' {
+                (Find-Element "Unpin $sshName from New Tab" $button) -and !(Find-Element "Edit local profile $localName" $button)
+            }
+            Set-ProfileFilter ''
+            Wait-SettingsOrder $localName $sshName
             Invoke-Button (Get-NativeMenuAction 'New tab' $localLabel -Submenu 'Other profiles')
             $other = Active-Pane $localName
             if ($other -eq $startup) { throw 'The Other profiles menu did not start a new local shell' }

@@ -97,6 +97,28 @@ impl Capture {
             Some(_) => "w11term SSH log matches",
             None => MAGIC,
         };
+        self.write_header(&mut output, title)?;
+        if let Some(search) = search {
+            return search.write(output, snapshot, *timestamps);
+        }
+        writeln!(output)?;
+        match &snapshot.lines {
+            Lines::InMemory(lines) => {
+                for line in lines.iter() {
+                    writeln!(output, "{}", timestamps.for_line(line))?;
+                }
+            }
+            Lines::Indexed(snapshot) => snapshot.write(&mut output, *timestamps)?,
+        }
+        output.flush()
+    }
+
+    fn write_header(&self, output: &mut impl Write, title: &str) -> io::Result<()> {
+        let Content {
+            timestamps,
+            snapshot,
+            ..
+        } = &self.content;
         writeln!(output, "{title}")?;
         let header = Header {
             endpoint: self.endpoint.clone(),
@@ -105,6 +127,7 @@ impl Capture {
             severity: self.filter.severity,
             boot: self.filter.boot.clone(),
             watch_round: None,
+            docker_sample: None,
             scope: self.range.map_or(
                 if snapshot.from_follow {
                     Scope::Retained
@@ -122,19 +145,35 @@ impl Capture {
             shortened: snapshot.shortened,
             body_offset: 0,
         };
-        header.write_metadata(&mut output, clock_label(*timestamps, self.saved_clock))?;
-        if let Some(search) = search {
-            return search.write(output, snapshot, *timestamps);
+        header.write_metadata(output, clock_label(*timestamps, self.saved_clock))
+    }
+
+    fn write_filtered(
+        &self,
+        mut output: impl Write,
+        query: &Query,
+        hide: bool,
+        rows: &[usize],
+    ) -> io::Result<()> {
+        self.write_header(&mut output, "w11term filtered SSH log lines")?;
+        let mode = if hide { "Hide matches" } else { "Show matches" };
+        writeln!(
+            output,
+            "Filter · {mode} · {} · {}",
+            query.mode_label(),
+            query.case_label()
+        )?;
+        // A query used to exclude text may itself contain the excluded data.
+        if !hide {
+            writeln!(output, "Query {}", diagnostics::safe_text(&query.text))?;
         }
-        writeln!(output)?;
-        match &snapshot.lines {
-            Lines::InMemory(lines) => {
-                for line in lines.iter() {
-                    writeln!(output, "{}", timestamps.for_line(line))?;
-                }
-            }
-            Lines::Indexed(snapshot) => snapshot.write(&mut output, *timestamps)?,
-        }
+        writeln!(output, "Filtered lines · {}\n\nLine\tText", rows.len())?;
+        write_numbered(
+            &mut output,
+            &self.content.snapshot,
+            self.content.timestamps,
+            rows.iter().copied(),
+        )?;
         output.flush()
     }
 
@@ -210,6 +249,29 @@ pub(super) fn clock_label(timestamps: TimestampFormat, saved_clock: Option<Clock
     }
 }
 
+fn write_numbered(
+    output: &mut impl Write,
+    snapshot: &Snapshot,
+    timestamps: TimestampFormat,
+    rows: impl Iterator<Item = usize>,
+) -> io::Result<()> {
+    let Lines::InMemory(lines) = &snapshot.lines else {
+        return Err(io::Error::other("The live log is unavailable"));
+    };
+    for line in rows {
+        let text = lines
+            .get(line)
+            .ok_or_else(|| io::Error::other("A log entry is unavailable"))?;
+        writeln!(
+            output,
+            "{}\t{}",
+            snapshot.first + line + 1,
+            timestamps.for_line(text)
+        )?;
+    }
+    Ok(())
+}
+
 impl Search {
     fn write(
         &self,
@@ -240,18 +302,13 @@ impl Search {
         }
         writeln!(output, "\nLine\tText")?;
         match (&snapshot.lines, &self.hits) {
-            (Lines::InMemory(lines), SearchHits::InMemory(hits)) => {
-                for hit in hits.iter() {
-                    let text = lines
-                        .get(hit.line)
-                        .ok_or_else(|| io::Error::other("A log match is unavailable"))?;
-                    writeln!(
-                        output,
-                        "{}\t{}",
-                        snapshot.first + hit.line + 1,
-                        timestamps.for_line(text)
-                    )?;
-                }
+            (Lines::InMemory(_), SearchHits::InMemory(hits, _)) => {
+                write_numbered(
+                    &mut output,
+                    snapshot,
+                    timestamps,
+                    hits.iter().map(|hit| hit.line),
+                )?;
             }
             (Lines::Indexed(index), SearchHits::Indexed(hits)) => {
                 index.write_matches(&mut output, hits, timestamps, snapshot.first)?;
@@ -269,7 +326,7 @@ impl Search {
     ) -> io::Result<()> {
         let mut report = MatchContext::new(output)?;
         match (&snapshot.lines, &self.hits) {
-            (Lines::InMemory(lines), SearchHits::InMemory(hits)) => {
+            (Lines::InMemory(lines), SearchHits::InMemory(hits, _)) => {
                 let mut hits = hits.iter().peekable();
                 for (line, text) in lines.iter().enumerate() {
                     let matched = hits.next_if(|hit| hit.line == line).is_some();
@@ -413,6 +470,46 @@ impl TerminalApp {
         }
     }
 
+    pub(in crate::app::health::inventory) fn save_filtered_log(
+        &mut self,
+        visit: &Arc<()>,
+        ticket: &Arc<()>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.export.pending.is_some()
+            || !self.health.open
+            || self.health.saved.is_some()
+            || self.health.connection.is_none()
+        {
+            return;
+        }
+        let prepare = || {
+            let browser = self.health.inventory.as_ref()?;
+            let document = browser.log.as_ref()?;
+            let follow = document.follow.as_ref()?;
+            let filter = follow.filter.as_ref()?;
+            if !Arc::ptr_eq(ticket, &follow.query_ticket) || filter.visible_count() == 0 {
+                return None;
+            }
+            let endpoint = self.health.endpoint.as_deref()?;
+            let capture = Capture::live(browser, endpoint, visit, SaveKind::Snapshot)?;
+            Some((
+                capture,
+                document.query.clone(),
+                filter.hide_matches,
+                filter.export_lines(),
+            ))
+        };
+        let Some((capture, query, hide, rows)) = prepare() else {
+            return;
+        };
+        self.begin_text_export(
+            text_export::Subject::SshFilteredLog,
+            move |file| capture.write_filtered(BufWriter::new(file), &query, hide, &rows),
+            ctx,
+        );
+    }
+
     pub(in crate::app::health::inventory) fn save_health_log(
         &mut self,
         visit: &Arc<()>,
@@ -513,6 +610,51 @@ mod tests {
                 "Some live lines were shortened\n\n",
                 "2026-01-01T00:05:00.001020300Z  first incident 雪\n\nthird record\n",
             )
+        );
+    }
+
+    #[test]
+    fn filtered_reports_keep_original_numbers_and_omit_the_excluded_query() {
+        let capture = Capture {
+            endpoint: "user@server:22".into(),
+            source: SYSTEM_JOURNAL.into(),
+            container_id: None,
+            filter: JournalFilter::default(),
+            range: None,
+            saved_clock: None,
+            content: Content {
+                timestamps: TimestampFormat::Server,
+                snapshot: Snapshot {
+                    first: 217,
+                    from_follow: true,
+                    ..Snapshot::new("first 雪\nroutine check\nlast")
+                },
+                search: None,
+            },
+        };
+        let query = Query {
+            text: "routine check".into(),
+            ..Default::default()
+        };
+        let mut output = Vec::new();
+        capture
+            .write_filtered(&mut output, &query, true, &[0, 2])
+            .unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains("Filter · Hide matches · Literal · Ignore case\nFiltered lines · 2"));
+        assert!(!text.contains("routine check"));
+        assert!(text.ends_with("\n\nLine\tText\n218\tfirst 雪\n220\tlast\n"));
+        let mut output = Vec::new();
+        capture
+            .write_filtered(&mut output, &query, false, &[1])
+            .unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains("Query routine check\n"));
+        assert!(text.ends_with("\n\nLine\tText\n219\troutine check\n"));
+        assert!(
+            capture
+                .write_filtered(io::sink(), &query, false, &[3])
+                .is_err()
         );
     }
 

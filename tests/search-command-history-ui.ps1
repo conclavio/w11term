@@ -13,7 +13,7 @@ $env:W11TERM_EXPORT_SMOKE_DIR = $State
 $profiles = Join-Path $State 'profiles.json'
 $word = '[' + [char]0xc5 + 'ngstr' + [char]0xf6 + 'm]'
 $command = 'deploy ' + ('x' * 128) + ' ' + $word
-$output = 'archived deploy output ' + $word + ' ' + ('y' * 90) + "`r`n`r`nsecond line`r`n"
+$output = 'archived deploy output ' + $word + ' ' + ('y' * 90) + "`r`n`r`nsecond         line`r`n"
 $multiline = "echo first`n  echo second"
 $button = [System.Windows.Automation.ControlType]::Button
 $edit = [System.Windows.Automation.ControlType]::Edit
@@ -128,6 +128,20 @@ try {
     $retry = 'deploy retry' + $dot + 'exit 2'
     $unknown = 'deploy audit' + $dot + 'status unknown'
     $null = Wait-Until 'newest command selected' { Find-Element "Selected, $recent" $button }
+    $saveAs = 'Save as command' + [char]0x2026
+    $null = Wait-Until 'the labeled command and output tools share a single visible row' {
+        $previous = $null
+        $explain = 'Explain output with OpenRouter' + [char]0x2026
+        foreach ($label in @('Look up command manual','Insert command',$saveAs,'Show output in pane',$saveOutput,$explain)) {
+            $tool = Find-Element $label $button -Visible
+            if (!$tool) { return }
+            $rect = $tool.Current.BoundingRectangle
+            if ($rect.Width -le 0 -or ($previous -and ($rect.Left -lt $previous.Right -or
+                [Math]::Abs($rect.Top - $previous.Top) -gt 2))) { return }
+            $previous = $rect
+        }
+        $true
+    }
     Change-Status 'All commands' 'Failed'
     $null = Wait-Until 'both failures visible and newest failure selected' {
         (Find-Element "Selected, $retry" $button) -and (Find-Element $old $button) -and
@@ -192,6 +206,19 @@ try {
             !(Find-Element 'Copy output' $button).Current.IsEnabled -and !(Find-Element $saveOutput $button).Current.IsEnabled
     }
     $includeOutput = 'Include command output'
+    Search 'out:check-status'
+    $null = Wait-Until 'the command line is excluded in output-only mode' {
+        (Find-Element 'No matching commands') -and !(Find-Element $includeOutput).Current.IsEnabled
+    }
+    Search 'out:progress details'
+    $null = Wait-Until 'the prefix searches capture text with output previously off' {
+        (Find-Element "Selected, $recent" $button) -and (Find-Element 'Next output match' $button)
+    }
+    Click 'Next output match'
+    $null = Wait-Until 'stepping searches the output term alone' {
+        (Get-NativeTextLabels) -like 'Output match 2 of 150 *'
+    }
+    Search $word
     (Wait-CheckBox $includeOutput Off).Toggle()
     $null = Wait-Until 'output-only match in the selected status' {
         (Find-Element "Selected, $recent" $button) -and !(Find-Element $old $button)
@@ -204,10 +231,49 @@ try {
             if ($candidate.Current.Name.Contains("$word appears only in this output")) { return $candidate }
         }
     }
+    Search 'progress details'
+    $null = Wait-Until 'the output match controls follow a new literal search' {
+        (Get-NativeTextLabels) -like 'Output match *progress details*'
+    }
+    Click 'Next output match'
+    $null = Wait-Until 'per-pane history counts repeated output matches' {
+        (Get-NativeTextLabels) -like 'Output match 2 of 150 *'
+    }
+    $copyLine = 'Copy matching output line'
+    $null = Wait-Until 'copy a matching line is available beside the arrows' {
+        $copy = Find-Element $copyLine $button -Visible
+        $next = Find-Element 'Next output match' $button -Visible
+        $copy -and $copy.Current.IsEnabled -and $next -and
+            $copy.Current.BoundingRectangle.Left -gt $next.Current.BoundingRectangle.Right -and
+            [math]::Abs($copy.Current.BoundingRectangle.Top - $next.Current.BoundingRectangle.Top) -lt 3
+    }
+    if ($verifyClipboard) {
+        $before = [FixtureClipboard]::GetClipboardSequenceNumber()
+        Click $copyLine
+        $null = Wait-Until 'the clipboard holds one complete matching line without a line ending' {
+            [FixtureClipboard]::ContainsNewText($before, 'progress details for finding the final line beyond the preview')
+        }
+    }
+    Click 'Previous output match'
+    $null = Wait-Until 'per-pane history steps back to the first match' {
+        (Get-NativeTextLabels) -like 'Output match 1 of 150 *'
+    }
+    Search $word
+    $null = Wait-Until 'changing the query clears the old count' {
+        (Get-NativeTextLabels) -like ('Output match' + $dot + '*appears only in this output*')
+    }
+    if ($verifyClipboard) {
+        $before = [FixtureClipboard]::GetClipboardSequenceNumber()
+        Click $copyLine
+        $null = Wait-Until 'the clipboard follows the new Unicode match beyond the preview limit' {
+            [FixtureClipboard]::ContainsNewText($before, "$word appears only in this output")
+        }
+    }
     (Wait-CheckBox $fuzzy Off).Toggle()
     $null = Wait-Until 'fuzzy search suspends output-only matches' {
         $outputOption = Find-Element $includeOutput ([System.Windows.Automation.ControlType]::CheckBox)
-        (Find-Element 'No matching commands') -and $outputOption -and !$outputOption.Current.IsEnabled
+        (Find-Element 'No matching commands') -and $outputOption -and !$outputOption.Current.IsEnabled -and
+            !(Find-Element 'Next output match' $button) -and !(Find-Element $copyLine $button)
     }
     Search 'ckst ^check-status$ !retry'
     $null = Wait-Until 'fuzzy command search keeps the successful status filter' {
@@ -234,7 +300,6 @@ try {
         (Find-Element "Selected, $unknown" $button) -and (Find-Element $recent $button) -and
             (Find-Element $old $button) -and (Find-Element $retry $button)
     }
-    $saveAs = 'Save as command' + [char]0x2026
     Click $saveAs
     (Edit-Provider 'Saved command name').SetValue('Audit deployment')
     Click 'Cancel saving command'
@@ -255,14 +320,36 @@ try {
     Wait-Focus $remote
     Run-Palette 'Command history'
     Search 'echo first'
+    $multilineRow = 'Selected, ' + ($multiline -replace '\s', ' ') + $dot + 'exit 0'
+    if ((Control @('inspect','--pane',"$remote")).bracketed_paste) {
+        throw 'Expected ordinary paste for the first history check'
+    }
     $null = Wait-Until 'unbracketed multiline insertion is disabled' {
         $candidate = Find-Element 'Insert command' $button
-        $candidate -and !$candidate.Current.IsEnabled
+        (Find-Element $multilineRow $button) -and $candidate -and !$candidate.Current.IsEnabled
     }
     $mode = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(([char]27 + "[?2004hhistory-paste-ready`r`n")))
     $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$mode)
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','history-paste-ready')
     Click 'Refresh history'
+    if (-not (Control @('inspect','--pane',"$remote")).bracketed_paste) {
+        throw 'Expected bracketed paste for the second history check'
+    }
+    $null = Wait-Until 'bracketed multiline insertion is disabled' {
+        $candidate = Find-Element 'Insert command' $button
+        (Find-Element $multilineRow $button) -and $candidate -and !$candidate.Current.IsEnabled
+    }
+    if ($verifyClipboard) {
+        $before = [FixtureClipboard]::GetClipboardSequenceNumber()
+        Click 'Copy command'
+        $null = Wait-Until 'multiline history command can still be copied' {
+            [FixtureClipboard]::ContainsNewText($before, $multiline)
+        }
+    }
+    Search 'deploy retry'
+    $null = Wait-Until 'single-line command selected in bracketed mode' {
+        Find-Element "Selected, $retry" $button
+    }
     Click 'Insert command'
     Wait-Focus $remote
     foreach ($char in 'history-resumed'.ToCharArray()) { Post-Key 0x102 ([uint32]$char) }

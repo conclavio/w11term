@@ -10,12 +10,66 @@ const IDENTICAL: &str = "No output changes.";
 pub enum Request {
     SetReference(OutputCapture),
     ClearReference(OutputCapture),
+    Earlier {
+        selected: CommandLink,
+        expected: u64,
+        successful: bool,
+    },
     Show {
         reference: OutputCapture,
         selected: OutputCapture,
     },
     Back(Arc<()>),
+    Review(Arc<()>),
     Save(Arc<()>),
+    SaveArchive(Arc<()>),
+}
+
+pub(super) fn earlier_menu(
+    pane: u64,
+    selected: CommandLink,
+    previous: Option<u64>,
+    successful: Option<u64>,
+    sender: LocalSender<Message>,
+) -> View {
+    let choices = [
+        ("Previous run", previous, false),
+        ("Previous successful run", successful, true),
+    ];
+    title_tools::button("Compare earlier runs")
+        .width(32.0)
+        .height(32.0)
+        .content(
+            FontIcon::new()
+                .glyph("\u{e81c}")
+                .tooltip_with(title_tools::below(
+                    "Compare with an earlier run of this command in the same pane and directory",
+                )),
+        )
+        .menu(Menu::new(
+            choices.map(|(label, id, _)| {
+                if id.is_some() {
+                    MenuItem::item(label, label)
+                } else {
+                    MenuItem::disabled(label, label)
+                }
+            }),
+            sender.callback(move |choice: String| {
+                let Some((_, Some(expected), successful)) =
+                    choices.into_iter().find(|(label, _, _)| *label == choice)
+                else {
+                    return Message::ControlIdle;
+                };
+                Message::History(Action::InPane(
+                    pane,
+                    HistoryAction::Compare(Request::Earlier {
+                        selected,
+                        expected,
+                        successful,
+                    }),
+                ))
+            }),
+        ))
 }
 
 pub(super) struct Panel {
@@ -28,14 +82,21 @@ pub(super) struct Panel {
 }
 
 impl TerminalApp {
-    fn capture_output(&self, capture: OutputCapture) -> Option<Arc<CompletedCommand>> {
+    pub(in crate::app) fn capture_output(
+        &self,
+        capture: OutputCapture,
+    ) -> Option<Arc<CompletedCommand>> {
         self.history_frame(capture.pane)?
             .command_for_link(capture.link)
             .filter(|command| command.output.is_ok())
             .cloned()
     }
 
-    fn capture_heading(&self, capture: OutputCapture, entry: &CompletedCommand) -> String {
+    pub(in crate::app) fn capture_heading(
+        &self,
+        capture: OutputCapture,
+        entry: &CompletedCommand,
+    ) -> String {
         let label = self
             .tab_for_pane(capture.pane)
             .and_then(|id| self.tabs.get(id))
@@ -78,6 +139,29 @@ impl TerminalApp {
             Request::ClearReference(capture) if self.history_reference == Some(capture) => {
                 self.history_reference = None;
             }
+            Request::Earlier {
+                selected: link,
+                expected,
+                successful,
+            } if history.shows_command(pane, link) => {
+                let Some(frame) = self.history_frame(pane) else {
+                    return;
+                };
+                let Some(previous) = frame
+                    .previous_command_run(link, successful)
+                    .filter(|entry| entry.id == expected && entry.output.is_ok())
+                else {
+                    return;
+                };
+                let reference = OutputCapture {
+                    pane,
+                    link: CommandLink {
+                        generation: link.generation,
+                        id: previous.id,
+                    },
+                };
+                self.start_history_comparison(page, reference, OutputCapture { pane, link }, ctx);
+            }
             Request::Show {
                 reference,
                 selected: capture,
@@ -86,55 +170,93 @@ impl TerminalApp {
                 && history.comparison.is_none()
                 && self.history_reference == Some(reference) =>
             {
-                let Some(before) = self.capture_output(reference) else {
-                    return;
-                };
-                let Some(after) = self.capture_output(capture) else {
-                    return;
-                };
-                let request = Arc::new(());
-                let panel = Panel {
-                    request: Arc::clone(&request),
-                    reference,
-                    selected: capture,
-                    before: self.capture_heading(reference, &before),
-                    after: self.capture_heading(capture, &after),
-                    result: None,
-                };
-                let Page::CommandHistory(history) = &mut self.tabs.get_mut(page).unwrap().page
-                else {
-                    return;
-                };
-                history.comparison = Some(panel);
-                let ready = move |result| {
-                    Message::History(Action::ComparisonReady {
-                        page,
-                        request: Arc::clone(&request),
-                        result,
-                    })
-                };
-                let rejected = ready(Err("Could not start the output comparison."));
-                ctx.spawn_background_with_rejection(
-                    move |cancel| {
-                        if cancel.is_cancelled() {
-                            return ready(Err("Output comparison cancelled."));
-                        }
-                        ready(Ok(text_diff::Difference::build(
-                            before.output.as_ref().unwrap(),
-                            after.output.as_ref().unwrap(),
-                        )))
-                    },
-                    rejected,
-                );
+                self.start_history_comparison(page, reference, capture, ctx);
             }
             Request::Back(request) => {
                 if let Some(history) = self.current_history_comparison(page, &request) {
                     history.comparison = None;
                 }
             }
-            Request::Save(request) => self.save_history_comparison(page, &request, ctx),
+            Request::Review(request) => {
+                let Some(panel) = history
+                    .comparison
+                    .as_ref()
+                    .filter(|panel| Arc::ptr_eq(&panel.request, &request))
+                else {
+                    return;
+                };
+                let (Some(Ok(diff)), Some(before), Some(after)) = (
+                    panel.result.as_ref(),
+                    self.capture_output(panel.reference),
+                    self.capture_output(panel.selected),
+                ) else {
+                    return;
+                };
+                let (Ok(left), Ok(right)) = (&before.output, &after.output) else {
+                    return;
+                };
+                let text = assistance::comparison(
+                    diff,
+                    &command_status(&before),
+                    &command_status(&after),
+                    [left, right],
+                );
+                self.review_command_comparison(page, text, ctx);
+            }
+            Request::Save(request) => self.save_history_comparison(page, &request, false, ctx),
+            Request::SaveArchive(request) => {
+                self.save_history_comparison(page, &request, true, ctx)
+            }
             _ => {}
         }
+    }
+
+    fn start_history_comparison(
+        &mut self,
+        page: TabId,
+        reference: OutputCapture,
+        capture: OutputCapture,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(before) = self.capture_output(reference) else {
+            return;
+        };
+        let Some(after) = self.capture_output(capture) else {
+            return;
+        };
+        let request = Arc::new(());
+        let panel = Panel {
+            request: Arc::clone(&request),
+            reference,
+            selected: capture,
+            before: self.capture_heading(reference, &before),
+            after: self.capture_heading(capture, &after),
+            result: None,
+        };
+        let Page::CommandHistory(history) = &mut self.tabs.get_mut(page).unwrap().page else {
+            return;
+        };
+        history.comparison = Some(panel);
+        let ready = move |result| {
+            Message::History(Action::ComparisonReady {
+                page,
+                request: Arc::clone(&request),
+                result,
+            })
+        };
+        let rejected = ready(Err("Could not start the output comparison."));
+        ctx.spawn_background_with_rejection(
+            move |cancel| {
+                if cancel.is_cancelled() {
+                    return ready(Err("Output comparison cancelled."));
+                }
+                ready(Ok(text_diff::Difference::build(
+                    before.output.as_ref().unwrap(),
+                    after.output.as_ref().unwrap(),
+                )))
+            },
+            rejected,
+        );
     }
 
     fn current_history_comparison(
@@ -166,6 +288,7 @@ impl TerminalApp {
         &mut self,
         page: TabId,
         request: &Arc<()>,
+        archive: bool,
         ctx: &ComponentContext<Self>,
     ) {
         if self.export.pending.is_some() {
@@ -186,6 +309,23 @@ impl TerminalApp {
         let Some(after) = self.capture_output(selected) else {
             return;
         };
+        if archive {
+            self.begin_text_export(
+                text_export::Subject::CommandOutputArchive,
+                move |file| {
+                    let pair = w11term::sftp::ComparisonArchive::command_output(
+                        (reference.pane, reference.link.generation, &before),
+                        (selected.pane, selected.link.generation, &after),
+                    )
+                    .map_err(io::Error::other)?;
+                    let mut file = io::BufWriter::new(file);
+                    pair.write(&mut file).map_err(io::Error::other)?;
+                    file.flush()
+                },
+                ctx,
+            );
+            return;
+        }
         let (before_heading, after_heading) = (panel.before.clone(), panel.after.clone());
         self.begin_text_export(
             text_export::Subject::CommandOutputDiff {
@@ -296,25 +436,57 @@ impl TerminalApp {
 
     pub(super) fn history_comparison_view(
         &self,
-        pane: u64,
+        history: &HistoryPage,
         panel: &Panel,
         ctx: &ViewContext<Self>,
     ) -> View {
+        let pane = history.pane;
         let request = Arc::clone(&panel.request);
         let save_request = Arc::clone(&panel.request);
-        let retained = self.capture_output(panel.reference).is_some()
-            && self.capture_output(panel.selected).is_some();
-        let can_save =
-            retained && self.export.pending.is_none() && matches!(panel.result, Some(Ok(_)));
+        let archive_request = Arc::clone(&panel.request);
+        let review_request = Arc::clone(&panel.request);
+        let review_label = "Review command differences with OpenRouter…";
+        let pair = self
+            .capture_output(panel.reference)
+            .zip(self.capture_output(panel.selected));
+        let retained = pair.is_some();
+        let fits = pair.is_some_and(|(before, after)| {
+            [before, after].iter().all(|capture| {
+                capture
+                    .output
+                    .as_ref()
+                    .is_ok_and(|text| text.len() <= w11term::sftp::TEXT_PREVIEW_MAX_BYTES)
+            })
+        });
+        let can_review = retained && matches!(panel.result, Some(Ok(_)));
+        let can_save = can_review && self.export.pending.is_none();
         Grid::new()
             .margin(16.0)
             .row_spacing(8.0)
             .rows([GridLength::Auto, GridLength::STAR])
             .children((
                 StackPanel::new().spacing(6.0).children((
-                    TextBlock::new()
-                        .font_size(24.0)
-                        .text("Command output differences"),
+                    Grid::new()
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .children((
+                            TextBlock::new()
+                                .font_size(24.0)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .text("Command output differences"),
+                            if history.window_search.is_some() {
+                                Button::new()
+                                    .grid_column(1)
+                                    .on_click(ctx.callback(move |_| {
+                                        Message::History(Action::InPane(
+                                            pane,
+                                            HistoryAction::ReturnToWindowSearch,
+                                        ))
+                                    }))
+                                    .content("Back to search results")
+                            } else {
+                                View::empty()
+                            },
+                        )),
                     TextBlock::new()
                         .text(format!("Reference · {}", panel.before))
                         .text_wrapping(TextWrapping::Wrap),
@@ -344,6 +516,34 @@ impl TerminalApp {
                                     ))
                                 }))
                                 .content("Save full differences…"),
+                            title_tools::button("Save both command outputs…")
+                                .is_enabled(can_save && fits)
+                                .on_click(ctx.callback(move |_| {
+                                    Message::History(Action::InPane(
+                                        pane,
+                                        HistoryAction::Compare(Request::SaveArchive(Arc::clone(
+                                            &archive_request,
+                                        ))),
+                                    ))
+                                }))
+                                .content(FontIcon::new().glyph("\u{e792}"))
+                                .tooltip_with(title_tools::below(if retained && !fits {
+                                    "A capture exceeds 256 KiB. Use Save full differences instead."
+                                } else {
+                                    "Save both complete outputs to reopen later (.w11diff)"
+                                })),
+                            title_tools::button(review_label)
+                                .is_enabled(can_review)
+                                .on_click(ctx.callback(move |_| {
+                                    Message::History(Action::InPane(
+                                        pane,
+                                        HistoryAction::Compare(Request::Review(Arc::clone(
+                                            &review_request,
+                                        ))),
+                                    ))
+                                }))
+                                .content(FontIcon::new().glyph("\u{e897}"))
+                                .tooltip_with(title_tools::below(review_label)),
                         )),
                 )),
                 ScrollViewer::new()

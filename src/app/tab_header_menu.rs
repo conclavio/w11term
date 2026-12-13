@@ -1,7 +1,7 @@
 use super::*;
-use bulk_tab_close::{Offer, Scope};
+use bulk_tab_close::{Offer, Offers, Scope};
 
-const RENAME: &str = "Rename tab…";
+use tab_title::RENAME_TAB as RENAME;
 const PIN: &str = "Pin tab";
 const UNPIN: &str = "Unpin tab";
 const SHOW_ALERTS: &str = "Show tab alerts";
@@ -16,24 +16,39 @@ pub(super) struct Bindings {
 impl Bindings {
     pub(super) fn refresh(
         &mut self,
-        strip: Vec<(TabId, bool)>,
+        tabs: &Tabs<AppTab>,
+        headers: &[&w11term::tabs::Tab<AppTab>],
         context: &ViewContext<TerminalApp>,
     ) {
-        if self.strip == strip {
-            return;
+        let strip = bulk_tab_close::strip_order(tabs, headers);
+        let reordered = self.strip != strip;
+        if reordered {
+            self.by_tab
+                .retain(|&id, _| strip.iter().any(|&(group, _)| id == group));
         }
-        self.by_tab
-            .retain(|&id, _| strip.iter().any(|&(group, _)| id == group));
-        for &(group, _) in &strip {
-            let offers = Scope::ALL.map(|scope| Offer::from_header(&strip, group, scope));
-            if self
-                .by_tab
-                .get(&group)
-                .is_none_or(|binding| *binding.offers != offers)
-            {
-                self.by_tab
-                    .insert(group, Binding::new(group, offers, context));
-            }
+        for tab in headers {
+            let group = tab.group_id();
+            let pane = match &tab.value.page {
+                Page::Terminal(live) => Some(pane_menu::Offer::capture(live)),
+                _ => None,
+            };
+            let previous = self.by_tab.get(&group);
+            // A focus or session change can replace the pane actions even
+            // when the order, pinned tabs and close offers are unchanged.
+            let offers = if let Some(binding) = previous.filter(|_| !reordered) {
+                if binding.pane == pane {
+                    continue;
+                }
+                Rc::clone(&binding.offers)
+            } else {
+                let offers = Scope::ALL.map(|scope| Offer::from_header(&strip, group, scope));
+                if previous.is_some_and(|b| b.pane == pane && *b.offers == offers) {
+                    continue;
+                }
+                Rc::new(offers)
+            };
+            self.by_tab
+                .insert(group, Binding::new(group, pane, offers, context));
         }
         self.strip = strip;
     }
@@ -42,29 +57,31 @@ impl Bindings {
 struct Binding {
     // WinUI can deliver a click after the strip has changed.
     // Keep the targets that went with the displayed menu.
-    offers: Rc<[Option<Offer>; 2]>,
+    pane: Option<pane_menu::Offer>,
+    offers: Rc<Offers>,
     callback: Callback<String>,
 }
 
 impl Binding {
-    fn new(group: TabId, offers: [Option<Offer>; 2], context: &ViewContext<TerminalApp>) -> Self {
-        let offers = Rc::new(offers);
+    fn new(
+        group: TabId,
+        pane: Option<pane_menu::Offer>,
+        offers: Rc<Offers>,
+        context: &ViewContext<TerminalApp>,
+    ) -> Self {
         let actions = Rc::clone(&offers);
+        let target = pane.clone();
         let callback = context.callback(move |label: String| {
-            Scope::ALL
-                .into_iter()
-                .zip(actions.iter())
-                .find(|(scope, _)| scope.label() == label)
-                .map_or_else(
-                    || Message::TabHeaderMenu(group, label),
-                    |(_, offer)| {
-                        offer
-                            .clone()
-                            .map_or(Message::ControlIdle, Message::CloseTabs)
-                    },
-                )
+            Scope::from_label(&label).map_or_else(
+                || Message::TabHeaderMenu(group, target.clone(), label),
+                |scope| scope.action(&actions),
+            )
         });
-        Self { offers, callback }
+        Self {
+            pane,
+            offers,
+            callback,
+        }
     }
 }
 
@@ -76,24 +93,34 @@ impl TerminalApp {
         window_items: &[MenuItem; 2],
     ) -> Menu {
         let pinned = self.tabs.group_is_pinned(group);
+        let bindings = self.tab_header_bindings.borrow();
+        let binding = &bindings.by_tab[&group];
         let mut items = Vec::new();
-        if matches!(page, Page::Terminal(_)) {
+        if let Page::Terminal(live) = page {
             items.extend([
-                MenuItem::item("rename", RENAME),
+                self.binding_menu("rename", RENAME, KeyAction::RenameTab),
                 self.duplicate_tab_item_for(Some(group), DuplicateTabDestination::Tab),
                 self.duplicate_tab_item_for(Some(group), DuplicateTabDestination::Window),
                 tab_colors::menu(true, self.tabs.group_color(group)),
                 MenuItem::item("pin", if pinned { UNPIN } else { PIN }),
             ]);
             items.extend(window_items.iter().cloned());
+            if let Some(offer) = &binding.pane {
+                offer.append(live, &mut items);
+            }
         }
         if matches!(page, Page::Terminal(_) | Page::HostGroup(_)) {
             items.push(MenuItem::item("attention", SHOW_ALERTS));
             items.push(MenuItem::separator("close-separator"));
         }
+        let action = KeyAction::MoveTabToPosition;
+        items.push(self.binding_menu_enabled(
+            "tab-position",
+            action.binding().label,
+            action,
+            self.tabs.can_reposition(group),
+        ));
         items.push(command_menu_item("close", CLOSE, !pinned));
-        let bindings = self.tab_header_bindings.borrow();
-        let binding = &bindings.by_tab[&group];
         items.extend(
             Scope::ALL
                 .into_iter()
@@ -108,14 +135,25 @@ impl TerminalApp {
     pub(super) fn tab_header_action(
         &mut self,
         group: TabId,
+        pane: Option<pane_menu::Offer>,
         label: &str,
         context: &ComponentContext<Self>,
     ) {
         let Some(entry) = tab_title::switcher_leaf(&self.tabs.headers(), group) else {
             return;
         };
+        if label.split("    ").next() == Some(KeyAction::MoveTabToPosition.binding().label) {
+            self.open_tab_positions(group, context);
+            return;
+        }
         if label == CLOSE {
             self.close_user_tab(entry, context);
+            return;
+        }
+        if let Some(offer) = pane
+            && let Some(action) = offer.action(label)
+        {
+            self.listed_pane_action(entry, offer.pane, action, context);
             return;
         }
         let page = self.tabs.get(entry).map(|tab| &tab.page);

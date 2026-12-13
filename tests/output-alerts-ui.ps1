@@ -1,0 +1,186 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+$env:W11TERM_DATA_DIR = Join-Path $State 'data'
+$env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$profiles = Join-Path $State 'profiles.json'
+$button = [System.Windows.Automation.ControlType]::Button
+$dot = " $([char]0xb7) "
+$arm = 'Notify on next terminal output'
+
+function Write-RemoteLine([string]$Line) {
+    $wire = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("notification-fixture:$Line" + [Environment]::NewLine))
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$wire)
+    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','10',$Line)
+}
+function Read-Alerts {
+    $journal = (Control @('events','--pane',"$remote",'--since','0','--timeout','0')).journal
+    if ($journal.lost) { throw 'Alert fixture lost journal events' }
+    $journal.events | Where-Object kind -in @('pane-output','pane-quiet')
+}
+function Send-ProgramReport([string]$Report) {
+    $message = "notification-fixture:$([char]27)]7501;$Report$([char]7)"
+    $wire = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($message))
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$wire)
+}
+function Visit-Alert([string]$Label) {
+    $inbox = Wait-Until "new alert for $Label" { Find-Element 'Attention inbox, 1 unread' $button } 25
+    Wait-Focus $local
+    Invoke-Button $inbox
+    $name = @('Unread','palette-ssh',"Pane $remote",$Label) -join $dot
+    Invoke-Button (Wait-Until $name { Find-Element $name $button -Visible })
+    Wait-Focus $remote
+    $null = Wait-Until 'inbox acknowledged' { Find-Element 'Attention inbox, 0 unread' $button }
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $remote = ((Control @('list')).sessions | Where-Object active).id
+    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','ready')
+    Run-Palette $arm
+    Run-Palette 'Cancel output notification'
+    Write-RemoteLine 'cancelled-output'
+    if (@(Read-Alerts).Count) { throw 'Cancelled watch still fired' }
+
+    Run-Palette $arm
+    $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
+    Wait-Focus $local
+    $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
+    Write-RemoteLine 'private-marker'
+    Write-RemoteLine 'another-output'
+    Visit-Alert 'New terminal output'
+
+    # Find snapshots the query and keeps watching after the UI is closed.
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    Run-Palette 'Find in scrollback    Ctrl+Shift+F'
+    $field = Wait-Until 'local Find' { Find-Element 'Find in scrollback' $edit }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('PRIVATE-marker')
+    Invoke-Button (Wait-Until 'valid Find watch' {
+        $bell = Find-Element 'Notify on next matching line' $button
+        if ($bell -and $bell.Current.IsEnabled) { $bell }
+    })
+    $null = Wait-Until 'armed Find watch' { Find-Element 'Cancel matching line notification' $button }
+    Invoke-Button (Find-Element 'Close find (Escape)' $button)
+    $null = Wait-Until 'closed Find before palette' { !(Find-Element 'Find in scrollback' $edit) }
+    Run-Palette 'Notify after 5 minutes without output'
+    Run-Palette 'Cancel matching line notification'
+    Write-RemoteLine 'private-marker-cancelled'
+    Run-Palette 'Cancel output notification'
+    Run-Palette 'Find in scrollback    Ctrl+Shift+F'
+    $field = Wait-Until 'reopened Find' { Find-Element 'Find in scrollback' $edit }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('PRIVATE-marker')
+    Invoke-Button (Wait-Until 'rearm from Find after palette cancellation' {
+        $bell = Find-Element 'Notify on next matching line' $button
+        if ($bell -and $bell.Current.IsEnabled) { $bell }
+    })
+    $null = Wait-Until 'armed Find watch again' { Find-Element 'Cancel matching line notification' $button }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('unrelated')
+    Invoke-Button (Find-Element 'Close find (Escape)' $button)
+    $null = Wait-Until 'closed Find' { !(Find-Element 'Find in scrollback' $edit) }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Write-RemoteLine 'unrelated'
+    $null = Wait-Until 'older results and edits ignored' { Find-Element 'Attention inbox, 0 unread' $button }
+    Open-PickerQuery 'is:watched'
+    $null = Wait-Until 'SSH watch listed without PowerShell or the query' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0].Contains('palette-ssh') -and
+            $rows[0].Contains('Matching line') -and $rows[0] -notmatch 'private-marker'
+    }
+    Write-RemoteLine 'private-marker-one'
+    $null = Wait-Until 'one-shot watch removed from the open picker' {
+        @(Get-PickerRows).Count -eq 0 -and (Find-Element 'No matching panes')
+    }
+    Press-Key 27
+    $null = Wait-Until 'picker dismissed' { !(Find-Element 'Find pane' $edit) }
+    Wait-Focus $local
+    Write-RemoteLine 'private-marker-two'
+    $filler = "notification-fixture:" + ("later`r`n" * 160) + "tail-finished`r`n"
+    $wire = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($filler))
+    $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64',$wire)
+    $null = Control @('wait-for-text','--pane',"$remote",'--timeout','10','tail-finished')
+    if ((Control @('get-text','--pane',"$remote")).text.Contains('private-marker-one')) {
+        throw 'Fixture did not move the match into history'
+    }
+    Visit-Alert 'Matching terminal line'
+    $null = Wait-Until 'original matching SSH line in the visible viewport' {
+        $doc = Find-Element ("Terminal" + $dot + 'palette-ssh')
+        if ($doc) {
+            $visible = $doc.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+            $visible.Contains('private-marker-one') -and !$visible.Contains('tail-finished')
+        }
+    }
+    if (!(Control @('get-text','--pane',"$remote")).text.Contains('tail-finished')) {
+        throw 'Visiting the match disturbed the live screen'
+    }
+    $matchesFound = @((Control @('events','--pane',"$remote",'--since','0','--timeout','0')).journal.events | Where-Object kind -ceq 'pane-match')
+    if ($matchesFound.Count -ne 1 -or $matchesFound[0].data.connection -lt 1 -or
+        ($matchesFound[0].data.PSObject.Properties.Name -join ',') -cne 'connection') {
+        throw 'Match watch should send only the connection number once'
+    }
+
+    Run-Palette 'Notify after 10 seconds without output'
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Write-RemoteLine 'last-output'
+    Visit-Alert 'No terminal output for 10 seconds'
+    Write-RemoteLine 'after-quiet'
+    $events = @(Read-Alerts)
+    if ($events.Count -ne 2 -or $events[0].kind -cne 'pane-output' -or $events[1].kind -cne 'pane-quiet' -or
+        $events[0].data.connection -lt 1 -or $events[0].data.connection -ne $events[1].data.connection -or
+        $events[1].data.seconds -ne 10 -or ($events[0].data.PSObject.Properties.Name -join ',') -cne 'connection' -or
+        (($events[1].data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,seconds') {
+        throw "Unexpected output events: $($events | ConvertTo-Json -Depth 5 -Compress)"
+    }
+
+    Run-Palette 'Notify when a program needs input'
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Open-PickerQuery 'is:watched program'
+    $null = Wait-Until 'SSH pane watched for a program input request' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0].Contains('Program input')
+    }
+    Send-ProgramReport 'state=working:progress=32'
+    Send-ProgramReport 'state=blocked:kind=permission:msg=Q29udGludWU/'
+    $null = Wait-Until 'input request consumes the watch' {
+        @(Get-PickerRows).Count -eq 0 -and (Find-Element 'No matching panes')
+    }
+    Press-Key 27
+    $null = Wait-Until 'watch picker closed' { !(Find-Element 'Find pane' $edit) }
+    Visit-Alert 'Program needs approval'
+    Run-Palette 'Notify when a program finishes'
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Send-ProgramReport 'state=working:progress=80'
+    Send-ProgramReport 'state=done'
+    Visit-Alert 'Program finished'
+    $programs = @((Control @('events','--pane',"$remote",'--since','0','--timeout','0')).journal.events |
+        Where-Object kind -ceq 'pane-program')
+    if ($programs.Count -ne 2 -or $programs[0].data.status -cne 'needs-approval' -or $programs[1].data.status -cne 'done') {
+        throw 'Expected one program input and one completion event'
+    }
+    foreach ($program in $programs) {
+        if ($program.data.connection -ne $events[0].data.connection -or
+            (($program.data.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'connection,status') {
+            throw 'Program watch exposed unexpected fields or changed connections'
+        }
+    }
+
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    Run-Palette $arm
+    $wire = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("Write-Output ('local-' + 'witness')`r"))
+    $null = Control @('send-text','--pane',"$local",'--no-paste','--base64',$wire)
+    $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','local-witness')
+    $localEvents = (Control @('events','--pane',"$local",'--since','0','--timeout','0')).journal.events
+    if (@($localEvents | Where-Object kind -ceq 'pane-output').Count -ne 1 -or @(Read-Alerts).Count -ne 2) {
+        throw 'PowerShell output did not stay with its own watch'
+    }
+} finally {
+    Close-FixtureApp $app
+}

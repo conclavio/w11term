@@ -18,20 +18,28 @@ use w11term::{
 
 const POLL_MS: u32 = 1500;
 
+mod navigation;
+mod pause;
+use crate::app::log_navigation::Travel;
+use navigation::{History, Location};
+
 #[derive(Clone)]
 pub enum Action {
     Query(String),
     Regex(bool),
     MatchCase(bool),
     LocalTimestamps(bool),
-    Find,
+    Submit(crate::input::LogNavigation),
+    Find { previous: bool },
     ShowMatchResults,
     CloseMatchResults,
+    ExpandGaps(bool),
     MatchResultsPage(bool),
     MatchResultsReady(Result<Arc<ListedMatches>, String>),
     OpenMatchResult(usize),
     Save(LogSaveKind),
     CopyEntry,
+    ExportWriting(LogSaveKind, Arc<()>),
     ExportFinished(Option<String>),
     LineInput(String),
     GoToLine,
@@ -43,7 +51,10 @@ pub enum Action {
     PreviousPage,
     NextPage,
     LastPage,
+    Back,
+    Forward,
     SetFollow(bool),
+    TogglePause(Arc<()>),
     Poll,
     Loaded(Result<Arc<Loaded>, String>),
     Read(Result<Option<ReadPage>, String>),
@@ -54,6 +65,7 @@ pub struct Loaded {
     snapshot: Snapshot,
     page: Result<Arc<Page>, String>,
     change: LogChange,
+    pause: Option<pause::Outcome>,
 }
 
 #[derive(Clone)]
@@ -71,13 +83,17 @@ pub struct ListedMatches {
 struct Matches {
     lines: MatchLines,
     pattern: regex::Regex,
+    gaps: Arc<log_results::Gaps>,
 }
 
 pub(super) struct Document {
     path: String,
     snapshot: Option<Snapshot>,
     output: Option<LogOutput>,
+    follow_capture_cancel: Option<TransferCancel>,
     page: Option<Arc<Page>>,
+    opening: LogStart,
+    history: History,
     line_input: String,
     time_input: String,
     selected_line: Option<usize>,
@@ -85,14 +101,16 @@ pub(super) struct Document {
     active_query: Option<Query>,
     match_list: Option<Arc<ListedMatches>>,
     show_match_list: bool,
+    gaps_open: bool,
     timestamps: TimestampFormat,
     working: bool,
-    saving: bool,
+    saving: Option<Arc<()>>,
     export_status: Option<String>,
     status: Option<String>,
     view: OnceCell<View>,
     timer: Option<crate::ui_timer::RetryTimer>,
     following: bool,
+    pause: pause::Watch,
     jump_pending: bool,
     scroll_pending: bool,
     end: ElementRef<Grid>,
@@ -100,8 +118,20 @@ pub(super) struct Document {
     rotation: Option<&'static str>,
 }
 
+impl Drop for Document {
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.follow_capture_cancel {
+            cancel.cancel();
+        }
+    }
+}
+
 impl Document {
-    pub(super) fn open(path: String) -> (Self, Operation) {
+    pub(super) fn opened_path(&self) -> Option<&str> {
+        self.page.as_ref().map(|_| self.path.as_str())
+    }
+
+    pub(super) fn open(path: String, opening: LogStart) -> (Self, Operation) {
         let output = LogOutput::default();
         let operation = Operation::CaptureLog {
             path: path.clone(),
@@ -112,23 +142,28 @@ impl Document {
             Self {
                 path,
                 output: Some(output),
+                follow_capture_cancel: None,
                 snapshot: None,
                 page: None,
-                line_input: String::new(),
+                opening,
+                history: History::default(),
+                line_input: opening.line().map(|n| n.to_string()).unwrap_or_default(),
                 time_input: String::new(),
                 selected_line: None,
                 query: Query::default(),
                 active_query: None,
                 match_list: None,
                 show_match_list: false,
+                gaps_open: false,
                 timestamps: TimestampFormat::default(),
                 working: true,
-                saving: false,
+                saving: None,
                 export_status: None,
                 status: Some("Capturing log…".into()),
                 view: OnceCell::new(),
                 timer: None,
                 following: false,
+                pause: pause::Watch::default(),
                 jump_pending: false,
                 scroll_pending: false,
                 end: ElementRef::new(),
@@ -145,6 +180,7 @@ impl Document {
         }
         let snapshot = self.snapshot.as_ref().filter(|_| !self.working)?;
         self.output = self.following.then(LogOutput::default);
+        self.follow_capture_cancel = self.following.then(TransferCancel::default);
         Some(Operation::CaptureLog {
             path: self.path.clone(),
             previous: Some(snapshot.version.clone()),
@@ -152,8 +188,19 @@ impl Document {
         })
     }
 
+    pub(super) fn follow_capture_cancel(&self) -> Option<&TransferCancel> {
+        self.follow_capture_cancel.as_ref()
+    }
+
     pub(super) fn finish_capture(&mut self, reply: Result<Value, String>, request: Request<'_>) {
         let output = self.output.take();
+        if self
+            .follow_capture_cancel
+            .take()
+            .is_some_and(|cancel| cancel.is_cancelled())
+        {
+            return;
+        }
         let response = reply.and_then(|value| {
             report(serde_json::from_value::<LogReport>(value).map_err(Into::into))
         });
@@ -207,26 +254,29 @@ impl Document {
             self.view.take();
         }
         let previous = self.snapshot.clone();
+        let opening_line = if initial { self.opening.line() } else { None };
+        let rule = self.pause.rule.clone();
         request.spawn(
             move |cancel| {
                 let loaded = (|| {
-                    let index = if result.change == LogChange::Appended {
+                    let (index, first_new) = if result.change == LogChange::Appended {
                         let previous = previous.context("Missing the previous log state")?;
                         let mut index = previous
                             .index
                             .lock()
                             .map_err(|_| anyhow!("Log index unavailable"))?;
+                        let first = index.complete_lines();
                         index.append(&file, version.bytes, cancel)?;
                         drop(index);
-                        previous.index
+                        (previous.index, first)
                     } else {
-                        Arc::new(Mutex::new(Index::build(file, cancel)?))
+                        (Arc::new(Mutex::new(Index::build(file, cancel)?)), 0)
                     };
-                    let (stats, page) = {
+                    let (stats, page, pause) = {
                         let index = index.lock().map_err(|_| anyhow!("Log index unavailable"))?;
-                        let page =
-                            report(index.page(index.last_page(), None, cancel).map(Arc::new));
-                        (index.stats(), page)
+                        let page = report(opening_page(&index, opening_line, cancel).map(Arc::new));
+                        let pause = rule.and_then(|rule| rule.check(&index, first_new));
+                        (index.stats(), page, pause)
                     };
                     Ok(Arc::new(Loaded {
                         snapshot: Snapshot {
@@ -235,6 +285,7 @@ impl Document {
                             version,
                         },
                         page,
+                        pause,
                         change: result.change,
                     }))
                 })();
@@ -252,6 +303,7 @@ impl Document {
     }
 
     fn clear_match_list(&mut self) {
+        self.gaps_open = false;
         self.match_list = None;
         self.show_match_list = false;
     }
@@ -301,15 +353,26 @@ impl Document {
             });
         }
         if initial || self.following {
+            // Only the first snapshot honors the hint. Future appends and rotations follow the end.
+            let requested = if initial { self.opening.line() } else { None };
             match &loaded.page {
                 Ok(page) => {
                     self.page = Some(page.clone());
-                    self.selected_line = None;
-                    self.status = None;
+                    self.selected_line = opening_target(requested, loaded.snapshot.stats.lines);
+                    self.status = requested.map(|number| {
+                        if self.selected_line.is_some() {
+                            format!("Showing line {number}")
+                        } else {
+                            format!("Line {number} is unavailable in this snapshot. Showing the end of the file.")
+                        }
+                    });
                     self.jump_pending = false;
                     self.scroll_pending = self.following;
                 }
                 Err(error) => self.status = Some(error.clone()),
+            }
+            if let Some(outcome) = &loaded.pause {
+                self.apply_pause(outcome);
             }
         }
         if initial {
@@ -325,7 +388,15 @@ impl Document {
                 POLL_MS
             };
             match crate::ui_timer::RetryTimer::with_next_delay(POLL_MS, poll) {
-                Ok(timer) => self.timer = Some(timer),
+                Ok(timer) => {
+                    self.timer = Some(timer);
+                    // The initial page is already the latest. Start with the
+                    // normal delta poll, without a second full capture.
+                    if self.opening == LogStart::Follow && self.page.is_some() {
+                        self.following = true;
+                        self.scroll_pending = true;
+                    }
+                }
                 Err(error) => {
                     self.set_notice(Some(format!("Live log checks are unavailable. {error}")))
                 }
@@ -333,20 +404,62 @@ impl Document {
         }
     }
     pub(super) fn act(&mut self, action: Action, request: Request<'_>) {
+        use crate::input::LogNavigation;
+        let action = match action {
+            Action::Submit(navigation) if !self.working && self.snapshot.is_some() => {
+                match navigation {
+                    LogNavigation::Find { previous } if self.has_current_match() => {
+                        self.show_match_list = false;
+                        if previous {
+                            Action::PreviousMatch
+                        } else {
+                            Action::NextMatch
+                        }
+                    }
+                    LogNavigation::Find { previous } => Action::Find { previous },
+                    LogNavigation::Line if !self.line_input.trim().is_empty() => Action::GoToLine,
+                    LogNavigation::Time if !self.time_input.trim().is_empty() => Action::GoToTime,
+                    _ => return,
+                }
+            }
+            Action::Submit(_) => return,
+            action => action,
+        };
         match action {
+            Action::ExportWriting(kind, ticket) => {
+                if !self
+                    .saving
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &ticket))
+                {
+                    return;
+                }
+                self.export_status = Some(match kind {
+                    LogSaveKind::Snapshot => "Saving log snapshot…".into(),
+                    LogSaveKind::BookmarkedSnapshot(_) => {
+                        "Saving log snapshot and bookmark…".into()
+                    }
+                    LogSaveKind::Matches | LogSaveKind::MatchContext => {
+                        "Saving log matches…".into()
+                    }
+                });
+            }
             Action::ExportFinished(status) => {
-                self.saving = false;
+                self.saving = None;
                 self.export_status = status;
             }
             Action::Query(text) if text != self.query.text => {
+                self.pause.clear();
                 self.clear_match_list();
                 self.query.text = text;
             }
             Action::Regex(value) if value != self.query.regex => {
+                self.pause.clear();
                 self.clear_match_list();
                 self.query.regex = value;
             }
             Action::MatchCase(value) if value != self.query.match_case => {
+                self.pause.clear();
                 self.clear_match_list();
                 self.query.match_case = value;
             }
@@ -360,12 +473,14 @@ impl Document {
             Action::LocalTimestamps(local)
                 if !self.working && local != (self.timestamps == TimestampFormat::Windows) =>
             {
+                self.pause.clear();
                 self.timestamps = if local {
                     TimestampFormat::Windows
                 } else {
                     TimestampFormat::Server
                 };
                 self.active_query = None;
+                self.history.new_search();
                 self.clear_match_list();
                 self.status = None;
                 if let Some(page) = &mut self.page {
@@ -375,14 +490,22 @@ impl Document {
             }
             Action::LocalTimestamps(_) => return,
             Action::Poll => return,
+            Action::TogglePause(ticket) if self.following => {
+                if self.pause.rule.is_some() || (!self.working && !self.jump_pending) {
+                    self.pause.toggle(&ticket, &self.query, self.timestamps);
+                }
+            }
+            Action::TogglePause(_) => return,
             Action::SetFollow(enabled)
                 if self.following != enabled
                     && self.timer.is_some()
                     && (!enabled || !self.working) =>
             {
-                self.following = enabled;
-                self.jump_pending = enabled;
                 if enabled {
+                    self.pause.clear();
+                    self.history = History::default();
+                    self.following = true;
+                    self.jump_pending = true;
                     self.clear_match_list();
                     request
                         .context
@@ -394,7 +517,7 @@ impl Document {
                             Action::Poll,
                         )));
                 } else {
-                    self.scroll_pending = false;
+                    self.pause_follow();
                 }
             }
             Action::SetFollow(_) => return,
@@ -423,7 +546,14 @@ impl Document {
             Action::Read(result) => {
                 self.working = false;
                 self.status = match result {
-                    Ok(Some(ReadPage { page, target })) => {
+                    Ok(Some(ReadPage {
+                        page,
+                        target,
+                        from,
+                        travel,
+                    })) => {
+                        let destination = self.history.location(&page, target);
+                        self.history.commit(from, travel, destination);
                         let status = target
                             .map(|line| format!("Showing line {}", line + 1))
                             .or_else(|| {
@@ -449,6 +579,7 @@ impl Document {
                     }
                 }
             }
+            Action::ExpandGaps(open) if self.show_match_list => self.gaps_open = open,
             _ if self.working => return,
             Action::CloseMatchResults => {
                 self.show_match_list = false;
@@ -480,7 +611,20 @@ impl Document {
                 };
                 let index = snapshot.index.clone();
                 let position = page.matched.unwrap_or(page.first);
+                let from = self.history.location(page, self.selected_line);
+                let travel = match action {
+                    Action::Back => Travel::Back,
+                    Action::Forward => Travel::Forward,
+                    _ => Travel::Visit,
+                };
                 let operation = match action {
+                    Action::Back | Action::Forward if !self.show_match_list && !self.following => {
+                        let active = self.active_query.as_ref().filter(|q| *q == &self.query);
+                        let Some(read) = self.history.destination(travel, active) else {
+                            return;
+                        };
+                        read
+                    }
                     Action::FirstPage => Read::Page(0),
                     Action::PreviousPage => Read::Page(page.first.saturating_sub(PAGE_LINES)),
                     Action::NextPage => Read::Page(page.first.saturating_add(PAGE_LINES)),
@@ -510,25 +654,33 @@ impl Document {
                         };
                         Read::AtTime(time, snapshot.version.bytes)
                     }
-                    Action::Find if !self.query.text.is_empty() => {
+                    Action::Find { previous } if !self.query.text.is_empty() => {
                         let query = self.query.clone();
+                        if self.active_query.as_ref() != Some(&query) {
+                            self.history.new_search();
+                        }
                         self.active_query = Some(query.clone());
                         self.clear_match_list();
                         if let Some(page) = &mut self.page {
                             Arc::make_mut(page).matched = None;
                         }
-                        Read::Find(query, Direction::First, 0)
+                        Read::Find(
+                            query,
+                            if previous {
+                                Direction::Last
+                            } else {
+                                Direction::First
+                            },
+                            0,
+                        )
                     }
                     Action::OpenMatchResult(index) if self.show_match_list => {
-                        let Some(cursor) = self
-                            .match_list
-                            .as_ref()
-                            .and_then(|list| list.page.cursor(index))
-                        else {
+                        let Some(list) = &self.match_list else { return };
+                        let Some(cursor) = list.page.cursor(index) else {
                             return;
                         };
                         self.show_match_list = false;
-                        Read::Matched(cursor.line)
+                        Read::Matched(cursor.line, list.matches.pattern.clone())
                     }
                     Action::PreviousMatch | Action::NextMatch => {
                         let Some(query) = self
@@ -547,32 +699,49 @@ impl Document {
                     }
                     _ => return,
                 };
-                self.read(operation, index, request);
+                self.read(operation, index, request, from, travel);
             }
         }
         self.view.take();
     }
 
     fn pause_follow(&mut self) {
+        self.pause.clear();
         self.following = false;
         self.jump_pending = false;
         self.scroll_pending = false;
+        if let Some(cancel) = &self.follow_capture_cancel {
+            cancel.cancel();
+        }
     }
 
-    fn read(&mut self, operation: Read, index: Arc<Mutex<Index>>, request: Request<'_>) {
+    fn read(
+        &mut self,
+        operation: Read,
+        index: Arc<Mutex<Index>>,
+        request: Request<'_>,
+        from: Location,
+        travel: Travel,
+    ) {
         let timestamps = self.timestamps;
         self.pause_follow();
         self.working = true;
         self.status = Some(
             match operation {
-                Read::Page(_) | Read::Line(_) | Read::Matched(_) => "Reading page…",
+                Read::Page(_) | Read::Line(_) | Read::Matched(..) | Read::RevisitMatch(..) => {
+                    "Reading page…"
+                }
                 Read::AtTime(..) => "Looking up log timestamp…",
                 Read::Find(..) => "Searching whole snapshot…",
             }
             .into(),
         );
         request.spawn(
-            move |cancel| Action::Read(report(operation.run(&index, timestamps, cancel))),
+            move |cancel| {
+                Action::Read(report(
+                    operation.run(&index, timestamps, cancel, from, travel),
+                ))
+            },
             rejected_read(),
         );
     }
@@ -588,7 +757,7 @@ impl Document {
 
     fn can_save(&self, kind: LogSaveKind) -> bool {
         !self.working
-            && !self.saving
+            && self.saving.is_none()
             && match kind {
                 LogSaveKind::Snapshot => self.snapshot.is_some(),
                 LogSaveKind::BookmarkedSnapshot(line) => self
@@ -633,14 +802,13 @@ impl Document {
             return None;
         }
         let snapshot = self.snapshot.clone()?;
-        self.saving = true;
-        self.export_status = Some(match kind {
-            LogSaveKind::Snapshot => "Saving log snapshot…".into(),
-            LogSaveKind::BookmarkedSnapshot(_) => "Saving log snapshot and bookmark…".into(),
-            LogSaveKind::Matches | LogSaveKind::MatchContext => "Saving log matches…".into(),
-        });
-        self.view.take();
+        // Reserve this export immediately, but keep the WinUI ContentDialog
+        // and the invoking button stable while the native picker takes focus.
+        // The writer sends ExportWriting once the picker has returned.
+        let ticket = Arc::new(());
+        self.saving = Some(ticket.clone());
         Some(LogExport {
+            ticket,
             endpoint,
             path: self.path.clone(),
             snapshot,
@@ -665,7 +833,12 @@ impl Document {
                 let dispatch =
                     move |action| Message::Files(FileAction::Log(pane, generation, serial, action));
                 let button = |label: &'static str, enabled, action: Action| {
-                    Button::new()
+                    let button = match action {
+                        Action::Back => Button::new().automation_name("Back in log"),
+                        Action::Forward => Button::new().automation_name("Forward in log"),
+                        _ => Button::new(),
+                    };
+                    button
                         .is_enabled(enabled)
                         .on_click(context.callback(move |_| dispatch(action.clone())))
                         .content(label)
@@ -704,7 +877,9 @@ impl Document {
                     ),
                     KeyedView::new(
                         "scope",
-                        TextBlock::new().text("Read-only · Find searches the captured text"),
+                        TextBlock::new()
+                            .text(self.pause.label())
+                            .text_wrapping(TextWrapping::Wrap),
                     ),
                 ];
                 if let (Some(snapshot), Some(page)) = (&self.snapshot, &self.page) {
@@ -734,13 +909,13 @@ impl Document {
                         ),
                         KeyedView::new(
                             "query",
-                            TextBox::new()
-                                .automation_name("Find in log snapshot")
-                                .placeholder_text("Find in log snapshot")
-                                .text(&self.query.text)
-                                .on_text_changed(
-                                    context.callback(move |value| dispatch(Action::Query(value))),
-                                ),
+                            self.pause.query_view(
+                                &self.query.text,
+                                self.following,
+                                ready && !self.jump_pending,
+                                context,
+                                dispatch,
+                            ),
                         ),
                         KeyedView::new(
                             "search",
@@ -765,7 +940,7 @@ impl Document {
                                     button(
                                         "Find",
                                         ready && !self.query.text.is_empty(),
-                                        Action::Find,
+                                        Action::Find { previous: false },
                                     ),
                                     save(LogSaveKind::Matches),
                                 )),
@@ -786,9 +961,15 @@ impl Document {
                             fields.push(KeyedView::new(
                                 "matching-lines",
                                 list.page.view(
-                                    list.matches.lines.len(),
-                                    0,
-                                    ready,
+                                    log_results::PageState {
+                                        count: list.matches.lines.len(),
+                                        dropped: 0,
+                                        idle: ready,
+                                        gaps_open: self.gaps_open,
+                                    },
+                                    context.callback(move |expanded| {
+                                        dispatch(Action::ExpandGaps(expanded))
+                                    }),
                                     move |index| dispatch(Action::OpenMatchResult(index)),
                                     move |forward| dispatch(Action::MatchResultsPage(forward)),
                                     context,
@@ -846,6 +1027,7 @@ impl Document {
                                 log_text::line_navigation(
                                     &summary,
                                     "sftp-log-range",
+                                    crate::input::FILE_LOG_LINE_TAG,
                                     &self.line_input,
                                     ready && snapshot.stats.lines != 0,
                                     context.callback(move |text| dispatch(Action::LineInput(text))),
@@ -855,6 +1037,7 @@ impl Document {
                             KeyedView::new(
                                 "time-navigation",
                                 log_text::time_navigation(
+                                    crate::input::FILE_LOG_TIME_TAG,
                                     &self.time_input,
                                     ready && snapshot.stats.lines != 0,
                                     context.callback(move |text| dispatch(Action::TimeInput(text))),
@@ -871,10 +1054,40 @@ impl Document {
                                     .orientation(Orientation::Horizontal)
                                     .spacing(6.0)
                                     .children((
-                                        button("First page", previous, Action::FirstPage),
-                                        button("Previous page", previous, Action::PreviousPage),
-                                        button("Next page", next, Action::NextPage),
-                                        button("Last page", next, Action::LastPage),
+                                        button(
+                                            "Back",
+                                            ready && self.history.can_back(),
+                                            Action::Back,
+                                        ),
+                                        button(
+                                            "Forward",
+                                            ready && self.history.can_forward(),
+                                            Action::Forward,
+                                        ),
+                                        icon_button(
+                                            "First page",
+                                            "\u{e892}",
+                                            previous,
+                                            Action::FirstPage,
+                                        ),
+                                        icon_button(
+                                            "Previous page",
+                                            "\u{e76b}",
+                                            previous,
+                                            Action::PreviousPage,
+                                        ),
+                                        icon_button(
+                                            "Next page",
+                                            "\u{e76c}",
+                                            next,
+                                            Action::NextPage,
+                                        ),
+                                        icon_button(
+                                            "Last page",
+                                            "\u{e893}",
+                                            next,
+                                            Action::LastPage,
+                                        ),
                                     )),
                             ),
                         ]);
@@ -888,7 +1101,15 @@ impl Document {
                                     .keyed_children([
                                         KeyedView::new(
                                             "copy",
-                                            button("Copy log entry", true, Action::CopyEntry),
+                                            button(
+                                                if page.selection_clipped {
+                                                    "Copy shortened entry"
+                                                } else {
+                                                    "Copy log entry"
+                                                },
+                                                true,
+                                                Action::CopyEntry,
+                                            ),
                                         ),
                                         KeyedView::new(
                                             "bookmark",
@@ -990,23 +1211,30 @@ impl ListedMatches {
         } else {
             let pattern = query.compile()?;
             let mut lines = MatchLines::new(snapshot.stats.lines);
-            index.visit_matching_prefix(
-                snapshot.version.bytes,
-                &pattern,
-                timestamps,
-                cancel,
-                |line, _| {
-                    ensure!(
-                        line <= snapshot.stats.lines,
-                        "The log changed during search"
-                    );
-                    lines.insert(line - 1);
-                    Ok(())
-                },
-            )?;
+            let mut gaps = log_results::Gaps::tracker();
+            index.visit_prefix(snapshot.version.bytes, cancel, |line, bytes, clipped| {
+                if clipped {
+                    gaps.interrupt();
+                    return Ok(());
+                }
+                if !pattern.is_match(&timestamps.for_line(&String::from_utf8_lossy(bytes))) {
+                    return Ok(());
+                }
+                ensure!(
+                    line <= snapshot.stats.lines,
+                    "The log changed during search"
+                );
+                lines.insert(line - 1);
+                gaps.record(line, bytes);
+                Ok(())
+            })?;
             let line = lines.first().context("No matching line in this snapshot")?;
             (
-                Arc::new(Matches { lines, pattern }),
+                Arc::new(Matches {
+                    lines,
+                    pattern,
+                    gaps: log_results::Gaps::finish(gaps, |_| 0),
+                }),
                 Cursor {
                     index: 0,
                     line,
@@ -1016,6 +1244,7 @@ impl ListedMatches {
         };
         let page = log_results::Page::read(
             first,
+            matches.gaps.clone(),
             |current, forward| {
                 current.adjacent(forward, |_| {
                     matches
@@ -1053,6 +1282,7 @@ impl ListedMatches {
 }
 
 pub(super) struct LogExport {
+    pub(super) ticket: Arc<()>,
     endpoint: String,
     path: String,
     snapshot: Snapshot,
@@ -1197,7 +1427,8 @@ enum Read {
     Page(usize),
     Line(usize),
     AtTime(DateTime<Utc>, u64),
-    Matched(usize),
+    Matched(usize, regex::Regex),
+    RevisitMatch(usize, Query),
     Find(Query, Direction, usize),
 }
 
@@ -1205,6 +1436,8 @@ enum Read {
 pub struct ReadPage {
     page: Arc<Page>,
     target: Option<usize>,
+    from: Location,
+    travel: Travel,
 }
 
 impl Read {
@@ -1213,53 +1446,45 @@ impl Read {
         index: &Mutex<Index>,
         timestamps: TimestampFormat,
         cancel: &TransferCancel,
+        from: Location,
+        travel: Travel,
     ) -> Result<Option<ReadPage>> {
         let index = index.lock().map_err(|_| anyhow!("Log index unavailable"))?;
         let (page, target) = match self {
             Self::Page(line) => (index.page(line, None, cancel)?, None),
-            Self::Line(line) => (
-                index.page(line.saturating_sub(log_text::LINE_CONTEXT), None, cancel)?,
-                Some(line),
-            ),
+            Self::Line(line) => (line_page(&index, line, cancel)?, Some(line)),
             Self::AtTime(time, end) => {
                 let (line, _) = w11term::ssh::health::log_snapshot::time_lookup::find_entry(
                     &mut index.reader_prefix(end)?,
                     time,
                     cancel,
                 )?;
-                (
-                    index.page(line.saturating_sub(log_text::LINE_CONTEXT), None, cancel)?,
-                    Some(line),
-                )
+                (line_page(&index, line, cancel)?, Some(line))
             }
-            Self::Matched(line) => (
-                index.page(
-                    line.saturating_sub(log_text::LINE_CONTEXT),
-                    Some(line),
-                    cancel,
-                )?,
+            Self::Matched(line, pattern) => (
+                index.matched_page(line, &pattern, timestamps, cancel)?,
+                None,
+            ),
+            Self::RevisitMatch(line, query) => (
+                index.matched_page(line, &query.compile()?, timestamps, cancel)?,
                 None,
             ),
             Self::Find(query, direction, line) => {
-                let Some(hit) = index.find(&query, direction, line, timestamps, cancel)? else {
-                    if matches!(direction, Direction::First) {
+                let pattern = query.compile()?;
+                let Some(hit) = index.find(&pattern, direction, line, timestamps, cancel)? else {
+                    if matches!(direction, Direction::First | Direction::Last) {
                         anyhow::bail!("No matching line in this snapshot");
                     }
                     return Ok(None);
                 };
-                (
-                    index.page(
-                        hit.saturating_sub(log_text::LINE_CONTEXT),
-                        Some(hit),
-                        cancel,
-                    )?,
-                    None,
-                )
+                (index.matched_page(hit, &pattern, timestamps, cancel)?, None)
             }
         };
         Ok(Some(ReadPage {
             page: Arc::new(page),
             target,
+            from,
+            travel,
         }))
     }
 }
@@ -1284,7 +1509,7 @@ fn page_view(
                     "Log lines",
                     "sftp-log-lines",
                     page.first,
-                    page.lines.iter().map(|line| timestamps.for_line(line)),
+                    page.displayed(timestamps),
                     selected_line.or(page.matched),
                 ),
                 Grid::new()
@@ -1313,6 +1538,31 @@ fn pending_notice(change: LogChange, bytes: u64, snapshot: Option<&Snapshot>) ->
     Some(message)
 }
 
+fn line_page(index: &Index, line: usize, cancel: &TransferCancel) -> Result<Page> {
+    index.page(
+        line.saturating_sub(log_text::LINE_CONTEXT),
+        Some(line),
+        cancel,
+    )
+}
+
+fn opening_target(requested: Option<NonZeroUsize>, lines: usize) -> Option<usize> {
+    requested
+        .filter(|number| number.get() <= lines)
+        .map(|n| n.get() - 1)
+}
+
+fn opening_page(
+    index: &Index,
+    requested: Option<NonZeroUsize>,
+    cancel: &TransferCancel,
+) -> Result<Page> {
+    match opening_target(requested, index.stats().lines) {
+        Some(line) => line_page(index, line, cancel),
+        None => index.page(index.last_page(), None, cancel),
+    }
+}
+
 fn read_latest(index: &Mutex<Index>, cancel: &TransferCancel) -> Result<Arc<Page>> {
     let index = index.lock().map_err(|_| anyhow!("Log index unavailable"))?;
     Ok(Arc::new(index.page(index.last_page(), None, cancel)?))
@@ -1320,4 +1570,158 @@ fn read_latest(index: &Mutex<Index>, cancel: &TransferCancel) -> Result<Arc<Page
 
 fn rejected_read() -> Action {
     Action::Read(Err("Log reader unavailable. Try again.".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    fn log_snapshot(preview_cancel: &TransferCancel) -> Result<Snapshot> {
+        let bytes = b"ready\n";
+        let mut file = tempfile::tempfile()?;
+        file.write_all(bytes)?;
+        let index = Index::build(Arc::new(file), preview_cancel)?;
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        Ok(Snapshot {
+            stats: index.stats(),
+            index: Arc::new(Mutex::new(index)),
+            version: serde_json::from_value(json!({
+                "bytes": bytes.len(),
+                "head": digest,
+                "tail": digest,
+            }))?,
+        })
+    }
+
+    #[test]
+    fn opening_a_diagnostic_reads_the_requested_page_or_falls_back_to_the_end() -> Result<()> {
+        let cancel = TransferCancel::default();
+        let mut file = tempfile::tempfile()?;
+        for i in 1..=PAGE_LINES + 3 {
+            writeln!(file, "row {i}")?;
+        }
+        let index = Index::build(Arc::new(file), &cancel)?;
+        let selected = opening_page(&index, NonZeroUsize::new(2), &cancel)?;
+        assert_eq!(selected.first, 0);
+        assert_eq!(selected.lines[1], "row 2");
+        assert_eq!(selected.matched, None);
+        let lines = index.stats().lines;
+        assert_eq!(
+            opening_target(NonZeroUsize::new(lines), lines),
+            Some(lines - 1)
+        );
+        assert_eq!(opening_target(NonZeroUsize::new(1), 0), None);
+        for line in [
+            None,
+            NonZeroUsize::new(lines + 1),
+            NonZeroUsize::new(usize::MAX),
+        ] {
+            assert_eq!(opening_target(line, lines), None);
+            assert_eq!(
+                opening_page(&index, line, &cancel)?.first,
+                index.last_page()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn picker_reserves_the_export_without_replacing_the_open_log_dialog() -> Result<()> {
+        let (mut document, _) = Document::open("/srv/server.log".into(), LogStart::Page(None));
+        document.snapshot = Some(log_snapshot(&TransferCancel::default())?);
+        document.working = false;
+        document.export_status = Some("Saved previous report".into());
+        document.view.get_or_init(View::empty);
+        let kind = LogSaveKind::Snapshot;
+        let captured = document
+            .capture_export("test@host:22".into(), kind)
+            .unwrap();
+        assert!(document.view.get().is_some());
+        assert_eq!(
+            document.export_status.as_deref(),
+            Some("Saved previous report")
+        );
+        assert!(
+            document
+                .capture_export("other@host:22".into(), kind)
+                .is_none()
+        );
+        drop(document);
+        let mut output = Vec::new();
+        captured.write(&mut output)?;
+        assert!(output.ends_with(b"ready\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn pausing_and_closing_follow_cancel_the_pending_capture() -> Result<()> {
+        let path = "/srv/server.log";
+        let (mut document, initial) = Document::open(path.into(), LogStart::Page(None));
+        assert!(matches!(
+            initial,
+            Operation::CaptureLog {
+                previous: None,
+                output: Some(_),
+                ..
+            }
+        ));
+        assert!(document.follow_capture_cancel().is_none());
+
+        let preview_cancel = TransferCancel::default();
+        document.snapshot = Some(log_snapshot(&preview_cancel)?);
+        document.working = false;
+        document.following = true;
+
+        assert!(matches!(
+            document.poll(),
+            Some(Operation::CaptureLog {
+                path: target,
+                previous: Some(version),
+                output: Some(_),
+            }) if target == path && version.bytes == b"ready\n".len() as u64
+        ));
+        let capture = document.follow_capture_cancel().unwrap().clone();
+        assert!(!capture.is_cancelled());
+
+        document.pause_follow();
+        assert!(capture.is_cancelled());
+        let snapshot = document.snapshot.as_ref().unwrap();
+        let read = Read::Page(0)
+            .run(
+                &snapshot.index,
+                document.timestamps,
+                &preview_cancel,
+                Location::Page(0),
+                Travel::Visit,
+            )?
+            .unwrap();
+        assert_eq!(read.page.lines, ["ready"]);
+
+        assert!(matches!(
+            document.poll(),
+            Some(Operation::CaptureLog {
+                previous: Some(_),
+                output: None,
+                ..
+            })
+        ));
+        assert!(document.follow_capture_cancel().is_none());
+
+        document.following = true;
+        assert!(matches!(
+            document.poll(),
+            Some(Operation::CaptureLog {
+                output: Some(_),
+                ..
+            })
+        ));
+        let resumed = document.follow_capture_cancel().unwrap().clone();
+        assert!(!resumed.is_cancelled());
+        drop(document);
+        assert!(resumed.is_cancelled());
+        assert!(!preview_cancel.is_cancelled());
+        Ok(())
+    }
 }

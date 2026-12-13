@@ -185,6 +185,95 @@ fn exchanges_saved_log_bookmarks_offline() {
 }
 
 #[test]
+fn bookmark_commands_use_the_standalone_digest_of_one_embedded_snapshot() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let bundle = "incident.w11log";
+    let digests = {
+        let sources = tempfile::tempdir().unwrap();
+        let paths = ["left", "right"].map(|name| sources.path().join(name));
+        write_snapshot(
+            &paths[0],
+            "80 earlier live lines dropped\n",
+            "failed\r\n\r\nretried",
+        );
+        write_snapshot(&paths[1], "", "success\n");
+        let digests: [[u8; 32]; 2] = paths
+            .each_ref()
+            .map(|path| Sha256::digest(fs::read(path).unwrap()).into());
+        archive::write(
+            &mut File::create(root.join(bundle)).unwrap(),
+            paths.map(|file| ("same.txt".into(), File::open(file).unwrap())),
+            Some("[0-9]+"),
+        )
+        .unwrap();
+        digests
+    };
+    let run = |verb, args: &[&str]| run_with_data_dir(root, "pc", verb, args);
+    let import = "import-ssh-log-bookmarks";
+    let export = "export-ssh-log-bookmarks";
+    let list = "list-ssh-log-bookmarks";
+    for (index, role, line) in [(0, "before", 83), (1, "after", 1)] {
+        let input = format!("{role}.w11bookmarks");
+        let output = format!("{role}-copy.w11bookmarks");
+        let digest = &digests[index];
+        portable::write(
+            File::create(root.join(&input)).unwrap(),
+            digest,
+            &[(line, "incident".into())].into_iter().collect(),
+        )
+        .unwrap();
+        let receipt = report(run(import, &[bundle, "--side", role, &input]));
+        assert_eq!(receipt["result"]["added"], 1);
+        let listed = report(run(list, &[bundle, "--side", role]));
+        assert_eq!(
+            listed["result"]["bookmarks"],
+            json!([{"line": line, "label": "incident"}])
+        );
+        let copied = report(run(
+            export,
+            &[bundle, "--output-file", &output, "--side", role],
+        ));
+        for reply in [receipt, listed, copied] {
+            assert_eq!(reply["result"]["archive"]["side"], role);
+            assert_eq!(reply["result"]["archive"]["file_name"], "same.txt");
+            assert_eq!(reply["result"]["snapshot_sha256"], digest_hex(digest));
+        }
+        assert_eq!(
+            fs::read(root.join(&input)).unwrap(),
+            fs::read(root.join(&output)).unwrap()
+        );
+    }
+    assert!(
+        !run(import, &[bundle, "before.w11bookmarks", "--side", "after"])
+            .status
+            .success()
+    );
+    portable::write(
+        File::create(root.join("past-end.w11bookmarks")).unwrap(),
+        &digests[0],
+        &[(84, "past end".into())].into_iter().collect(),
+    )
+    .unwrap();
+    assert!(
+        !run(
+            import,
+            &[bundle, "--side", "before", "past-end.w11bookmarks"]
+        )
+        .status
+        .success()
+    );
+    for args in [
+        &[bundle][..],
+        &[bundle, "--side"],
+        &[bundle, "--side", "invalid"],
+        &[bundle, "--side", "before", "--side", "after"],
+    ] {
+        assert!(!run(list, args).status.success(), "{args:?}");
+    }
+}
+
+#[test]
 fn builds_an_incident_timeline_from_verified_saved_log_bookmarks() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
@@ -714,6 +803,573 @@ fn correlates_a_continued_timeline_entry_across_all_sources() {
 }
 
 #[test]
+fn first_difference_detects_reordered_duplicates_with_unchanged_counts() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write_snapshot(
+        &root.join("a"),
+        "80 earlier live lines dropped\n",
+        "2026-02-01T10:00:00Z start\r\nretry\r\nretry\r\nready\r\n",
+    );
+    write_snapshot(
+        &root.join("b"),
+        "",
+        "2026-04-02T11:30:00Z start\nretry\nready\nretry",
+    );
+    let counts = report(run(root, &["a", "b"]));
+    assert_eq!(counts["rows"], json!([]));
+    let mismatch = report(run(root, &["a", "b", "--first-difference"]));
+    assert_eq!(mismatch["equal"], false);
+    assert_eq!(mismatch["matched_pairs"], 2);
+    assert_eq!(mismatch["before"]["previous_line"], 82);
+    assert_eq!(mismatch["before"]["dropped"], 80);
+    assert_eq!(
+        mismatch["before"]["entry"],
+        json!({"line":83,"message":"retry","text":"retry"})
+    );
+    assert_eq!(mismatch["after"]["entry"]["line"], 3);
+    assert_eq!(mismatch["after"]["entry"]["message"], "ready");
+    let swapped = report(run(root, &["a", "b", "--first-difference", "--swap"]));
+    assert_eq!(swapped["before"], mismatch["after"]);
+    assert_eq!(swapped["after"], mismatch["before"]);
+    let repeats = report(run(
+        root,
+        &[
+            "a",
+            "b",
+            "--first-difference",
+            "--filter",
+            "^RETRY$",
+            "--regex",
+        ],
+    ));
+    assert_eq!(repeats["equal"], true);
+    assert_eq!(repeats["matched_pairs"], 2);
+    assert_eq!(repeats["after"]["previous_line"], 4);
+    assert!(repeats["before"]["entry"].is_null());
+}
+
+#[test]
+fn ordered_log_timing_compares_repeated_steps_across_clock_offsets_and_filters() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write_snapshot(
+        &root.join("a"),
+        "80 earlier live lines dropped\n",
+        concat!(
+            "2026-11-01T01:59:59.900-07:00 start\n",
+            "2026-11-01T01:00:00.100-08:00 retry 1\n",
+            "unrelated\n",
+            "2026-11-01T01:00:00.300-08:00 retry 2\n",
+            "2026-11-01T01:00:00.600-08:00 ready\n",
+        ),
+    );
+    write_snapshot(
+        &root.join("b"),
+        "",
+        concat!(
+            "2025-01-02T10:00:00Z start\n",
+            "2025-01-02T10:00:00.2Z retry 7\n",
+            "2025-01-02T10:00:01.2Z retry 8\n",
+            "2025-01-02T10:00:01.3Z ready\n",
+        ),
+    );
+    report(run(
+        root,
+        &[
+            "a",
+            "b",
+            "--archive",
+            "--group-regex",
+            "[0-9]+",
+            "--output-file",
+            "pair.w11log",
+        ],
+    ));
+    let mut args = vec![
+        "pair.w11log",
+        "--first-difference",
+        "--filter",
+        "^(start|retry|ready)",
+        "--regex",
+    ];
+    let diff = report(run(root, &args));
+    assert_eq!(diff["equal"], true);
+    assert_eq!(diff["matched_pairs"], 4);
+    let timing = &diff["step_timing"];
+    assert_eq!(timing["comparable_steps"], 3);
+    assert_eq!(timing["missing_timestamps"], 0);
+    assert_eq!(timing["reversed_timestamps"], 0);
+    assert_eq!(
+        timing["largest_delay"],
+        json!({
+            "step": 2, "from_message": "retry *", "to_message": "retry *",
+            "before": {"from_line":82,"to_line":84,"elapsed_ms":200},
+            "after": {"from_line":2,"to_line":3,"elapsed_ms":1000},
+            "delta_ms":800
+        })
+    );
+    assert_eq!(timing["largest_speedup"]["delta_ms"], -200);
+    assert_eq!(timing["largest_speedup"]["step"], 3);
+    args.push("--swap");
+    let swapped = report(run(root, &args));
+    let reversed = &swapped["step_timing"];
+    assert_eq!(
+        reversed["largest_speedup"]["before"],
+        timing["largest_delay"]["after"]
+    );
+    assert_eq!(reversed["largest_speedup"]["delta_ms"], -800);
+    assert_eq!(reversed["largest_delay"]["delta_ms"], 200);
+}
+
+#[test]
+fn ordered_timing_does_not_bridge_uncertain_steps_or_compare_beyond_divergence() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write_snapshot(
+        &root.join("a"),
+        "",
+        concat!(
+            "2026-02-01T00:00:00Z start\nno clock\n",
+            "2026-02-01T00:01:00.000001Z a\n2026-02-01T00:01:00Z b\n",
+            "2026-02-01T00:01:01Z c\n2026-02-01T00:01:02Z d\n2026-02-01T00:01:03Z stop",
+        ),
+    );
+    write_snapshot(
+        &root.join("b"),
+        "",
+        concat!(
+            "2026-02-01T00:00:00Z start\n2026-02-01T00:00:00Z no clock\n",
+            "2026-02-01T00:00:00Z a\n2026-02-01T00:00:00Z b\n",
+            "2026-02-01T00:00:02Z c\n2026-02-01T00:00:04Z d\n2026-02-01T23:59:59Z diverged",
+        ),
+    );
+    let diff = report(run(root, &["a", "b", "--first-difference"]));
+    assert_eq!(diff["matched_pairs"], 6);
+    assert_eq!(diff["before"]["entry"]["message"], "stop");
+    let timing = &diff["step_timing"];
+    assert_eq!(timing["comparable_steps"], 2);
+    assert_eq!(timing["missing_timestamps"], 2);
+    assert_eq!(timing["reversed_timestamps"], 1);
+    assert_eq!(timing["largest_delay"]["step"], 4);
+    assert_eq!(timing["largest_delay"]["delta_ms"], 1000);
+    assert!(timing["largest_speedup"].is_null());
+}
+
+#[test]
+fn first_difference_reads_only_saved_members_and_preserves_roles_under_swap() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let bundle = "same.w11log";
+    {
+        let originals = tempfile::tempdir().unwrap();
+        let paths = ["a", "b"].map(|name| originals.path().join(name));
+        write_snapshot(&paths[0], "", "request 10\nrequest 11");
+        write_snapshot(&paths[1], "", "request 20\nrequest 21\nrequest 22");
+        archive::write(
+            &mut File::create(root.join(bundle)).unwrap(),
+            paths.map(|path| ("journal.txt".into(), File::open(path).unwrap())),
+            Some("[0-9]+"),
+        )
+        .unwrap();
+    }
+    let args = [
+        bundle,
+        "--first-difference",
+        "--swap",
+        "--output-file",
+        "order.json",
+    ];
+    let saved = report(run(root, &args));
+    assert!(
+        saved["result"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("order.json")
+    );
+    let diff: Value = serde_json::from_slice(&fs::read(root.join("order.json")).unwrap()).unwrap();
+    assert_eq!(diff["matched_pairs"], 2);
+    assert_eq!(diff["equal"], false);
+    assert_eq!(diff["before"]["archive_side"], "after");
+    assert_eq!(diff["after"]["archive_side"], "before");
+    assert_eq!(
+        diff["before"]["entry"],
+        json!({"line":3,"message":"request *","text":"request 22"})
+    );
+    assert!(diff["after"]["entry"].is_null());
+    assert_eq!(diff["after"]["previous_line"], 2);
+    assert!(!run(root, &args).status.success());
+    let plain = report(run(
+        root,
+        &[bundle, "--first-difference", "--clear-grouping"],
+    ));
+    assert_eq!(plain["matched_pairs"], 0);
+    assert_eq!(plain["before"]["entry"]["text"], "request 10");
+    assert!(plain["before"]["previous_line"].is_null());
+}
+
+#[test]
+fn ordered_log_scan_stops_at_the_first_difference_and_refuses_uncertain_matches() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let long = "x".repeat(65537);
+    write_snapshot(&root.join("a"), "", &format!("a\n{long}\n"));
+    write_snapshot(&root.join("b"), "", "b\nx\n");
+    let args = ["a", "b", "--first-difference"];
+    let first = report(run(root, &args));
+    assert_eq!(first["matched_pairs"], 0);
+    assert_eq!(first["before"]["entry"]["text"], "a");
+    for flags in [
+        &["--sort", "last"][..],
+        &["--category", "all"],
+        &["--first-difference"],
+        &["--archive", "--output-file", "bad.w11log"],
+        &["--filter", "(", "--regex"],
+        &["--group-regex", "("],
+    ] {
+        assert!(
+            !run(root, &[&args[..], flags].concat()).status.success(),
+            "{flags:?}"
+        );
+    }
+    assert!(!root.join("bad.w11log").exists());
+    write_snapshot(&root.join("b"), "", "a\nx\n");
+    let failed = run(
+        root,
+        &["a", "b", "--first-difference", "--output-file", "bad.json"],
+    );
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("64 KiB"));
+    assert!(!root.join("bad.json").exists());
+}
+
+#[test]
+fn searches_archived_log_sides_with_context_and_no_originals() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let bundle = path.join("pair.w11log");
+    {
+        let sources = tempfile::tempdir().unwrap();
+        let [before, after] = ["old", "new"].map(|name| sources.path().join(name));
+        write_snapshot(
+            &before,
+            "80 earlier live lines dropped\n",
+            "fail 1\nretry\nfail 2",
+        );
+        write_snapshot(&after, "", "fail 3\nafter only");
+        archive::write(
+            &mut File::create(&bundle).unwrap(),
+            [before, after].map(|file| ("journal.txt".into(), File::open(file).unwrap())),
+            Some("[0-9]+"),
+        )
+        .unwrap();
+    }
+    let search = |args: &[&str]| {
+        let command = [&["pair.w11log"][..], args].concat();
+        report(run_verb(path, "search-ssh-log", &command))["result"].clone()
+    };
+    let first = search(&["--side", "before", "--limit", "1", "fail"]);
+    assert_eq!(
+        first["archive"],
+        json!({"side":"before","file_name":"journal.txt","grouping_regex":"[0-9]+"})
+    );
+    assert_eq!(first["match_count"], 2);
+    assert_eq!(first["next_after_line"], 81);
+    assert_eq!(first["retained_lines"], 3);
+    let last = search(&[
+        "--after-line",
+        "81",
+        "--side",
+        "before",
+        "--context",
+        "2",
+        "--regex",
+        "fail [0-9]$",
+    ]);
+    assert_eq!(last["matches"], json!([{"line":83,"text":"fail 2"}]));
+    assert_eq!(last["context"][0]["lines"][2]["text"], "fail 2");
+    let after = search(&["--side", "after", "--context", "1", "fail"]);
+    assert_eq!(after["archive"]["side"], "after");
+    assert_eq!(after["retained_lines"], 2);
+    assert_eq!(after["matches"], json!([{"line":1,"text":"fail 3"}]));
+    assert_eq!(after["context"][0]["lines"][1]["text"], "after only");
+    assert_eq!(fs::read_dir(path).unwrap().count(), 1);
+
+    let mut truncated = fs::read(bundle).unwrap();
+    truncated.pop();
+    fs::write(path.join("short.w11log"), truncated).unwrap();
+    write_snapshot(&path.join("file.txt"), "", "fail\n");
+    for args in [
+        vec!["pair.w11log", "--side", "unknown", "fail"],
+        vec!["pair.w11log", "--side", "before", "--side", "after", "fail"],
+        vec!["short.w11log", "--side", "before", "fail"],
+        vec!["file.txt", "--side", "after", "fail"],
+    ] {
+        let output = run_verb(path, "search-ssh-log", &args);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
+fn follows_an_exact_comparison_key_back_to_its_unmasked_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    write_snapshot(&path.join("old.txt"), "", "request 8 failed\n");
+    write_snapshot(
+        &path.join("current.txt"),
+        "5 earlier live lines dropped\n",
+        concat!(
+            "2026-10-01T08:00:00Z request 11 failed\n",
+            "Request 12 failed\n",
+            "request 13 failed later\n",
+            "request 14 failed\r\n",
+            "request other failed\n",
+            "\n",
+        ),
+    );
+    report(run(
+        path,
+        &[
+            "old.txt",
+            "current.txt",
+            "--archive",
+            "--group-regex",
+            "[0-9]+",
+            "--output-file",
+            "pair.w11log",
+        ],
+    ));
+    let comparison = report(run(path, &["pair.w11log", "--category", "frequency"]));
+    let row = &comparison["rows"][0];
+    let message = row["message"].as_str().unwrap();
+    assert_eq!(message, "request * failed");
+    let search = |flags: &[&str]| report(run_verb(path, "search-ssh-log", flags))["result"].clone();
+    let saved = search(&[
+        "pair.w11log",
+        "--side",
+        "after",
+        "--exact-message",
+        "--context",
+        "1",
+        "--original-timestamps",
+        message,
+    ]);
+    assert_eq!(saved["match_count"], row["after_count"]);
+    assert_eq!(saved["exact_message"]["grouping_regex"], "[0-9]+");
+    assert_eq!(
+        saved["matches"],
+        json!([
+            {"line":6, "text":"2026-10-01T08:00:00Z request 11 failed"},
+            {"line":9, "text":"request 14 failed"}
+        ])
+    );
+    assert_eq!(saved["context"][0]["lines"][1]["text"], "Request 12 failed");
+    let next = search(&[
+        "current.txt",
+        "--exact-message",
+        "--group-regex",
+        "[0-9]+",
+        "--after-line",
+        "6",
+        message,
+    ]);
+    assert_eq!(next["matches"][0]["line"], 9);
+    assert_eq!(next["match_count"], 1);
+    let raw = search(&[
+        "pair.w11log",
+        "--side",
+        "after",
+        "--clear-grouping",
+        "--exact-message",
+        "request 11 failed",
+    ]);
+    assert_eq!(raw["matches"][0]["line"], 6);
+    assert_eq!(raw["archive"]["grouping_regex"], "[0-9]+");
+    assert!(raw["exact_message"]["grouping_regex"].is_null());
+    let custom = search(&[
+        "pair.w11log",
+        "--side",
+        "after",
+        "--group-regex",
+        "[a-z0-9]+",
+        "--exact-message",
+        "* * *",
+    ]);
+    assert_eq!(custom["match_count"], 3);
+    assert_eq!(
+        search(&["current.txt", "--exact-message", ""])["matches"][0]["line"],
+        11
+    );
+    assert_eq!(
+        search(&["pair.w11log", "--side", "after", message])["match_count"],
+        0
+    );
+}
+
+#[test]
+fn archived_search_stops_before_attached_watch_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let header = "w11term SSH log snapshot\nSSH dev@example:22\nSystem journal\nRecent entries\nOriginal log timestamps\n\n";
+    let watch = r#"{"event":"attached watch"}"#;
+    let body = "last event";
+    let manifest = json!({
+        "version": 3,
+        "sources": [{"name":"empty.txt","bytes":header.len()},
+                    {"name":"events.txt","bytes":header.len()+body.len()}],
+        "watch_bytes": [watch.len(), 0],
+    });
+    fs::write(
+        path.join("pair.w11log"),
+        format!("w11term SSH log comparison\n{manifest}\n{header}{header}{body}{watch}"),
+    )
+    .unwrap();
+    let search = |side| {
+        report(run_verb(
+            path,
+            "search-ssh-log",
+            &["pair.w11log", "--side", side, "--context", "5", "event"],
+        ))["result"]
+            .clone()
+    };
+    assert_eq!(search("before")["retained_lines"], 0);
+    let after = search("after");
+    assert_eq!(after["matches"], json!([{"line":1,"text":body}]));
+    assert_eq!(after["context"][0]["lines"][0]["text"], body);
+}
+
+#[test]
+fn ranks_gaps_across_all_matching_log_entries_not_just_the_returned_page() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write_snapshot(
+        &root.join("ticks"),
+        "100 earlier live lines dropped\n",
+        concat!(
+            "2026-11-01T01:59:58-07:00 heartbeat 1\n",
+            "2026-11-01T01:59:59-07:00 heartbeat 2\n",
+            "unrelated output\n",
+            "2026-11-01T01:00:09-08:00 heartbeat 3\n",
+            "2026-11-01T01:00:14-08:00 heartbeat 4\n",
+            "2026-11-01T01:00:24-08:00 heartbeat 5\n",
+        ),
+    );
+    write_snapshot(
+        &root.join("other"),
+        "",
+        "2026-11-01T11:20:59Z heartbeat 6\n",
+    );
+    report(run(
+        root,
+        &[
+            "ticks",
+            "other",
+            "--archive",
+            "--group-regex",
+            "[0-9]+",
+            "--output-file",
+            "pair.w11log",
+        ],
+    ));
+    let results = report(run_verb(
+        root,
+        "search-ssh-log",
+        &[
+            "pair.w11log",
+            "--side",
+            "before",
+            "--gaps",
+            "--limit",
+            "2",
+            "--exact-message",
+            "heartbeat *",
+        ],
+    ));
+    let result = &results["result"];
+    assert_eq!(result["match_count"], 5);
+    assert_eq!(result["next_after_line"], 102);
+    assert_eq!(result["matches"].as_array().unwrap().len(), 2);
+    let gaps = &result["gaps"];
+    assert_eq!(gaps["measured"], 4);
+    let longest = gaps["longest"].as_array().unwrap();
+    assert_eq!(longest.len(), 2);
+    assert_eq!(longest[0]["elapsed_ms"], 10000);
+    assert_eq!(longest[0]["from_match"], 2);
+    assert_eq!(longest[0]["from_line"], 102);
+    assert_eq!(longest[0]["to_line"], 104);
+    assert_eq!(longest[1]["from_line"], 105);
+    assert_eq!(longest[1]["to_line"], 106);
+    for (name, time) in [
+        ("from_time", "2026-11-01T08:59:59Z"),
+        ("to_time", "2026-11-01T09:00:09Z"),
+    ] {
+        let local = DateTime::parse_from_rfc3339(time)
+            .unwrap()
+            .with_timezone(&Local);
+        assert_eq!(longest[0][name], local.to_rfc3339());
+    }
+    let window = report(run_verb(
+        root,
+        "search-ssh-log",
+        &[
+            "ticks",
+            "--gaps",
+            "--after-line",
+            "102",
+            "--before",
+            "2026-11-01T09:00:24Z",
+            "heartbeat",
+        ],
+    ));
+    let scoped = &window["result"]["gaps"];
+    assert_eq!(scoped["measured"], 1);
+    assert_eq!(scoped["longest"][0]["elapsed_ms"], 5000);
+    assert_eq!(scoped["longest"][0]["from_line"], 104);
+    assert_eq!(scoped["longest"][0]["from_match"], 1);
+}
+
+#[test]
+fn gap_search_separates_files_and_marks_uncertain_intervals() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write_snapshot(
+        &root.join("a"),
+        "",
+        &format!(
+            concat!(
+                "2026-02-01T00:00:00Z heartbeat\nheartbeat\n",
+                "2026-02-01T00:00:01Z heartbeat\n2026-02-01T00:00:00Z heartbeat\n",
+                "{}\n2026-02-01T00:05:00Z heartbeat\n2026-02-01T00:05:00.120Z heartbeat\n"
+            ),
+            "x".repeat(65537)
+        ),
+    );
+    write_snapshot(&root.join("b"), "", "2026-02-01T00:10:00Z heartbeat\n");
+    let results = report(run_verb(
+        root,
+        "search-ssh-logs",
+        &["a", "b", "--gaps", "--regex", "HEARTBEAT$"],
+    ));
+    let files = &results["result"]["files"];
+    let gaps = &files[0]["gaps"];
+    assert_eq!(gaps["measured"], 1);
+    assert_eq!(gaps["missing_timestamps"], 2);
+    assert_eq!(gaps["reversed_timestamps"], 1);
+    assert_eq!(gaps["interrupted"], 1);
+    assert_eq!(gaps["longest"][0]["elapsed_ms"], 120);
+    assert_eq!(gaps["longest"][0]["from_line"], 6);
+    assert_eq!(files[1]["gaps"]["longest"], json!([]));
+    let invalid = run_verb(
+        root,
+        "search-ssh-logs",
+        &["a", "b", "--gaps", "--timeline", "heartbeat"],
+    );
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("--gaps cannot be combined"));
+}
+
+#[test]
 fn searches_a_saved_log_offline_and_pages_by_original_line() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
@@ -915,6 +1571,33 @@ fn saved_log_search_rejects_invalid_input_before_reporting_results() {
     );
     for (args, error) in [
         (&["snap.txt", "--regex", "["][..], "Invalid log search"),
+        (
+            &["snap.txt", "--exact-message", "--regex", "log"],
+            "case-sensitive",
+        ),
+        (
+            &["snap.txt", "--exact-message", "--match-case", "log"],
+            "case-sensitive",
+        ),
+        (
+            &["snap.txt", "--group-regex", "x", "log"],
+            "require --exact-message",
+        ),
+        (
+            &["snap.txt", "--exact-message", "--group-regex", "[", "log"],
+            "Invalid grouping regex",
+        ),
+        (
+            &[
+                "snap.txt",
+                "--clear-grouping",
+                "--exact-message",
+                "--group-regex",
+                "a",
+                "log",
+            ],
+            "Choose --group-regex",
+        ),
         (&["snap.txt", "--context", "0", "log"], "positive integer"),
         (
             &["snap.txt", "--context", "21", "log"],
@@ -1913,6 +2596,8 @@ fn cli_relinks_several_moved_snapshots_and_resumes_the_new_report() {
     let moved = ["moved logs/first.txt", "moved logs/next.txt"];
     fs::rename(path.join("first.txt"), path.join(moved[0])).unwrap();
     fs::rename(path.join("next.txt"), path.join(moved[1])).unwrap();
+    // Windows file selection can supply this extended-length local drive path.
+    let canonical_next = fs::canonicalize(path.join(moved[1])).unwrap();
     let initial = path.join("initial.w11timeline");
     let original = fs::read(&initial).unwrap();
     let relink = |destination: &str| {
@@ -1926,7 +2611,7 @@ fn cli_relinks_several_moved_snapshots_and_resumes_the_new_report() {
                 moved[0],
                 "--source",
                 "1",
-                moved[1],
+                canonical_next.to_str().unwrap(),
                 "--output-file",
                 destination,
             ],
@@ -2379,6 +3064,8 @@ fn compares_first_entry_timing_in_ranged_snapshots_and_archives() {
     assert_eq!(rows[0]["message"], "long move");
     assert_eq!(rows[0]["first_entry_timing"]["delta_ms"], 20000);
     assert_eq!(rows[1]["message"], "frequency");
+    assert_eq!(rows[1]["before_last_line"], 4);
+    assert_eq!(rows[1]["after_last_line"], 2);
     assert_eq!(rows[2]["message"], "request * settled");
     assert_eq!(rows[2]["category"], "timing");
     assert_eq!(rows[2]["delta"], 0);
@@ -2616,8 +3303,24 @@ fn compares_snapshots_and_saved_groups_offline_with_the_same_json() {
     assert_eq!(rows[0]["delta"], -3);
     assert_eq!(rows[0]["before_line"], 1);
     assert_eq!(rows[0]["after_line"], 3);
+    assert_eq!(rows[0]["before_last_line"], 5);
+    assert_eq!(rows[0]["after_last_line"], 4);
     assert_eq!(rows[1]["category"], "missing");
     assert!(rows[1]["after_line"].is_null());
+    assert_eq!(rows[1]["before_last_line"], 6);
+    assert_eq!(rows[1]["after_last_line"], serde_json::Value::Null);
+
+    let by_last = report(run(path, &["pair.w11log", "--sort", "last"]));
+    assert_eq!(by_last["metadata"]["view"]["order"], "last_occurrence");
+    assert_eq!(by_last["rows"][0]["message"], "new alert");
+    assert_eq!(by_last["rows"][1]["message"], "request * failed");
+    let reversed = report(run(
+        path,
+        &["pair.w11log", "--sort", "last", "--swap", "--filter", "e"],
+    ));
+    assert_eq!(reversed["rows"][0]["message"], "request * failed");
+    assert_eq!(reversed["rows"][1]["message"], "new alert");
+    assert_eq!(reversed["rows"][1]["category"], "missing");
 
     let args = [
         "pair.w11log",
@@ -2929,6 +3632,266 @@ fn rejects_archive_row_options_and_invalid_snapshots_before_publishing() {
 }
 
 #[test]
+fn checks_message_order_independently_of_counts_and_reports_lines_without_text() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    write_snapshot(
+        &root.join("a"),
+        "",
+        "2026-07-01T00:00:01Z start\nprivate marker\nready\n",
+    );
+    write_snapshot(
+        &root.join("b"),
+        "",
+        "2026-08-01T00:00:01Z start\nready\nprivate marker\n",
+    );
+    let counts = check(root, &["a", "b", "--max-new", "0"], 0);
+    assert!(counts.get("message_order").is_none());
+    let order = check(
+        root,
+        &["a", "b", "--max-new", "0", "--require-same-order"],
+        2,
+    );
+    assert_eq!(order["outcome"], "exceeded");
+    assert_eq!(order["matched_changes"], 0);
+    assert_eq!(order["checks"][0]["outcome"], "passed");
+    assert_eq!(
+        order["checks"][1],
+        json!({
+            "metric":"order_mismatch", "observed":1, "maximum":0, "outcome":"exceeded",
+        })
+    );
+    assert_eq!(
+        order["message_order"],
+        json!({
+            "status":"different","matched_pairs":1,"before_line":2,"after_line":2,
+        })
+    );
+    assert!(!order.to_string().contains("private marker"));
+    let same = check(
+        root,
+        &[
+            "a",
+            "b",
+            "--filter",
+            "^(START|READY)$",
+            "--regex",
+            "--require-same-order",
+        ],
+        0,
+    );
+    assert_eq!(
+        same["message_order"],
+        json!({"status":"equal","matched_pairs":2})
+    );
+    assert_eq!(same["checks"][0]["observed"], 0);
+    let empty = check(
+        root,
+        &[
+            "a",
+            "b",
+            "--filter",
+            "absent",
+            "--require-same-order",
+            "--allow-partial",
+        ],
+        1,
+    );
+    assert_eq!(empty["message_order"]["status"], "no_matches");
+    assert_eq!(empty["checks"][0]["outcome"], "inconclusive");
+    assert!(empty["checks"][0]["observed"].is_null());
+}
+
+#[test]
+fn order_checks_preserve_archive_grouping_and_coverage_guards() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    write_snapshot(
+        &root.join("a"),
+        "10 earlier live lines dropped\n",
+        "request 1\nrequest 2",
+    );
+    write_snapshot(&root.join("b"), "", "request 4\nrequest 5\nrequest 6\n");
+    report(run(
+        root,
+        &[
+            "a",
+            "b",
+            "--group-regex",
+            "[0-9]+",
+            "--archive",
+            "--output-file",
+            "pair.w11log",
+        ],
+    ));
+    let args = ["pair.w11log", "--require-same-order", "--swap"];
+    let partial = check(root, &args, 1);
+    assert_eq!(partial["outcome"], "inconclusive");
+    assert_eq!(partial["incomplete_sources"], json!(["after"]));
+    assert_eq!(
+        partial["message_order"],
+        json!({
+            "status":"different","matched_pairs":2,"before_line":3,"after_line":null,
+        })
+    );
+    let receipt = check(
+        root,
+        &[
+            &args[..],
+            &["--allow-partial", "--output-file", "gate.json"],
+        ]
+        .concat(),
+        2,
+    );
+    assert_eq!(receipt["ok"], true);
+    let report: Value = serde_json::from_slice(&fs::read(root.join("gate.json")).unwrap()).unwrap();
+    assert_eq!(report["outcome"], "exceeded");
+    assert_eq!(report["message_order"], partial["message_order"]);
+    let ungrouped = check(
+        root,
+        &[&args[..], &["--clear-grouping", "--allow-partial"]].concat(),
+        2,
+    );
+    assert_eq!(ungrouped["message_order"]["after_line"], 11);
+    write_snapshot(
+        &root.join("a"),
+        "",
+        &format!("request 4\n{}\nrequest 5\nrequest 6\n", "x".repeat(65537)),
+    );
+    let oversize = check(
+        root,
+        &["a", "b", "--require-same-order", "--allow-partial"],
+        1,
+    );
+    assert_eq!(oversize["message_order"]["status"], "oversized_lines");
+    assert_eq!(oversize["outcome"], "inconclusive");
+}
+
+#[test]
+fn checks_repeated_step_delays_without_recording_matched_log_text() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let before = "2026-06-01T08:00:00Z start\n2026-06-01T08:00:01Z private-marker 1\n2026-06-01T08:00:02Z private-marker 2\n";
+    let after = "2025-04-09T04:00:00Z start\n2025-04-09T04:00:01Z private-marker 3\n2025-04-09T04:00:02.950Z private-marker 4\n";
+    write_snapshot(&root.join("a"), "", before);
+    write_snapshot(&root.join("b"), "", after);
+    report(run(
+        root,
+        &[
+            "a",
+            "b",
+            "--archive",
+            "--group-regex",
+            "[0-9]+",
+            "--output-file",
+            "pair.w11log",
+        ],
+    ));
+    let checked = check(
+        root,
+        &[
+            "pair.w11log",
+            "--require-same-order",
+            "--max-step-delay-ms",
+            "949",
+        ],
+        2,
+    );
+    assert_eq!(checked["message_order"]["status"], "equal");
+    assert_eq!(checked["matched_changes"], 0);
+    assert_eq!(checked["checks"][0]["outcome"], "passed");
+    assert_eq!(
+        checked["checks"][1],
+        json!({
+            "metric":"largest_step_delay_ms", "maximum":949, "observed":950, "outcome":"exceeded"
+        })
+    );
+    assert_eq!(checked["step_timing"]["comparable_steps"], 2);
+    assert_eq!(
+        checked["step_timing"]["largest_delay"],
+        json!({
+            "step":2,"delay_ms":950,
+            "before":{"from_line":2,"to_line":3,"elapsed_ms":1000},
+            "after":{"from_line":2,"to_line":3,"elapsed_ms":1950}
+        })
+    );
+    assert!(!checked.to_string().contains("private-marker"));
+    let equal = check(root, &["pair.w11log", "--max-step-delay-ms", "950"], 0);
+    assert_eq!(equal["checks"].as_array().unwrap().len(), 1);
+    assert_eq!(equal["checks"][0]["observed"], 950);
+    let swapped = check(
+        root,
+        &["pair.w11log", "--max-step-delay-ms", "0", "--swap"],
+        0,
+    );
+    assert_eq!(swapped["checks"][0]["observed"], 0);
+    assert!(swapped["step_timing"]["largest_delay"].is_null());
+    let filtered = check(
+        root,
+        &[
+            "pair.w11log",
+            "--max-step-delay-ms",
+            "0",
+            "--filter",
+            "marker",
+        ],
+        2,
+    );
+    assert_eq!(filtered["step_timing"]["largest_delay"]["step"], 1);
+    assert_eq!(
+        filtered["step_timing"]["largest_delay"]["before"]["from_line"],
+        2
+    );
+    let order_only = check(root, &["pair.w11log", "--require-same-order"], 0);
+    assert!(order_only.get("step_timing").is_none());
+}
+
+#[test]
+fn step_budget_requires_explicit_partial_coverage_and_at_least_one_measured_interval() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let base = "2026-06-01T08:00:00Z start\n2026-06-01T08:00:01Z ready\n";
+    let slow = "2026-06-01T09:00:00Z start\n2026-06-01T09:00:03Z ready\n";
+    let required = ["a", "b", "--max-step-delay-ms", "0"];
+    let partial = [&required[..], &["--allow-partial"]].concat();
+    write_snapshot(&root.join("a"), "", base);
+    write_snapshot(&root.join("b"), "", &format!("{slow}extra\n"));
+    let mismatch = check(root, &required, 1);
+    assert_eq!(mismatch["message_order"]["status"], "different");
+    assert_eq!(mismatch["checks"][0]["observed"], 2000);
+    assert_eq!(mismatch["outcome"], "inconclusive");
+    check(root, &partial, 2);
+    let missing = "no stamp\n2026-06-01T12:00:00Z next\n2026-06-01T11:00:00Z reversed\n";
+    write_snapshot(&root.join("a"), "", &format!("{base}{missing}"));
+    write_snapshot(&root.join("b"), "", &format!("{slow}{missing}"));
+    let incomplete = check(root, &required, 1);
+    assert_eq!(incomplete["step_timing"]["missing_timestamps"], 2);
+    assert_eq!(incomplete["step_timing"]["reversed_timestamps"], 1);
+    assert_eq!(incomplete["step_timing"]["comparable_steps"], 1);
+    check(root, &partial, 2);
+    for text in ["start", "absent", "no stamp"] {
+        let result = check(root, &[partial.as_slice(), &["--filter", text]].concat(), 1);
+        assert!(result["checks"][0]["observed"].is_null());
+    }
+    write_snapshot(&root.join("a"), "5 earlier live lines dropped\n", base);
+    write_snapshot(&root.join("b"), "", slow);
+    check(root, &required, 1);
+    let retained = check(root, &partial, 2);
+    assert_eq!(
+        retained["step_timing"]["largest_delay"]["before"]["from_line"],
+        6
+    );
+    write_snapshot(
+        &root.join("a"),
+        "",
+        &format!("{base}{}\n", "z".repeat(65537)),
+    );
+    let skipped = check(root, &partial, 1);
+    assert_eq!(skipped["message_order"]["status"], "oversized_lines");
+    assert!(skipped["checks"][0]["observed"].is_null());
+}
+
+#[test]
 fn checks_inclusive_budgets_for_new_messages_and_count_increases() {
     let fixture = tempfile::tempdir().unwrap();
     let path = fixture.path();
@@ -2968,6 +3931,8 @@ fn checks_inclusive_budgets_for_new_messages_and_count_increases() {
     assert_eq!(pass["largest_increase"]["message"], "request * failed");
     assert_eq!(pass["largest_increase"]["before_line"], 1);
     assert_eq!(pass["largest_increase"]["after_line"], 2);
+    assert_eq!(pass["largest_increase"]["before_last_line"], 2);
+    assert_eq!(pass["largest_increase"]["after_last_line"], 6);
     assert!(pass.get("largest_decrease").is_none());
 
     let fail = check(path, &args("0", "2"), 2);
@@ -3047,6 +4012,7 @@ fn checks_missing_messages_and_decreases_in_grouped_saved_logs() {
         serde_json::json!({
             "message": "audit * started", "before_count": 3, "after_count": 0,
             "before_line": 2, "after_line": null, "decrease": 3,
+            "before_last_line": 4, "after_last_line": null,
         })
     );
     let fail = check(path, &limits("1", "2"), 2);
@@ -3197,6 +4163,15 @@ fn rejects_invalid_checks_without_opening_inputs_or_creating_reports() {
         vec!["missing.w11log", "--max-new", "-1"],
         vec!["missing.w11log", "--max-delay-ms", "-1"],
         vec!["missing.w11log", "--max-delay-ms", "1.5"],
+        vec!["missing.w11log", "--max-step-delay-ms", "-1"],
+        vec!["missing.w11log", "--max-step-delay-ms", "1.5"],
+        vec![
+            "missing.w11log",
+            "--max-step-delay-ms",
+            "100",
+            "--max-step-delay-ms",
+            "200",
+        ],
         vec![
             "missing.w11log",
             "--max-delay-ms",

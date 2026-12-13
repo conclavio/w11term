@@ -1,4 +1,4 @@
-use super::{CatalogEdit, ProfileStore};
+use super::{CatalogEdit, ProfileStore, receipt::Seal};
 use crate::{
     options::{DotfileSync, SshOptions},
     sftp::{DotfileBundle, DotfileShell, digest_hex, normalize_sha256},
@@ -53,6 +53,8 @@ pub struct DotfileRolloutReport {
     pub changed_profiles: usize,
     pub applied: bool,
     pub review: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt_authentication: Option<Seal>,
 }
 
 fn approval(options: &SshOptions) -> Result<&DotfileSync> {
@@ -234,6 +236,7 @@ impl ProfileStore {
         let plan = Rollout::plan(self.path(), candidate, &selected, &self.load()?)?;
         let token = plan.review()?;
         let changed = plan.profiles.iter().filter(|entry| entry.changed).count();
+        let mut receipt_authentication = None;
         if let Some(review) = review {
             const STALE: &str =
                 "The candidate, baseline, or profile approvals changed. Preview the rollout again.";
@@ -244,7 +247,9 @@ impl ProfileStore {
                     let current =
                         Rollout::plan(self.path(), candidate, &selected, &catalog.profiles)?;
                     ensure!(current.review()? == review, STALE);
+                    let seal = rollback::seal_rollout(&current)?;
                     current.apply(entries)?;
+                    receipt_authentication = Some(seal);
                     Ok(CatalogEdit::default())
                 })?;
             }
@@ -256,6 +261,7 @@ impl ProfileStore {
             changed_profiles: changed,
             applied: review.is_some(),
             review: token,
+            receipt_authentication,
         })
     }
 }

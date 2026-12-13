@@ -1,19 +1,21 @@
 //! Snapshots collected on the authenticated pane's sibling SSH channel.
 use super::{
-    Clock, Header, MAGIC, Scope,
+    Clock, DOCKER_EVENTS_SOURCE_PREFIX, DOCKER_LOGS_SOURCE_PREFIX, DockerSampleContext, Header,
+    MAGIC, Scope,
     text::{TimestampFormat, write_log},
 };
 use crate::{
     diagnostic_text::{safe_text, ssh_endpoint},
     ssh::health::{
-        ContainerId, HostJournal, InvocationId, Journal, JournalBootId, JournalFilter,
-        JournalSeverity, LogRange, ServiceUnit, Target, TimerUnit, parse_log_time,
+        ContainerEvent, ContainerId, HostJournal, InvocationId, Journal, JournalBootId,
+        JournalFilter, JournalSeverity, LogRange, ServiceUnit, Target, TimerUnit, parse_log_time,
     },
 };
 use anyhow::{Context, Result};
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, SecondsFormat};
 use serde::{Deserialize, Serialize};
 use std::{
+    fmt::Write as _,
     fs::File,
     io::{self, BufReader, Seek, Write},
 };
@@ -159,7 +161,28 @@ enum Destination {
     Container(ContainerId),
 }
 
+impl Destination {
+    fn journal(&self) -> Journal<'_> {
+        match self {
+            Self::Host(scope, filter) => scope.journal(filter),
+            Self::Service(unit, filter) => Journal::Service(unit, filter),
+            Self::Invocation(unit, id, filter) => Journal::Invocation(unit, id, filter),
+            Self::Timer(unit, filter) => Journal::Timer(unit, filter),
+            Self::Container(_) => unreachable!(),
+        }
+    }
+}
+
 impl Source {
+    /// Only validated source selectors reach the SSH request. Never include
+    /// the caller's match expression. Exclude the default recent backlog.
+    pub(crate) fn new_entries_command(&self) -> Result<(String, bool)> {
+        match self.destination()? {
+            Destination::Container(id) => Ok((id.new_entries_command(), true)),
+            other => Ok((other.journal().new_entries_command()?, false)),
+        }
+    }
+
     fn destination(&self) -> Result<Destination> {
         let boot_id =
             |boot: &Option<String>| boot.as_deref().map(JournalBootId::parse_input).transpose();
@@ -227,7 +250,7 @@ pub(crate) struct Snapshot {
 }
 
 enum Body {
-    Recent(String),
+    Text(String),
     Range(File),
 }
 
@@ -272,16 +295,88 @@ impl Snapshot {
         )
     }
 
-    fn collect_destination(
+    pub(crate) fn collect_container_range(
         target: Target,
-        destination: Destination,
-        range: Option<LogRange>,
-        original_timestamps: bool,
-        mut cancel: oneshot::Receiver<()>,
+        id: ContainerId,
+        range: LogRange,
+        sample: DockerSampleContext,
+        cancel: oneshot::Receiver<()>,
     ) -> Result<Self> {
+        sample.validate_range(range)?;
+        let mut snapshot = Self::collect_destination(
+            target,
+            Destination::Container(id),
+            Some(range),
+            false,
+            cancel,
+        )?;
+        snapshot.header.docker_sample = Some(sample);
+        Ok(snapshot)
+    }
+
+    pub(crate) fn collect_container_events(
+        target: Target,
+        id: ContainerId,
+        range: LogRange,
+        sample: DockerSampleContext,
+        cancel: oneshot::Receiver<()>,
+    ) -> Result<Self> {
+        sample.validate_range(range)?;
         let (host, user, port, _) = target.link.verified_endpoint();
         let endpoint = safe_text(&ssh_endpoint(user, host, port));
-        let (source, container_id, filter) = match &destination {
+        let events = target.container_event_range_blocking(id.clone(), range, cancel)?;
+        let mut snapshot = Self::from_container_events(endpoint, &id, range, events)?;
+        snapshot.header.docker_sample = Some(sample);
+        Ok(snapshot)
+    }
+
+    fn from_container_events(
+        endpoint: String,
+        id: &ContainerId,
+        range: LogRange,
+        mut events: Vec<ContainerEvent>,
+    ) -> Result<Self> {
+        // The event viewer reads newest first. Comparison uses the first matching line for timing.
+        events.reverse();
+        events.sort_by_key(|event| event.time);
+        let mut body = String::new();
+        for event in events {
+            let time = event.time.context("Docker event is missing a timestamp")?;
+            writeln!(
+                body,
+                "{} {}",
+                time.to_rfc3339_opts(SecondsFormat::AutoSi, true),
+                event.description(),
+            )?;
+        }
+        Ok(Self {
+            header: Header {
+                endpoint,
+                source: format!("{DOCKER_EVENTS_SOURCE_PREFIX}{}", id.full()),
+                container_id: Some(id.full().into()),
+                severity: JournalSeverity::All,
+                boot: None,
+                watch_round: None,
+                docker_sample: None,
+                scope: Scope::Range(range),
+                clock: Clock::Windows,
+                dropped: 0,
+                shortened: false,
+                body_offset: 0,
+            },
+            body: Body::Text(body),
+        })
+    }
+
+    fn header_for(
+        target: &Target,
+        destination: &Destination,
+        scope: Scope,
+        original_timestamps: bool,
+    ) -> Header {
+        let (host, user, port, _) = target.link.verified_endpoint();
+        let endpoint = safe_text(&ssh_endpoint(user, host, port));
+        let (source, container_id, filter) = match destination {
             Destination::Host(scope, filter) => (scope.label().into(), None, filter.clone()),
             Destination::Service(unit, filter) => (
                 format!("Systemd journal for {}", safe_text(unit.name())),
@@ -297,72 +392,98 @@ impl Snapshot {
                 filter.clone(),
             ),
             Destination::Container(id) => (
-                format!("Docker logs for {}", id.full()),
+                format!("{DOCKER_LOGS_SOURCE_PREFIX}{}", id.full()),
                 Some(id.full().into()),
                 JournalFilter::default(),
             ),
         };
-        let body = if let Some(range) = range {
-            Body::Range(match destination {
-                Destination::Host(scope, filter) => {
-                    target.journal_range_blocking(scope.journal(&filter), range, &mut cancel)?
-                }
-                Destination::Service(unit, filter) => target.journal_range_blocking(
-                    Journal::Service(&unit, &filter),
-                    range,
-                    &mut cancel,
-                )?,
-                Destination::Invocation(unit, id, filter) => target.journal_range_blocking(
-                    Journal::Invocation(&unit, &id, &filter),
-                    range,
-                    &mut cancel,
-                )?,
-                Destination::Timer(unit, filter) => target.journal_range_blocking(
-                    Journal::Timer(&unit, &filter),
-                    range,
-                    &mut cancel,
-                )?,
-                Destination::Container(id) => {
-                    target.container_log_range_blocking(id, range, &mut cancel)?
-                }
-            })
-        } else {
-            Body::Recent(match destination {
-                Destination::Host(scope, filter) => {
-                    target.journal_blocking(scope.journal(&filter), cancel)?
-                }
-                Destination::Service(unit, filter) => {
-                    target.journal_blocking(Journal::Service(&unit, &filter), cancel)?
-                }
-                Destination::Invocation(unit, id, filter) => {
-                    target.journal_blocking(Journal::Invocation(&unit, &id, &filter), cancel)?
-                }
-                Destination::Timer(unit, filter) => {
-                    target.journal_blocking(Journal::Timer(&unit, &filter), cancel)?
-                }
-                Destination::Container(id) => target.container_logs_blocking(id, cancel)?,
-            })
-        };
-        Ok(Self {
-            header: Header {
-                endpoint,
-                source,
-                container_id,
-                severity: filter.severity,
-                boot: filter.boot,
-                watch_round: None,
-                scope: range.map_or(Scope::Recent, Scope::Range),
-                clock: if original_timestamps {
-                    Clock::Original
-                } else {
-                    Clock::Windows
-                },
-                dropped: 0,
-                shortened: false,
-                body_offset: 0,
+        Header {
+            endpoint,
+            source,
+            container_id,
+            severity: filter.severity,
+            boot: filter.boot,
+            watch_round: None,
+            docker_sample: None,
+            scope,
+            clock: if original_timestamps {
+                Clock::Original
+            } else {
+                Clock::Windows
             },
-            body,
-        })
+            dropped: 0,
+            shortened: false,
+            body_offset: 0,
+        }
+    }
+
+    pub(crate) fn wait_header(
+        target: &Target,
+        source: &Source,
+        original_timestamps: bool,
+    ) -> Result<Header> {
+        Ok(Self::header_for(
+            target,
+            &source.destination()?,
+            Scope::Retained,
+            original_timestamps,
+        ))
+    }
+
+    pub(crate) fn from_wait(
+        mut header: Header,
+        capture: crate::ssh::health::LogFollowSnapshot,
+    ) -> Self {
+        header.dropped = capture.first;
+        header.shortened = capture.shortened;
+        let mut text = String::new();
+        for line in capture.lines.iter() {
+            text.push_str(line);
+            text.push('\n');
+        }
+        Self {
+            header,
+            body: Body::Text(text),
+        }
+    }
+
+    fn collect_destination(
+        target: Target,
+        destination: Destination,
+        range: Option<LogRange>,
+        original_timestamps: bool,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<Self> {
+        let mut header = Self::header_for(
+            &target,
+            &destination,
+            range.map_or(Scope::Recent, Scope::Range),
+            original_timestamps,
+        );
+        let (body, dropped, shortened) = match destination {
+            Destination::Container(id) => {
+                if let Some(range) = range {
+                    let body = target.container_log_range_blocking(id, range, &mut cancel)?;
+                    (Body::Range(body), 0, false)
+                } else {
+                    let recent = target.container_log_snapshot_blocking(id, cancel)?;
+                    (Body::Text(recent.text), recent.dropped, recent.shortened)
+                }
+            }
+            destination => {
+                let journal = destination.journal();
+                if let Some(range) = range {
+                    let body = target.journal_range_blocking(journal, range, &mut cancel)?;
+                    (Body::Range(body), 0, false)
+                } else {
+                    let recent = target.journal_snapshot_blocking(journal, cancel)?;
+                    (Body::Text(recent.text), recent.dropped, recent.shortened)
+                }
+            }
+        };
+        header.dropped = dropped;
+        header.shortened = shortened;
+        Ok(Self { header, body })
     }
 
     pub(crate) fn write(&mut self, mut output: impl Write) -> io::Result<()> {
@@ -375,7 +496,7 @@ impl Snapshot {
             Clock::Original => TimestampFormat::Server,
         };
         match &mut self.body {
-            Body::Recent(text) => write_log(text.as_bytes(), &mut output, timestamps)?,
+            Body::Text(text) => write_log(text.as_bytes(), &mut output, timestamps)?,
             Body::Range(file) => {
                 file.rewind()?;
                 write_log(BufReader::new(file), &mut output, timestamps)?;
@@ -388,7 +509,190 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ssh::health::log_snapshot::text::{leading_timestamp, without_timestamp};
     use serde_json::json;
+
+    #[test]
+    fn matched_tail_round_trips_original_line_numbers_blank_rows_and_limits() -> Result<()> {
+        let header = Header {
+            endpoint: "dev@example:22".into(),
+            source: "System journal".into(),
+            container_id: None,
+            severity: JournalSeverity::All,
+            boot: None,
+            watch_round: None,
+            docker_sample: None,
+            scope: Scope::Retained,
+            clock: Clock::Original,
+            dropped: 0,
+            shortened: false,
+            body_offset: 0,
+        };
+        let mut snapshot = Snapshot::from_wait(
+            header,
+            crate::ssh::health::LogFollowSnapshot {
+                first: 201,
+                lines: vec!["context".into(), "".into(), "matched 雪".into()].into(),
+                shortened: true,
+            },
+        );
+        let mut bytes = Vec::new();
+        snapshot.write(&mut bytes)?;
+        let mut input = bytes.as_slice();
+        let saved = Header::read(&mut input)?;
+        assert_eq!(saved.scope, Scope::Retained);
+        assert_eq!(saved.dropped, 201);
+        assert!(saved.shortened);
+        assert_eq!(input, "context\n\nmatched 雪\n".as_bytes());
+        Ok(())
+    }
+
+    #[test]
+    fn recent_journal_retention_metadata_round_trips_outside_the_saved_body() -> Result<()> {
+        let body = "2026-07-10T12:00:00Z first retained\n2026-07-10T12:00:01Z newest retained\n";
+        let mut snapshot = Snapshot {
+            header: Header {
+                endpoint: "dev@example:22".into(),
+                source: "Systemd journal for worker.service".into(),
+                container_id: None,
+                severity: JournalSeverity::Warning,
+                boot: None,
+                watch_round: None,
+                docker_sample: None,
+                scope: Scope::Recent,
+                clock: Clock::Original,
+                dropped: 42,
+                shortened: true,
+                body_offset: 0,
+            },
+            body: Body::Text(body.into()),
+        };
+        let mut output = Vec::new();
+        snapshot.write(&mut output)?;
+        let output = String::from_utf8(output)?;
+        assert!(output.contains("42 earlier journal lines omitted\n"));
+        assert!(output.contains("Incomplete or oversized final journal lines omitted\n\n"));
+        let mut input = output.as_bytes();
+        let saved = Header::read(&mut input)?;
+        assert_eq!(saved.scope, Scope::Recent);
+        assert_eq!(saved.dropped, 42);
+        assert!(saved.shortened);
+        assert_eq!(
+            saved.shortened_label(),
+            "Incomplete or oversized final journal lines omitted"
+        );
+        assert_eq!(input, body.as_bytes());
+        assert_eq!(&output.as_bytes()[saved.body_offset as usize..], input);
+
+        let legacy = output
+            .replace(
+                "earlier journal lines omitted",
+                "earlier live lines dropped",
+            )
+            .replace(
+                "Incomplete or oversized final journal lines omitted",
+                "Some live lines were shortened",
+            );
+        let legacy_header = Header::read(&mut legacy.as_bytes())?;
+        assert_eq!(legacy_header.dropped, 42);
+        assert!(legacy_header.shortened);
+        Ok(())
+    }
+
+    #[test]
+    fn recent_docker_retention_keeps_the_container_identity_and_plain_log_body() -> Result<()> {
+        let id = ContainerId::parse("a".repeat(64))?;
+        let body = "2026-07-10T12:00:00Z first retained\n2026-07-10T12:00:01Z newest retained\n";
+        let mut snapshot = Snapshot {
+            header: Header {
+                endpoint: "dev@example:22".into(),
+                source: format!("{DOCKER_LOGS_SOURCE_PREFIX}{}", id.full()),
+                container_id: Some(id.full().into()),
+                severity: JournalSeverity::All,
+                boot: None,
+                watch_round: None,
+                docker_sample: None,
+                scope: Scope::Recent,
+                clock: Clock::Original,
+                dropped: 23,
+                shortened: true,
+                body_offset: 0,
+            },
+            body: Body::Text(body.into()),
+        };
+        let mut output = Vec::new();
+        snapshot.write(&mut output)?;
+        let output = String::from_utf8(output)?;
+        assert!(output.contains("23 earlier Docker log lines omitted\n"));
+        assert!(output.contains("Incomplete or oversized final Docker log lines omitted\n\n"));
+        let mut input = output.as_bytes();
+        let saved = Header::read(&mut input)?;
+        assert_eq!(saved.scope, Scope::Recent);
+        assert_eq!(saved.container_id.as_deref(), Some(id.full()));
+        assert_eq!(saved.dropped, 23);
+        assert!(saved.shortened);
+        assert_eq!(&output.as_bytes()[saved.body_offset as usize..], input);
+        assert_eq!(input, body.as_bytes());
+
+        let legacy = output
+            .replace(
+                "earlier Docker log lines omitted",
+                "earlier live lines dropped",
+            )
+            .replace(saved.shortened_label(), "Some live lines were shortened");
+        let legacy_header = Header::read(&mut legacy.as_bytes())?;
+        assert_eq!(legacy_header.dropped, 23);
+        assert!(legacy_header.shortened);
+        Ok(())
+    }
+
+    #[test]
+    fn container_event_snapshot_preserves_identity_time_and_event_details() -> Result<()> {
+        let id = ContainerId::parse("a".repeat(64))?;
+        let start = DateTime::parse_from_rfc3339("2026-07-10T12:00:01.123456789Z")?.to_utc();
+        let later = DateTime::parse_from_rfc3339("2026-07-10T12:00:02Z")?.to_utc();
+        let range = LogRange::around_sample(start).unwrap();
+        let event = |time, action: &str, exit_code, signal: Option<&str>| ContainerEvent {
+            time: Some(time),
+            action: action.into(),
+            exit_code,
+            signal: signal.map(str::to_owned),
+        };
+        let events = vec![
+            event(later, "kill", None, Some("15\r\nforged entry")),
+            event(start, "die", Some(137), None),
+            event(start, "start", None, None),
+        ];
+        let mut snapshot =
+            Snapshot::from_container_events("dev@example:22".into(), &id, range, events)?;
+        let mut bytes = Vec::new();
+        snapshot.write(&mut bytes)?;
+        let mut input = bytes.as_slice();
+        let header = Header::read(&mut input)?;
+        assert!(header.is_docker_events());
+        assert_eq!(header.endpoint, "dev@example:22");
+        assert_eq!(header.source, format!("Docker events for {}", id.full()));
+        assert_eq!(header.container_id.as_deref(), Some(id.full()));
+        assert_eq!(header.scope, Scope::Range(range));
+        assert_eq!(header.clock, Clock::Windows);
+        let rows: Vec<_> = std::str::from_utf8(input)?.lines().collect();
+        assert_eq!(
+            rows.iter()
+                .map(|line| without_timestamp(line))
+                .collect::<Vec<_>>(),
+            [
+                "start",
+                "die · Exit 137",
+                "kill · Signal 15\\r\\nforged entry"
+            ]
+        );
+        for (row, time) in rows.into_iter().zip([start, start, later]) {
+            let display_time = leading_timestamp(row.as_bytes()).unwrap();
+            assert_eq!(display_time.to_utc(), time);
+            assert_eq!(display_time.offset(), time.with_timezone(&Local).offset());
+        }
+        Ok(())
+    }
 
     #[test]
     fn validates_and_normalizes_old_and_new_control_service_requests() -> Result<()> {

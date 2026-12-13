@@ -1,5 +1,8 @@
-use super::{ChangeOutcome, ControlAction, JournalBootId, LogFollow, LogRange, Target, triage};
-use anyhow::{Context, Result, ensure};
+use super::{
+    ChangeOutcome, ControlAction, JournalBootId, JournalSnapshot, LogFollow, LogRange, Target,
+    snapshot_tail, triage,
+};
+use anyhow::{Context, Result, bail, ensure};
 use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
 use tokio::sync::oneshot;
 
@@ -60,6 +63,28 @@ fn unit_name_syntax(name: &str) -> bool {
         && name
             .bytes()
             .all(|part| part.is_ascii_alphanumeric() || b":-_.@\\".contains(&part))
+}
+
+fn parse_unit_name_list(value: &str, error: &'static str) -> Result<Vec<String>> {
+    // Older systemctl versions print raw names. Newer versions double the
+    // backslashes inside quoted names. Only remove that outer quoting layer.
+    value
+        .split_ascii_whitespace()
+        .map(|word| {
+            let name = match word
+                .strip_prefix('"')
+                .and_then(|word| word.strip_suffix('"'))
+            {
+                Some(quoted) => {
+                    ensure!(quoted.split(r"\\").all(|part| !part.contains('\\')), error);
+                    quoted.replace(r"\\", r"\")
+                }
+                None => word.to_owned(),
+            };
+            ensure!(unit_name_syntax(&name), error);
+            Ok(name)
+        })
+        .collect()
 }
 
 impl ServiceUnit {
@@ -220,6 +245,14 @@ impl<'a> Journal<'a> {
         }
     }
 
+    pub(super) fn new_entries_command(self) -> Result<String> {
+        ensure!(
+            self.filter().boot.is_none(),
+            "Waiting for new journal entries cannot select a boot"
+        );
+        self.query("exec env ", "--lines=0 --follow")
+    }
+
     fn command(self, follow: bool) -> Result<String> {
         ensure!(
             !follow || self.filter().boot.is_none(),
@@ -357,14 +390,33 @@ impl Target {
         journal: Journal<'_>,
         cancel: oneshot::Receiver<()>,
     ) -> Result<String> {
-        let bytes = self.read_blocking(
-            journal.operation(false),
-            journal.command(false)?,
-            QUERY_DEADLINE,
-            256 * 1024,
-            cancel,
-        )?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        Ok(self.journal_snapshot_blocking(journal, cancel)?.text)
+    }
+
+    pub fn journal_snapshot_blocking(
+        self,
+        journal: Journal<'_>,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<JournalSnapshot> {
+        let operation = journal.operation(false);
+        let command = journal.command(false)?;
+        crate::ssh::NETWORK.block_on(async move {
+            let mut output = snapshot_tail::Tail::new(snapshot_tail::RETAINED_BYTES, None, false);
+            let read = self.read_on_connection_into(
+                operation,
+                command,
+                QUERY_DEADLINE,
+                snapshot_tail::WIRE_BYTES,
+                false,
+                &mut output,
+            );
+            tokio::select! {
+                biased;
+                _ = &mut cancel => bail!("{operation} was canceled"),
+                result = read => result?,
+            }
+            Ok(output.finish())
+        })
     }
 
     pub fn service_log_range_blocking(

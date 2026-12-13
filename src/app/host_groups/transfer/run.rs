@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use tokio::{sync::mpsc, task::JoinSet};
 use w11term::sftp::{GroupDownloadFolder, Job, Operation, TRANSFER_TIMEOUT, TransferCancel};
 
-const PARALLEL_HOSTS: usize = 4;
+pub(super) const PARALLEL_HOSTS: usize = 4;
 const CANCELLED_BEFORE_START: Outcome = Outcome::Cancelled {
     bytes: 0,
     partial: false,

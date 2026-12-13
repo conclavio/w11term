@@ -3,11 +3,12 @@ use super::{
     capture_job::{CaptureStop, Kind, validate_job},
     diagnostic_destination, quote,
 };
+use crate::cpu_profile::{MAX_DEPTH, MAX_FILE_BYTES, MAX_FRAMES};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, btree_map::Entry},
     io::{BufWriter, Seek, Write},
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -26,6 +27,7 @@ const EVENT: &str = "cpu-clock:u";
 const RECORD_KIB: usize = 32 * 1024;
 const STACKS_KIB: usize = 4 * 1024;
 const PROCESS_WIRE_BYTES: usize = 4096;
+const ROOT_LABEL_BYTES: usize = 256;
 const EXTRA_WORK_SECONDS: u64 = 12;
 const SSH_MARGIN_SECONDS: u64 = 6;
 const PROBE_SECONDS: u64 = 4;
@@ -352,7 +354,10 @@ fn process_header(bytes: &[u8]) -> Result<(u64, String, &[u8])> {
 
 #[derive(Default)]
 pub(crate) struct Folded {
+    // Each key ends in a separator so a frame and its descendants share a
+    // contiguous prefix in sorted order, even when other symbols start alike.
     stacks: BTreeMap<String, u64>,
+    bytes: u64,
     summary: CpuProfileSummary,
 }
 
@@ -447,12 +452,56 @@ impl Folded {
         diagnostic_destination(path, "folded CPU profile")
     }
 
+    fn count_stack(&mut self, stack: String, byte_limit: u64) -> Result<()> {
+        let entry = self.stacks.entry(stack);
+        let added = match &entry {
+            // The final separator becomes a space, followed by a count and LF.
+            Entry::Vacant(slot) => slot.key().len() as u64 + 2,
+            Entry::Occupied(slot) => {
+                let count = *slot.get();
+                u64::from((count + 1).ilog10() - count.ilog10())
+            }
+        };
+        ensure!(
+            self.bytes + added <= byte_limit,
+            "The folded CPU profile exceeds its {byte_limit}-byte limit"
+        );
+        *entry.or_insert(0) += 1;
+        self.bytes += added;
+        self.summary.samples += 1;
+        Ok(())
+    }
+
+    fn check_frame_limit(&self, limit: usize) -> Result<()> {
+        let mut previous: &[u8] = &[];
+        let mut frames = 0;
+        for stack in self.stacks.keys() {
+            let bytes = stack.as_bytes();
+            let shared_bytes = bytes
+                .iter()
+                .zip(previous)
+                .take_while(|(a, b)| a == b)
+                .count();
+            frames += bytes[shared_bytes..]
+                .iter()
+                .filter(|&&byte| byte == b';')
+                .count();
+            ensure!(
+                frames <= limit,
+                "The folded CPU profile exceeds {limit} frames"
+            );
+            previous = bytes;
+        }
+        Ok(())
+    }
+
     fn save(self, path: &Path) -> Result<(CpuProfileSummary, report::Artifact)> {
         let directory = Self::check_destination(path)?;
         let mut staged = tempfile::NamedTempFile::new_in(directory)?;
         {
             let mut writer = BufWriter::new(staged.as_file_mut());
             for (stack, count) in self.stacks {
+                let stack = stack.strip_suffix(';').expect("folded stack terminator");
                 writeln!(writer, "{stack} {count}")?;
             }
             writer.flush()?;
@@ -460,6 +509,10 @@ impl Folded {
         staged.as_file().sync_all()?;
         let file = staged.as_file_mut();
         let bytes = file.metadata()?.len();
+        ensure!(
+            bytes == self.bytes,
+            "The folded CPU profile size changed while saving"
+        );
         file.rewind()?;
         let sha256 = crate::sftp::hash_local_handle(
             file,
@@ -477,22 +530,31 @@ impl Folded {
 }
 
 fn fold(input: &str, pid: impl Into<Option<NonZeroU32>>, process: &str) -> Result<Folded> {
-    let pid = pid.into();
+    fold_with_limits(input, pid.into(), process, MAX_FILE_BYTES, MAX_FRAMES)
+}
+
+fn fold_with_limits(
+    input: &str,
+    pid: Option<NonZeroU32>,
+    process: &str,
+    byte_limit: u64,
+    frame_limit: usize,
+) -> Result<Folded> {
     let mut result = Folded::default();
-    let process = frame_label(process);
+    let process = root_label(process);
     // perf script emits leaf through caller. Fold samples in caller-to-leaf order.
     let mut stack: Option<Vec<String>> = None;
     for line in input.lines() {
         let text = line.trim();
         if let Some(inline_frame) = sample_header(text, pid) {
-            finish_sample(&mut result, &process, stack.take())?;
+            finish_sample(&mut result, &process, stack.take(), byte_limit)?;
             let mut frames = Vec::new();
             if !inline_frame.is_empty() {
                 push_frame(&mut result, &mut frames, inline_frame)?;
             }
             stack = Some(frames);
         } else if text.is_empty() {
-            finish_sample(&mut result, &process, stack.take())?;
+            finish_sample(&mut result, &process, stack.take(), byte_limit)?;
         } else {
             let frames = stack
                 .as_mut()
@@ -500,8 +562,9 @@ fn fold(input: &str, pid: impl Into<Option<NonZeroU32>>, process: &str) -> Resul
             push_frame(&mut result, frames, text)?;
         }
     }
-    finish_sample(&mut result, &process, stack)?;
+    finish_sample(&mut result, &process, stack, byte_limit)?;
     ensure!(result.summary.samples > 0, "perf recorded no CPU samples");
+    result.check_frame_limit(frame_limit)?;
     result.summary.distinct_stacks = result.stacks.len();
     Ok(result)
 }
@@ -537,7 +600,7 @@ fn push_frame(result: &mut Folded, stack: &mut Vec<String>, frame: &str) -> Resu
         .and_then(|details| details.rsplit_once(" ("))
         .context("Missing perf script frame binary")?;
     ensure!(
-        stack.len() < 512,
+        stack.len() < MAX_DEPTH - 1,
         "CPU sample exceeds the stack depth limit"
     );
     let unknown = symbol.is_empty()
@@ -571,16 +634,35 @@ fn frame_label(text: &str) -> String {
         .collect()
 }
 
-fn finish_sample(result: &mut Folded, process: &str, stack: Option<Vec<String>>) -> Result<()> {
+fn root_label(text: &str) -> String {
+    // The file reader recognizes a leading BOM. Keep it out of the root name
+    // so it cannot turn the first saved frame into an empty name.
+    let mut name =
+        frame_label(text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}'));
+    if name.len() > ROOT_LABEL_BYTES {
+        name.truncate(name.floor_char_boundary(ROOT_LABEL_BYTES - '…'.len_utf8()));
+        name.push('…');
+    }
+    name
+}
+
+fn finish_sample(
+    result: &mut Folded,
+    process: &str,
+    stack: Option<Vec<String>>,
+    byte_limit: u64,
+) -> Result<()> {
     if let Some(stack) = stack {
         ensure!(!stack.is_empty(), "CPU sample has no stack frames");
-        let mut name = process.to_string();
+        let bytes = process.len() + 1 + stack.iter().map(|frame| frame.len() + 1).sum::<usize>();
+        let mut name = String::with_capacity(bytes);
+        name.push_str(process);
+        name.push(';');
         for frame in stack.into_iter().rev() {
-            name.push(';');
             name.push_str(&frame);
+            name.push(';');
         }
-        *result.stacks.entry(name).or_default() += 1;
-        result.summary.samples += 1;
+        result.count_stack(name, byte_limit)?;
     }
     Ok(())
 }
@@ -601,8 +683,8 @@ mod tests {
             "  42 158.590607: cpu-clock:u:     abcd [unknown] ([unknown])\n",
         );
         let result = fold(input, NonZeroU32::new(42).unwrap(), "test;app").unwrap();
-        assert_eq!(result.stacks["test_app;start;work(int)"], 2);
-        assert_eq!(result.stacks["test_app;[unknown 0xabcd in [unknown]]"], 1);
+        assert_eq!(result.stacks["test_app;start;work(int);"], 2);
+        assert_eq!(result.stacks["test_app;[unknown 0xabcd in [unknown]];"], 1);
         assert_eq!(result.summary.samples, 3);
         assert_eq!(result.summary.distinct_stacks, 2);
         assert_eq!(result.summary.unresolved_frames, 1);
@@ -614,5 +696,74 @@ mod tests {
         assert!(fold("", pid, "test").is_err());
         assert!(fold("42 19.8: cpu-clock:u:\n", pid, "test").is_err());
         assert!(fold("43 19.8: cpu-clock:u: 123 abc (test)\n", pid, "test").is_err());
+    }
+
+    #[test]
+    fn folded_size_counts_utf8_and_serialized_separators() {
+        let input = concat!(
+            "42 12.50: cpu-clock:u: ab café (prog)\n",
+            "42 12.60: cpu-clock:u: ab other (prog)\n",
+        );
+        let expected = "p;café 1\np;other 1\n";
+        let bytes = expected.len() as u64;
+        let folded = fold_with_limits(input, None, "p", bytes, MAX_FRAMES).unwrap();
+        assert_eq!(folded.bytes, bytes);
+        assert!(fold_with_limits(input, None, "p", bytes - 1, MAX_FRAMES).is_err());
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("profile.folded");
+        folded.save(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+        assert_eq!(
+            crate::cpu_profile::Profile::open(&path)
+                .unwrap()
+                .frame(0)
+                .samples,
+            2
+        );
+    }
+
+    #[test]
+    fn duplicate_stacks_add_bytes_only_when_the_count_grows() {
+        let sample = "42 12.50: cpu-clock:u: ab worker (prog)\n";
+        let bytes = "p;worker 9\n".len() as u64;
+        let folded = fold_with_limits(&sample.repeat(9), None, "p", bytes, MAX_FRAMES).unwrap();
+        assert_eq!(folded.stacks["p;worker;"], 9);
+        assert_eq!(folded.bytes, bytes);
+        assert!(fold_with_limits(&sample.repeat(10), None, "p", bytes, MAX_FRAMES).is_err());
+        let folded =
+            fold_with_limits(&sample.repeat(10), None, "p", bytes + 1, MAX_FRAMES).unwrap();
+        assert_eq!(folded.stacks["p;worker;"], 10);
+        assert_eq!(folded.bytes, bytes + 1);
+    }
+
+    #[test]
+    fn frame_budget_counts_exact_paths_and_keeps_shared_ancestors() {
+        let input = concat!(
+            "42 12.50: cpu-clock:u: ab a (prog)\n",
+            "42 12.50: cpu-clock:u: ab a- (prog)\n",
+            "42 12.50: cpu-clock:u: ab x (prog)\n",
+            "cd a (prog)\n",
+            "42 12.50: cpu-clock:u: ab az (prog)\n",
+        );
+        let folded = fold_with_limits(input, None, "p", MAX_FILE_BYTES, 5).unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("profile.folded");
+        folded.save(&path).unwrap();
+        let profile = crate::cpu_profile::Profile::open(&path).unwrap();
+        assert!(profile.has_frame(5));
+        assert!(!profile.has_frame(6));
+        assert!(fold_with_limits(input, None, "p", MAX_FILE_BYTES, 4).is_err());
+    }
+
+    #[test]
+    fn root_label_preserves_utf8_and_never_emits_a_bom_prefix() {
+        let ordinary = "é".repeat(128);
+        assert_eq!(root_label(&ordinary), ordinary);
+        let prefix = "é".repeat(126);
+        let longer = format!("{prefix}🌎 more");
+        let capped = root_label(&longer);
+        assert_eq!(capped, format!("{prefix}…"));
+        assert!(capped.len() <= ROOT_LABEL_BYTES);
+        assert_eq!(root_label(" \u{feff} \u{feff} "), "[unnamed]");
     }
 }

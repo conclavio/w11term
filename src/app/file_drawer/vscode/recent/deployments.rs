@@ -28,7 +28,7 @@ impl LocalTarget {
         for draft in drafts.by_ref().take(COPY_SCAN_LIMIT) {
             let Ok(draft) = draft else { continue };
             let draft = draft.path();
-            let Ok(record) = registered_record(&draft, &self.digest, &self.filename) else {
+            let Ok(record) = registered_record(&draft, &self.digest, &self.names) else {
                 continue;
             };
             let Ok(Some(receipt)) = deployment::receipt(&draft) else {

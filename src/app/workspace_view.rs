@@ -111,6 +111,7 @@ impl TerminalApp {
     pub(super) fn control_open_workspace_window(
         &self,
         name: String,
+        window_name: Option<w11term::tabs::TabTitle>,
         reply: tab_windows::WindowReply,
         context: &ComponentContext<Self>,
     ) {
@@ -123,6 +124,7 @@ impl TerminalApp {
         };
         self.open_control_child_window(
             tab_windows::ChildLaunch::Workspace { opening, name },
+            window_name,
             reply,
             context,
         );
@@ -1045,7 +1047,7 @@ impl TerminalApp {
                 self.update(Message::SplitPane(Axis::Rows, None), context);
             }
             1 => {
-                self.edit_tab_title(tab_title::Action::Show, context);
+                self.update(Message::Shortcut(Shortcut::RenameTab), context);
                 assert!(self.title_editor.is_some(), "tab rename dialog");
                 let serial = self.name_edit_serial;
                 self.edit_tab_title(

@@ -13,6 +13,7 @@ struct HistoryExport {
     order: &'static str,
     search_mode: &'static str,
     include_output: bool,
+    output_only: bool,
     expired_results: usize,
     commands: Vec<Capture>,
 }
@@ -59,7 +60,8 @@ impl HistoryExport {
                 HistoryOrder::Slowest => "slowest",
             },
             search_mode: if options.fuzzy { "fuzzy" } else { "literal" },
-            include_output: options.searches_output(),
+            include_output: options.searches_output() || picker.history_output_only(),
+            output_only: picker.history_output_only(),
             expired_results: 0,
             commands: Vec::with_capacity(picker.commands.rows.len()),
         };
@@ -137,12 +139,10 @@ impl Picker {
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
         let launch = self.launch.clone();
-        Button::new()
-            .style(ButtonStyle::Subtle)
-            .horizontal_alignment(HorizontalAlignment::Right)
+        title_tools::button("Save results as JSON…")
             .is_enabled(app.export.pending.is_none() && !self.commands.rows.is_empty())
             .on_click(ctx.callback(move |_| Message::WindowHistory(Action::Save(launch.clone()))))
-            .content("Save results as JSON…")
+            .content(FontIcon::new().glyph("\u{e74e}"))
             .tooltip_with(title_tools::below("Save history results · Ctrl+S"))
     }
 }

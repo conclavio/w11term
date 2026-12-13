@@ -10,12 +10,14 @@ use w11term::{
 
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] open-diagnostic --window ID ",
-    "--kind cpu-profile|triage-report|triage-comparison-bundle|health-snapshot|health-comparison|health-history|health-oom-evidence|health-history-comparison|health-process-handles|health-process-memory|health-process-memory-history|health-process-memory-history-comparison|health-process-memory-comparison|health-process-storage-history|health-process-storage-comparison|health-log|health-log-comparison|health-log-timeline|syscall-trace|packet-capture",
-    "|group-health-report|group-health-rollout-setup|group-health-check|group-health-watch|group-health-watch-comparison|deployment-evidence|deployment-comparison-bundle|deployment-settings-package|docker-usage-recording ",
+    "--kind cpu-profile|triage-report|triage-comparison-bundle|triage-batch|health-snapshot|health-comparison|health-history|health-oom-evidence|health-history-comparison|health-process-handles|health-process-memory|health-process-memory-history|health-process-memory-history-comparison|health-process-memory-comparison|health-process-storage-history|health-process-storage-comparison|health-log|health-log-comparison|health-log-timeline|syscall-trace|packet-capture",
+    "|group-health-report|group-health-rollout-setup|group-health-check|group-health-watch|group-health-watch-comparison|deployment-evidence|deployment-comparison-bundle|deployment-settings-package|docker-usage-recording|file-comparison ",
     "--file PATH [--file PATH ...] [--compare-with PATH ...]\n",
     "Syscall capture reports: [--working-report PATH] [--failing-report PATH]\n",
     "CPU or packet capture reports: [--before-report PATH] [--after-report PATH]\n",
-    "Open a single SSH log snapshot with --kind health-log (--line N | --at-time TIME)",
+    "Open a Linux triage batch with --kind triage-batch and one --file PATH for its manifest.\n",
+    "Open a single SSH log snapshot with --kind health-log [--line N | --at-time TIME].\n",
+    "Open an archived log with --kind health-log-comparison --side before|after [--line N | --at-time TIME].",
 );
 
 pub(super) const LIST_VERB: &str = "list-saved-diagnostics";
@@ -142,6 +144,7 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
     let mut compare_with = Vec::new();
     let mut reports = [None, None];
     let mut capture_reports = [None, None];
+    let mut side = None;
     let mut line = None;
     let mut at_time = None;
     while let Some(flag) = args.next() {
@@ -162,6 +165,10 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
             }
             "--file" => paths.push(path::absolute(value()?)?),
             "--compare-with" => compare_with.push(path::absolute(value()?)?),
+            "--side" => {
+                ensure!(side.is_none(), "Specify --side only once");
+                side = Some(value()?.parse()?);
+            }
             "--line" => {
                 ensure!(line.is_none(), "Specify --line only once");
                 line = Some(
@@ -186,10 +193,25 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
     ensure!(!paths.is_empty(), "Provide at least one --file PATH");
     let kind = kind.context("Provide --kind")?;
     ensure!(
-        (line.is_none() && at_time.is_none())
-            || (kind == Kind::HealthLog && paths.len() == 1 && compare_with.is_empty()),
-        "--line and --at-time require a single saved SSH log snapshot"
+        kind != Kind::TriageBatch || (paths.len() == 1 && compare_with.is_empty()),
+        "Open a Linux triage batch with one --file PATH"
     );
+    let single = paths.len() == 1 && compare_with.is_empty();
+    ensure!(
+        kind != Kind::FileComparison || single,
+        "Open a file or pane comparison with one --file PATH"
+    );
+    if side.is_some() {
+        ensure!(
+            kind == Kind::HealthLogComparison && single,
+            "--side requires --kind health-log-comparison with one --file PATH"
+        );
+    } else if line.is_some() || at_time.is_some() {
+        ensure!(
+            kind == Kind::HealthLog && single,
+            "--line and --at-time require one saved SSH log or a comparison with --side before or after"
+        );
+    }
     let at_time = match LogLocation::from_args(line, at_time.as_deref())? {
         Some(LogLocation::Time(instant)) => {
             Some(instant.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
@@ -201,6 +223,7 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
     Ok(Request::OpenDiagnostic {
         window_id: window.context("Provide --window ID from list-windows")?,
         artifact: Artifact { kind, paths },
+        side,
         line,
         at_time,
         compare_with,
@@ -225,6 +248,58 @@ pub(super) fn capture_report_arg(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_comparison_opens_a_single_archive_without_a_second_input() -> Result<()> {
+        let base = [
+            "--window",
+            "7",
+            "--kind",
+            "file-comparison",
+            "--file",
+            "saved pair.w11diff",
+        ];
+        let request = parse(base.into_iter().map(str::to_owned))?;
+        let value = serde_json::to_value(request)?;
+        assert_eq!(value["artifact"]["kind"], "file-comparison");
+        assert_eq!(
+            value["artifact"]["paths"],
+            serde_json::to_value([path::absolute("saved pair.w11diff")?])?
+        );
+        for extra in [
+            ["--file", "more.w11diff"],
+            ["--compare-with", "more.w11diff"],
+            ["--side", "before"],
+        ] {
+            assert!(parse(base.into_iter().chain(extra).map(str::to_owned)).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn open_diagnostic_sends_one_triage_batch_manifest() -> Result<()> {
+        let base = [
+            "--window",
+            "7",
+            "--kind",
+            "triage-batch",
+            "--file",
+            "manifest.json",
+        ];
+        let request = parse(base.into_iter().map(str::to_owned))?;
+        let value = serde_json::to_value(request)?;
+        assert_eq!(value["verb"], "open-diagnostic");
+        assert_eq!(value["artifact"]["kind"], "triage-batch");
+        assert_eq!(
+            value["artifact"]["paths"],
+            serde_json::to_value([path::absolute("manifest.json")?])?
+        );
+        assert!(!Kind::TriageBatch.supports_comparison());
+        for extra in [["--file", "other.json"], ["--compare-with", "other.json"]] {
+            assert!(parse(base.into_iter().chain(extra).map(str::to_owned)).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn open_diagnostic_sends_a_line_only_for_a_single_saved_log() -> Result<()> {
@@ -295,6 +370,59 @@ mod tests {
             ],
         ] {
             assert!(request(args).is_err(), "{args:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn open_diagnostic_targets_one_member_of_a_saved_comparison() -> Result<()> {
+        let request = |kind: &str, extra: &[&str]| {
+            parse(
+                ["--window", "7", "--kind", kind, "--file", "pair.w11log"]
+                    .into_iter()
+                    .chain(extra.iter().copied())
+                    .map(str::to_owned),
+            )
+        };
+        let kind = "health-log-comparison";
+        let plain = serde_json::to_value(request(kind, &[])?)?;
+        assert!(plain.get("side").is_none());
+        let mut line = serde_json::to_value(request(kind, &["--side", "after", "--line", "4"])?)?;
+        assert_eq!(line["side"], "after");
+        assert_eq!(line["line"], 4);
+        assert!(matches!(
+            serde_json::from_value::<Request>(line.clone())?,
+            Request::OpenDiagnostic {
+                side: Some(w11term::ssh::health::log_snapshot::archive::Side::After),
+                ..
+            }
+        ));
+        line["side"] = "invalid".into();
+        assert!(serde_json::from_value::<Request>(line).is_err());
+        let time = serde_json::to_value(request(
+            kind,
+            &["--at-time", "2026-11-01T01:20:00-08:00", "--side", "before"],
+        )?)?;
+        assert_eq!(time["side"], "before");
+        assert_eq!(time["at_time"], "2026-11-01T09:20:00Z");
+        assert!(request("health-log", &["--side", "before"]).is_err());
+        assert!(request(kind, &["--side", "after"]).is_ok());
+        for args in [
+            &["--line", "4"][..],
+            &["--side", "unknown"],
+            &["--side", "after", "--side", "before"],
+            &["--side", "before", "--file", "extra.w11log"],
+            &["--side", "after", "--compare-with", "extra.txt"],
+            &[
+                "--side",
+                "before",
+                "--line",
+                "1",
+                "--at-time",
+                "2026-11-01T09:20:00Z",
+            ],
+        ] {
+            assert!(request(kind, args).is_err(), "{args:?}");
         }
         Ok(())
     }
@@ -425,6 +553,7 @@ mod tests {
         let Request::OpenDiagnostic {
             window_id,
             artifact,
+            side: None,
             line: None,
             at_time: None,
             compare_with,

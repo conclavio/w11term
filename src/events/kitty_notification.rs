@@ -470,14 +470,22 @@ impl Events {
             .clone()
     }
 
-    pub(crate) fn next_notification_expiry(&self) -> Option<Instant> {
+    /// Share the session's existing notification lock and timer. Unwatched
+    /// panes need no extra clock read or lock when receiving output.
+    pub(crate) fn notification_schedule(&self) -> (Option<Instant>, bool) {
         let state = self.state.lock().unwrap();
-        state
+        let shell = state.command_watch.as_ref();
+        let deadline = state
             .kitty_notifications
             .live
             .iter()
             .filter_map(|item| item.deadline)
-            .min()
+            .chain(shell.and_then(|watch| watch.quiet_deadline))
+            .min();
+        (
+            deadline,
+            shell.is_some_and(|watch| watch.output.trigger().is_some()),
+        )
     }
 
     pub(crate) fn expire_notifications(&self) -> Option<NotificationResponse> {
@@ -661,7 +669,7 @@ mod tests {
         events.kitty_notification(b"i=hidden:o=invisible:c=1:w=20", b"Hidden tab");
         assert_eq!(inbox.rows().len(), 2);
         assert_eq!(
-            events.next_notification_expiry(),
+            events.notification_schedule().0,
             Some(Instant::now() + Duration::from_millis(20))
         );
         tokio::time::advance(Duration::from_millis(20)).await;
@@ -669,7 +677,7 @@ mod tests {
             events.expire_notifications().unwrap().wire,
             ["\x1b]99;i=hidden:p=close;\x1b\\"]
         );
-        assert!(events.next_notification_expiry().is_none());
+        assert!(events.notification_schedule().0.is_none());
         assert_eq!(inbox.rows()[0].message, "Visible split");
     }
 

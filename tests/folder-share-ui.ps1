@@ -62,8 +62,7 @@ function Wait-SelectedPath {
     }
 }
 function Pick-Folder([int]$ButtonId, [string]$Item = $leaf) {
-    Click $add
-    $dialog = Wait-Until 'owned native folder picker' { Folder-Dialog }
+    $dialog = Open-SharedFolderPicker $identityLabel
     if ($ButtonId -eq 1) { Select-DialogItem $dialog $Item }
     $null = Wait-Until "folder picker button $ButtonId" { [FixtureDialog]::ClickButton($dialog, $ButtonId) }
     $null = Wait-Until 'folder picker dismissed' { !(Folder-Dialog) }
@@ -82,7 +81,7 @@ function Wait-FailedMount([string]$Name = 'smoke-share') {
     if ($reason -notlike '*SSH server refused the session command*') {
         throw "Expected the loopback SSH peer to reject SSHFS setup for '$Name'; received '$reason'"
     }
-    foreach ($action in "Open $Name in SFTP drawer", "Copy Linux path for $Name") {
+    foreach ($action in "Open $Name in SFTP drawer", "Copy POSIX shell path for $Name") {
         $control = Wait-Until "mounted folder shortcut '$action'" { Find-Element $action $button }
         if ($control.Current.IsEnabled) { throw "A failed mount enabled '$action'" }
     }
@@ -104,6 +103,7 @@ function Test-OfflineRevoke {
 
     Run-Palette 'Settings'
     Click 'Edit profile palette-ssh'
+    Set-NativeExpansion 'Game and sound' $true
     $muteLabel = 'Mute this profile'
     $toggle = [System.Windows.Automation.TogglePattern]::Pattern
     $box = Wait-Until 'unsaved player setting' { Find-Element $muteLabel ([System.Windows.Automation.ControlType]::CheckBox) }
@@ -277,8 +277,7 @@ for ($launch = 1; $launch -le 3; $launch++) {
             if ($newGrant.Count -ne 1 -or $newGrant[0].PSObject.Properties['writable']) {
                 throw 'Default sharing retained earlier write consent'
             }
-            Click $add
-            $dialog = Wait-Until 'owned picker before disconnect' { Folder-Dialog }
+            $dialog = Open-SharedFolderPicker $identityLabel
             Select-DialogItem $dialog $leaf
             $null = Control @('send-text','--pane',"$remote",'--no-paste','--base64','BA==')
             $stale = 'This folder view has expired. Reopen Shared folders from a connected SSH pane.'

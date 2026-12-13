@@ -2,42 +2,52 @@ use super::{host_groups::FailedLogin, *};
 use std::{fmt::Write as _, io::Write as _};
 use w11term::events::{NoticeTarget, NotificationChoice, SshAttemptOutcome, SshLoginResult};
 
+mod filter;
 mod group_output;
+mod navigation;
+pub(super) mod output;
+mod picker;
+mod timestamp;
+pub(super) use navigation::{FocusTarget, ReadTarget};
 
 pub(super) const LONG_COMMANDS: &str = "Notify for long commands";
+pub(super) const SSH_DISCONNECTS: &str = "Notify on SSH disconnect";
 
 fn notice_tab(
     target: NoticeTarget,
     group_for_pane: impl FnOnce(u64) -> Option<TabId>,
 ) -> Option<TabId> {
-    match target {
-        NoticeTarget::Pane { pane, .. } | NoticeTarget::SftpTransfer { pane, .. } => {
-            group_for_pane(pane)
-        }
-        NoticeTarget::GroupRun { tab, .. }
-        | NoticeTarget::GroupCanary { tab, .. }
-        | NoticeTarget::GroupOutput { tab, .. }
-        | NoticeTarget::GroupOutputMissing { tab, .. }
-        | NoticeTarget::GroupLogins { tab, .. }
-        | NoticeTarget::GroupHealthWatch { tab, .. } => Some(tab),
+    match navigation::source(target) {
+        navigation::SourceId::Pane(pane) => group_for_pane(pane),
+        navigation::SourceId::Group(tab) => Some(tab),
     }
 }
 
-fn unread_tabs(
+#[derive(Default)]
+pub(super) struct UnreadCounts {
+    pub(super) tabs: BTreeMap<TabId, usize>,
+    pub(super) panes: BTreeMap<u64, usize>,
+}
+
+fn unread_counts(
     targets: impl IntoIterator<Item = NoticeTarget>,
     group_for_pane: impl Fn(u64) -> Option<TabId>,
-) -> BTreeMap<TabId, usize> {
-    let mut counts = BTreeMap::new();
+) -> UnreadCounts {
+    let mut counts = UnreadCounts::default();
     for target in targets {
-        if let Some(tab) = notice_tab(target, &group_for_pane) {
-            *counts.entry(tab).or_default() += 1;
+        if let Some(tab) = notice_tab(target, |pane| {
+            let group = group_for_pane(pane)?;
+            *counts.panes.entry(pane).or_default() += 1;
+            Some(group)
+        }) {
+            *counts.tabs.entry(tab).or_default() += 1;
         }
     }
     counts
 }
 
-pub(super) fn long_command_toggle(label: &str) -> Option<bool> {
-    match label.strip_prefix(LONG_COMMANDS)? {
+pub(super) fn notification_toggle(label: &str, name: &str) -> Option<bool> {
+    match label.strip_prefix(name)? {
         ": Off" => Some(true),
         ": On" => Some(false),
         _ => None,
@@ -50,16 +60,42 @@ pub(super) fn set_long_commands(origin: Option<clipboard_paste::Origin>, enabled
     })
 }
 
+pub(super) fn ssh_disconnects(live: &LiveTab) -> Option<bool> {
+    matches!(live.source, Source::Ssh(_))
+        .then(|| live.session.events.ssh_disconnect_notifications())
+}
+
+pub(super) fn ssh_disconnect_item(enabled: bool) -> MenuItem {
+    state_menu_item(
+        "ssh-disconnect-notifications",
+        SSH_DISCONNECTS,
+        Some(enabled),
+    )
+}
+
+pub(super) fn set_ssh_disconnects(pane: Option<u64>, enabled: bool) -> Message {
+    pane.map_or(Message::ControlIdle, |pane| {
+        Message::Attention(Action::SshDisconnects(pane, enabled))
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InboxScope {
     Window,
     Tab(TabId),
+    Pane(u64),
+}
+
+pub(super) fn open_pane(pane: u64) -> Message {
+    Message::Attention(Action::Open(InboxScope::Pane(pane)))
 }
 
 pub enum Action {
     Open(InboxScope),
     WatchCommand(bool),
+    WatchOutput(output::Offer, output::Choice),
     LongCommands(clipboard_paste::Origin, bool),
+    SshDisconnects(u64, bool),
     Visit {
         pane: u64,
         sequence: u64,
@@ -74,7 +110,14 @@ pub enum Action {
         sequence: u64,
         choice: NotificationChoice,
     },
-    VisitGroup(NoticeTarget),
+    VisitGroup(NoticeTarget, Option<u64>),
+    CopyMessage(InboxScope, u64, NoticeTarget),
+    SetUnread {
+        scope: InboxScope,
+        target: NoticeTarget,
+        arrival: u64,
+        unread: bool,
+    },
     ViewGroupOutput(NoticeTarget),
     BackFromGroupOutput(NoticeTarget),
     ViewCommand {
@@ -94,7 +137,10 @@ pub enum Action {
         offered: Arc<[FailedLogin]>,
         reconnect: bool,
     },
-    MarkRead(InboxScope),
+    Filter(InboxScope, String),
+    UnreadOnly(InboxScope, bool),
+    ResetFilters(InboxScope),
+    MarkRead(InboxScope, Arc<std::collections::BTreeSet<u64>>),
     Clear,
 }
 
@@ -106,6 +152,52 @@ pub enum LoginReportAction {
 pub(super) struct AttentionState {
     scope: InboxScope,
     page: AttentionPage,
+    filter: filter::Filter,
+    row_menus: RefCell<BTreeMap<u64, Callback<String>>>,
+}
+
+const MARK_READ: &str = "Mark as read";
+const MARK_UNREAD: &str = "Mark as unread";
+const COPY_MESSAGE: &str = "Copy message";
+
+impl AttentionState {
+    fn row_menu(
+        &self,
+        arrival: u64,
+        target: NoticeTarget,
+        unread: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Menu {
+        // Preserve an open flyout when another notice arrives. The callback
+        // identifies the alert the user saw, even after the list reorders.
+        let scope = self.scope;
+        let mut menus = self.row_menus.borrow_mut();
+        let binding = menus.entry(arrival).or_insert_with(|| {
+            ctx.callback(move |label: String| {
+                let unread = match label.as_str() {
+                    COPY_MESSAGE => {
+                        return Message::Attention(Action::CopyMessage(scope, arrival, target));
+                    }
+                    MARK_READ => false,
+                    MARK_UNREAD => true,
+                    _ => return Message::ControlIdle,
+                };
+                Message::Attention(Action::SetUnread {
+                    scope,
+                    target,
+                    arrival,
+                    unread,
+                })
+            })
+        });
+        Menu::new(
+            vec![
+                MenuItem::item("read-status", if unread { MARK_READ } else { MARK_UNREAD }),
+                MenuItem::item("copy-message", COPY_MESSAGE),
+            ],
+            binding.clone(),
+        )
+    }
 }
 
 enum AttentionPage {
@@ -130,8 +222,8 @@ impl TerminalApp {
             .map(|entry| entry.group_id())
     }
 
-    pub(super) fn unread_tab_counts(&self) -> BTreeMap<TabId, usize> {
-        unread_tabs(self.inbox.unread_targets(), |pane| {
+    pub(super) fn unread_counts(&self) -> UnreadCounts {
+        unread_counts(self.inbox.unread_targets(), |pane| {
             self.notice_pane_group(pane)
         })
     }
@@ -139,6 +231,10 @@ impl TerminalApp {
     fn inbox_includes(&self, scope: InboxScope, target: NoticeTarget) -> bool {
         match scope {
             InboxScope::Window => true,
+            InboxScope::Pane(pane) => {
+                navigation::source(target) == navigation::SourceId::Pane(pane)
+                    && self.tab_for_pane(pane).is_some()
+            }
             InboxScope::Tab(group) => {
                 self.tabs.group_focus(group).is_some()
                     && notice_tab(target, |pane| self.notice_pane_group(pane)) == Some(group)
@@ -146,8 +242,32 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn copy_alert_message(&mut self, arrival: u64, target: NoticeTarget) {
+        if !self.clipboard.is_open()
+            && let Some(message) = self.inbox.arrival_message(arrival, target)
+            && let Err(error) =
+                w11term::clipboard::write(&w11term::diagnostic_text::approval_text(&message))
+        {
+            self.window_error = Some(format!("Could not copy alert message. {error:#}"));
+        }
+    }
+
     pub(super) fn handle_attention(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         match action {
+            Action::SshDisconnects(pane, enabled) => {
+                if let Some(AppTab {
+                    page: Page::Terminal(live),
+                    ..
+                }) = self.tabs.active()
+                    && live.session.pane_id == pane
+                    && matches!(live.source, Source::Ssh(_))
+                {
+                    live.session
+                        .events
+                        .set_ssh_disconnect_notifications(enabled);
+                }
+                return;
+            }
             Action::LongCommands(origin, enabled) => {
                 if self.paste_origin() == Some(origin)
                     && let Some(AppTab {
@@ -159,6 +279,10 @@ impl TerminalApp {
                         .events
                         .set_long_command_notifications(origin.connection, enabled);
                 }
+                return;
+            }
+            Action::WatchOutput(offer, choice) => {
+                self.watch_output(offer, choice);
                 return;
             }
             Action::WatchCommand(arm) => {
@@ -173,12 +297,15 @@ impl TerminalApp {
             }
             Action::Open(scope) => {
                 if matches!(scope, InboxScope::Tab(group) if self.tabs.group_focus(group).is_none())
+                    || matches!(scope, InboxScope::Pane(pane) if self.tab_for_pane(pane).is_none())
                 {
                     return;
                 }
                 let state = AttentionState {
                     scope,
                     page: AttentionPage::Inbox,
+                    filter: Default::default(),
+                    row_menus: Default::default(),
                 };
                 let existing = self
                     .tabs
@@ -204,10 +331,18 @@ impl TerminalApp {
                 let Some(id) = self.tab_for_pane(pane) else {
                     return;
                 };
-                if !self.inbox.mark_read(pane, sequence) {
+                let Some(notice) = self.inbox.read_pane_notice(pane, sequence) else {
                     return;
-                }
+                };
                 self.tabs.select(id);
+                if let Some((generation, location)) = notice.matched_line
+                    && let Some(Page::Terminal(tab)) = self.tabs.get(id).map(|tab| &tab.page)
+                {
+                    let _ = tab
+                        .session
+                        .input
+                        .send(Command::RevealMatch(generation, location));
+                }
                 if matches!(self.tabs.get(id), Some(AppTab { page: Page::Terminal(live), .. }) if live.find.open)
                 {
                     self.find(true, None, ctx);
@@ -260,7 +395,24 @@ impl TerminalApp {
                     self.find(true, None, ctx);
                 }
             }
-            Action::VisitGroup(target) => match target {
+            Action::CopyMessage(scope, arrival, target) => {
+                if self.active_inbox_scope() == Some(scope) && self.inbox_includes(scope, target) {
+                    self.copy_alert_message(arrival, target);
+                }
+                return;
+            }
+            Action::SetUnread {
+                scope,
+                target,
+                arrival,
+                unread,
+            } => {
+                if self.active_inbox_scope() == Some(scope) && self.inbox_includes(scope, target) {
+                    self.inbox.set_arrival_unread(arrival, target, unread);
+                }
+                return;
+            }
+            Action::VisitGroup(target, arrival) => match target {
                 NoticeTarget::GroupRun { tab, submission }
                 | NoticeTarget::GroupCanary { tab, submission }
                 | NoticeTarget::GroupOutputMissing { tab, submission }
@@ -269,7 +421,9 @@ impl TerminalApp {
                 } if self.group_run_retained(tab, submission)
                     && (matches!(self.active_attention(), Some(AttentionPage::GroupOutput(output))
                         if output.target == target)
-                        || self.inbox.mark_target_read(target)) =>
+                        || arrival.is_some_and(|id| {
+                            self.inbox.set_arrival_unread(id, target, false)
+                        })) =>
                 {
                     self.show_group_run(tab, submission);
                 }
@@ -277,13 +431,15 @@ impl TerminalApp {
                     if matches!(
                         self.tabs.get(tab).map(|entry| &entry.page),
                         Some(Page::HostGroup(_))
-                    ) && self.inbox.mark_target_read(target) =>
+                    ) && arrival
+                        .is_some_and(|id| self.inbox.set_arrival_unread(id, target, false)) =>
                 {
                     self.tabs.select(tab);
                 }
                 NoticeTarget::GroupHealthWatch { tab, watch }
                     if self.group_health_watch_retained(tab, watch)
-                        && self.inbox.mark_target_read(target) =>
+                        && arrival
+                            .is_some_and(|id| self.inbox.set_arrival_unread(id, target, false)) =>
                 {
                     self.show_group_health_watch_alert(tab, watch);
                     self.tabs.select(tab);
@@ -368,15 +524,38 @@ impl TerminalApp {
                     return;
                 }
             }
-            Action::MarkRead(scope) => {
+            Action::Filter(scope, query) => {
+                if let Some(filter) = self.inbox_filter_mut(scope) {
+                    filter.query = query;
+                }
+                return;
+            }
+            Action::UnreadOnly(scope, enabled) => {
+                if let Some(filter) = self.inbox_filter_mut(scope) {
+                    filter.unread_only = enabled;
+                }
+                return;
+            }
+            Action::ResetFilters(scope) => {
+                if let Some(filter) = self.inbox_filter_mut(scope) {
+                    *filter = Default::default();
+                }
+                return;
+            }
+            Action::MarkRead(scope, displayed) => {
                 if self.active_inbox_scope() == Some(scope) {
-                    self.inbox
-                        .mark_read_matching(|target| self.inbox_includes(scope, target));
+                    self.inbox.mark_notices_read(|row| {
+                        displayed.contains(&row.arrival_id())
+                            && self.inbox_includes(scope, row.target)
+                    });
                 }
                 return;
             }
             Action::Clear => {
-                if self.active_inbox_scope() == Some(InboxScope::Window) {
+                if self
+                    .inbox_filter_mut(InboxScope::Window)
+                    .is_some_and(|filter| !filter.active())
+                {
                     self.inbox.clear();
                 }
                 return;
@@ -429,17 +608,44 @@ impl TerminalApp {
         let scope = state.scope;
         let mut rows = self.inbox.rows();
         rows.retain(|row| self.inbox_includes(scope, row.target));
+        let total = rows.len();
+        let filtered = state.filter.active();
+        if filtered {
+            let query = command_palette::query::Query::alerts(&state.filter.query);
+            rows.retain(|row| {
+                (!state.filter.unread_only || row.unread)
+                    && (query.is_empty()
+                        || query.matches_alert(row, self.alert_source(row.target, &row.source)))
+            });
+        }
+        let visible: std::collections::BTreeSet<_> =
+            rows.iter().map(|row| row.arrival_id()).collect();
+        state
+            .row_menus
+            .borrow_mut()
+            .retain(|id, _| visible.contains(id));
+        let displayed: Arc<std::collections::BTreeSet<_>> = Arc::new(
+            rows.iter()
+                .filter(|row| row.unread)
+                .map(|row| row.arrival_id())
+                .collect(),
+        );
         let content = if rows.is_empty() {
             TextBlock::new()
                 .text(match scope {
+                    _ if filtered && total > 0 => "No matching alerts",
                     InboxScope::Window => "No bells or notifications",
                     InboxScope::Tab(_) => "No alerts for this tab",
+                    InboxScope::Pane(_) => "No alerts for this pane",
                 })
                 .into()
         } else {
+            let today = chrono::Local::now().date_naive();
             ScrollViewer::new().content(StackPanel::new().spacing(4.0).keyed_children(
                 rows.iter().map(|row| {
                     let status = if row.unread { "Unread" } else { "Read" };
+                    let arrival = row.arrival_id();
+                    let menu = state.row_menu(arrival, row.target, row.unread, ctx);
                     let (pane, sequence, transfer) = match row.target {
                         NoticeTarget::Pane { pane, sequence } => (pane, sequence, false),
                         NoticeTarget::SftpTransfer { pane, sequence } => (pane, sequence, true),
@@ -449,66 +655,43 @@ impl TerminalApp {
                         | NoticeTarget::GroupOutputMissing { tab, .. }
                         | NoticeTarget::GroupLogins { tab, .. }
                         | NoticeTarget::GroupHealthWatch { tab, .. }) => {
-                            let (enabled, detail, key) = match target {
+                            let (enabled, detail) = match target {
                                 NoticeTarget::GroupRun { submission, .. }
                                 | NoticeTarget::GroupCanary { submission, .. }
                                 | NoticeTarget::GroupOutputMissing { submission, .. }
                                 | NoticeTarget::GroupOutput { submission, .. } => {
-                                    let key = match target {
-                                        NoticeTarget::GroupCanary { .. } => format!("group-canary-{tab}/{submission}"),
-                                        NoticeTarget::GroupOutputMissing { .. } => format!("group-output-missing-{tab}/{submission}"),
-                                        NoticeTarget::GroupOutput { line_id, .. } => {
-                                            format!("group-output-{tab}/{submission}/{line_id}")
-                                        }
-                                        _ => format!("group-run-{tab}/{submission}"),
-                                    };
                                     let enabled = self.group_run_retained(tab, submission);
                                     let expired = if enabled {
                                         ""
                                     } else {
                                         " (results unavailable)"
                                     };
-                                    (
-                                        enabled,
-                                        format!(" · Run {submission}{expired}"),
-                                        key,
-                                    )
+                                    (enabled, format!(" · Run {submission}{expired}"))
                                 }
-                                NoticeTarget::GroupLogins { sequence, .. } => {
+                                NoticeTarget::GroupLogins { .. } => {
                                     let enabled = matches!(
                                         self.tabs.get(tab).map(|entry| &entry.page),
                                         Some(Page::HostGroup(_))
                                     );
                                     let detail = if enabled { "" } else { " (closed)" };
-                                    (
-                                        enabled,
-                                        detail.into(),
-                                        format!("group-logins-{tab}/{sequence}"),
-                                    )
+                                    (enabled, detail.into())
                                 }
                                 NoticeTarget::GroupHealthWatch { watch, .. } => {
                                     let enabled = self.group_health_watch_retained(tab, watch);
                                     let detail = if enabled { "" } else { " (watch results unavailable)" };
-                                    (enabled, detail.into(), format!("group-health-watch-{tab}/{watch}"))
+                                    (enabled, detail.into())
                                 }
                                 NoticeTarget::Pane { .. } | NoticeTarget::SftpTransfer { .. } => unreachable!(),
                             };
-                            let source = self
-                                .tabs
-                                .get(tab)
-                                .map_or(row.source.as_ref(), |tab| tab.label.as_str());
+                            let source = self.alert_source(target, &row.source);
                             let label = format!("{status} · {source}{detail} · {}", row.message);
                             let visit = Button::new()
-                                    .automation_name(label.clone())
                                     .is_enabled(enabled)
                                     .on_click(ctx.callback(move |_| {
-                                        Message::Attention(Action::VisitGroup(target))
-                                    }))
-                                    .content(
-                                        TextBlock::new()
-                                            .text(label)
-                                            .text_wrapping(TextWrapping::Wrap),
-                                    );
+                                        Message::Attention(Action::VisitGroup(target, Some(arrival)))
+                                    }));
+                            let visit = timestamp::message(visit, label, row.received_at, today)
+                                .button_context_menu(menu);
                             let details = match target {
                                 NoticeTarget::GroupLogins { sequence, .. } => Some((
                                     format!("View SSH login results for {source}, notice {sequence}"),
@@ -538,7 +721,7 @@ impl TerminalApp {
                             } else {
                                 visit
                             };
-                            return KeyedView::new(key, content);
+                            return KeyedView::new(arrival, content);
                         }
                     };
                     let tab = self.tab_for_pane(pane).and_then(|id| self.tabs.get(id));
@@ -553,7 +736,6 @@ impl TerminalApp {
                     });
                     let kitty = buttons.is_some();
                     let visit = Button::new()
-                        .automation_name(label.clone())
                         .is_enabled(tab.is_some())
                         .on_click(ctx.callback(move |_| {
                             Message::Attention(if transfer {
@@ -563,12 +745,9 @@ impl TerminalApp {
                             } else {
                                 Action::Visit { pane, sequence }
                             })
-                        }))
-                        .content(
-                            TextBlock::new()
-                                .text(label)
-                                .text_wrapping(TextWrapping::Wrap),
-                        );
+                        }));
+                    let visit = timestamp::message(visit, label, row.received_at, today)
+                        .button_context_menu(menu);
                     let command = row.command.filter(|&link| {
                         self.history_frame(pane)
                             .is_some_and(|frame| frame.has_command(link))
@@ -635,18 +814,40 @@ impl TerminalApp {
                     } else {
                         visit
                     };
-                    KeyedView::new(format!("{pane}/{sequence}"), content)
+                    KeyedView::new(arrival, content)
                 }),
             ))
+        };
+        let scoped = |caption: String, mark: &'static str| {
+            (
+                TextBlock::new()
+                    .text(caption)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+                mark,
+                Button::new()
+                    .on_click(
+                        ctx.callback(|_| Message::Attention(Action::Open(InboxScope::Window))),
+                    )
+                    .content("Show all alerts"),
+            )
         };
         let (scope_label, mark_read, scope_action) = match scope {
             InboxScope::Window => (
                 View::empty(),
                 "Mark all read",
-                Button::new()
-                    .is_enabled(!rows.is_empty())
-                    .on_click(ctx.callback(|_| Message::Attention(Action::Clear)))
-                    .content("Clear inbox"),
+                if filtered {
+                    Button::new()
+                        .on_click(
+                            ctx.callback(move |_| Message::Attention(Action::ResetFilters(scope))),
+                        )
+                        .content("Reset filters")
+                } else {
+                    Button::new()
+                        .is_enabled(!rows.is_empty())
+                        .on_click(ctx.callback(|_| Message::Attention(Action::Clear)))
+                        .content("Clear inbox")
+                },
             ),
             InboxScope::Tab(group) => {
                 let follow_titles = self
@@ -659,43 +860,65 @@ impl TerminalApp {
                     || "The source tab is closed".into(),
                     |entry| format!("Alerts for {}", self.tab_label(entry, follow_titles)),
                 );
-                (
-                    TextBlock::new()
-                        .text(caption)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .into(),
-                    "Mark tab read",
-                    Button::new()
-                        .on_click(
-                            ctx.callback(|_| Message::Attention(Action::Open(InboxScope::Window))),
+                scoped(caption, "Mark tab read")
+            }
+            InboxScope::Pane(pane) => {
+                let tab = self.tab_for_pane(pane).and_then(|id| self.tabs.get(id));
+                let caption = tab.map_or_else(
+                    || "The source pane is closed".into(),
+                    |tab| {
+                        let name = tab
+                            .pane_name()
+                            .map_or(tab.label.as_str(), |name| name.as_str());
+                        format!(
+                            "Alerts for pane {pane} · {}",
+                            w11term::diagnostic_text::approval_text_preview(name, 128)
                         )
-                        .content("Show all alerts"),
-                )
+                    },
+                );
+                scoped(caption, "Mark pane read")
             }
         };
         Grid::new()
             .margin(16.0)
             .row_spacing(12.0)
-            .rows([GridLength::Auto, GridLength::Auto, GridLength::STAR])
+            .rows([
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::STAR,
+            ])
             .children((
                 StackPanel::new().spacing(4.0).children((
                     TextBlock::new().text("Attention inbox").font_size(24.0),
                     scope_label,
                 )),
+                state.filter.controls(scope, ctx),
                 StackPanel::new()
-                    .grid_row(1)
+                    .grid_row(2)
                     .orientation(Orientation::Horizontal)
                     .spacing(8.0)
                     .children((
                         Button::new()
-                            .is_enabled(rows.iter().any(|row| row.unread))
-                            .on_click(
-                                ctx.callback(move |_| Message::Attention(Action::MarkRead(scope))),
-                            )
-                            .content(mark_read),
+                            .is_enabled(!displayed.is_empty())
+                            .on_click(ctx.callback(move |_| {
+                                Message::Attention(Action::MarkRead(scope, displayed.clone()))
+                            }))
+                            .content(if filtered {
+                                "Mark matches read"
+                            } else {
+                                mark_read
+                            }),
                         scope_action,
+                        TextBlock::new()
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .text(if filtered {
+                                format!("{} of {total} alerts", rows.len())
+                            } else {
+                                String::new()
+                            }),
                     )),
-                Border::new().grid_row(2).content(content),
+                Border::new().grid_row(3).content(content),
             ))
     }
 
@@ -1060,17 +1283,15 @@ mod tests {
                 line_id: 13,
             },
         ];
-        assert_eq!(
-            unread_tabs(targets, |pane| (pane <= 2).then_some(20)),
-            BTreeMap::from([(20, 2), (40, 1)])
-        );
-        assert_eq!(
-            unread_tabs(targets, |pane| match pane {
-                1 => Some(30),
-                2 => Some(20),
-                _ => None,
-            }),
-            BTreeMap::from([(20, 1), (30, 1), (40, 1)])
-        );
+        let counts = unread_counts(targets, |pane| (pane <= 2).then_some(20));
+        assert_eq!(counts.tabs, BTreeMap::from([(20, 2), (40, 1)]));
+        assert_eq!(counts.panes, BTreeMap::from([(1, 1), (2, 1)]));
+        let moved = unread_counts(targets, |pane| match pane {
+            1 => Some(30),
+            2 => Some(20),
+            _ => None,
+        });
+        assert_eq!(moved.tabs, BTreeMap::from([(20, 1), (30, 1), (40, 1)]));
+        assert_eq!(moved.panes, counts.panes);
     }
 }

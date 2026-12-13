@@ -34,12 +34,13 @@ function Click-Timeline([string]$Name) {
     })
 }
 
-function Write-TimelineField([string]$Name, [string]$Text) {
+function Write-TimelineField([string]$Name, [string[]]$Text) {
     $field = Wait-Until "editable '$Name'" {
         $item = Find-Element $Name ([System.Windows.Automation.ControlType]::Edit)
         if ($item -and $item.Current.IsEnabled) { $item }
     }
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
+    $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    foreach ($edit in $Text) { $value.SetValue($edit) }
 }
 
 $utf8 = [Text.UTF8Encoding]::new($false)
@@ -120,20 +121,26 @@ try {
     if ((Control @('list')).sessions.Count -ne 0) { throw 'Opening a timeline created a terminal session' }
 
     $filter = 'Filter timeline entries'
-    Write-TimelineField $filter '^application.txt failure'
-    $null = Wait-Until 'filtering finds a hit on another page and keeps its entry number' {
+    $previousFilter = '^journal.txt'
+    $tailWitness = 'timeline-tail-witness'
+    $latestFilter = "^application.txt $tailWitness"
+    Write-TimelineField $filter @($previousFilter, $latestFilter)
+    $null = Wait-Until 'the latest filter finds a hit beyond the rendered excerpt and keeps its entry number' {
+        $excerpt = Get-NativeTextLabels | Where-Object { $_.Contains('application failure') }
         (Find-Element "Matches 1${dash}1 of 1 ${dot} 13 saved") -and
             (Find-Element 'Inspect timeline entry 13' $button) -and
+            $excerpt -and !($excerpt | Where-Object { $_.Contains($tailWitness) }) -and
             !(Find-Element 'Inspect timeline entry 1' $button)
     }
     $saveMatchingMarkdown = 'Save matching entries as Markdown' + [char]0x2026
     $filtered = Save-TimelineMarkdown (Join-Path $State 'filtered search handoff') $saveMatchingMarkdown
-    if (!$filtered.Contains('^application.txt failure') -or
+    $fullLine = 'application failure ' + ('x' * 192) + " $tailWitness"
+    if (!$filtered.Contains($latestFilter) -or $filtered.Contains($previousFilter) -or
         !$filtered.Contains('1 of 13 saved entries') -or !$filtered.Contains('**Entry 13**') -or
-        !$filtered.Contains('**Source 2**') -or !$filtered.Contains('application failure') -or
+        !$filtered.Contains('**Source 2**') -or !$filtered.Contains($fullLine) -or
         $filtered.Contains('**Source 1**') -or $filtered.Contains('journal.txt') -or
         $filtered.Contains('## Saved context') -or $filtered.Contains('retry detail')) {
-        throw 'The filtered export did not limit its entries and source references to the matches'
+        throw 'The filtered export did not preserve the latest query and its full matching line'
     }
     Click-Timeline 'Inspect timeline entry 13'
     Invoke-Button (Get-ScrollableMenuAction $related $compareSources)
@@ -342,18 +349,41 @@ try {
     [IO.File]::WriteAllText($source, $original, $utf8)
     Move-Item -LiteralPath $source -Destination $relocated
     [IO.File]::WriteAllText($wrong, $original.Replace('application failure', 'different application failure'), $utf8)
+    $diagnosticsWindow = (Control @('list-windows')).windows[0].window_id
+    $null = Control @('open-diagnostic','--window',"$diagnosticsWindow",'--kind','health-log-timeline','--file',$report)
+    Click-Timeline 'Next timeline page'
+    Click-Timeline 'Inspect timeline entry 13'
+    $null = Wait-Until 'the saved timeline opens and shows captured context after its source moved' {
+        (Find-Element 'Saved SSH log timeline') -and
+            (Read-NativeDocumentText (Find-Element 'Timeline source context')) -like '*application failure*retry detail*'
+    }
+    Click-Timeline 'Open original log line'
+    $null = Wait-Until 'an unavailable original points back to local source relinking' {
+        Get-NativeTextLabels | Where-Object { $_ -like '*The saved timeline file is unavailable as a local file. Locate and relink the snapshot.*' }
+    }
+    Click-Timeline 'Return to SSH log timeline'
     $expander = Wait-Until 'the timeline source list' { Find-Element 'Timeline sources' }
     $expander.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Locate-TimelineSource 2 $wrong
     $null = Wait-Until 'a different message at the same timestamp is rejected' {
-        @(Get-NativeTextLabels) -like '*The chosen snapshot does not match the saved entry at line 2*'
+        try {
+            @(Get-NativeTextLabels) -like '*The chosen snapshot does not match the saved entry at line 2*'
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
     }
     Write-TimelineField $filter '^relocated-original-app'
     $null = Wait-Until 'the new filename does not match before relinking' { Find-Element 'No matching timeline entries' }
     Locate-TimelineSource 2 $relocated
     $null = Wait-Until 'the active filter sees the relinked snapshot name' {
-        (Find-Element 'Inspect timeline entry 13' $button) -and
-            (@(Get-NativeTextLabels) -like '*SSH log snapshot linked*relocated-original-app')
+        # The picker can close while WinUI replaces the filtered list. Read
+        # both assertions again on the next poll without reopening the picker.
+        try {
+            (Find-Element 'Inspect timeline entry 13' $button) -and
+                (@(Get-NativeTextLabels) -like '*SSH log snapshot linked*relocated-original-app')
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
     }
     Click-Timeline 'Inspect timeline entry 13'
     Click-Timeline 'Open original log line'

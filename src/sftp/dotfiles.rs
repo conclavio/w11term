@@ -23,7 +23,7 @@ const MAX_LISTED_VERSIONS: usize = 64;
 const FRAGMENT_ROLES: [&str; 2] = ["environment", "prompt"];
 
 pub(crate) async fn sync_login_dotfiles(
-    session: &russh::client::Handle<crate::ssh::Handler>,
+    opener: &SessionOpener,
     settings: &crate::options::DotfileSync,
 ) -> Result<DotfileSyncStatus> {
     let shell = settings.shell;
@@ -32,7 +32,7 @@ pub(crate) async fn sync_login_dotfiles(
         settings.zdotdir.as_deref(),
         settings.fish_config_dir.as_deref(),
     )?;
-    let engine = Engine::connect(session).await?;
+    let engine = Engine::connect(opener).await?;
     let home = engine.dotfile_home().await?;
     ensure!(
         home == settings.home,

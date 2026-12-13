@@ -1,5 +1,6 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 
 foreach ($platform in 'linux','windows') {
@@ -17,6 +18,8 @@ $dot = ' ' + [char]0xb7 + ' '
 $find = 'Find command history' + [char]0x2026
 $manual = 'Look up command manual'
 $query = 'audit-token'
+$olderOutput = 'earlier output audit-token v' + [char]0x34f + 'isible literal=\u{34f}'
+$olderExcerpt = 'earlier output audit-token v\u{34f}isible literal=\\u{34f}'
 
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" {
@@ -32,6 +35,103 @@ try {
     $window = Wait-InputWindow
     $remote = (Sessions | Where-Object label -ceq 'palette-ssh').id
     Wait-Text $remote 'window-history-reference-ready'
+    $ssh = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
+    $source = "Pane $remote${dot}$($ssh.user)@$($ssh.host):$($ssh.port)${dot}palette-ssh"
+    $newer = "${source}${dot}exit 2${dot}latest output audit-token${dot}git status --short"
+    $older = "${source}${dot}exit 5${dot}${olderExcerpt}${dot}git log -5"
+    $success = "${source}${dot}exit 0${dot}successful output audit-token${dot}git diff"
+    Press-Key 0x76
+    $palette = Wait-Until 'command palette from the SSH source' { Find-Element 'Search commands' $edit }
+    $palette.GetCurrentPattern($value).SetValue($find)
+    Click $find
+    $field = Wait-PickerEditor 'Search commands across panes' 'SSH command history'
+    $field.GetCurrentPattern($value).SetValue('cwd:here git')
+    $null = Wait-Until 'only commands started in the current folder match' {
+        (Find-Element "${source}${dot}exit 5${dot}git log -5" $button -Visible) -and
+            !(Find-Element "${source}${dot}exit 2${dot}git status --short" $button) -and
+            !(Find-Element "${source}${dot}exit 0${dot}git diff" $button)
+    }
+    (Picker-Search).GetCurrentPattern($value).SetValue('out:git')
+    $null = Wait-Until 'git occurs only in commands, not in their output' {
+        (Find-Element 'No matching commands in this window') -and
+            !(Find-Element 'Include retained command output').Current.IsEnabled
+    }
+    (Picker-Search).GetCurrentPattern($value).SetValue('ssh:here out:trace-key')
+    $null = Wait-Until 'output navigation is available for the selected SSH capture' {
+        Find-Element 'Next output match' $button -Visible
+    }
+    $later = "${source}${dot}exit 0${dot}2 of 2${dot}" + [char]0x2026 + ('x' * 22) + " TRACE-KEY second${dot}test-log"
+    (Picker-Search).SetFocus()
+    Press-Key 0x72
+    $null = Wait-Until 'F3 shows the second output excerpt and the occurrence count' {
+        Find-Element $later $button -Visible
+    }
+    Click 'Next output match'
+    $null = Wait-Until 'next wraps to the first match' {
+        !(Find-Element $later $button) -and (Find-Element 'Previous output match' $button).Current.IsEnabled
+    }
+    Click 'Previous output match'
+    $null = Wait-Until 'previous wraps to the last match' { Find-Element $later $button }
+    (Picker-Search).SetFocus()
+    Press-Key 13
+    $null = Wait-Until 'Enter previews the later occurrence beyond the first 8 KiB' {
+        $labels = Get-NativeTextLabels
+        !(Picker-Search) -and ($labels -like 'Output match 2 of 2 *') -and
+            ($labels | Where-Object { $_.Contains('TRACE-KEY second') -and !$_.StartsWith('Output match') -and !$_.Contains('trace-key first') })
+    }
+    Press-Key 0x72
+    $null = Wait-Until 'F3 inside the preview wraps to the start of the capture' {
+        $labels = Get-NativeTextLabels
+        ($labels -like 'Output match 1 of 2 *') -and
+            ($labels | Where-Object { $_.StartsWith('trace-key first') -and !$_.Contains('TRACE-KEY second') })
+    }
+    (Wait-CheckBox 'Include command output' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    (Find-Element 'Search command history' $edit).GetCurrentPattern($value).SetValue('key ')
+    $null = Wait-Until 'a different local query starts with its own match' {
+        (Get-NativeTextLabels) -like ("Output match" + $dot + "trace-key first*")
+    }
+    Click 'Next output match'
+    $null = Wait-Until 'the local query can move independently to its second occurrence' {
+        (Get-NativeTextLabels) -like 'Output match 2 of 2 *TRACE-KEY second*'
+    }
+    Click 'Back to search results'
+    $field = Wait-PickerEditor 'Search commands across panes' 'restore the selected output occurrence'
+    $null = Wait-Until 'return keeps the specific match and scoped search' {
+        $field.GetCurrentPattern($value).Current.Value -ceq 'ssh:here out:trace-key' -and
+            !(Find-Element $later $button) -and (Find-Element 'Previous output match' $button).Current.IsEnabled
+    }
+    Click 'Previous output match'
+    $null = Wait-Until 'the restored first match wraps back to the second' { Find-Element $later $button }
+    (Picker-Search).GetCurrentPattern($value).SetValue("ssh:here $query")
+    (Wait-CheckBox 'Include retained command output' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $null = Wait-Until 'the same login includes captures in other folders' {
+        (Find-Element $older $button) -and (Find-Element $newer $button) -and (Find-Element $success $button)
+    }
+    $scoped = "ssh:here cwd:here $query"
+    (Picker-Search).GetCurrentPattern($value).SetValue($scoped)
+    $null = Wait-Until 'combined scopes filter the retained output worker' {
+        (Find-Element $older $button -Visible) -and !(Find-Element $newer $button) -and !(Find-Element $success $button)
+    }
+    (Picker-Search).SetFocus()
+    Press-Key 13
+    $null = Wait-Until 'open the scoped command' { Find-Element "Selected, git log -5${dot}exit 5" $button }
+    Click 'Back to search results'
+    $field = Wait-PickerEditor 'Search commands across panes' 'restored folder search'
+    $null = Wait-Until 'the scoped query and selection survive preview' {
+        $field.GetCurrentPattern($value).Current.Value -ceq $scoped -and
+            (Find-Element $older $button) -and !(Find-Element $newer $button)
+    }
+    Press-Key 0x75
+    $null = Wait-CheckBox 'Fuzzy command history search' ([System.Windows.Automation.ToggleState]::On)
+    $field.GetCurrentPattern($value).SetValue('cwd:here ssh:here ^git')
+    $null = Wait-Until 'fuzzy search also checks the recorded folder before matching' {
+        (Find-Element "${source}${dot}exit 5${dot}git log -5" $button -Visible) -and
+            !(Find-Element "${source}${dot}exit 2${dot}git status --short" $button) -and
+            !(Find-Element "${source}${dot}exit 0${dot}git diff" $button)
+    }
+    Press-Key 27
+    $null = Wait-Until 'close scoped history' { !(Picker-Search) }
+    Wait-Focus $remote
     $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
     Wait-Focus $local
     Wait-Text $local 'PS '
@@ -41,6 +141,10 @@ try {
     $palette.GetCurrentPattern($value).SetValue($find)
     Click $find
     $field = Wait-Until 'window command history search' { Picker-Search }
+    $field.GetCurrentPattern($value).SetValue('ssh:here')
+    $null = Wait-Until 'PowerShell cannot fall back to unrelated SSH commands' {
+        Find-Element 'No matching commands on the current SSH connection'
+    }
     $field.GetCurrentPattern($value).SetValue('missing-retained-command')
     $null = Wait-Until 'no selection offers a manual with no matching history' {
         $lookup = Find-Element $manual $button
@@ -50,12 +154,7 @@ try {
     (Wait-CheckBox 'Include retained command output' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
     Select-NativeComboItem 'Window command status' 'Failed'
     (Picker-Search).GetCurrentPattern($value).SetValue($query)
-    $ssh = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
-    $source = "palette-ssh${dot}$($ssh.user)@$($ssh.host):$($ssh.port)${dot}Pane $remote"
-    $newer = "latest output audit-token${dot}${source}${dot}exit 2${dot}git status --short"
-    $older = "earlier output audit-token${dot}${source}${dot}exit 5${dot}git log -5"
-    $success = "successful output audit-token${dot}${source}${dot}exit 0${dot}git diff"
-    $null = Wait-Until 'both output matches are shown in newest-first order' {
+    $null = Wait-Until 'both output matches show the pane and endpoint before the escaped excerpt' {
         $first = Find-Element $newer $button -Visible
         $second = Find-Element $older $button -Visible
         $first -and $second -and $first.Current.BoundingRectangle.Top -lt $second.Current.BoundingRectangle.Top -and
@@ -70,7 +169,14 @@ try {
     $null = Wait-Until 'the highlighted SSH result opens with its Linux manual and captured output' {
         !(Picker-Search) -and (Find-Element "Command history${dot}Pane $remote") -and
             (Find-Element $selected $button) -and (Find-Element 'Linux log history manual') -and
-            (Get-NativeTextLabels | Where-Object { $_.StartsWith('earlier output audit-token') })
+            (Get-NativeTextLabels | Where-Object { $_.TrimEnd([char[]]"`r`n") -ceq $olderOutput })
+    }
+    $history = Control @('list-commands','--pane',"$remote")
+    $olderCapture = $history.commands | Where-Object command -ceq 'git log -5'
+    $original = Control @('get-command','--pane',"$remote",'--id',"$($olderCapture.id)",
+        '--connection-generation',"$($history.connection_generation)")
+    if ($original.exit_code -ne 5 -or $original.output -cne ($olderOutput + "`r`n")) {
+        throw 'The original history capture lost the invisible character or changed its literal backslash'
     }
     if (Find-Element 'Windows log history manual') { throw 'The lookup used the PowerShell origin platform' }
     Click 'Close command reference'

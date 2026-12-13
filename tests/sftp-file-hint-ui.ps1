@@ -1,0 +1,159 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+$env:W11TERM_DATA_DIR = Join-Path $State 'data'
+$env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_TEST_CODE_TRACE = Join-Path $State 'code-trace'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-location'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"keyboard_hints":"F8","command_palette":"F7"}}')
+$profiles = Join-Path $State 'profiles.json'
+$button = [System.Windows.Automation.ControlType]::Button
+$textPattern = [System.Windows.Automation.TextPattern]::Pattern
+
+function Select-FileHint([uint32]$Key, [string]$Expected) {
+    Press-Key 0x77 # F8
+    $null = Wait-Until 'keyboard hints' { (Get-NativeTextLabels) -like 'Type a hint label*' }
+    Press-Key $Key
+    try {
+        $null = Wait-Until "file actions for $Expected" {
+            (Get-NativeTextLabels) -like $Expected
+        }
+    } catch {
+        $current = Control @('get-text','--pane',"$($pane.id)")
+        $hint = (Get-NativeTextLabels) -like '*Esc cancel*'
+        throw "$_ Expected grid $($viewport.cols)x$($viewport.rows), got $($current.cols)x$($current.rows). Hint: '$hint'"
+    }
+}
+
+function Close-FileDrawer {
+    Invoke-Button (Wait-Until 'close the source folder' { Find-Element 'Close files' $button })
+    $null = Wait-Until 'return to the SSH pane' { !(Find-Element 'Close files' $button) }
+    # The drawer can leave the automation tree before the terminal publishes
+    # its full-width frame. A resize dismisses any hints on the narrower grid.
+    $null = Wait-Until 'the original SSH grid after closing Files' {
+        $grid = Control @('get-text','--pane',"$($pane.id)")
+        $grid.cols -eq $viewport.cols -and $grid.rows -eq $viewport.rows -and
+            $grid.text.Contains('src/chart.PNG') -and $grid.text.Contains('src/task runner.py')
+    }
+}
+
+function Check-Chart {
+    $null = Wait-Until 'show the remote chart with its original dimensions' {
+        $image = Find-Element 'Image preview of chart.PNG' ([System.Windows.Automation.ControlType]::Image) -Visible
+        $image -and $image.Current.AutomationId -eq 'sftp-preview-image' -and
+            $image.Current.BoundingRectangle.Width -gt 0 -and (Find-Element ('80 ' + [char]0xd7 + ' 40 pixels'))
+    }
+    Invoke-Button (Find-Element 'Close preview' $button)
+    $null = Wait-Until 'close chart' { !(Find-Element 'Close preview' $button) }
+    Close-FileDrawer
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-InputWindow
+    $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    $pane = (Control @('list')).sessions[0]
+    $null = Control @('wait-for-text','--pane',"$($pane.id)",'--timeout','15','src/trace.rs')
+    $viewport = Wait-Until 'measured viewport with all three diagnostics' {
+        $grid = Control @('get-text','--pane',"$($pane.id)")
+        if (($grid.cols -ne 80 -or $grid.rows -ne 24) -and $grid.text.Contains('src/trace.rs') -and
+            $grid.text.Contains('src/chart.PNG') -and $grid.text.Contains('src/task runner.py')) { $grid }
+    }
+    $pane = (Control @('list')).sessions[0]
+    Select-FileHint 0x41 'Enter copy*R reveal in SFTP*P preview text*L open log at line 11*src/trace.rs'
+    Press-Key 0x50 # P
+    $null = Wait-Until 'highlight line eleven with surrounding source' {
+        (Find-Element 'Source line 11') -and
+            (Find-Element 'fn at_diagnostic() {}').Current.AutomationId -eq 'sftp-preview-match-line' -and
+            (Find-Element 'fn later() {}') -and (Find-Element 'Show full file' $button)
+    }
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $find = Wait-Until 'find in captured text' { Find-Element 'Find in preview' }
+    $find.GetCurrentPattern($value).SetValue('FN ')
+    $null = Wait-Until 'literal case-insensitive preview search' {
+        (Get-NativeTextLabels) -like 'Match 1 of 2*Line 11'
+    }
+    $find.SetFocus()
+    $null = Wait-Until 'preview query has focus' { $find.Current.HasKeyboardFocus }
+    $null = Press-FocusedKey 13
+    $null = Wait-Until 'Enter selects the second match' {
+        ((Get-NativeTextLabels) -like 'Match 2 of 2*Line 12') -and
+            (Find-Element 'fn later() {}').Current.AutomationId -eq 'sftp-preview-match-line'
+    }
+    Invoke-Button (Find-Element 'Copy source location' $button)
+    $null = Wait-Until 'copy the selected match with the full path and no file contents' {
+        (Find-Element 'Copied location for line 12') -and
+            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq '/shell directory/src/trace.rs:12'
+    }
+    $find.GetCurrentPattern($value).SetValue(':2')
+    $null = Wait-Until 'jump to a specific line' { Find-Element 'Source line 2' }
+    $find.GetCurrentPattern($value).SetValue('not-present')
+    $null = Wait-Until 'missing match has no stale copy action' {
+        (Find-Element 'No matching lines') -and !(Find-Element 'Copy source location' $button)
+    }
+    $find.GetCurrentPattern($value).SetValue('')
+    $null = Wait-Until 'clearing restores the original diagnostic' {
+        (Find-Element 'Source line 11') -and (Find-Element 'Show full file' $button)
+    }
+    Invoke-Button (Find-Element 'Copy source location' $button)
+    $null = Wait-Until 'copy the original diagnostic line' {
+        (Find-Element 'Copied location for line 11') -and
+            [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -ceq '/shell directory/src/trace.rs:11'
+    }
+    Invoke-Button (Find-Element 'Show full file' $button)
+    $null = Wait-Until 'preview the source and offer editing' {
+        $field = Find-Element 'File contents'
+        if (!$field -or $field.Current.AutomationId -ne 'sftp-preview-text') { return }
+        $text = $field.GetCurrentPattern($textPattern).DocumentRange.GetText(-1)
+        $text.Contains('fn at_diagnostic() {}') -and $text.Contains('fn later() {}') -and (Find-Element 'Edit' $button).Current.IsEnabled
+    }
+    Invoke-Button (Find-Element 'Back to source line' $button)
+    $null = Wait-Until 'return to the same source line' { Find-Element 'Source line 11' }
+    Invoke-Button (Find-Element 'Close preview' $button)
+    $null = Wait-Until 'leave the source visible in its SFTP folder' { Find-Element 'trace.rs' $button }
+    Close-FileDrawer
+    Select-FileHint 0x42 'Enter copy*P preview image*src/chart.PNG'
+    Press-Key 0x50 # P
+    Check-Chart
+    Run-PaletteAfterDialog ('Preview SFTP file' + [char]0x2026)
+    $line = Wait-Until 'line number for a plain text file' { Find-Element 'Open at line' }
+    $line.GetCurrentPattern($value).SetValue('0')
+    (Find-Element 'Remote file path').GetCurrentPattern($value).SetValue('src/chart.PNG')
+    Invoke-Button (Wait-Until 'image preview ignores a hidden line error' {
+        $open = Find-Element 'Preview image' $button
+        if ($open -and $open.Current.IsEnabled -and !(Find-Element 'Open at line')) { $open }
+    })
+    Check-Chart
+    Select-FileHint 0x43 'Enter copy*P preview text*L open log at line 4*src/task runner.py'
+    Press-Key 0x50 # P
+    $null = Wait-Until 'preview the line from the Python traceback' {
+        (Find-Element 'Source line 4') -and
+            (Find-Element 'check_status()').Current.AutomationId -eq 'sftp-preview-match-line'
+    }
+    Invoke-Button (Find-Element 'Edit' $button)
+    $launch = Wait-Until 'open the captured source in VS Code' {
+        $open = Find-Element 'Open in VS Code' $button
+        if ($open -and $open.Current.IsEnabled) { $open }
+    }
+    if (Test-Path -LiteralPath $env:W11TERM_TEST_CODE_TRACE) { throw 'Preview started the editor automatically' }
+    Invoke-Button $launch
+    $copy = Wait-Until 'pass a local working copy and source line 4 to VS Code' {
+        if (![IO.File]::Exists($env:W11TERM_TEST_CODE_TRACE)) { return }
+        $arg = [IO.File]::ReadAllText($env:W11TERM_TEST_CODE_TRACE)
+        if ($arg.EndsWith('task runner.py:4')) { $arg.Substring(0, $arg.Length - 2) }
+    }
+    if ([IO.File]::ReadAllText($copy) -cne "# task`n`n# check`ncheck_status()`n") {
+        throw 'The local working copy did not preserve the complete source'
+    }
+    Invoke-Button (Wait-Until 'close the external editor' {
+        if (Find-Element 'Review saved changes' $button) { Find-Element 'Close editor' $button }
+    })
+    $current = (Control @('list')).sessions | Where-Object id -eq $pane.id
+    if (!$current.active -or $current.connection_generation -ne $pane.connection_generation) {
+        throw 'Preview replaced the selected SSH connection'
+    }
+} finally {
+    Close-FixtureApp $app
+}

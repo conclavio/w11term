@@ -2,12 +2,12 @@ use super::*;
 use crate::{
     diagnostic_text::ssh_endpoint,
     sftp::{
-        FolderComparisonReport, FolderComparisonScope, FolderFileCheck, FolderInventory,
-        FolderReportEndpoint, Job, Operation, TransferCancel, VerifiedFolderFile,
+        DeploymentInput, FolderComparisonReport, FolderComparisonScope, FolderFileCheck,
+        FolderInventory, FolderReportEndpoint, Job, Operation, TransferCancel, VerifiedFolderFile,
         compare_folder_inventories,
-        folder_check::{Criteria, DeploymentPolicy, evaluate, open_policy},
-        open_folder_reference_with_digest, valid_comparison_file_path, valid_deployment_timeout,
-        valid_folder_comparison_root, write_folder_reference,
+        folder_check::{Criteria, DeploymentPolicy, evaluate},
+        open_folder_reference_input, open_policy_input, valid_comparison_file_path,
+        valid_deployment_timeout, valid_folder_comparison_root, write_folder_reference,
     },
     ssh::triage::diagnostic_destination,
     transcript,
@@ -51,6 +51,16 @@ struct FolderProbe {
     selection: SftpFolderSelection,
     side: &'static str,
     response: oneshot::Receiver<crate::session::PaneInspection>,
+}
+
+// Queued SFTP jobs can outlive the request future that submitted them.
+#[derive(Default)]
+struct CancelFolderScan(TransferCancel);
+
+impl Drop for CancelFolderScan {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 struct DeploymentScan {
@@ -126,8 +136,9 @@ impl Registry {
         check_output(&output_file, "folder reference").await?;
         let deadline = comparison_deadline(timeout_seconds)?;
         let source = self.live_folder(source, deadline, "reference").await?;
+        let cancel = CancelFolderScan::default();
         let inventory = source
-            .capture(paths, false, None, TransferCancel::default(), deadline)
+            .capture(paths, false, None, cancel.0.clone(), deadline)
             .await?;
         tokio::task::spawn_blocking(move || {
             let destination = source.destination();
@@ -155,6 +166,7 @@ impl Registry {
     ) -> Result<Value> {
         let paths = checked_hash_paths(sha256_paths)?;
         check_output(&output_file, "folder comparison report").await?;
+        let cancel = CancelFolderScan::default();
         let (reference, inventory, current) = match reference {
             SftpFolderReference::Live(reference) => {
                 let deadline = comparison_deadline(timeout_seconds)?;
@@ -167,13 +179,12 @@ impl Registry {
                         || reference.generation == current.generation,
                     "The SSH connection changed while selecting both folders"
                 );
-                let cancel = TransferCancel::default();
                 let captures = tokio::try_join!(
-                    reference.capture(paths.clone(), false, None, cancel.clone(), deadline),
-                    current.capture(paths, false, None, cancel.clone(), deadline),
+                    reference.capture(paths.clone(), false, None, cancel.0.clone(), deadline),
+                    current.capture(paths, false, None, cancel.0.clone(), deadline),
                 );
                 // A failed side should also stop the other inventory or hash in progress.
-                cancel.cancel();
+                cancel.0.cancel();
                 let (before, after) = captures?;
                 (
                     CapturedReference {
@@ -191,7 +202,7 @@ impl Registry {
                 let deadline = comparison_deadline(timeout_seconds)?;
                 let current = self.live_folder(current, deadline, "current").await?;
                 let after = current
-                    .capture(paths, true, None, TransferCancel::default(), deadline)
+                    .capture(paths, true, None, cancel.0.clone(), deadline)
                     .await?;
                 (reference, after, current)
             }
@@ -221,14 +232,19 @@ impl Registry {
         if let Some(report_file) = &report_file {
             check_output(report_file, "folder comparison report").await?;
         }
-        let (policy, reference) = read_deployment_inputs(reference_file, policy_file).await?;
+        let (policy, reference) = read_deployment_inputs(
+            DeploymentInput::Selected(reference_file),
+            DeploymentInput::Selected(policy_file),
+        )
+        .await?;
+        let cancel = CancelFolderScan::default();
         let (after, current) = self
             .capture_deployment_inventory(
                 &reference.inventory,
                 &policy.criteria,
                 current,
                 timeout_seconds,
-                TransferCancel::default(),
+                cancel.0.clone(),
             )
             .await?;
         tokio::task::spawn_blocking(move || {
@@ -366,11 +382,11 @@ impl FolderProbe {
 }
 
 async fn read_deployment_inputs(
-    reference_file: PathBuf,
-    policy_file: PathBuf,
+    reference_file: DeploymentInput<PathBuf>,
+    policy_file: DeploymentInput<PathBuf>,
 ) -> Result<(DeploymentPolicy, CapturedReference)> {
     tokio::task::spawn_blocking(move || {
-        let policy = DeploymentPolicy::new(&policy_file, open_policy(&policy_file)?);
+        let policy = DeploymentPolicy::new(policy_file.value(), open_policy_input(&policy_file)?);
         Ok((policy, open_saved_reference(reference_file)?))
     })
     .await
@@ -458,7 +474,7 @@ async fn read_saved_reference(
     paths: Arc<[String]>,
 ) -> Result<(CapturedReference, Arc<[String]>)> {
     tokio::task::spawn_blocking(move || {
-        let reference = open_saved_reference(file)?;
+        let reference = open_saved_reference(DeploymentInput::Selected(file))?;
         let paths = if paths.is_empty() {
             reference.inventory.sha256.keys().cloned().collect()
         } else {
@@ -475,15 +491,15 @@ async fn read_saved_reference(
     .await?
 }
 
-fn open_saved_reference(file: PathBuf) -> Result<CapturedReference> {
-    let (inventory, digest) = open_folder_reference_with_digest(&file)
-        .with_context(|| format!("Opening folder reference {}", file.display()))?;
+fn open_saved_reference(file: DeploymentInput<PathBuf>) -> Result<CapturedReference> {
+    let (inventory, digest) = open_folder_reference_input(&file)
+        .with_context(|| format!("Opening folder reference {}", file.value().display()))?;
     let source = inventory
         .saved_source
         .as_ref()
         .context("Missing saved folder source")?;
     let receipt = json!({
-        "file": file,
+        "file": file.into_inner(),
         "path": inventory.root,
         "ssh_destination": source.endpoint,
         "saved_unix_seconds": source.saved_unix_seconds,

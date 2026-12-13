@@ -27,10 +27,10 @@ impl Query {
         self.keyboard_section() && !self.0.has_exclusions()
     }
 
-    pub(super) fn shortcut(&self, label: &str, caption: &str) -> bool {
+    pub(super) fn shortcut(&self, label: &str, caption: &str, keywords: &str) -> bool {
         self.0
             .rank_text_fields(
-                [(label, true), (caption, false)]
+                [(label, true), (caption, false), (keywords, false)]
                     .into_iter()
                     .chain(KEYBOARD_FIELDS),
             )
@@ -144,7 +144,12 @@ impl TerminalApp {
         let mut results = Vec::new();
 
         let mut tools = Section::new("Tools", &query);
-        if query.keyboard_section() || keyboard_settings::matches_any(&query, &appearance.shortcuts)
+        if query.keyboard_section()
+            || keyboard_settings::matches_any(
+                &query,
+                &appearance.shortcuts,
+                self.keyboard.summon_chord(),
+            )
         {
             tools.rows.push(KeyedView::new(
                 "Keyboard",
@@ -254,6 +259,11 @@ impl TerminalApp {
             "Windows release",
             "update version build install check downloads",
             || self.windows_release.view(ctx),
+        );
+        app.setting(
+            explorer_settings::LABEL,
+            "Open w11term here shell folder background drive context right click install remove",
+            || self.explorer_settings.view(ctx),
         );
         app.append(&mut results);
 
@@ -455,6 +465,14 @@ fn interaction<'a>(
             options.application_tab_titles,
         ),
         (
+            ctx.callback(|value| {
+                Message::Interaction(InteractionField::RestoreWindowOnTabSwitch, value)
+            }),
+            "Restore window size and position on tab switch",
+            "profile placement host move resize geometry keep fixed grid tabs",
+            options.restore_window_on_tab_switch,
+        ),
+        (
             ctx.callback(|value| Message::Interaction(InteractionField::FailedCommandMarks, value)),
             "Mark failed commands on the scrollbar",
             "shell history exit status",
@@ -534,6 +552,85 @@ fn interaction<'a>(
             note("Clipboard copies contain plain text only. Alt+drag selects a block. Hold Shift to select or paste over a mouse-reporting TUI."),
         ));
     }
+    interaction.setting(
+        "Tab placement",
+        "show tab sidebar in wide windows tabs horizontal vertical left top list navigation hostnames strip",
+        || {
+            field(
+                "Tab placement",
+                ComboBox::new()
+                    .width(360.0)
+                    .automation_name("Tab placement")
+                    .items_source(title_tools::TAB_PLACEMENTS.map(|(_, label)| label))
+                    .selected_index(
+                        title_tools::TAB_PLACEMENTS.iter()
+                            .position(|(placement, _)| *placement == options.tab_placement()),
+                    )
+                    .on_selection_changed(ctx.callback(Message::TabPlacement))
+                    .into(),
+            )
+        },
+    );
+    interaction.setting(
+        "Tab width",
+        "title bar strip compact standard wide adaptive labels size",
+        || {
+            field(
+                "Tab width",
+                ComboBox::new()
+                    .width(360.0)
+                    .automation_name("Tab width")
+                    .items_source(title_tools::TAB_WIDTHS.map(|(_, label)| label))
+                    .selected_index(
+                        title_tools::TAB_WIDTHS
+                            .iter()
+                            .position(|(width, _)| *width == options.tab_width),
+                    )
+                    .on_selection_changed(ctx.callback(Message::TabWidth))
+                    .into(),
+            )
+        },
+    );
+    interaction.setting(
+        "Tab numbers",
+        "strip position index Ctrl+Alt matching duplicate titles always never",
+        || {
+            field(
+                "Tab numbers",
+                ComboBox::new()
+                    .width(360.0)
+                    .automation_name("Tab numbers")
+                    .items_source(title_tools::TAB_NUMBERS.map(|(_, label)| label))
+                    .selected_index(
+                        title_tools::TAB_NUMBERS
+                            .iter()
+                            .position(|(mode, _)| *mode == options.tab_numbers),
+                    )
+                    .on_selection_changed(ctx.callback(Message::TabNumbers))
+                    .into(),
+            )
+        },
+    );
+    interaction.setting(
+        "Title bar tools",
+        "toolbar compact automatic minimal icons inbox more new tab",
+        || {
+            field(
+                "Title bar tools",
+                ComboBox::new()
+                    .width(360.0)
+                    .automation_name("Title bar tools")
+                    .items_source(title_tools::TOOLBAR_MODES.map(|(_, label)| label))
+                    .selected_index(
+                        title_tools::TOOLBAR_MODES
+                            .iter()
+                            .position(|(mode, _)| *mode == options.toolbar_mode),
+                    )
+                    .on_selection_changed(ctx.callback(Message::ToolbarMode))
+                    .into(),
+            )
+        },
+    );
     interaction.setting("Tab switcher", "MRU order recent Ctrl+Tab", || {
         field(
             "Tab switcher",
@@ -576,7 +673,7 @@ mod tests {
         assert!(Query::new("^keyboard$").opens_unfiltered_keyboard());
         let query = Query::new("^keyboard$ !close");
         assert!(!query.opens_unfiltered_keyboard());
-        assert!(query.shortcut("Command palette", "F7"));
-        assert!(!query.shortcut("Close pane", "Ctrl+W"));
+        assert!(query.shortcut("Command palette", "F7", ""));
+        assert!(!query.shortcut("Close pane", "Ctrl+W", ""));
     }
 }

@@ -4,6 +4,7 @@ mod scope;
 
 const UPLOAD: &str = "Upload files…";
 const DOWNLOAD: &str = "Download files…";
+const COMPARE: &str = "Compare file…";
 const EXPORT_VARIABLES: &str = "Export group variables…";
 const COPY: &str = "Copy shown roster";
 const RECIPIENT_SETS: &str = "Recipient sets…";
@@ -49,7 +50,9 @@ pub(super) fn view(
             checked: selected.iter().map(|target| target.pane).collect(),
             upload: transfer::Direction::Upload.available(selected),
             download: transfer::Direction::Download.available(selected),
+            compare: transfer::compare::available(selected),
             export_variables: environment::available(page, selected),
+            triage: (2..=4).contains(&selected.len()) && selected.iter().all(|host| host.connected),
             recipient_sets: page.saved.origin().is_some(),
             rollout_baseline: page.health_check.rollout_check_revision(),
             rollout_restoring: page.health_check.rollout_restore_pending(),
@@ -97,7 +100,9 @@ struct Scope {
     select_ready: bool,
     upload: bool,
     download: bool,
+    compare: bool,
     export_variables: bool,
+    triage: bool,
     recipient_sets: bool,
     rollout_baseline: Option<u64>,
     rollout_restoring: bool,
@@ -119,11 +124,17 @@ impl Scope {
             DOWNLOAD if self.download => {
                 Action::Transfer(id, transfer::Action::Open(transfer::Direction::Download))
             }
+            COMPARE if self.compare => {
+                Action::Transfer(id, transfer::Action::OpenComparison(self.checked.clone()))
+            }
             deployment::MENU_LABEL if !self.checked.is_empty() => {
                 Action::Deployment(id, deployment::Action::Open)
             }
             health_check::MENU_LABEL if !self.checked.is_empty() && !self.rollout_restoring => {
                 Action::HealthCheck(id, health_check::Action::Open(self.checked.clone()))
+            }
+            triage::MENU_LABEL if self.triage => {
+                Action::Triage(id, triage::Action::Open(self.checked.clone()))
             }
             health_check::ROLLOUT_RESTORE_LABEL
                 if !self.checked.is_empty() && !self.rollout_restoring =>
@@ -177,6 +188,7 @@ impl Component for RosterMenu {
             MenuItem::separator("selection-end"),
             command_menu_item("upload", UPLOAD, scope.upload),
             command_menu_item("download", DOWNLOAD, scope.download),
+            command_menu_item("compare", COMPARE, scope.compare),
             command_menu_item(
                 "deployment",
                 deployment::MENU_LABEL,
@@ -188,6 +200,7 @@ impl Component for RosterMenu {
                 health_check::MENU_LABEL,
                 !scope.checked.is_empty() && !scope.rollout_restoring,
             ),
+            command_menu_item("linux-triage", triage::MENU_LABEL, scope.triage),
             command_menu_item(
                 "restore-rollout-baseline",
                 health_check::ROLLOUT_RESTORE_LABEL,

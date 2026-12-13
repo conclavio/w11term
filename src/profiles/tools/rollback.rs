@@ -17,6 +17,13 @@ use std::{
 
 #[derive(Deserialize)]
 struct Receipt {
+    #[serde(flatten)]
+    payload: ReceiptPayload,
+    receipt_authentication: Option<receipt::Seal>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ReceiptPayload {
     profiles_path: PathBuf,
     candidate_path: PathBuf,
     candidate_manifest_sha256: String,
@@ -25,7 +32,7 @@ struct Receipt {
     profiles: Vec<ReceiptProfile>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct ReceiptProfile {
     profile: String,
     previous: ToolSync,
@@ -34,15 +41,52 @@ struct ReceiptProfile {
 }
 
 impl Receipt {
-    fn load(path: &Path) -> Result<Self> {
-        receipt::read::<Self>(path, "SSH tool")?.checked()
+    fn load(path: &Path) -> Result<ReceiptPayload> {
+        receipt::read::<Self>(path, "SSH tool")?.verify()
     }
 
-    fn checked(mut self) -> Result<Self> {
+    fn verify(self) -> Result<ReceiptPayload> {
+        self.payload.check_applied()?;
+        receipt::verify(
+            receipt::Kind::Tool,
+            &self.payload,
+            self.receipt_authentication.as_ref(),
+        )?;
+        self.payload.checked()
+    }
+}
+
+impl ReceiptPayload {
+    fn from_report(report: &ToolRolloutReport) -> Self {
+        Self {
+            profiles_path: report.profiles_path.clone(),
+            candidate_path: report.candidate_path.clone(),
+            candidate_manifest_sha256: report.candidate_manifest_sha256.clone(),
+            applied: report.applied,
+            changed_profiles: report.changed_profiles,
+            profiles: report
+                .profiles
+                .iter()
+                .map(|entry| ReceiptProfile {
+                    profile: entry.profile.clone(),
+                    previous: entry.previous.clone(),
+                    next_pin: entry.next_pin.clone(),
+                    changed: entry.changed,
+                })
+                .collect(),
+        }
+    }
+
+    fn check_applied(&self) -> Result<()> {
         ensure!(
             self.applied,
             "Choose the reply from an applied SSH tool rollout"
         );
+        Ok(())
+    }
+
+    fn checked(mut self) -> Result<Self> {
+        self.check_applied()?;
         ensure!(
             self.profiles_path.is_absolute() && self.candidate_path.is_absolute(),
             "The rollout receipt must identify the original catalog and candidate manifest paths"
@@ -138,7 +182,7 @@ fn observe<'a>(
 }
 
 fn plan(
-    receipt: &Receipt,
+    receipt: &ReceiptPayload,
     profiles: &BTreeMap<String, SshOptions>,
 ) -> Result<Vec<ToolRollbackProfile>> {
     use ToolRestoreStatus::*;
@@ -192,7 +236,7 @@ fn plan(
         .collect()
 }
 
-fn review_token(receipt: &Receipt, profiles: &[ToolRollbackProfile]) -> Result<String> {
+fn review_token(receipt: &ReceiptPayload, profiles: &[ToolRollbackProfile]) -> Result<String> {
     let mut digest = Sha256::new_with_prefix(b"w11term-tool-rollout-rollback-v1\0");
     digest.update(serde_json::to_vec(&(
         &receipt.profiles_path,
@@ -222,6 +266,12 @@ impl ProfileStore {
 }
 
 impl ToolRolloutReport {
+    pub(super) fn authenticate_rollback_receipt(&mut self) -> Result<()> {
+        let payload = ReceiptPayload::from_report(self);
+        self.receipt_authentication = Some(receipt::seal(receipt::Kind::Tool, &payload)?);
+        Ok(())
+    }
+
     /// Save a receipt that both the Windows audit and the CLI can open.
     pub fn save_rollback_receipt(&self, path: &Path) -> Result<()> {
         ensure!(
@@ -232,29 +282,17 @@ impl ToolRolloutReport {
             self.changed_profiles > 0,
             "The rollout did not change any profiles"
         );
+        receipt::verify(
+            receipt::Kind::Tool,
+            &ReceiptPayload::from_report(self),
+            self.receipt_authentication.as_ref(),
+        )?;
         receipt::write(path, self)
     }
 
     /// Review or restore this applied rollout without exporting a receipt.
     pub fn rollback(&self, review: Option<&str>) -> Result<ToolRollbackReport> {
-        let receipt = Receipt {
-            profiles_path: self.profiles_path.clone(),
-            candidate_path: self.candidate_path.clone(),
-            candidate_manifest_sha256: self.candidate_manifest_sha256.clone(),
-            applied: self.applied,
-            changed_profiles: self.changed_profiles,
-            profiles: self
-                .profiles
-                .iter()
-                .map(|entry| ReceiptProfile {
-                    profile: entry.profile.clone(),
-                    previous: entry.previous.clone(),
-                    next_pin: entry.next_pin.clone(),
-                    changed: entry.changed,
-                })
-                .collect(),
-        }
-        .checked()?;
+        let receipt = ReceiptPayload::from_report(self).checked()?;
         let store = ProfileStore::new(receipt.profiles_path.clone())?;
         rollback(&store, receipt, review)
     }
@@ -262,7 +300,7 @@ impl ToolRolloutReport {
 
 fn rollback(
     store: &ProfileStore,
-    receipt: Receipt,
+    receipt: ReceiptPayload,
     review: Option<&str>,
 ) -> Result<ToolRollbackReport> {
     const STALE: &str = "The rollback manifests or approvals changed. Preview the rollback again.";
@@ -292,4 +330,86 @@ fn rollback(
         applied: review.is_some(),
         review: token,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profiles::tools::{ToolManifestBaseline, ToolRolloutProfile};
+
+    #[test]
+    fn tool_rollout_receipt_authenticates_serialized_rollback_rows() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let candidate_path = dir.path().join("candidate.json");
+        let candidate_digest = "b".repeat(64);
+        let baseline_digest = "a".repeat(64);
+        let previous = ToolSync {
+            bundle: dir.path().join("baseline.json"),
+            manifest_sha256: Some(baseline_digest.clone()),
+            name: "tools".into(),
+            bin_directory: ".local/bin".into(),
+            host: "build.example".into(),
+            user: "operator".into(),
+            port: 22,
+            fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
+            home: "/home/operator".into(),
+            add_to_path: None,
+        };
+        let unchanged = ToolSync {
+            bundle: candidate_path.clone(),
+            manifest_sha256: Some(candidate_digest.clone()),
+            ..previous.clone()
+        };
+        let mut report = ToolRolloutReport {
+            profiles_path: dir.path().join("profiles.json"),
+            candidate_path,
+            candidate_manifest_sha256: candidate_digest.clone(),
+            candidate_commands: vec!["rg".into()],
+            candidate_builds: None,
+            profiles: vec![
+                ToolRolloutProfile {
+                    profile: "Build".into(),
+                    previous,
+                    baseline: ToolManifestBaseline::Pinned(baseline_digest),
+                    changes: None,
+                    next_pin: Some(candidate_digest.clone()),
+                    changed: true,
+                },
+                ToolRolloutProfile {
+                    profile: "Already current".into(),
+                    previous: unchanged,
+                    baseline: ToolManifestBaseline::Pinned(candidate_digest.clone()),
+                    changes: None,
+                    next_pin: Some(candidate_digest),
+                    changed: false,
+                },
+            ],
+            changed_profiles: 1,
+            applied: true,
+            review: "review".into(),
+            receipt_authentication: None,
+        };
+        report.authenticate_rollback_receipt()?;
+        let encoded = serde_json::to_value(&report)?;
+        let verified = serde_json::from_value::<Receipt>(encoded.clone())?.verify()?;
+        assert_eq!(verified.profiles.len(), 1);
+        assert_eq!(verified.profiles[0].profile, "Build");
+
+        let mut changed = encoded.clone();
+        changed["profiles"][0]["previous"]["name"] = "other-tools".into();
+        assert!(
+            serde_json::from_value::<Receipt>(changed)?
+                .verify()
+                .is_err()
+        );
+
+        let mut missing_row = encoded;
+        missing_row["profiles"].as_array_mut().unwrap().pop();
+        assert!(
+            serde_json::from_value::<Receipt>(missing_row)?
+                .verify()
+                .is_err()
+        );
+        Ok(())
+    }
 }

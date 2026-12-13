@@ -636,8 +636,19 @@ try {
     Assert-LiveShell 'shell-during-journal-follow/'
     [IO.File]::AppendAllText($followOutput, "appended journal entry`n")
     $null = Wait-Until 'a later journal batch is visible' { Has-JournalText 'appended journal entry' }
+    $field = Wait-Until 'live journal search field' { Find-Element 'Find in service journal' }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('appended journal entry')
+    Click-Service 'Show only matching live lines'
+    (Wait-CheckBox 'Hide matches' 'Off').Toggle()
+    $null = Wait-Until 'the newest retained line is hidden' {
+        (Has-JournalText 'initial journal follow line') -and !(Has-JournalText 'appended journal entry')
+    }
     Click-Service 'Pause follow'
     Wait-LiveLogClose $followTrace $firstChannel
+    $null = Wait-Until 'pause highlights the last visible line and restores the hidden context' {
+        (Find-Element 'Showing line 1') -and (Find-Element 'Copy log entry' $button) -and
+            (Has-JournalText 'initial journal follow line') -and (Has-JournalText 'appended journal entry')
+    }
     [IO.File]::AppendAllText($followOutput, "new entry while paused`n")
     $null = Wait-Until 'the paused document is retained' { Find-Element 'Live follow paused' }
     if (Has-JournalText 'new entry while paused') { throw 'A paused document accepted live output' }

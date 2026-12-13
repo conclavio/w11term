@@ -370,12 +370,15 @@ fn history_message(action: HistoryAction) -> Message {
 fn metadata(label: Option<&str>, report: &Report) -> Vec<KeyedView> {
     let (host, user, port) = report.endpoint();
     let (pid, start) = report.identity();
-    let status = match (report.recording_seconds, report.status) {
-        (Some(seconds), _) => format!("Completed {seconds}-second recording"),
-        (None, Status::Running) => "Watching when saved".into(),
-        (None, Status::Paused) => "Paused when saved".into(),
-        (None, Status::Stopped) => "Stopped when saved".into(),
-    };
+    let status = report.termination.map_or_else(
+        || match (report.recording_seconds, report.status) {
+            (Some(seconds), _) => format!("Completed {seconds}-second recording"),
+            (None, Status::Running) => "Watching when saved".into(),
+            (None, Status::Paused) => "Paused when saved".into(),
+            (None, Status::Stopped) => "Stopped when saved".into(),
+        },
+        |end| end.label(),
+    );
     let mut rows = Vec::new();
     if let Some(label) = label {
         rows.push(KeyedView::new(
@@ -386,7 +389,9 @@ fn metadata(label: Option<&str>, report: &Report) -> Vec<KeyedView> {
     rows.extend([
         KeyedView::new(
             "endpoint",
-            caption(&diagnostics::ssh_endpoint(user, host, port)),
+            caption(&diagnostics::safe_text(&diagnostics::ssh_endpoint(
+                user, host, port,
+            ))),
         ),
         KeyedView::new(
             "identity",

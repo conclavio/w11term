@@ -9,7 +9,7 @@ $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_UI_SMOKE = '1'
 $env:W11TERM_SCROLLBAR_SMOKE = $State
 $profiles = Join-Path $State 'profiles.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_left":"F4","focus_right":"F10","find":"F6"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_left":"F4","focus_right":"F10","find":"F6","next_failed_command":"F9","previous_failed_command":"F8"}}')
 $edit = [System.Windows.Automation.ControlType]::Edit
 $statusId = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty,'find-status')
 
@@ -137,10 +137,16 @@ try {
     Press-Key 0x73 # F4 focuses SSH.
     Wait-Focus $ssh
     $null = Wait-Until 'clicked marker aligns the old failure' { (Top-Of-Ssh) -ceq 'line 040 failed' }
-    Run-Palette 'Next failed command'
+    $field = Open-Palette 'Next failed command'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Next failed command')
+    Invoke-PaletteResult 'Next failed command    F9'
     $null = Wait-Until 'palette skips the success to the next failure' { (Top-Of-Ssh) -ceq 'line 135 failed' }
-    Run-Palette 'Previous failed command'
-    $null = Wait-Until 'palette returns to the first failure' { (Top-Of-Ssh) -ceq 'line 040 failed' }
+    Press-Key 0x77
+    $null = Wait-Until 'previous failure shortcut returns to the first failure' { (Top-Of-Ssh) -ceq 'line 040 failed' }
+    Press-Key 0x78
+    $null = Wait-Until 'next failure shortcut skips the success' { (Top-Of-Ssh) -ceq 'line 135 failed' }
+    Press-Key 0x77
+    $null = Wait-Until 'previous failure returns after a keyboard jump' { (Top-Of-Ssh) -ceq 'line 040 failed' }
     Assert-Unmarked $ssh $true
     Press-Key 0x75 # F6 opens Find.
     $field = Wait-Until 'Find field' { Find-Element 'Find in scrollback' $edit }

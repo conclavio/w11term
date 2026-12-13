@@ -539,18 +539,17 @@ mod tests {
                 Some(MARKER.into()),
             )
             .unwrap();
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("osc52.vt");
+        let (writer, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut terminal = crate::terminal::create(Default::default(), writer);
+        let clipboard: Arc<dyn Clipboard> = Arc::new(RemoteClipboard(Arc::new(
+            RemoteClipboardAccess::new(RemoteClipboardPolicy::AnyPane),
+        )));
+        terminal.set_clipboard(&clipboard);
         use base64::Engine;
-        std::fs::write(
-            &path,
-            format!(
-                "\x1b]52;c;{}\x07",
-                base64::engine::general_purpose::STANDARD.encode(MARKER)
-            ),
-        )
-        .unwrap();
-        let _session = crate::session::Session::start(crate::options::Source::Replay(path));
+        terminal.advance_bytes(format!(
+            "\x1b]52;c;{}\x07",
+            base64::engine::general_purpose::STANDARD.encode(MARKER)
+        ));
         let start = std::time::Instant::now();
         while read().unwrap() != MARKER {
             assert!(

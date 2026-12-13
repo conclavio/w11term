@@ -3,13 +3,16 @@ use std::{
     rc::Weak,
     sync::atomic::{AtomicU64, Ordering},
 };
+use w11term::control::{WindowMode, WindowPresentation};
 use w11term::options::Options;
+use w11term::shortcuts::Chord;
 use w11term::tabs::TabTitle;
 use w11term::{control::PaneTransfer, tabs::DetachedPane};
 use windows::Win32::{
     Foundation::HWND,
     UI::WindowsAndMessaging::{
-        GetWindowTextW, IsIconic, IsWindow, SW_RESTORE, SetForegroundWindow, ShowWindow,
+        GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowTextW, IsIconic, IsWindow,
+        IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow,
     },
 };
 
@@ -39,8 +42,11 @@ struct WindowEndpoint {
     sender: LocalSender<Message>,
     outgoing: Weak<Transfer>,
     name: Option<TabTitle>,
+    summon: Option<Chord>,
+    presentation: WindowPresentation,
     active_group: Option<TabId>,
     tabs: Rc<[command_palette::SearchTab]>,
+    unread_panes: BTreeMap<u64, usize>,
     panes: Rc<[pane_picker::SearchPane]>,
     search: Option<(SearchScope, std::sync::Weak<()>)>,
 }
@@ -61,7 +67,7 @@ pub(super) enum SearchScope {
 pub enum SearchTarget {
     Window,
     Tab(TabId),
-    Pane(u64),
+    Pane { group: TabId, pane: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,50 +93,167 @@ fn moved_pane_reply(
     })
 }
 
-fn search_windows<'a>(
+#[derive(Clone, Copy, Default)]
+struct WindowChoice<'a> {
+    window: u64,
+    name: Option<&'a TabTitle>,
+    tabs: &'a [command_palette::SearchTab],
+    active_group: Option<TabId>,
+    summon: Option<Chord>,
+    presentation: WindowPresentation,
+    minimized: bool,
+}
+
+fn match_windows<'a>(
     query: &str,
     source: u64,
-    windows: impl IntoIterator<Item = (u64, Option<&'a TabTitle>, &'a str)>,
-) -> Vec<command_palette::Row> {
-    let Some((filter, query, pattern)) = command_palette::query::Query::within_window(query) else {
-        return Vec::new();
+    windows: impl IntoIterator<Item = WindowChoice<'a>>,
+) -> command_palette::CommandResults {
+    use command_palette::query::{Query, SearchLevel};
+    let mut results = command_palette::CommandResults::default();
+    let Some((positions, query, pattern)) = Query::by_position(query, SearchLevel::Tab) else {
+        return results;
     };
+    let tab_filter = positions.tab.is_some() || pattern.has_tab_filters();
     let mut matches = Vec::new();
-    for (window, name, active_title) in windows {
-        if filter.is_some_and(|id| id != window) {
+    for WindowChoice {
+        window,
+        name,
+        tabs,
+        active_group,
+        summon,
+        presentation,
+        minimized,
+    } in windows
+    {
+        if positions.window.is_some_and(|id| id != window) {
             continue;
         }
         let label = window_label(window, name);
         let name = name.map_or("", TabTitle::as_str);
         let folded_name = name.to_lowercase();
-        let folded_title = active_title.to_lowercase();
+        let shortcut = summon.map_or_else(String::new, String::from);
+        let (layout, height, auto_hide) = match presentation.mode {
+            WindowMode::Normal => ("", String::new(), ""),
+            WindowMode::Fullscreen => ("Fullscreen", String::new(), ""),
+            WindowMode::DropDown {
+                height_percent,
+                auto_hide,
+            } => (
+                "Drop-down",
+                format!("{height_percent}%"),
+                if auto_hide { "Auto-hide" } else { "" },
+            ),
+        };
+        let visibility = if minimized { "Minimized" } else { "" };
+        let focus = if presentation.focus_mode {
+            "Focus mode"
+        } else {
+            ""
+        };
+        let topmost = if presentation.always_on_top {
+            "Always on top"
+        } else {
+            ""
+        };
         let number = window_label(window, None);
-        let Some(rank) = pattern.rank_fields([
-            (name, &folded_name, true),
-            (active_title, &folded_title, true),
-            (&number, &number.to_lowercase(), false),
-            (&label, &label.to_lowercase(), false),
-        ]) else {
+        let active = tabs
+            .iter()
+            .position(|tab| Some(tab.group) == active_group)
+            .unwrap_or_default();
+        // Keep one result per window and require every tab term to match the
+        // same tab. A window-only match stays on the current selection.
+        let fields = [
+            (name, true),
+            (shortcut.as_str(), false),
+            (layout, false),
+            (height.as_str(), false),
+            (auto_hide, false),
+            (visibility, false),
+            (focus, false),
+            (topmost, false),
+            (number.as_str(), false),
+            (label.as_str(), false),
+        ]
+        .map(|(text, fuzzy)| (text, text.to_lowercase(), fuzzy));
+        let fields = fields
+            .each_ref()
+            .map(|(text, folded, fuzzy)| (*text, folded.as_str(), *fuzzy));
+        let Some((rank, inexact, background, index)) = tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, tab)| {
+                if positions.tab.is_some_and(|n| n != i as u64 + 1)
+                    || (i != active && !tab_filter && pattern.is_empty())
+                {
+                    return None;
+                }
+                let title = tab.title.to_lowercase();
+                let (rank, used_title) = pattern.rank_window_tab(
+                    tab.state,
+                    fields
+                        .into_iter()
+                        .chain([(tab.title.as_str(), title.as_str(), true)]),
+                )?;
+                if i != active && !used_title && !tab_filter {
+                    return None;
+                }
+                Some((rank, title != query, i != active, i))
+            })
+            .min()
+        else {
             continue;
         };
+        let tab = &tabs[index];
         let current = window == source;
         let exact_name = !name.is_empty() && folded_name == query;
+        let mut detail = String::new();
+        for (field, suffix) in [
+            (shortcut.as_str(), ""),
+            (visibility, ""),
+            (layout, height.as_str()),
+            (auto_hide, ""),
+            (focus, ""),
+            (topmost, ""),
+        ] {
+            if !field.is_empty() {
+                detail.push_str(field);
+                if !suffix.is_empty() {
+                    detail.push(' ');
+                    detail.push_str(suffix);
+                }
+                detail.push_str(" · ");
+            }
+        }
+        if background || tab_filter {
+            detail.push_str(&format!("Tab {} · ", index + 1));
+            for label in pattern.tab_labels(tab.state) {
+                detail.push_str(label);
+                detail.push_str(" · ");
+            }
+        }
+        detail.push_str(&tab.title);
+        if background {
+            results.window_matches.insert(window, tab.group);
+            detail.push_str(" · Active · ");
+            detail.push_str(&tabs[active].title);
+        }
+        if current {
+            detail.push_str(" · Current");
+        }
         matches.push((
-            (rank, !exact_name, folded_title != query, current),
+            (rank, !exact_name, inexact, background, current),
             command_palette::Row {
                 id: command_palette::CommandId::FocusWindow(window),
                 label,
-                chord: if current {
-                    format!("{active_title} · Current")
-                } else {
-                    active_title.to_owned()
-                },
+                chord: detail,
                 enabled: true,
             },
         ));
     }
     matches.sort_by_key(|(rank, _)| *rank);
-    matches.into_iter().map(|(_, row)| row).collect()
+    results.rows = matches.into_iter().map(|(_, row)| row).collect();
+    results
 }
 
 thread_local! {
@@ -151,17 +274,20 @@ fn windows_changed() {
 
 fn search_subscribers(
     windows: &BTreeMap<u64, WindowEndpoint>,
-    source: u64,
+    skip: Option<u64>,
     scope: SearchScope,
 ) -> Vec<LocalSender<Message>> {
     windows
         .iter()
         .filter(|(id, endpoint)| {
-            **id != source
+            (Some(**id) != skip)
                 && endpoint
                     .search
                     .as_ref()
-                    .is_some_and(|(kind, launch)| *kind == scope && launch.strong_count() > 0)
+                    // Tab searches also use the profiles and addresses of split panes.
+                    .is_some_and(|(kind, launch)| {
+                        (*kind == scope || scope == SearchScope::Panes) && launch.strong_count() > 0
+                    })
         })
         .map(|(_, endpoint)| endpoint.sender.clone())
         .collect()
@@ -188,13 +314,8 @@ impl WindowLaunch {
     }
 
     pub(super) fn preserves_desktop_focus(&self) -> bool {
-        self.child
-            .as_ref()
-            .is_some_and(|child| child.control.is_some())
-            || self
-                .transfer
-                .as_ref()
-                .is_some_and(|offer| offer.control.is_some())
+        // Child windows wait for their input route, transfers for their payload.
+        self.transfer.is_some() || self.child.is_some()
     }
 }
 
@@ -219,6 +340,7 @@ pub(super) struct Transfer {
     kind: TransferKind,
     control: Option<Rc<ControlMove>>,
     source: LocalSender<Message>,
+    foreground_source: Option<u64>,
     pub(super) target: RefCell<Option<LocalSender<Message>>>,
     payload: RefCell<Option<TransferPayload>>,
     pin: RefCell<Option<PaneTransfer>>,
@@ -228,6 +350,7 @@ pub(super) struct Transfer {
 
 struct ControlMove {
     activate: bool,
+    window_name: Option<TabTitle>,
     reply: RefCell<Option<WindowReply>>,
 }
 
@@ -295,6 +418,7 @@ pub(super) enum ChildLaunch {
 
 pub(super) struct ChildWindow {
     window: NewWindow,
+    pub(super) foreground_source: Option<u64>,
     pub(super) launch: ChildLaunch,
     pub(super) control: Option<Rc<WindowControlReply>>,
     claimed: Cell<bool>,
@@ -336,6 +460,13 @@ impl Drop for WindowControlReply {
 }
 
 impl TerminalApp {
+    fn foreground_source(&self) -> Option<u64> {
+        self.keyboard
+            .hwnd()
+            .filter(|&hwnd| Some(hwnd) == foreground_root())
+            .map(|_| self.registry.window_id())
+    }
+
     fn reserve_child_window(&self, workspace: Option<String>) -> anyhow::Result<NewWindow> {
         let id = NEXT_WINDOW.fetch_add(1, Ordering::Relaxed);
         Ok(NewWindow {
@@ -357,17 +488,20 @@ impl TerminalApp {
         launch: ChildLaunch,
         ctx: &ComponentContext<Self>,
     ) -> anyhow::Result<()> {
-        self.launch_child_window(launch, None, ctx)
+        self.launch_child_window(launch, None, None, ctx)
     }
 
     pub(super) fn open_control_child_window(
         &self,
         launch: ChildLaunch,
+        window_name: Option<TabTitle>,
         reply: WindowReply,
         ctx: &ComponentContext<Self>,
     ) {
         let control = Rc::new(WindowControlReply(RefCell::new(Some(reply))));
-        if let Err(error) = self.launch_child_window(launch, Some(control.clone()), ctx) {
+        if let Err(error) =
+            self.launch_child_window(launch, window_name, Some(control.clone()), ctx)
+        {
             control.finish(Err(format!("{error:#}")));
         }
     }
@@ -375,6 +509,7 @@ impl TerminalApp {
     fn launch_child_window(
         &self,
         launch: ChildLaunch,
+        window_name: Option<TabTitle>,
         control: Option<Rc<WindowControlReply>>,
         ctx: &ComponentContext<Self>,
     ) -> anyhow::Result<()> {
@@ -384,13 +519,21 @@ impl TerminalApp {
         };
         let window = self.reserve_child_window(workspace)?;
         let launch = WindowLaunch {
-            options: self.window_launch.clone(),
+            options: Options {
+                window_name,
+                ..self.window_launch.clone()
+            },
             opening: None,
             warning: None,
             transfer: None,
             child: Some(Rc::new(ChildWindow {
                 window,
                 launch,
+                foreground_source: if control.is_none() {
+                    self.foreground_source()
+                } else {
+                    None
+                },
                 control,
                 claimed: Cell::new(false),
             })),
@@ -531,6 +674,48 @@ impl Transfer {
 }
 
 impl TerminalApp {
+    pub(super) fn launch_warning(&mut self, warning: String) {
+        self.window_error = Some(match self.window_error.take() {
+            Some(previous) => format!("{previous} · {warning}"),
+            None => warning,
+        });
+    }
+
+    fn apply_launch_layout(&mut self) {
+        let flags = self.window_launch.window_flags;
+        if flags.always_on_top {
+            let result = self.windows.borrow().set_always_on_top(true);
+            if let Err(error) = result {
+                self.launch_warning(format!("Couldn’t enable Always on top. {error:#}"));
+            }
+        }
+        let drop_down = self.window_launch.drop_down.take();
+        if !flags.fullscreen && drop_down.is_none() {
+            return;
+        }
+        // Capture the profile placement before applying temporary monitor bounds.
+        self.restore_window();
+        self.window_restored = true;
+        let result = if let Some(height) = drop_down {
+            self.windows.borrow_mut().enter_drop_down(height)
+        } else {
+            self.windows.borrow_mut().toggle_fullscreen()
+        };
+        if let Err(error) = result {
+            let mode = if flags.fullscreen {
+                "fullscreen"
+            } else {
+                "drop-down mode"
+            };
+            self.launch_warning(format!("Couldn’t enter {mode}. {error:#}"));
+        } else {
+            if self.window_launch.drop_down_auto_hide {
+                self.windows.borrow_mut().auto_hide.toggle();
+            }
+            self.initial_grid.set(None);
+        }
+    }
+
     pub(super) fn arm_window_tick(&mut self, ctx: &ComponentContext<Self>) {
         if self.window_timer.is_none() {
             let sender = ctx.sender();
@@ -549,6 +734,7 @@ impl TerminalApp {
 
     pub(super) fn window_tick(&mut self, ctx: &ComponentContext<Self>) {
         self.poll_running_interrupt();
+        let already_bound = self.native_bound;
         if let Some(offer) = self
             .incoming
             .as_ref()
@@ -563,16 +749,21 @@ impl TerminalApp {
             match self.registry.set_hwnd(hwnd.0 as usize) {
                 Ok(()) => {
                     self.native_bound = true;
+                    self.apply_launch_shortcut();
+                    self.apply_launch_layout();
                     self.refresh_remote_clipboard_focus();
+                    let unread = self.unread_counts();
                     let tabs = self.tab_search_entries(
                         self.appearance
                             .read()
                             .unwrap()
                             .interaction
                             .application_tab_titles,
+                        &unread,
                     );
                     let active_group = self.tabs.active_group_id();
-                    self.publish_control_window(&tabs, active_group);
+                    let presentation = self.window_presentation();
+                    self.publish_control_window(&tabs, active_group, presentation);
                     WINDOWS.with_borrow_mut(|windows| {
                         windows.insert(
                             self.registry.window_id(),
@@ -581,8 +772,11 @@ impl TerminalApp {
                                 sender: ctx.sender(),
                                 outgoing: Weak::new(),
                                 name: self.window_name.clone(),
+                                summon: self.keyboard.summon_chord(),
+                                presentation,
                                 active_group,
                                 tabs: tabs.into(),
+                                unread_panes: unread.panes,
                                 panes: self.pane_search_entries().into(),
                                 search: self.active_window_search(),
                             },
@@ -622,6 +816,32 @@ impl TerminalApp {
                 }
             }
         }
+        self.windows.borrow_mut().check_auto_hide();
+        // The first SetWindowPos can still be clamped by the normal WinUI
+        // minimum height. Recheck once after Reactor updates the presenter.
+        if already_bound && let Err(error) = self.windows.borrow().refresh_drop_down() {
+            log::warn!("Drop-down placement: {error:#}");
+        }
+        // Background CLI launches never receive an activation request.
+        if self.native_bound
+            && let Some(request) = self.child_activation.take()
+            && let Some(child) = self.keyboard.hwnd()
+            && !unsafe { IsIconic(child) }.as_bool()
+        {
+            let source = registered_hwnd(request.source);
+            self.child_activation = request.advance(
+                already_bound,
+                source,
+                child,
+                foreground_root(),
+                last_input_time(),
+                || unsafe {
+                    if IsWindowVisible(child).as_bool() {
+                        let _ = SetForegroundWindow(child);
+                    }
+                },
+            );
+        }
         if let Some(offer) = self.outgoing.clone() {
             match offer.phase.get().on_tick(offer.started.elapsed()) {
                 TransferPhase::Claimed => self.finish_transfer(offer.id(), ctx),
@@ -631,6 +851,8 @@ impl TerminalApp {
             }
         }
         if self.native_bound
+            && (already_bound || !self.windows.borrow().drop_down())
+            && self.child_activation.is_none()
             && self.outgoing.is_none()
             && self.incoming.is_none()
             && self.running_interrupt_pending.is_none()
@@ -679,36 +901,110 @@ impl TerminalApp {
         });
     }
 
-    pub(super) fn window_search_rows(&self, query: &str) -> Vec<command_palette::Row> {
+    pub(super) fn window_tabs(&self, window: u64) -> Option<(usize, Option<TabId>)> {
+        WINDOWS.with_borrow(|windows| {
+            let endpoint = windows.get(&window)?;
+            unsafe { IsWindow(Some(endpoint.hwnd)) }
+                .as_bool()
+                .then_some((endpoint.tabs.len(), endpoint.active_group))
+        })
+    }
+
+    pub(super) fn window_search_rows(&self, query: &str) -> command_palette::CommandResults {
         WINDOWS.with_borrow(|windows| {
             let choices = windows
                 .iter()
                 .filter(|(_, endpoint)| unsafe { IsWindow(Some(endpoint.hwnd)) }.as_bool())
-                .map(|(&window, endpoint)| {
-                    let title = endpoint
-                        .tabs
-                        .iter()
-                        .find(|tab| Some(tab.group) == endpoint.active_group)
-                        .map_or("Terminal", |tab| tab.title.as_str());
-                    (window, endpoint.name.as_ref(), title)
+                .map(|(&window, endpoint)| WindowChoice {
+                    window,
+                    name: endpoint.name.as_ref(),
+                    tabs: &endpoint.tabs,
+                    active_group: endpoint.active_group,
+                    summon: endpoint.summon,
+                    presentation: endpoint.presentation,
+                    minimized: unsafe { IsIconic(endpoint.hwnd) }.as_bool(),
                 });
-            search_windows(query, self.registry.window_id(), choices)
+            match_windows(query, self.registry.window_id(), choices)
         })
     }
 
-    pub(super) fn publish_tab_search_entries(&self, follow_titles: bool) {
+    fn window_presentation(&self) -> WindowPresentation {
+        let windows = self.windows.borrow();
+        let mode = if windows.fullscreen() {
+            WindowMode::Fullscreen
+        } else if windows.drop_down() {
+            WindowMode::DropDown {
+                height_percent: windows.drop_down_height().percent(),
+                auto_hide: windows.auto_hide.enabled(),
+            }
+        } else {
+            WindowMode::Normal
+        };
+        WindowPresentation {
+            mode,
+            focus_mode: windows.focus_mode(),
+            always_on_top: windows.always_on_top().unwrap_or(false),
+        }
+    }
+
+    pub(super) fn unread_panes_by_window(&self) -> BTreeMap<(u64, u64), usize> {
+        let local = self.registry.window_id();
+        let mut counts = BTreeMap::new();
+        WINDOWS.with_borrow(|windows| {
+            for (&window, peer) in windows {
+                if window != local {
+                    counts.extend(
+                        peer.unread_panes
+                            .iter()
+                            .map(|(&pane, &n)| ((window, pane), n)),
+                    );
+                }
+            }
+        });
+        // Validate local choices against the inbox even before the next header render.
+        counts.extend(
+            self.unread_counts()
+                .panes
+                .into_iter()
+                .map(|(pane, n)| ((local, pane), n)),
+        );
+        counts
+    }
+
+    pub(super) fn publish_tab_search_entries(
+        &self,
+        follow_titles: bool,
+        unread: &attention::UnreadCounts,
+    ) {
         let source = self.registry.window_id();
-        let entries = self.tab_search_entries(follow_titles);
+        let entries = self.tab_search_entries(follow_titles, unread);
         let active_group = self.tabs.active_group_id();
+        let summon = self.keyboard.summon_chord();
+        let presentation = self.window_presentation();
         let Some(subscribers) = WINDOWS.with_borrow_mut(|windows| {
             let endpoint = windows.get_mut(&source)?;
-            if endpoint.tabs.as_ref() == entries && endpoint.active_group == active_group {
-                return None;
+            // Per-pane counts can change while the tab still has its unread marker.
+            let alerts_changed = endpoint.unread_panes != unread.panes;
+            if alerts_changed {
+                endpoint.unread_panes.clone_from(&unread.panes);
             }
-            self.publish_control_window(&entries, active_group);
-            endpoint.tabs = entries.into();
-            endpoint.active_group = active_group;
-            Some(search_subscribers(windows, source, SearchScope::Tabs))
+            let tabs_changed = !(endpoint.tabs.as_ref() == entries
+                && endpoint.active_group == active_group
+                && endpoint.summon == summon
+                && endpoint.presentation == presentation);
+            if tabs_changed {
+                self.publish_control_window(&entries, active_group, presentation);
+                endpoint.summon = summon;
+                endpoint.presentation = presentation;
+                endpoint.tabs = entries.into();
+                endpoint.active_group = active_group;
+            }
+            // Alert delivery is independent of picker actions, including in this window.
+            if alerts_changed {
+                Some(search_subscribers(windows, None, SearchScope::Panes))
+            } else {
+                tabs_changed.then(|| search_subscribers(windows, None, SearchScope::Tabs))
+            }
         }) else {
             return;
         };
@@ -717,7 +1013,67 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn control_list_tabs(&self) -> serde_json::Value {
+    pub(super) fn place_tab(
+        &mut self,
+        choice: w11term::tabs::TabMove,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        let changed = self.tabs.place_tab(choice);
+        if changed {
+            self.sync_selection(ctx);
+            self.refresh_open_commands();
+        }
+        changed
+    }
+
+    pub(super) fn control_tab_order(
+        &mut self,
+        order: w11term::control::TabOrder,
+        ctx: &ComponentContext<Self>,
+    ) -> anyhow::Result<serde_json::Value> {
+        use w11term::control::{TabEdge, TabOrder, TabPosition};
+
+        if !matches!(order, TabOrder::List) {
+            anyhow::ensure!(
+                self.incoming.is_none() && self.outgoing.is_none(),
+                "This window is busy moving a tab or pane"
+            );
+        }
+        match order {
+            TabOrder::List => Ok(self.control_list_tabs()),
+            TabOrder::Reorder(ids) => self.control_reorder_tabs(&ids, ctx),
+            TabOrder::Place(tab_id, position) => {
+                let window_id = self.registry.window_id();
+                let moves = self.tabs.tab_positions(tab_id);
+                let (Some(first), Some(last)) = (moves.first(), moves.last()) else {
+                    anyhow::bail!("unknown tab {tab_id} in window {window_id}");
+                };
+                let choice = match position {
+                    TabPosition::Edge(TabEdge::First) => first,
+                    TabPosition::Edge(TabEdge::Last) => last,
+                    TabPosition::Number(n) => moves.iter().find(|m| m.to + 1 == n.get())
+                        .with_context(|| {
+                            let kind = if self.tabs.group_is_pinned(tab_id) { "pinned" } else { "unpinned" };
+                            let start = first.to + 1;
+                            let end = last.to + 1;
+                            if start == end {
+                                format!("The only valid position for {kind} tab {tab_id} is {start}")
+                            } else {
+                                format!("Choose one of positions {start} through {end} for {kind} tab {tab_id}")
+                            }
+                        })?,
+                };
+                let changed = self.place_tab(*choice, ctx);
+                Ok(serde_json::json!({
+                    "window_id": window_id, "tab_id": tab_id, "changed": changed,
+                    "previous_position": choice.from + 1, "position": choice.to + 1
+                }))
+            }
+        }
+    }
+
+    fn control_list_tabs(&self) -> serde_json::Value {
+        let unread = self.unread_counts();
         let follow_titles = self
             .appearance
             .read()
@@ -729,7 +1085,8 @@ impl TerminalApp {
             .tabs
             .headers()
             .into_iter()
-            .map(|header| {
+            .enumerate()
+            .map(|(index, header)| {
                 let tab_id = header.group_id();
                 let focused_pane = header.value.pane_id();
                 let pane_count = if focused_pane.is_some() {
@@ -743,6 +1100,8 @@ impl TerminalApp {
                 };
                 serde_json::json!({
                     "tab_id": tab_id,
+                    "position": index + 1,
+                    "unread_alerts": unread.tabs.get(&tab_id).copied().unwrap_or_default(),
                     "title": self.tab_label(header.id, follow_titles),
                     "selected": active_group == Some(tab_id),
                     "pinned": self.tabs.group_is_pinned(tab_id),
@@ -757,15 +1116,11 @@ impl TerminalApp {
         serde_json::json!({ "window_id": self.registry.window_id(), "tabs": tabs })
     }
 
-    pub(super) fn control_reorder_tabs(
+    fn control_reorder_tabs(
         &mut self,
         order: &[TabId],
         ctx: &ComponentContext<Self>,
     ) -> anyhow::Result<serde_json::Value> {
-        anyhow::ensure!(
-            self.incoming.is_none() && self.outgoing.is_none(),
-            "This window is busy moving a tab or pane"
-        );
         let current: Vec<_> = self
             .tabs
             .headers()
@@ -809,12 +1164,15 @@ impl TerminalApp {
         &self,
         tabs: &[command_palette::SearchTab],
         active_group: Option<TabId>,
+        presentation: WindowPresentation,
     ) {
         let selected = tabs.iter().find(|tab| Some(tab.group) == active_group);
         self.registry.set_window_details(
             self.window_name.as_ref().map(TabTitle::as_str),
             selected.map(|tab| tab.title.as_str()),
             tabs.len(),
+            self.keyboard.summon_chord(),
+            presentation,
         );
     }
 
@@ -845,10 +1203,27 @@ impl TerminalApp {
         WINDOWS.with_borrow_mut(|windows| {
             if let Some(endpoint) = windows.get_mut(&self.registry.window_id()) {
                 endpoint.name = name;
-                self.publish_control_window(&endpoint.tabs, endpoint.active_group);
+                self.publish_control_window(
+                    &endpoint.tabs,
+                    endpoint.active_group,
+                    endpoint.presentation,
+                );
             }
         });
         windows_changed();
+    }
+
+    // Use the published snapshots while the user types. Counting a match
+    // doesn't need a terminal frame, a directory lookup or a new login.
+    pub(super) fn open_ssh_pane_count(&self, address: &str) -> usize {
+        WINDOWS.with_borrow(|windows| {
+            windows
+                .values()
+                .filter(|endpoint| unsafe { IsWindow(Some(endpoint.hwnd)) }.as_bool())
+                .flat_map(|endpoint| endpoint.panes.iter())
+                .filter(|pane| pane.matches_address(address))
+                .count()
+        })
     }
 
     pub(super) fn has_sibling_panes(&self) -> bool {
@@ -880,6 +1255,17 @@ impl TerminalApp {
         })
     }
 
+    // Progress can change frequently. Wake open searches without rebuilding
+    // and publishing the entire window's pane index on each percentage.
+    pub(super) fn notify_activity_searches(&self) {
+        let source = self.registry.window_id();
+        let subscribers = WINDOWS
+            .with_borrow(|windows| search_subscribers(windows, Some(source), SearchScope::Panes));
+        for sender in subscribers {
+            sender.send(Message::PaneActivityChanged);
+        }
+    }
+
     pub(super) fn publish_pane_search_entries(&self) {
         if !self.native_bound {
             return;
@@ -895,7 +1281,7 @@ impl TerminalApp {
             endpoint.panes = entries.into();
             Some((
                 availability_changed,
-                search_subscribers(windows, source, SearchScope::Panes),
+                search_subscribers(windows, Some(source), SearchScope::Panes),
             ))
         }) else {
             return;
@@ -945,7 +1331,9 @@ impl TerminalApp {
                 None
             }
             SearchTarget::Tab(group) => tab_title::switcher_leaf(&self.tabs.headers(), group),
-            SearchTarget::Pane(pane) => self.tab_for_pane(pane),
+            SearchTarget::Pane { group, pane } => self
+                .tab_for_pane(pane)
+                .filter(|&id| self.tabs.group_id(id) == Some(group)),
         };
         let error = match entry.zip(self.keyboard.hwnd()) {
             Some((entry, hwnd)) if self.tabs.active_id() == Some(entry) => {
@@ -965,7 +1353,9 @@ impl TerminalApp {
             None => match target {
                 SearchTarget::Window => "That window is no longer available.",
                 SearchTarget::Tab(_) => "That tab has closed or moved to another window.",
-                SearchTarget::Pane(_) => "That pane has closed or moved to another window.",
+                SearchTarget::Pane { .. } => {
+                    "That pane has closed or moved to another tab or window."
+                }
             },
         };
         let sender = WINDOWS.with_borrow(|windows| windows.get(&source).map(|e| e.sender.clone()));
@@ -1207,6 +1597,7 @@ impl TerminalApp {
         } else {
             let control = Rc::new(ControlMove {
                 activate,
+                window_name: None,
                 reply: RefCell::new(Some(reply)),
             });
             if let Err(error) = self.start_window_transfer(
@@ -1229,12 +1620,14 @@ impl TerminalApp {
         &mut self,
         pane: u64,
         destination: Option<u64>,
+        window_name: Option<TabTitle>,
         activate: bool,
         reply: WindowReply,
         ctx: &ComponentContext<Self>,
     ) {
         let control = Rc::new(ControlMove {
             activate: activate || destination.is_none(),
+            window_name,
             reply: RefCell::new(Some(reply)),
         });
         let result = (|| -> anyhow::Result<()> {
@@ -1338,8 +1731,13 @@ impl TerminalApp {
         control: Option<Rc<ControlMove>>,
         ctx: &ComponentContext<Self>,
     ) -> anyhow::Result<()> {
+        let source = self.registry.window_id();
+        let foreground_source = if destination.is_none() && control.is_none() {
+            self.foreground_source()
+        } else {
+            None
+        };
         let (destination, new_window, target) = if let Some(destination) = destination {
-            let source = self.registry.window_id();
             let target = WINDOWS.with_borrow(|windows| {
                 let endpoint = windows.get(&destination)?;
                 (destination != source
@@ -1364,6 +1762,7 @@ impl TerminalApp {
             kind,
             control,
             source: ctx.sender(),
+            foreground_source,
             target: RefCell::new(target),
             payload: Default::default(),
             pin: Default::default(),
@@ -1374,7 +1773,13 @@ impl TerminalApp {
         self.outgoing = Some(transfer.clone());
         let started = if transfer.new_window.is_some() {
             let launch = WindowLaunch {
-                options: self.window_launch.clone(),
+                options: Options {
+                    window_name: transfer
+                        .control
+                        .as_ref()
+                        .and_then(|control| control.window_name.clone()),
+                    ..self.window_launch.clone()
+                },
                 opening: None,
                 warning: None,
                 transfer: Some(transfer.clone()),
@@ -1382,7 +1787,6 @@ impl TerminalApp {
             };
             ctx.open_window(View::component::<Self>(launch))
         } else {
-            let source = self.registry.window_id();
             WINDOWS.with_borrow_mut(|windows| {
                 if let Some(endpoint) = windows.get_mut(&source) {
                     endpoint.outgoing = Rc::downgrade(&transfer);
@@ -1402,6 +1806,7 @@ impl TerminalApp {
         self.tabs.entries().is_empty()
             || self.outgoing.is_some()
             || self.title_editor.is_some()
+            || self.close_review.is_some()
             || self.clipboard.is_open()
             || self
                 .tabs
@@ -1641,14 +2046,19 @@ impl TerminalApp {
         offer.phase.set(TransferPhase::Claimed);
         offer.pin.take();
         self.incoming = None;
-        if !offer.source.send(Message::TransferDone(id)) {
-            offer.reply_to_control_move();
-        }
-        if existing
-            && offer.control.is_none()
-            && let Some(hwnd) = self.keyboard.hwnd()
+        let foreground_source = offer.foreground_source.and_then(registered_hwnd);
+        if let Some(hwnd) = self.keyboard.hwnd()
+            && activate_on_ready(
+                existing,
+                offer.control.is_none(),
+                foreground_source,
+                foreground_root(),
+            )
         {
             foreground(hwnd);
+        }
+        if !offer.source.send(Message::TransferDone(id)) {
+            offer.reply_to_control_move();
         }
     }
 
@@ -1734,6 +2144,95 @@ pub(super) fn send_to_window(window: u64, message: Message) -> bool {
     sender.is_some_and(|sender| sender.send(message))
 }
 
+fn foreground_root() -> Option<HWND> {
+    let foreground = unsafe { GetForegroundWindow() };
+    if foreground.is_invalid() {
+        return None;
+    }
+    let root = unsafe { GetAncestor(foreground, GA_ROOT) };
+    (!root.is_invalid()).then_some(root)
+}
+
+fn registered_hwnd(id: u64) -> Option<HWND> {
+    WINDOWS.with_borrow(|windows| windows.get(&id).map(|endpoint| endpoint.hwnd))
+}
+
+fn activate_on_ready(
+    existing: bool,
+    interactive: bool,
+    foreground_source: Option<HWND>,
+    current_foreground: Option<HWND>,
+) -> bool {
+    interactive
+        && (existing || foreground_source.is_some_and(|source| Some(source) == current_foreground))
+}
+
+fn last_input_time() -> Option<u32> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut input = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetLastInputInfo(&mut input) }
+        .as_bool()
+        .then_some(input.dwTime)
+}
+
+pub(super) struct ChildActivation {
+    source: u64,
+    retry_if_idle_since: Option<u32>,
+}
+
+impl ChildActivation {
+    pub(super) fn new(source: u64) -> Self {
+        Self {
+            source,
+            retry_if_idle_since: None,
+        }
+    }
+
+    fn advance(
+        self,
+        already_bound: bool,
+        source: Option<HWND>,
+        child: HWND,
+        current: Option<HWND>,
+        last_input: Option<u32>,
+        activate: impl FnOnce(),
+    ) -> Option<Self> {
+        let source = source?;
+        // Let the first bound render finish. If WinUI activated the child
+        // during layout, only verify that handoff on the following tick.
+        if !already_bound && current == Some(child) {
+            return self.verify(last_input);
+        }
+        if current != Some(source) {
+            return None;
+        }
+        if !already_bound {
+            return Some(self);
+        }
+        // A pending XAML focus change can return focus to the source even
+        // after SetForegroundWindow succeeds. Allow one follow-up attempt
+        // only if the user has not interacted with the desktop since then.
+        if let Some(stamp) = self.retry_if_idle_since {
+            if last_input == Some(stamp) {
+                activate();
+            }
+            return None;
+        }
+        activate();
+        self.verify(last_input)
+    }
+
+    fn verify(self, last_input: Option<u32>) -> Option<Self> {
+        Some(Self {
+            retry_if_idle_since: Some(last_input?),
+            ..self
+        })
+    }
+}
+
 pub(super) fn foreground(hwnd: HWND) {
     // Both terminal windows are owned by this UI thread. Restore before activating.
     unsafe {
@@ -1764,6 +2263,11 @@ impl Drop for TerminalApp {
             offer.cancel_target();
         }
         let _ = self.registry.unregister();
+        // Only the entries still owned by this window are being dropped.
+        // A tab in a transfer payload may already belong to another window.
+        for entry in self.tabs.entries() {
+            entry.value.request_shutdown();
+        }
     }
 }
 
@@ -1772,15 +2276,218 @@ mod tests {
     use super::*;
 
     #[test]
+    fn child_focus_waits_for_the_bound_window_and_rechecks_the_initiator() {
+        let source = Some(HWND(std::ptr::without_provenance_mut(1)));
+        let other = Some(HWND(std::ptr::without_provenance_mut(2)));
+        let child = HWND(std::ptr::without_provenance_mut(3));
+        let unexpected = || panic!("unexpected activation");
+        let request = ChildActivation::new(1)
+            .advance(false, source, child, source, Some(1), unexpected)
+            .unwrap();
+        let mut activated = false;
+        let check = request
+            .advance(true, source, child, source, Some(2), || activated = true)
+            .unwrap();
+        assert!(activated);
+        assert!(
+            check
+                .advance(true, source, child, Some(child), Some(2), unexpected)
+                .is_none()
+        );
+        for bound in [false, true] {
+            for (owner, current) in [
+                (source, other),
+                (source, None),
+                (None, source),
+                (None, None),
+            ] {
+                assert!(
+                    ChildActivation::new(1)
+                        .advance(bound, owner, child, current, Some(1), unexpected)
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn child_focus_retries_once_only_for_the_idle_source() {
+        let source = Some(HWND(std::ptr::without_provenance_mut(1)));
+        let child = HWND(std::ptr::without_provenance_mut(2));
+        let other = Some(HWND(std::ptr::without_provenance_mut(3)));
+        for (current, input, retry) in [
+            (source, Some(10), true),
+            (source, Some(11), false),
+            (source, None, false),
+            (other, Some(10), false),
+            (None, Some(10), false),
+            (Some(child), Some(10), false),
+        ] {
+            let mut attempts = 0;
+            let check = ChildActivation::new(1)
+                .advance(true, source, child, source, Some(10), || attempts += 1)
+                .unwrap();
+            assert_eq!(attempts, 1);
+            assert!(
+                check
+                    .advance(true, source, child, current, input, || attempts += 1)
+                    .is_none()
+            );
+            assert_eq!(attempts, if retry { 2 } else { 1 });
+        }
+        assert!(
+            ChildActivation::new(1)
+                .advance(true, source, child, source, None, || {})
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn child_focus_can_settle_after_early_activation_during_binding() {
+        let source = Some(HWND(std::ptr::without_provenance_mut(1)));
+        let child = HWND(std::ptr::without_provenance_mut(2));
+        let mut activated = false;
+        let check = ChildActivation::new(1)
+            .advance(false, source, child, Some(child), Some(10), || {
+                panic!("already active")
+            })
+            .unwrap();
+        assert!(
+            check
+                .advance(true, source, child, source, Some(10), || activated = true)
+                .is_none()
+        );
+        assert!(activated);
+    }
+
+    #[test]
+    fn a_new_window_only_activates_if_its_source_kept_foreground() {
+        let source = HWND(std::ptr::without_provenance_mut(1));
+        let other = HWND(std::ptr::without_provenance_mut(2));
+
+        assert!(activate_on_ready(false, true, Some(source), Some(source)));
+        assert!(!activate_on_ready(false, true, Some(source), Some(other)));
+        assert!(!activate_on_ready(false, true, Some(source), None));
+        assert!(!activate_on_ready(false, true, None, Some(source)));
+        assert!(!activate_on_ready(false, true, None, None));
+        assert!(!activate_on_ready(false, false, Some(source), Some(source)));
+        assert!(activate_on_ready(true, true, None, Some(other)));
+        assert!(!activate_on_ready(true, false, None, Some(other)));
+    }
+
+    use command_palette::SearchTab;
+
+    fn search_windows<'a>(
+        query: &str,
+        source: u64,
+        windows: impl IntoIterator<Item = WindowChoice<'a>>,
+    ) -> Vec<command_palette::Row> {
+        match_windows(query, source, windows).rows
+    }
+
+    fn choice<'a>(
+        (window, name, tab, summon): (u64, Option<&'a TabTitle>, &'a SearchTab, Option<Chord>),
+    ) -> WindowChoice<'a> {
+        WindowChoice {
+            window,
+            name,
+            tabs: std::slice::from_ref(tab),
+            active_group: Some(tab.group),
+            summon,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn window_search_selects_one_coherent_tab_and_preserves_the_active_title() {
+        let mut tabs = [
+            SearchTab::fixture(17, "conclav.dev"),
+            SearchTab::fixture(31, "Windows PowerShell"),
+            SearchTab::fixture(42, "conclav.io"),
+        ];
+        tabs[0].state.split = true;
+        tabs[0].state.unread = true;
+        tabs[2].state.color = TabColor::Blue;
+        let name = TabTitle::try_from("Production".to_owned()).unwrap();
+        let search = |query| {
+            match_windows(
+                query,
+                1,
+                [WindowChoice {
+                    window: 2,
+                    name: Some(&name),
+                    active_group: Some(31),
+                    tabs: &tabs,
+                    minimized: true,
+                    ..Default::default()
+                }],
+            )
+        };
+        for q in ["", "Window 2", "prod !dev", "minimized pwrsh", "powershell"] {
+            let results = search(q);
+            assert_eq!(results.rows.len(), 1, "{q}");
+            assert!(results.window_matches.is_empty());
+            assert!(results.match_offer(0).is_none(), "{q}");
+            assert_eq!(results.rows[0].chord, "Minimized · Windows PowerShell");
+        }
+        for q in [
+            "prod .dev$",
+            "Tab 1",
+            "Window 2 clvdev minimized",
+            "conclav",
+            "is:unread is:split",
+        ] {
+            let results = search(q);
+            assert_eq!(results.rows.len(), 1, "{q}");
+            assert_eq!(results.window_matches.get(&2), Some(&17));
+            assert!(matches!(
+                results.match_offer(0),
+                Some((
+                    command_palette::CommandId::FocusWindow(2),
+                    pane_picker::CommandAction::FocusTabMatch(17)
+                ))
+            ));
+            assert!(results.rows[0].chord.contains("Tab 1 · "));
+            assert!(
+                results.rows[0]
+                    .chord
+                    .ends_with("conclav.dev · Active · Windows PowerShell")
+            );
+        }
+        assert_eq!(search("color:blue").window_matches.get(&2), Some(&42));
+        assert!(matches!(
+            search("color:blue").match_offer(0),
+            Some((_, pane_picker::CommandAction::FocusTabMatch(42)))
+        ));
+        assert_eq!(
+            search("Tab 3 color:blue").rows[0].chord,
+            "Minimized · Tab 3 · Blue · conclav.io · Active · Windows PowerShell"
+        );
+        for q in [
+            "Tab 2 .dev$",
+            "Window 1 is:split",
+            "is:unread color:blue",
+            ".dev$ .io$",
+            "!powershell",
+            "Tab 10",
+        ] {
+            assert!(search(q).rows.is_empty(), "{q}");
+        }
+    }
+
+    #[test]
     fn window_picker_combines_names_and_active_titles_and_keeps_window_ids_exact() {
         use command_palette::CommandId;
 
         let name = TabTitle::try_from("Production Fleet".to_string()).unwrap();
+        let console = SearchTab::fixture(1, "Local console");
+        let logs = SearchTab::fixture(2, "Build logs");
         let windows = [
-            (1, Some(&name), "Local console"),
-            (2, Some(&name), "Build logs"),
-            (12, None, "Build logs"),
-        ];
+            (1, Some(&name), &console, None),
+            (2, Some(&name), &logs, None),
+            (12, None, &logs, None),
+        ]
+        .map(choice);
         let rows = search_windows("fleet BUILD", 1, windows);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, CommandId::FocusWindow(2));
@@ -1813,9 +2520,118 @@ mod tests {
         assert_eq!(rows[1].id, CommandId::FocusWindow(1));
         assert_eq!(rows[1].chord, "Local console · Current");
 
-        let rows = search_windows("blg", 1, [(2, None, "Build logs"), (12, None, "Old blg")]);
+        let rows = search_windows(
+            "blg",
+            1,
+            [
+                (2, None, &logs, None),
+                (12, None, &SearchTab::fixture(3, "Old blg"), None),
+            ]
+            .map(choice),
+        );
         assert_eq!(rows[0].id, CommandId::FocusWindow(12));
         assert_eq!(rows[1].id, CommandId::FocusWindow(2));
+    }
+
+    #[test]
+    fn window_shortcuts_are_searchable_separately_from_the_name_and_title() {
+        use command_palette::CommandId;
+        let name = TabTitle::try_from("Production".to_string()).unwrap();
+        let ssh = SearchTab::fixture(1, "SSH");
+        let windows = [
+            (1, Some(&name), &ssh, Some("Ctrl+Alt+F8".parse().unwrap())),
+            (2, Some(&name), &ssh, Some("Ctrl+Alt+F9".parse().unwrap())),
+            (3, None, &ssh, None),
+        ]
+        .map(choice);
+        let rows = search_windows("^production$ ^ctrl+alt+f8$ ^ssh$", 1, windows);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, CommandId::FocusWindow(1));
+        assert_eq!(rows[0].label, "Window 1 · Production");
+        assert_eq!(rows[0].chord, "Ctrl+Alt+F8 · SSH · Current");
+        let rows = search_windows("window 2 f9", 1, windows);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].chord, "Ctrl+Alt+F9 · SSH");
+        assert!(search_windows("window 3 f9", 1, windows).is_empty());
+        assert_eq!(search_windows("!ctrl+alt", 1, windows).len(), 1);
+    }
+
+    #[test]
+    fn window_picker_matches_focus_mode_and_always_on_top_independently() {
+        let tabs = [SearchTab::fixture(1, "Logs")];
+        let choice = |window, focus_mode, always_on_top| WindowChoice {
+            window,
+            tabs: &tabs,
+            presentation: WindowPresentation {
+                mode: WindowMode::Fullscreen,
+                focus_mode,
+                always_on_top,
+            },
+            ..Default::default()
+        };
+        let windows = [
+            choice(1, false, false),
+            choice(2, true, false),
+            choice(3, false, true),
+            choice(4, true, true),
+        ];
+        let matches = search_windows(r"fullscreen ^focus\ mode$ ^always\ on\ top$", 1, windows);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].label, "Window 4");
+        assert_eq!(
+            matches[0].chord,
+            "Fullscreen · Focus mode · Always on top · Logs"
+        );
+        for (query, label) in [
+            ("!focus !always", "Window 1"),
+            ("focus !always", "Window 2"),
+            ("always on top !focus", "Window 3"),
+        ] {
+            let rows = search_windows(query, 1, windows);
+            assert_eq!(rows.len(), 1, "{query}");
+            assert_eq!(rows[0].label, label);
+        }
+    }
+
+    #[test]
+    fn find_minimized_windows_by_mode_height_and_auto_hide() {
+        let tabs = [SearchTab::fixture(1, "SSH")];
+        let windows = [
+            WindowChoice {
+                window: 1,
+                tabs: &tabs,
+                ..Default::default()
+            },
+            WindowChoice {
+                window: 2,
+                tabs: &tabs,
+                presentation: WindowMode::Fullscreen.into(),
+                ..Default::default()
+            },
+            WindowChoice {
+                window: 3,
+                tabs: &tabs,
+                presentation: WindowMode::DropDown {
+                    height_percent: 37,
+                    auto_hide: true,
+                }
+                .into(),
+                minimized: true,
+                ..Default::default()
+            },
+        ];
+        let rows = search_windows("^minimized$ ^drop-down$ ^37%$ ^auto-hide$ ssh", 1, windows);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].chord, "Minimized · Drop-down 37% · Auto-hide · SSH");
+        assert_eq!(
+            search_windows("fullscreen !minimized", 1, windows)[0].label,
+            "Window 2"
+        );
+        assert_eq!(
+            search_windows("!minimized !fullscreen", 1, windows).len(),
+            1
+        );
+        assert!(search_windows("fullscreen 37%", 1, windows).is_empty());
     }
 
     #[test]
@@ -2014,17 +2830,20 @@ mod tests {
         terminal
             .mouse_event(tab.remote_mouse.event(release).unwrap())
             .unwrap();
-        // Dropping the terminal closes its asynchronous writer after the last flush.
+        // Dropping the terminal closes the input queue after the last mouse report.
         drop(terminal);
         let bytes = tokio::time::timeout(Duration::from_secs(2), async {
             let mut bytes = Vec::new();
-            while let Some(TransportInput::Data(part)) = replies.recv().await {
+            while let Some(message) = replies.recv().await {
+                let TransportInput::Data(part) = message else {
+                    panic!("expected mouse input, got {message:?}");
+                };
                 bytes.extend(part);
             }
             bytes
         })
         .await
-        .expect("VT reply writer did not drain");
+        .expect("mouse input queue did not drain");
         assert_eq!(
             bytes,
             b"\x1b[<0;2;4M\x1b[<32;5;4M\x1b[<0;5;4m\x1b[<0;2;4M\x1b[<0;5;4m"

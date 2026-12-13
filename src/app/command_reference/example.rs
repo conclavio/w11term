@@ -140,10 +140,7 @@ impl TerminalApp {
         }
         let selected = {
             let results = panel.results(panel.platform.unwrap_or(auto));
-            results
-                .get(panel.selected)
-                .or_else(|| results.first())
-                .cloned()
+            panel.displayed_page(&results).cloned()
         };
         if let Action::Edit(key, index, target) = action {
             if Some(&key) == selected.as_ref()
@@ -253,5 +250,42 @@ impl TerminalApp {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hiding_reference_keeps_the_example_draft_and_its_page() {
+        let page = Key {
+            name: "grep".into(),
+            platform: LINUX,
+        };
+        let mut panel = Panel {
+            open: true,
+            draft: Some(Draft {
+                page: page.clone(),
+                origin: None,
+                text: "grep sample ./notes.txt".into(),
+                name: Some("Find samples".into()),
+                status: None,
+                template: None,
+                filling: None,
+            }),
+            ..Default::default()
+        };
+        panel.close();
+        assert!(!panel.open);
+        assert!(panel.has_work());
+        let draft = panel.draft.as_ref().unwrap();
+        assert_eq!(draft.text, "grep sample ./notes.txt");
+        assert_eq!(draft.name.as_deref(), Some("Find samples"));
+        let other = [Key {
+            name: "Select-String".into(),
+            platform: WINDOWS,
+        }];
+        assert_eq!(panel.displayed_page(&other), Some(&page));
     }
 }

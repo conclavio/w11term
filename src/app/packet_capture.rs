@@ -1401,9 +1401,9 @@ impl TerminalApp {
                 .active()
                 .is_some_and(|tab| matches!(tab.page, Page::OpenRouter(_)));
         let width = if review_visible {
-            (self.width * 0.5).clamp(285.0, 850.0)
+            (self.workspace_width() * 0.5).clamp(285.0, 850.0)
         } else {
-            (self.width * 0.4).clamp(285.0, 520.0)
+            (self.workspace_width() * 0.4).clamp(285.0, 520.0)
         };
         let panel = self.packet_capture.view(
             self.profile_connection(),
@@ -2117,7 +2117,6 @@ impl TerminalApp {
             LoadedCapture::Local(_) => None,
         };
         let capture = capture.path().to_owned();
-        panel.report = None;
         let ticket = panel.begin("Choosing a packet capture report to verify…");
         work(ctx, ticket, move || {
             let purpose = file_picker::Purpose::CaptureReport {
@@ -2201,11 +2200,7 @@ impl TerminalApp {
                 panel.repeat_original = panel.repeat_draft.take();
                 panel.comparison = None;
                 panel.status = Some("Saved packet capture".into());
-                self.remember_diagnostic(
-                    w11term::diagnostic_history::Kind::PacketCapture,
-                    [path],
-                    ctx,
-                );
+                self.remember_diagnostic_capture(ArtifactKind::PacketCapture, path, ctx);
             }
             Ok(Some(Outcome::ReportSaved(path, verification))) => {
                 let saved = format!("Saved packet capture report · {}", path.display());
@@ -2279,11 +2274,7 @@ impl TerminalApp {
                     excerpt.packets,
                     excerpt.path.display()
                 ));
-                self.remember_diagnostic(
-                    w11term::diagnostic_history::Kind::PacketCapture,
-                    [excerpt.path],
-                    ctx,
-                );
+                self.remember_diagnostic_capture(ArtifactKind::PacketCapture, excerpt.path, ctx);
             }
             Ok(Some(Outcome::Compared {
                 comparison,

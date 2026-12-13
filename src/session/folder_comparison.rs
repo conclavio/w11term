@@ -1,7 +1,7 @@
 use super::*;
 use crate::sftp::{
-    ComparedFolderText, ComparedRemoteContent, DEFAULT_TIMEOUT, Job, Operation, TransferCancel,
-    VerifiedFolderFile,
+    ComparedFolderText, ComparedRemoteContent, DEFAULT_TIMEOUT, Job, Operation, TRANSFER_TIMEOUT,
+    TransferCancel, VerifiedFolderFile,
 };
 use anyhow::Result;
 use serde_json::Value;
@@ -51,7 +51,11 @@ pub fn compare_remote_folder_sides(
     mode: ComparedRemoteContent,
     cancel: TransferCancel,
 ) -> Result<Reply> {
-    let deadline = Instant::now() + Duration::from_secs(DEFAULT_TIMEOUT);
+    let timeout = match mode {
+        ComparedRemoteContent::Text => DEFAULT_TIMEOUT,
+        ComparedRemoteContent::Sha256 => TRANSFER_TIMEOUT,
+    };
+    let deadline = Instant::now() + Duration::from_secs(timeout);
     let reference = reference
         .read(relative.clone(), mode, deadline, cancel.clone())
         .context("Could not start reading the reference file")?;
@@ -94,10 +98,11 @@ async fn data(reply: Reply, side: &str) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn reads_are_bound_to_each_panes_generation_and_joined_by_side() -> Result<()> {
         let (before_input, mut before) = mpsc::unbounded_channel();
         let (after_input, mut after) = mpsc::unbounded_channel();
+        let started = Instant::now();
         let mut paired = compare_remote_folder_sides(
             FolderComparisonSide {
                 input: &before_input,
@@ -124,6 +129,7 @@ mod tests {
             (&after_job, 27, "/current"),
         ] {
             assert_eq!(job.expected_generation, Some(generation));
+            assert_eq!(job.deadline, started + Duration::from_secs(DEFAULT_TIMEOUT));
             assert!(matches!(
                 &job.operation,
                 Operation::ReadComparedRemoteContent {
@@ -147,6 +153,48 @@ mod tests {
         let text: ComparedFolderText = serde_json::from_value(result)?;
         assert_eq!(text.reference, "before");
         assert_eq!(text.current, "after");
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn both_panes_get_the_long_deadline_for_cancellable_checksums() -> Result<()> {
+        let (before_input, mut before) = mpsc::unbounded_channel();
+        let (after_input, mut after) = mpsc::unbounded_channel();
+        let cancel = TransferCancel::default();
+        let started = Instant::now();
+        let _paired = compare_remote_folder_sides(
+            FolderComparisonSide {
+                input: &before_input,
+                generation: 11,
+                root: "/reference".into(),
+            },
+            FolderComparisonSide {
+                input: &after_input,
+                generation: 27,
+                root: "/current".into(),
+            },
+            "nested/config".into(),
+            ComparedRemoteContent::Sha256,
+            cancel.clone(),
+        )?;
+        cancel.cancel();
+        for job in [before.try_recv()?, after.try_recv()?] {
+            let Command::Sftp(job) = job else {
+                panic!("Expected a checksum request");
+            };
+            assert_eq!(
+                job.deadline,
+                started + Duration::from_secs(TRANSFER_TIMEOUT)
+            );
+            assert!(job.cancel.unwrap().is_cancelled());
+            assert!(matches!(
+                job.operation,
+                Operation::ReadComparedRemoteContent {
+                    mode: ComparedRemoteContent::Sha256,
+                    ..
+                }
+            ));
+        }
         Ok(())
     }
 }

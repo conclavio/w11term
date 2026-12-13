@@ -3,7 +3,19 @@ use command_palette::{CommandResults, Search};
 use file_drawer::find::saved::PickerEntries as SftpSearchEntries;
 use file_drawer::folder_picker::{Folders as SftpFolders, Scope as SftpFolderScope};
 use tab_windows::{PaneDestination, SearchScope, SearchTarget};
-use w11term::terminal::{BookmarkEntry, BookmarkScreen, FrameStore, Snapshot};
+use w11term::events::{OutputTrigger, PaneWatches};
+use w11term::terminal::{FrameStore, Snapshot};
+mod bookmarks;
+pub use bookmarks::{BookmarkLabel, BookmarkReport, Reveal};
+mod compare;
+pub use compare::Pair;
+mod here;
+pub(super) use here::{Here, PaneFilter};
+mod open_panes;
+mod open_tabs;
+mod profile_destination;
+mod profile_test;
+mod recent_addresses;
 mod running_commands;
 mod running_interrupt;
 pub(in crate::app) use running_interrupt::Action as RunningInterruptAction;
@@ -17,6 +29,28 @@ pub use window_history::Action as WindowHistoryAction;
 pub(super) use window_history::WindowHistoryReturn;
 pub(super) use workspace_search::Action as WorkspaceSearchAction;
 pub(super) const FIND_TEXT_LABEL: &str = "Find in all panes…";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommandAction {
+    Run,
+    CopySftpPath,
+    CopyAlert,
+    ToggleAlertRead,
+    FolderShell(directory_split::Destination),
+    FollowLog,
+    EditProfile,
+    MatchingProfiles,
+    Browse,
+    FocusPaneMatch(u64),
+    FocusTabMatch(TabId),
+    CopyProfileAddress,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ClosedItem {
+    Tab(TabId),
+    Pane(TabId),
+}
 
 struct Preview {
     pane: u64,
@@ -174,6 +208,10 @@ fn preview_summary(frame: &Snapshot) -> String {
 #[derive(Clone, PartialEq, Eq)]
 struct Choice {
     read_only: bool,
+    unread: usize,
+    watches: PaneWatches,
+    activity: Option<taskbar::Activity>,
+    connection: Option<ssh_status::Status>,
     pane: u64,
     group: TabId,
     pane_name: Option<String>,
@@ -181,7 +219,10 @@ struct Choice {
     title: String,
     label: String,
     profile: Option<String>,
+    ssh: bool,
     destination: String,
+    copyable_ssh: bool,
+    directory: Option<String>,
     tab_number: usize,
     pane_number: usize,
     window: Option<u64>,
@@ -189,6 +230,24 @@ struct Choice {
 }
 
 impl Choice {
+    fn watch_labels(&self) -> impl Iterator<Item = &str> {
+        [
+            self.watches.matching_line.then_some("Matching line"),
+            self.watches.command.then_some("Command finish"),
+            self.watches.output.map(|output| match output {
+                OutputTrigger::NextOutput => "Next output",
+                OutputTrigger::ProgramInput => "Program input",
+                OutputTrigger::ProgramFinish => "Program finish",
+                OutputTrigger::QuietSeconds(10) => "Quiet 10s",
+                OutputTrigger::QuietSeconds(60) => "Quiet 1m",
+                OutputTrigger::QuietSeconds(300) => "Quiet 5m",
+                OutputTrigger::QuietSeconds(_) => "Quiet",
+            }),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     fn name_fields(&self) -> [&str; 6] {
         [
             &self.title,
@@ -209,6 +268,7 @@ impl Choice {
         self.name_fields()
             .into_iter()
             .chain(std::iter::once(self.destination.as_str()))
+            .chain(self.directory.as_deref())
             .filter_map(|field| {
                 let field = field.to_lowercase();
                 if field == query {
@@ -230,10 +290,25 @@ impl Choice {
             &self.title
         };
         let mut fields = vec![self.pane_name.as_deref().unwrap_or(title.as_str())];
+        let unread;
+        if self.unread > 0 {
+            unread = unread_alerts(self.unread);
+            fields.push(&unread);
+        }
         if self.read_only {
             fields.push("Read-only");
         }
-        for text in std::iter::once(title)
+        fields.extend(self.watch_labels());
+        if let Some(phase) = self.connection {
+            fields.push(phase.label());
+        }
+        if let Some(activity) = &self.activity {
+            fields.push(&activity.label);
+        }
+        for text in self
+            .directory
+            .iter()
+            .chain(std::iter::once(title))
             .chain(self.tab_title.iter())
             .chain(self.profile.iter())
             .chain(std::iter::once(&self.destination))
@@ -262,6 +337,8 @@ impl Choice {
 pub(super) struct PreviewSource {
     frames: FrameStore,
     font_size: Option<f32>,
+    blocked: bool,
+    prompts: w11term::prompts::Prompts,
 }
 
 impl PreviewSource {
@@ -269,23 +346,48 @@ impl PreviewSource {
         Self {
             frames: live.session.frames.clone(),
             font_size: live.font_size_override(),
+            blocked: live.device_busy || live.browsing_sessions(),
+            prompts: live.session.prompts.clone(),
         }
     }
 }
 
 pub(super) struct SearchPane {
     choice: Choice,
+    // Like the frame store, this is shared for the lifetime of the pane.
+    // Only explicit status searches need to read it.
+    events: w11term::events::Events,
     source: PreviewSource,
+    directory_source: Option<directory_split::DirectorySource>,
 }
 
 impl PartialEq for SearchPane {
     fn eq(&self, other: &Self) -> bool {
         // A pane ID identifies one frame store for the lifetime of that pane.
-        self.choice == other.choice && self.source.font_size == other.source.font_size
+        self.choice == other.choice
+            && self.source.font_size == other.source.font_size
+            && self.source.blocked == other.source.blocked
+            && self.directory_source == other.directory_source
     }
 }
 
 impl SearchPane {
+    pub(super) fn tab_connection(&self) -> (TabId, [&str; 3], bool) {
+        (
+            self.choice.group,
+            [
+                self.choice.pane_name.as_deref().unwrap_or_default(),
+                self.choice.profile.as_deref().unwrap_or_default(),
+                &self.choice.destination,
+            ],
+            self.choice.copyable_ssh,
+        )
+    }
+
+    pub(super) fn reported_folder(&self) -> Option<String> {
+        self.directory(&self.source.frames.load())
+    }
+
     pub(super) fn pane(&self) -> u64 {
         self.choice.pane
     }
@@ -294,11 +396,43 @@ impl SearchPane {
         self.source.clone()
     }
 
-    fn row(&self, window: Option<u64>, window_name: Option<&w11term::tabs::TabTitle>) -> Choice {
+    fn directory(&self, frame: &Snapshot) -> Option<String> {
+        let path = self
+            .directory_source
+            .as_ref()?
+            .decode(frame.reported_directory.as_deref()?)?;
+        Some(w11term::diagnostic_text::approval_text(&path.display()))
+    }
+
+    fn row(
+        &self,
+        window: Option<u64>,
+        window_name: Option<&w11term::tabs::TabTitle>,
+        query: &PaneQuery,
+    ) -> Choice {
         let mut row = self.choice.clone();
+        let frame = self.source.frames.load();
+        match query.status {
+            Some(StatusFilter::Ssh(_)) => {
+                if row.ssh {
+                    row.connection = self
+                        .events
+                        .ssh_connection_phase()
+                        .map(|phase| ssh_status::Status::new(phase, frame.prompt.as_ref()));
+                }
+            }
+            Some(StatusFilter::Any | StatusFilter::Kind(_)) => {
+                let (progress, program) = self.events.terminal_activity();
+                row.activity = taskbar::pane_activity(progress, program.as_deref());
+            }
+            None => {}
+        }
         row.window = window;
         row.window_name = window_name.cloned();
-        row.title = self.source.frames.load().title.clone();
+        row.title = frame.title.clone();
+        if query.terms.as_ref().is_some_and(|terms| !terms.is_empty()) {
+            row.directory = self.directory(&frame);
+        }
         row
     }
 }
@@ -325,6 +459,49 @@ enum Mode {
 }
 
 impl Mode {
+    fn supports_action(self, action: CommandAction) -> bool {
+        match action {
+            CommandAction::Run => true,
+            CommandAction::CopyAlert | CommandAction::ToggleAlertRead => {
+                self == Self::Commands(Search::Alerts)
+            }
+            CommandAction::CopySftpPath => matches!(self, Self::Commands(Search::SftpFolders(..))),
+            CommandAction::FolderShell(_) => matches!(
+                self,
+                Self::Commands(Search::SftpFolders(
+                    _,
+                    SftpFolderScope::Bookmarks | SftpFolderScope::Visited
+                ))
+            ),
+            CommandAction::FollowLog => matches!(
+                self,
+                Self::Commands(Search::SftpFolders(_, SftpFolderScope::RecentLogs))
+            ),
+            CommandAction::MatchingProfiles => self == Self::Commands(Search::RecentAddresses),
+            CommandAction::Browse => matches!(
+                self,
+                Self::Commands(
+                    Search::Windows
+                        | Search::Tabs
+                        | Search::Profiles(_)
+                        | Search::RecentAddresses
+                        | Search::SftpFolders(
+                            _,
+                            SftpFolderScope::RecentFiles | SftpFolderScope::RecentLogs
+                        )
+                )
+            ),
+            CommandAction::FocusPaneMatch(_) => self == Self::Commands(Search::Tabs),
+            CommandAction::FocusTabMatch(_) => self == Self::Commands(Search::Windows),
+            CommandAction::EditProfile | CommandAction::CopyProfileAddress => {
+                matches!(
+                    self,
+                    Self::Commands(Search::Profiles(_) | Search::RecentAddresses)
+                )
+            }
+        }
+    }
+
     fn has_commands(self) -> bool {
         matches!(self, Self::Commands(_))
     }
@@ -342,13 +519,88 @@ impl Mode {
                 Some(SearchScope::Tabs)
             }
             Self::Focus | Self::Destination { .. } => Some(SearchScope::Panes),
+            Self::Commands(Search::Profiles(_) | Search::RecentAddresses) => {
+                Some(SearchScope::Panes)
+            }
             _ => None,
         }
     }
 }
 
+#[derive(Clone, Copy)]
+enum StatusFilter {
+    Any,
+    Kind(taskbar::ActivityKind),
+    Ssh(ssh_status::Filter),
+}
+
+impl StatusFilter {
+    fn parse(mode: Mode, text: &str) -> Option<(Self, &str)> {
+        use taskbar::ActivityKind::*;
+        if !matches!(mode, Mode::Focus | Mode::Destination { .. }) {
+            return None;
+        }
+        let text = text.trim_start();
+        let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        [
+            ("has:status", Self::Any),
+            ("is:waiting", Self::Kind(Waiting)),
+            ("is:working", Self::Kind(Working)),
+            ("is:paused", Self::Kind(Paused)),
+            ("is:error", Self::Kind(Error)),
+            ("is:done", Self::Kind(Done)),
+        ]
+        .into_iter()
+        .find(|(term, _)| word.eq_ignore_ascii_case(term))
+        .map(|(_, filter)| filter)
+        .or_else(|| ssh_status::Filter::parse(word).map(Self::Ssh))
+        .map(|filter| (filter, rest.trim_start()))
+    }
+
+    fn matches(self, choice: &Choice) -> bool {
+        match self {
+            Self::Any => choice.activity.is_some(),
+            Self::Kind(kind) => choice.activity.as_ref().is_some_and(|a| a.kind == kind),
+            Self::Ssh(filter) => {
+                choice.ssh && choice.connection.is_some_and(|phase| filter.matches(phase))
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct AlertFilters {
+    watched: bool,
+    unread: bool,
+}
+
+impl AlertFilters {
+    fn parse(mode: Mode, mut text: &str) -> (Self, &str) {
+        let mut flags = Self::default();
+        if matches!(mode, Mode::Focus | Mode::Destination { .. }) {
+            loop {
+                let trimmed = text.trim_start();
+                let (word, rest) = trimmed
+                    .split_once(char::is_whitespace)
+                    .unwrap_or((trimmed, ""));
+                if word.eq_ignore_ascii_case("is:watched") {
+                    flags.watched = true;
+                } else if word.eq_ignore_ascii_case("is:unread") {
+                    flags.unread = true;
+                } else {
+                    break;
+                }
+                text = rest.trim_start();
+            }
+        }
+        (flags, text)
+    }
+}
+
 struct PaneQuery {
-    window: Option<u64>,
+    alerts: AlertFilters,
+    status: Option<StatusFilter>,
+    positions: command_palette::query::Positions,
     needle: String,
     terms: Option<command_palette::query::Query>,
 }
@@ -361,30 +613,53 @@ struct PaneSearchLayout {
 }
 
 impl PaneQuery {
+    fn uses_activity(mode: Mode, text: &str) -> bool {
+        let (_, text) = Here::parse(mode, text);
+        let (_, text) = AlertFilters::parse(mode, text);
+        StatusFilter::parse(mode, text).is_some()
+    }
+
+    fn uses_alerts(mode: Mode, text: &str) -> bool {
+        let (flags, _) = AlertFilters::parse(mode, text);
+        flags.watched || flags.unread
+    }
+
     fn new(mode: Mode, text: &str) -> Option<Self> {
-        let (window, needle, terms) = match mode {
+        use command_palette::query::{Positions, Query, SearchLevel};
+        let (alerts, text) = AlertFilters::parse(mode, text);
+        let status = StatusFilter::parse(mode, text);
+        let text = status.map_or(text, |(_, rest)| rest);
+        let (positions, needle, terms) = match mode {
             Mode::Focus | Mode::Destination { .. } => {
-                let (window, needle, terms) = command_palette::query::Query::within_window(text)?;
-                let needle = if window.is_some() {
+                let (positions, needle, terms) = Query::by_position(text, SearchLevel::Pane)?;
+                let needle = if positions != Positions::default() {
                     needle
                 } else {
                     text.trim().to_lowercase()
                 };
-                (window, needle, Some(terms))
+                (positions, needle, Some(terms))
             }
             Mode::HostRoster(_) => (
-                None,
+                Positions::default(),
                 text.trim().to_lowercase(),
-                Some(command_palette::query::Query::names_and_details(text)),
+                Some(Query::names_and_details(text)),
             ),
-            _ => (None, text.trim().to_lowercase(), None),
+            _ => (Positions::default(), text.trim().to_lowercase(), None),
         };
         Some(Self {
-            window,
+            alerts,
+            status: status.map(|(filter, _)| filter),
+            positions,
             needle,
             terms,
         })
     }
+}
+
+pub(super) enum ProfileDetails {
+    Hidden,
+    Visible,
+    Changed(String),
 }
 
 pub(super) struct Picker {
@@ -394,10 +669,18 @@ pub(super) struct Picker {
     input: ElementRef<TextBox>,
     default_side: ElementRef<Button>,
     matches: Vec<Choice>,
+    open_panes: Option<open_panes::Scope>,
+    open_tabs: Option<open_tabs::Scope>,
+    profile_login: Option<profile_query::Login>,
+    recent_return: Option<recent_addresses::Return>,
+    reviewed_drafts: Vec<(TabId, close_review::Draft)>,
+    recent_addresses: Result<Vec<recent_addresses::Entry>, &'static str>,
     commands: CommandResults,
     palette_pin: std::cell::OnceCell<Callback<()>>,
     pub(super) palette_search_help: bool,
-    bookmarks: Option<Result<Vec<BookmarkEntry>, &'static str>>,
+    pub(super) profile_details: ProfileDetails,
+    pub(super) profile_action_status: Option<String>,
+    bookmarks: bookmarks::State,
     sftp_folders: Option<Result<SftpFolders, String>>,
     saved_sftp_searches: Option<Result<SftpSearchEntries, String>>,
     saved_manuals: Option<Result<command_reference::SavedManualLookup, String>>,
@@ -411,10 +694,15 @@ pub(super) struct Picker {
     fuzzy_search: bool,
     running_output: Option<running_commands::OutputPreview>,
     running_interrupt: running_interrupt::State,
+    _scope_timer: Option<crate::ui_timer::RetryTimer>,
     _running_timer: Option<crate::ui_timer::RetryTimer>,
 }
 
 impl Picker {
+    pub(super) fn profile_login(&self) -> Option<&profile_query::Login> {
+        self.profile_login.as_ref()
+    }
+
     pub(super) fn diagnostic_baseline(&self) -> Option<&w11term::diagnostic_history::Entry> {
         self.diagnostic_baseline.as_deref()
     }
@@ -453,6 +741,25 @@ impl Picker {
             .clone()
     }
 
+    pub(super) fn profile_pin_callback(
+        &self,
+        ctx: &ViewContext<TerminalApp>,
+        id: command_palette::CommandId,
+        pinned: bool,
+    ) -> Callback<()> {
+        let launch = self.launch.clone();
+        ctx.callback(move |_| Message::PickerProfilePin(launch.clone(), id.clone(), pinned))
+    }
+
+    pub(super) fn sftp_pin_callback(
+        &self,
+        ctx: &ViewContext<TerminalApp>,
+        id: command_palette::CommandId,
+    ) -> Callback<()> {
+        let launch = self.launch.clone();
+        ctx.callback(move |_| Message::ToggleSftpPin(launch.clone(), id.clone()))
+    }
+
     pub(super) fn palette_availability_control(
         &self,
         checked: bool,
@@ -469,43 +776,20 @@ impl Picker {
             .tooltip_with(title_tools::below("Available actions only · F6"))
     }
 
-    pub(super) fn selected_closed_tab(&self) -> Option<TabId> {
-        if self.mode != Mode::Commands(command_palette::Search::ClosedTabs) {
-            return None;
-        }
+    pub(super) fn selected_closed_item(&self) -> Option<ClosedItem> {
+        use command_palette::CommandId;
         let entry = self.commands.rows.get(self.selected)?;
-        match entry.id {
-            command_palette::CommandId::ReopenTabFromHistory(group) if entry.enabled => Some(group),
-            _ => None,
-        }
-    }
-
-    pub(super) fn bookmark_results_expired(&self, frame: &Snapshot) -> bool {
-        let Mode::Commands(command_palette::Search::Bookmarks(_, screen)) = self.mode else {
-            return false;
-        };
-        !self.commands.rows.is_empty()
-            && (frame.bookmark_screen() != Some(screen)
-                || self.commands.rows.iter().any(|choice| {
-                    matches!(
-                        choice.id,
-                        command_palette::CommandId::OpenScrollbackBookmark(_, _, row)
-                        if frame.scrollback_bookmarks.binary_search(&row).is_err()
-                    )
-                }))
-    }
-
-    pub(super) fn bookmark_status(&self, app: &TerminalApp) -> Option<&'static str> {
-        let Mode::Commands(command_palette::Search::Bookmarks(origin, screen)) = self.mode else {
+        if !entry.enabled {
             return None;
-        };
-        if app.bookmark_frame(origin, screen).is_none() {
-            return Some("The pane changed. Reopen bookmark search.");
         }
-        match &self.bookmarks {
-            None => Some("Loading scrollback bookmarks…"),
-            Some(Err(message)) => Some(message),
-            Some(Ok(_)) => None,
+        match (self.mode, &entry.id) {
+            (Mode::Commands(Search::ClosedTabs), CommandId::ReopenTabFromHistory(group)) => {
+                Some(ClosedItem::Tab(*group))
+            }
+            (Mode::Commands(Search::ClosedPanes), CommandId::ReopenPaneFromHistory(id)) => {
+                Some(ClosedItem::Pane(*id))
+            }
+            _ => None,
         }
     }
 
@@ -514,7 +798,7 @@ impl Picker {
             return None;
         };
         if app.sftp_folder_origin(scope) != Some(origin) {
-            return Some("The SSH connection or SFTP folder list changed. Reopen the search.");
+            return Some("The SSH connection or SFTP path list changed. Reopen the search.");
         }
         self.sftp_folders
             .as_ref()?
@@ -568,34 +852,63 @@ impl Picker {
     fn filter(choices: Vec<Choice>, query: &PaneQuery) -> Vec<Choice> {
         let mut matches: Vec<_> = choices
             .into_iter()
-            .filter_map(|choice| {
+            .filter_map(|mut choice| {
+                if query.alerts.unread && choice.unread == 0 {
+                    return None;
+                }
+                if query.alerts.watched && choice.watches == PaneWatches::default() {
+                    return None;
+                }
+                if let Some(filter) = query.status
+                    && !filter.matches(&choice)
+                {
+                    return None;
+                }
+                if query
+                    .positions
+                    .tab
+                    .is_some_and(|n| n != choice.tab_number as u64)
+                    || query
+                        .positions
+                        .pane
+                        .is_some_and(|n| n != choice.pane_number as u64)
+                {
+                    return None;
+                }
                 let literal = choice.rank(&query.needle);
                 let rank =
                     if let Some(terms) = query.terms.as_ref().filter(|terms| !terms.is_empty()) {
                         let names = choice.name_fields();
-                        let [title, label, pane, profile, tab, window] = names;
                         let tab_number = format!("Tab {}", choice.tab_number);
                         let pane_number = format!("Pane {}", choice.pane_number);
-                        let fields = [
-                            title,
-                            label,
-                            pane,
-                            profile,
-                            tab,
-                            window,
-                            &choice.destination,
-                            &tab_number,
-                            &pane_number,
-                        ];
-                        let folded = fields.map(str::to_lowercase);
-                        let rank = terms.rank_fields(std::array::from_fn::<_, 9, _>(|index| {
-                            let field = fields[index];
-                            (
-                                field,
-                                folded[index].as_str(),
-                                index < names.len() && field != choice.destination,
+                        let fields = names
+                            .into_iter()
+                            .map(|name| (name, name != choice.destination))
+                            .chain(
+                                choice
+                                    .watch_labels()
+                                    .filter(|_| query.alerts.watched)
+                                    .map(|label| (label, false)),
                             )
-                        }))?;
+                            .chain(
+                                choice
+                                    .activity
+                                    .iter()
+                                    .map(|activity| (activity.label.as_str(), false)),
+                            )
+                            .chain(choice.connection.map(|phase| (phase.label(), false)))
+                            .chain([
+                                (choice.destination.as_str(), false),
+                                (tab_number.as_str(), false),
+                                (pane_number.as_str(), false),
+                            ]);
+                        let (rank, show_directory) = terms.rank_with_detail(
+                            fields,
+                            choice.directory.as_deref().unwrap_or_default(),
+                        )?;
+                        if !show_directory {
+                            choice.directory = None;
+                        }
                         (literal.unwrap_or(3), rank)
                     } else {
                         (literal?, Default::default())
@@ -620,6 +933,8 @@ impl Picker {
         if self.placement().is_some() || self.text.revealing {
             return;
         }
+        self.text.copy_notice = None;
+        self.profile_action_status = None;
         self.selected = self
             .selected
             .saturating_add_signed(amount)
@@ -643,7 +958,7 @@ impl Picker {
             Mode::Commands(search) => {
                 command_palette::page_layout(&self.commands, search, app).page_size
             }
-            Mode::Text => Self::text_page_size(app.window_height),
+            Mode::Text => Self::text_page_size(app),
             _ => self.search_layout(app).page_size,
         };
         let current_page = self.selected / page_size;
@@ -652,6 +967,9 @@ impl Picker {
     }
 
     pub(super) fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+        if let Some(editor) = self.bookmark_name_view(app.width, ctx) {
+            return editor;
+        }
         if self.mode == Mode::Text {
             return self.text_view(app, ctx);
         }
@@ -749,6 +1067,18 @@ impl Picker {
         }
     }
 
+    fn selected_address(&self) -> Option<(u64, &str)> {
+        if !matches!(
+            self.mode,
+            Mode::Focus | Mode::Destination { .. } | Mode::HostRoster(_)
+        ) {
+            return None;
+        }
+        let row = self.matches.get(self.selected)?;
+        row.copyable_ssh
+            .then_some((row.pane, row.destination.as_str()))
+    }
+
     fn search_view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
         let moving = matches!(self.mode, Mode::Destination { .. });
         let roster = matches!(self.mode, Mode::HostRoster(_));
@@ -759,7 +1089,7 @@ impl Picker {
             page_size,
         } = self.search_layout(app);
         let first = self.selected / page_size * page_size;
-        let (topic, heading, scope) = if roster {
+        let (topic, heading, scope_help) = if roster {
             (
                 "SSH host",
                 "SSH host search syntax",
@@ -769,13 +1099,13 @@ impl Picker {
             (
                 "destination pane",
                 "Destination pane search syntax",
-                "Add Window 2 to limit the search. Enter selects a destination before choosing a side.",
+                "Try cwd:here, ssh:here, ssh:offline, is:unread for alerts, is:watched for active watches or is:waiting for input.",
             )
         } else {
             (
                 "pane",
                 "Pane search syntax",
-                "Combine names with an SSH address or add Window 2 to limit the search.",
+                "Try cwd:here, ssh:here, ssh:offline, is:unread for alerts, is:watched for active watches or is:waiting for input.",
             )
         };
         let help_button = command_palette::search_help_button(
@@ -784,18 +1114,40 @@ impl Picker {
             true,
             ctx.callback(|_| Message::Shortcut(Shortcut::PickerSearchHelp)),
         );
+        let selected = self.selected_address();
+        let offered = selected.map(|(pane, address)| (pane, address.to_owned()));
+        let copy = command_palette::copy_address_button(
+            "pane",
+            selected.map(|(_, address)| address),
+            ctx.callback(move |_| {
+                offered
+                    .clone()
+                    .map_or(Message::ControlIdle, |(pane, address)| {
+                        Message::PickerCopyAddress(pane, address)
+                    })
+            }),
+        );
+        let scope = self.open_panes.as_ref();
         let search = Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .columns([
+                GridLength::STAR,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::Auto,
+            ])
             .children((
                 TextBox::new()
                     .element_ref(&self.input)
                     .text(&self.query)
-                    .placeholder_text(if moving {
-                        "Find a destination by pane name, title, profile or user@host"
+                    .placeholder_text(if let Some(scope) = scope {
+                        scope.placeholder()
+                    } else if moving {
+                        "Find a destination by name, title, folder, profile or user@host".into()
                     } else if roster {
-                        "Search shown SSH hosts by pane name, title, profile or user@host"
+                        "Search shown SSH hosts by pane name, title, profile or user@host".into()
                     } else {
-                        "Search by pane name, title, profile or user@host"
+                        "Search by pane name, title, folder, profile or user@host".into()
                     })
                     .automation_name(if moving {
                         "Find destination pane"
@@ -806,12 +1158,16 @@ impl Picker {
                     })
                     .on_text_changed(ctx.callback(Message::PickerQuery)),
                 help_button,
+                copy,
+                self.compare_button(app, ctx),
                 Button::new()
-                    .grid_column(2)
+                    .grid_column(4)
                     .style(ButtonStyle::Subtle)
-                    .automation_name("Close pane picker")
+                    .automation_name(
+                        scope.map_or("Close pane picker", open_panes::Scope::back_label),
+                    )
                     .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerCancel)))
-                    .content(TextBlock::new().text("×")),
+                    .content(TextBlock::new().text(if scope.is_some() { "←" } else { "×" })),
             ));
         let mut children = Vec::new();
         for (i, row) in self.matches.iter().enumerate().skip(first).take(page_size) {
@@ -826,7 +1182,12 @@ impl Picker {
                     ButtonStyle::Subtle
                 })
                 .on_click(ctx.callback(move |_| Message::PickerChoose(id)))
-                .content(TextBlock::new().text(caption));
+                .content(
+                    TextBlock::new()
+                        .text(&caption)
+                        .text_trimming(TextTrimming::CharacterEllipsis)
+                        .tooltip_with(title_tools::below(caption)),
+                );
             let mut hit = Border::new();
             if i != self.selected {
                 hit = hit.on_pointer_moved(ctx.callback(move |_| Message::PickerHover(id)));
@@ -840,6 +1201,12 @@ impl Picker {
                     "Open a terminal in another tab or window to move this pane."
                 } else if roster {
                     "No matching SSH hosts in this roster"
+                } else if let Some(scope) = scope {
+                    scope.empty_label()
+                } else if Here::parse(self.mode, &self.query).0.folder {
+                    "No matching panes in the current folder"
+                } else if Here::parse(self.mode, &self.query).0.login {
+                    "No matching panes on the current SSH connection"
                 } else {
                     "No matching panes"
                 }),
@@ -913,7 +1280,7 @@ impl Picker {
                     "'build matches a literal substring. 'ops' matches a whole word.",
                     r"^build matches the start of a name. ^pane\ 2$ matches the second pane of a tab.",
                     "!staging excludes a term. logs | build matches either term.",
-                    scope,
+                    scope_help,
                 ],
             )
         } else {
@@ -979,26 +1346,46 @@ impl TerminalApp {
                                 continue;
                             };
                             address.clone()
+                        } else if let Source::Ssh(ssh) = &live.source {
+                            profile_query::address(ssh)
                         } else {
                             source_label(&live.source)
                         };
                         choices.push(SearchPane {
+                            events: live.session.events.clone(),
                             choice: Choice {
+                                unread: 0,
+                                activity: None,
+                                connection: None,
                                 read_only: live.read_only.get(),
+                                watches: if roster.is_none() {
+                                    live.session.events.pane_watches()
+                                } else {
+                                    PaneWatches::default()
+                                },
                                 pane_name: live.pane_name.as_ref().map(|n| n.as_str().to_owned()),
                                 tab_title: self.tabs.title_for(leaf).map(|t| t.as_str().to_owned()),
                                 pane: pane_id,
                                 group: header.group_id(),
                                 label: label.clone(),
                                 title: String::new(),
+                                copyable_ssh: matches!(&live.source, Source::Ssh(ssh)
+                                    if live_profile::matches_ssh_address(ssh, &destination)),
                                 destination,
+                                directory: None,
                                 profile: live.profile_name.clone(),
+                                ssh: matches!(live.source, Source::Ssh(_)),
                                 tab_number: tab + 1,
                                 pane_number: pane + 1,
                                 window: None,
                                 window_name: None,
                             },
                             source: PreviewSource::from_live(live),
+                            directory_source: if roster.is_none() {
+                                directory_split::DirectorySource::from_source(&live.source)
+                            } else {
+                                None
+                            },
                         });
                     }
                 }
@@ -1015,25 +1402,27 @@ impl TerminalApp {
     }
 
     fn picker_choices(&self, mode: Mode, query: &str) -> Vec<Choice> {
-        let Some(query) = PaneQuery::new(mode, query) else {
+        let (scope, terms) = Here::parse(mode, query);
+        let (Some(query), Some(filter)) = (PaneQuery::new(mode, terms), scope.filter(self)) else {
             return Vec::new();
         };
         if matches!(mode, Mode::HostRoster(_)) {
             let choices = self
                 .local_pane_search_entries(mode)
                 .iter()
-                .map(|entry| entry.row(None, None))
+                .map(|entry| entry.row(None, None, &query))
                 .collect();
             return Picker::filter(choices, &query);
         }
         let local = self.registry.window_id();
-        let allowed = |window| query.window.is_none_or(|filter| filter == window);
+        let allowed = |window| query.positions.window.is_none_or(|filter| filter == window);
         let mut choices = Vec::new();
         if allowed(local) {
             choices.extend(
                 self.local_pane_search_entries(mode)
                     .iter()
-                    .map(|entry| entry.row(None, self.window_name.as_ref())),
+                    .filter(|entry| filter.includes(entry))
+                    .map(|entry| entry.row(None, self.window_name.as_ref(), &query)),
             );
         }
         for tab_windows::WindowEntries {
@@ -1046,8 +1435,16 @@ impl TerminalApp {
                 choices.extend(
                     entries
                         .iter()
-                        .map(|entry| entry.row(Some(window), name.as_ref())),
+                        .filter(|entry| filter.includes(entry))
+                        .map(|entry| entry.row(Some(window), name.as_ref(), &query)),
                 );
+            }
+        }
+        if query.alerts.unread {
+            let counts = self.unread_panes_by_window();
+            for row in &mut choices {
+                let key = (row.window.unwrap_or(local), row.pane);
+                row.unread = counts.get(&key).copied().unwrap_or_default();
             }
         }
         Picker::filter(choices, &query)
@@ -1079,12 +1476,71 @@ impl TerminalApp {
         self.start_picker(Mode::Commands(command_palette::Search::Tabs), ctx);
     }
 
+    pub(super) fn open_alert_search(&mut self, ctx: &ComponentContext<Self>) {
+        self.start_picker(Mode::Commands(Search::Alerts), ctx);
+    }
+
     pub(super) fn open_window_picker(&mut self, ctx: &ComponentContext<Self>) {
         self.start_picker(Mode::Commands(command_palette::Search::Windows), ctx);
     }
 
+    pub(super) fn open_drop_down_height(&mut self, ctx: &ComponentContext<Self>) {
+        self.start_picker(Mode::Commands(Search::DropDownHeight), ctx);
+    }
+
+    pub(super) fn open_title_bar_picker(&mut self, ctx: &ComponentContext<Self>) {
+        self.start_picker(Mode::Commands(Search::TitleBar), ctx);
+    }
+
+    pub(super) fn open_tab_positions(&mut self, group: TabId, ctx: &ComponentContext<Self>) {
+        if self.tabs.can_reposition(group) && self.can_open_window_dialog() {
+            self.start_picker(Mode::Commands(Search::TabPosition(group)), ctx);
+        }
+    }
+
     pub(super) fn open_closed_tab_search(&mut self, ctx: &ComponentContext<Self>) {
         self.start_picker(Mode::Commands(command_palette::Search::ClosedTabs), ctx);
+    }
+
+    pub(super) fn find_unsaved_drafts(&mut self, ctx: &ComponentContext<Self>) {
+        if !self.can_open_window_dialog() {
+            // A prompt can arrive between keydown and dispatch. Release the
+            // input handler's provisional search mode if the picker never opened.
+            if self.picker.is_none() {
+                self.keyboard.set_picker(None);
+            }
+            return;
+        }
+        // Reading editor contents can be expensive. Take the snapshot on
+        // invocation only and reuse the identities for every search keystroke.
+        let drafts = self
+            .tabs
+            .entries()
+            .iter()
+            .filter_map(|tab| Some((tab.id, tab.value.at_risk_draft()?)))
+            .collect();
+        self.find_reviewed_drafts(drafts, ctx);
+    }
+
+    pub(super) fn find_reviewed_drafts(
+        &mut self,
+        drafts: Vec<(TabId, close_review::Draft)>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.close_picker(ctx);
+        self.start_picker(Mode::Commands(Search::ReviewedDrafts), ctx);
+        if let Some(picker) = self
+            .picker
+            .as_mut()
+            .filter(|p| p.mode == Mode::Commands(Search::ReviewedDrafts))
+        {
+            picker.reviewed_drafts = drafts;
+            self.refresh_open_commands();
+        }
+    }
+
+    pub(super) fn open_closed_pane_search(&mut self, ctx: &ComponentContext<Self>) {
+        self.start_picker(Mode::Commands(command_palette::Search::ClosedPanes), ctx);
     }
 
     pub(super) fn active_window_search(&self) -> Option<(SearchScope, std::sync::Weak<()>)> {
@@ -1098,13 +1554,40 @@ impl TerminalApp {
             .as_ref()
             .and_then(|picker| picker.mode.window_search())
         {
-            Some(SearchScope::Tabs) => self.refresh_open_commands(),
+            Some(SearchScope::Tabs) => {
+                let picker = self.picker.as_ref().unwrap();
+                let timer = self.watch_picker_scope(picker.mode, &picker.query, ctx);
+                self.picker.as_mut().unwrap()._scope_timer = timer;
+                self.refresh_open_commands();
+            }
+            Some(SearchScope::Panes)
+                if matches!(
+                    self.picker.as_ref().map(|p| p.mode),
+                    Some(Mode::Commands(Search::Profiles(_)))
+                ) =>
+            {
+                self.refresh_open_commands();
+            }
             Some(SearchScope::Panes) => self.refresh_window_pane_search(ctx),
             None => {}
         }
     }
 
+    pub(super) fn refresh_activity_search(&mut self, ctx: &ComponentContext<Self>) {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| PaneQuery::uses_activity(picker.mode, &picker.query))
+        {
+            self.refresh_window_pane_search(ctx);
+        }
+    }
+
     pub(super) fn refresh_window_pane_search(&mut self, ctx: &ComponentContext<Self>) {
+        self.load_window_panes(None, ctx);
+    }
+
+    fn load_window_panes(&mut self, preview: Option<u64>, ctx: &ComponentContext<Self>) {
         let Some(picker) = self
             .picker
             .as_ref()
@@ -1112,8 +1595,17 @@ impl TerminalApp {
         else {
             return;
         };
-        let matches = self.picker_choices(picker.mode, &picker.query);
-        self.picker.as_mut().unwrap().replace_matches(matches);
+        let timer = self.watch_picker_scope(picker.mode, &picker.query, ctx);
+        let matches =
+            self.filtered_pane_choices(picker.mode, &picker.query, picker.open_panes.as_ref());
+        let picker = self.picker.as_mut().unwrap();
+        picker._scope_timer = timer;
+        picker.replace_matches(matches);
+        if let Some(id) = preview
+            && let Some(index) = picker.matches.iter().position(|choice| choice.pane == id)
+        {
+            picker.selected = index;
+        }
         self.sync_picker_preview(ctx);
     }
 
@@ -1121,17 +1613,15 @@ impl TerminalApp {
         self.start_picker(Mode::Commands(command_palette::Search::CommandHistory), ctx);
     }
 
-    pub(super) fn open_profile_search(&mut self, axis: Option<Axis>, ctx: &ComponentContext<Self>) {
-        let destination = match axis {
-            None => command_palette::ProfileDestination::Tab,
-            Some(axis) => {
-                let Some(origin) = self.move_source() else {
-                    return;
-                };
-                command_palette::ProfileDestination::Split { axis, origin }
-            }
-        };
-        self.start_profile_search(destination, ctx);
+    pub(super) fn open_split_profile_search(&mut self, axis: Axis, ctx: &ComponentContext<Self>) {
+        if let Some(origin) = self.move_source() {
+            self.start_profile_search(
+                command_palette::ProfileDestination::Split { axis, origin },
+                ctx,
+            );
+        } else if self.picker.is_none() {
+            self.keyboard.set_picker(None);
+        }
     }
 
     pub(super) fn start_profile_search(
@@ -1139,51 +1629,47 @@ impl TerminalApp {
         destination: command_palette::ProfileDestination,
         ctx: &ComponentContext<Self>,
     ) {
-        if self.picker.is_some() {
-            return;
-        }
         self.start_picker(
             Mode::Commands(command_palette::Search::Profiles(destination)),
             ctx,
         );
-        self.restore_picker_focus_after_menu(ctx);
     }
 
-    pub(super) fn open_bookmark_search(
+    pub(super) fn active_profile_address(&self) -> Option<String> {
+        let active = self.tabs.active()?;
+        if let Page::Terminal(_) = &active.page {
+            return self.copyable_ssh_address(self.paste_origin());
+        }
+        let draft = tab_title::draft_destination(active)?;
+        draft.exact.then_some(draft.address)
+    }
+
+    pub(super) fn find_matching_profiles(
         &mut self,
-        origin: clipboard_paste::Origin,
-        screen: BookmarkScreen,
+        offered: Option<&str>,
         ctx: &ComponentContext<Self>,
     ) {
-        if self.picker.is_some() || self.bookmark_frame(origin, screen).is_none() {
+        if self.picker.is_some() {
             return;
         }
-        let Some(Page::Terminal(tab)) = self.tabs.active().map(|tab| &tab.page) else {
+        let login = self
+            .active_profile_address()
+            .filter(|address| offered.is_none_or(|expected| expected == address))
+            .and_then(|address| profile_query::Login::parse(&address))
+            .filter(|_| self.can_open_window_dialog());
+        let Some(login) = login else {
+            self.keyboard.set_picker(None);
             return;
         };
-        let sender = tab.session.input.clone();
-        self.start_picker(
-            Mode::Commands(command_palette::Search::Bookmarks(origin, screen)),
-            ctx,
-        );
-        let launch = self.picker.as_ref().unwrap().launch.clone();
-        let (reply, receiver) = tokio::sync::oneshot::channel();
-        if sender
-            .send(Command::ReadScrollbackBookmarks { screen, reply })
-            .is_err()
-        {
-            self.bookmarks_received(&launch, None);
-            return;
+        self.start_profile_search(command_palette::ProfileDestination::Tab, ctx);
+        if let Some(picker) = &mut self.picker {
+            picker.profile_login = Some(login);
+            self.refresh_open_commands();
         }
-        let rejected = Message::BookmarksRead(launch.clone(), None);
-        ctx.spawn_background_with_rejection(
-            move |_| Message::BookmarksRead(launch, receiver.blocking_recv().ok().flatten()),
-            rejected,
-        );
     }
 
     pub(super) fn open_saved_manual_search(&mut self, ctx: &ComponentContext<Self>) {
-        if self.picker.is_some() || self.command_reference.subpanel_open() {
+        if self.picker.is_some() || self.command_reference.has_work() {
             return;
         }
         self.start_picker(Mode::Commands(command_palette::Search::SavedManuals), ctx);
@@ -1214,7 +1700,7 @@ impl TerminalApp {
     }
 
     pub(super) fn open_saved_log_bookmark_search(&mut self, ctx: &ComponentContext<Self>) {
-        if self.picker.is_some() || self.command_reference.subpanel_open() {
+        if self.picker.is_some() {
             return;
         }
         self.start_picker(Mode::Commands(Search::SavedLogBookmarks), ctx);
@@ -1336,113 +1822,6 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn bookmarks_received(
-        &mut self,
-        launch: &Arc<()>,
-        entries: Option<Vec<BookmarkEntry>>,
-    ) {
-        let Some(picker) = self
-            .picker
-            .as_mut()
-            .filter(|picker| Arc::ptr_eq(&picker.launch, launch))
-        else {
-            return;
-        };
-        picker.bookmarks =
-            Some(entries.ok_or("The bookmarks are unavailable. Reopen bookmark search."));
-        self.refresh_open_commands();
-    }
-
-    fn bookmark_frame(
-        &self,
-        origin: clipboard_paste::Origin,
-        screen: BookmarkScreen,
-    ) -> Option<Arc<Snapshot>> {
-        let Page::Terminal(tab) = &self.tabs.active()?.page else {
-            return None;
-        };
-        let frame = tab.session.frames.load();
-        (tab.session.pane_id == origin.pane
-            && self.tabs.active_group_id() == Some(origin.group)
-            && frame.connection_generation == origin.connection
-            && frame.bookmark_screen() == Some(screen))
-        .then_some(frame)
-    }
-
-    pub(super) fn reveal_bookmark(
-        &self,
-        origin: clipboard_paste::Origin,
-        screen: BookmarkScreen,
-        row: isize,
-    ) {
-        if self
-            .bookmark_frame(origin, screen)
-            .is_some_and(|frame| frame.scrollback_bookmarks.binary_search(&row).is_ok())
-            && let Some(Page::Terminal(tab)) = self.tabs.active().map(|tab| &tab.page)
-        {
-            let _ = tab
-                .session
-                .input
-                .send(Command::RevealScrollbackBookmark { screen, row });
-        }
-    }
-
-    fn bookmark_rows(
-        &self,
-        origin: clipboard_paste::Origin,
-        screen: BookmarkScreen,
-        query: &str,
-    ) -> Vec<command_palette::Row> {
-        let Some(frame) = self.bookmark_frame(origin, screen) else {
-            return Vec::new();
-        };
-        let Some(Ok(entries)) = self
-            .picker
-            .as_ref()
-            .and_then(|picker| picker.bookmarks.as_ref())
-        else {
-            return Vec::new();
-        };
-        let pattern = command_palette::query::Query::names_and_details(query);
-        let live = frame
-            .first_stable_row
-            .saturating_add_unsigned(frame.scroll_offset);
-        let mut matches: Vec<_> = entries
-            .iter()
-            .rev()
-            .filter(|entry| frame.scrollback_bookmarks.binary_search(&entry.row).is_ok())
-            .filter_map(|entry| {
-                let label = if entry.excerpt.is_empty() {
-                    "Blank line"
-                } else {
-                    &entry.excerpt
-                };
-                let chord = if entry.row < live {
-                    format!("{} lines back", live.abs_diff(entry.row))
-                } else {
-                    format!("Screen row {}", live.abs_diff(entry.row) + 1)
-                };
-                let rank = pattern.rank_fields([
-                    (label, &label.to_lowercase(), true),
-                    (&chord, &chord.to_lowercase(), false),
-                ])?;
-                Some((
-                    rank,
-                    command_palette::Row {
-                        id: command_palette::CommandId::OpenScrollbackBookmark(
-                            origin, screen, entry.row,
-                        ),
-                        label: label.to_owned(),
-                        chord,
-                        enabled: true,
-                    },
-                ))
-            })
-            .collect();
-        matches.sort_by_key(|(rank, _)| *rank);
-        matches.into_iter().map(|(_, row)| row).collect()
-    }
-
     pub(super) fn open_group_recent_commands(
         &mut self,
         group: TabId,
@@ -1488,9 +1867,55 @@ impl TerminalApp {
             .as_ref()
             .is_some_and(|picker| picker.mode == mode && picker.fuzzy_search);
         let rows = match mode {
-            Mode::Commands(command_palette::Search::Tabs) => self.tab_search_rows(query),
-            Mode::Commands(command_palette::Search::Windows) => self.window_search_rows(query),
+            Mode::Commands(Search::Tabs) => {
+                let (scope, terms) = Here::parse(mode, query);
+                return scope
+                    .filter(self)
+                    .map_or_else(CommandResults::default, |filter| {
+                        self.tab_search_rows(terms, &filter)
+                    });
+            }
+            Mode::Commands(command_palette::Search::Windows) => {
+                return self.window_search_rows(query);
+            }
+            Mode::Commands(Search::TabPosition(source)) => {
+                let titles = self
+                    .appearance
+                    .read()
+                    .unwrap()
+                    .interaction
+                    .application_tab_titles;
+                command_palette::tab_position::rows(&self.tabs, source, query, |id| {
+                    self.tab_label(id, titles).into_owned()
+                })
+            }
+            Mode::Commands(Search::TitleBar) => {
+                let appearance = self.appearance.read().unwrap();
+                command_palette::title_bar::rows(query, &appearance.interaction)
+            }
+            Mode::Commands(Search::DropDownHeight) => {
+                let windows = self.windows.borrow();
+                command_palette::drop_down::rows(
+                    query,
+                    windows.drop_down_height(),
+                    windows.drop_down(),
+                )
+            }
             Mode::Commands(command_palette::Search::ClosedTabs) => self.closed_tab_rows(query),
+            Mode::Commands(Search::RecentAddresses) => self
+                .picker
+                .as_ref()
+                .and_then(|picker| picker.recent_addresses.as_ref().ok())
+                .map(|addresses| recent_addresses::rows(addresses, query))
+                .unwrap_or_default(),
+            Mode::Commands(Search::Alerts) => self.alert_rows(query),
+            Mode::Commands(Search::ReviewedDrafts) => {
+                let Some(picker) = &self.picker else {
+                    return CommandResults::default();
+                };
+                self.reviewed_draft_rows(&picker.reviewed_drafts, query)
+            }
+            Mode::Commands(command_palette::Search::ClosedPanes) => self.closed_pane_rows(query),
             Mode::Commands(command_palette::Search::RunningCommands) => {
                 self.running_command_rows(query, fuzzy)
             }
@@ -1507,11 +1932,18 @@ impl TerminalApp {
                 if self.profile_error.is_some() {
                     Vec::new()
                 } else {
-                    command_palette::profile_search_rows(&self.catalog, destination, query)
+                    let login = self.picker.as_ref().and_then(Picker::profile_login);
+                    return command_palette::profile_results(
+                        &self.catalog,
+                        destination,
+                        query,
+                        login,
+                        self.profile_pane_counts(),
+                    );
                 }
             }
-            Mode::Commands(command_palette::Search::Bookmarks(origin, screen)) => {
-                self.bookmark_rows(origin, screen, query)
+            Mode::Commands(command_palette::Search::Bookmarks(scope)) => {
+                self.bookmark_rows(scope, query)
             }
             Mode::Commands(Search::SftpFolders(origin, scope)) => self
                 .picker
@@ -1610,6 +2042,20 @@ impl TerminalApp {
             .filter(|picker| picker.mode.supports_search_syntax())
         {
             picker.palette_search_help = !picker.palette_search_help;
+            picker.profile_details = ProfileDetails::Hidden;
+            self.focus_picker_input(0, ctx);
+        }
+    }
+
+    pub(super) fn toggle_profile_details(&mut self, ctx: &ComponentContext<Self>) {
+        if let Some(picker) = self.picker.as_mut()
+            && matches!(picker.mode, Mode::Commands(Search::Profiles(_)))
+        {
+            picker.palette_search_help = false;
+            picker.profile_details = match picker.profile_details {
+                ProfileDetails::Hidden => ProfileDetails::Visible,
+                _ => ProfileDetails::Hidden,
+            };
             self.focus_picker_input(0, ctx);
         }
     }
@@ -1640,11 +2086,112 @@ impl TerminalApp {
         self.focus_picker_input(0, ctx);
     }
 
+    pub(super) fn pin_picker_path(
+        &mut self,
+        offer: Option<(&Arc<()>, &command_palette::CommandId)>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        use command_palette::CommandId::OpenSftpFolder;
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
+        let Mode::Commands(Search::SftpFolders(origin, scope)) = picker.mode else {
+            return;
+        };
+        let Some(row) = picker.commands.rows.get(picker.selected) else {
+            return;
+        };
+        let OpenSftpFolder(current, source, path) = &row.id else {
+            return;
+        };
+        if *current != origin
+            || source.scope() != scope
+            || !row.enabled
+            || source.pin_action().is_none()
+            || offer
+                .is_some_and(|(launch, id)| !Arc::ptr_eq(launch, &picker.launch) || *id != row.id)
+        {
+            return;
+        }
+        let path = path.clone();
+        let source = source.clone();
+        let folders = self
+            .toggle_sftp_pin(origin, &source, &path)
+            .map_err(|error| format!("{error:#}"));
+        self.picker.as_mut().unwrap().sftp_folders = Some(folders);
+        self.refresh_open_commands();
+        let picker = self.picker.as_mut().unwrap();
+        if let Some(index) = picker
+            .commands
+            .rows
+            .iter()
+            .position(|row| matches!(&row.id, OpenSftpFolder(_, _, file) if *file == path))
+        {
+            picker.selected = index;
+        }
+        self.focus_picker_input(0, ctx);
+    }
+
+    pub(super) fn toggle_picker_profile_pin(
+        &mut self,
+        offered: Option<(&Arc<()>, &command_palette::CommandId, bool)>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some(picker) = &self.picker else { return };
+        let Some(row) = picker.commands.rows.get(picker.selected) else {
+            return;
+        };
+        let command_palette::CommandId::LaunchProfile(_, name, _) = &row.id else {
+            return;
+        };
+        let pinned = self.catalog.pinned_profiles.contains(name);
+        if self.profile_error.is_some()
+            || !row.enabled
+            || offered.is_some_and(|(launch, id, was_pinned)| {
+                !Arc::ptr_eq(launch, &picker.launch) || *id != row.id || pinned != was_pinned
+            })
+        {
+            return;
+        }
+        let status = match self
+            .store
+            .set_profile_pin_if_current(name, !pinned, &self.catalog)
+        {
+            Ok(catalog) => {
+                let name = w11term::diagnostic_text::approval_text_preview(name, 60);
+                self.catalog = catalog;
+                self.header.borrow_mut().take();
+                self.bind_folder_shares();
+                if pinned {
+                    format!("Removed {name} from New Tab favorites")
+                } else {
+                    format!("Pinned {name} to New Tab")
+                }
+            }
+            Err(_) => {
+                self.refresh_profiles();
+                "Could not update the New Tab pin. Check the profile and try again.".into()
+            }
+        };
+        if let Some(picker) = &mut self.picker {
+            picker.profile_action_status = Some(status);
+        }
+        self.refresh_open_commands();
+        self.focus_picker_input(0, ctx);
+    }
+
     pub(super) fn toggle_palette_pin(
         &mut self,
         launch: Option<&Arc<()>>,
         ctx: &ComponentContext<Self>,
     ) {
+        if launch.is_none()
+            && self.picker.as_ref().is_some_and(|picker| {
+                matches!(picker.mode, Mode::Commands(Search::SftpFolders(..)))
+            })
+        {
+            return self.pin_picker_path(None, ctx);
+        }
         let Some(picker) = self.picker.as_ref().filter(|picker| {
             picker.mode == Mode::Commands(command_palette::Search::Window)
                 && launch.is_none_or(|launch| Arc::ptr_eq(&picker.launch, launch))
@@ -1679,45 +2226,224 @@ impl TerminalApp {
     pub(super) fn choose_command(
         &mut self,
         id: command_palette::CommandId,
+        action: CommandAction,
         ctx: &ComponentContext<Self>,
     ) {
         let Some(picker) = &self.picker else { return };
-        if !picker.mode.has_commands()
+        if !picker.mode.supports_action(action)
+            || !picker.mode.has_commands()
             || !picker.commands.rows.iter().any(|r| r.id == id && r.enabled)
         {
             return;
         }
         // A profile, pane, selection, or remote connection can change while the palette is open.
         if matches!(picker.mode, Mode::Commands(search) if search.is_profiles()) {
+            // A route or key can change on disk without changing the row's name or address.
+            let previewed = match &id {
+                command_palette::CommandId::LaunchProfile(_, name, _)
+                    if action == CommandAction::Run
+                        && !matches!(picker.profile_details, ProfileDetails::Hidden) =>
+                {
+                    Some((name, self.catalog.source(name)))
+                }
+                _ => None,
+            };
             self.refresh_profiles();
+            if let Some((name, source)) = previewed
+                && source != self.catalog.source(name)
+            {
+                if let Some(picker) = &mut self.picker {
+                    picker.profile_details = ProfileDetails::Changed(name.clone());
+                }
+                self.refresh_open_commands();
+                self.focus_picker_input(0, ctx);
+                return;
+            }
+        } else if picker.mode == Mode::Commands(Search::RecentAddresses) {
+            self.reload_recent_addresses();
         }
         let Some(picker) = &self.picker else { return };
         if picker.uses_history_worker() {
             if let command_palette::CommandId::OpenWindowCommand(pane, link, _) = &id
-                && self
-                    .history_frame(*pane)
-                    .is_some_and(|frame| frame.has_command(*link))
+                && self.history_result_available(*pane, *link)
             {
-                self.run_palette_command(id, ctx);
+                self.run_palette_command(id, action, ctx);
             } else {
                 self.search_window_history(None, ctx);
             }
             return;
         }
         let commands = self.picker_command_rows(picker.mode, &picker.query);
+        if let CommandAction::FocusTabMatch(group) = action {
+            let command_palette::CommandId::FocusWindow(window) = id else {
+                return;
+            };
+            // A background tab can be renamed, moved, or replaced while the
+            // same window row remains highlighted. Never substitute a new hit.
+            if picker.commands.match_offer(picker.selected) == Some((&id, action))
+                && commands.window_matches.get(&window) == Some(&group)
+            {
+                self.close_picker(ctx);
+                self.request_window_tab(window, group, ctx);
+            } else {
+                self.refresh_open_commands();
+                self.focus_picker_input(0, ctx);
+            }
+            return;
+        }
+        if let CommandAction::FocusPaneMatch(pane) = action {
+            let command_palette::CommandId::FocusTab(window, group) = id else {
+                return;
+            };
+            // Recheck both the highlighted tab and the winning pane. A new
+            // folder report can change the match without changing the tab ID.
+            if picker.commands.split_offer(picker.selected) == Some((&id, pane))
+                && commands.preview_pane(&id) == Some(pane)
+            {
+                self.focus_matching_pane(window, group, pane, ctx);
+            } else {
+                self.refresh_open_commands();
+                self.focus_picker_input(0, ctx);
+            }
+            return;
+        }
         if let Some(row) = commands.rows.iter().find(|row| row.id == id && row.enabled) {
+            if matches!(
+                action,
+                CommandAction::CopyAlert | CommandAction::ToggleAlertRead
+            ) {
+                // A delayed button click must never act on the replacement at the same index.
+                if let command_palette::CommandId::FocusAlert(arrival, target) = id
+                    && picker
+                        .commands
+                        .rows
+                        .get(picker.selected)
+                        .is_some_and(|current| current.id == id)
+                {
+                    if action == CommandAction::CopyAlert {
+                        self.copy_alert_message(arrival, target);
+                    } else if self.inbox.toggle_arrival_unread(arrival, target) {
+                        self.refresh_open_commands();
+                    }
+                }
+                self.focus_picker_input(0, ctx);
+                return;
+            }
+            if let command_palette::CommandId::OpenSftpFolder(origin, source, path) = &row.id
+                && action != CommandAction::Run
+            {
+                if picker
+                    .commands
+                    .rows
+                    .get(picker.selected)
+                    .is_none_or(|selected| selected.id != id)
+                {
+                    return;
+                }
+                let result = match action {
+                    CommandAction::FolderShell(destination) => {
+                        self.open_sftp_picker_shell(*origin, source, path, destination, ctx)
+                    }
+                    CommandAction::CopySftpPath => {
+                        let valid = self.check_sftp_picker_path(*origin, source, path);
+                        if valid.is_ok() {
+                            if let Err(error) = w11term::clipboard::write(path) {
+                                self.window_error =
+                                    Some(format!("Could not copy the remote path. {error:#}"));
+                            }
+                            self.focus_picker_input(0, ctx);
+                        }
+                        valid
+                    }
+                    CommandAction::Browse | CommandAction::FollowLog => {
+                        return self.run_palette_command(id, action, ctx);
+                    }
+                    _ => return,
+                };
+                if let Err(error) = result
+                    && let Some(picker) = &mut self.picker
+                {
+                    picker.sftp_folders = Some(Err(format!("{error:#}")));
+                    self.refresh_open_commands();
+                    self.focus_picker_input(0, ctx);
+                }
+                return;
+            }
+            if action == CommandAction::MatchingProfiles {
+                self.browse_recent_profiles(id, ctx);
+                return;
+            }
+            if action == CommandAction::CopyProfileAddress {
+                if picker
+                    .commands
+                    .rows
+                    .get(picker.selected)
+                    .is_some_and(|r| r.id == id)
+                    && let Some(address) = row.profile_address(&self.catalog)
+                {
+                    self.write_ssh_address(address);
+                }
+                self.focus_picker_input(0, ctx);
+                return;
+            }
+            if action == CommandAction::Browse {
+                if let command_palette::CommandId::FocusWindow(window) = id {
+                    let preview = commands.window_matches.get(&window).copied();
+                    if preview != picker.commands.window_matches.get(&window).copied() {
+                        self.refresh_open_commands();
+                        self.focus_picker_input(0, ctx);
+                        return;
+                    }
+                    self.show_window_tabs(window, preview, ctx);
+                } else {
+                    let address = commands.draft_address(&id);
+                    if address != picker.commands.draft_address(&id) {
+                        self.refresh_open_commands();
+                        self.focus_picker_input(0, ctx);
+                        return;
+                    }
+                    let preview = commands.preview_pane(&id);
+                    self.show_open_panes(id, &row.label, preview, address, ctx);
+                }
+                return;
+            }
+            if action == CommandAction::EditProfile {
+                // Match the exact offered destination against the refreshed catalog
+                // before opening the editor, just as we do for a normal launch.
+                if let command_palette::CommandId::ReviewRecentAddress(destination, _) = id {
+                    self.close_picker(ctx);
+                    match quick_connect::Draft::default().profile_for(&destination) {
+                        Ok(profile) => self.open_profile_draft(profile, ctx),
+                        Err(error) => self.window_error = Some(format!("{error:#}")),
+                    }
+                } else if let command_palette::CommandId::LaunchProfile(_, name, address) = id {
+                    self.close_picker(ctx);
+                    if address.is_some() {
+                        self.edit_profile(name, ctx);
+                    } else {
+                        self.local_profile_action(local_profile::Action::Open(Some(name)), ctx);
+                    }
+                }
+                return;
+            }
             if picker.mode == Mode::Commands(command_palette::Search::Window) {
                 self.recent_palette_actions.record(row);
             }
-            self.run_palette_command(id, ctx);
+            self.run_palette_command(id, action, ctx);
         } else if let Some(picker) = &mut self.picker {
             picker.commands = commands;
             picker.move_by(0);
+            if matches!(
+                picker.mode,
+                Mode::Commands(Search::Profiles(_) | Search::RecentAddresses)
+            ) {
+                self.focus_picker_input(0, ctx);
+            }
         }
     }
 
-    pub(super) fn open_picker(&mut self, ctx: &ComponentContext<Self>) {
-        self.start_picker(Mode::Focus, ctx);
+    pub(super) fn open_picker(&mut self, query: &str, ctx: &ComponentContext<Self>) {
+        self.start_picker_from(Mode::Focus, None, None, query, ctx);
     }
 
     pub(super) fn open_roster_picker(&mut self, group: TabId, ctx: &ComponentContext<Self>) {
@@ -1767,7 +2493,7 @@ impl TerminalApp {
         if let Some(picker) = self.picker.as_ref().filter(|picker| {
             Arc::ptr_eq(&picker.launch, launch)
                 && picker.placement().is_none()
-                && picker.query.is_empty()
+                && (picker.query.is_empty() || picker.text.seeded)
                 && !picker.text.revealing
         }) {
             let _ = picker.input.request_focus();
@@ -1775,14 +2501,40 @@ impl TerminalApp {
     }
 
     pub(super) fn open_text_picker(&mut self, ctx: &ComponentContext<Self>) {
+        if self.picker.is_some()
+            || self.request_copy_mode_find(keyboard_copy::FindTarget::AllPanes, ctx)
+        {
+            return;
+        }
+        self.show_text_picker(self.find_selection(), ctx);
+    }
+
+    pub(super) fn show_text_picker(
+        &mut self,
+        selection: Option<w11term::interaction::FindSelection>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.picker.is_some() {
+            return;
+        }
         if matches!(self.tabs.active().map(|t| &t.page), Some(Page::Terminal(live)) if live.device_busy || live.session.prompts.current().is_some())
         {
-            if self.picker.is_none() {
-                self.keyboard.set_picker(None);
-            }
+            self.keyboard.set_picker(None);
             return;
         }
         self.start_picker(Mode::Text, ctx);
+        if let Some(picker) = &mut self.picker
+            && let Some(Page::Terminal(live)) = self.tabs.active().map(|tab| &tab.page)
+            && live.find_available()
+            && let Some(query) = picker.text.inherit_open_find(&live.find)
+        {
+            self.edit_text_query(query, ctx);
+            // A menu can return focus to its owner after the picker mounts.
+            // Retry only while the initial text has not been edited.
+            self.picker.as_mut().unwrap().text.seeded = true;
+        } else if let Some(selection) = selection {
+            self.seed_text_picker_from_selection(selection, ctx);
+        }
     }
 
     pub(super) fn open_move_picker(&mut self, ctx: &ComponentContext<Self>) {
@@ -1802,13 +2554,24 @@ impl TerminalApp {
     }
 
     fn start_picker(&mut self, mode: Mode, ctx: &ComponentContext<Self>) {
-        self.start_picker_from(mode, None, ctx);
+        self.start_picker_from(mode, None, None, "", ctx);
+    }
+
+    pub(super) fn browse_quick_connect_panes(
+        &mut self,
+        address: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let scope = open_panes::Scope::quick_connect(address);
+        self.start_picker_from(Mode::Focus, None, Some(scope), "", ctx);
     }
 
     fn start_picker_from(
         &mut self,
         mode: Mode,
         previous: Option<WindowHistoryReturn>,
+        open_panes: Option<open_panes::Scope>,
+        pane_query: &str,
         ctx: &ComponentContext<Self>,
     ) {
         self.close_copy_mode();
@@ -1847,7 +2610,8 @@ impl TerminalApp {
         } else if mode == Mode::Text {
             (vec![], CommandResults::default())
         } else {
-            (self.picker_choices(mode, ""), CommandResults::default())
+            let matches = self.filtered_pane_choices(mode, pane_query, open_panes.as_ref());
+            (matches, CommandResults::default())
         };
         let active = self.tabs.active().and_then(AppTab::pane_id);
         let selected_tab = (mode == Mode::Commands(command_palette::Search::Tabs))
@@ -1859,6 +2623,7 @@ impl TerminalApp {
                 })
             });
         let selected = selected_tab
+            .or_else(|| commands.rows.iter().position(|row| matches!(row.id, command_palette::CommandId::PlaceTab(choice) if choice.from == choice.to)))
             .or_else(|| matches.iter().position(|row| Some(row.pane) == active))
             .unwrap_or(0);
         let launch = Arc::new(());
@@ -1881,12 +2646,20 @@ impl TerminalApp {
             launch,
             input: ElementRef::new(),
             default_side: ElementRef::new(),
-            query: String::new(),
+            query: pane_query.to_owned(),
             matches,
+            open_panes,
+            open_tabs: None,
+            profile_login: None,
+            recent_return: None,
+            reviewed_drafts: Vec::new(),
+            recent_addresses: Ok(Vec::new()),
             commands,
             palette_pin: std::cell::OnceCell::new(),
             palette_search_help: false,
-            bookmarks: None,
+            profile_details: ProfileDetails::Hidden,
+            profile_action_status: None,
+            bookmarks: bookmarks::State::default(),
             sftp_folders: None,
             saved_sftp_searches: None,
             saved_manuals: None,
@@ -1900,6 +2673,7 @@ impl TerminalApp {
             fuzzy_search: false,
             running_output: None,
             running_interrupt: Default::default(),
+            _scope_timer: None,
             _running_timer: running_timer,
         });
         if let Some(previous) = previous {
@@ -1911,8 +2685,23 @@ impl TerminalApp {
         self.sync_picker_preview(ctx);
         self.keyboard.set_picker(Some(match mode {
             Mode::Commands(command_palette::Search::Window) => PickerStage::Palette,
-            Mode::Focus | Mode::Destination { .. } | Mode::HostRoster(_) => PickerStage::PaneSearch,
-            Mode::Commands(command_palette::Search::ClosedTabs) => PickerStage::ClosedTabs,
+            Mode::Commands(Search::Bookmarks(_)) => PickerStage::Bookmarks,
+            Mode::Commands(Search::SftpFolders(_, SftpFolderScope::RecentFiles)) => {
+                PickerStage::RecentSftpFiles
+            }
+            Mode::Commands(Search::SftpFolders(_, SftpFolderScope::RecentLogs)) => {
+                PickerStage::RecentSftpLogs
+            }
+            Mode::Commands(Search::SftpFolders(
+                _,
+                SftpFolderScope::Bookmarks | SftpFolderScope::Visited,
+            )) => PickerStage::SftpFolders,
+            Mode::Focus => PickerStage::PaneSearch,
+            Mode::Destination { .. } | Mode::HostRoster(_) => PickerStage::PaneDestination,
+            Mode::Commands(Search::ClosedTabs | Search::ClosedPanes) => PickerStage::ClosedHistory,
+            Mode::Commands(Search::Profiles(_) | Search::RecentAddresses) => PickerStage::Profiles,
+            Mode::Commands(Search::Windows | Search::Tabs) => PickerStage::WindowsOrTabs,
+            Mode::Commands(Search::Alerts) => PickerStage::Alerts,
             Mode::Commands(command_palette::Search::CommandHistory) => PickerStage::CommandHistory,
             Mode::Commands(command_palette::Search::RunningCommands) => {
                 PickerStage::RunningCommands
@@ -1922,7 +2711,8 @@ impl TerminalApp {
             }
             _ if mode.supports_search_syntax() => PickerStage::SearchSyntax,
             Mode::Commands(_) => PickerStage::Commands,
-            _ => PickerStage::Search,
+            Mode::Text => PickerStage::TextSearch,
+            Mode::Placement { .. } => PickerStage::Placement,
         }));
         self.focus_picker_input(0, ctx);
     }
@@ -1950,27 +2740,33 @@ impl TerminalApp {
 
     pub(super) fn filter_picker(&mut self, query: String, ctx: &ComponentContext<Self>) {
         let Some(picker) = &self.picker else { return };
-        if picker.placement().is_some() || picker.query == query || picker.mode == Mode::Text {
+        if picker.editing_bookmark()
+            || picker.placement().is_some()
+            || picker.query == query
+            || picker.mode == Mode::Text
+        {
             return;
         }
-        if picker.mode == Mode::Commands(command_palette::Search::CommandHistory)
-            && picker.window_history.options.include_output
-        {
+        if picker.mode == Mode::Commands(command_palette::Search::CommandHistory) {
             self.picker.as_mut().unwrap().query = query;
             self.search_window_history(None, ctx);
             return;
         }
+        let timer = self.watch_picker_scope(picker.mode, &query, ctx);
         if picker.mode.has_commands() {
             let rows = self.picker_command_rows(picker.mode, &query);
             let picker = self.picker.as_mut().unwrap();
+            picker._scope_timer = timer;
             picker.commands = rows;
             picker.query = query;
+            picker.profile_action_status = None;
             picker.selected = 0;
             self.refresh_running_command_output(false);
             return;
         }
-        let matches = self.picker_choices(picker.mode, &query);
+        let matches = self.filtered_pane_choices(picker.mode, &query, picker.open_panes.as_ref());
         if let Some(picker) = &mut self.picker {
+            picker._scope_timer = timer;
             picker.query = query;
             picker.matches = matches;
             picker.selected = 0;
@@ -2015,11 +2811,14 @@ impl TerminalApp {
         });
         if selected
             .as_ref()
-            .map(|(pane, source)| (*pane, source.font_size))
-            == picker
-                .preview
-                .as_ref()
-                .map(|preview| (preview.pane, preview.source.font_size))
+            .map(|(pane, source)| (*pane, source.font_size, source.blocked))
+            == picker.preview.as_ref().map(|preview| {
+                (
+                    preview.pane,
+                    preview.source.font_size,
+                    preview.source.blocked,
+                )
+            })
         {
             return;
         }
@@ -2051,11 +2850,33 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn accept_picker(&mut self, ctx: &ComponentContext<Self>) {
+    pub(super) fn accept_tab_match(&mut self, ctx: &ComponentContext<Self>) {
+        let Some(picker) = &self.picker else { return };
+        if !matches!(picker.mode, Mode::Commands(Search::Tabs | Search::Windows)) {
+            return;
+        }
+        let action = picker
+            .commands
+            .match_offer(picker.selected)
+            .map_or(CommandAction::Run, |(_, action)| action);
+        self.accept_picker(action, ctx);
+    }
+
+    pub(super) fn accept_picker(&mut self, action: CommandAction, ctx: &ComponentContext<Self>) {
+        if self.picker.as_ref().is_some_and(Picker::editing_bookmark) {
+            return;
+        }
+        if self
+            .picker
+            .as_ref()
+            .is_none_or(|p| !p.mode.supports_action(action))
+        {
+            return;
+        }
         if let Some(picker) = &self.picker
             && picker.mode == Mode::Text
         {
-            if let Some(action) = picker.text_choice(picker.selected) {
+            if let Some(action) = picker.text_choice() {
                 self.pane_text_action(action, ctx);
             }
             return;
@@ -2064,7 +2885,7 @@ impl TerminalApp {
             && picker.mode.has_commands()
         {
             if let Some(row) = picker.commands.rows.get(picker.selected) {
-                self.choose_command(row.id.clone(), ctx);
+                self.choose_command(row.id.clone(), action, ctx);
             }
             return;
         }
@@ -2078,14 +2899,104 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn choose_closed_tab_window(&mut self, group: TabId, ctx: &ComponentContext<Self>) {
-        if self.picker.as_ref().and_then(Picker::selected_closed_tab) == Some(group) {
-            self.close_picker(ctx);
-            self.reopen_closed_tab_in_window(group, ctx);
+    pub(super) fn reopen_separately(&mut self, item: ClosedItem, ctx: &ComponentContext<Self>) {
+        if self.picker.as_ref().and_then(Picker::selected_closed_item) != Some(item) {
+            return;
+        }
+        self.close_picker(ctx);
+        match item {
+            ClosedItem::Tab(group) => self.reopen_closed_tab_in_window(group, ctx),
+            ClosedItem::Pane(id) => self.reopen_closed_pane(id, true, ctx),
         }
     }
 
+    pub(super) fn forget_closed_item(&mut self, item: ClosedItem, ctx: &ComponentContext<Self>) {
+        // A click can arrive after the selection changed or a window launch started.
+        if self.picker.as_ref().and_then(Picker::selected_closed_item) != Some(item) {
+            return;
+        }
+        match item {
+            ClosedItem::Tab(group) => self
+                .closed_tabs
+                .retain(|tab| tab.group != group || tab.is_opening()),
+            ClosedItem::Pane(id) => self.closed_panes.retain(|pane| pane.id != id),
+        }
+        self.header.borrow_mut().take();
+        self.refresh_open_commands();
+        self.focus_picker_input(0, ctx);
+    }
+
+    pub(super) fn copy_tab_address(
+        &mut self,
+        offered: Option<command_palette::TabAddress>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let selection = |picker: &Picker| {
+            if picker.mode != Mode::Commands(Search::Tabs) {
+                return None;
+            }
+            picker.commands.tab_address(picker.selected)
+        };
+        let Some(target) = self.picker.as_ref().and_then(selection) else {
+            return;
+        };
+        if self.clipboard.is_open() || offered.as_ref().is_some_and(|old| old != &target) {
+            return;
+        }
+        // A fresh folder report can move the match to another split in
+        // the same tab. A draft can also change in another window.
+        self.refresh_open_commands();
+        if self.picker.as_ref().and_then(selection).as_ref() == Some(&target) {
+            self.write_ssh_address(&target.address);
+        }
+        self.focus_picker_input(0, ctx);
+    }
+
+    pub(super) fn copy_picker_address(
+        &mut self,
+        offered: Option<(u64, String)>,
+        ctx: &ComponentContext<Self>,
+    ) {
+        let Some((pane, address)) = self.picker.as_ref().and_then(Picker::selected_address) else {
+            return;
+        };
+        if self.clipboard.is_open()
+            || offered.is_some_and(|(id, text)| id != pane || text != address)
+        {
+            return;
+        }
+        // Refresh against the live filter. If a result disappeared the same
+        // list index can now identify an entirely different SSH destination.
+        let address = address.to_owned();
+        if matches!(
+            self.picker.as_ref().map(|p| p.mode),
+            Some(Mode::HostRoster(_))
+        ) {
+            self.refresh_roster_picker(ctx);
+        } else {
+            self.refresh_window_pane_search(ctx);
+        }
+        if self.picker.as_ref().and_then(Picker::selected_address) == Some((pane, address.as_str()))
+        {
+            self.write_ssh_address(&address);
+        }
+        self.focus_picker_input(0, ctx);
+    }
+
     pub(super) fn choose_picker_pane(&mut self, pane: u64, ctx: &ComponentContext<Self>) {
+        // Background panes can reconnect or change folders while the picker is open.
+        if self.picker.as_ref().is_some_and(|picker| {
+            picker.open_panes.is_some()
+                || Here::parse(picker.mode, &picker.query).0.active()
+                || PaneQuery::uses_alerts(picker.mode, &picker.query)
+                || PaneQuery::uses_activity(picker.mode, &picker.query)
+                || picker
+                    .matches
+                    .iter()
+                    .any(|row| row.pane == pane && row.directory.is_some())
+        }) {
+            self.refresh_window_pane_search(ctx);
+        }
         if let Some(Mode::HostRoster(group)) = self.picker.as_ref().map(|picker| picker.mode)
             && !self
                 .roster_picker_hosts(group)
@@ -2131,19 +3042,41 @@ impl TerminalApp {
             }
             picker.selected = index;
             picker.mode = Mode::Placement { source, target };
+            picker._scope_timer = None;
             picker.preview = None;
             self.keyboard.set_picker_placement();
             self.focus_picker_input(0, ctx);
             return;
         }
-        if let PlacementTarget::Sibling(PaneDestination { window, .. }) = target {
-            self.close_picker(ctx);
-            self.request_window_result(window, SearchTarget::Pane(pane));
-            return;
+        match target {
+            PlacementTarget::Sibling(PaneDestination { window, group, .. }) => {
+                self.focus_matching_pane(window, group, pane, ctx);
+            }
+            PlacementTarget::Local(id) => self.focus_picker_leaf(id, ctx),
         }
-        let PlacementTarget::Local(id) = target else {
-            return;
-        };
+    }
+
+    fn focus_matching_pane(
+        &mut self,
+        window: u64,
+        group: TabId,
+        pane: u64,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if window != self.registry.window_id() {
+            self.close_picker(ctx);
+            self.request_window_result(window, SearchTarget::Pane { group, pane });
+        } else if let Some(id) = self.tab_for_pane(pane)
+            && self.tabs.group_id(id) == Some(group)
+        {
+            self.focus_picker_leaf(id, ctx);
+        } else {
+            self.refresh_open_commands();
+            self.focus_picker_input(0, ctx);
+        }
+    }
+
+    fn focus_picker_leaf(&mut self, id: TabId, ctx: &ComponentContext<Self>) {
         self.tabs.select(id);
         if matches!(self.tabs.get(id), Some(AppTab { page: Page::Terminal(live), .. }) if live.find.open)
         {
@@ -2188,9 +3121,37 @@ impl TerminalApp {
         self.close_picker(ctx);
     }
 
+    pub(super) fn cancel_picker(&mut self, ctx: &ComponentContext<Self>) {
+        if self.picker.is_none() {
+            return;
+        }
+        if self.cancel_running_interrupt_review() {
+            self.focus_picker_input(0, ctx);
+        } else if !self.close_text_context(ctx)
+            && !self.return_from_match_list(ctx)
+            && !self.return_from_pane_search(ctx)
+            && !self.return_from_tab_search(ctx)
+            && !self.return_from_recent_profiles(ctx)
+        {
+            self.close_picker(ctx);
+            // Restore the address field only after an explicit dismissal.
+            // Accepting a result can hand keyboard input to another window.
+            if self.picker.is_none()
+                && let Some(tab) = self.tabs.active_id()
+                && let Some(Page::QuickConnect(draft)) = self.tabs.get_mut(tab).map(|t| &mut t.page)
+            {
+                draft.activate(tab, ctx);
+            }
+        }
+    }
+
     pub(super) fn close_picker(&mut self, ctx: &ComponentContext<Self>) {
         // Once Enter commits a reveal, its acknowledgement owns the next focus change.
-        if self.picker.as_ref().is_some_and(|p| !p.text.revealing) {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| !p.text.revealing && !p.bookmarks.revealing)
+        {
             // Searching and moving the highlight never changed the active tab or pane.
             self.activate(ctx);
         }
@@ -2222,9 +3183,13 @@ mod tests {
         let snapshot = Snapshot::capture(&terminal, None, 2, 0, String::new(), 0);
         assert_eq!(preview_summary(&snapshot), "");
     }
-    fn row(pane: u64, title: &str, label: &str, destination: &str) -> Choice {
+    pub(super) fn row(pane: u64, title: &str, label: &str, destination: &str) -> Choice {
         Choice {
             read_only: false,
+            unread: 0,
+            watches: PaneWatches::default(),
+            activity: None,
+            connection: None,
             pane,
             group: pane,
             pane_name: None,
@@ -2232,13 +3197,296 @@ mod tests {
             title: title.into(),
             label: label.into(),
             profile: Some(label.into()),
+            ssh: destination.contains('@'),
             destination: destination.into(),
+            copyable_ssh: false,
+            directory: None,
             tab_number: 1,
             pane_number: 1,
             window: None,
             window_name: None,
         }
     }
+    #[test]
+    fn profile_pane_identity_ignores_titles_and_requires_the_original_ssh_endpoint() {
+        let mut pane = row(3, "Fleet", "Fleet !dev | prod", "ops@host:22");
+        assert_eq!(
+            pane.profile_key(),
+            Some(("Fleet !dev | prod", Some("ops@host:22")))
+        );
+        pane.title = "Different name".into();
+        pane.window = Some(23);
+        assert_ne!(pane.profile_key(), Some(("Fleet", Some("ops@host:22"))));
+        assert_ne!(
+            pane.profile_key(),
+            Some(("Fleet !dev | prod", Some("ops@host:2222")))
+        );
+        pane.ssh = false;
+        assert_eq!(pane.profile_key(), Some(("Fleet !dev | prod", None)));
+        pane.profile = None;
+        assert_eq!(pane.profile_key(), None);
+    }
+
+    #[test]
+    fn current_ssh_login_is_an_explicit_leading_pane_search_scope() {
+        let scope = |mode, query| {
+            let (scope, terms) = Here::parse(mode, query);
+            scope.login.then_some(terms)
+        };
+        assert_eq!(scope(Mode::Focus, "  SSH:Here "), Some(""));
+        assert_eq!(
+            scope(Mode::Commands(Search::Tabs), " SSH:HERE Window 2 /srv"),
+            Some("Window 2 /srv")
+        );
+        assert_eq!(scope(Mode::Commands(Search::Windows), "ssh:here"), None);
+        assert_eq!(
+            scope(
+                Mode::Destination { source: 7 },
+                "ssh:here  Window 2 ^db !log"
+            ),
+            Some("Window 2 ^db !log")
+        );
+        for literal in ["db ssh:here", "'ssh:here", "ssh:hereafter", "ssh:here:22"] {
+            assert_eq!(scope(Mode::Focus, literal), None);
+        }
+        assert_eq!(scope(Mode::HostRoster(1), "ssh:here"), None);
+        assert_eq!(scope(Mode::Text, "ssh:here"), None);
+    }
+
+    #[test]
+    fn ssh_filters_match_only_actual_ssh_phases_and_keep_failure_text_out_of_results() {
+        use w11term::events::SshConnectionPhase::*;
+        let mut rows = vec![row(1, "ssh:offline", "SSH disconnected", "PowerShell")];
+        for phase in [
+            Queued,
+            Connecting,
+            Reconnecting { attempt: Some(2) },
+            Connected,
+            Disconnected,
+            Stopped,
+            Failed("private failure detail".into()),
+        ] {
+            let mut choice = row(rows.len() as u64 + 1, "Build", "west", "ops@dev");
+            choice.connection = Some(ssh_status::Status::new(phase, None));
+            choice.tab_number = 2;
+            rows.push(choice);
+        }
+        rows[7].watches.command = true;
+        let ids = |text| {
+            Picker::filter(rows.clone(), &PaneQuery::new(Mode::Focus, text).unwrap())
+                .iter()
+                .map(|row| row.pane)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("ssh:all"), [2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(ids("ssh:pending"), [2, 3, 4]);
+        assert_eq!(ids("ssh:queued"), [2]);
+        assert_eq!(ids("ssh:connecting"), [3]);
+        assert_eq!(ids(" SSH:RECONNECTING Tab 2 west"), [4]);
+        assert_eq!(ids("ssh:connected"), [5]);
+        assert_eq!(ids("ssh:offline"), [6, 7, 8]);
+        assert_eq!(ids("ssh:disconnected"), [6]);
+        assert_eq!(ids("ssh:stopped"), [7]);
+        assert_eq!(ids("is:watched ssh:failed"), [8]);
+        assert_eq!(ids("ssh:offline failed"), [8]);
+        assert_eq!(ids("'ssh:offline"), [1]);
+        assert!(ids("ssh:offline private").is_empty());
+        assert!(ids("has:status").is_empty());
+        assert!(rows[7].caption().contains("SSH failed"));
+        assert!(!rows[7].caption().contains("private"));
+        assert!(PaneQuery::uses_activity(
+            Mode::Destination { source: 1 },
+            "ssh:all"
+        ));
+        assert!(!PaneQuery::uses_activity(Mode::Focus, "ssh:offline-host"));
+        assert!(!PaneQuery::uses_activity(
+            Mode::HostRoster(1),
+            "ssh:offline"
+        ));
+        assert!(!PaneQuery::uses_activity(Mode::Text, "ssh:all"));
+    }
+
+    #[test]
+    fn ssh_prompt_search_only_exposes_the_kind_and_keeps_the_transport_phase() {
+        use w11term::{
+            events::SshConnectionPhase,
+            prompts::{AuthenticationEndpoint, Challenge, Prompt, Question},
+        };
+        let mut rows = vec![row(1, "ssh:prompt", "SSH sign-in required", "PowerShell")];
+        for (question, label) in [
+            (
+                Question::HostKey {
+                    host: "private hostname".into(),
+                    port: 22,
+                    host_key_alias: None,
+                    algorithm: "private algorithm".into(),
+                    fingerprint: "private fingerprint".into(),
+                },
+                "SSH host key required",
+            ),
+            (
+                Question::authentication(
+                    AuthenticationEndpoint::new("private", 22, "private", false),
+                    "private instruction".into(),
+                    vec![Challenge {
+                        label: "private challenge".into(),
+                        echo: false,
+                    }],
+                ),
+                "SSH sign-in required",
+            ),
+            (
+                Question::IdentityPassphrase {
+                    identity: "private path".into(),
+                    retry: true,
+                },
+                "SSH key passphrase required",
+            ),
+        ] {
+            let mut entry = row(rows.len() as u64 + 1, "Fleet", "east", "admin@edge");
+            entry.connection = Some(ssh_status::Status::new(
+                SshConnectionPhase::Reconnecting { attempt: Some(2) },
+                Some(&Prompt { id: 9, question }),
+            ));
+            assert!(entry.caption().contains(label));
+            assert!(!entry.caption().contains("private"));
+            rows.push(entry);
+        }
+        let mut plain = row(5, "SSH host key required", "west", "ops@host");
+        plain.connection = Some(ssh_status::Status::new(
+            SshConnectionPhase::Connecting,
+            None,
+        ));
+        rows.push(plain);
+        let ids = |text| {
+            Picker::filter(rows.clone(), &PaneQuery::new(Mode::Focus, text).unwrap())
+                .iter()
+                .map(|row| row.pane)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("SSH:PROMPT"), [2, 3, 4]);
+        assert_eq!(ids("ssh:prompt passphrase"), [4]);
+        assert_eq!(ids("ssh:pending"), [2, 3, 4, 5]);
+        assert_eq!(ids("ssh:reconnecting"), [2, 3, 4]);
+        assert!(ids("ssh:prompt private").is_empty());
+        assert!(ids("is:waiting").is_empty());
+    }
+
+    #[test]
+    fn program_filters_use_live_state_and_preserve_search_scopes() {
+        use taskbar::ActivityKind::*;
+        let plain = row(1, "is:waiting Needs approval", "test", "admin@ops");
+        let mut choices = vec![plain];
+        for (kind, label) in [
+            (Waiting, "Needs approval"),
+            (Working, "31%"),
+            (Paused, "Paused 68%"),
+            (Error, "Error 42%"),
+            (Done, "Done"),
+        ] {
+            let mut pane = row(choices.len() as u64 + 1, "Build", "west", "ops@dev");
+            pane.tab_number = 2;
+            pane.activity = Some(taskbar::Activity {
+                kind,
+                label: label.into(),
+            });
+            choices.push(pane);
+        }
+        choices[1].watches.matching_line = true;
+        let ids = |text| {
+            Picker::filter(choices.clone(), &PaneQuery::new(Mode::Focus, text).unwrap())
+                .iter()
+                .map(|row| row.pane)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("has:status"), [2, 3, 4, 5, 6]);
+        assert_eq!(ids(" IS:WAITING Tab 2 west approval"), [2]);
+        assert_eq!(ids("is:watched is:waiting"), [2]);
+        assert_eq!(ids("has:status 31%"), [3]);
+        assert_eq!(ids("is:working"), [3]);
+        assert_eq!(ids("is:paused"), [4]);
+        assert_eq!(ids("is:error"), [5]);
+        assert_eq!(ids("is:done"), [6]);
+        assert_eq!(ids("'is:waiting"), [1]);
+        assert!(choices[1].caption().contains("Needs approval"));
+        assert!(PaneQuery::uses_activity(
+            Mode::Destination { source: 5 },
+            "ssh:here is:watched is:working"
+        ));
+        assert!(!PaneQuery::uses_activity(Mode::Focus, "is:waiting-room"));
+        assert!(!PaneQuery::uses_activity(Mode::HostRoster(1), "has:status"));
+        assert!(!PaneQuery::uses_activity(Mode::Text, "is:error"));
+    }
+
+    #[test]
+    fn unread_filter_uses_source_counts_and_combines_with_watches_and_status() {
+        let plain = row(1, "is:unread", "Logs", "root@ops");
+        let mut watched = row(2, "Build", "prod", "root@ops");
+        watched.watches.command = true;
+        watched.unread = 2;
+        watched.pane_number = 2;
+        let mut local = row(3, "Windows PowerShell", "local", "powershell");
+        local.unread = 1;
+        assert!(watched.caption().contains("2 unread alerts"));
+        assert!(local.caption().contains("1 unread alert  ·"));
+        for mode in [Mode::Focus, Mode::Destination { source: 4 }] {
+            let search = |q| {
+                Picker::filter(
+                    vec![plain.clone(), watched.clone(), local.clone()],
+                    &PaneQuery::new(mode, q).unwrap(),
+                )
+                .into_iter()
+                .map(|c| c.pane)
+                .collect::<Vec<_>>()
+            };
+            assert_eq!(search(" IS:UNREAD  "), [2, 3]);
+            assert_eq!(search("is:unread Pane 2 prod"), [2]);
+            assert_eq!(search("is:unread is:watched"), [2]);
+            assert_eq!(search("is:watched is:unread command"), [2]);
+            assert_eq!(search("'is:unread"), [1]);
+            assert!(search("is:unread is:working").is_empty());
+            assert!(PaneQuery::uses_activity(
+                mode,
+                "ssh:here is:unread ssh:connected"
+            ));
+            assert!(!PaneQuery::uses_alerts(mode, "is:unread-count"));
+        }
+        assert!(!PaneQuery::uses_alerts(Mode::HostRoster(1), "is:unread"));
+    }
+
+    #[test]
+    fn watched_pane_filter_uses_real_watches_and_keeps_position_and_profile_terms() {
+        let plain = row(1, "is:watched", "test", "admin@ops");
+        let mut ssh = row(2, "Logs", "west", "root@ops");
+        ssh.tab_number = 2;
+        ssh.watches = PaneWatches {
+            output: Some(OutputTrigger::QuietSeconds(60)),
+            command: true,
+            matching_line: true,
+        };
+        let mut local = row(3, "Windows PowerShell", "local", "powershell");
+        local.watches.output = Some(OutputTrigger::NextOutput);
+        let ids = |query| {
+            Picker::filter(
+                vec![plain.clone(), ssh.clone(), local.clone()],
+                &PaneQuery::new(Mode::Focus, query).unwrap(),
+            )
+            .iter()
+            .map(|choice| choice.pane)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(" IS:WATCHED  "), [2, 3]);
+        assert_eq!(ids("is:watched Tab 2 west"), [2]);
+        assert_eq!(ids("is:watched quiet"), [2]);
+        assert_eq!(ids("is:watched output"), [3]);
+        assert_eq!(ids("'is:watched"), [1]);
+        assert!(!PaneQuery::uses_alerts(Mode::HostRoster(1), "is:watched"));
+        assert!(!PaneQuery::uses_alerts(Mode::Focus, "is:watched-more"));
+        for label in ["Matching line", "Command finish", "Quiet 1m"] {
+            assert!(ssh.caption().contains(label));
+        }
+    }
+
     #[test]
     fn search_matches_titles_profiles_and_destinations_with_exact_matches_first() {
         let choices = || {
@@ -2258,6 +3506,29 @@ mod tests {
         assert_eq!(ids(" üIlD "), [2]);
         assert_eq!(ids("PILOT@game"), [2, 3]);
         assert!(ids("missing").is_empty());
+    }
+
+    #[test]
+    fn folder_search_respects_the_pane_and_only_explains_folder_matches() {
+        let find = |mode, text| {
+            let mut ssh = row(3, "Logs", "Production", "ops@conclav.io:22");
+            ssh.directory = Some("/srv/Pilot's Work".into());
+            let mut local = row(5, "Shell", "Windows", "PowerShell");
+            local.directory = Some(r"C:\src\w11term".into());
+            Picker::filter(vec![ssh, local], &PaneQuery::new(mode, text).unwrap())
+        };
+        let ssh = find(Mode::Focus, r"prdctn ^/srv/ Pilot's\ Work$");
+        assert_eq!(ssh.len(), 1);
+        assert_eq!(ssh[0].pane, 3);
+        assert!(ssh[0].caption().contains("/srv/Pilot's Work"));
+        let local = find(Mode::Destination { source: 9 }, r"^C:\src\w11term$");
+        assert_eq!(local.len(), 1);
+        assert_eq!(local[0].pane, 5);
+        assert!(local[0].caption().contains(r"C:\src\w11term"));
+        assert!(find(Mode::Focus, "windows /srv/").is_empty());
+        assert!(find(Mode::Focus, "logs !/srv").is_empty());
+        assert!(find(Mode::Focus, "pltwrk").is_empty());
+        assert!(!find(Mode::Focus, "logs")[0].caption().contains("/srv"));
     }
 
     #[test]
@@ -2293,14 +3564,43 @@ mod tests {
             [2]
         );
         let search = PaneQuery::new(Mode::Destination { source: 1 }, "Window 2").unwrap();
-        assert_eq!(search.window, Some(2));
+        assert_eq!(search.positions.window, Some(2));
         assert_eq!(ids("bldout :6792$ !logs", Mode::HostRoster(3)), [2]);
         assert!(
             PaneQuery::new(Mode::HostRoster(3), "Window 2")
                 .unwrap()
+                .positions
                 .window
                 .is_none()
         );
+    }
+
+    #[test]
+    fn tab_and_pane_positions_filter_the_original_layout_before_ranking() {
+        let choices = [(1, 1), (1, 10), (10, 1), (10, 10)]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (tab, pane))| {
+                let mut choice = row(40 + index as u64, "Tab 1 Pane 1", "build", "ops@host:22");
+                choice.tab_number = tab;
+                choice.pane_number = pane;
+                choice
+            })
+            .collect::<Vec<_>>();
+        for mode in [Mode::Focus, Mode::Destination { source: 22 }] {
+            let ids = |text| {
+                Picker::filter(choices.clone(), &PaneQuery::new(mode, text).unwrap())
+                    .into_iter()
+                    .map(|row| row.pane)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(ids("Tab 1 Pane 1"), [40]);
+            assert_eq!(ids("pane 10"), [41, 43]);
+            assert_eq!(ids("tab 10 ops@host:22 pane 1"), [42]);
+            assert!(ids("tab 2").is_empty());
+            assert_eq!(ids(r"^tab\ 1\ pane\ 1$"), [40, 41, 42, 43]);
+            assert!(PaneQuery::new(mode, "pane 1 pane 2").is_none());
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@ use super::{GroupAction, Pair, inspect, *};
 use crate::app::health::{
     group_saved::{Loaded, State, journal_fields, journal_pane, journal_window},
     journal_services::{ViewState as ServiceView, Window},
-    log_comparison::JournalOrigin,
+    log_comparison::Origin,
     saved::ViewState,
     saved_logs::{JournalEdit, JournalSourceKind},
 };
@@ -296,8 +296,8 @@ impl TerminalApp {
         if let Some(history) = self.watch_journal_history_mut(visit) {
             history.journal_services.cancel_pending();
         }
-        self.compare_saved_health_journals(
-            JournalOrigin::WatchRounds,
+        self.compare_logs_from_saved_view(
+            Origin::WatchRounds,
             targets,
             sources,
             Some(watches),

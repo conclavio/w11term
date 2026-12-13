@@ -147,6 +147,12 @@ pub trait TerminalConfiguration: Downcast + std::fmt::Debug + Send + Sync {
         3500
     }
 
+    /// Maximum retained decoded sixel bytes and images for a new terminal.
+    /// Screen history and snapshots share this budget across transport resets.
+    fn sixel_retained_image_limits(&self) -> (usize, usize) {
+        (128 * 1024 * 1024, 4096)
+    }
+
     /// Return true if the embedding application wants to use CSI-u encoding
     /// for keys that would otherwise be ambiguous.
     /// <http://www.leonerd.org.uk/hacks/fixterms/>

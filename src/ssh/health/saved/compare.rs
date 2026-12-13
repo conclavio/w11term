@@ -76,7 +76,7 @@ pub(super) fn build(before: &Snapshot, after: &Snapshot) -> Result<Document> {
         cpu(&before.cpu, &after.cpu),
         memory(&before.memory, &after.memory),
         pressure(&before.pressure, &after.pressure),
-        mounts(&before.mounts, &after.mounts),
+        mounts(before, after),
         disks(before.block_io.as_ref(), after.block_io.as_ref()),
         network(before.network.as_ref(), after.network.as_ref()),
         processes(&before.processes, &after.processes),
@@ -352,13 +352,23 @@ fn name_key<'a>(text: &'a str, bytes: &'a Option<String>) -> (bool, &'a str) {
     bytes.as_deref().map_or((false, text), |raw| (true, raw))
 }
 
-fn mounts(before: &[Mount], after: &[Mount]) -> Section {
+fn mounts(before_sample: &Snapshot, after_sample: &Snapshot) -> Section {
+    let samples = [before_sample, after_sample];
+    let mount_warnings = samples.map(|sample| filesystem_warning(sample.mount_coverage));
+    let capacity_warnings = samples.map(|sample| filesystem_warning(sample.capacity_coverage));
+    let mut summary = sides(
+        Some(before_sample.mount_summary()),
+        Some(after_sample.mount_summary()),
+        |text| text,
+    );
+    summary.changed = mount_warnings[0] != mount_warnings[1]
+        || capacity_warnings[0] != capacity_warnings[1]
+        || (mount_warnings == [None, None]
+            && before_sample.mounts.len() != after_sample.mounts.len());
     section(
         "Mounts",
-        sides(Some(before.len()), Some(after.len()), |count| {
-            format!("{count} mountpoints")
-        }),
-        pairs(before, after, |mount| {
+        summary,
+        pairs(&before_sample.mounts, &after_sample.mounts, |mount| {
             (
                 name_key(&mount.path, &mount.path_bytes_base64),
                 mount.filesystem.as_str(),
@@ -377,10 +387,28 @@ fn mounts(before: &[Mount], after: &[Mount]) -> Section {
                 old.map(|space| space.total_bytes),
                 new.map(|space| space.total_bytes),
             );
+            let mut reading = joined([free.labeled("Free"), total.labeled("Capacity")]);
+            if (old.is_none() && capacity_warnings[0].is_some())
+                || (new.is_none() && capacity_warnings[1].is_some())
+            {
+                reading.changed = false;
+            }
+            if before.is_none() && mount_warnings[0].is_some() {
+                reading.changed = false;
+                reading
+                    .text
+                    .push_str("\nNot observed in Before (mount scan incomplete)");
+            } else if after.is_none() && mount_warnings[1].is_some() {
+                reading.changed = false;
+                reading
+                    .text
+                    .push_str("\nNot observed in After (mount scan incomplete)");
+            } else {
+                reading = reading.entry_presence(before.is_some(), after.is_some());
+            }
             (
                 format!("{} ({})", display(&mount.path), display(&mount.filesystem)),
-                joined([free.labeled("Free"), total.labeled("Capacity")])
-                    .entry_presence(before.is_some(), after.is_some()),
+                reading,
             )
         }),
     )

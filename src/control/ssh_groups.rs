@@ -9,11 +9,15 @@ use regex::Regex;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
+    path::Path,
 };
 use tokio::{
     sync::{broadcast::error::RecvError, watch},
     time::Instant,
 };
+
+pub const MIN_SSH_GROUP_RECORDING_BYTES: u64 = 4 * 1024;
+pub const MAX_SSH_GROUP_RECORDING_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug)]
 pub struct SshGroupOutput {
@@ -63,6 +67,7 @@ pub struct SshGroupCommandOptions {
     pub dispatch: SshGroupDispatchOverrides,
     pub expect_output: Option<(SshGroupExpectedOutput, Regex)>,
     pub record_output: Option<PathBuf>,
+    pub record_max_bytes: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -80,11 +85,9 @@ impl SshGroupCommandOptions {
         dispatch: SshGroupDispatchOverrides,
         expect_output: Option<SshGroupExpectedOutput>,
         record_output: Option<PathBuf>,
+        record_max_bytes: Option<u64>,
     ) -> Result<Self> {
-        ensure!(
-            record_output.as_ref().is_none_or(|path| path.is_absolute()),
-            "group output recording path must be absolute"
-        );
+        validate_ssh_group_recording(record_output.as_deref(), record_max_bytes)?;
         let expect_output = expect_output
             .map(|rule| {
                 let pattern = output_pattern(&rule.query, rule.regex, rule.match_case)?;
@@ -97,8 +100,27 @@ impl SshGroupCommandOptions {
             dispatch,
             expect_output,
             record_output,
+            record_max_bytes,
         })
     }
+}
+
+pub fn validate_ssh_group_recording(path: Option<&Path>, max_bytes: Option<u64>) -> Result<()> {
+    ensure!(
+        path.is_none_or(Path::is_absolute),
+        "group output recording path must be absolute"
+    );
+    if let Some(bytes) = max_bytes {
+        ensure!(
+            path.is_some(),
+            "record_max_bytes (--record-max-bytes) requires record_output (--record-output)"
+        );
+        ensure!(
+            (MIN_SSH_GROUP_RECORDING_BYTES..=MAX_SSH_GROUP_RECORDING_BYTES).contains(&bytes),
+            "group output recording limit must be {MIN_SSH_GROUP_RECORDING_BYTES} to {MAX_SSH_GROUP_RECORDING_BYTES} bytes"
+        );
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -1108,6 +1130,10 @@ mod tests {
                     options.record_output,
                     Some(PathBuf::from(r"C:\fixture\capture.txt"))
                 );
+                assert_eq!(
+                    options.record_max_bytes,
+                    (!options.dry_run).then_some(65_536)
+                );
                 let (rule, pattern) = options.expect_output.unwrap();
                 assert_eq!(rule.query, "^READY [0-9]+$");
                 assert!(pattern.is_match("READY 2"));
@@ -1197,7 +1223,7 @@ mod tests {
                 Arc::new(|_, _, _| unreachable!()),
             )
         };
-        let submission = json!({
+        let mut submission = json!({
             "window_id": 3,
             "pane_ids": [8, 7],
             "command": "show  status",
@@ -1218,6 +1244,7 @@ mod tests {
                 "plan": {"command":"show  status","recipients":[{"pane_id":7},{"pane_id":8}]}
             })
         );
+        submission["record_max_bytes"] = json!(65_536);
         assert_eq!(
             submit(submission).await.unwrap(),
             json!({ "window_id": 3, "tab_id": 9, "run_id": 3 })
@@ -1231,6 +1258,14 @@ mod tests {
             (
                 json!({"pane_ids": [7], "record_output": "relative.txt"}),
                 "recording path must be absolute",
+            ),
+            (
+                json!({"pane_ids": [7], "record_max_bytes": 4096}),
+                "requires record_output",
+            ),
+            (
+                json!({"pane_ids": [7], "record_output": r"C:\fixture\capture.txt", "record_max_bytes": 268_435_457}),
+                "recording limit must be 4096 to 268435456 bytes",
             ),
             (
                 json!({"pane_ids": [7, 8], "canary_pane_id": 6}),

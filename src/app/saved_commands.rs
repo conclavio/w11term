@@ -1,4 +1,5 @@
 use super::*;
+use w11term::diagnostic_text::approval_multiline_text;
 use w11term::saved_commands::{Commands, Entry, MAX_COMMANDS};
 
 pub(super) struct Editor {
@@ -260,7 +261,7 @@ pub(super) fn view(editor: &Editor, commands: &Commands, ctx: &ViewContext<Termi
                         StackPanel::new().children((
                             TextBlock::new().text(&entry.name),
                             TextBlock::new()
-                                .text(&entry.text)
+                                .text(approval_multiline_text(&entry.text))
                                 .text_wrapping(TextWrapping::Wrap),
                         )),
                         Button::new()

@@ -59,7 +59,7 @@ try {
     $window = Wait-InputWindow
     $pane = (Sessions | Where-Object label -ceq 'palette-ssh').id
     Wait-Text $pane 'private-manual-ready'
-    Invoke-NativeMenuAction 'Tab menu' 'Command reference'
+    Invoke-TabMenuAction 'Command reference'
     $search = Wait-Until 'command reference editor' { Find-Element 'Search command reference' $edit }
     $search.GetCurrentPattern($value).SetValue('fleet-review')
     $null = Wait-Until 'existing private manual is open' { Find-Element 'Existing fleet runbook' }
@@ -67,6 +67,15 @@ try {
     $null = Wait-Until 'the saved text seeds the editor' { (Draft) -ceq $old }
     (Draft-Editor).GetCurrentPattern($value).SetValue($draftText.Replace("`n","`r"))
     $null = Wait-Until 'the editor has an unsaved draft' { (Draft) -ceq $draftText }
+
+    Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Diagnostics overview' -Submenu 'Diagnostics')
+    $null = Wait-Until 'Diagnostics replaces the visible private page editor' {
+        (Find-Element 'Diagnostics overview panel') -and !(Draft-Editor)
+    }
+    Invoke-TabMenuAction 'Command reference'
+    $null = Wait-Until 'reopening Command Reference restores the unsaved multiline draft' {
+        !(Find-Element 'Diagnostics overview panel') -and (Draft) -ceq $draftText
+    }
 
     Import-Markdown ''
     $null = Wait-Until 'canceling the picker leaves the draft intact' { (Draft) -ceq $draftText }

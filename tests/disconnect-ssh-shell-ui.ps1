@@ -6,10 +6,21 @@ $ErrorActionPreference = 'Stop'
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
+$settings = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
+$settings.shortcuts | Add-Member -NotePropertyName find_ssh_connections -NotePropertyValue 'F13'
+$settings.shortcuts | Add-Member -NotePropertyName find_offline_ssh -NotePropertyValue 'F14'
+$settings | Add-Member -NotePropertyName interaction -NotePropertyValue @{tabSidebar=$true; restoreWindowOnTabSwitch=$false} -Force
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($settings | ConvertTo-Json -Depth 8))
 $action = 'Disconnect SSH shell' + [char]0x2026
 $buttonType = [System.Windows.Automation.ControlType]::Button
 
 function Get-RemotePane { (Control @('list')).sessions | Where-Object id -eq $remote }
+function Wait-SidebarStatus([string]$Row, [string]$Expected) {
+    $null = Wait-Until "$Row reports '$Expected'" {
+        $item = Find-Element $Row $buttonType -Visible
+        $item -and $item.Current.ItemStatus -ceq $Expected
+    }
+}
 function Pick([string]$Query, [int]$Pane) {
     Picker-Query $Query
     Press-Key 13
@@ -24,6 +35,9 @@ function Wait-Ready([uint64]$Previous = 0) {
     $pane.connection_generation
 }
 function Wait-Disconnected([uint64]$Generation) {
+    $ended = Control @('wait-ssh-disconnected','--pane',"$remote",'--connection-generation',"$Generation",'--timeout','10')
+    if ($ended.pane -ne $remote -or $ended.ssh_connection.phase -cne 'disconnected' -or
+        $null -ne $ended.current_connection_generation) { throw 'The SSH shell did not leave its previous generation' }
     $pane = Wait-Until 'the original SSH pane became restartable' {
         $p = Get-RemotePane
         if ($p.ssh_connection.phase -ceq 'disconnected' -and $p.restart_token) { $p }
@@ -76,6 +90,12 @@ try {
     $remote = $ssh.id
     $tabId = $ssh.tab_id
     $original = Wait-Ready
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $scale = [FixtureMessages]::GetDpiForWindow($window) / 96.0
+    $root.GetCurrentPattern([System.Windows.Automation.TransformPattern]::Pattern).Resize(1130 * $scale, 520 * $scale)
+    $tabRow = "Sidebar tab 1 $([char]0xb7) palette-ssh"
+    $sshRow = "Sidebar pane $remote $([char]0xb7) palette-ssh"
+    Wait-SidebarStatus $tabRow 'Selected'
     Run-Palette 'Split right with Palette PowerShell'
     $local = Wait-Until 'PowerShell split' { ((Control @('list')).sessions | Where-Object label -eq 'Palette PowerShell').id }
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
@@ -91,12 +111,17 @@ try {
     Run-Palette $action
     Close-Review 'Disconnect shell'
     Wait-Disconnected $original
+    Wait-SidebarStatus $tabRow 'Selected, 1 SSH offline'
+    Invoke-Button (Wait-Until 'expand the disconnected split' { Find-Element 'Show 2 panes in tab 1' $buttonType -Visible })
+    Wait-SidebarStatus $sshRow 'Selected, SSH disconnected'
+    Wait-SidebarStatus $tabRow 'Selected'
     $ended = & $Cli --pid $app.Id wait-ssh-connected --pane $remote --timeout 3 | ConvertFrom-Json
     if ($LASTEXITCODE -ne 1 -or $ended.ok -or $ended.error -notmatch 'SSH pane is disconnected') {
         throw 'The SSH wait did not report the settled disconnect'
     }
     Run-Palette 'Restart exited pane'
     $second = Wait-Ready $original
+    Wait-SidebarStatus $sshRow 'Selected'
 
     Run-Palette $action
     $null = Review-Button 'Disconnect shell'
@@ -114,8 +139,39 @@ try {
     Reject-Disconnect $remote $original 'changed before disconnect'
     Reject-Disconnect $local 1 'requires a direct SSH shell'
     if ((Get-RemotePane).ssh_connection.phase -cne 'connected') { throw 'A stale request disconnected the replacement shell' }
+    Run-Palette 'Show SSH connections    F13' -Enter
+    $editor = Wait-PickerEditor 'Find pane' 'show SSH connections'
+    $query = $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $null = Wait-Until 'only the active SSH connection appears, excluding PowerShell' {
+        $rows = @(Get-PickerRows)
+        $query.Current.Value.Trim() -ceq 'ssh:all' -and $rows.Count -eq 1 -and
+            $rows[0].Contains('SSH connected') -and $rows[0].Contains('palette-ssh')
+    }
+    Press-Key 27
+    $null = Wait-Until 'dismiss the full connection list' { !(Find-Element 'Find pane' ([System.Windows.Automation.ControlType]::Edit)) }
+    Wait-Focus $local
+    Press-Key 0x7d # F14
+    $editor = Wait-PickerEditor 'Find pane' 'show offline SSH panes'
+    $query = $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $null = Wait-Until 'a connected pane is absent from the offline search' {
+        $query.Current.Value.Trim() -ceq 'ssh:offline' -and @(Get-PickerRows).Count -eq 0
+    }
     Request-Disconnect $third
     Wait-Disconnected $third
+    $null = Wait-Until 'the dropped pane appears in the open search without retyping' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0].Contains('SSH disconnected') -and $rows[0].Contains('palette-ssh')
+    }
+    $query.SetValue('ssh:offline palette-ssh')
+    $null = Wait-Until 'narrow the offline search by profile' {
+        $query.Current.Value -ceq 'ssh:offline palette-ssh' -and @(Get-PickerRows).Count -eq 1
+    }
+    Press-Key 27
+    $null = Wait-Until 'escape closes SSH search' { !(Find-Element 'Find pane' ([System.Windows.Automation.ControlType]::Edit)) }
+    Wait-Focus $local
+    Wait-SidebarStatus $sshRow 'SSH disconnected'
+    Invoke-Button (Wait-Until 'collapse the split from PowerShell' { Find-Element 'Hide 2 panes in tab 1' $buttonType -Visible })
+    Wait-SidebarStatus "Sidebar tab 1 $([char]0xb7) Palette PowerShell" 'Selected, 1 SSH offline'
     Wait-Focus $local
     $null = Control @('send-text','--pane',"$local",'--no-paste','Write-Output (''local-'' + ''still-live'')')
     $null = Control @('send-text','--pane',"$local",'--no-paste','--base64','DQ==')

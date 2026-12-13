@@ -974,7 +974,9 @@ impl RecordingRuntime {
                     .ok_or(RuntimeError::MissingNode(*target))?
                     .kind;
                 let expected = match kind {
-                    OwnedMenuKind::ButtonFlyout => MountedKind::Button,
+                    OwnedMenuKind::ButtonFlyout | OwnedMenuKind::ButtonContext => {
+                        MountedKind::Button
+                    }
                     OwnedMenuKind::DropDownButtonFlyout => MountedKind::DropDownButton,
                     OwnedMenuKind::MenuBarItem => MountedKind::MenuBarItem,
                     OwnedMenuKind::TabViewItemContext => MountedKind::TabViewItem,

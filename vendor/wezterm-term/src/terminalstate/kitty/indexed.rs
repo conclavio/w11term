@@ -164,10 +164,14 @@ impl IndexedImages {
                     continue;
                 };
                 let mut image = image.data();
-                if let ImageDataType::Rgba8 { data, hash, .. } = &mut *image {
-                    stored.pixels.render(data, &new_colors);
-                    *hash = ImageDataType::hash_bytes(data);
-                }
+                let ImageDataType::Rgba8 { data, hash, .. } = &mut *image else {
+                    continue;
+                };
+                let Some(data) = data.owned_mut() else {
+                    continue;
+                };
+                stored.pixels.render(data, &new_colors);
+                *hash = ImageDataType::hash_bytes(data);
             }
         }
         *cached = Some(Box::new(Palette {

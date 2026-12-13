@@ -6,6 +6,7 @@ use w11term::sftp::{ComparedFolderText, ComparisonArchive};
 #[derive(Clone)]
 pub enum Action {
     Prepared(Arc<()>, Result<Arc<Review>, String>),
+    Inspect(Arc<()>, comparison_view::Action),
     Export(Arc<()>, Format),
     Exported(Arc<()>, Result<Option<PathBuf>, String>),
 }
@@ -15,6 +16,7 @@ pub(super) struct Preview {
     pub(super) cancel: TransferCancel,
     relative: String,
     result: Option<Result<Arc<Review>, String>>,
+    state: comparison_view::State,
     saving: bool,
     status: Option<String>,
 }
@@ -26,6 +28,7 @@ impl Preview {
             cancel: TransferCancel::default(),
             relative: relative.into(),
             result: None,
+            state: comparison_view::State::default(),
             saving: false,
             status: None,
         }
@@ -79,8 +82,24 @@ impl Preview {
                         }))
                         .content(label)
                 };
+                let view_ticket = self.ticket.clone();
+                let inspect = move |action| {
+                    message(super::Action::Text(Action::Inspect(
+                        view_ticket.clone(),
+                        action,
+                    )))
+                };
                 StackPanel::new().spacing(6.0).children((
-                    review.contents("The live file snapshots are identical."),
+                    review
+                        .difference
+                        .toggle(&self.state, !self.saving, inspect.clone(), context),
+                    review.contents(
+                        "The live file snapshots are identical.",
+                        &self.state,
+                        None,
+                        inspect,
+                        context,
+                    ),
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
                         .spacing(6.0)
@@ -120,6 +139,35 @@ impl Drop for Preview {
 }
 
 impl FileDrawer {
+    pub(in crate::app::file_drawer) fn folder_change_field(&self) -> Option<SearchField> {
+        let preview = self.folder_report.as_ref()?.verification.text.as_ref()?;
+        preview
+            .result
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .keyboard_field(&preview.state)
+    }
+
+    pub(in crate::app::file_drawer) fn folder_change_key(
+        &self,
+        pane: u64,
+        id: u64,
+        forward: bool,
+    ) -> Option<FileAction> {
+        let panel = self.folder_report.as_ref()?;
+        let preview = panel.verification.text.as_ref()?;
+        Some(FileAction::FolderReport(
+            pane,
+            self.generation,
+            panel.serial,
+            super::Action::Text(Action::Inspect(
+                preview.ticket.clone(),
+                comparison_view::Action::Step(id, forward),
+            )),
+        ))
+    }
+
     pub(in crate::app::file_drawer) fn prepare_compared_text(
         &mut self,
         pane: u64,
@@ -233,6 +281,13 @@ impl FileDrawer {
             Action::Prepared(ticket, result) if Arc::ptr_eq(&preview.ticket, &ticket) => {
                 preview.finish(result);
             }
+            Action::Inspect(ticket, action)
+                if Arc::ptr_eq(&preview.ticket, &ticket) && !preview.saving =>
+            {
+                if let Some(Ok(review)) = &preview.result {
+                    review.inspect(&mut preview.state, action);
+                }
+            }
             Action::Export(ticket, format)
                 if Arc::ptr_eq(&preview.ticket, &ticket) && !preview.saving =>
             {
@@ -241,6 +296,7 @@ impl FileDrawer {
                 };
                 let owner = crate::input::window().map(|window| window.0 as usize);
                 preview.saving = true;
+                let ignore_endings = preview.state.ignore_endings;
                 preview.status = Some("Saving the comparison…".into());
                 let generation = self.generation;
                 let ready = move |result| {
@@ -257,11 +313,11 @@ impl FileDrawer {
                         let result = owner
                             .context("The window is unavailable")
                             .and_then(|owner| {
-                                comparison_export::save_snapshots(
+                                comparison_export::save_review(
                                     owner,
                                     format,
-                                    review.archive.before(),
-                                    review.archive.after(),
+                                    &review.archive,
+                                    ignore_endings,
                                 )
                             });
                         ready(result.map_err(|error| format!("{error:#}")))

@@ -5,9 +5,16 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","toggle_scrollback_bookmark":"F2","find_scrollback_bookmark":"F4","find_window_bookmarks":"F6","previous_bookmark":"F8","next_bookmark":"F9"}}')
 $profiles = Join-Path $State 'profiles.json'
 $picker = 'Search scrollback bookmarks'
 $find = 'Find scrollback bookmark' + [char]0x2026
+
+function Run-BoundAction([string]$Command, [string]$Chord) {
+    $field = Open-Palette $Command
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Command)
+    Invoke-PaletteResult "$Command    $Chord"
+}
 
 function Document {
     Find-Element ('Terminal ' + [char]0xb7 + ' palette-ssh') ([System.Windows.Automation.ControlType]::Document)
@@ -70,19 +77,65 @@ try {
         $scroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount, [System.Windows.Automation.ScrollAmount]::SmallIncrement)
     }
     $null = Wait-Until 'Alpha anchor' { (Visible) -like 'Deploy Alpha checkpoint*' }
-    Run-Palette 'Toggle scrollback bookmark'
+    Press-Key 0x71 # F2 adds Alpha directly.
+    Press-Key 0x73 # F4 searches the focused pane.
+    $null = Wait-PickerEditor $picker 'confirm the keyboard bookmark'
+    $null = Wait-Until 'only Alpha is marked before scrolling further' {
+        (Bookmark-Button 'Deploy Alpha checkpoint') -and !(Bookmark-Button 'Deploy Omega checkpoint')
+    }
+    Press-Key 27
+    $null = Wait-Until 'Alpha stays in place after dismissing its preview' {
+        !(Find-Element $picker) -and (Visible) -like 'Deploy Alpha checkpoint*'
+    }
 
     Scroll-Viewport 'scroll to Omega anchor' {
         param($scroll)
         $scroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount, [System.Windows.Automation.ScrollAmount]::SmallIncrement)
     }
-    $null = Wait-Until 'Omega anchor' { (Visible) -like 'Deploy Omega checkpoint*' }
-    Run-Palette 'Toggle scrollback bookmark'
+    try {
+        $null = Wait-Until 'Omega anchor' { (Visible) -like 'Deploy Omega checkpoint*' }
+    } catch {
+        $top = [string](Visible)
+        throw "$_ top of SSH viewport $($top.Substring(0,[Math]::Min(100,$top.Length)))"
+    }
+    Run-BoundAction 'Toggle scrollback bookmark' 'F2'
 
     Scroll-Viewport 'return to live output' { param($scroll) $scroll.SetScrollPercent(-1, 100) }
     $null = Wait-Until 'live tail' { (Visible) -like '*deploy-stream-ready*' }
+    Run-Palette 'Find in scrollback    Ctrl+Shift+F'
+    $search = Wait-PickerEditor 'Find in scrollback' 'bookmark from Find'
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $search.GetCurrentPattern($value).SetValue('Omega')
+    try {
+        $null = Wait-Until 'Find recognizes the existing Omega bookmark' {
+            Bookmark-Button 'Remove bookmark from match'
+        }
+    } catch {
+        throw "$_ Buttons: $((Buttons) -join ', ')"
+    }
+    Press-Key 0x71
+    $null = Wait-Until 'the assigned toggle clears the selected mark while Find stays open' {
+        (Bookmark-Button 'Bookmark current match') -and
+            ($search.GetCurrentPattern($value).Current.Value -ceq 'Omega')
+    }
+    Invoke-Button (Find-Element 'Bookmark current match')
+    $search = Wait-PickerEditor 'Find in scrollback' 'focus returns after bookmarking the match'
+    $null = Wait-Until 'the star restores the Omega bookmark without scrolling' {
+        (Bookmark-Button 'Remove bookmark from match') -and
+            ($search.GetCurrentPattern($value).Current.Value -ceq 'Omega')
+    }
+    $search.GetCurrentPattern($value).SetValue('no-such-find-bookmark')
+    $null = Wait-Until 'no result disables the star' {
+        $star = Find-Element 'Bookmark current match'
+        $star -and !$star.Current.IsEnabled
+    }
+    Press-Key 27
+    $null = Wait-Until 'close Find after marking' { !(Find-Element 'Find in scrollback' ([System.Windows.Automation.ControlType]::Edit)) }
+    $null = Wait-Until 'the marked match is below the viewport top' { (Visible) -like 'ready*Deploy Omega checkpoint*' }
+    Scroll-Viewport 'return from Find to live output' { param($scroll) $scroll.SetScrollPercent(-1, 100) }
+    $null = Wait-Until 'live tail after bookmark action' { (Visible) -like '*deploy-stream-ready*' }
     $before = Wait-Until 'live SSH viewport' { Visible }
-    Run-Palette $find
+    Press-Key 0x73
     $field = Wait-PickerEditor $picker 'Find scrollback bookmark'
     try {
         $null = Wait-Until 'both bookmark previews' {
@@ -111,9 +164,128 @@ try {
     $null = Wait-Until 'bookmark search closes without scrolling' {
         !(Find-Element $picker) -and (Visible) -ceq $before
     }
+    Press-Key 0x73
+    $field = Wait-PickerEditor $picker 'search before a resize'
+    $field.GetCurrentPattern($value).SetValue('^deploy alpha')
+    $null = Wait-Until 'first search has the Alpha mark' { Bookmark-Button 'Deploy Alpha checkpoint' }
+    $grid = (Control @('list')).sessions | Where-Object id -eq $pane
+    $cols = if ($grid.cols -gt 88) { 84 } else { 92 }
+    $null = Control @('resize','--pane',"$pane",'--cols',"$cols",'--rows',"$($grid.rows)")
+    $null = Wait-Until 'the old coordinates expire' { Find-Element 'The pane changed. Press F5 to refresh bookmarks.' }
+    Press-Key 0x74
+    $field = Wait-PickerEditor $picker 'F5 refreshes the resized pane'
+    $null = Wait-Until 'refresh keeps the query and uses new row coordinates' {
+        ($field.GetCurrentPattern($value).Current.Value -ceq '^deploy alpha') -and
+            (Bookmark-Button 'Deploy Alpha checkpoint') -and !(Bookmark-Button 'Deploy Omega checkpoint')
+    }
+    Press-Key 27
+    $null = Wait-Until 'return to live SSH output after refreshing' {
+        !(Find-Element $picker) -and (Visible) -like '*deploy-stream-ready*'
+    }
 
-    Run-Palette $find
+    $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
+    Wait-Focus $local
+    $null = Control @('wait-for-text','--pane',"$local",'--timeout','20','PS ')
+    $null = Control @('send-text','--pane',"$local",'--no-paste','#markZebra')
+    $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','markZebra')
+    Press-Key 0x71
+    $windowFind = 'Find bookmarks across panes' + [char]0x2026
+    $windowPicker = 'Search bookmarks across panes'
+    Run-BoundAction $windowFind 'F6'
+    $field = Wait-PickerEditor $windowPicker 'window bookmark search'
+    $null = Wait-Until 'marked lines identify both source panes' {
+        $rows = Buttons
+        ($rows -like "Deploy Alpha checkpoint*Pane $pane *palette-ssh*") -and
+            ($rows -like "*markZebra*Pane $local *Palette PowerShell*")
+    }
+    $field.GetCurrentPattern($value).SetValue('^deploy omega palette-ssh')
+    $null = Wait-Until 'window search combines the line with the original profile name' {
+        (Bookmark-Button 'Deploy Omega checkpoint') -and !(Bookmark-Button 'Deploy Alpha checkpoint')
+    }
+    Press-Key 27
+    $null = Wait-Until 'Escape leaves the local tab focused' { !(Find-Element $windowPicker) }
+    Wait-Focus $local
+    Press-Key 0x75
+    $field = Wait-PickerEditor $windowPicker 'reopen window bookmark search'
+    $field.GetCurrentPattern($value).SetValue('^deploy omega palette-ssh')
+    $null = Wait-Until 'the remote bookmark can be reached from PowerShell' {
+        (Bookmark-Button 'Deploy Omega checkpoint') -and !(Bookmark-Button 'Deploy Alpha checkpoint')
+    }
+    Press-Key 0x71 # F2 edits the result even when F2 toggles a mark outside search.
+    $name = Wait-PickerEditor 'Bookmark name' 'name the selected SSH line'
+    $name.GetCurrentPattern($value).SetValue('Rollout gate')
+    Press-Key 13
+    $field = Wait-PickerEditor $windowPicker 'saved name returns to the window query'
+    $null = Wait-Until 'the original line still matches alongside its new name' {
+        ($field.GetCurrentPattern($value).Current.Value -ceq '^deploy omega palette-ssh') -and
+            ((Bookmark-Button 'Rollout gate') -like '*Deploy Omega checkpoint*')
+    }
+    Invoke-Button (Find-Element 'Refresh bookmark search')
+    $field = Wait-PickerEditor $windowPicker 'refresh all panes with the toolbar button'
+    $null = Wait-Until 'window refresh keeps the query and label' {
+        ($field.GetCurrentPattern($value).Current.Value -ceq '^deploy omega palette-ssh') -and
+            (Bookmark-Button 'Refresh bookmark search') -and (Bookmark-Button 'Rollout gate')
+    }
+    Invoke-Button (Find-Element 'Edit scrollback bookmark')
+    $name = Wait-PickerEditor 'Bookmark name' 'edit an existing bookmark'
+    if ($name.GetCurrentPattern($value).Current.Value -cne 'Rollout gate') { throw 'Missing saved name' }
+    $name.GetCurrentPattern($value).SetValue('Discard me')
+    Press-Key 27
+    $field = Wait-PickerEditor $windowPicker 'Escape cancels just the edit'
+    $null = Wait-Until 'cancelling keeps the label' { Bookmark-Button 'Rollout gate' }
+    Wait-Focus $local
+    Press-Key 13
+    Wait-Focus $pane
+    $null = Wait-Until 'the original SSH viewport begins at the chosen mark' {
+        !(Find-Element $windowPicker) -and (Visible) -like 'Deploy Omega checkpoint*'
+    }
+
+    $split = (Control @('split-pane','--pane',"$pane",'--profile','Palette PowerShell','--axis','columns','--activate')).pane
+    $null = Control @('wait-for-text','--pane',"$split",'--timeout','20','PS ')
+    $null = Control @('zoom-pane','--pane',"$split",'--on')
+    $null = Wait-Until 'the SSH pane is hidden behind the zoomed PowerShell split' {
+        $states = (Control @('list')).sessions
+        ($states | Where-Object { $_.id -eq $split -and $_.active }) -and
+            ($states | Where-Object { $_.id -eq $pane -and !$_.visible })
+    }
+    Press-Key 0x75
+    $field = Wait-PickerEditor $windowPicker 'search the hidden SSH split'
+    $field.GetCurrentPattern($value).SetValue('^rollout palette-ssh')
+    $null = Wait-Until 'the name survives the new split and zoom' {
+        ((Bookmark-Button 'Rollout gate') -like '*Deploy Omega checkpoint*') -and !(Bookmark-Button 'Deploy Alpha')
+    }
+    $field.GetCurrentPattern($value).SetValue('^deploy dplalph')
+    $null = Wait-Until 'the hidden SSH split has its own matching mark' {
+        Bookmark-Button 'Deploy Alpha checkpoint'
+    }
+    Press-Key 13
+    Wait-Focus $pane
+    try {
+        $null = Wait-Until 'zoom follows the chosen SSH bookmark' {
+            $states = (Control @('list')).sessions
+            ($states | Where-Object { $_.id -eq $split -and !$_.visible }) -and
+                (Visible) -like 'Deploy Alpha checkpoint*'
+        }
+    } catch {
+        $states = (Control @('list')).sessions | Select-Object id,active,visible,cols,rows,label
+        $top = [string](Visible)
+        throw "$_ panes $($states | ConvertTo-Json -Compress), visible $($top.Substring(0,[Math]::Min(110,$top.Length)))"
+    }
+    Scroll-Viewport 'return to live output before focused search' { param($scroll) $scroll.SetScrollPercent(-1, 100) }
+    $null = Wait-Until 'live after the zoomed jump' { (Visible) -like '*deploy-stream-ready*' }
+
+    Run-BoundAction $find 'F4'
     $field = Wait-PickerEditor $picker 'Find scrollback bookmark'
+    $field.GetCurrentPattern($value).SetValue('^rollout')
+    $null = Wait-Until 'a local lookup also finds the saved name' { Bookmark-Button 'Rollout gate' }
+    Press-Key 0x71
+    $name = Wait-PickerEditor 'Bookmark name' 'remove only the name'
+    $name.GetCurrentPattern($value).SetValue('')
+    Invoke-Button (Find-Element 'Save bookmark name')
+    $field = Wait-PickerEditor $picker 'cleared name returns to focused search'
+    $null = Wait-Until 'the cleared name stops matching' { Find-Element 'No matching scrollback bookmarks' }
+    $field.GetCurrentPattern($value).SetValue('^deploy omega')
+    $null = Wait-Until 'the underlying bookmark survives' { Bookmark-Button 'Deploy Omega checkpoint' }
     $field.GetCurrentPattern($value).SetValue('^deploy dplalph !omega')
     $null = Wait-Until 'filtered Alpha bookmark' {
         (Bookmark-Button 'Deploy Alpha checkpoint') -and !(Bookmark-Button 'Deploy Omega checkpoint')
@@ -122,6 +294,35 @@ try {
     $null = Wait-Until 'selected bookmark at the top of the SSH viewport' {
         !(Find-Element $picker) -and (Visible) -like 'Deploy Alpha checkpoint*'
     }
+    Wait-Focus $pane
+    Press-Key 0x78
+    $null = Wait-Until 'next bookmark shortcut reaches Omega' { (Visible) -like 'Deploy Omega checkpoint*' }
+    Press-Key 0x77
+    $null = Wait-Until 'previous bookmark shortcut reaches Alpha' { (Visible) -like 'Deploy Alpha checkpoint*' }
+    Press-Key 0x75
+    $field = Wait-PickerEditor $windowPicker 'remove a different pane bookmark'
+    $field.GetCurrentPattern($value).SetValue('markZebra')
+    $null = Wait-Until 'select the local mark from SSH' { (Buttons) -like "*markZebra*Pane $local *" }
+    Press-Key 0x71
+    $null = Wait-PickerEditor 'Bookmark name' 'edit the PowerShell mark'
+    Invoke-Button (Find-Element 'Remove scrollback bookmark')
+    $field = Wait-PickerEditor $windowPicker 'return to the original search after removal'
+    $null = Wait-Until 'remove only the selected result' {
+        ($field.GetCurrentPattern($value).Current.Value -ceq 'markZebra') -and
+            !((Buttons) -like "*markZebra*Pane $local *")
+    }
+    Press-Key 27
+    $null = Wait-Until 'remove without changing panes or scrolling' {
+        !(Find-Element $windowPicker) -and (Visible) -like 'Deploy Alpha checkpoint*'
+    }
+    Press-Key 0x75
+    $null = Wait-PickerEditor $windowPicker 'verify removal against a fresh worker read'
+    $null = Wait-Until 'only the SSH marks remain' {
+        (Bookmark-Button 'Deploy Alpha checkpoint') -and (Bookmark-Button 'Deploy Omega checkpoint') -and
+            !((Buttons) -like "*markZebra*Pane $local *")
+    }
+    Press-Key 27
+    $null = Wait-Until 'bookmark picker closes' { !(Find-Element $windowPicker) }
     Wait-Focus $pane
     foreach ($c in 'after-bookmark'.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','10','after-bookmark')

@@ -1,20 +1,56 @@
 use super::{
-    Endpoint, MAX_BYTES, Report, Row, Scope, Sort, read_bounded, validate_identity, validate_rows,
+    Budget, Endpoint, MAX_BYTES, Report, Row, Scope, Sort, read_bounded, validate_identity,
+    validate_rows,
 };
+use crate::ssh::health::saved::Outcome;
 use crate::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS, validate_record_duration};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, FixedOffset, SecondsFormat};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Write},
     path::Path,
 };
+
+mod archive;
+mod check;
+mod comparison;
+mod peak_evidence;
+pub(in crate::ssh::health::saved) use archive::{ARCHIVE_KIND, MAX_ARCHIVE_BYTES};
+pub use archive::{
+    Archive as RecordingArchive, RecordingArchiveGate, View as RecordingArchiveView,
+};
+pub use check::PeakCheckReport;
+pub use comparison::{
+    Comparison as RecordingComparison, Direction as RecordingChangeDirection,
+    MatchKind as RecordingMatchKind, Options as RecordingComparisonOptions,
+    Row as RecordingComparisonRow,
+};
+pub use comparison::{PeakRegressionReason, PeakRegressionReport};
+pub use peak_evidence::{DockerPeakEvidencePlan, DockerPeakEvidenceSample};
 
 pub(in crate::ssh::health::saved) const KIND: &str = "w11term-docker-usage-recording";
 pub(in crate::ssh::health::saved) const MAX_RECORDING_BYTES: u64 =
     MAX_BYTES * HISTORY_SLOTS as u64 + 64 * 1024;
 const TOO_LARGE: &str = "Docker usage recording exceeds its maximum size";
+
+/// Check live or archived regression budgets before evaluating a recording.
+pub fn validate_recording_budgets(budgets: &[Budget]) -> Result<()> {
+    ensure!(
+        (1..=Sort::OPTIONS.len()).contains(&budgets.len()),
+        "Specify one to three Docker recording budgets"
+    );
+    for (index, budget) in budgets.iter().enumerate() {
+        ensure!(
+            !budgets[..index]
+                .iter()
+                .any(|before| before.metric == budget.metric),
+            "Specify each Docker recording budget metric only once"
+        );
+    }
+    Ok(())
+}
 
 #[derive(Deserialize, Serialize)]
 pub struct Recording {
@@ -170,12 +206,24 @@ impl Recording {
         &self.endpoint
     }
 
+    fn ensure_same_endpoint(&self, after: &Self) -> Result<()> {
+        ensure!(
+            self.endpoint() == after.endpoint(),
+            "Docker usage recordings must have the same SSH endpoint"
+        );
+        Ok(())
+    }
+
     pub fn scope(&self) -> &Scope {
         &self.scope
     }
 
     pub fn started_at(&self) -> &str {
         &self.started_at
+    }
+
+    pub fn duration_seconds(&self) -> u64 {
+        self.duration_seconds
     }
 
     pub fn sort(&self) -> Sort {
@@ -227,18 +275,19 @@ impl Recording {
         containers.into_values().collect()
     }
 
-    pub fn write_summary(&self, mut out: impl Write) -> io::Result<()> {
-        let gaps = self
-            .samples
+    fn observed_times(&self) -> BTreeMap<u64, &str> {
+        self.samples
             .iter()
-            .filter_map(|slot| match slot.sample {
-                Sample::Gap { reason } => Some(Gap {
-                    offset_seconds: slot.offset_seconds,
-                    reason,
-                }),
-                Sample::Captured { .. } => None,
+            .filter_map(|slot| match &slot.sample {
+                Sample::Captured { sampled_at, .. } => {
+                    Some((slot.offset_seconds, sampled_at.as_str()))
+                }
+                Sample::Gap { .. } => None,
             })
-            .collect();
+            .collect()
+    }
+
+    pub fn write_summary(&self, mut out: impl Write) -> io::Result<()> {
         let summary = Summary {
             kind: "w11term-docker-usage-recording-summary",
             schema_version: 1,
@@ -249,11 +298,21 @@ impl Recording {
             interval_seconds: self.interval_seconds,
             scheduled_samples: self.scheduled_samples(),
             captured_samples: self.captured_samples(),
-            gaps,
+            gaps: self.gaps().collect(),
             containers: self.container_summaries(),
         };
         serde_json::to_writer_pretty(&mut out, &summary).map_err(io::Error::other)?;
         writeln!(out)
+    }
+
+    fn gaps(&self) -> impl Iterator<Item = Gap> + '_ {
+        self.samples.iter().filter_map(|slot| match slot.sample {
+            Sample::Gap { reason } => Some(Gap {
+                offset_seconds: slot.offset_seconds,
+                reason,
+            }),
+            Sample::Captured { .. } => None,
+        })
     }
 }
 
@@ -284,6 +343,8 @@ pub struct ContainerSummary<'a> {
     pub name: &'a str,
     pub present_samples: usize,
     pub metrics: [MetricSummary; 3],
+    #[serde(skip)]
+    previous_names: BTreeSet<&'a str>,
 }
 
 impl<'a> ContainerSummary<'a> {
@@ -292,6 +353,7 @@ impl<'a> ContainerSummary<'a> {
             id: &row.id,
             name: &row.name,
             present_samples: 0,
+            previous_names: BTreeSet::new(),
             metrics: Sort::OPTIONS.map(|(metric, _)| MetricSummary {
                 metric,
                 measured_samples: 0,
@@ -301,7 +363,11 @@ impl<'a> ContainerSummary<'a> {
     }
 
     fn observe(&mut self, row: &'a Row, offset_seconds: u64) {
-        self.name = &row.name;
+        if self.name != row.name {
+            self.previous_names.insert(self.name);
+            self.name = &row.name;
+            self.previous_names.remove(self.name);
+        }
         self.present_samples += 1;
         if let Some(reading) = &row.usage {
             for metric in &mut self.metrics {
@@ -317,6 +383,14 @@ impl<'a> ContainerSummary<'a> {
             }
         }
     }
+
+    fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
+        std::iter::once(self.name).chain(self.previous_names.iter().copied())
+    }
+
+    fn matches_term(&self, term: &str) -> bool {
+        self.id.contains(term) || self.names().any(|name| name.to_lowercase().contains(term))
+    }
 }
 
 #[derive(Serialize)]
@@ -326,8 +400,36 @@ pub struct MetricSummary {
     pub peak: Option<Peak>,
 }
 
+impl MetricSummary {
+    fn observed_peak<'a>(&self, times: &BTreeMap<u64, &'a str>) -> Option<ObservedPeak<'a>> {
+        let peak = self.peak.as_ref()?;
+        Some(ObservedPeak {
+            value: peak.value,
+            offset_seconds: peak.offset_seconds,
+            sampled_at: times.get(&peak.offset_seconds)?,
+        })
+    }
+}
+
 #[derive(Serialize)]
 pub struct Peak {
     pub offset_seconds: u64,
     pub value: u64,
+}
+
+#[derive(Serialize)]
+pub struct ObservedPeak<'a> {
+    pub value: u64,
+    pub offset_seconds: u64,
+    pub sampled_at: &'a str,
+}
+
+fn summarize_outcomes(outcomes: impl Iterator<Item = Outcome>) -> Outcome {
+    outcomes
+        .reduce(|combined, next| match (combined, next) {
+            (Outcome::Exceeded, _) | (_, Outcome::Exceeded) => Outcome::Exceeded,
+            (Outcome::Passed, Outcome::Passed) => Outcome::Passed,
+            _ => Outcome::Inconclusive,
+        })
+        .unwrap_or(Outcome::Inconclusive)
 }

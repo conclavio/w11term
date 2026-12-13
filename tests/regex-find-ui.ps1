@@ -34,6 +34,15 @@ function Set-FindBinding([string]$Label, [string]$Before, [string]$After) {
 function Set-Query([string]$Query) {
     (Find-Field).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
 }
+function Wait-Query([string]$Text, [bool]$Whole) {
+    $null = Wait-Until "focused query $Text with Whole word = $Whole" {
+        $edit = Find-Field
+        $word = Find-Element 'Whole word' ([System.Windows.Automation.ControlType]::CheckBox)
+        $edit -and $edit.Current.HasKeyboardFocus -and $word -and
+            $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $Text -and
+            (($word.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'On') -eq $Whole)
+    }
+}
 function Set-Option([string]$Name, [bool]$Enabled) {
     $box = Wait-Until $Name { Find-Element $Name ([System.Windows.Automation.ControlType]::CheckBox) }
     $toggle = $box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
@@ -91,6 +100,15 @@ try {
     }
 
     Open-Find
+    Set-Query 'Case'
+    $null = Wait-Status '^[1-3] / 3$'
+    Set-Option 'Whole word' $true
+    $null = Wait-Status '^No matches$'
+    Set-Query 'CaseOne'
+    $null = Wait-Status '^[1-3] / 3$'
+    Close-Find $remote
+    Open-Find
+    Set-Option 'Whole word' $false
     $query = 'CaseOne-startx{360}-End-[0-9]{2}'
     Set-Query $query
     $null = Wait-Status '^No matches$' # the expression is literal by default
@@ -100,6 +118,21 @@ try {
     Press-Key 13
     $next = ($initial % 3) + 1
     $null = Wait-Status "^$next / 3$"
+    $button = [System.Windows.Automation.ControlType]::Button
+    Invoke-Button (Wait-Until 'open the match list from the Find count' { Find-Element "$next / 3" $button })
+    $list = Wait-PickerEditor 'Find in all panes' 'list Find matches in just the SSH split'
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    if ($list.GetCurrentPattern($value).Current.Value -cne $query) { throw 'Lost the focused regex' }
+    $null = Wait-Until 'three wrapped matches in the SSH pane' {
+        $rows = @(Get-PickerRows '^Pane [0-9]+ ')
+        $rows.Count -eq 3 -and !(($rows | Where-Object { $_ -notlike "Pane $remote *" }))
+    }
+    $list.GetCurrentPattern($value).SetValue('^PS ')
+    $null = Wait-Until 'the PowerShell prompt in the other split is excluded' { Find-Element 'No matching panes' }
+    Press-Key 27
+    $null = Wait-PickerEditor 'Find in scrollback' 'return to the original Find match'
+    $null = Wait-Status "^$next / 3$"
+    Wait-Focus $remote
     Press-Key 0x70 # rebound Find previous
     $null = Wait-Status "^$initial / 3$"
     Press-Key 0x71 # rebound Find next
@@ -108,6 +141,12 @@ try {
     $null = Wait-Status "^$initial / 3$"
     Set-Option 'Match case' $true
     $null = Wait-Status '^[12] / 2$'
+    Set-Option 'Whole word' $true
+    Set-Query 'End-[0-9]'
+    $null = Wait-Status '^No matches$'
+    Set-Query $query
+    $null = Wait-Status '^[12] / 2$'
+    Set-Option 'Whole word' $false
     Set-Option 'Regular expression' $false
     $null = Wait-Status '^No matches$'
     Set-Option 'Regular expression' $true
@@ -135,10 +174,31 @@ try {
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','10','find-ssh-resumed')
     Press-Key 0x72 # F3 belongs to the SSH program after rebinding Find next.
 
+    Open-Find
+    Set-Query '('
+    $null = Wait-Status '^Invalid regex'
+    Press-Key 0x26 # Older searches restore their modes as well as the text.
+    Wait-Query $query $false
+    $null = Wait-Status '^[12] / 2$'
+    Press-Key 0x26
+    $null = Wait-Status '^[1-3] / 3$'
+    Press-Key 0x26
+    Wait-Query 'CaseOne' $true
+    Press-Key 0x28
+    Wait-Query $query $false
+    Press-Key 0x28
+    $null = Wait-Status '^[12] / 2$'
+    Press-Key 0x28
+    Wait-Query '(' $false
+    $null = Wait-Status '^Invalid regex'
+    Close-Find $remote
+
     Picker-Query 'Palette PowerShell'
     Press-Key 13
     Wait-Focus $local
     Open-Find -Palette
+    Press-Key 0x26 # The SSH pane's queries stay private to that pane.
+    $null = Wait-Status '^Find in scrollback$'
     Set-Query $query
     $null = Wait-Status '^No matches$'
     Close-Find $local

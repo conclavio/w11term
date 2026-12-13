@@ -86,6 +86,84 @@ function Set-WatchComparisonOption([string]$Name, [bool]$Enabled) {
     }
 }
 
+function Wait-WatchComparisonHosts([string]$Stage, [int]$Total, [string[]]$Titles) {
+    $countLabel = "Showing $($Titles.Count) of $Total hosts"
+    # Short results must expose the entire filtered list in one accessibility
+    # tree, including the actions below the fold. Then visit each actual row.
+    $prefix = 'Compare watch history for '
+    $buttons = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+    $null = Wait-Until $Stage {
+        try {
+            if (!(Find-Element $countLabel $text)) { return }
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+            $shown = @(
+                foreach ($item in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons)) {
+                    $name = $item.Current.Name
+                    if ($name.StartsWith($prefix, [StringComparison]::Ordinal)) { $name.Substring($prefix.Length) }
+                }
+            )
+            $shown.Count -eq $Titles.Count -and !($Titles | Where-Object { $shown -cnotcontains $_ })
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+    foreach ($title in $Titles) {
+        # Ask the provider to reveal the exact button before estimating offsets
+        # through a variable-height summary. Neither operation invokes the action.
+        $search = @{ next = 100.0; clock = [Diagnostics.Stopwatch]::new(); last = 'no row'
+            triedScrollItem = $false; triedFocus = $false }
+        try { $null = Wait-Until "$Stage, scroll to $title" {
+            try {
+                $row = Find-Element "$prefix$title" $button
+                if (!$row) { $search.last = 'row missing'; return }
+                if (!$row.Current.IsEnabled) { $search.last = 'action disabled'; return }
+                if (!$row.Current.IsOffscreen) { return $true }
+                if ($search.clock.IsRunning -and $search.clock.ElapsedMilliseconds -lt 200) { return }
+                if (!$search.triedScrollItem) {
+                    $search.triedScrollItem = $true
+                    $item = $null
+                    if ($row.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$item)) {
+                        $item.ScrollIntoView()
+                        $search.last = 'requested ScrollIntoView'
+                        $search.clock.Restart()
+                        return
+                    }
+                }
+                if (!$search.triedFocus -and $row.Current.IsKeyboardFocusable) {
+                    $search.triedFocus = $true
+                    try {
+                        $row.SetFocus()
+                        $search.last = 'requested keyboard focus on the history button'
+                        $search.clock.Restart()
+                        return
+                    } catch [System.InvalidOperationException] {
+                        # A provider may advertise keyboard focus but refuse it offscreen.
+                    }
+                }
+                # A filter can replace the viewport while retaining the row.
+                $panel = Find-NativeVerticalScroll $row
+                if (!$panel) { $search.last = 'no scrollable parent'; return }
+                $view = $panel.Current.VerticalViewSize
+                $search.last = "offscreen at $($panel.Current.VerticalScrollPercent)% with $view% visible"
+                $panel.SetScrollPercent([System.Windows.Automation.ScrollPattern]::NoScroll, $search.next)
+                # WinUI sometimes reports 0% even as the scroll offset changes.
+                # One-percent steps at 200 ms cannot finish in the 15 s wait.
+                # Sweep short lists in 21 stops when the viewport size is unknown.
+                $step = if ($view -gt 0) { [Math]::Max(1.0, $view / 2.0) } else { 5.0 }
+                $search.next = if ($search.next -eq 0) { 100.0 } else { [Math]::Max(0.0, $search.next - $step) }
+                $search.clock.Restart()
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+                # Keep our place and reacquire the row and its parent on retry.
+                $search.last = 'scroll provider replaced'
+            }
+        } } catch { throw "$_ Last observation was $($search.last)" }
+    }
+    $panel = Find-NativeVerticalScroll (Find-Element $countLabel $text)
+    if ($panel) { $panel.SetScrollPercent(-1, 0) }
+}
+
 function Save-WatchJournalComparison([string]$File, [switch]$SourceWatches) {
     $action = if ($SourceWatches) { "Save with source watches$ellipsis" } else { "Save reopenable log comparison$ellipsis" }
     Invoke-NativeMenuAction 'Export log comparison' $action
@@ -937,6 +1015,54 @@ try {
         throw 'The passing watch did not emit both verdicts and a passing summary'
     }
 
+    $writeFailure = Join-Path $State 'watch blocked sample write'
+    $writeFailureEvidence = Join-Path $State 'watch blocked sample evidence.json'
+    $retainedSample = Join-Path $writeFailure 'sample-01.json'
+    $blockedSample = Join-Path $writeFailure 'sample-02.json'
+    $sentinel = 'existing sample destination'
+    $firstSample = @{ bytes = $null }
+    $writeEvents = @(Invoke-HealthWatch $writeFailure 3 4 1 $watchLimits {
+        $sharing = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+        $completed = [IO.File]::Open($retainedSample, [IO.FileMode]::Open, [IO.FileAccess]::Read, $sharing)
+        $buffer = [IO.MemoryStream]::new()
+        try {
+            $completed.CopyTo($buffer)
+            $firstSample.bytes = [Convert]::ToBase64String($buffer.ToArray())
+        } finally {
+            $buffer.Dispose()
+            $completed.Dispose()
+        }
+        $file = [IO.StreamWriter]::new([IO.File]::Open($blockedSample, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write))
+        try { $file.Write($sentinel) } finally { $file.Dispose() }
+    } -EvidenceFile $writeFailureEvidence)
+    $writeFinished = $writeEvents[-1]
+    if (($writeEvents.type -join ',') -cne 'sample,finished' -or $writeEvents[0].index -ne 1 -or
+        $writeEvents[0].report.outcome -cne 'passed' -or
+        ![FixtureDialog]::SameFile($retainedSample, $writeEvents[0].path) -or
+        $writeFinished.samples_completed -ne 1 -or $writeFinished.samples_requested -ne 3 -or
+        $writeFinished.reason -cne 'collection_failed' -or $writeFinished.outcome -cne 'inconclusive' -or
+        $writeFinished.error -notlike '*sample-02.json*' -or
+        ![FixtureDialog]::SameFile($writeFailureEvidence, $writeFinished.evidence_path)) {
+        throw 'The watch did not report its completed sample and the failed report write'
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($retainedSample)) -cne $firstSample.bytes -or
+        [IO.File]::ReadAllText($blockedSample) -cne $sentinel -or
+        [IO.File]::Exists((Join-Path $writeFailure 'sample-03.json'))) {
+        throw 'The failed watch changed an existing sample file or kept collecting'
+    }
+    $writeArchive = [IO.File]::ReadAllText($writeFailureEvidence) | ConvertFrom-Json
+    if ($writeArchive.watch.status -cne 'failed' -or $writeArchive.watch.outcome -cne 'inconclusive' -or
+        $writeArchive.watch.error -cne $writeFinished.error -or @($writeArchive.rounds).Count -ne 1 -or
+        $writeArchive.rounds[0].outcome -cne 'passed') {
+        throw 'The saved watch did not preserve its completed round and report write failure'
+    }
+    $writeSummary = & $Cli summarize-ssh-group-health-watch $writeFailureEvidence | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$writeSummary.ok -or $writeSummary.result.samples_completed -ne 1 -or
+        $writeSummary.result.watch.status -cne 'failed' -or $writeSummary.result.watch.error -cne $writeFinished.error -or
+        $writeSummary.result.rounds[0].outcome -cne 'passed') {
+        throw 'The CLI could not reload the completed sample and write failure from saved evidence'
+    }
+
     $incomplete = Join-Path $State 'watch missing readings'
     $gapEvents = @(Invoke-HealthWatch $incomplete 2 1 1 @('--max-cpu-increase-pp', '5'))
     if (($gapEvents.type -join ',') -cne 'sample,sample,finished' -or
@@ -1240,17 +1366,10 @@ try {
             (@($labels -like "Before $dot *Finished*ssh-group-health-watch.json").Count -eq 1)
     }
     Select-NativeComboItem $evidenceFilter 'Gaps in Before' -Close
-    $null = Wait-Until 'the gap filter finds the hosts missing from the recorded Before rounds' {
-        (Find-Element 'Showing 2 of 3 hosts' $text) -and
-            (Find-Element "Compare watch history for Fleet West $dot $($cliWest.endpoint)" $button) -and
-            (Find-Element "Compare watch history for Fleet East $dot $($cliEast.endpoint)" $button) -and
-            !(Find-Element "Compare watch history for Fleet South $dot $southEndpoint" $button)
-    }
+    $beforeGapHosts = @("Fleet West $dot $($cliWest.endpoint)", "Fleet East $dot $($cliEast.endpoint)")
+    Wait-WatchComparisonHosts 'the gap filter finds the hosts missing from the recorded Before rounds' 3 $beforeGapHosts
     Select-NativeComboItem $evidenceFilter 'Gaps in After' -Close
-    $null = Wait-Until 'the After gap filter finds the host with an inconclusive verdict' {
-        (Find-Element 'Showing 1 of 3 hosts' $text) -and
-            (Find-Element "Compare watch history for Fleet East $dot $($cliEast.endpoint)" $button)
-    }
+    Wait-WatchComparisonHosts 'the After gap filter finds the host with an inconclusive verdict' 3 @("Fleet East $dot $($cliEast.endpoint)")
     Select-NativeComboItem $evidenceFilter 'Breaches in both watches' -Close
     $null = Wait-Until 'the breach filter keeps the host with a breach in each watch' {
         (Find-Element 'Showing 1 of 3 hosts' $text) -and
@@ -1791,11 +1910,7 @@ try {
         Find-Element 'Find watch comparison hosts' ([System.Windows.Automation.ControlType]::Edit)
     }
     $hostSearch.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Fleet')
-    $null = Wait-Until 'the archive shows the two hosts with gaps in Before' {
-        (Find-Element 'Showing 2 of 3 hosts' $text) -and
-            (Find-Element "Compare watch history for Fleet East $dot $($cliEast.endpoint)" $button) -and
-            (Find-Element "Compare watch history for Fleet West $dot $($cliWest.endpoint)" $button)
-    }
+    Wait-WatchComparisonHosts 'the archive shows the two hosts with gaps in Before' 3 $beforeGapHosts
     $shownMarkdown = Join-Path $State 'ssh-group-health-watch-shown-hosts.md'
     Invoke-NativeMenuAction 'Export watch comparison' "Export shown hosts as Markdown$ellipsis"
     $dialog = Wait-OwnedDialog 'Export shown SSH group Health watch hosts as Markdown'

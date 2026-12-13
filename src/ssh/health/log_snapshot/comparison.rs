@@ -1,10 +1,10 @@
 use super::{
-    Header, Scope, archive,
+    Header, Scope, archive, docker_verdict,
     file::{open_read_only, open_snapshot_file, reopen_snapshot_source},
     grouping,
     text::{LINE_LIMIT, Query, read_line, split_timestamp},
 };
-use crate::sftp::TransferCancel;
+use crate::{sftp::TransferCancel, ssh::health::diagnostic_scratch};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -20,10 +20,15 @@ use tempfile::{NamedTempFile, TempDir, TempPath};
 mod check;
 mod json;
 mod live;
+mod sequence;
+pub use super::docker_verdict::RecordedDockerVerdict;
 pub use check::{CheckReport, Limits};
 pub use json::JsonRows;
-pub(crate) use live::save_journal_archive;
 pub use live::{CaptureRequest, CaptureSource, CaptureWatches};
+pub(crate) use live::{save_journal_archive, save_live_archive};
+pub use sequence::{
+    FirstDifference, SequenceEntry, SequenceSide, StepChange, StepSpan, StepTiming,
+};
 
 const SORT_BYTES: usize = 8 * 1024 * 1024;
 const SORT_GROUPS: usize = 32_768;
@@ -36,16 +41,18 @@ pub enum Sort {
     Message,
     Largest,
     Timing,
+    Last,
 }
 
 impl Sort {
-    pub const ALL: [Self; 2] = [Self::Message, Self::Largest];
+    pub const ALL: [Self; 3] = [Self::Message, Self::Largest, Self::Last];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Message => "Message text",
             Self::Largest => "Largest change first",
             Self::Timing => "Largest timing shift first",
+            Self::Last => "Last occurrence first",
         }
     }
 
@@ -56,15 +63,49 @@ impl Sort {
         self.label()
     }
 
-    fn priority(self, counts: &Counts) -> Reverse<u64> {
+    fn order(self, group: Group, swapped: bool) -> Order {
+        match self {
+            Self::Message => Order::Message,
+            Self::Largest if group == Group::Timing => Order::Timing,
+            Self::Largest => Order::Largest,
+            Self::Timing => Order::Timing,
+            Self::Last => Order::Last {
+                after: usize::from(!swapped),
+            },
+        }
+    }
+}
+
+// Freeze the source order for the full sort, including every external merge.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Order {
+    Message,
+    Largest,
+    Timing,
+    Last { after: usize },
+}
+
+impl Order {
+    fn priority(self, counts: &Counts) -> Reverse<(bool, u64)> {
         let [before, after] = counts.count;
-        Reverse(match self {
+        let value = match self {
             Self::Message => 0,
             Self::Largest => before.abs_diff(after) as u64,
             Self::Timing => counts
                 .first_timing([0, 1])
                 .map_or(0, |timing| timing.delta_ms().unsigned_abs()),
-        })
+            Self::Last { after } => {
+                // Line numbers from separate files cannot be compared directly.
+                // Missing messages follow every After entry in reverse Before order.
+                let line = counts.last[after];
+                return if line == 0 {
+                    Reverse((false, counts.last[1 - after] as u64))
+                } else {
+                    Reverse((true, line as u64))
+                };
+            }
+        };
+        Reverse((true, value))
     }
 }
 
@@ -152,6 +193,7 @@ impl Group {
 pub struct Counts {
     pub count: [usize; 2],
     pub first: [usize; 2],
+    pub last: [usize; 2],
     #[serde(default, skip_serializing_if = "no_elapsed")]
     elapsed_ms: [Option<i64>; 2],
 }
@@ -171,9 +213,31 @@ impl FirstTiming {
     }
 }
 
+#[derive(Serialize)]
+struct LineNumbers {
+    before_line: Option<usize>,
+    after_line: Option<usize>,
+    before_last_line: Option<usize>,
+    after_last_line: Option<usize>,
+}
+
 impl Counts {
+    fn line_numbers(&self, sides: [usize; 2]) -> LineNumbers {
+        let ordered =
+            |lines: [usize; 2]| sides.map(|side| (lines[side] != 0).then_some(lines[side]));
+        let [before_line, after_line] = ordered(self.first);
+        let [before_last_line, after_last_line] = ordered(self.last);
+        LineNumbers {
+            before_line,
+            after_line,
+            before_last_line,
+            after_last_line,
+        }
+    }
+
     fn record(&mut self, side: usize, line: usize, elapsed_ms: Option<i64>) {
         self.count[side] += 1;
+        self.last[side] = line;
         if self.first[side] == 0 {
             self.first[side] = line;
             self.elapsed_ms[side] = elapsed_ms;
@@ -183,6 +247,7 @@ impl Counts {
     fn merge(&mut self, other: Self) {
         for side in 0..2 {
             self.count[side] += other.count[side];
+            self.last[side] = self.last[side].max(other.last[side]);
             if self.first[side] == 0
                 || other.first[side] != 0 && other.first[side] < self.first[side]
             {
@@ -287,6 +352,10 @@ impl Input {
 }
 
 impl Comparison {
+    pub fn docker_peak_verdict(&self) -> Option<RecordedDockerVerdict<'_>> {
+        docker_verdict::recorded_verdict(self.captures.each_ref().map(|capture| &capture.header))
+    }
+
     pub fn open(paths: [PathBuf; 2], cancel: &TransferCancel) -> Result<Self> {
         Self::open_grouped(paths, None, cancel)
     }
@@ -495,36 +564,30 @@ impl Comparison {
         let pattern = (!filter.text.is_empty())
             .then(|| filter.compile().context("Invalid message filter"))
             .transpose()?;
-        self.matching_table(group, sort, pattern.as_ref(), cancel)
+        self.matching_table(group, sort.order(group, swapped), pattern.as_ref(), cancel)
     }
 
     fn matching_table(
         &self,
         group: Group,
-        sort: Sort,
+        sort: Order,
         pattern: Option<&regex::Regex>,
         cancel: &TransferCancel,
     ) -> Result<Arc<Table>> {
-        let (table, sort) = match group {
+        let table = match group {
             Group::All => {
                 let paths: [&Path; 3] = self.tables.each_ref().map(|table| table.path.as_ref());
                 return materialize_rows(sort, pattern, cancel, |emit| {
-                    merge(&paths, Sort::Message, cancel, emit)
+                    merge(&paths, Order::Message, cancel, emit)
                 })
                 .map(Arc::new);
             }
-            Group::Category(category) => (self.table(category), sort),
-            Group::Timing => (
-                self.timing_table()
-                    .context("First-entry timing needs capture windows on both logs")?,
-                if sort == Sort::Largest {
-                    Sort::Timing
-                } else {
-                    sort
-                },
-            ),
+            Group::Category(category) => self.table(category),
+            Group::Timing => self
+                .timing_table()
+                .context("First-entry timing needs capture windows on both logs")?,
         };
-        if sort == Sort::Message && pattern.is_none() {
+        if sort == Order::Message && pattern.is_none() {
             return Ok(table.clone());
         }
         materialize_rows(sort, pattern, cancel, |emit| table.visit(cancel, emit)).map(Arc::new)
@@ -574,10 +637,7 @@ impl Sorter {
             }
             compared += 1;
             let decoded = String::from_utf8_lossy(&line);
-            let (message, stamp) = split_timestamp(&decoded);
-            let message = grouping.map_or(Cow::Borrowed(message), |pattern| {
-                grouping::mask(message, pattern)
-            });
+            let (message, stamp) = message_key(&decoded, grouping);
             if filter.is_some_and(|pattern| !pattern.is_match(&message)) {
                 continue;
             }
@@ -610,7 +670,7 @@ impl Sorter {
         if self.keys.is_empty() {
             return Ok(());
         }
-        let mut output = BufWriter::new(NamedTempFile::new()?);
+        let mut output = BufWriter::new(diagnostic_scratch::named_tempfile()?);
         for (message, occurrences) in std::mem::take(&mut self.keys) {
             write_row(
                 &mut output,
@@ -641,19 +701,31 @@ impl Sorter {
             return Ok(());
         }
         self.spill()?;
-        merge_runs(self.runs, Sort::Message, cancel, emit)
+        merge_runs(self.runs, Order::Message, cancel, emit)
     }
 }
 
+/// Use original snapshot text for both the comparison and source navigation.
+pub fn message_key<'a>(
+    line: &'a str,
+    grouping: Option<&regex::Regex>,
+) -> (Cow<'a, str>, Option<chrono::DateTime<chrono::FixedOffset>>) {
+    let (message, stamp) = split_timestamp(line);
+    let key = grouping.map_or(Cow::Borrowed(message), |pattern| {
+        grouping::mask(message, pattern)
+    });
+    (key, stamp)
+}
+
 struct RankedRows {
-    sort: Sort,
+    sort: Order,
     rows: Vec<Row>,
     bytes: usize,
     runs: Vec<TempPath>,
 }
 
 impl RankedRows {
-    fn new(sort: Sort) -> Self {
+    fn new(sort: Order) -> Self {
         Self {
             sort,
             rows: Vec::new(),
@@ -685,7 +757,7 @@ impl RankedRows {
             return Ok(());
         }
         self.sort();
-        let mut output = BufWriter::new(NamedTempFile::new()?);
+        let mut output = BufWriter::new(diagnostic_scratch::named_tempfile()?);
         for row in self.rows.drain(..) {
             write_row(&mut output, &row)?;
         }
@@ -714,7 +786,7 @@ impl RankedRows {
 
 fn merge_runs(
     mut runs: Vec<TempPath>,
-    sort: Sort,
+    sort: Order,
     cancel: &TransferCancel,
     emit: impl FnMut(Row) -> Result<()>,
 ) -> Result<()> {
@@ -727,7 +799,7 @@ fn merge_runs(
             if group.is_empty() {
                 break;
             }
-            let mut output = BufWriter::new(NamedTempFile::new()?);
+            let mut output = BufWriter::new(diagnostic_scratch::named_tempfile()?);
             merge(&group, sort, cancel, |row| {
                 write_row(&mut output, &row).map(|_| ())
             })?;
@@ -739,7 +811,7 @@ fn merge_runs(
 
 fn merge(
     runs: &[impl AsRef<Path>],
-    sort: Sort,
+    sort: Order,
     cancel: &TransferCancel,
     mut emit: impl FnMut(Row) -> Result<()>,
 ) -> Result<()> {
@@ -766,7 +838,7 @@ fn merge(
     while let Some(Reverse((_, message, index, counts))) = head.pop() {
         check_cancel(cancel)?;
         match &mut group {
-            Some(row) if sort == Sort::Message && row.message == message => {
+            Some(row) if sort == Order::Message && row.message == message => {
                 row.occurrences.merge(counts)
             }
             _ => {
@@ -829,7 +901,7 @@ impl Table {
 }
 
 fn materialize_rows(
-    sort: Sort,
+    sort: Order,
     pattern: Option<&regex::Regex>,
     cancel: &TransferCancel,
     scan: impl FnOnce(&mut dyn FnMut(Row) -> Result<()>) -> Result<()>,
@@ -839,13 +911,13 @@ fn materialize_rows(
     scan(&mut |row| {
         if pattern.is_none_or(|pattern| pattern.is_match(&row.message)) {
             match sort {
-                Sort::Message => output.push(&row)?,
-                Sort::Largest | Sort::Timing => ranked.push(row, SORT_GROUPS)?,
+                Order::Message => output.push(&row)?,
+                _ => ranked.push(row, SORT_GROUPS)?,
             }
         }
         Ok(())
     })?;
-    if sort != Sort::Message {
+    if sort != Order::Message {
         ranked.finish(cancel, |row| output.push(&row))?;
     }
     output.finish()
@@ -861,7 +933,7 @@ struct TableWriter {
 impl TableWriter {
     fn new() -> Result<Self> {
         Ok(Self {
-            output: BufWriter::new(NamedTempFile::new()?),
+            output: BufWriter::new(diagnostic_scratch::named_tempfile()?),
             checkpoints: Vec::new(),
             len: 0,
             bytes: 0,
@@ -917,8 +989,122 @@ fn check_cancel(cancel: &TransferCancel) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::MAGIC;
+    use super::super::{
+        Clock, DOCKER_EVENTS_SOURCE_PREFIX, DOCKER_LOGS_SOURCE_PREFIX, DockerSampleContext,
+        DockerSampleKind, MAGIC,
+    };
     use super::*;
+    use crate::ssh::health::{JournalSeverity, LogRange, saved::docker_usage::Sort as DockerSort};
+    use chrono::DateTime;
+
+    #[test]
+    fn archive_and_json_keep_the_sample_context_with_its_side() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let paths = ["before.txt", "after.txt"].map(|file| directory.path().join(file));
+        let sampled_at = [
+            DateTime::parse_from_rfc3339("2026-11-01T01:30:05.240889001-07:00")?.to_utc(),
+            DateTime::parse_from_rfc3339("2026-11-01T01:30:06.125-08:00")?.to_utc(),
+        ];
+        let samples = [
+            DockerSampleContext::new(
+                "/private/base.json",
+                DockerSampleKind::Trend,
+                10,
+                sampled_at[0],
+                DockerSort::Cpu,
+                None,
+            )?,
+            DockerSampleContext::new(
+                r"C:\secret\after.json",
+                DockerSampleKind::ObservedPeak,
+                25,
+                sampled_at[1],
+                DockerSort::Memory,
+                Some(64 * 1024 * 1024),
+            )?,
+        ];
+        let ids = ["a".repeat(64), "b".repeat(64)];
+        let prefixes = [DOCKER_LOGS_SOURCE_PREFIX, DOCKER_EVENTS_SOURCE_PREFIX];
+        for (side, path) in paths.iter().enumerate() {
+            let id = &ids[side];
+            let header = Header {
+                endpoint: "ops@example:22".into(),
+                source: format!("{}{id}", prefixes[side]),
+                container_id: Some(id.clone()),
+                severity: JournalSeverity::All,
+                boot: None,
+                watch_round: None,
+                docker_sample: Some(samples[side].clone()),
+                scope: Scope::Range(LogRange::around_sample(sampled_at[side]).unwrap()),
+                clock: Clock::Original,
+                dropped: 0,
+                shortened: false,
+                body_offset: 0,
+            };
+            let mut file = File::create(path)?;
+            writeln!(file, "{MAGIC}")?;
+            header.write_metadata(&mut file, header.clock.label())?;
+            writeln!(file, "\n{} start", sampled_at[side].to_rfc3339())?;
+        }
+        let cancel = TransferCancel::default();
+        let comparison = Comparison::open(paths, &cancel)?;
+        let path = directory.path().join("saved.w11logs");
+        comparison.write_archive(&mut File::create(&path)?, [1, 0])?;
+        let archived = Comparison::open_archive(path, &cancel)?;
+        for (capture, sample) in archived.captures.iter().zip(samples.iter().rev()) {
+            assert_eq!(capture.header.docker_sample.as_ref(), Some(sample));
+        }
+        let mut report = Vec::new();
+        archived.write_json(&mut report, false, JsonRows::All)?;
+        let report: serde_json::Value = serde_json::from_slice(&report)?;
+        let before = &report["metadata"]["before"];
+        let after = &report["metadata"]["after"];
+        assert_eq!(before["container_id"].as_str(), Some(ids[1].as_str()));
+        assert_eq!(after["container_id"].as_str(), Some(ids[0].as_str()));
+        assert_eq!(
+            before["docker_sample"],
+            serde_json::json!({
+                "kind": "observed_peak", "metric": "memory_used", "recording_name": "after.json",
+                "offset_seconds": 25, "sampled_at": "2026-11-01T09:30:06.125Z", "value": 67108864,
+            })
+        );
+        assert_eq!(
+            after["docker_sample"],
+            serde_json::json!({
+                "kind": "trend", "metric": "cpu", "recording_name": "base.json",
+                "offset_seconds": 10, "sampled_at": "2026-11-01T08:30:05.240889001Z",
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn recent_journal_comparison_uses_original_line_numbers_after_omissions() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let paths = ["before.txt", "after.txt"].map(|file| directory.path().join(file));
+        let metadata = format!(
+            "{MAGIC}\nSSH test@example:22\nSystem journal\nRecent entries\nOriginal log timestamps\n"
+        );
+        std::fs::write(&paths[0], format!("{metadata}\nshared entry\n"))?;
+        let omitted_tail = super::super::OMITTED_JOURNAL_TAIL;
+        std::fs::write(
+            &paths[1],
+            format!(
+                "{metadata}12 earlier journal lines omitted\n{omitted_tail}\n\nshared entry\nnew entry\n"
+            ),
+        )?;
+
+        let cancel = TransferCancel::default();
+        let comparison = Comparison::compare(paths, None, &cancel, 4)?;
+        let after = &comparison.captures[1];
+        assert_eq!(after.compared, 2);
+        assert_eq!(after.header.dropped, 12);
+        assert!(after.header.shortened);
+        let rows = comparison.table(Category::New).page(0, 1, &cancel)?;
+        assert_eq!(rows[0].message, "new entry");
+        assert_eq!(rows[0].occurrences.first, [0, 14]);
+        Ok(())
+    }
 
     #[test]
     fn combines_counts_and_first_lines_across_many_spills_and_pages() -> Result<()> {
@@ -957,46 +1143,82 @@ mod tests {
         assert_eq!(comparison.captures[1].compared, 153);
         assert_eq!(comparison.unchanged, 1);
         let new = comparison.table(Category::New);
+        let scratch = diagnostic_scratch::tempdir()?;
+        let new_path: &Path = new.path.as_ref();
+        let new_path = new_path.to_owned();
+        assert_eq!(new_path.parent(), scratch.path().parent());
         assert_eq!(new.len, 150);
         let page = new.page(127, 3, &cancel)?;
         assert_eq!(page[0].message, "new message 127");
         assert_eq!(page[2].message, "new message 129");
         assert_eq!(page[2].occurrences.first, [0, 131]);
+        assert_eq!(page[2].occurrences.last, [0, 131]);
         let gone = comparison.table(Category::Missing).page(0, 1, &cancel)?;
         assert_eq!(gone[0].message, "gone");
         assert_eq!(gone[0].occurrences.first, [4, 0]);
+        assert_eq!(gone[0].occurrences.last, [4, 0]);
         let repeat = comparison.table(Category::Frequency).page(0, 1, &cancel)?;
         assert_eq!(repeat[0].message, "repeated");
         assert_eq!(repeat[0].occurrences.count, [1, 2]);
         assert_eq!(repeat[0].occurrences.first, [3, 1]);
+        assert_eq!(repeat[0].occurrences.last, [3, 152]);
         let pattern = regex::Regex::new(r"^new message 14[89]$")?;
         let group = Group::Category(Category::New);
-        let filtered = comparison.matching_table(group, Sort::Message, Some(&pattern), &cancel)?;
+        let filtered = comparison.matching_table(group, Order::Message, Some(&pattern), &cancel)?;
         assert_eq!(filtered.len, 2);
         assert_eq!(filtered.page(1, 1, &cancel)?[0].message, "new message 149");
-        let ranked = comparison.matching_table(group, Sort::Largest, Some(&pattern), &cancel)?;
+        let ranked = comparison.matching_table(group, Order::Largest, Some(&pattern), &cancel)?;
         assert_eq!(ranked.len, 2);
         assert_eq!(ranked.page(0, 1, &cancel)?[0].message, "new message 148");
         let literal = regex::Regex::new("(?i)MESSAGE 149")?;
-        let filtered = comparison.matching_table(group, Sort::Message, Some(&literal), &cancel)?;
+        let filtered = comparison.matching_table(group, Order::Message, Some(&literal), &cancel)?;
         assert_eq!(filtered.len, 1);
         assert_eq!(filtered.page(0, 1, &cancel)?[0].message, "new message 149");
-        let all = comparison.matching_table(Group::All, Sort::Message, None, &cancel)?;
+        let all = comparison.matching_table(Group::All, Order::Message, None, &cancel)?;
         assert_eq!(all.len, 152);
         assert_eq!(all.page(0, 1, &cancel)?[0].message, "gone");
         assert_eq!(all.page(151, 1, &cancel)?[0].message, "repeated");
         let pattern = regex::Regex::new(r"^(gone|repeated|new message 149)$")?;
         let filtered =
-            comparison.matching_table(Group::All, Sort::Largest, Some(&pattern), &cancel)?;
+            comparison.matching_table(Group::All, Order::Largest, Some(&pattern), &cancel)?;
         let rows = filtered.page(0, 10, &cancel)?;
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].change_label(false), Some("Missing message"));
         assert_eq!(rows[0].change_label(true), Some("New message"));
         assert_eq!(rows[1].message, "new message 149");
         assert_eq!(rows[2].change_label(true), Some("Frequency changed"));
+        let by_last = |swapped| {
+            comparison.view_table(Group::All, Sort::Last, &Query::default(), swapped, &cancel)
+        };
+        let latest = by_last(false)?;
+        assert_eq!(latest.page(0, 1, &cancel)?[0].message, "repeated");
+        assert_eq!(latest.page(129, 1, &cancel)?[0].message, "new message 021");
+        assert_eq!(latest.page(151, 1, &cancel)?[0].message, "gone");
+        let swapped = by_last(true)?;
+        let head = swapped.page(0, 3, &cancel)?;
+        assert_eq!(head[0].message, "gone");
+        assert_eq!(head[1].message, "repeated");
+        assert_eq!(head[2].message, "new message 149");
+        assert_eq!(swapped.page(151, 1, &cancel)?[0].message, "new message 000");
         cancel.cancel();
         assert!(new.page(0, 1, &cancel).is_err());
+        drop(comparison);
+        assert!(!new_path.try_exists()?);
         Ok(())
+    }
+
+    #[test]
+    fn merging_earlier_runs_keeps_both_ends_and_the_first_timestamp() {
+        let mut later = Counts::default();
+        later.record(0, 42, Some(5));
+        later.record(1, 50, Some(8));
+        let mut earlier = Counts::default();
+        earlier.record(0, 3, None);
+        earlier.record(0, 18, Some(7));
+        later.merge(earlier);
+        assert_eq!(later.first, [3, 50]);
+        assert_eq!(later.last, [42, 50]);
+        assert_eq!(later.elapsed_ms, [None, Some(8)]);
     }
 
     #[test]
@@ -1031,6 +1253,7 @@ mod tests {
         let row = table.page(0, 1, &cancel)?.pop().unwrap();
         assert_eq!(row.message, "repeated");
         assert_eq!(row.occurrences.first, [2, 1]);
+        assert_eq!(row.occurrences.last, [4, 1]);
         let timing = row.occurrences.first_timing([0, 1]).unwrap();
         assert_eq!(timing.before_ms, 1200);
         assert_eq!(timing.after_ms, 3500);
@@ -1039,9 +1262,41 @@ mod tests {
     }
 
     #[test]
+    fn latest_entries_survive_multi_pass_merges_without_mixing_source_offsets() -> Result<()> {
+        let mut ranking = RankedRows::new(Sort::Last.order(Group::All, false));
+        for n in 1..=100 {
+            let mut occurrences = Counts::default();
+            occurrences.record(0, 1000 + n, None);
+            if n % 2 == 0 {
+                occurrences.record(1, n, None);
+            }
+            ranking.push(
+                Row {
+                    message: n.to_string(),
+                    occurrences,
+                },
+                3,
+            )?;
+        }
+        assert!(ranking.runs.len() > MERGE_FILES);
+        let mut result = Vec::new();
+        ranking.finish(&TransferCancel::default(), |row| {
+            result.push(row.message);
+            Ok(())
+        })?;
+        let expected = (1..=50)
+            .rev()
+            .map(|n| (n * 2).to_string())
+            .chain((1..=50).rev().map(|n| (n * 2 - 1).to_string()))
+            .collect::<Vec<_>>();
+        assert_eq!(result, expected);
+        Ok(())
+    }
+
+    #[test]
     fn ranks_absolute_changes_across_spills_with_message_ties() -> Result<()> {
         let cancel = TransferCancel::default();
-        let mut ranking = RankedRows::new(Sort::Largest);
+        let mut ranking = RankedRows::new(Order::Largest);
         for index in (0..173).rev() {
             let occurrences = [1, 2 + index % 11];
             ranking.push(

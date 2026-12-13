@@ -148,18 +148,32 @@ pub(super) struct Sample {
     pub(super) window: Window,
 }
 
+pub(super) struct SampleTime {
+    pub(super) slot_at: Instant,
+    pub(super) observed_at: Instant,
+}
+
+impl SampleTime {
+    fn recorded(at: Instant) -> Self {
+        Self {
+            slot_at: at,
+            observed_at: at,
+        }
+    }
+}
+
 impl History {
     pub(super) fn interrupt(&mut self) {
         self.previous = None;
     }
 
-    fn advance(&mut self, at: Instant, uptime: u64) -> bool {
+    fn advance_sample(&mut self, time: SampleTime, uptime: u64) -> bool {
         if self.uptime.is_some_and(|old| uptime < old) {
             *self = Self::default();
         }
         self.uptime = Some(uptime);
-        let origin = *self.origin.get_or_insert(at);
-        self.slot = at.saturating_duration_since(origin).as_secs() / POLL.as_secs();
+        let origin = *self.origin.get_or_insert(time.slot_at);
+        self.slot = time.slot_at.saturating_duration_since(origin).as_secs() / POLL.as_secs();
         let first = self.slot.saturating_sub(SLOTS as u64 - 1);
         while self
             .measured
@@ -169,8 +183,15 @@ impl History {
             self.measured.pop_front();
         }
         self.previous
-            .replace(at)
-            .is_some_and(|previous| at.saturating_duration_since(previous) <= LONG_INTERVAL)
+            .replace(time.observed_at)
+            .is_some_and(|previous| {
+                time.observed_at.saturating_duration_since(previous) <= LONG_INTERVAL
+            })
+    }
+
+    #[cfg(test)]
+    fn advance(&mut self, at: Instant, uptime: u64) -> bool {
+        self.advance_sample(SampleTime::recorded(at), uptime)
     }
 
     fn add(
@@ -236,7 +257,7 @@ impl History {
 
     pub(super) fn observe<'a>(
         &mut self,
-        at: Instant,
+        time: SampleTime,
         (timestamp, oom_increase): (DateTime<FixedOffset>, Option<OomIncrease>),
         snapshot: &Snapshot,
         previous: Option<&Snapshot>,
@@ -246,7 +267,7 @@ impl History {
         if self.boot_id != snapshot.boot_id {
             *self = Self::default();
         }
-        let consecutive = self.advance(at, snapshot.uptime_seconds);
+        let consecutive = self.advance_sample(time, snapshot.uptime_seconds);
         self.boot_id.clone_from(&snapshot.boot_id);
         let previous = previous.filter(|_| consecutive);
         let w11term::ssh::health::CpuUsage { total, cores } = snapshot.cpu_usage(previous);
@@ -332,7 +353,7 @@ pub(super) fn from_recording(
             })
             .collect();
         let ready = history.observe(
-            recording.start + POLL * index as u32,
+            SampleTime::recorded(recording.start + POLL * index as u32),
             (sample.timestamp, sample.oom_increase),
             snapshot,
             previous,
@@ -684,6 +705,34 @@ pub(super) fn core_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduled_slots_and_observation_intervals_are_independent() {
+        let start = Instant::now();
+        let mut history = History::default();
+        for (slot, observed, value, consecutive) in [
+            (0, 200, 10, false),
+            (5, 13_100, 20, false),
+            (20, 21_000, 30, true),
+            (20, 22_000, 40, true),
+        ] {
+            assert_eq!(
+                history.advance_sample(
+                    SampleTime {
+                        slot_at: start + Duration::from_secs(slot),
+                        observed_at: start + Duration::from_millis(observed),
+                    },
+                    100 + observed / 1_000,
+                ),
+                consecutive,
+            );
+            history.add(Some(value), std::iter::empty(), MemoryUsage::default());
+        }
+        assert_eq!(
+            &history.window().cpu_series(None)[SLOTS - 5..],
+            &[Some(10), Some(20), None, None, Some(40)],
+        );
+    }
 
     #[test]
     fn retains_peaks_in_each_slot_without_filling_gaps_or_reusing_other_cores() {

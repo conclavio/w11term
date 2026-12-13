@@ -83,6 +83,7 @@ impl<'a> PropertyTarget<'a> {
             | PropertyId::CanvasTop
             | PropertyId::AutomationName
             | PropertyId::AutomationId
+            | PropertyId::AutomationHelpText
             | PropertyId::AutomationItemStatus
             | PropertyId::AutomationHeadingLevel => Self::Attached(runtime.ui_element(node)?),
             PropertyId::GridRows | PropertyId::GridColumns => Self::GridDefinitions(
@@ -2245,7 +2246,7 @@ impl WinUiRuntime {
             } => {
                 if let Some(previous) = self.owned_menus.remove(owner) {
                     match previous.kind {
-                        OwnedMenuKind::TabViewItemContext => {
+                        OwnedMenuKind::TabViewItemContext | OwnedMenuKind::ButtonContext => {
                             self.ui_element(previous.target)?
                                 .cast::<IUIElement>()
                                 .and_then(|element| element.SetContextFlyout(None::<&FlyoutBase>))
@@ -2279,6 +2280,7 @@ impl WinUiRuntime {
                 let mut revokers = Vec::new();
                 let flyout = match kind {
                     OwnedMenuKind::ButtonFlyout
+                    | OwnedMenuKind::ButtonContext
                     | OwnedMenuKind::DropDownButtonFlyout
                     | OwnedMenuKind::TabViewItemContext => {
                         let flyout = MenuFlyout::new().map_err(native_error)?;
@@ -2291,7 +2293,10 @@ impl WinUiRuntime {
                             &mut revokers,
                         )?;
                         let element = self.ui_element(*target)?;
-                        if *kind == OwnedMenuKind::TabViewItemContext {
+                        if matches!(
+                            kind,
+                            OwnedMenuKind::TabViewItemContext | OwnedMenuKind::ButtonContext
+                        ) {
                             element
                                 .cast::<IUIElement>()
                                 .and_then(|element| element.SetContextFlyout(&flyout))

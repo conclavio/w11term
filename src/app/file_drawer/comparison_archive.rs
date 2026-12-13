@@ -1,19 +1,24 @@
 use super::*;
-use crate::app::text_diff::Difference;
-use w11term::sftp::ComparisonArchive;
+use crate::app::pane_text::Refresh;
+use comparison_view::Differences;
+use w11term::sftp::{ComparisonArchive, PaneTextSide as Side};
 
 #[derive(Clone)]
 pub enum Action {
     Open,
     Loaded(Arc<()>, Result<Option<Arc<Review>>, String>),
-    Export(Arc<()>),
+    Inspect(Arc<()>, comparison_view::Action),
+    Refresh(Arc<()>),
+    Refreshed(Arc<()>, Result<Arc<Review>, String>),
+    Pin(Arc<()>, Side),
+    Export(Arc<()>, comparison_export::Format),
     Exported(Arc<()>, Result<Option<PathBuf>, String>),
     Close(Arc<()>),
 }
 
 pub struct Review {
     pub(super) archive: ComparisonArchive,
-    difference: Difference,
+    pub(super) difference: Differences,
 }
 
 impl Review {
@@ -22,53 +27,200 @@ impl Review {
     }
 
     pub(super) fn new(archive: ComparisonArchive) -> Arc<Self> {
-        let difference = Difference::compare_files(archive.before().1, archive.after().1);
+        let difference = Differences::new(archive.before().1, archive.after().1);
         Arc::new(Self {
             archive,
             difference,
         })
     }
 
-    pub(super) fn contents(&self, identical: &str) -> View {
+    pub(super) fn inspect(
+        &self,
+        state: &mut comparison_view::State,
+        action: comparison_view::Action,
+    ) {
+        state.update(
+            action,
+            &self.difference,
+            self.archive.before().1,
+            self.archive.after().1,
+        );
+    }
+
+    pub(super) fn keyboard_field(&self, state: &comparison_view::State) -> Option<SearchField> {
+        state.keyboard_field(&self.difference)
+    }
+
+    pub(super) fn contents(
+        &self,
+        identical: &str,
+        state: &comparison_view::State,
+        panel: Option<&Panel>,
+        inspect: impl Fn(comparison_view::Action) -> Message + Clone + 'static,
+        context: &ViewContext<TerminalApp>,
+    ) -> View {
         let label = |text: &str| {
             TextBlock::new()
                 .text(text)
                 .text_wrapping(TextWrapping::Wrap)
         };
-        let changes = if self.difference.changes.is_empty() {
-            label(identical).into()
-        } else {
-            ScrollViewer::new()
-                .max_height(350.0)
-                .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
-                .content(vscode::difference_view(
-                    &self.difference,
-                    "Text differences",
-                    TextWrapping::Wrap,
+        let source = |name: &str, side: Side| -> View {
+            let caption = if self.archive.is_pane_text() {
+                label(&w11term::diagnostic_text::path_preview(name, 192))
+            } else {
+                label(name)
+            };
+            let text = caption
+                .max_lines(3)
+                .text_trimming(TextTrimming::CharacterEllipsis);
+            let Some(panel) = panel.filter(|_| self.archive.is_pane_text()) else {
+                return text.into();
+            };
+            let pinned = panel.pinned == Some(side);
+            let description = match (side, pinned) {
+                (Side::Before, false) => "Use first capture as pane text reference",
+                (Side::After, false) => "Use second capture as pane text reference",
+                (Side::Before, true) => "First capture is the pane text reference",
+                (Side::After, true) => "Second capture is the pane text reference",
+            };
+            let ticket = panel.ticket.clone();
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::STAR])
+                .column_spacing(6.0)
+                .children((
+                    Button::new()
+                        .automation_name(description)
+                        .style(ButtonStyle::Subtle)
+                        .min_width(84.0)
+                        .padding(6.0)
+                        .is_enabled(!panel.busy && !pinned)
+                        .on_click(context.callback(move |_| {
+                            Message::SavedFileComparison(Action::Pin(ticket.clone(), side))
+                        }))
+                        .content(
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(5.0)
+                                .children((
+                                    FontIcon::new().glyph(if pinned {
+                                        "\u{e73e}"
+                                    } else {
+                                        "\u{e718}"
+                                    }),
+                                    TextBlock::new().text(if pinned { "Pinned" } else { "Pin" }),
+                                )),
+                        ),
+                    text.grid_column(1)
+                        .vertical_alignment(VerticalAlignment::Center),
                 ))
         };
-        StackPanel::new().spacing(6.0).children((
-            label(self.archive.before().0)
-                .max_lines(3)
-                .text_trimming(TextTrimming::CharacterEllipsis),
-            label(self.archive.after().0)
-                .max_lines(3)
-                .text_trimming(TextTrimming::CharacterEllipsis),
-            changes,
-        ))
+        let sources = StackPanel::new().spacing(6.0).children((
+            source(self.archive.before().0, Side::Before),
+            source(self.archive.after().0, Side::After),
+        ));
+        let difference = self.difference.selected(state);
+        if difference.is_empty() {
+            let identical = if state.ignore_endings {
+                comparison_view::MATCH_WITHOUT_ENDINGS
+            } else {
+                identical
+            };
+            return StackPanel::new()
+                .spacing(6.0)
+                .children((sources, label(identical)));
+        }
+        let changes = comparison_view::Snapshots {
+            before: self.archive.before().1,
+            after: self.archive.after().1,
+            labels: ("Removed", "Added"),
+            difference,
+            wrap: true,
+        }
+        .changes(state, inspect, context);
+        StackPanel::new().spacing(6.0).children((sources, changes))
     }
 
-    fn view(&self, panel: &Panel, context: &ViewContext<TerminalApp>) -> View {
+    fn view(&self, panel: &Panel, can_pin: bool, context: &ViewContext<TerminalApp>) -> View {
         let ticket = panel.ticket.clone();
-        StackPanel::new().spacing(6.0).children((
-            self.contents("The saved file snapshots are identical."),
+        let view_ticket = ticket.clone();
+        let export = |label: &'static str, format| {
+            let ticket = ticket.clone();
             Button::new()
                 .horizontal_alignment(HorizontalAlignment::Left)
-                .is_enabled(!panel.saving)
+                .is_enabled(!panel.busy)
                 .on_click(context.callback(move |_| {
-                    Message::SavedFileComparison(Action::Export(ticket.clone()))
+                    Message::SavedFileComparison(Action::Export(ticket.clone(), format))
                 }))
-                .content("Save full differences…"),
+                .content(label)
+        };
+        let mode_ticket = ticket.clone();
+        let mode = self.difference.toggle(
+            &panel.state,
+            !panel.busy,
+            move |action| {
+                Message::SavedFileComparison(Action::Inspect(mode_ticket.clone(), action))
+            },
+            context,
+        );
+        let tools = if let SourceKind::Pane(Some(target)) = &panel.source {
+            let (name, label) = match target {
+                Refresh::Both(_) => ("Refresh both panes", "Refresh both"),
+                Refresh::Current(..) => ("Refresh current pane", "Refresh current"),
+            };
+            let refresh = ticket.clone();
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children((
+                    Button::new()
+                        .automation_name(name)
+                        .style(ButtonStyle::Subtle)
+                        .padding(6.0)
+                        .is_enabled(!panel.busy)
+                        .on_click(context.callback(move |_| {
+                            Message::SavedFileComparison(Action::Refresh(refresh.clone()))
+                        }))
+                        .content(
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(5.0)
+                                .children((
+                                    FontIcon::new().glyph("\u{e72c}"),
+                                    TextBlock::new().text(label),
+                                )),
+                        ),
+                    mode,
+                ))
+        } else {
+            mode
+        };
+        StackPanel::new().spacing(6.0).children((
+            tools,
+            self.contents(
+                if self.archive.is_pane_text() {
+                    "The captured text is identical."
+                } else {
+                    "The captured files are identical."
+                },
+                &panel.state,
+                can_pin.then_some(panel),
+                move |action| {
+                    Message::SavedFileComparison(Action::Inspect(view_ticket.clone(), action))
+                },
+                context,
+            ),
+            export(
+                "Save full differences…",
+                comparison_export::Format::TextReport,
+            ),
+            if !matches!(panel.source, SourceKind::Archive(_)) {
+                export(
+                    "Save reopenable comparison…",
+                    comparison_export::Format::Archive,
+                )
+            } else {
+                View::empty()
+            },
             panel.status.as_ref().map_or_else(View::empty, |status| {
                 TextBlock::new()
                     .text(status)
@@ -79,26 +231,94 @@ impl Review {
     }
 }
 
+enum SourceKind {
+    // Only an explicit Diagnostics open participates in Diagnostics history.
+    Archive(Option<PathBuf>),
+    HostGroup,
+    Pane(Option<Refresh>),
+}
+
 pub(in crate::app) struct Panel {
+    source: SourceKind,
     ticket: Arc<()>,
     review: Option<Result<Arc<Review>, String>>,
-    saving: bool,
+    state: comparison_view::State,
+    pinned: Option<Side>,
+    busy: bool,
     status: Option<String>,
 }
 
 impl Panel {
-    pub(in crate::app) fn dialog(&self, context: &ViewContext<TerminalApp>) -> Option<View> {
+    pub(in crate::app) fn ticket(&self) -> Arc<()> {
+        self.ticket.clone()
+    }
+
+    pub(in crate::app) fn title(&self) -> &'static str {
+        match self.source {
+            SourceKind::Archive(_) if matches!(&self.review, Some(Ok(r)) if r.archive.is_pane_text()) => {
+                "Saved pane text comparison"
+            }
+            SourceKind::Archive(_) => "Saved file comparison",
+            SourceKind::HostGroup => "SSH file comparison",
+            SourceKind::Pane(_) => "Pane text comparison",
+        }
+    }
+
+    fn refreshed(&mut self, result: Result<Arc<Review>, String>) {
+        self.busy = false;
+        match result {
+            Ok(review) => {
+                self.state.refreshed(
+                    &review.difference,
+                    review.archive.before().1,
+                    review.archive.after().1,
+                );
+                let current_only =
+                    matches!(self.source, SourceKind::Pane(Some(Refresh::Current(..))));
+                // A pin stays on the original capture, never on its replacement.
+                if !current_only || self.pinned == Some(Side::After) {
+                    self.pinned = None;
+                }
+                self.review = Some(Ok(review));
+                self.status = Some(
+                    if current_only {
+                        "Current pane refreshed"
+                    } else {
+                        "Both panes refreshed"
+                    }
+                    .into(),
+                );
+            }
+            Err(reason) => {
+                self.status = Some(format!("Kept the previous comparison. {reason}"));
+            }
+        }
+    }
+
+    pub(in crate::app) fn keyboard_field(&self) -> Option<SearchField> {
+        self.review
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .keyboard_field(&self.state)
+    }
+
+    pub(in crate::app) fn dialog(
+        &self,
+        can_pin: bool,
+        context: &ViewContext<TerminalApp>,
+    ) -> Option<View> {
         let body = match self.review.as_ref()? {
-            Ok(review) => review.view(self, context),
+            Ok(review) => review.view(self, can_pin, context),
             Err(error) => TextBlock::new()
-                .text(format!("Could not open the saved file comparison. {error}"))
+                .text(format!("Could not open the comparison. {error}"))
                 .text_wrapping(TextWrapping::Wrap)
                 .into(),
         };
         let ticket = self.ticket.clone();
         Some(
             ContentDialog::new()
-                .title("Saved file comparison")
+                .title(self.title())
                 .close_button_text("Close comparison")
                 .is_open(true)
                 .on_closed(
@@ -112,64 +332,240 @@ impl Panel {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn step_file_changes(
+        &mut self,
+        id: u64,
+        forward: bool,
+        context: &ComponentContext<Self>,
+    ) {
+        let expected = Some(SearchField::FileChanges(id));
+        if let Some(panel) = &self.saved_file_comparison {
+            if panel.keyboard_field() == expected {
+                let action = Action::Inspect(
+                    panel.ticket.clone(),
+                    comparison_view::Action::Step(id, forward),
+                );
+                self.saved_file_comparison_action(action, context);
+            }
+            return;
+        }
+        if let Some(AppTab {
+            page: Page::Terminal(tab),
+            ..
+        }) = self.tabs.active()
+            && tab.files.keyboard_search(tab.session.pane_id) == expected
+            && let Some(action) = tab
+                .files
+                .preview_change_key(tab.session.pane_id, id, forward)
+                .or_else(|| {
+                    tab.files
+                        .folder_change_key(tab.session.pane_id, id, forward)
+                })
+        {
+            self.file_action(action, context);
+        }
+    }
+
+    pub(in crate::app) fn inspect_group_snapshots(
+        &mut self,
+        [(left, before), (right, after)]: [(String, Arc<str>); 2],
+        context: &ComponentContext<Self>,
+    ) {
+        self.start_file_comparison(
+            SourceKind::HostGroup,
+            move || {
+                let archive =
+                    ComparisonArchive::new((left, before.to_string()), (right, after.to_string()))?;
+                Ok(Some(Review::new(archive)))
+            },
+            context,
+        );
+    }
+
+    pub(in crate::app) fn inspect_pane_text(
+        &mut self,
+        refresh: Option<Refresh>,
+        load: impl FnOnce() -> Result<ComparisonArchive> + Send + 'static,
+        context: &ComponentContext<Self>,
+    ) {
+        self.start_file_comparison(
+            SourceKind::Pane(refresh),
+            move || load().map(Review::new).map(Some),
+            context,
+        );
+    }
+
+    pub(in crate::app) fn open_saved_file_comparison(
+        &mut self,
+        path: PathBuf,
+        context: &ComponentContext<Self>,
+    ) -> bool {
+        self.start_file_comparison(
+            SourceKind::Archive(Some(path.clone())),
+            move || Review::open(&path).map(Some),
+            context,
+        )
+    }
+
+    fn start_file_comparison(
+        &mut self,
+        source: SourceKind,
+        load: impl FnOnce() -> Result<Option<Arc<Review>>> + Send + 'static,
+        context: &ComponentContext<Self>,
+    ) -> bool {
+        if !self.can_open_window_dialog() {
+            return false;
+        }
+        let ticket = Arc::new(());
+        self.saved_file_comparison = Some(Panel {
+            source,
+            ticket: ticket.clone(),
+            review: None,
+            state: comparison_view::State::default(),
+            pinned: None,
+            busy: false,
+            status: None,
+        });
+        self.keyboard.set_modal(true);
+        let ready =
+            move |result| Message::SavedFileComparison(Action::Loaded(ticket.clone(), result));
+        let rejected = ready(Err("The comparison reader is unavailable.".into()));
+        context.spawn_background_with_rejection(
+            move |_| ready(load().map_err(|error| format!("{error:#}"))),
+            rejected,
+        );
+        true
+    }
+
     pub(in crate::app) fn saved_file_comparison_action(
         &mut self,
         action: Action,
         context: &ComponentContext<Self>,
     ) {
         match action {
-            Action::Open if self.can_show_offline_file_dialog() => {
-                let ticket = Arc::new(());
-                self.saved_file_comparison = Some(Panel {
-                    ticket: ticket.clone(),
-                    review: None,
-                    saving: false,
-                    status: None,
-                });
-                self.keyboard.set_modal(true);
+            Action::Open => {
                 let owner = crate::input::window().map(|window| window.0 as usize);
-                let ready = move |result| {
-                    Message::SavedFileComparison(Action::Loaded(ticket.clone(), result))
-                };
-                let rejected = ready(Err("The comparison reader is unavailable.".into()));
-                context.spawn_background_with_rejection(
-                    move |_| {
-                        let result = (|| {
-                            let owner = owner.context("The window is unavailable")?;
-                            file_picker::pick(
-                                owner,
-                                file_picker::Purpose::FileComparisonArchive { save: false },
-                            )?
-                            .map(|file| Review::open(&file.path))
-                            .transpose()
-                        })();
-                        ready(result.map_err(|error: anyhow::Error| format!("{error:#}")))
+                self.start_file_comparison(
+                    SourceKind::Archive(None),
+                    move || {
+                        let owner = owner.context("The window is unavailable")?;
+                        file_picker::pick(
+                            owner,
+                            file_picker::Purpose::FileComparisonArchive { save: false },
+                        )?
+                        .map(|file| Review::open(&file.path))
+                        .transpose()
                     },
-                    rejected,
+                    context,
                 );
             }
             Action::Loaded(ticket, result) => {
                 if let Some(panel) = self.saved_file_comparison.as_mut()
                     && Arc::ptr_eq(&panel.ticket, &ticket)
                 {
+                    self.diagnostic_control.finish(&ticket, &result);
                     panel.review = result.transpose();
+                    self.keyboard.watch_search_field(panel.keyboard_field());
                     if panel.review.is_none() {
-                        self.close_saved_file_comparison();
+                        self.close_saved_file_comparison(context);
+                    } else if let (SourceKind::Archive(Some(path)), Some(Ok(_))) =
+                        (&panel.source, &panel.review)
+                    {
+                        let path = path.clone();
+                        self.remember_diagnostic(
+                            w11term::diagnostic_history::Kind::FileComparison,
+                            [path],
+                            context,
+                        );
                     }
                 }
             }
-            Action::Export(ticket) => {
+            Action::Inspect(ticket, action) => {
+                if let Some(panel) = self.saved_file_comparison.as_mut()
+                    && Arc::ptr_eq(&panel.ticket, &ticket)
+                    && !panel.busy
+                    && let Some(Ok(review)) = &panel.review
+                {
+                    review.inspect(&mut panel.state, action);
+                    self.keyboard.watch_search_field(panel.keyboard_field());
+                }
+            }
+            Action::Refresh(ticket) => {
+                let Some(panel) = self
+                    .saved_file_comparison
+                    .as_ref()
+                    .filter(|p| Arc::ptr_eq(&p.ticket, &ticket) && !p.busy)
+                else {
+                    return;
+                };
+                let SourceKind::Pane(Some(target)) = &panel.source else {
+                    return;
+                };
+                let read = target.recapture(self);
+                let panel = self.saved_file_comparison.as_mut().unwrap();
+                let Some(read) = read else {
+                    panel.refreshed(Err("A pane has changed sessions or is unavailable.".into()));
+                    return;
+                };
+                panel.busy = true;
+                panel.status = Some("Refreshing…".into());
+                let done = move |result| {
+                    Message::SavedFileComparison(Action::Refreshed(ticket.clone(), result))
+                };
+                let rejected = done(Err("The comparison reader is unavailable.".into()));
+                context.spawn_background_with_rejection(
+                    move |_| {
+                        done(
+                            read()
+                                .map(Review::new)
+                                .map_err(|error| format!("{error:#}")),
+                        )
+                    },
+                    rejected,
+                );
+            }
+            Action::Refreshed(ticket, result) => {
+                if let Some(panel) = self.saved_file_comparison.as_mut()
+                    && Arc::ptr_eq(&panel.ticket, &ticket)
+                    && panel.busy
+                {
+                    panel.refreshed(result);
+                    self.keyboard.watch_search_field(panel.keyboard_field());
+                }
+            }
+            Action::Pin(ticket, side) => {
+                if let Some(panel) = self.saved_file_comparison.as_mut()
+                    && Arc::ptr_eq(&panel.ticket, &ticket)
+                    && !panel.busy
+                    && panel.pinned != Some(side)
+                    && let Some(Ok(review)) = &panel.review
+                {
+                    let saved = matches!(panel.source, SourceKind::Archive(_));
+                    panel.status = Some(
+                        match self.pane_text.pin_snapshot(&review.archive, side, saved) {
+                            Ok(message) => {
+                                panel.pinned = Some(side);
+                                self.export.status = Some(message.clone());
+                                message
+                            }
+                            Err(reason) => reason.into(),
+                        },
+                    );
+                }
+            }
+            Action::Export(ticket, format) => {
                 let Some(panel) = self
                     .saved_file_comparison
                     .as_mut()
-                    .filter(|panel| Arc::ptr_eq(&panel.ticket, &ticket) && !panel.saving)
+                    .filter(|panel| Arc::ptr_eq(&panel.ticket, &ticket) && !panel.busy)
                 else {
                     return;
                 };
                 let Some(Ok(review)) = panel.review.clone() else {
                     return;
                 };
-                panel.saving = true;
+                panel.busy = true;
+                let ignore_endings = panel.state.ignore_endings;
                 panel.status = Some("Saving the comparison…".into());
                 let owner = crate::input::window().map(|window| window.0 as usize);
                 let ready = move |result| {
@@ -181,13 +577,12 @@ impl TerminalApp {
                         let result = owner
                             .context("The window is unavailable")
                             .and_then(|owner| {
-                                comparison_export::save(owner, |output| {
-                                    comparison_export::write_preview_report(
-                                        output,
-                                        review.archive.before(),
-                                        review.archive.after(),
-                                    )
-                                })
+                                comparison_export::save_review(
+                                    owner,
+                                    format,
+                                    &review.archive,
+                                    ignore_endings,
+                                )
                             });
                         ready(result.map_err(|error| format!("{error:#}")))
                     },
@@ -198,7 +593,7 @@ impl TerminalApp {
                 if let Some(panel) = self.saved_file_comparison.as_mut()
                     && Arc::ptr_eq(&panel.ticket, &ticket)
                 {
-                    panel.saving = false;
+                    panel.busy = false;
                     panel.status = match result {
                         Ok(Some(path)) => Some(format!("Saved comparison to {}", path.display())),
                         Ok(None) => None,
@@ -212,17 +607,88 @@ impl TerminalApp {
                     .as_ref()
                     .is_some_and(|panel| Arc::ptr_eq(&panel.ticket, &ticket)) =>
             {
-                self.close_saved_file_comparison();
+                self.close_saved_file_comparison(context);
             }
             _ => {}
         }
     }
 
-    fn close_saved_file_comparison(&mut self) {
-        self.saved_file_comparison = None;
+    fn close_saved_file_comparison(&mut self, context: &ComponentContext<Self>) {
+        if let Some(panel) = self.saved_file_comparison.take() {
+            self.diagnostic_control.cancel(&panel.ticket);
+        }
+        self.keyboard.watch_search_field(None);
         self.keyboard.set_modal(false);
         if let Some(id) = self.tabs.active_id() {
             self.connection_ui(id);
+        } else if self.diagnostics_title().is_none() {
+            self.close_empty_diagnostics_window(context);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn capture(after: &str) -> Arc<Review> {
+        Review::new(
+            ComparisonArchive::pane_text(
+                ("Reference · Pane 2".into(), "first\r\nold".into()),
+                ("Current · Pane 3".into(), after.into()),
+            )
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn failed_refresh_keeps_the_last_review_and_retry_reindexes_the_filter() {
+        let prior = capture("first\nsecond");
+        let mut panel = Panel {
+            source: SourceKind::Pane(None),
+            ticket: Arc::new(()),
+            review: Some(Ok(prior.clone())),
+            state: comparison_view::State::default(),
+            pinned: Some(Side::Before),
+            busy: true,
+            status: None,
+        };
+        let filter = comparison_view::Action::Filter("second".into());
+        panel.state.ignore_endings = true;
+        prior.inspect(&mut panel.state, filter.clone());
+        let field = panel.keyboard_field().unwrap();
+        panel.refreshed(Err("No visible text.".into()));
+        assert!(!panel.busy && panel.pinned == Some(Side::Before));
+        assert!(panel.state.ignore_endings);
+        assert_eq!(panel.keyboard_field(), Some(field));
+        assert!(Arc::ptr_eq(
+            panel.review.as_ref().unwrap().as_ref().unwrap(),
+            &prior
+        ));
+        assert!(
+            panel
+                .status
+                .as_deref()
+                .unwrap()
+                .contains("No visible text.")
+        );
+
+        let next = capture("first\r\nsecond version");
+        panel.busy = true;
+        panel.refreshed(Ok(next.clone()));
+        assert!(!panel.busy && panel.pinned.is_none());
+        assert!(!panel.state.ignore_endings);
+        assert_ne!(panel.keyboard_field().unwrap(), field);
+        assert!(Arc::ptr_eq(
+            panel.review.as_ref().unwrap().as_ref().unwrap(),
+            &next
+        ));
+        // Reapplying the same filter is a no-op only if it survived the refresh.
+        assert!(!panel.state.update(
+            filter,
+            &next.difference,
+            next.archive.before().1,
+            next.archive.after().1,
+        ));
     }
 }

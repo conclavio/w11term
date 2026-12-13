@@ -1,24 +1,24 @@
 use super::*;
-use std::{
-    fs::{File, OpenOptions},
-    mem::offset_of,
-    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
-};
+use std::{fs::File, os::windows::io::AsRawHandle};
 use windows::Win32::{
-    Foundation::{GENERIC_READ, GENERIC_WRITE, HANDLE},
+    Foundation::{ERROR_SHARING_VIOLATION, HANDLE},
     Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_INFO, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, FileDispositionInfo, FileRenameInfo, GetFileInformationByHandle,
-        SetFileInformationByHandle,
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_DISPOSITION_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo,
+        GetFileInformationByHandle, SetFileInformationByHandle,
     },
 };
+
+mod checkpoint_security;
 
 pub(super) struct ResumeDownload {
     pub(super) path: PathBuf,
     destination: PathBuf,
     _parent: File,
 }
+
+#[cfg(test)]
+mod security_tests;
 
 impl ResumeDownload {
     pub(super) fn open(local: &Path, digest: &str) -> Result<(Self, File)> {
@@ -36,16 +36,16 @@ impl ResumeDownload {
         key.update(digest);
         key.update(name);
         let path = parent.join(format!(".w11term-download-{}.part", digest_hex(key)));
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .access_mode(GENERIC_READ.0 | GENERIC_WRITE.0 | DELETE.0)
-            .share_mode(0)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-            .open(&path)
-            .with_context(|| format!("opening partial download {}", path.display()))?;
+        let security = checkpoint_security::CheckpointSecurity::new()?;
+        let file = security.open(&path).map_err(|error| {
+            let recovery = if error.code() == ERROR_SHARING_VIOLATION.to_hresult() {
+                "Wait for the file to become available before retrying"
+            } else {
+                "Move an unusable checkpoint aside, choose a destination with Windows ACL support, or download without resume"
+            };
+            anyhow::Error::new(error)
+                .context(format!("Could not open partial download {}. {recovery}", path.display()))
+        })?;
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         // Inspect the exact file that will receive data with write/delete sharing disabled.
         unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }?;
@@ -56,6 +56,12 @@ impl ResumeDownload {
             "Partial download is not an ordinary single-link file: {}",
             path.display()
         );
+        security.verify(&file).with_context(|| {
+            format!(
+                "Unsafe partial download {}. Move the checkpoint aside, choose a destination with Windows ACL support, or download without resume",
+                path.display()
+            )
+        })?;
         apply_mark_of_the_web(&path)?;
         Ok((
             Self {
@@ -68,36 +74,14 @@ impl ResumeDownload {
     }
 
     pub(super) fn publish(self, file: File, overwrite: bool) -> Result<()> {
-        let wide: Vec<_> = self.destination.as_os_str().encode_wide().collect();
-        let name_bytes = size_of_val(wide.as_slice());
-        let bytes = offset_of!(FILE_RENAME_INFO, FileName) + name_bytes + size_of::<u16>();
-        // The zero-filled allocation gives the native structure its alignment and
-        // supplies a terminating zero after the variable-length filename.
-        let mut buffer = vec![0u64; bytes.max(size_of::<FILE_RENAME_INFO>()).div_ceil(8)];
-        let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-        // Rename the same exclusive handle that was read and verified.
-        unsafe {
-            (*info).Anonymous.ReplaceIfExists = overwrite;
-            (*info).FileNameLength = name_bytes.try_into()?;
-            std::ptr::copy_nonoverlapping(
-                wide.as_ptr(),
-                (&raw mut (*info).FileName).cast::<u16>(),
-                wide.len(),
-            );
-            SetFileInformationByHandle(
-                HANDLE(file.as_raw_handle()),
-                FileRenameInfo,
-                info.cast(),
-                (buffer.len() * 8).try_into()?,
-            )
-        }
-        .with_context(|| {
-            format!(
-                "publishing {} (partial download kept at {})",
-                self.destination.display(),
-                self.path.display()
-            )
-        })
+        crate::local_files::rename_by_handle(&file, self.destination.as_os_str(), overwrite)
+            .with_context(|| {
+                format!(
+                    "publishing {} (partial download kept at {})",
+                    self.destination.display(),
+                    self.path.display()
+                )
+            })
     }
 
     pub(super) fn discard(self, file: File) -> Result<()> {

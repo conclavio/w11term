@@ -6,8 +6,12 @@ $ErrorActionPreference = 'Stop'
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
+$ssh = (([IO.File]::ReadAllText($profiles)) | ConvertFrom-Json).profiles.'palette-ssh'
+$address = "$($ssh.host):$($ssh.port)"
+$dot = ' ' + [char]0xb7 + ' '
 $button = [System.Windows.Automation.ControlType]::Button
 $edit = [System.Windows.Automation.ControlType]::Edit
+$text = [System.Windows.Automation.ControlType]::Text
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', 'palette-ssh', '--cols', '90', '--rows', '24') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
@@ -16,9 +20,17 @@ try {
     $pane = ((Control @('list')).sessions | Where-Object active).id
     $null = Wait-Until 'SSH key accepted and waiting for an additional factor' {
         $question = ((Control @('list')).sessions | Where-Object id -eq $pane).prompt.question
-        $question.kind -eq 'authentication' -and $question.name -like 'Verify sign-in as pilot+character@127.0.0.1:*'
+        $question.kind -ceq 'authentication' -and
+            $question.name -ceq "Verify sign-in as $($ssh.user)@$address" -and
+            $question.endpoint.host -ceq $ssh.host -and $question.endpoint.port -eq $ssh.port -and
+            $question.endpoint.account -ceq $ssh.user -and $question.endpoint.additional_factor -eq $true
     }
     if ((Control @('inspect','--pane',"$pane")).ssh) { throw 'An unfinished login appeared as verified' }
+    $null = Wait-Until 'the second-factor dialog shows the server and account separately' {
+        (Find-Element 'Verify SSH sign-in' -Visible) -and
+            (Find-Element "Server${dot}$address" $text -Visible) -and
+            (Find-Element "Account${dot}$($ssh.user)" $text -Visible)
+    }
     $field = Wait-Until 'masked password field for the second factor' {
         $element = Find-Element 'Password' $edit -Visible
         if ($element -and $element.Current.IsPassword) { $element }

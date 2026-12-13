@@ -1,5 +1,8 @@
 use super::*;
 
+const OUTPUT_PREVIEW_BYTES: usize = 8 * 1024;
+const OUTPUT_PREVIEW_LINES: usize = 128;
+
 pub(super) struct History {
     visit: Arc<()>,
     pub requested: bool,
@@ -130,11 +133,13 @@ impl History {
             "health-output-label",
             caption("Check output"),
         ));
-        let output = run
-            .output
-            .as_deref()
-            .filter(|output| !output.is_empty())
-            .map_or_else(|| "No output recorded".into(), triage::display_output);
+        let (output, truncated) = output_preview(run.output.as_deref());
+        if truncated {
+            fields.push(KeyedView::new(
+                "health-output-preview",
+                caption("Check output preview truncated"),
+            ));
+        }
         let mut text = Vec::new();
         for (index, line) in output.split('\n').enumerate() {
             if index > 0 {
@@ -159,6 +164,24 @@ impl History {
     }
 }
 
+fn output_preview(output: Option<&str>) -> (String, bool) {
+    let output = output
+        .filter(|output| !output.is_empty())
+        .unwrap_or("No output recorded");
+    // Bound both the text passed through escaping and the number of native
+    // runs and line breaks built from it.
+    let end = output.floor_char_boundary(output.len().min(OUTPUT_PREVIEW_BYTES));
+    let prefix = &output[..end];
+    let end = prefix
+        .match_indices(['\r', '\n'])
+        .filter(|&(index, separator)| {
+            separator == "\n" || prefix.as_bytes().get(index + 1) != Some(&b'\n')
+        })
+        .nth(OUTPUT_PREVIEW_LINES - 1)
+        .map_or(end, |(index, _)| index);
+    (triage::display_output(&output[..end]), end < output.len())
+}
+
 fn run_label(run: &ContainerHealthCheck) -> String {
     let time = run
         .finished
@@ -169,4 +192,50 @@ fn run_label(run: &ContainerHealthCheck) -> String {
         |code| format!("Exit {code}"),
     );
     format!("{time} · {exit}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordinary_output_keeps_unicode_indentation_and_line_breaks() {
+        let input = "Probe failed 雪\r\n  detail:\t\u{202e}\x1b\n";
+        let (text, truncated) = output_preview(Some(input));
+        assert_eq!(text, "Probe failed 雪\r\n  detail:\t\\u{202e}\\u{1b}\n");
+        assert!(!truncated);
+        assert_eq!(output_preview(None), ("No output recorded".into(), false));
+        assert_eq!(
+            output_preview(Some("")),
+            ("No output recorded".into(), false)
+        );
+    }
+
+    #[test]
+    fn preview_byte_limit_does_not_split_a_unicode_character() {
+        let exact = format!("{}雪", "x".repeat(OUTPUT_PREVIEW_BYTES - '雪'.len_utf8()));
+        assert_eq!(output_preview(Some(&exact)), (exact, false));
+
+        let prefix = "x".repeat(OUTPUT_PREVIEW_BYTES - 2);
+        let input = format!("{prefix}雪 after the limit");
+        assert_eq!(output_preview(Some(&input)), (prefix, true));
+    }
+
+    #[test]
+    fn preview_line_limit_keeps_the_first_rows() {
+        let exact = format!(
+            "{}last retained row",
+            "line\r\n".repeat(OUTPUT_PREVIEW_LINES - 1)
+        );
+        let (preview, truncated) = output_preview(Some(&exact));
+        assert_eq!(preview, exact);
+        assert!(!truncated);
+
+        for ending in ['\n', '\r'] {
+            let input = format!("{exact}{ending}later omitted row");
+            let (preview, truncated) = output_preview(Some(&input));
+            assert_eq!(preview, exact);
+            assert!(truncated);
+        }
+    }
 }

@@ -7,7 +7,7 @@ use std::{
 };
 use w11term::{
     ssh::{
-        PacketCaptureExcerptPair,
+        PacketCaptureExcerptPair, TriageBatch,
         health::log_snapshot::{bookmarks::Store, search::bookmarked, timeline_report::bundle},
     },
     transcript,
@@ -67,6 +67,7 @@ fn artifact(paths: Vec<PathBuf>) -> Result<Artifact> {
                 .map(str::to_ascii_lowercase);
             match extension.as_deref() {
                 Some("folded" | "collapsed") => Kind::CpuProfile,
+                Some("json") if TriageBatch::has_format(path) => Kind::TriageBatch,
                 Some("json") => health::saved_artifact_kind(path).unwrap_or(Kind::TriageReport),
                 Some("w11triage") => Kind::TriageComparisonBundle,
                 Some("w11deployment") => Kind::DeploymentComparisonBundle,
@@ -79,6 +80,7 @@ fn artifact(paths: Vec<PathBuf>) -> Result<Artifact> {
                 Some("strace") => Kind::SyscallTrace,
                 Some("w11log") => Kind::HealthLogComparison,
                 Some("w11timeline") => Kind::HealthLogTimeline,
+                Some("w11diff") => Kind::FileComparison,
                 _ if w11term::ssh::health::log_snapshot::archive::has_magic(path)
                     .unwrap_or(false) =>
                 {
@@ -596,6 +598,20 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_renamed_triage_batch_for_opening_only() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("incident.json");
+        std::fs::write(
+            &path,
+            br#"{"kind":"w11term-linux-triage-batch","schema_version":1}"#,
+        )?;
+        let artifact = picked_artifact(vec![path.clone()], DiagnosticStage::Open)?.unwrap();
+        assert_eq!(artifact.kind, Kind::TriageBatch);
+        assert!(picked_artifact(vec![path], DiagnosticStage::Baseline).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn routes_file_types_and_validated_split_groups_to_their_viewers() {
         let root = std::path::absolute("saved diagnostics").unwrap();
         for (name, expected) in [
@@ -603,6 +619,7 @@ mod tests {
             ("cpu.collapsed", Kind::CpuProfile),
             ("triage.json", Kind::TriageReport),
             ("comparison.W11TRIAGE", Kind::TriageComparisonBundle),
+            ("captured panes.W11DIFF", Kind::FileComparison),
             ("comparison.W11DEPLOYMENT", Kind::DeploymentComparisonBundle),
             ("fleet.W11ROLLOUT", Kind::DeploymentSettingsPackage),
             ("network.PCAPNG", Kind::PacketCapture),

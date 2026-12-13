@@ -13,21 +13,24 @@ pub fn document(
     baseline: Option<&Snapshot>,
 ) -> Value {
     let comparison = baseline.map(|baseline| {
-        let descriptors: Vec<_> = current
-            .handles
-            .compare_to(&baseline.handles)
-            .into_iter()
-            .map(|row| {
-                let change = match row.change {
-                    HandleChange::Unchanged => "unchanged",
-                    HandleChange::Added => "added",
-                    HandleChange::Removed => "removed",
-                    HandleChange::TargetChanged => "target_changed",
-                    HandleChange::Incomplete => "incomplete",
-                };
-                json!({"number": row.displayed().number, "change": change})
-            })
-            .collect();
+        let descriptors = (current.has_descriptor_details() && baseline.has_descriptor_details())
+            .then(|| {
+                current
+                    .handles
+                    .compare_to(&baseline.handles)
+                    .into_iter()
+                    .map(|row| {
+                        let change = match row.change {
+                            HandleChange::Unchanged => "unchanged",
+                            HandleChange::Added => "added",
+                            HandleChange::Removed => "removed",
+                            HandleChange::TargetChanged => "target_changed",
+                            HandleChange::Incomplete => "incomplete",
+                        };
+                        json!({"number": row.displayed().number, "change": change})
+                    })
+                    .collect::<Vec<_>>()
+            });
         json!({"baseline": sample(baseline), "descriptors": descriptors})
     });
     json!({

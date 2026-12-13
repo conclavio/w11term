@@ -5,6 +5,9 @@ use w11term::{
     session::{Command, Session},
 };
 
+// The named control pipe is shared by the tests in this process.
+static CONTROL_PIPE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test(start_paused = true)]
 async fn timed_out_running_output_wait_closes_its_reader_and_prunes_the_worker() {
     let registry = Registry::default();
@@ -98,8 +101,14 @@ async fn scrollback_search_reports_every_window_and_distinguishes_an_unavailable
         pattern: "missing".into(),
         pane,
         all_panes,
+        newest_first: false,
+        context: None,
+        occurrence: None,
+        offset: None,
+        limit: None,
         regex: false,
         match_case: false,
+        whole_word: false,
     };
     let result = registry
         .execute(request(None, true), capture.clone())
@@ -142,7 +151,10 @@ async fn scrollback_regex_is_case_configurable_and_reports_incomplete_results() 
     let path = state.path().join("regex.vt");
     std::fs::write(
         &path,
-        format!("{}\r\nApp-78\r\napp-79\r\nsearch-ready", "z".repeat(66_000)),
+        format!(
+            "{}\r\nApp-78\r\napp-79\r\nuser=\x1b[8msecret\x1b[28m done\r\nsearch-ready",
+            "z".repeat(66_000)
+        ),
     )
     .unwrap();
     let session = Session::start(Source::Replay(path));
@@ -175,28 +187,147 @@ async fn scrollback_regex_is_case_configurable_and_reports_incomplete_results() 
         )
         .await
         .unwrap();
-    let find = |pattern: &str, regex, match_case| {
+    let find = |pattern: &str, regex, match_case, whole_word| {
         registry.execute(
             Request::FindText {
                 pane: Some(1),
                 all_panes: false,
+                newest_first: false,
+                context: None,
                 pattern: pattern.into(),
+                occurrence: None,
+                offset: None,
+                limit: None,
                 regex,
                 match_case,
+                whole_word,
             },
             capture.clone(),
         )
     };
-    let insensitive = find(r"App-\d+", true, false).await.unwrap();
+    let insensitive = find(r"App-\d+", true, false, false).await.unwrap();
     assert_eq!(insensitive["panes"][0]["count"], 2);
     assert_eq!(insensitive["panes"][0]["incomplete"], true);
-    let sensitive = find(r"App-\d+", true, true).await.unwrap();
+    assert!(insensitive["panes"][0].get("occurrence").is_none());
+    assert!(insensitive["panes"][0].get("matches").is_none());
+    assert!(insensitive["panes"][0].get("next_offset").is_none());
+    assert!(insensitive["panes"][0].get("context").is_none());
+    let page = |offset, limit, newest_first| {
+        registry.execute(
+            Request::FindText {
+                pane: Some(1),
+                all_panes: false,
+                newest_first,
+                context: Some(1),
+                pattern: r"App-\d+".into(),
+                occurrence: None,
+                offset: Some(offset),
+                limit: Some(limit),
+                regex: true,
+                match_case: false,
+                whole_word: true,
+            },
+            capture.clone(),
+        )
+    };
+    let first = page(0, 1, false).await.unwrap();
+    let row = &first["panes"][0];
+    assert_eq!(row["count"], 2);
+    assert_eq!(row["incomplete"], true);
+    assert_eq!(row["matches"][0]["match"], "App-78");
+    assert_eq!(row["next_offset"], 1);
+    let last = page(1, 64, false).await.unwrap();
+    let row = &last["panes"][0];
+    assert_eq!(row["first"], insensitive["panes"][0]["first"]);
+    assert_eq!(row["matches"].as_array().unwrap().len(), 1);
+    assert_eq!(row["matches"][0]["number"], 2);
+    assert_eq!(row["matches"][0]["match"], "app-79");
+    assert!(row.get("next_offset").unwrap().is_null());
+    let past = page(2, 2, false).await.unwrap();
+    assert_eq!(past["panes"][0]["matches"], serde_json::json!([]));
+    assert_eq!(past["panes"][0]["context"], serde_json::json!([]));
+    assert!(past["panes"][0]["next_offset"].is_null());
+    assert!(page(0, 65, false).await.is_err());
+    assert!(page(usize::MAX, 1, false).await.is_err());
+    let newest = page(0, 1, true).await.unwrap();
+    let row = &newest["panes"][0];
+    assert_eq!(row["newest_first"], true);
+    assert_eq!(row["incomplete"], true);
+    assert_eq!(row["first"]["excerpt"], "app-79");
+    assert_eq!(row["context"][0]["text"], "App-78");
+    assert_eq!(row["context"][1]["text"], "app-79");
+    assert_eq!(row["context"][1]["occurrences"], serde_json::json!([1]));
+    assert_eq!(row["context"][2]["text"], "user=       done");
+    assert_eq!(row["matches"][0]["match"], "app-79");
+    assert_eq!(row["next_offset"], 1);
+    let older = page(1, 1, true).await.unwrap();
+    assert_eq!(older["panes"][0]["matches"][0]["match"], "App-78");
+    assert_eq!(older["panes"][0]["matches"][0]["number"], 2);
+    assert!(older["panes"][0]["next_offset"].is_null());
+    for (number, expected) in [
+        (1, Some("App-78")),
+        (2, Some("app-79")),
+        (3, None),
+        (0, None),
+        (10_001, None),
+    ] {
+        let result = registry
+            .execute(
+                Request::FindText {
+                    pane: Some(1),
+                    all_panes: false,
+                    newest_first: false,
+                    context: Some(0),
+                    pattern: r"App-\d+".into(),
+                    occurrence: Some(number),
+                    offset: None,
+                    limit: None,
+                    regex: true,
+                    match_case: false,
+                    whole_word: true,
+                },
+                capture.clone(),
+            )
+            .await;
+        if number == 0 || number > 10_000 {
+            assert!(result.unwrap_err().to_string().contains("occurrence"));
+            continue;
+        }
+        let result = result.unwrap();
+        let row = &result["panes"][0];
+        assert_eq!(row["first"], insensitive["panes"][0]["first"]);
+        assert_eq!(row["count"], 2);
+        assert_eq!(row["incomplete"], true);
+        if let Some(text) = expected {
+            assert_eq!(row["occurrence"]["number"], number);
+            assert_eq!(row["occurrence"]["match"], text);
+            assert_eq!(row["occurrence"]["excerpt"], text);
+            assert_eq!(row["occurrence"]["column"], 0);
+        } else {
+            assert!(row.get("occurrence").unwrap().is_null());
+        }
+    }
+    for (pattern, regex) in [("App-7", false), (r"App-\d", true)] {
+        let substring = find(pattern, regex, false, false).await.unwrap();
+        assert_eq!(substring["panes"][0]["count"], 2);
+        let words = find(pattern, regex, false, true).await.unwrap();
+        assert_eq!(words["panes"][0]["count"], 0);
+    }
+    for regex in [false, true] {
+        let hidden = find("secret", regex, false, false).await.unwrap();
+        assert_eq!(hidden["panes"][0]["count"], 0);
+    }
+    let masked = find("user=.*done", true, false, false).await.unwrap();
+    assert_eq!(masked["panes"][0]["first"]["excerpt"], "user=       done");
+    let exact = find("APP-78", false, false, true).await.unwrap();
+    assert_eq!(exact["panes"][0]["count"], 1);
+    let sensitive = find(r"App-\d+", true, true, false).await.unwrap();
     assert_eq!(sensitive["panes"][0]["count"], 1);
     assert_eq!(sensitive["panes"][0]["first"]["excerpt"], "App-78");
-    let literal = find("APP-78", false, true).await.unwrap();
+    let literal = find("APP-78", false, true, false).await.unwrap();
     assert_eq!(literal["panes"][0]["count"], 0);
     assert!(literal["panes"][0].get("incomplete").is_none());
-    let invalid = find("[", true, false).await.unwrap_err();
+    let invalid = find("[", true, false, false).await.unwrap_err();
     assert!(invalid.to_string().contains("invalid regular expression"));
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -266,6 +397,7 @@ async fn wait_is_event_driven_matches_live_screen_during_scrollback_and_times_ou
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn saturated_long_polls_preserve_other_commands_and_release_abandoned_waits() {
+    let _control_pipe = CONTROL_PIPE.lock().await;
     let _ = env_logger::try_init();
     let session = Session::start(Source::Demo);
     let registry = Registry::default();
@@ -438,6 +570,195 @@ async fn saturated_long_polls_preserve_other_commands_and_release_abandoned_wait
             .unwrap()
             .unwrap()
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sftp_folder_waits_preserve_list_and_cancel_abandoned_worker_jobs() {
+    use std::fs::File;
+    use w11term::{
+        control::{SftpFolderReference, SftpFolderSelection, call},
+        sftp::{
+            FolderInventory, FolderOrigin, Operation,
+            folder_check::{Criteria, write_policy},
+            write_folder_reference,
+        },
+        ssh::{VerifiedSshAuthentication, VerifiedSshPeer, VerifiedSshRoute},
+    };
+
+    let _control_pipe = CONTROL_PIPE.lock().await;
+    let timeout = Duration::from_secs(5);
+    let session = Session::start(Source::Demo);
+    let (reply, modes) = tokio::sync::oneshot::channel();
+    session.input.send(Command::ReadModes(reply)).unwrap();
+    let mut inspection = tokio::time::timeout(timeout, modes).await.unwrap().unwrap();
+    inspection.connection_generation = 7;
+    inspection.ssh = Some(Arc::new(VerifiedSshRoute {
+        destination: VerifiedSshPeer {
+            host: "folder.example".into(),
+            user: "fixture".into(),
+            port: 22,
+            key_fingerprint: "fixture".into(),
+            authentication: VerifiedSshAuthentication::None,
+            host_key_alias: None,
+            initial_algorithms: None,
+        },
+        jump_hosts: Vec::new(),
+    }));
+    let (input, mut worker) = tokio::sync::mpsc::unbounded_channel();
+    let (captures, mut pending) = tokio::sync::mpsc::unbounded_channel();
+    let demo = session.input.clone();
+    tokio::spawn(async move {
+        while let Some(command) = worker.recv().await {
+            match command {
+                Command::ReadModes(reply) => {
+                    let _ = reply.send(inspection.clone());
+                }
+                Command::Sftp(job) => {
+                    assert!(captures.send(job).is_ok());
+                }
+                other => demo.send(other).unwrap(),
+            }
+        }
+    });
+    let registry = Registry::default();
+    registry.replace([Pane {
+        id: 1,
+        tab_id: 10,
+        tab_title: None,
+        pane_name: None,
+        label: "SSH fixture".into(),
+        active: true,
+        visible: true,
+        read_only: false,
+        capture: None,
+        input,
+    }]);
+    let state = tempfile::tempdir().unwrap();
+    let _server = w11term::control::Server::start_in_directory(
+        registry,
+        |_, _, _| anyhow::bail!("unused"),
+        state.path().join("discovery"),
+    )
+    .unwrap();
+    let reference_file = state.path().join("baseline.w11folder");
+    let policy_file = state.path().join("policy.json");
+    write_folder_reference(
+        File::create(&reference_file).unwrap(),
+        &FolderInventory {
+            root: "/baseline".into(),
+            origin: FolderOrigin::Remote,
+            entries: Default::default(),
+            saved_source: None,
+            sha256: Default::default(),
+            inventory_scope: None,
+        },
+        Some("fixture@folder.example:22".into()),
+    )
+    .unwrap();
+    write_policy(
+        Criteria::default(),
+        &mut File::create(&policy_file).unwrap(),
+    )
+    .unwrap();
+
+    let select = |path: &str| SftpFolderSelection {
+        pane: 1.try_into().unwrap(),
+        path: path.into(),
+        connection_generation: Some(7.try_into().unwrap()),
+    };
+    let compare = |reference, output_file| Request::CompareSftpFolders {
+        reference,
+        current: select("/deployment"),
+        sha256_paths: Vec::new(),
+        timeout_seconds: 60,
+        output_file,
+    };
+    let pid = Some(std::process::id());
+    let mut clients = tokio::task::JoinSet::new();
+    let mut start = |request| {
+        clients.spawn(async move { call(pid, &request).await });
+    };
+    // Eight outstanding requests would consume every ordinary command slot.
+    for index in 0..4 {
+        start(compare(
+            SftpFolderReference::Live(select("/baseline")),
+            state.path().join(format!("live-{index}.json")),
+        ));
+        start(Request::SaveSftpFolderReference {
+            source: select("/baseline"),
+            sha256_paths: Vec::new(),
+            timeout_seconds: 60,
+            output_file: state.path().join(format!("saved-{index}.w11folder")),
+        });
+    }
+    let mut jobs = Vec::new();
+    tokio::time::timeout(timeout, async {
+        // Each live comparison queues two captures.
+        for _ in 0..12 {
+            jobs.push(pending.recv().await.expect("expected a folder capture"));
+        }
+    })
+    .await
+    .expect("folder requests should reach the SFTP worker");
+    let listed = tokio::time::timeout(timeout, call(pid, &Request::List))
+        .await
+        .expect("list should finish while folder captures wait")
+        .unwrap();
+    assert!(
+        listed.ok,
+        "list failed during folder captures: {:?}",
+        listed.error
+    );
+    let listing = listed.result.unwrap();
+    let pane = &listing["sessions"][0];
+    assert_eq!(pane["id"], 1);
+    assert_ne!(pane["status"], "unavailable");
+
+    start(compare(
+        SftpFolderReference::Saved {
+            file: reference_file.clone(),
+        },
+        state.path().join("comparison.json"),
+    ));
+    start(Request::CheckSftpDeployment {
+        reference_file,
+        policy_file,
+        current: select("/deployment"),
+        timeout_seconds: 60,
+        report_file: None,
+    });
+    tokio::time::timeout(timeout, async {
+        for _ in 0..2 {
+            jobs.push(pending.recv().await.expect("expected a baseline capture"));
+        }
+    })
+    .await
+    .expect("saved comparison and deployment check should reach the SFTP worker");
+    for job in &jobs {
+        assert!(matches!(
+            job.operation,
+            Operation::CaptureFolderComparisonSide { .. }
+        ));
+        assert_eq!(job.expected_generation, Some(7));
+        assert!(!job.reply.is_closed());
+        assert!(!job.cancel.as_ref().unwrap().is_cancelled());
+    }
+
+    clients.abort_all();
+    while let Some(client) = clients.join_next().await {
+        assert!(client.unwrap_err().is_cancelled());
+    }
+    tokio::time::timeout(timeout, async {
+        for job in &mut jobs {
+            job.reply.closed().await;
+            // The reply and the cancellation guard can be dropped separately.
+            while !job.cancel.as_ref().unwrap().is_cancelled() {
+                tokio::task::yield_now().await;
+            }
+        }
+    })
+    .await
+    .expect("disconnect should cancel every pending folder job before the worker replies");
 }
 
 #[tokio::test(start_paused = true)]

@@ -54,6 +54,7 @@ enum Work {
 pub(super) struct Editor {
     key: Key,
     ticket: Arc<()>,
+    input_ticket: Arc<()>,
     document: Option<Document>,
     mounted: bool,
     work: Option<Work>,
@@ -67,6 +68,18 @@ fn message(action: Action) -> Message {
 }
 
 impl Editor {
+    pub(super) fn suspend_input(&mut self) {
+        // The next native text box needs its own seed and callbacks. The editor
+        // ticket still belongs to any outstanding file operation.
+        self.mounted = false;
+        self.input_ticket = Arc::new(());
+        self.input = ElementRef::default();
+    }
+
+    fn matches_input(&self, ticket: &Arc<()>) -> bool {
+        Arc::ptr_eq(&self.input_ticket, ticket)
+    }
+
     fn ready(&self) -> bool {
         self.document.is_some() && self.mounted && self.work.is_none() && self.recovery.is_none()
     }
@@ -80,20 +93,25 @@ impl Editor {
             TextBlock::new().text(format!("{} · {}", self.key.name, self.key.platform.1)),
         )];
         if let Some(document) = &self.document {
-            let ticket = self.ticket.clone();
+            let ticket = self.input_ticket.clone();
+            let identity = Arc::as_ptr(&ticket);
             let sender = ctx.sender();
             let input = self.input.clone();
             let mounted = self.mounted;
             let ready = self.ready();
-            ctx.use_effect("private manual text box", (mounted, ready), move || {
-                if ready {
-                    let _ = input.request_focus();
-                } else if !mounted {
-                    sender.send(message(Action::Mounted(ticket)));
-                }
-                None
-            });
-            let ticket = self.ticket.clone();
+            ctx.use_effect(
+                "private manual text box",
+                (identity, mounted, ready),
+                move || {
+                    if ready {
+                        let _ = input.request_focus();
+                    } else if !mounted {
+                        sender.send(message(Action::Mounted(ticket)));
+                    }
+                    None
+                },
+            );
+            let ticket = self.input_ticket.clone();
             fields.push(KeyedView::new(
                 "markdown",
                 TextBox::new()
@@ -215,9 +233,24 @@ impl Panel {
         owner: Option<usize>,
         ctx: &ComponentContext<TerminalApp>,
     ) {
+        if !self.open
+            && !matches!(
+                action,
+                Action::Loaded(..)
+                    | Action::Imported(..)
+                    | Action::Exported(..)
+                    | Action::Saved(..)
+                    | Action::Removed(..)
+                    | Action::Recovery(
+                        recovery::Action::Listed(..) | recovery::Action::Previewed(..)
+                    )
+            )
+        {
+            return;
+        }
         match action {
             Action::Open => {
-                if !self.open || self.private_page.is_some() {
+                if self.private_page.is_some() {
                     return;
                 }
                 let Some((key, _)) = self.private_page_target(self.platform.unwrap_or(auto)) else {
@@ -231,6 +264,7 @@ impl Panel {
                 self.private_page = Some(Editor {
                     key: key.clone(),
                     ticket: ticket.clone(),
+                    input_ticket: Arc::new(()),
                     document: None,
                     mounted: false,
                     work: None,
@@ -263,14 +297,14 @@ impl Panel {
             }
             Action::Mounted(ticket) => {
                 if let Some(editor) = &mut self.private_page
-                    && Arc::ptr_eq(&editor.ticket, &ticket)
+                    && editor.matches_input(&ticket)
                 {
                     editor.mounted = true;
                 }
             }
             Action::Text(ticket, text) => {
                 if let Some(editor) = &mut self.private_page
-                    && Arc::ptr_eq(&editor.ticket, &ticket)
+                    && editor.matches_input(&ticket)
                     && editor.ready()
                     && let Some(document) = &mut editor.document
                 {
@@ -544,7 +578,11 @@ impl Panel {
             }
             Action::Recovery(action) => {
                 if let Some(editor) = &mut self.private_page {
+                    let was_browsing = editor.recovery.is_some();
                     editor.recovery_action(action, ctx);
+                    if !was_browsing && editor.recovery.is_some() {
+                        editor.suspend_input();
+                    }
                 }
             }
             Action::Cancel => {
@@ -760,6 +798,37 @@ mod tests {
             platform: LINUX,
             name: name.into(),
         }
+    }
+
+    #[test]
+    fn suspending_the_native_input_keeps_the_draft_and_pending_file_operation() {
+        let ticket = Arc::new(());
+        let input_ticket = Arc::new(());
+        let mut editor = Editor {
+            key: key("crew-report"),
+            ticket: ticket.clone(),
+            input_ticket: input_ticket.clone(),
+            document: Some(Document {
+                original: Some("# Original".into()),
+                draft: "# Draft\r\r> Multiline report.".into(),
+            }),
+            mounted: true,
+            work: Some(Work::Save),
+            input: ElementRef::default(),
+            status: None,
+            recovery: None,
+        };
+
+        assert!(editor.matches_input(&input_ticket));
+        editor.suspend_input();
+
+        assert!(!editor.mounted);
+        assert!(!editor.matches_input(&input_ticket));
+        assert!(Arc::ptr_eq(&editor.ticket, &ticket));
+        assert!(matches!(editor.work, Some(Work::Save)));
+        let document = editor.document.unwrap();
+        assert_eq!(document.original.as_deref(), Some("# Original"));
+        assert_eq!(document.draft, "# Draft\r\r> Multiline report.");
     }
 
     #[test]

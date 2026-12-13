@@ -225,7 +225,11 @@ impl TerminalApp {
     }
 
     pub(super) fn running_command_rows(&self, query: &str, fuzzy: bool) -> Vec<Row> {
-        let needle = query.trim().to_lowercase();
+        let (scope, query) = Here::command_query(query, fuzzy);
+        let Some(filter) = scope.filter(self) else {
+            return Vec::new();
+        };
+        let needle = query.to_lowercase();
         let pattern = fuzzy.then(|| Query::names_and_details(query));
         let mut rows = Vec::new();
         for tab in self.tabs.entries().iter().map(|entry| &entry.value) {
@@ -236,6 +240,9 @@ impl TerminalApp {
                 continue;
             };
             let pane = live.session.pane_id;
+            if !filter.includes_command(pane, &live.source, running.reported_directory.as_deref()) {
+                continue;
+            }
             let name = tab
                 .pane_name()
                 .map_or(tab.label.as_str(), |name| name.as_str());
@@ -285,8 +292,9 @@ impl TerminalApp {
             let started = running.started_at();
             let command = running.command.as_deref().map_or_else(
                 || "Command line unavailable".into(),
-                inspector::target_label,
+                |command| w11term::diagnostic_text::approval_text_preview(command, 160),
             );
+            let origin = command_history::command_picker_origin(pane, &live.source, name);
             rows.push((
                 (rank, started, pane),
                 Row {
@@ -294,7 +302,7 @@ impl TerminalApp {
                         pane,
                         RunningCommandTarget::new(generation, &running),
                     ),
-                    label: format!("{command} · {source}"),
+                    label: format!("{origin} · {command}"),
                     chord: format!("{} s", running.elapsed_ms() / 1000),
                     enabled: true,
                 },
@@ -314,6 +322,22 @@ impl TerminalApp {
             return None;
         };
         let (generation, running) = live.session.running_command_snapshot()?;
+        // A new folder report can invalidate a selection between timer ticks,
+        // including while a preview or interrupt confirmation is open.
+        if let Some(picker) = self
+            .picker
+            .as_ref()
+            .filter(|picker| picker.mode == Mode::Commands(Search::RunningCommands))
+        {
+            let (scope, _) = Here::command_query(&picker.query, picker.fuzzy_search);
+            if !scope.filter(self)?.includes_command(
+                pane,
+                &live.source,
+                running.reported_directory.as_deref(),
+            ) {
+                return None;
+            }
+        }
         (RunningCommandTarget::new(generation, &running) == target).then_some((id, &live.session))
     }
 

@@ -50,6 +50,18 @@ function Wait-WindowDifference {
     }
 }
 
+function Set-ChangeFilter([string]$Query) {
+    $field = Wait-Until 'a filter for the captured changes' { Find-Element 'Filter changed lines' }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
+}
+
+function Enter-Change {
+    $field = Wait-Until 'change filter' { Find-Element 'Filter changed lines' }
+    $field.SetFocus()
+    $null = Wait-Until 'change filter owns Enter' { $field.Current.HasKeyboardFocus }
+    $null = Press-FocusedKey 13
+}
+
 function Wait-PinnedReference {
     $null = Wait-Until 'the Files drawer identifies the pinned window reference' {
         foreach ($label in (Get-NativeTextLabels) -like "Window reference  $beforeLabel* /shell directory/config.txt") {
@@ -92,6 +104,65 @@ try {
     Wait-Focus $target
     $null = Control @('wait-for-text','--pane',"$target",'--timeout','15','src/trace.rs')
     $null = Control @('close-pane','--pane',"$source")
+    $compare = 'Compare SFTP file with window reference' + [char]0x2026
+    $beforeReview = [IO.File]::ReadAllText($afterWire)
+    $listingTrace = Join-Path (Split-Path -Parent $afterWire) 'listing-trace'
+    [IO.File]::WriteAllText($listingTrace, '')
+    Run-Palette $compare -Enter
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $field = Wait-Until 'review both hosts and the original file path before comparing' {
+        $path = Find-Element 'File to compare'
+        if ($path -and $path.GetCurrentPattern($value).Current.Value -ceq '/shell directory/config.txt' -and
+            ((Get-NativeTextLabels) -like "Reference  $beforeLabel* /shell directory/config.txt*Compare on  $afterLabel*") -and
+            !(Find-Element 'Open at line')) { $path }
+    }
+    $field.GetCurrentPattern($value).SetValue('/shell directory/')
+    $null = Wait-Until 'refuse a directory in place of the target file' {
+        !(Find-Element 'Compare files' $button).Current.IsEnabled -and (Find-Element 'Include the filename')
+    }
+    Click 'Cancel'
+    $null = Wait-Until 'cancel back to the second shell' { !(Find-Element 'File to compare') }
+    if ([IO.File]::ReadAllText($afterWire) -cne $beforeReview -or [IO.File]::ReadAllText($listingTrace) -cne '') {
+        throw 'Comparison draft opened a remote file or folder before confirmation'
+    }
+    Run-PaletteAfterDialog $compare
+    Click 'Compare files'
+    Wait-WindowDifference
+    Click 'Close preview'
+    Wait-PinnedReference
+    $alternate = Join-Path (Split-Path -Parent $afterFile) 'alternate config.txt'
+    [IO.File]::WriteAllText($alternate, 'different configuration path')
+    Run-PaletteAfterDialog $compare
+    $field = Wait-Until 'offer a comparison in the current drawer' { Find-Element 'File to compare' }
+    $field.GetCurrentPattern($value).SetValue('alternate config.txt')
+    Click 'Compare files'
+    $null = Wait-Until 'compare the reviewed relative path with the original capture' {
+        ((Get-NativeTextLabels) -like "Current preview  $afterLabel* /shell directory/alternate config.txt") -and
+            (Text-In 'Text differences' 'different configuration path') -and
+            (Text-In 'Text differences' 'pinned on first host')
+    }
+    [IO.File]::WriteAllBytes($alternate, [byte[]]@(255, 254))
+    Click 'Compare again'
+    $null = Wait-Until 'an unreadable target retains the previous comparison' {
+        ((Get-NativeTextLabels) -like 'Showing the previous comparison.*') -and
+            (Text-In 'Text differences' 'different configuration path')
+    }
+    [IO.File]::WriteAllText($alternate, 'deployed second version')
+    Click 'Compare again'
+    $null = Wait-Until 'refresh only the current file and clear the error after retry' {
+        (Text-In 'Text differences' 'deployed second version') -and
+            (Text-In 'Text differences' 'pinned on first host') -and
+            !(Text-In 'Text differences' 'different configuration path') -and
+            !((Get-NativeTextLabels) -like 'Showing the previous comparison.*')
+    }
+    Click 'Return to preview'
+    $null = Wait-Until 'the preview follows the successful comparison' {
+        Text-In 'File contents' 'deployed second version'
+    }
+    Click 'Close preview'
+    Wait-PinnedReference
+    Click 'Close files'
+    $null = Wait-Until 'close the directly compared file listing' { !(Find-Element 'Close files' $button) }
     Run-Palette 'Open files here'
     Wait-PinnedReference
     Click 'config.txt'
@@ -100,12 +171,56 @@ try {
     if (Text-In 'Text differences' 'captured past the preview limit') {
         throw 'The fixture did not exceed the preview line limit'
     }
+    $dash = [char]0x2013
+    $dot = [char]0xb7
+    $null = Wait-Until 'show the first page without a backwards action' {
+        (Find-Element "Changes 1$($dash)256 of 523") -and
+            !(Find-Element 'Previous change page' $button).Current.IsEnabled -and
+            !(Text-In 'Text differences' 'additional setting 520')
+    }
+    Click 'Next change page'
+    $null = Wait-Until 'reach a changed line beyond the first 256' {
+        (Find-Element "Changes 257$($dash)512 of 523") -and
+            (Text-In 'Text differences' "+ Current line 257 $dot additional setting 254 [LF]")
+    }
+    Enter-Change
+    $null = Wait-Until 'context starts at the current page' {
+        Find-Element "257 of 523 $dot + Current line 257"
+    }
+    Click 'Previous change'
+    $null = Wait-Until 'step across a page boundary' { Find-Element "256 of 523 $dot + Current line 256" }
+    Click 'All changes'
+    $null = Wait-Until 'return to the page containing the selected change' { Find-Element "Changes 1$($dash)256 of 523" }
+    Click 'Last change page'
+    $null = Wait-Until 'reach the final setting and stop at the page boundary' {
+        (Find-Element "Changes 513$($dash)523 of 523") -and
+            (Text-In 'Text differences' "+ Current line 523 $dot additional setting 520 [LF]") -and
+            !(Find-Element 'Next change page' $button).Current.IsEnabled
+    }
     $afterBytes = [IO.File]::ReadAllBytes($afterFile)
     $wireAtExport = [IO.File]::ReadAllText($afterWire)
+    Set-ChangeFilter 'header'
+    $null = Wait-Until 'unchanged context is not a match' {
+        (Find-Element 'No matching changed lines') -and !(Find-Element 'Show context' $button).Current.IsEnabled
+    }
+    Set-ChangeFilter 'CAPTURED past the preview limit'
+    $null = Wait-Until 'search scans the complete text behind clipped lines' {
+        (Find-Element '1 of 523 changed lines match') -and (Text-In 'Text differences' '+ Current line 3')
+    }
+    Enter-Change
+    $null = Wait-Until 'show the entire selected line' {
+        Text-In 'Text differences' 'captured past the preview limit [LF]'
+    }
+    Set-ChangeFilter ''
+    $null = Wait-Until 'clearing restores the last unfiltered page' { Find-Element "Changes 513$($dash)523 of 523" }
+    Set-ChangeFilter 'pinned on first host'
+    $null = Wait-Until 'filter to a removal before exporting both snapshots' {
+        (Text-In 'Text differences' 'pinned on first host') -and !(Text-In 'Text differences' 'live on second host')
+    }
     [IO.File]::WriteAllText($afterFile, 'changed on the second host')
     try {
         Click ('Save full differences' + [char]0x2026)
-        Save-Comparison 'Save SFTP comparison as text' $exported
+        Save-Comparison 'Save file comparison as text' $exported
         Click ('Save reopenable comparison' + [char]0x2026)
         Save-Comparison 'Save reopenable file comparison' $archive
     } finally {
@@ -174,8 +289,41 @@ try {
     Enter-OpenDialogPath $dialog $archive
     $null = Wait-Until 'open the saved comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-WindowDifference
+    if ((Find-Element 'Use first capture as pane text reference' $button) -or
+        (Find-Element 'Use second capture as pane text reference' $button)) {
+        throw 'An SFTP comparison must not offer pane reference actions'
+    }
+    $mark = [char]0x25b6
+    $dot = [char]0xb7
+    Enter-Change
+    $null = Wait-Until 'the offline reference includes its unchanged header' {
+        (Find-Element "1 of 523 $dot Removed line 2") -and
+            (Text-In 'Text differences' "1 $dot header [CRLF]") -and
+            (Text-In 'Text differences' "$mark 2 $dot pinned on first host [CRLF]") -and
+            !(Find-Element 'Previous change' $button).Current.IsEnabled
+    }
+    Enter-Change
+    $null = Wait-Until 'navigate to the other archived snapshot' {
+        (Find-Element "2 of 523 $dot Added line 2") -and
+            (Text-In 'Text differences' "$mark 2 $dot live on second host [LF]") -and
+            !(Text-In 'Text differences' 'pinned on first host')
+    }
     Click ('Save full differences' + [char]0x2026)
-    Save-Comparison 'Save SFTP comparison as text' $offlineReport
+    Save-Comparison 'Save file comparison as text' $offlineReport
+    Click 'All changes'
+    Wait-WindowDifference
+    Click 'Last change page'
+    $null = Wait-Until 'recover the last page offline' {
+        Text-In 'Text differences' "Added line 523 $dot additional setting 520 [LF]"
+    }
+    Click 'Previous change page'
+    $null = Wait-Until 'recover a middle page offline' { Find-Element "Changes 257$($dash)512 of 523" }
+    Click 'First change page'
+    Wait-WindowDifference
+    Set-ChangeFilter 'setting 520'
+    $null = Wait-Until 'filter a reopened comparison across all pages without SSH' {
+        (Find-Element '1 of 523 changed lines match') -and (Text-In 'Text differences' 'Added line 523')
+    }
     Click 'Close comparison'
     $null = Wait-Until 'the offline comparison closed' { !(Find-Element 'Close comparison' $button) }
     $offlineBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($offlineReport))

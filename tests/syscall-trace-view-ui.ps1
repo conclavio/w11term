@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 
 $trace = Join-Path $State 'reviewed calls.strace'
 $first = Join-Path $State 'split trace.501'
@@ -14,7 +15,6 @@ $openLabel = 'Open syscall trace' + [char]0x2026
 $swapLabel = 'Swap working and failing traces'
 $dot = ' ' + [char]0xb7 + ' '
 $times = [char]0xd7
-$combo = [System.Windows.Automation.ControlType]::ComboBox
 $listItem = [System.Windows.Automation.ControlType]::ListItem
 $expand = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
 $select = [System.Windows.Automation.SelectionItemPattern]::Pattern
@@ -173,18 +173,8 @@ function Apply-TimeWindow([string]$From, [string]$Through) {
 
 function Save-Comparison([string]$Destination, [switch]$Json) {
     Click ('Export comparison' + [char]0x2026)
-    $dialog = Wait-Until 'owned comparison save dialog' { Find-OwnedDialog 'Save syscall comparison' }
-    if ($Json) {
-        $null = Wait-Until 'select JSON in Save as type' {
-            [FixtureDialog]::SelectFileType($dialog, 'JSON report (*.json)')
-        }
-    }
-    $null = Wait-Until 'enter comparison export path' {
-        [FixtureDialog]::SetFilename($dialog, $Destination, 'syscall-comparison.txt') -or
-            ($Json -and [FixtureDialog]::SetFilename($dialog, $Destination, 'syscall-comparison.json'))
-    }
-    $null = Wait-Until 'confirm comparison export' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'comparison save dialog closes' { !(Find-OwnedDialog 'Save syscall comparison') }
+    $format = if ($Json) { 'JSON report (*.json)' } else { 'Text report (*.txt)' }
+    Save-ComparisonDialog 'Save syscall comparison' $Destination $format
 }
 
 function Load-ComparisonSettings([string]$Source) {
@@ -223,12 +213,7 @@ try {
         $raw -and $raw.Contains('<unfinished ...>') -and $raw.Contains('<... read resumed>') -and
             $raw.Contains('Line 4') -and $raw.Contains('Line 6')
     }
-    $sortPicker = Wait-Until 'summary sort selector' { Find-Element 'Syscall summary sort' $combo }
-    $sortPopup = $sortPicker.GetCurrentPattern($expand)
-    $sortPopup.Expand()
-    $sortErrors = Wait-Until 'error count ranking' { Find-Element 'Error count' $listItem -Visible }
-    $sortErrors.GetCurrentPattern($select).Select()
-    if ($sortPopup.Current.ExpandCollapseState -eq 'Expanded') { $sortPopup.Collapse() }
+    Select-NativeComboItem 'Syscall summary sort' 'Error count' -Close
     $null = Wait-Until 'error ranking selects the call with most errors' {
         $raw = Raw-Text $summaryId
         $raw -and $raw.Contains('openat') -and $raw.Contains('Line 2')
@@ -244,12 +229,7 @@ try {
         $raw -and $raw.Contains('<... read resumed>')
     }
 
-    $picker = Wait-Until 'syscall filter selector' { Find-Element 'Syscall filter' $combo }
-    $popup = $picker.GetCurrentPattern($expand)
-    $popup.Expand()
-    $errorFilter = Wait-Until 'error filter choice' { Find-Element 'Errors and abnormal exits' $listItem -Visible }
-    $errorFilter.GetCurrentPattern($select).Select()
-    if ($popup.Current.ExpandCollapseState -eq 'Expanded') { $popup.Collapse() }
+    Select-NativeComboItem 'Syscall filter' 'Errors and abnormal exits' -Close
     Click 'Apply filters'
     $null = Wait-Until 'error filtering shows observed retry and unresolved failure' {
         (Find-Element "2 groups${dot}Page 1 of 1") -and
@@ -451,8 +431,17 @@ try {
     if ([IO.File]::ReadAllText($report) -cne $saved) { throw 'Export replaced an existing comparison file' }
     $jsonBase = Join-Path $State 'comparison structured report'
     Save-Comparison $jsonBase -Json
-    $null = Wait-Until 'JSON report is published with the selected extension' {
-        [IO.File]::Exists("$jsonBase.json")
+    try {
+        $null = Wait-Until 'JSON report is published with the selected extension' {
+            [IO.File]::Exists("$jsonBase.json")
+        }
+    } catch {
+        $status = @(Get-NativeTextLabels) -match '^(Saved|Could not save) syscall comparison'
+        $outputs = @(Get-ChildItem -LiteralPath $State -Filter 'comparison structured report*' -File | ForEach-Object {
+            $kind = if ([IO.File]::ReadAllText($_.FullName).TrimStart().StartsWith('{')) { 'JSON' } else { 'text' }
+            "$($_.Name) ($kind)"
+        })
+        throw "$_ Export status=[$status] Matching files=[$outputs]"
     }
     $structured = [IO.File]::ReadAllText("$jsonBase.json") | ConvertFrom-Json
     $change = $structured.changes[0]
@@ -1001,6 +990,22 @@ try {
         (Find-Element "Could not load comparison settings${dot}The report's timing reference must identify a reliably aligned call with a usable time in each trace") -and
             $left -and $left.Contains('EACCES') -and
             $query -and $query.GetCurrentPattern($value).Current.Value -ceq 'EACCES'
+    }
+
+    $oversizedSettings = Join-Path $State 'oversized comparison settings.json'
+    try {
+        $oversized = [IO.File]::Open($oversizedSettings, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        try { $oversized.SetLength(256MB + 1) } finally { $oversized.Dispose() }
+        Load-ComparisonSettings $oversizedSettings
+        $null = Wait-Until 'oversized report keeps the previous comparison visible' {
+            $left = Raw-Text $workingId
+            $query = Find-Element 'Filter syscall changes' $edit
+            (@(Get-NativeTextLabels) -like 'Could not load comparison settings*Syscall comparison report exceeds 256 MiB*') -and
+                (Find-Element 'Evidence 2 of 3') -and $left -and $left.Contains('EACCES') -and
+                $query -and $query.GetCurrentPattern($value).Current.Value -ceq 'EACCES'
+        }
+    } finally {
+        [IO.File]::Delete($oversizedSettings)
     }
 
     $processBefore = Join-Path $State 'process working.strace'

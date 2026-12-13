@@ -620,7 +620,7 @@ mod tests {
         let seen = actions.clone();
         let mut state = State {
             search_field: Some(crate::input::SearchField::Sessions(1, 2, 3)),
-            search_field_focused: true,
+            focused_field: Some(crate::input::FocusedField::Primary),
             ..State::new(move |s| seen.borrow_mut().push(s))
         };
         let key = |message| MSG {

@@ -119,15 +119,20 @@ impl FileDrawer {
     ) -> Result<()> {
         let paths = store.list_bookmarks(profile, peer)?;
         let found = paths.iter().any(|saved| saved == path);
+        self.refresh_bookmarks(profile, paths);
+        ensure!(found, "This bookmark was removed");
+        Ok(())
+    }
+
+    pub(super) fn refresh_bookmarks(&mut self, profile: &str, paths: Vec<String>) {
         if let Some(list) = self
             .bookmarks
             .as_mut()
             .filter(|list| list.profile == profile)
         {
             list.paths = paths;
+            self.cached.get_mut().take();
         }
-        ensure!(found, "This bookmark was removed");
-        Ok(())
     }
 
     pub(super) fn bookmark_action(

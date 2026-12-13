@@ -5,13 +5,21 @@ use std::{
     io::{self, BufWriter, Seek, Write},
     path::{Path, PathBuf},
 };
-use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+use tokio::sync::broadcast::{
+    self,
+    error::{RecvError, TryRecvError},
+};
+use w11term::control::{MAX_SSH_GROUP_RECORDING_BYTES, MIN_SSH_GROUP_RECORDING_BYTES};
 use w11term::events::{
     GroupRecordingEnd, GroupRecordingMode, GroupRecordingOutcome, GroupRecordingSummary,
-    GroupTranscriptLine, GroupTranscriptRecording, GroupTranscriptStream,
+    GroupTranscriptLine, GroupTranscriptRecording, GroupTranscriptSnapshot, GroupTranscriptStream,
 };
 
 pub(super) mod saved;
+
+const SIZE_NOTICE: &str = "[Recording size limit reached; further output omitted]\r\n";
+const FOOTER_NOTICE: &str = "[Some final recording details were omitted at the size limit]\r\n";
+const MAX_FOOTER_RESERVE: u64 = 1024 * 1024;
 
 #[derive(Default)]
 pub(super) enum State {
@@ -29,7 +37,13 @@ pub(super) enum State {
 pub(super) enum WriterStatus {
     Opening,
     Recording,
-    Finished(Result<(), String>),
+    AwaitingOutcomes,
+    Finished(Result<bool, String>),
+}
+
+pub(super) struct SavedRecording {
+    path: PathBuf,
+    limit_reached: bool,
 }
 
 pub(super) struct ControlRecording {
@@ -47,16 +61,24 @@ impl ControlRecording {
         use serde_json::json;
 
         let status = self.worker.borrow();
-        let (state, error) = match &*status {
-            WriterStatus::Finished(Ok(())) => ("saved", None),
-            WriterStatus::Finished(Err(error)) => ("failed", Some(error.as_str())),
-            _ if self.worker.has_changed().is_err() => {
-                ("failed", Some("The file writer stopped unexpectedly"))
-            }
-            WriterStatus::Opening => ("opening", None),
-            WriterStatus::Recording => ("recording", None),
+        let (state, error, limit_reached) = match &*status {
+            WriterStatus::Finished(Ok(limit_reached)) => ("saved", None, *limit_reached),
+            WriterStatus::Finished(Err(error)) => ("failed", Some(error.as_str()), false),
+            _ if self.worker.has_changed().is_err() => (
+                "failed",
+                Some("The file writer stopped unexpectedly"),
+                false,
+            ),
+            WriterStatus::Opening => ("opening", None, false),
+            WriterStatus::Recording => ("recording", None, false),
+            WriterStatus::AwaitingOutcomes => ("awaiting_outcomes", None, true),
         };
-        json!({ "path": self.path.to_string_lossy(), "state": state, "error": error })
+        let mut snapshot =
+            json!({ "path": self.path.to_string_lossy(), "state": state, "error": error });
+        if limit_reached {
+            snapshot["limit_reached"] = json!(true);
+        }
+        snapshot
     }
 }
 
@@ -77,11 +99,13 @@ impl State {
         header: String,
         names: BTreeMap<u64, String>,
         mode: GroupRecordingMode,
+        max_bytes: u64,
         open: impl FnOnce(&Path) -> anyhow::Result<File> + Send + 'static,
     ) -> Result<Self, String> {
         let (recording, stream) = transcript
             .start_recording(mode)
             .ok_or("This output already has a recorder")?;
+        let mut finish_at_settlement = Some(recording.finish_at_settlement_on_limit());
         let (status, worker) = watch::channel(WriterStatus::Opening);
         let destination = path.clone();
         // Keep long-running writes off the bounded Reactor worker pool.
@@ -89,9 +113,22 @@ impl State {
             .name("w11term group output recorder".into())
             .spawn(move || {
                 let result = open(&destination).and_then(|file| {
-                    write_file(file, &destination, &header, &names, stream, || {
-                        status.send_replace(WriterStatus::Recording);
-                    })
+                    write_file(
+                        file,
+                        &destination,
+                        &header,
+                        &names,
+                        stream,
+                        max_bytes,
+                        |stage| {
+                            if matches!(stage, WriterStatus::AwaitingOutcomes)
+                                && let Some(finish_at_settlement) = finish_at_settlement.take()
+                            {
+                                finish_at_settlement();
+                            }
+                            status.send_replace(stage);
+                        },
+                    )
                 });
                 status.send_replace(WriterStatus::Finished(
                     result.map_err(|error| format!("{error:#}")),
@@ -105,20 +142,25 @@ impl State {
         })
     }
 
-    pub(super) fn poll(&mut self) -> Option<PathBuf> {
+    pub(super) fn poll(&mut self) -> Option<SavedRecording> {
         let Self::Writing { path, worker, .. } = self else {
             return None;
         };
         let closed = worker.has_changed().is_err();
         let result = match &*worker.borrow() {
-            WriterStatus::Finished(result) => Some(result.clone().map(|()| path.clone())),
+            WriterStatus::Finished(result) => {
+                Some(result.clone().map(|limit_reached| SavedRecording {
+                    path: path.clone(),
+                    limit_reached,
+                }))
+            }
             _ if closed => Some(Err("The file writer stopped unexpectedly".into())),
             _ => None,
         };
         match result? {
-            Ok(path) => {
+            Ok(recording) => {
                 *self = Self::Idle;
-                Some(path)
+                Some(recording)
             }
             Err(error) => {
                 *self = Self::Failed(error);
@@ -134,6 +176,14 @@ impl State {
             Self::Writing {
                 recording: None, ..
             } => "Finishing the output recording…".into(),
+            Self::Writing { path, worker, .. }
+                if matches!(*worker.borrow(), WriterStatus::AwaitingOutcomes) =>
+            {
+                format!(
+                    "Recording size limit reached for {}. Waiting for host outcomes.",
+                    path.display()
+                )
+            }
             Self::Writing { path, worker, .. }
                 if matches!(*worker.borrow(), WriterStatus::Recording) =>
             {
@@ -152,16 +202,29 @@ impl State {
 pub struct PreparedFile {
     path: PathBuf,
     file: File,
+    max_bytes: u64,
 }
 
 impl PreparedFile {
     pub(super) fn open(path: PathBuf) -> anyhow::Result<Self> {
+        Self::open_with_limit(path, MAX_SSH_GROUP_RECORDING_BYTES)
+    }
+
+    pub(super) fn open_with_limit(path: PathBuf, max_bytes: u64) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            (MIN_SSH_GROUP_RECORDING_BYTES..=MAX_SSH_GROUP_RECORDING_BYTES).contains(&max_bytes),
+            "Invalid SSH group recording size limit"
+        );
         let mut file = create_file(&path)?;
         // If the approved scope changes before dispatch, leave a clear status
         // at the chosen destination. Only a dispatched run replaces it.
         file.write_all(b"[No command was sent]\r\n")
             .context("Preparing the output recording")?;
-        Ok(Self { path, file })
+        Ok(Self {
+            path,
+            file,
+            max_bytes,
+        })
     }
 
     pub(super) fn start(
@@ -176,6 +239,7 @@ impl PreparedFile {
             header,
             names,
             GroupRecordingMode::UntilSettled,
+            self.max_bytes,
             move |_| {
                 self.file
                     .rewind()
@@ -244,30 +308,66 @@ pub(super) fn button(id: TabId, submission: &Submission, ctx: &ViewContext<Termi
     }
 }
 
+struct RecordingWriter<'a, W> {
+    file: &'a mut W,
+    remaining: u64,
+}
+
+impl<W: Write> RecordingWriter<'_, W> {
+    fn record(&mut self, text: &str, reserve: u64) -> io::Result<bool> {
+        let bytes = text.len() as u64;
+        if bytes > self.remaining.saturating_sub(reserve) {
+            return Ok(false);
+        }
+        self.file.write_all(text.as_bytes())?;
+        self.remaining -= bytes;
+        Ok(true)
+    }
+
+    fn required(&mut self, text: &str) -> io::Result<()> {
+        if !self.record(text, 0)? {
+            return Err(io::Error::other(
+                "The recording has no room for its size or end marker",
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn write_line(
-    file: &mut impl Write,
+    writer: &mut RecordingWriter<'_, impl Write>,
     names: &BTreeMap<u64, String>,
     line: GroupTranscriptLine,
-) -> io::Result<()> {
-    if let Some(host) = names.get(&line.pane) {
-        let suffix = if line.shortened {
-            " [line shortened]"
-        } else {
-            ""
-        };
-        writeln!(file, "{host} · {}{suffix}\r", line.text)?;
-    }
-    Ok(())
+    reserve: u64,
+) -> io::Result<bool> {
+    let Some(host) = names.get(&line.pane) else {
+        return Ok(true);
+    };
+    let suffix = if line.shortened {
+        " [line shortened]"
+    } else {
+        ""
+    };
+    writer.record(&format!("{host} · {}{suffix}\r\n", line.text), reserve)
 }
 
 fn write_outcomes(
-    file: &mut impl Write,
+    writer: &mut RecordingWriter<'_, impl Write>,
     names: &BTreeMap<u64, String>,
     summary: GroupRecordingSummary,
-) -> io::Result<()> {
-    file.write_all(queue_activity::text(&summary.queue_activity).as_bytes())?;
+    output_limited: bool,
+) -> io::Result<bool> {
+    let ending = match summary.end {
+        GroupRecordingEnd::Settled => "[Group run settled]\r\n",
+        GroupRecordingEnd::Stopped => "[Recording stopped]\r\n",
+    };
+    let reserve = (ending.len() + FOOTER_NOTICE.len()) as u64;
+    let queue = queue_activity::text(&summary.queue_activity);
+    // Keep the original order in uncapped recordings. At the cap, prioritize
+    // the actual recipient outcomes over the optional queue activity.
+    let mut omitted = !output_limited && !writer.record(&queue, reserve)?;
     if !summary.hosts.is_empty() {
-        writeln!(file, "[Host outcomes]\r")?;
+        omitted |= !writer.record("[Host outcomes]\r\n", reserve)?;
     }
     for (pane, outcome) in summary.hosts {
         let Some(host) = names.get(&pane) else {
@@ -283,60 +383,119 @@ fn write_outcomes(
                 format!("Sent to SSH channel · {}", execution_caption(&execution))
             }
         };
-        writeln!(file, "{host} · {status}\r")?;
+        if !writer.record(&format!("{host} · {status}\r\n"), reserve)? {
+            writer.record(&format!("Pane {pane} · {status}\r\n"), reserve)?;
+            omitted = true;
+        }
     }
-    let ending = match summary.end {
-        GroupRecordingEnd::Settled => "[Group run settled]",
-        GroupRecordingEnd::Stopped => "[Recording stopped]",
-    };
-    writeln!(file, "{ending}\r")
+    if output_limited {
+        omitted |= !writer.record(&queue, reserve)?;
+    }
+    if omitted {
+        writer.required(FOOTER_NOTICE)?;
+    }
+    writer.required(ending)?;
+    Ok(omitted)
+}
+
+fn write_body(
+    writer: &mut RecordingWriter<'_, impl Write>,
+    header: &str,
+    names: &BTreeMap<u64, String>,
+    history: GroupTranscriptSnapshot,
+    incoming: &mut broadcast::Receiver<GroupTranscriptLine>,
+    reserve: u64,
+    status: &mut impl FnMut(WriterStatus),
+) -> io::Result<bool> {
+    if !writer.record(header, reserve)? {
+        return Ok(true);
+    }
+    if history.omitted > 0
+        && !writer.record(
+            &format!(
+                "[{} earlier output lines were no longer in the live view]\r\n",
+                history.omitted
+            ),
+            reserve,
+        )?
+    {
+        return Ok(true);
+    }
+    for line in history.lines {
+        if !write_line(writer, names, line, reserve)? {
+            return Ok(true);
+        }
+    }
+    if writer.remaining == reserve {
+        return Ok(true);
+    }
+    writer.file.flush()?;
+    status(WriterStatus::Recording);
+    loop {
+        let next = match incoming.try_recv() {
+            Ok(line) => Ok(line),
+            Err(TryRecvError::Empty) => {
+                writer.file.flush()?;
+                incoming.blocking_recv()
+            }
+            Err(TryRecvError::Lagged(count)) => Err(RecvError::Lagged(count)),
+            Err(TryRecvError::Closed) => Err(RecvError::Closed),
+        };
+        let wrote = match next {
+            Ok(line) => write_line(writer, names, line, reserve)?,
+            Err(RecvError::Lagged(count)) => writer.record(
+                &format!("[Recording writer skipped {count} output lines]\r\n"),
+                reserve,
+            )?,
+            Err(RecvError::Closed) => return Ok(false),
+        };
+        if !wrote || writer.remaining == reserve {
+            return Ok(true);
+        }
+    }
 }
 
 fn write_output(
     file: &mut impl Write,
     header: &str,
     names: &BTreeMap<u64, String>,
-    mut stream: GroupTranscriptStream,
-    opened: impl FnOnce(),
-) -> io::Result<()> {
-    file.write_all(header.as_bytes())?;
-    if stream.history.omitted > 0 {
-        writeln!(
-            file,
-            "[{} earlier output lines were no longer in the live view]\r",
-            stream.history.omitted
-        )?;
+    stream: GroupTranscriptStream,
+    max_bytes: u64,
+    mut status: impl FnMut(WriterStatus),
+) -> io::Result<bool> {
+    let GroupTranscriptStream {
+        history,
+        mut incoming,
+        ended,
+    } = stream;
+    let mut writer = RecordingWriter {
+        file,
+        remaining: max_bytes,
+    };
+    let reserve = (max_bytes / 4).min(MAX_FOOTER_RESERVE) + SIZE_NOTICE.len() as u64;
+    let output_limited = write_body(
+        &mut writer,
+        header,
+        names,
+        history,
+        &mut incoming,
+        reserve,
+        &mut status,
+    )?;
+    drop(incoming);
+    if output_limited {
+        writer.required(SIZE_NOTICE)?;
+        writer.file.flush()?;
+        status(WriterStatus::AwaitingOutcomes);
     }
-    for line in stream.history.lines {
-        write_line(file, names, line)?;
-    }
-    file.flush()?;
-    opened();
-    loop {
-        let next = match stream.incoming.try_recv() {
-            Ok(line) => Ok(line),
-            Err(TryRecvError::Empty) => {
-                file.flush()?;
-                stream.incoming.blocking_recv()
-            }
-            Err(TryRecvError::Lagged(count)) => Err(RecvError::Lagged(count)),
-            Err(TryRecvError::Closed) => Err(RecvError::Closed),
-        };
-        match next {
-            Ok(line) => write_line(file, names, line)?,
-            Err(RecvError::Lagged(count)) => {
-                writeln!(file, "[Recording writer skipped {count} output lines]\r")?;
-            }
-            Err(RecvError::Closed) => break,
-        }
-    }
-    let summary = stream.ended.try_recv().unwrap_or(GroupRecordingSummary {
+    let summary = ended.blocking_recv().unwrap_or(GroupRecordingSummary {
         end: GroupRecordingEnd::Stopped,
         hosts: Vec::new(),
         queue_activity: Default::default(),
     });
-    write_outcomes(file, names, summary)?;
-    file.flush()
+    let footer_limited = write_outcomes(&mut writer, names, summary, output_limited)?;
+    writer.file.flush()?;
+    Ok(output_limited || footer_limited)
 }
 
 fn create_file(path: &Path) -> anyhow::Result<File> {
@@ -353,15 +512,16 @@ fn write_file(
     header: &str,
     names: &BTreeMap<u64, String>,
     stream: GroupTranscriptStream,
-    opened: impl FnOnce(),
-) -> anyhow::Result<()> {
+    max_bytes: u64,
+    status: impl FnMut(WriterStatus),
+) -> anyhow::Result<bool> {
     let mut file = BufWriter::new(file);
-    write_output(&mut file, header, names, stream, opened)
+    let limit_reached = write_output(&mut file, header, names, stream, max_bytes, status)
         .with_context(|| format!("Writing {}. The file may be incomplete", path.display()))?;
     file.get_ref()
         .sync_all()
         .with_context(|| format!("Saving {}", path.display()))?;
-    Ok(())
+    Ok(limit_reached)
 }
 
 impl TerminalApp {
@@ -468,6 +628,7 @@ impl TerminalApp {
             ),
             names(targets),
             GroupRecordingMode::Manual,
+            MAX_SSH_GROUP_RECORDING_BYTES,
             create_file,
         )
         .unwrap_or_else(State::Failed);
@@ -477,8 +638,65 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::sync::broadcast;
-    use w11term::events::GroupTranscriptSnapshot;
+
+    #[test]
+    fn exact_body_limit_closes_the_output_stream_and_leaves_room_for_final_outcomes() {
+        let max_bytes: u64 = 1024;
+        let header = "Submitted · show\r\n";
+        let prefix = "東 · ";
+        let suffix = " [line shortened]\r\n";
+        let available = (max_bytes - max_bytes / 4) as usize - SIZE_NOTICE.len();
+        let filler = available - header.len() - prefix.len() - "尾".len() - suffix.len();
+        let text = format!("{}尾", "x".repeat(filler));
+        let (sender, incoming) = broadcast::channel(2);
+        sender
+            .send(GroupTranscriptLine {
+                id: 1,
+                pane: 1,
+                elapsed_ms: 0,
+                text: text.as_str().into(),
+                shortened: true,
+            })
+            .unwrap();
+        drop(sender);
+        let (finish, ended) = oneshot::channel();
+        finish
+            .send(GroupRecordingSummary {
+                end: GroupRecordingEnd::Settled,
+                queue_activity: Default::default(),
+                hosts: vec![
+                    (
+                        1,
+                        GroupRecordingOutcome::Sent(Some(GroupExecution::PromptReturned)),
+                    ),
+                    (2, GroupRecordingOutcome::Skipped),
+                ],
+            })
+            .unwrap();
+        let stream = GroupTranscriptStream {
+            history: GroupTranscriptSnapshot {
+                omitted: 0,
+                lines: Default::default(),
+            },
+            incoming,
+            ended,
+        };
+        let names = [(1, "東".into()), (2, "長".repeat(400))].into();
+        let mut bytes = Vec::new();
+        let mut capped = false;
+        let limited = write_output(&mut bytes, header, &names, stream, max_bytes, |status| {
+            capped |= matches!(status, WriterStatus::AwaitingOutcomes);
+        })
+        .unwrap();
+        assert!(capped && limited);
+        assert!(bytes.len() as u64 <= max_bytes);
+        let output = String::from_utf8(bytes).unwrap();
+        assert!(output.starts_with(&format!("{header}{prefix}{text}{suffix}{SIZE_NOTICE}")));
+        assert_eq!(output.matches(SIZE_NOTICE).count(), 1);
+        assert!(output.contains("東 · Sent to SSH channel · Prompt returned"));
+        assert!(output.contains("Pane 2 · Skipped before sending\r\n"));
+        assert!(output.ends_with(&format!("{FOOTER_NOTICE}[Group run settled]\r\n")));
+    }
 
     #[test]
     fn writes_host_order_gaps_and_a_stop_marker_and_preserves_existing_files() {
@@ -527,15 +745,17 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("output.txt");
         let names = [(1, "East".into()), (2, "West".into())].into();
-        write_file(
+        let limited = write_file(
             create_file(&path).unwrap(),
             &path,
             &dispatch_policy::report_heading("show", None),
             &names,
             stream,
-            || {},
+            MAX_SSH_GROUP_RECORDING_BYTES,
+            |_| {},
         )
         .unwrap();
+        assert!(!limited);
         let recorded = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
             recorded,

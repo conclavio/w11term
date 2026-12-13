@@ -56,8 +56,12 @@ try {
     Expect-Text 'sftp-markdown-code' '  cargo test'
     Expect-Text 'sftp-markdown-paragraph' '[Image: tracker]'
     Expect-Text 'sftp-markdown-literal-html' '<img src="https://example.invalid/raw">'
-    $null = Wait-Until 'web link exposed to accessibility' {
-        Find-Element 'Project docs' ([System.Windows.Automation.ControlType]::Hyperlink)
+    Expect-Text 'sftp-markdown-paragraph' 'Project docs'
+    $null = Wait-Until 'web link exposes its destination to accessibility' {
+        Find-Element 'https://example.com/guide' ([System.Windows.Automation.ControlType]::Hyperlink)
+    }
+    if (Find-Element 'Project docs' ([System.Windows.Automation.ControlType]::Hyperlink)) {
+        throw 'The author-supplied label was exposed as a clickable link'
     }
     if (Find-Element 'unsafe' ([System.Windows.Automation.ControlType]::Hyperlink)) {
         throw 'The preview activated an unsafe URL scheme'

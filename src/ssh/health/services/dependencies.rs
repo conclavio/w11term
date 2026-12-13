@@ -1,4 +1,4 @@
-use super::{QUERY_DEADLINE, ServiceUnit, Target, triage, unit_name_syntax};
+use super::{QUERY_DEADLINE, ServiceUnit, Target, parse_unit_name_list, triage};
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
 use tokio::sync::oneshot;
@@ -82,9 +82,7 @@ fn parse(unit: &ServiceUnit, output: &[u8]) -> Result<Vec<ServiceDependency>> {
         let Some(value) = properties.get(relationship) else {
             continue;
         };
-        let names = shlex::split(value).context("Invalid systemd dependency list")?;
-        for name in names {
-            ensure!(unit_name_syntax(&name), "Invalid systemd dependency name");
+        for name in parse_unit_name_list(value, "Invalid systemd dependency name")? {
             if name != unit.name() {
                 let tags = related.entry(name).or_default();
                 if tags.last() != Some(&relationship) {
@@ -117,7 +115,7 @@ mod tests {
             br#"Id=app.service
 LoadState=loaded
 Requires=store.service app.service store.service
-After=network.target store.service
+After=network.target store.service worker@a\x2db.service
 RequiredBy=other.service
 Wants="worker@a\\x2db.service" example@.service
 "#,
@@ -130,6 +128,7 @@ Wants="worker@a\\x2db.service" example@.service
         assert!(rows[1].service.is_none());
         assert_eq!(rows[2].relationships, ["RequiredBy"]);
         assert_eq!(rows[3].relationships, ["Requires", "After"]);
+        assert_eq!(rows[4].relationships, ["Wants", "After"]);
         let escaped = rows[4].service.as_ref().unwrap();
         assert_eq!(escaped.name(), r"worker@a\x2db.service");
         assert!(

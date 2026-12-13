@@ -834,7 +834,7 @@ impl TerminalApp {
                 .active()
                 .is_some_and(|tab| matches!(tab.page, Page::OpenRouter(_)));
         let fraction = if review_visible { 0.5 } else { 0.67 };
-        let width = (self.width * fraction).clamp(275.0, 1100.0);
+        let width = (self.workspace_width() * fraction).clamp(275.0, 1100.0);
         let panel = self.flame_graph.view(
             self.window_height,
             self.profile_connection(),
@@ -1290,7 +1290,7 @@ impl TerminalApp {
                         panel.load(profile, path.clone(), Some(capture));
                         panel.capture = None;
                         panel.status = Some("Captured CPU profile".into());
-                        self.remember_diagnostic(ArtifactKind::CpuProfile, [path], ctx);
+                        self.remember_diagnostic_capture(ArtifactKind::CpuProfile, path, ctx);
                     }
                     Ok(Some(Outcome::Destination(recording))) => {
                         self.start_cpu_capture(*recording, ctx);

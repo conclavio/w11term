@@ -208,6 +208,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn folded_byte_limit_preserves_verified_raw_recording() {
+        use super::super::{CpuCallGraph, CpuProfileOptions, Recording, fold_with_limits, report};
+
+        let directory = tempfile::tempdir().unwrap();
+        let raw_path = directory.path().join("run.perf.data");
+        let folded_path = directory.path().join("run.folded");
+        let perf_data = b"PERFILE2\0fixture";
+        let stacks = "42 12.50: cpu-clock:u: ab worker (prog)\n";
+        let hash = crate::sftp::digest_hex(Sha256::new_with_prefix(perf_data));
+        let header = format!("w11term-perf-data-v1\t{}\t{hash}\n", perf_data.len());
+        let mut receiver = Receiver::new(raw_path.clone(), stacks.len()).unwrap();
+        receiver.write(header.as_bytes()).await.unwrap();
+        receiver.write(perf_data).await.unwrap();
+        receiver.write(stacks.as_bytes()).await.unwrap();
+        let (text, staged) = receiver.finish().await.unwrap();
+        let options = CpuProfileOptions {
+            target_pid: 42.try_into().unwrap(),
+            seconds: 1,
+            frequency: 99,
+            call_graph: CpuCallGraph::Fp,
+        };
+        let recording = Recording {
+            folded: fold_with_limits(
+                std::str::from_utf8(&text).unwrap(),
+                Some(options.target_pid),
+                "prog",
+                8,
+                10,
+            ),
+            perf_data: Some(staged),
+            reviewed: report::Review::process(
+                ("host", "user", 22, "fingerprint"),
+                options,
+                "prog".into(),
+                17,
+                true,
+            ),
+        };
+        let error = recording
+            .save(&folded_path)
+            .err()
+            .expect("folded stacks exceed the test budget");
+        let diagnostic = format!("{error:#}");
+        assert!(
+            diagnostic.contains("exceeds its 8-byte limit"),
+            "{diagnostic}"
+        );
+        assert!(
+            diagnostic.contains("Raw perf recording saved"),
+            "{diagnostic}"
+        );
+        assert!(!folded_path.exists());
+        assert_eq!(std::fs::read(&raw_path).unwrap(), perf_data);
+    }
+
+    #[tokio::test]
     async fn incomplete_corrupted_and_oversize_recordings_leave_no_file() {
         let directory = tempfile::tempdir().unwrap();
         let dest = directory.path().join("run.perf.data");

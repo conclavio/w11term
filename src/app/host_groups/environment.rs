@@ -129,13 +129,10 @@ impl State {
                     TextBlock::new()
                         .text(&item.target.name)
                         .text_wrapping(TextWrapping::Wrap),
-                    TextBlock::new()
-                        .text(
-                            item.command
-                                .as_deref()
-                                .unwrap_or("This name cannot be sent."),
-                        )
-                        .text_wrapping(TextWrapping::Wrap),
+                    item.command.as_deref().map_or_else(
+                        || TextBlock::new().text("This name cannot be sent.").into(),
+                        |command| command_toolbar::command_preview(command, true),
+                    ),
                 )),
             )
         });

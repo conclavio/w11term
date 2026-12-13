@@ -6,8 +6,9 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/cursor-cell.ps1')
 . (Join-Path $PSScriptRoot 'support/tab-context.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-alert.txt'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"split_right":"F8"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"split_right":"F8","command_palette":"F7","focus_next_unread":"F6","focus_previous_unread":"F4","mark_source_read":"F2","find_alert":"F13"}}')
 $profiles = Join-Path $State 'profiles.json'
 $peer = [IO.File]::ReadAllText((Join-Path $State 'peer-root'))
 $traceDir = Join-Path $peer 'split-inputs'
@@ -96,6 +97,42 @@ try {
     Wait-TabAlerts 'palette-ssh' '2 unread alerts'
     Wait-TabAlerts 'Palette PowerShell' ''
     Wait-Focus $local
+    Run-Palette 'Find alert    F13' -Enter
+    $editor = Wait-PickerEditor 'Search alerts' 'search for the left notification'
+    $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue("pane:$left type:notification")
+    $null = Wait-Until 'search separates notifications with identical Kitty IDs' {
+        $hits = @(Get-PickerRows '^(Unread|Read) .*Pane [0-9]+')
+        $hits.Count -eq 1 -and $hits[0].Contains('Left') -and $hits[0].Contains("Pane $left")
+    }
+    $summary = @('Left; build',"Done $snow") -join $dot
+    Invoke-Button (Wait-Until 'copy the selected alert' { Find-Element 'Copy selected alert message' $button -Visible })
+    $null = Wait-Until 'copy only the summary and return to the same filter' {
+        (Read-ClipboardFixture) -ceq $summary -and $editor.Current.HasKeyboardFocus -and
+            $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq "pane:$left type:notification"
+    }
+    Wait-Focus $local
+    Press-Key 13
+    Wait-Focus $left
+    Wait-TabAlerts 'palette-ssh' '2 unread alerts'
+    if ((Has-Reply $leftTrace (Notice 'i=job' '')) -or (Has-Reply $leftTrace (Notice 'i=job:p=close' ''))) {
+        throw 'Alert search activated or dismissed a Kitty notification'
+    }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
+    # Both alerts belong to splits in the background tab. Neither action
+    # should acknowledge or activate an OSC 99 notification.
+    Run-Palette 'Focus next unread source    F6' -Enter
+    Wait-Focus $left
+    Press-Key 0x75
+    Wait-Focus $right
+    Press-Key 0x73
+    Wait-Focus $left
+    Wait-TabAlerts 'palette-ssh' '2 unread alerts'
+    if ((Has-Reply $leftTrace (Notice 'i=job' '')) -or (Has-Reply $rightTrace (Notice 'i=job' ''))) {
+        throw 'Focusing an unread source activated its Kitty notification'
+    }
+    $null = Control @('focus-pane','--pane',"$local")
+    Wait-Focus $local
     $null = Control @('move-pane','--pane',"$left",'--target-pane',"$local",'--direction','left')
     Wait-Focus $local
     Wait-TabAlerts 'palette-ssh' '1 unread alert'
@@ -103,6 +140,29 @@ try {
     Open-Inbox 2
     $leftLabel = @('Unread','palette-ssh',"Pane $left",'Left; build',"Done $snow") -join $dot
     $null = Wait-Until 'assembled left notification' { Find-Element $leftLabel $button -Visible }
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before-copy')
+    Invoke-Button (Open-Context $leftLabel 'Copy message' -SidebarButton)
+    $null = Wait-Until 'inbox copy uses the same summary without changing read state' {
+        (Read-ClipboardFixture) -ceq $summary -and (Find-Element $leftLabel $button -Visible) -and
+            (Find-Element 'Attention inbox, 2 unread' $button)
+    }
+    $readLabel = @('Read','palette-ssh',"Pane $left",'Left; build',"Done $snow") -join $dot
+    Invoke-Button (Open-Context $leftLabel 'Mark as read' -SidebarButton)
+    $null = Wait-Until 'only the left alert changes to read in place' {
+        (Find-Element $readLabel $button -Visible) -and (Find-Element 'Attention inbox, 1 unread' $button)
+    }
+    Wait-TabAlerts 'Palette PowerShell' ''
+    Wait-TabAlerts 'palette-ssh' '1 unread alert'
+    Invoke-Button (Open-Context $readLabel 'Mark as unread' -SidebarButton)
+    $null = Wait-Until 'the same alert is unread again without leaving the inbox' {
+        (Find-Element $leftLabel $button -Visible) -and (Find-Element 'Attention inbox, 2 unread' $button)
+    }
+    Wait-TabAlerts 'Palette PowerShell' '1 unread alert'
+    foreach ($trace in $leftTrace,$rightTrace) {
+        if ((Has-Reply $trace (Notice 'i=job' '')) -or (Has-Reply $trace (Notice 'i=job:p=close' ''))) {
+            throw 'Changing an alert read state activated or dismissed an SSH notification'
+        }
+    }
     $archive = Wait-Until 'second notification button' { Find-Element "Archive job for Pane $left" $button }
     Invoke-Button $archive
     $leftWire = (Notice 'i=job' '2') + (Notice 'i=job:p=close' '')
@@ -150,6 +210,31 @@ try {
             (Find-Element $rightUnread $button -Visible)
     }
 
+    $field = Wait-Until 'inbox filter' { Find-Element 'Filter alerts' ([System.Windows.Automation.ControlType]::Edit) -Visible }
+    $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $value.SetValue('plttssh rdy !right')
+    $null = Wait-Until 'source, fuzzy message and exclusion keep only the left alert' {
+        (Find-Element $leftRead $button -Visible) -and !(Find-Element $rightUnread $button) -and
+            !(Find-Element 'Clear inbox' $button) -and !(Find-Element 'Mark all read' $button)
+    }
+    (Wait-CheckBox 'Unread only' 'Off').Toggle()
+    $null = Wait-Until 'read alert drops out of the unread filter' { Find-Element 'No matching alerts' $text -Visible }
+    Send-Output $left (Notice 'i=left-next' 'Left ready again')
+    $incoming = @('Unread','palette-ssh',"Pane $left",'Left ready again') -join $dot
+    $null = Wait-Until 'new matching alert appears without losing filters' {
+        (Find-Element $incoming $button -Visible) -and !(Find-Element $rightUnread $button) -and !(Find-Element $leftRead $button)
+    }
+    Invoke-Button (Find-Element 'Mark matches read' $button -Visible)
+    Wait-TabAlerts 'Palette PowerShell' ''
+    Wait-TabAlerts 'palette-ssh' '1 unread alert'
+    $null = Wait-Until 'only the displayed message was marked read' { Find-Element 'No matching alerts' $text -Visible }
+    Invoke-Button (Find-Element 'Reset filters' $button -Visible)
+    $null = Wait-Until 'reset restores read and unread alerts and the inbox actions' {
+        (Find-Element $leftRead $button -Visible) -and (Find-Element $rightUnread $button -Visible) -and
+            (Find-Element 'Clear inbox' $button -Visible) -and $value.Current.Value -ceq ''
+    }
+    $null = Wait-CheckBox 'Unread only' 'Off'
+
     Invoke-Button (Open-Context 'Palette PowerShell' 'Show tab alerts')
     $null = Wait-Until 'the PowerShell tab scope reopens' { Find-Element $scopeTitle $text -Visible }
     $null = Control @('move-pane','--pane',"$left",'--target-pane',"$right",'--direction','left')
@@ -161,6 +246,29 @@ try {
     Invoke-Button (Wait-Until 'mark all inbox alerts as read' { Find-Element 'Mark all read' $button -Visible })
     Wait-TabAlerts 'Palette PowerShell' ''
     Wait-TabAlerts 'palette-ssh' ''
+
+    Send-Output $left ((Notice 'i=read-left:a=report:c=1' 'Left queue') + (Notice 'i=read-left-2' 'Left again'))
+    Send-Output $right (Notice 'i=read-right:a=report:c=1' 'Right queue')
+    Wait-TabAlerts 'palette-ssh' '3 unread alerts'
+    $null = Control @('focus-pane','--pane',"$left")
+    Wait-Focus $left
+    Run-Palette 'Mark current source read    F2' -Enter
+    Wait-Focus $left
+    Wait-TabAlerts 'palette-ssh' '1 unread alert'
+    Press-Key 0x75
+    Wait-Focus $right
+    Press-Key 0x71
+    Wait-TabAlerts 'palette-ssh' ''
+    Wait-Focus $right
+    if ((Has-Reply $leftTrace (Notice 'i=read-left' '')) -or (Has-Reply $rightTrace (Notice 'i=read-right' ''))) {
+        throw 'Marking a source read activated a remote action'
+    }
+    Open-Inbox 0
+    foreach ($label in @("Pane $left${dot}Left queue", "Pane $right${dot}Right queue")) {
+        $null = Wait-Until "acknowledged alert remains in history for $label" {
+            Find-Element "Read${dot}palette-ssh${dot}$label" $button
+        }
+    }
 } finally {
     Close-FixtureApp $app
 }

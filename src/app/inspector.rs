@@ -2,10 +2,7 @@ use super::*;
 use termwiz::input::KeyboardEncoding;
 use w11term::events::SshConnectionPhase;
 use w11term::session::PaneInspection;
-use w11term::ssh::{
-    AdditionalSshAuthentication, ConnectionStep, SshKeySource, SshTransport,
-    VerifiedSshAuthentication, VerifiedSshPeer, VerifiedSshRoute,
-};
+use w11term::ssh::{ConnectionStep, SshTransport, VerifiedSshRoute};
 use w11term::terminal::TerminalModes;
 use wezterm_input_types::KittyKeyboardFlags as Flags;
 use wezterm_term::MouseEncoding;
@@ -115,6 +112,51 @@ fn text_area_label(width: usize, height: usize, dpi: u32) -> String {
     }
 }
 
+pub(super) fn ssh_step(progress: &w11term::ssh::ConnectionProgress) -> (&'static str, String) {
+    let action = match progress.step {
+        ConnectionStep::OpeningTcp => "Opening TCP connection",
+        ConnectionStep::OpeningJumpChannel => "Opening tunnel through the previous jump",
+        ConnectionStep::KeyExchange => "Exchanging SSH keys",
+        ConnectionStep::Authenticating => "Authenticating SSH user",
+        ConnectionStep::OpeningSessionChannel => "Opening SSH session channel",
+        ConnectionStep::RequestingTerminal => "Requesting PTY and shell",
+        ConnectionStep::PreparingRemoteProgram => "Preparing remote session",
+    };
+    let role = progress
+        .jump
+        .map_or_else(|| "Destination".into(), |i| format!("Jump {i}"));
+    let address = host_groups::ssh_address(
+        &target_label(&progress.user),
+        &target_label(&progress.host),
+        progress.port,
+    );
+    (action, format!("{role}   {address}"))
+}
+
+fn ssh_interruption_view(gap: w11term::events::SshInterruption) -> View {
+    let timing = if gap.in_progress() {
+        format!("Offline for {} s", gap.elapsed_ms() / 1000)
+    } else {
+        format!(
+            "Last interruption {}",
+            command_history::elapsed_label(gap.elapsed_ms())
+        )
+    };
+    let line = TextBlock::new()
+        .text(format!("Disconnects   {} · {timing}", gap.count))
+        .text_wrapping(TextWrapping::Wrap);
+    if let Some(time) = command_history::timestamp_label(gap.started_unix_ms) {
+        let detail = format!(
+            "SSH connection {} ended at {time}",
+            gap.connection_generation
+        );
+        line.automation_help_text(&detail)
+            .tooltip_with(title_tools::below(detail))
+    } else {
+        line.into()
+    }
+}
+
 fn ssh_status_view(value: &PaneInspection) -> View {
     use SshConnectionPhase::*;
     let Some(phase) = &value.ssh_connection else {
@@ -136,34 +178,18 @@ fn ssh_status_view(value: &PaneInspection) -> View {
         .ssh_progress
         .as_ref()
         .map_or_else(View::empty, |progress| {
-            let action = match progress.step {
-                ConnectionStep::OpeningTcp => "Opening TCP connection",
-                ConnectionStep::OpeningJumpChannel => "Opening tunnel through the previous jump",
-                ConnectionStep::KeyExchange => "Exchanging SSH keys",
-                ConnectionStep::Authenticating => "Authenticating SSH user",
-                ConnectionStep::OpeningSessionChannel => "Opening SSH session channel",
-                ConnectionStep::RequestingTerminal => "Requesting PTY and shell",
-                ConnectionStep::PreparingRemoteProgram => "Preparing remote session",
-            };
+            let (action, target) = ssh_step(progress);
             let description = if matches!(phase, Failed(_)) {
                 format!("Last step   {action}")
             } else {
                 action.to_owned()
             };
-            let role = progress
-                .jump
-                .map_or_else(|| "Destination".into(), |i| format!("Jump {i}"));
-            let address = host_groups::ssh_address(
-                &target_label(&progress.user),
-                &target_label(&progress.host),
-                progress.port,
-            );
             StackPanel::new().spacing(3.0).children((
                 TextBlock::new()
                     .text(description)
                     .text_wrapping(TextWrapping::Wrap),
                 TextBlock::new()
-                    .text(format!("{role}   {address}"))
+                    .text(target)
                     .text_wrapping(TextWrapping::Wrap),
             ))
         });
@@ -171,6 +197,9 @@ fn ssh_status_view(value: &PaneInspection) -> View {
         TextBlock::new()
             .text(format!("SSH connection   {phase_label}"))
             .text_wrapping(TextWrapping::Wrap),
+        value
+            .ssh_interruption
+            .map_or_else(View::empty, ssh_interruption_view),
         step,
         if let Failed(reason) = phase {
             TextBlock::new()
@@ -183,52 +212,6 @@ fn ssh_status_view(value: &PaneInspection) -> View {
     ))
 }
 
-fn ssh_authentication_view(authentication: &VerifiedSshAuthentication) -> View {
-    let row = |label: &str, value: &str| {
-        TextBlock::new()
-            .text(format!("{label}   {value}"))
-            .text_wrapping(TextWrapping::Wrap)
-    };
-    let method = match authentication {
-        VerifiedSshAuthentication::None => "None",
-        VerifiedSshAuthentication::Password => "Password",
-        VerifiedSshAuthentication::KeyboardInteractive => "Keyboard-interactive",
-        VerifiedSshAuthentication::PublicKey {
-            source,
-            key_fingerprint,
-            certificate_authority_fingerprint,
-            additional_methods,
-        } => {
-            let key_source = match source {
-                SshKeySource::File => "key file",
-                SshKeySource::Agent => "SSH agent",
-            };
-            let kind = if certificate_authority_fingerprint.is_some() {
-                "User certificate"
-            } else {
-                "Public key"
-            };
-            let mut method = format!("{kind} ({key_source})");
-            for additional in additional_methods {
-                method.push_str(match additional {
-                    AdditionalSshAuthentication::Password => " + Password",
-                    AdditionalSshAuthentication::KeyboardInteractive => " + Keyboard-interactive",
-                });
-            }
-            return StackPanel::new().spacing(3.0).children((
-                row("Authentication", &method),
-                row("User key", key_fingerprint),
-                certificate_authority_fingerprint
-                    .as_deref()
-                    .map_or_else(View::empty, |fingerprint| {
-                        row("User certificate CA key", fingerprint).into()
-                    }),
-            ));
-        }
-    };
-    row("Authentication", method).into()
-}
-
 fn ssh_route_view(
     route: &VerifiedSshRoute,
     pane: u64,
@@ -236,66 +219,6 @@ fn ssh_route_view(
     context: &ViewContext<TerminalApp>,
 ) -> View {
     const LABEL: &str = "Verified SSH route";
-    let peer = |role: &str, peer: &VerifiedSshPeer| {
-        let address = host_groups::ssh_address(&peer.user, &peer.host, peer.port);
-        StackPanel::new().spacing(3.0).children((
-            TextBlock::new()
-                .text(format!("{role}   {address}"))
-                .text_wrapping(TextWrapping::Wrap),
-            TextBlock::new()
-                .text(format!("Host key   {}", peer.key_fingerprint))
-                .text_wrapping(TextWrapping::Wrap),
-            ssh_authentication_view(&peer.authentication),
-            peer.host_key_alias
-                .as_ref()
-                .map_or_else(View::empty, |alias| {
-                    TextBlock::new()
-                        .text(format!("Host key alias   {alias}"))
-                        .text_wrapping(TextWrapping::Wrap)
-                        .into()
-                }),
-            peer.initial_algorithms
-                .as_ref()
-                .map_or_else(View::empty, |algorithms| {
-                    let strict = if algorithms.strict_key_exchange {
-                        "On"
-                    } else {
-                        "Off"
-                    };
-                    StackPanel::new().spacing(3.0).keyed_children(
-                        [
-                            ("kex", format!("Key exchange   {}", algorithms.key_exchange)),
-                            (
-                                "host-key-algorithm",
-                                format!("Host-key algorithm   {}", algorithms.host_key),
-                            ),
-                            ("cipher", format!("Cipher   {}", algorithms.cipher)),
-                            ("strict-kex", format!("Strict key exchange   {strict}")),
-                        ]
-                        .into_iter()
-                        .map(|(key, label)| {
-                            KeyedView::new(
-                                key,
-                                TextBlock::new()
-                                    .text(label)
-                                    .text_wrapping(TextWrapping::Wrap),
-                            )
-                        }),
-                    )
-                }),
-        ))
-    };
-    let hosts = std::iter::once(KeyedView::new(
-        "destination",
-        peer("Destination", &route.destination),
-    ))
-    .chain(
-        route
-            .jump_hosts
-            .iter()
-            .enumerate()
-            .map(|(i, hop)| KeyedView::new(i, peer(&format!("Jump {}", i + 1), hop))),
-    );
     Expander::new()
         .automation_name(LABEL)
         .horizontal_alignment(HorizontalAlignment::Stretch)
@@ -303,10 +226,7 @@ fn ssh_route_view(
         .on_is_expanded_changed(context.callback(move |open| Message::InspectSshRoute(pane, open)))
         .slots([
             SlotView::new(ExpanderSlot::Header, TextBlock::new().text(LABEL)),
-            SlotView::new(
-                ExpanderSlot::Content,
-                StackPanel::new().spacing(8.0).keyed_children(hosts),
-            ),
+            SlotView::new(ExpanderSlot::Content, ssh_report::details(route)),
         ])
 }
 
@@ -325,6 +245,26 @@ fn ssh_transport_view(transport: &SshTransport, pane: u64) -> View {
             .text(format!("Other panes   {members}"))
             .text_wrapping(TextWrapping::Wrap),
     ))
+}
+
+fn reported_directory_view(value: &PaneInspection) -> View {
+    let Some(report) = value.reported_directory.as_deref() else {
+        return View::empty();
+    };
+    if value
+        .running_command
+        .as_ref()
+        .and_then(|c| c.reported_directory.as_deref())
+        == Some(report)
+    {
+        // The command readout already shows this URI as the starting directory.
+        return View::empty();
+    }
+    let uri = w11term::diagnostic_text::path_preview(report, 160);
+    TextBlock::new()
+        .text(format!("Reported directory   {uri}"))
+        .text_wrapping(TextWrapping::Wrap)
+        .into()
 }
 
 fn running_command_view(command: &wezterm_term::RunningCommand) -> View {
@@ -361,12 +301,10 @@ fn running_command_view(command: &wezterm_term::RunningCommand) -> View {
 
 impl Inspection {
     pub(super) fn sync_running_timer(&mut self, context: &ComponentContext<TerminalApp>) {
-        if self
-            .current
-            .as_ref()
-            .and_then(|value| value.running_command.as_ref())
-            .is_none()
-        {
+        if !self.current.as_ref().is_some_and(|value| {
+            value.running_command.is_some()
+                || value.ssh_interruption.is_some_and(|gap| gap.in_progress())
+        }) {
             self.running_timer = None;
         } else if self.running_timer.is_none() {
             let sender = context.sender();
@@ -515,6 +453,9 @@ impl Inspection {
                                     .as_ref()
                                     .and_then(|value| value.running_command.as_ref())
                                     .map_or_else(View::empty, running_command_view),
+                                self.current
+                                    .as_ref()
+                                    .map_or_else(View::empty, reported_directory_view),
                                 transport,
                                 ssh,
                                 self.readout.clone(),
@@ -697,10 +638,12 @@ mod tests {
         let observation = PaneInspection {
             connection_generation: 0,
             modes,
+            reported_directory: None,
             running_command: None,
             ssh: None,
             ssh_transport: None,
             ssh_connection: None,
+            ssh_interruption: None,
             ssh_progress: None,
         };
         inspector.refresh(Some(observation.clone()));

@@ -75,12 +75,7 @@ impl TerminalApp {
     ) {
         match action {
             Action::Review(target) => {
-                if self.disconnect_target() != Some(target)
-                    || self.disconnect_review.is_some()
-                    || self.offline_copies.is_some()
-                    || self.title_editor.is_some()
-                    || self.clipboard.is_open()
-                {
+                if self.disconnect_target() != Some(target) || !self.can_open_window_dialog() {
                     return;
                 }
                 let Some(AppTab {
@@ -90,9 +85,6 @@ impl TerminalApp {
                 else {
                     return;
                 };
-                if live.files.entry_dialog_open() {
-                    return;
-                }
                 let pane = live
                     .pane_name
                     .as_ref()

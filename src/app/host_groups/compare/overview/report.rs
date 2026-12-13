@@ -72,9 +72,9 @@ impl Report {
         let mut text = format!(
             "SSH group run comparison\r\nEarlier · Run {} · {}\r\nCurrent · Run {} · {}\r\n{}\r\n",
             self.earlier.run_id,
-            self.earlier.label,
+            approval_multiline_text(&self.earlier.label),
             self.current.run_id,
-            self.current.label,
+            approval_multiline_text(&self.current.label),
             self.counts.caption(),
         );
         for host in &self.hosts {

@@ -4,7 +4,10 @@ use std::path::PathBuf;
 use w11term::{
     diagnostic_history::Kind,
     ssh::health::saved::{
-        docker_usage::{Archive, ArchiveView, Report, Row, Selection, Sort, format_percent},
+        docker_usage::{
+            Archive, ArchiveView, Recording, Report, Row, Selection, Sort, format_memory_usage,
+            format_percent, usage_display,
+        },
         history::format_sample_time,
     },
 };
@@ -117,6 +120,17 @@ pub(super) enum State {
 }
 
 impl State {
+    pub(super) fn captured(report: Arc<Recording>) -> Self {
+        Self::Recording(recording::State::captured(report))
+    }
+
+    pub(super) fn captured_recording_visit(&self) -> Option<&Arc<()>> {
+        match self {
+            Self::Recording(recording::State::Ready(browser)) => browser.captured_visit(),
+            _ => None,
+        }
+    }
+
     pub(super) fn pending(&self) -> Option<Arc<()>> {
         match self {
             Self::Loading(ticket, _) => Some(ticket.clone()),
@@ -129,70 +143,130 @@ impl State {
         let comparison = match self {
             Self::Loading(_, comparison) | Self::Failed(_, comparison) => *comparison,
             Self::Ready { loaded, .. } => loaded.after.is_some(),
+            Self::Recording(recording::State::Comparison(_)) => {
+                return recording::comparison::TITLE;
+            }
+            Self::Recording(_) if self.captured_recording_visit().is_some() => {
+                return "Docker usage recording";
+            }
             Self::Recording(_) => return recording::TITLE,
         };
         if comparison { COMPARISON_TITLE } else { TITLE }
     }
 
     pub(super) fn has_filter(&self) -> bool {
-        matches!(
-            self,
-            Self::Ready { .. } | Self::Recording(recording::State::Ready(_))
-        )
+        match self {
+            Self::Recording(state) => state.has_filter(),
+            Self::Ready { .. } => true,
+            _ => false,
+        }
     }
 
-    pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn return_from_sample_tool(&mut self) -> Option<inventory::Browser> {
+        match self {
+            Self::Recording(recording::State::Ready(browser)) => browser.return_from_sample_tool(),
+            Self::Recording(recording::State::Comparison(recording::comparison::State::Ready(
+                browser,
+            ))) => {
+                browser.renew_visit();
+                None
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn view(
+        &self,
+        app: &TerminalApp,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let (header_action, back) = if let Self::Recording(state) = self
+            && let Some(back) = state.trend_back(ctx)
+        {
+            (None, Some(back))
+        } else if let Some(visit) = self.captured_recording_visit() {
+            let save = visit.clone();
+            let visit = visit.clone();
+            (
+                Some(saved::comparison_button(
+                    super::recording::DOCKER_SAVE,
+                    "\u{e74e}",
+                    export_idle,
+                    ctx.callback(move |_| {
+                        message(Action::Recording(recording::Action::Edit(
+                            save.clone(),
+                            recording::Edit::SaveRecording,
+                        )))
+                    }),
+                )),
+                Some((
+                    "Return to SSH Health",
+                    ctx.callback(move |_| {
+                        super::recording::message(super::recording::Action::ReturnFromInspection(
+                            visit.clone(),
+                        ))
+                    }),
+                )),
+            )
+        } else if let Self::Ready {
+            visit,
+            return_recording: Some(_),
+            ..
+        } = self
+        {
+            let visit = visit.clone();
+            (
+                None,
+                Some((
+                    "Back to recording",
+                    ctx.callback(move |_| message(Action::BackToRecording(visit.clone()))),
+                )),
+            )
+        } else if let Self::Recording(recording::State::Ready(browser)) = self {
+            (None, browser.comparison_back(ctx))
+        } else {
+            (None, None)
+        };
         let body = match self {
             Self::Loading(..) => caption("Opening saved Docker usage…").into(),
             Self::Failed(error, _) => caption(&diagnostics::safe_text(error)).into(),
-            Self::Recording(state) => state.view(export_idle, ctx),
+            Self::Recording(state) => state.view(app, export_idle, ctx),
             Self::Ready {
                 visit,
                 loaded,
                 query,
                 sort,
                 changes_only,
-                return_recording,
+                ..
             } => match &loaded.after {
-                Some(after) => {
-                    let body = comparison::view(
-                        visit,
-                        &loaded.before,
-                        after,
-                        Selection {
-                            query,
-                            sort: *sort,
-                            changes_only: *changes_only,
-                        },
-                        ctx,
-                    );
-                    if return_recording.is_some() {
-                        let visit = visit.clone();
-                        StackPanel::new().spacing(8.0).children((
-                            Button::new()
-                                .horizontal_alignment(HorizontalAlignment::Left)
-                                .on_click(ctx.callback(move |_| {
-                                    message(Action::BackToRecording(visit.clone()))
-                                }))
-                                .content("Back to recording"),
-                            body,
-                        ))
-                    } else {
-                        body
-                    }
-                }
+                Some(after) => comparison::view(
+                    visit,
+                    &loaded.before,
+                    after,
+                    Selection {
+                        query,
+                        sort: *sort,
+                        changes_only: *changes_only,
+                    },
+                    ctx,
+                ),
                 None => report_view(visit, &loaded.before, query, *sort, ctx),
             },
         };
         Grid::new()
             .rows([GridLength::Auto, GridLength::STAR])
             .children((
-                Border::new().margin(10.0).content(diagnostics::header(
-                    self.title(),
-                    "Close saved Docker usage",
-                    ctx.callback(|_| Message::Health(super::Action::Close)),
-                    ctx,
-                )),
+                Border::new()
+                    .margin(10.0)
+                    .content(diagnostics::header_with_action(
+                        self.title(),
+                        "Close saved Docker usage",
+                        ctx.callback(|_| Message::Health(super::Action::Close)),
+                        header_action,
+                        back,
+                        ctx,
+                    )),
                 Border::new()
                     .grid_row(1)
                     .padding(10.0)
@@ -297,7 +371,14 @@ fn report_view(
         ));
     }
     fields.extend(controls(visit, query, sort, false, ctx));
-    append_usage_rows(&mut fields, &report.containers, report.sort, query, sort);
+    append_usage_rows(
+        &mut fields,
+        &report.containers,
+        report.sort,
+        query,
+        sort,
+        |_| None,
+    );
     StackPanel::new().spacing(8.0).keyed_children(fields)
 }
 
@@ -307,6 +388,7 @@ fn append_usage_rows(
     original_sort: Sort,
     query: &str,
     sort: Sort,
+    action: impl Fn(&Row) -> Option<View>,
 ) {
     let rows = matching_rows(containers, original_sort, query, sort);
     if rows.is_empty() {
@@ -317,19 +399,34 @@ fn append_usage_rows(
             let tasks = reading.tasks.map_or_else(|| "Unavailable".into(), |tasks| tasks.to_string());
             caption(&format!(
                 "Network received / sent · {}\nBlock I/O read / written · {}\nProcesses and threads · {tasks}",
-                diagnostics::safe_text(&reading.network_display),
-                diagnostics::safe_text(&reading.block_io_display),
+                diagnostics::safe_text(usage_display(&reading.network_display)),
+                diagnostics::safe_text(usage_display(&reading.block_io_display)),
             )).into()
         });
-        KeyedView::new(
-            row.id.as_str(),
-            StackPanel::new().spacing(2.0).children((
-                detail(&diagnostics::safe_text(&row.name), &usage_summary(row)),
-                caption(&format!("ID {}", row.id)).is_text_selection_enabled(true),
-                io,
-            )),
-        )
+        let body = StackPanel::new().spacing(2.0).children((
+            detail(&diagnostics::safe_text(&row.name), &usage_summary(row)),
+            caption(&format!("ID {}", row.id)).is_text_selection_enabled(true),
+            io,
+        ));
+        let view = match action(row) {
+            Some(action) => usage_row_actions(body, action),
+            None => body,
+        };
+        KeyedView::new(row.id.as_str(), view)
     }));
+}
+
+fn usage_row_actions(body: View, actions: View) -> View {
+    Grid::new()
+        .columns([GridLength::STAR, GridLength::Auto])
+        .column_spacing(6.0)
+        .children((
+            body,
+            Border::new()
+                .grid_column(1)
+                .vertical_alignment(VerticalAlignment::Top)
+                .content(actions),
+        ))
 }
 
 fn usage_summary(row: &Row) -> String {
@@ -339,13 +436,9 @@ fn usage_summary(row: &Row) -> String {
             let cpu = reading
                 .cpu_basis_points
                 .map_or_else(|| "Unavailable".into(), format_percent);
-            let memory = reading
-                .memory_limit_basis_points
-                .map_or_else(|| "Unavailable".into(), format_percent);
-            format!(
-                "CPU {cpu} · Memory {} ({memory})",
-                diagnostics::safe_text(&reading.memory_display)
-            )
+            let memory =
+                format_memory_usage(&reading.memory_display, reading.memory_limit_basis_points);
+            format!("CPU {cpu} · Memory {}", diagnostics::safe_text(&memory))
         },
     )
 }

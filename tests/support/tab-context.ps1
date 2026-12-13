@@ -39,8 +39,16 @@ public static class TabContextPointer {
 }
 '@
 
-function Open-Context([string]$Title, [string]$Action) {
-    $tab = [System.Windows.Automation.ControlType]::TabItem
+# The loopback SSH fixture echoes these bytes back to the terminal.
+function Report-TabFolder([int]$Pane, [string]$Uri, [string]$Marker) {
+    $report = [string][char]27 + ']7;' + $Uri + [char]7 + $Marker + [char]13 + [char]10
+    $bytes = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($report))
+    $null = Control @('send-text','--pane',"$Pane",'--no-paste','--base64',$bytes)
+    $null = Control @('wait-for-text','--pane',"$Pane",'--timeout','15',$Marker)
+}
+
+function Open-Context([string]$Title, [string]$Action, [switch]$SidebarButton) {
+    $tab = if ($SidebarButton) { [System.Windows.Automation.ControlType]::Button } else { [System.Windows.Automation.ControlType]::TabItem }
     $menu = [System.Windows.Automation.ControlType]::MenuItem
     $header = Wait-Until "visible tab '$Title'" { Find-Element $Title $tab -Visible }
     $bounds = $header.Current.BoundingRectangle
@@ -50,13 +58,51 @@ function Open-Context([string]$Title, [string]$Action) {
     $previous = New-Object TabContextPointer+Point
     $savedCursor = [TabContextPointer]::GetPhysicalCursorPos([ref]$previous)
     $priorHit = [TabContextPointer]::DescribeHit($point)
+    # A pin can update the accessible name before WinUI moves the header
+    # and dismisses the old flyout. Require two matching layout samples.
+    $layout = @{ Bounds = $null; Header = '' }
+    $tabItems = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $tab)
     try {
         $null = Wait-Until "right-click on '$Title' reaches the fixture client area" {
-            $currentHeader = Find-Element $Title $tab -Visible
-            if (!$currentHeader) { return }
-            $currentBounds = $currentHeader.Current.BoundingRectangle
+            try {
+                $currentHeader = Find-Element $Title $tab -Visible
+                if (!$currentHeader -or (Find-Element 'Close tab' $menu -Visible) -or
+                    ($SidebarButton -and (Find-Element 'Show pane alerts' $menu -Visible))) {
+                    $layout.Bounds = $null
+                    return
+                }
+                $currentBounds = $currentHeader.Current.BoundingRectangle
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+                $layout.Bounds = $null
+                return
+            }
+            if ($currentBounds.IsEmpty -or !$currentBounds.Equals($layout.Bounds)) {
+                $layout.Bounds = $currentBounds
+                return
+            }
             $point.X = [int]($currentBounds.Left + $currentBounds.Width * 0.35)
             $point.Y = [int]($currentBounds.Top + $currentBounds.Height / 2)
+            # FromPoint can only see the WinUI bridge. Require one header at the
+            # physical click point and refuse overlapping tabs during a reorder.
+            try {
+                $pt = [System.Windows.Point]::new($point.X, $point.Y)
+                $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+                $hits = @(foreach ($item in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabItems)) {
+                    if (!$item.Current.IsOffscreen -and $item.Current.BoundingRectangle.Contains($pt)) {
+                        $item.Current.Name
+                    }
+                })
+                $layout.Header = $hits -join ' / '
+                if ($hits.Count -ne 1 -or $hits[0] -cne $Title) {
+                    $layout.Bounds = $null
+                    return
+                }
+            } catch {
+                if (!(Test-RetiredNativeProvider $_)) { throw }
+                return
+            }
             [TabContextPointer]::RightClick($window, $point)
         }
         Wait-Until "tab context menu item '$Action'" { Find-Element $Action $menu -Visible }
@@ -70,7 +116,7 @@ function Open-Context([string]$Title, [string]$Action) {
                 [System.Windows.Automation.Condition]::TrueCondition) |
                 ForEach-Object { "$($_.Current.LocalizedControlType): $($_.Current.Name)" }
         }
-        throw "$failure Point: $($point.X),$($point.Y). Foreground: $([FixtureMessages]::GetForegroundWindow()). Hit: $priorHit -> $([TabContextPointer]::DescribeHit($point)). Fixture: $window PID=$($app.Id). Controls: $($names -join ' | ')."
+        throw "$failure Point: $($point.X),$($point.Y). Header: $($layout.Header). Foreground: $([FixtureMessages]::GetForegroundWindow()). Hit: $priorHit -> $([TabContextPointer]::DescribeHit($point)). Fixture: $window PID=$($app.Id). Controls: $($names -join ' | ')."
     } finally {
         $current = New-Object TabContextPointer+Point
         if ($savedCursor -and [TabContextPointer]::GetPhysicalCursorPos([ref]$current) -and

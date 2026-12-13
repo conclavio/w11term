@@ -15,12 +15,18 @@ enum Pending {
     Stopped,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FindTarget {
+    Pane,
+    AllPanes,
+}
+
 pub(super) struct ActiveCopy {
     pub pane: TabId,
     pub state: CopyMode,
     pending: Option<Pending>,
     queued: VecDeque<CopyKey>,
-    find_origin: Option<clipboard_paste::Origin>,
+    find_origin: Option<(clipboard_paste::Origin, FindTarget)>,
     error: Option<String>,
 }
 
@@ -56,7 +62,11 @@ impl ActiveCopy {
 }
 
 impl TerminalApp {
-    pub(super) fn request_copy_mode_find(&mut self, ctx: &ComponentContext<Self>) -> bool {
+    pub(super) fn request_copy_mode_find(
+        &mut self,
+        target: FindTarget,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
         let mut active = self.copy_mode.borrow_mut();
         let Some(mode) = active.as_mut() else {
             return false;
@@ -69,7 +79,7 @@ impl TerminalApp {
         }
         // Finish the motions already accepted before opening Find. Preserve the
         // intent across an earlier explicit Copy, which consumes the key queue.
-        mode.find_origin = self.paste_origin();
+        mode.find_origin = self.paste_origin().map(|origin| (origin, target));
         let pane = mode.pane;
         if mode.pending == Some(Pending::Stopped) {
             drop(active);
@@ -275,10 +285,14 @@ impl TerminalApp {
             .as_ref()
             .filter(|m| m.pane == pane)
             .and_then(|m| m.find_origin);
-        if Find::same_origin(origin, self.paste_origin())
+        if let Some((origin, target)) = origin
+            && Find::same_origin(Some(origin), self.paste_origin())
             && self.copy_mode_target().is_some_and(|(id, _)| id == pane)
         {
-            self.show_find(false, None, selection, ctx);
+            match target {
+                FindTarget::Pane => self.show_find(false, None, selection, ctx),
+                FindTarget::AllPanes => self.show_text_picker(selection, ctx),
+            }
         } else {
             self.close_copy_mode();
         }
@@ -383,6 +397,34 @@ impl TerminalApp {
                         Message::CopyWordResult(pane, request, None),
                     );
                     break;
+                }
+                CopyKey::PinText | CopyKey::CompareText | CopyKey::SaveText => {
+                    if mode.state.selection().is_none() {
+                        mode.error = Some("Select text with v, Shift+V or r first.".into());
+                        continue;
+                    }
+                    if self.tabs.active_id() != Some(pane) {
+                        return;
+                    }
+                    if self.export.pending.is_some() {
+                        mode.error =
+                            Some("An export is in progress. Try again when it finishes.".into());
+                        continue;
+                    }
+                    let Some(origin) = self
+                        .paste_origin()
+                        .filter(|origin| origin.connection == frame.connection_generation)
+                    else {
+                        return;
+                    };
+                    match self.pane_text.selection_request(origin, key) {
+                        Ok(request) => {
+                            drop(active);
+                            self.capture_pane_text_action(request, ctx);
+                            return;
+                        }
+                        Err(reason) => mode.error = Some(reason.into()),
+                    }
                 }
                 CopyKey::Copy => {
                     let Some(selection) = mode.state.selection() else {
@@ -555,12 +597,12 @@ mod tests {
             group: 4,
             connection: 6,
         };
-        mode.find_origin = Some(origin);
+        mode.find_origin = Some((origin, FindTarget::AllPanes));
         assert!(!mode.enqueue(CopyKey::Left));
         assert_eq!(mode.queued.pop_front(), Some(CopyKey::Right));
         assert_eq!(mode.queued.pop_front(), Some(CopyKey::Copy));
         mode.begin_clipboard(8);
-        assert_eq!(mode.find_origin, Some(origin));
+        assert_eq!(mode.find_origin, Some((origin, FindTarget::AllPanes)));
         assert!(mode.queued.is_empty());
     }
 

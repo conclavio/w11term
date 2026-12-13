@@ -113,44 +113,62 @@ async fn raw_recording_viewer_uses_saved_grid_and_emits_only_title_alerts() {
     let source = Source::open_recording(path.clone()).unwrap();
     assert_eq!(source, Source::ViewRecording(path.clone()));
     let saved = crate::workspace::SavedSource::capture(&source, None).unwrap();
-    assert_eq!(saved.resolve(&Default::default()).unwrap(), source);
-    let pane = Session::start_view_recording_pane(path.clone(), TerminalSize::default());
-    assert_eq!(capture(&pane.input).await.bytes_received, 0);
-    pane.input
-        .send(Command::Resize(TerminalSize {
-            cols: 80,
-            rows: 24,
-            pixel_width: 800,
-            pixel_height: 480,
-            dpi: 96,
-        }))
-        .unwrap();
-    let frame = capture(&pane.input).await;
-    assert_eq!((frame.cols, frame.rows.len()), (37, 9));
+    let checked = saved.resolve(&Default::default()).unwrap();
+    assert!(matches!(&checked, Source::WorkspaceRecording(_)));
     assert_eq!(
-        (frame.size.pixel_width, frame.size.pixel_height),
-        (370, 180)
+        crate::workspace::SavedSource::capture(&checked, None).unwrap(),
+        saved
     );
-    assert!(frame.rows[8].as_str().starts_with("last row"));
-    assert_eq!(frame.title, "Viewer title");
-    assert!(!pane.remote_clipboard.writes_enabled());
-    let events = pane.events.since(0).events;
-    assert!(events.iter().any(|e| e.kind == "title"));
-    assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e.kind.as_str(), "bell" | "notification" | "sound"))
-    );
+    for pane in [
+        Session::start_view_recording_pane(path.clone(), TerminalSize::default()),
+        Session::start_configured(checked, TerminalSize::default(), true),
+    ] {
+        assert_eq!(capture(&pane.input).await.bytes_received, 0);
+        pane.input
+            .send(Command::Resize(TerminalSize {
+                cols: 80,
+                rows: 24,
+                pixel_width: 800,
+                pixel_height: 480,
+                dpi: 96,
+            }))
+            .unwrap();
+        let frame = capture(&pane.input).await;
+        assert_eq!((frame.cols, frame.rows.len()), (37, 9));
+        assert_eq!(
+            (frame.size.pixel_width, frame.size.pixel_height),
+            (370, 180)
+        );
+        assert!(frame.rows[8].as_str().starts_with("last row"));
+        assert_eq!(frame.title, "Viewer title");
+        assert!(!pane.remote_clipboard.writes_enabled());
+        let events = pane.events.since(0).events;
+        assert!(events.iter().any(|e| e.kind == "title"));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e.kind.as_str(), "bell" | "notification" | "sound"))
+        );
+    }
 
     std::fs::write(path.with_extension("vt.jsonl"), b"interrupted header").unwrap();
     assert!(Source::open_recording(path).is_err());
 }
 
 #[tokio::test]
-async fn gui_replay_uses_an_explicit_grid_or_waits_for_the_first_measured_grid() {
-    let recording = tempfile::NamedTempFile::new().unwrap();
-    let bytes = b"READY\x1b[999;2H\x1b_Ga=T,i=7,f=24,s=1,v=1,c=1,r=1,C=1,q=2;/wAA\x1b\\\x1b[2;1H";
-    std::fs::write(recording.path(), bytes).unwrap();
+async fn gui_raw_replay_uses_the_panes_grid_and_displays_only_recorded_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("plain replay.vt");
+    let bytes = b"READY\x1b]2;Recorded title\x07\x07\x1b]9;old notice\x07\
+                  \x1b]440;1;play;shot\x07\
+                  \x1b[999;2H\x1b_Ga=T,i=7,f=24,s=1,v=1,c=1,r=1,C=1,q=2;/wAA\x1b\\\x1b[2;1H";
+    std::fs::write(&path, bytes).unwrap();
+    // The CLI resolves sidecar dimensions before launch and may override them.
+    std::fs::write(
+        path.with_extension("vt.json"),
+        br#"{"version":1,"cols":43,"rows":21}"#,
+    )
+    .unwrap();
     let measured = TerminalSize {
         rows: 6,
         cols: 16,
@@ -159,7 +177,8 @@ async fn gui_replay_uses_an_explicit_grid_or_waits_for_the_first_measured_grid()
         dpi: 96,
     };
     for initial in [measured, TerminalSize::default()] {
-        let pane = Session::start_replay_pane(recording.path().into(), initial, false);
+        let pane =
+            Session::start_replay_pane(path.clone(), initial, RemoteClipboardPolicy::AnyPane);
         if initial == TerminalSize::default() {
             assert_eq!(capture(&pane.input).await.bytes_received, 0);
             // A resize without a whole pixel per cell cannot place images.
@@ -174,7 +193,16 @@ async fn gui_replay_uses_an_explicit_grid_or_waits_for_the_first_measured_grid()
         }
         let frame = capture(&pane.input).await;
         assert_eq!(frame.bytes_received, bytes.len() as u64);
+        assert_eq!(frame.size, measured);
         assert!(frame.rows[0].as_str().starts_with("READY"));
+        assert_eq!(frame.title, "Recorded title");
+        assert!(!pane.remote_clipboard.writes_enabled());
+        let events = pane.events.since(0).events;
+        assert!(events.iter().any(|e| e.kind == "title"));
+        assert!(!events.iter().any(|e| matches!(
+            e.kind.as_str(),
+            "bell" | "notification" | "sound" | "sound-error" | "remote-extension-blocked"
+        )));
         let last_row = &frame.rows[measured.rows - 1];
         let images = last_row.get_cell(1).unwrap().attrs().images().unwrap();
         assert_eq!(images[0].image_id(), Some(7));
@@ -205,6 +233,16 @@ async fn headless_replay_runs_without_a_resize() {
             .as_str()
             .starts_with("READY")
     );
+}
+
+#[tokio::test]
+async fn raw_replay_displays_an_error_for_an_oversized_capture() {
+    let recording = tempfile::NamedTempFile::new().unwrap();
+    recording.as_file().set_len(256 * 1024 * 1024 + 1).unwrap();
+    let pane = Session::start(Source::Replay(recording.path().into()));
+    let frame = capture(&pane.input).await;
+    assert!(frame.status.contains("Invalid or oversized recording file"));
+    assert_eq!(frame.bytes_received, 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -292,7 +330,8 @@ pub(super) async fn with_worker(
     let mut terminal =
         terminal::create_with_palette(size, writer.clone(), Default::default(), colors.effective());
     if let Some(viewer) = viewer {
-        terminal::enter_herdr_viewer(&mut terminal, &viewer, &Default::default());
+        terminal::replace_transport(&mut terminal, viewer);
+        terminal::configure_output_viewer(&mut terminal, &Default::default());
     }
     let initial = Snapshot::capture(&terminal, None, 1, 0, String::new(), 0);
     let frames = FrameStore::new(initial.clone());

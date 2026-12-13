@@ -46,6 +46,16 @@ function Focus-TerminalWindow {
     }
 }
 
+function Open-ClipboardSettings {
+    Run-Palette 'Settings'
+    # Find both real toggles without walking through the entire settings page
+    # one UI Automation scroll step at a time on short runner displays.
+    $field = Wait-Until 'Settings search for clipboard controls' {
+        Find-Element 'Search settings' ([System.Windows.Automation.ControlType]::Edit) -Visible
+    }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('osc52')
+}
+
 function Toggle-Setting([string]$Name, [string]$From, [string]$Property, [bool]$Value) {
     $byName = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $Name)
     $toggleable = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty, $true)
@@ -94,7 +104,7 @@ try {
     Send-Osc52 $second 'default-background-denied'
     Expect-NoChange 'default-foreground'
 
-    Run-Palette 'Settings'
+    Open-ClipboardSettings
     Toggle-Setting $focusLabel 'On' 'osc52ForegroundOnly' $false
     Send-Osc52 $second 'legacy-background'
     Expect-Clipboard 'legacy-background'
@@ -123,7 +133,7 @@ try {
     Send-Osc52 $first 'selected-ssh-split'
     Expect-Clipboard 'selected-ssh-split'
 
-    Run-Palette 'Settings'
+    Open-ClipboardSettings
     Toggle-Setting $allowLabel 'On' 'osc52' $false
     Press-Key 0x77
     Wait-Focus $first

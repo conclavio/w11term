@@ -17,7 +17,7 @@ done"#;
 impl Engine {
     pub(super) async fn verify_release_over_ssh(
         &self,
-        session: &Ssh,
+        opener: &SessionOpener,
         directory: &str,
         release: &Release,
     ) -> Result<bool> {
@@ -38,7 +38,7 @@ impl Engine {
         }
 
         let command = checksum_command(directory, manifest.len(), &release.tools);
-        let Ok((output, 0)) = tool_exec_report(session, &command, Duration::from_secs(3)).await
+        let Ok((output, 0)) = tool_exec_report(opener, &command, Duration::from_secs(3)).await
         else {
             // An unsupported command, a restricted shell, or an expired deadline
             // falls back to hashing the bytes read from the SFTP subsystem.

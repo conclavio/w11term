@@ -121,6 +121,19 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn differs_from(&self, base: &Self) -> bool {
+        self.composer.is_some()
+            || self.bundle != base.bundle
+            || self.home != base.home
+            || self.fingerprint != base.fingerprint
+            || self.zdotdir != base.zdotdir
+            || self.fish_config_dir != base.fish_config_dir
+            || self.shell != base.shell
+            || self.approved != base.approved
+            || self.pin_version != base.pin_version
+            || self.snapshot_version != base.snapshot_version
+    }
+
     pub(super) fn new(approved: Option<Box<DotfileSync>>) -> Self {
         let Some(settings) = &approved else {
             return Self::default();
@@ -517,6 +530,10 @@ impl TerminalApp {
         action: Action,
         ctx: &ComponentContext<Self>,
     ) {
+        if let Action::Rollout(action) = action {
+            self.edit_profile_rollout(id, action, ctx);
+            return;
+        }
         let owner = self.keyboard.hwnd();
         let base = self.store.path().parent().unwrap_or(Path::new("."));
         let Some(AppTab {
@@ -527,7 +544,9 @@ impl TerminalApp {
             return;
         };
         match action {
-            Action::Rollout(action) => self.edit_profile_rollout(id, action, ctx),
+            Action::Rollout(_) => {
+                unreachable!("rollout is dispatched before looking up its editor")
+            }
             Action::Bundle(action) => draft.dotfiles.edit_bundle(
                 id,
                 action,
@@ -772,5 +791,21 @@ impl TerminalApp {
                 draft.saved = false;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+
+    #[test]
+    fn protect_unapproved_dotfile_fields_but_ignore_the_expander() {
+        let mut draft = ProfileDraft::default();
+        draft.dotfiles.expanded = true;
+        assert!(!draft.has_changes());
+        draft.dotfiles.home = "/srv/user".into();
+        assert!(draft.has_changes());
+        draft.dotfiles.home.clear();
+        assert!(!draft.has_changes());
     }
 }

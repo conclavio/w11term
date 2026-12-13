@@ -27,8 +27,16 @@ header accepts the tab strip in a pointer-interactive region. The runtime
 refreshes its drag regions when the strip width changes independently of
 the window.
 
+The explicit `button_context_menu` attachment uses the same native
+ContextFlyout for sidebar buttons so their main click action still selects
+the tab or pane. Regular button menus keep the primary flyout behavior.
+
 The TextBox reconciler applies AcceptsReturn before the initial text value
 so WinUI preserves multiline previews.
+
+`AutomationExt::automation_help_text` sets and clears the native WinUI
+AutomationProperties.HelpText attached property. Tab headers expose connection
+details separately from their names and unread counts.
 
 The TextBox runtime queues changes from the Text dependency property so a
 form submission can consume the latest value before WinUI raises TextChanged.
@@ -36,3 +44,6 @@ form submission can consume the latest value before WinUI raises TextChanged.
 RichTextBlock supports a font family and per-run foreground colors. The
 native projection uses the FontFamily factory and text element setters from
 the Windows App SDK 2.4.0 WinMD.
+
+RichTextBlock renders a hyperlink as plain text if the native URI or
+navigation property cannot be set. The rest of the paragraph still renders.

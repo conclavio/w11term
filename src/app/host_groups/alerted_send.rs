@@ -93,9 +93,7 @@ impl State {
                         TextBlock::new()
                             .font_size(24.0)
                             .text("Send with output alert"),
-                        TextBlock::new()
-                            .text(review.offer.text.as_ref())
-                            .text_wrapping(TextWrapping::Wrap),
+                        command_toolbar::command_preview(&review.offer.text, true),
                         TextBlock::new()
                             .text(review.offer.dispatch_policy().caption())
                             .text_wrapping(TextWrapping::Wrap),

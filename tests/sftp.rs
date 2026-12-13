@@ -31,6 +31,17 @@ struct Peer {
     reject: bool,
 }
 
+fn trace_session_channel(root: &Path, event: &str, channel: ChannelId) -> anyhow::Result<()> {
+    let trace = root.join("session-channel-trace");
+    if trace.is_file() {
+        fs::OpenOptions::new()
+            .append(true)
+            .open(trace)?
+            .write_all(format!("{event} {channel}\n").as_bytes())?;
+    }
+    Ok(())
+}
+
 #[cfg(feature = "ui-smoke")]
 fn trace_live_log(root: &Path, event: &str) -> anyhow::Result<()> {
     let mut trace = fs::OpenOptions::new()
@@ -237,14 +248,14 @@ impl server::Handler for Peer {
     async fn auth_publickey_offered(
         &mut self,
         _user: &str,
-        key: &russh::keys::PublicKey,
+        offer: server::PublicKeyOffer<'_>,
     ) -> anyhow::Result<server::Auth> {
         let path = self.root.join("offered-key-trace");
         if path.is_file() {
             writeln!(
                 fs::OpenOptions::new().append(true).open(path)?,
                 "{}",
-                key.fingerprint(russh::keys::HashAlg::Sha256)
+                offer.public_key.fingerprint(russh::keys::HashAlg::Sha256)
             )?;
         }
         Ok(server::Auth::Accept)
@@ -253,14 +264,14 @@ impl server::Handler for Peer {
     async fn auth_publickey(
         &mut self,
         _user: &str,
-        key: &russh::keys::PublicKey,
+        key: server::VerifiedPublicKey<'_>,
     ) -> anyhow::Result<server::Auth> {
         let allowed = self.root.join("authorized-key");
         if !allowed.is_file() {
             return Ok(server::Auth::reject());
         }
         let expected = russh::keys::PublicKey::from_openssh(&fs::read_to_string(allowed)?)?;
-        Ok(if key.key_data() == expected.key_data() {
+        Ok(if key.public_key.key_data() == expected.key_data() {
             server::Auth::Accept
         } else {
             server::Auth::reject()
@@ -290,20 +301,28 @@ impl server::Handler for Peer {
         _: &mut server::Session,
     ) -> anyhow::Result<()> {
         self.opens.fetch_add(1, Ordering::Relaxed);
-        #[cfg(feature = "ui-smoke")]
-        {
-            let gate = self.root.join("hold-session-open");
-            while gate.is_file() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            if self.root.join("withhold-session-open").is_file() {
-                // Keep the SSH connection responsive while leaving the request unanswered.
-                self.withheld_session_open = Some(reply);
-                return Ok(());
-            }
+        let id = channel.id();
+        trace_session_channel(&self.root, "open", id)?;
+        let gate = self.root.join("hold-session-open");
+        while gate.is_file() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        self.channels.insert(channel.id(), channel);
+        #[cfg(feature = "ui-smoke")]
+        if self.root.join("refuse-session-open").is_file() {
+            reply
+                .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if self.root.join("withhold-session-open").is_file() {
+            // Keep the SSH connection responsive while leaving the request unanswered.
+            self.withheld_session_open = Some(reply);
+            return Ok(());
+        }
+        self.channels.insert(id, channel);
         reply.accept().await;
+        trace_session_channel(&self.root, "accepted", id)?;
         Ok(())
     }
     async fn channel_open_direct_tcpip(
@@ -408,6 +427,45 @@ impl server::Handler for Peer {
         command: &[u8],
         s: &mut server::Session,
     ) -> anyhow::Result<()> {
+        trace_session_channel(&self.root, "exec", c)?;
+        if compose_follow_startup::respond(&self.root, command, c, s)? {
+            return Ok(());
+        }
+        if docker_bounded_logs::respond(&self.root, command, c, s)? {
+            return Ok(());
+        }
+        if recent_journal::respond(&self.root, command, c, s)? {
+            return Ok(());
+        }
+        if command.starts_with(b"LC_ALL=C docker container logs --timestamps ")
+            && let Ok(id) = fs::read_to_string(self.root.join("docker-log-streams-id"))
+        {
+            if command == format!(
+                "LC_ALL=C docker container logs --timestamps --since=2026-01-01T00:05:00Z --until=2026-01-01T00:09:59.999999999Z -- {id}"
+            ).as_bytes() {
+                s.channel_success(c)?;
+                s.data(c, b"first stdout line\nlast stdout ".to_vec())?;
+                s.extended_data(c, 1, b"middle stderr line\n".to_vec())?;
+                s.data(c, b"line\nstdout tail".to_vec())?;
+                s.extended_data(c, 1, b"stderr tail".to_vec())?;
+                s.exit_status_request(c, 0)?;
+            } else if command
+                == format!("LC_ALL=C docker container logs --timestamps --tail=200 -- {id}")
+                    .as_bytes()
+            {
+                s.channel_success(c)?;
+                s.extended_data(c, 1, b"fixture Docker ".to_vec())?;
+                s.data(c, b"unrelated stdout\n".to_vec())?;
+                s.extended_data(c, 1, b"permission denied".to_vec())?;
+                s.exit_status_request(c, 7)?;
+            } else {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            s.eof(c)?;
+            s.close(c)?;
+            return Ok(());
+        }
         #[cfg(feature = "ui-smoke")]
         if command.starts_with(b"/bin/sh -c '# w11term-health-systemd-timer-control-v1")
             && let Ok(mode) = fs::read_to_string(self.root.join("timer-control-mode"))
@@ -626,6 +684,36 @@ impl server::Handler for Peer {
             && !command.starts_with("exec env LC_ALL=C docker events ")
         {
             let docker = command.contains("docker container logs ");
+            if self.root.join("wait-for-log").is_file() {
+                trace_live_log(&self.root, &format!("follow {c} {command}"))?;
+                let journal = "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=0 --follow --system";
+                if command == format!("{journal} --priority=warning") {
+                    s.channel_success(c)?;
+                    s.data(
+                        c,
+                        b"Starting\n2026-07-01T00:05:04+0000 app: deployed 42\napp: deployed 43\n"
+                            .to_vec(),
+                    )?;
+                } else if command == journal {
+                    s.channel_success(c)?;
+                } else if command
+                    == format!(
+                        "exec env LC_ALL=C docker container logs --timestamps --tail=0 --follow -- {}",
+                        "a".repeat(64)
+                    )
+                {
+                    s.channel_success(c)?;
+                    s.extended_data(
+                        c,
+                        1,
+                        b"ready CLI diagnostic\n2026-07-01T00:05:06.000000003Z Ready container\n"
+                            .to_vec(),
+                    )?;
+                } else {
+                    s.channel_failure(c)?;
+                }
+                return Ok(());
+            }
             let invocation = command
                 .strip_prefix(
                     "exec env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 journalctl --no-pager --quiet --output=short-iso --lines=200 --follow",
@@ -884,6 +972,24 @@ impl server::Handler for Peer {
                     .open(self.root.join("log-history-trace"))?,
                 "{c} {command}"
             )?;
+            if mode == "docker-windows" {
+                let expected = fs::read_to_string(self.root.join("log-history-docker-windows"))?;
+                let Some(index) = expected.lines().position(|expected| expected == command) else {
+                    s.channel_failure(c)?;
+                    return Ok(());
+                };
+                let stdout =
+                    fs::read(self.root.join(format!("log-history-docker-{index}-stdout")))?;
+                let stderr =
+                    fs::read(self.root.join(format!("log-history-docker-{index}-stderr")))?;
+                s.channel_success(c)?;
+                s.data(c, stdout)?;
+                s.extended_data(c, 1, stderr)?;
+                s.exit_status_request(c, 0)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
             let command_windows = (mode == "command-window")
                 .then(|| fs::read_to_string(self.root.join("log-history-command-windows")).ok())
                 .flatten();
@@ -1287,10 +1393,32 @@ impl server::Handler for Peer {
             } else {
                 "23.75%"
             };
-            let usage = json!({
+            let mut usage = json!({
                 "ID": id, "CPUPerc": cpu, "MemUsage": "32MiB / 256MiB", "MemPerc": "12.50%",
                 "NetIO": "20kB / 5kB", "BlockIO": "9kB / 3kB", "PIDs": "7"
             });
+            let fields = usage
+                .as_object_mut()
+                .expect("Docker stats fixture is an object");
+            match mode.as_str() {
+                "missing-cpu" => {
+                    fields.remove("CPUPerc");
+                }
+                "missing-memory" => {
+                    fields.insert("MemUsage".into(), json!("0B / 0B"));
+                    fields.insert("MemPerc".into(), json!("0.00%"));
+                }
+                "missing-network-io" => {
+                    fields.insert("NetIO".into(), json!("--"));
+                }
+                "missing-block-io" => {
+                    fields.remove("BlockIO");
+                }
+                "missing-tasks" => {
+                    fields.insert("PIDs".into(), json!("--"));
+                }
+                _ => {}
+            }
             s.data(c, serde_json::to_vec(&usage)?)?;
             s.exit_status_request(c, 0)?;
             s.eof(c)?;
@@ -1505,6 +1633,84 @@ impl server::Handler for Peer {
                     }
                 })
                 .await;
+            });
+            return Ok(());
+        }
+        #[cfg(feature = "ui-smoke")]
+        if let Ok(command) = std::str::from_utf8(command)
+            && command.starts_with("/bin/sh -c ")
+            && let Some((_, arguments)) = command.rsplit_once(" w11term-docker-event-range ")
+        {
+            let mut arguments = arguments.splitn(4, ' ');
+            let (Some(since), Some(through), Some(id), Some(projection)) = (
+                arguments.next(),
+                arguments.next(),
+                arguments.next(),
+                arguments.next(),
+            ) else {
+                s.channel_failure(c)?;
+                return Ok(());
+            };
+            if !projection.contains(r#"index .Actor.Attributes "exitCode""#)
+                || projection.contains("{{json .Actor}}")
+                || projection.contains("{{json .Actor.Attributes}}")
+            {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            let paired_windows = self.root.join("docker-events-paired-windows");
+            if paired_windows.is_file() {
+                let request = format!("{since} {through} {id}");
+                let expected = fs::read_to_string(paired_windows)?;
+                writeln!(
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(self.root.join("docker-events-paired-trace"))?,
+                    "{c} {request}"
+                )?;
+                let Some(index) = expected.lines().position(|window| window == request) else {
+                    s.channel_failure(c)?;
+                    return Ok(());
+                };
+                let events = fs::read(self.root.join(format!("docker-events-paired-{index}")))?;
+                s.channel_success(c)?;
+                s.data(c, events)?;
+                s.exit_status_request(c, 0)?;
+                s.eof(c)?;
+                s.close(c)?;
+                return Ok(());
+            }
+            let selected = fs::read_to_string(self.root.join("docker-id"))?;
+            let expected = fs::read_to_string(self.root.join("docker-events-range-window"))?;
+            if id != selected || format!("{since} {through}") != expected {
+                s.channel_failure(c)?;
+                return Ok(());
+            }
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(self.root.join("docker-events-range-trace"))?,
+                "{c} {since} {through} {id}"
+            )?;
+            let events = fs::read(self.root.join("docker-events-range"))?;
+            let release = self.root.join("docker-events-range-release");
+            s.channel_success(c)?;
+            let handle = s.handle();
+            tokio::spawn(async move {
+                if tokio::time::timeout(Duration::from_secs(10), async {
+                    while !release.is_file() {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .is_err()
+                {
+                    return;
+                }
+                let _ = handle.data(c, events).await;
+                let _ = handle.exit_status_request(c, 0).await;
+                let _ = handle.eof(c).await;
+                let _ = handle.close(c).await;
             });
             return Ok(());
         }
@@ -2374,7 +2580,8 @@ impl server::Handler for Peer {
                     let _ = handle
                         .data(
                             c,
-                            b"2026-01-01T00:05:00.001020300Z first docker stdout\n".to_vec(),
+                            b"2026-01-01T00:05:00.001020300Z first docker stdout\nlast docker "
+                                .to_vec(),
                         )
                         .await;
                     let _ = handle
@@ -2384,7 +2591,7 @@ impl server::Handler for Peer {
                             b"2026-07-01T00:05:00.000000010Z middle docker stderr\n".to_vec(),
                         )
                         .await;
-                    let _ = handle.data(c, b"last docker stdout\n".to_vec()).await;
+                    let _ = handle.data(c, b"stdout\n".to_vec()).await;
                     0
                 };
                 let _ = handle.exit_status_request(c, status).await;
@@ -2477,6 +2684,9 @@ impl server::Handler for Peer {
             }
             s.eof(c)?;
             s.close(c)?;
+            return Ok(());
+        }
+        if process_recordings::reply(&self.root, command, c, s)? {
             return Ok(());
         }
         #[cfg(feature = "ui-smoke")]
@@ -2630,7 +2840,29 @@ impl server::Handler for Peer {
                 )?;
                 s.exit_status_request(c, 1)?;
             } else {
-                s.data(c, fs::read(self.root.join("process-handles-output"))?)?;
+                let response = fs::read(self.root.join("process-handles-output"))?;
+                let gate = self.root.join("hold-process-handles-reply");
+                if gate.is_file() {
+                    let handle = s.handle();
+                    tokio::spawn(async move {
+                        if tokio::time::timeout(Duration::from_secs(10), async {
+                            while gate.is_file() {
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                            }
+                        })
+                        .await
+                        .is_err()
+                        {
+                            return;
+                        }
+                        let _ = handle.data(c, response).await;
+                        let _ = handle.exit_status_request(c, 0).await;
+                        let _ = handle.eof(c).await;
+                        let _ = handle.close(c).await;
+                    });
+                    return Ok(());
+                }
+                s.data(c, response)?;
                 s.exit_status_request(c, 0)?;
             }
             s.eof(c)?;
@@ -3602,6 +3834,19 @@ impl server::Handler for Peer {
                 c,
                 b"src/trace.rs:11:1\r\n\x1b]7;file://127.0.0.1/shell%20directory\x1b\\".as_slice(),
             )?;
+            if self.root.join("shell directory/src/chart.PNG").is_file() {
+                s.data(c, b"src/chart.PNG\r\n".as_slice())?;
+            }
+            if self
+                .root
+                .join("shell directory/src/task runner.py")
+                .is_file()
+            {
+                s.data(
+                    c,
+                    b"  File \"src/task runner.py\", line 4, in check\r\n".as_slice(),
+                )?;
+            }
         }
         Ok(())
     }
@@ -3792,6 +4037,15 @@ impl server::Handler for Peer {
                     }
                 }
                 let report: Option<&[u8]> = match data {
+                    b"report-history" => Some(concat!(
+                        "\x1b]133;A\x07$ \x1b]133;B\x07no-folder\r\n\x1b]133;C\x07\x1b]133;D;0\x07",
+                        "\x1b]7;file://127.0.0.1/srv/Build%27s%20Folder%3B%23\x07",
+                        "\x1b]133;A\x07$ \x1b]133;B\x07build-release\r\n\x1b]133;C\x07result\r\n",
+                        "\x1b]7;file:///srv/later\x07\x1b]133;D;1\x07",
+                        "\x1b]7;file://other.invalid/srv/invalid\x07",
+                        "\x1b]133;A\x07$ \x1b]133;B\x07other-host\r\n\x1b]133;C\x07result\r\n\x1b]133;D;0\x07",
+                        "history-reported\r\n"
+                    ).as_bytes()),
                     b"report-foreign" => Some(b"\x1b]7;file://unrelated.invalid/srv/foreign\x1b\\\r\nforeign-reported\r\n"),
                     b"report-current" => Some(b"\x1b]7;file://127.0.0.1/srv/Pilot%27s%20Work\x1b\\\r\ncurrent-reported\r\n"),
                     b"report-current-again" => Some(b"\x1b]7;file://127.0.0.1/srv/Pilot%27s%20Work\x1b\\\r\ncurrent-confirmed\r\n"),
@@ -3842,6 +4096,7 @@ impl server::Handler for Peer {
         Ok(())
     }
     async fn channel_close(&mut self, c: ChannelId, _: &mut server::Session) -> anyhow::Result<()> {
+        trace_session_channel(&self.root, "close", c)?;
         #[cfg(feature = "ui-smoke")]
         if self.root.join("live-log-trace").is_file() {
             trace_live_log(&self.root, &format!("close {c}"))?;
@@ -4249,10 +4504,14 @@ impl russh_sftp::server::Handler for Files {
     }
     async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, StatusCode> {
         self.trace_properties("LSTAT", &path)?;
-        if self.root.join("deny-rename-check").exists() {
+        if fs::read_to_string(self.root.join("deny-rename-check"))
+            .is_ok_and(|target| target.is_empty() || target == path)
+        {
             return Err(StatusCode::PermissionDenied);
         }
-        if self.root.join("disconnect-on-lstat").exists() {
+        if fs::read_to_string(self.root.join("disconnect-on-lstat"))
+            .is_ok_and(|target| target.is_empty() || target == path)
+        {
             let _ = self
                 .ssh
                 .disconnect(
@@ -4281,6 +4540,11 @@ impl russh_sftp::server::Handler for Files {
         }
         if path == "/tree/socket" {
             attrs.permissions = Some(0o140600);
+        }
+        if fs::read_to_string(self.root.join("folder-list-file-became-link"))
+            .is_ok_and(|target| target == path)
+        {
+            attrs.permissions = Some(0o120777);
         }
         if self.root.join("omit-lstat-permissions").is_file() {
             attrs.permissions = None;
@@ -4411,6 +4675,7 @@ impl russh_sftp::server::Handler for Files {
         let omit_mode = fs::read_to_string(self.root.join("omit-listed-mode")).ok();
         let omit_size = fs::read_to_string(self.root.join("omit-listed-size")).ok();
         let omit_mtime = fs::read_to_string(self.root.join("omit-listed-mtime")).ok();
+        let stale_mtime = fs::read_to_string(self.root.join("stale-listed-mtime")).ok();
         if path == "/tree"
             && let Ok(names) = fs::read_to_string(self.root.join("tree-test-names"))
         {
@@ -4431,7 +4696,9 @@ impl russh_sftp::server::Handler for Files {
                 let name = e.file_name();
                 let name = name.to_string_lossy();
                 let mut attrs = entry_attrs(&e.path())?;
-                if Some(name.as_ref()) == omit_size.as_deref()
+                if omit_size
+                    .as_deref()
+                    .is_some_and(|names| names.lines().any(|entry| entry == name))
                     || self.root.join("tree-unknown-size").is_file()
                 {
                     attrs.size = None;
@@ -4441,6 +4708,9 @@ impl russh_sftp::server::Handler for Files {
                 {
                     attrs.atime = None;
                     attrs.mtime = None;
+                } else if Some(name.as_ref()) == stale_mtime.as_deref() {
+                    attrs.atime = Some(1);
+                    attrs.mtime = Some(1);
                 }
                 if Some(name.as_ref()) == omit_mode.as_deref() || name == "socket" {
                     attrs.permissions = None;
@@ -4526,6 +4796,13 @@ impl russh_sftp::server::Handler for Files {
             posix.renamed(&from, &to);
         }
         self.hold_response("hold-rename-reply").await;
+        if from
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.starts_with(".w11term-stage-"))
+        {
+            self.hold_response("hold-tool-release-rename-reply").await;
+        }
         if self.root.join("disconnect-after-rename").exists() {
             let _ = self
                 .ssh
@@ -4657,6 +4934,7 @@ async fn fixture_with_wire(
         dotfiles: None,
         tool_bundle: None,
         group_prompt: None,
+        remote_starting_directory: String::new(),
         player: Default::default(),
     });
     (source, root, opens, server)
@@ -4990,6 +5268,10 @@ async fn guarded_job(
 mod cancellation;
 #[path = "sftp/checksum.rs"]
 mod checksum;
+#[path = "sftp/compose_follow_startup.rs"]
+mod compose_follow_startup;
+#[path = "sftp/docker_bounded_logs.rs"]
+mod docker_bounded_logs;
 #[path = "sftp/dotfiles.rs"]
 mod dotfiles;
 #[path = "sftp/download_folder.rs"]
@@ -5012,8 +5294,12 @@ mod local_forward;
 #[cfg(feature = "ui-smoke")]
 #[path = "sftp/native_gui.rs"]
 mod native_gui;
+#[path = "sftp/process_recordings.rs"]
+mod process_recordings;
 #[path = "sftp/properties.rs"]
 mod properties;
+#[path = "sftp/recent_journal.rs"]
+mod recent_journal;
 #[path = "sftp/remote_copy.rs"]
 mod remote_copy;
 #[path = "sftp/remove.rs"]
@@ -5114,6 +5400,15 @@ async fn lost_workspace_exec_reply_does_not_dispatch_command_again() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn directory_only_workspace_reconnects_to_an_interactive_shell() {
+    assert_directory_reconnect(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn profile_starting_directory_reconnects_to_an_interactive_shell() {
+    assert_directory_reconnect(false).await;
+}
+
+async fn assert_directory_reconnect(workspace_override: bool) {
     use w11term::folder_grants::FolderScope;
     use w11term::sftp::{Job, Operation};
     let (Source::Ssh(mut ssh), remote, opens, server) = fixture_connections(false, 2).await else {
@@ -5123,7 +5418,14 @@ async fn directory_only_workspace_reconnects_to_an_interactive_shell() {
     let trace = remote.path().join("workspace-exec.bin");
     fs::write(&trace, []).unwrap();
     fs::write(remote.path().join("drop-before-exec-reply"), []).unwrap();
-    let startup = w11term::workspace::SshStartup::new(&ssh, "/work".into(), String::new()).unwrap();
+    ssh.remote_starting_directory = "/srv/Team's $literal work ".into();
+    let directory = if workspace_override {
+        "/work"
+    } else {
+        &ssh.remote_starting_directory
+    };
+    let startup =
+        w11term::workspace::SshStartup::new(&ssh, directory.into(), String::new()).unwrap();
     let local = tempfile::tempdir().unwrap();
     let catalog = local.path().join("profiles.json");
     fs::write(
@@ -5132,7 +5434,11 @@ async fn directory_only_workspace_reconnects_to_an_interactive_shell() {
     )
     .unwrap();
     let expected_exec = startup.exec_request();
-    let session = Session::start_workspace_ssh(ssh, Default::default(), false, startup);
+    let session = if workspace_override {
+        Session::start_workspace_ssh(ssh, Default::default(), false, startup)
+    } else {
+        Session::start(Source::Ssh(ssh))
+    };
     tokio::time::timeout(Duration::from_secs(10), async {
         while session.frames.load().connection_generation != 2 {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -5918,7 +6224,7 @@ async fn cpu_profile_raw_export_keeps_valid_recording_when_folding_fails() {
         .await
         .unwrap();
     let plan = &preview["plan"];
-    let request = |name, perf_data_file, report_file| Request::CaptureCpuProfile {
+    let request = |name: &str, perf_data_file, report_file| Request::CaptureCpuProfile {
         pane: 1,
         options,
         connection_generation: plan["connection_generation"]
@@ -5956,22 +6262,47 @@ async fn cpu_profile_raw_export_keeps_valid_recording_when_folding_fails() {
     assert!(format!("{same_report:#}").contains("different destinations"));
     assert_eq!(opens.load(Ordering::SeqCst), before);
 
-    let preserved = local.path().join("preserved.perf.data");
-    fs::write(
-        &profile,
-        "w11term-cpu-profile-v1\t800\td29ya2Vy\n\nw11term-cpu-profile-end\n",
-    )
-    .unwrap();
-    let error = registry
-        .execute(
-            request("empty.folded", preserved.clone(), None),
-            capture.clone(),
+    let deep_sample = format!(
+        "42 22.01: cpu-clock:u:\n{}",
+        " ab recursive (worker)\n".repeat(513)
+    );
+    for (stem, stacks, reason) in [
+        ("empty", "", "perf recorded no CPU samples"),
+        (
+            "deep",
+            deep_sample.as_str(),
+            "CPU sample exceeds the stack depth limit",
+        ),
+    ] {
+        let preserved = local.path().join(format!("{stem}.perf.data"));
+        let incomplete_report = local.path().join(format!("{stem}.json"));
+        let folded_name = format!("{stem}.folded");
+        fs::write(
+            &profile,
+            format!("w11term-cpu-profile-v1\t800\td29ya2Vy\n{stacks}\nw11term-cpu-profile-end\n"),
         )
-        .await
-        .unwrap_err();
-    assert!(format!("{error:#}").contains("Raw perf recording saved"));
-    assert!(!local.path().join("empty.folded").exists());
-    assert_eq!(fs::read(preserved).unwrap(), PERF_DATA_FIXTURE);
+        .unwrap();
+        let error = registry
+            .execute(
+                request(
+                    &folded_name,
+                    preserved.clone(),
+                    Some(incomplete_report.clone()),
+                ),
+                capture.clone(),
+            )
+            .await
+            .unwrap_err();
+        let diagnostic = format!("{error:#}");
+        assert!(
+            diagnostic.contains("Raw perf recording saved"),
+            "{diagnostic}"
+        );
+        assert!(diagnostic.contains(reason), "{diagnostic}");
+        assert!(!local.path().join(&folded_name).exists());
+        assert!(!incomplete_report.exists());
+        assert_eq!(fs::read(preserved).unwrap(), PERF_DATA_FIXTURE);
+    }
 
     let raw = local.path().join("run.perf.data");
     let report = local.path().join("run report.json");
@@ -6121,6 +6452,146 @@ async fn cpu_profile_reuses_the_verified_ssh_transport_and_saves_only_complete_s
     );
     assert_eq!(opens.load(Ordering::SeqCst), prior);
     assert_eq!(fs::read_to_string(&destination).unwrap(), saved);
+    drop(pane);
+    server.abort();
+}
+
+#[tokio::test]
+async fn docker_log_snapshots_preserve_ssh_stream_lines_and_failure_diagnostics() {
+    use w11term::ssh::health::{ContainerId, LogRange};
+
+    let (pane, _, remote, _, server) = fixture(false).await;
+    let id = ContainerId::parse("a".repeat(64)).unwrap();
+    fs::write(remote.path().join("docker-log-streams-id"), id.full()).unwrap();
+    let generation = pane.health_connection_generation().unwrap();
+    let history = pane.health_target(generation).unwrap();
+    let recent = pane.health_target(generation).unwrap();
+    let (output, error) = tokio::task::spawn_blocking(move || {
+        let range = LogRange::new(
+            "2026-01-01T00:05:00Z".parse().unwrap(),
+            "2026-01-01T00:10:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let (_keep_reading, mut cancel) = tokio::sync::oneshot::channel();
+        let mut file = history
+            .container_log_range_blocking(id.clone(), range, &mut cancel)
+            .unwrap();
+        file.rewind().unwrap();
+        let mut output = String::new();
+        file.read_to_string(&mut output).unwrap();
+
+        let (_keep_reading, cancel) = tokio::sync::oneshot::channel();
+        let error = recent.container_logs_blocking(id, cancel).unwrap_err();
+        (output, error)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        output,
+        "first stdout line\nmiddle stderr line\nlast stdout line\nstdout tail\nstderr tail"
+    );
+    let error = error.to_string();
+    assert!(
+        error.contains("fixture Docker permission denied"),
+        "{error}"
+    );
+    assert!(!error.contains("unrelated stdout"), "{error}");
+    drop(pane);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn canceled_ssh_health_open_closes_a_late_channel_without_running_a_command() {
+    use tokio::{
+        sync::oneshot,
+        time::{sleep, timeout},
+    };
+    use w11term::ssh::health::ContainerId;
+
+    let limit = Duration::from_secs(5);
+    let (pane, _, remote, opens, server) = fixture(false).await;
+    let generation = pane.health_connection_generation().unwrap();
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    let trace = remote.path().join("session-channel-trace");
+    fs::write(&trace, []).unwrap();
+    let gate = tempfile::Builder::new()
+        .prefix("hold-session-open")
+        .rand_bytes(0)
+        .tempfile_in(remote.path())
+        .unwrap();
+    let target = pane.health_target(generation).unwrap();
+    let (cancel, canceled) = oneshot::channel();
+    let logs = tokio::task::spawn_blocking(move || {
+        let id = ContainerId::parse("a".repeat(64)).unwrap();
+        target.container_logs_blocking(id, canceled)
+    });
+
+    let channel = timeout(limit, async {
+        loop {
+            let events = fs::read_to_string(&trace).unwrap();
+            if let Some(id) = events
+                .split_inclusive('\n')
+                .find_map(|line| line.strip_prefix("open ")?.strip_suffix('\n'))
+            {
+                break id.to_owned();
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the SSH server should receive the second channel open");
+    cancel.send(()).unwrap();
+    let error = timeout(limit, logs)
+        .await
+        .expect("Health should return without the SSH channel confirmation")
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("was canceled"), "{error:#}");
+    let open = format!("open {channel}");
+    assert_eq!(fs::read_to_string(&trace).unwrap().trim_end(), open);
+    gate.close().unwrap();
+
+    let accepted = format!("accepted {channel}");
+    let closed = format!("close {channel}");
+    let events = timeout(limit, async {
+        loop {
+            let events = fs::read_to_string(&trace).unwrap();
+            if events.lines().any(|line| line == closed) {
+                break events;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the client should close the channel after the late confirmation");
+    assert_eq!(
+        events.lines().collect::<Vec<_>>(),
+        [open.as_str(), accepted.as_str(), closed.as_str()],
+        "the abandoned Health channel should never send an exec request"
+    );
+
+    let marker = "shell-after-canceled-health";
+    let (reply, response) = oneshot::channel();
+    pane.input
+        .send(Command::Raw(marker.as_bytes().to_vec(), reply))
+        .unwrap();
+    timeout(limit, response).await.unwrap().unwrap().unwrap();
+    registry(&pane)
+        .execute(
+            Request::WaitForText {
+                pane: 1,
+                pattern: marker.into(),
+                regex: false,
+                connection_generation: Some(generation.try_into().unwrap()),
+                after_frame: None,
+                screenshot_path: None,
+                timeout_seconds: limit.as_secs(),
+            },
+            Arc::new(|_, _, _| anyhow::bail!("unused")),
+        )
+        .await
+        .expect("the original shell should still receive its echo");
+    assert_eq!(opens.load(Ordering::Relaxed), 2);
     drop(pane);
     server.abort();
 }

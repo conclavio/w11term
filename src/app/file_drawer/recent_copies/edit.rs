@@ -50,6 +50,10 @@ impl State {
         self.draft.contents() != self.source.text
     }
 
+    fn can_save(&self) -> bool {
+        self.input.ready() && (self.source.requires_text_copy || self.dirty())
+    }
+
     fn confirm(&mut self, intent: Option<Leave>) {
         self.confirm = intent;
         self.input.reset();
@@ -102,8 +106,12 @@ impl State {
                     context,
                 ),
                 button(
-                    "Save as new copy",
-                    self.input.ready() && self.dirty(),
+                    if self.source.requires_text_copy {
+                        "Save as text copy"
+                    } else {
+                        "Save as new copy"
+                    },
+                    self.can_save(),
                     Tool::Save,
                 ),
                 button("Back to review", true, Tool::Back),
@@ -225,7 +233,7 @@ pub(super) fn start(
                     panel.status.clear();
                     return close;
                 }
-                Tool::Save if state.confirm.is_none() && state.input.ready() && state.dirty() => {
+                Tool::Save if state.confirm.is_none() && state.can_save() => {
                     let target = local.target.clone();
                     let source = state.source.clone();
                     let text = state.draft.contents();

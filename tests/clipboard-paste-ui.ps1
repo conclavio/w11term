@@ -48,7 +48,6 @@ $utf8 = [Text.UTF8Encoding]::new($false,$true)
 $esc = [string][char]27
 $snow = [string][char]0x96ea
 $button = [System.Windows.Automation.ControlType]::Button
-$menu = [System.Windows.Automation.ControlType]::MenuItem
 $profiles = Join-Path $State 'profiles.json'
 $account = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'palette-ssh'
 $pasteNotices = @{
@@ -93,30 +92,6 @@ function Terminal-Marker([string]$Text) {
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name'" { $b = Find-Element $Name $button; if ($b -and $b.Current.IsEnabled) { $b } })
 }
-function Get-PasteMenuAction([string]$Name) {
-    $lastInvoke = [Diagnostics.Stopwatch]::new()
-    Wait-Until "'$Name' in the Clipboard submenu" {
-        try {
-            $item = Find-Element $Name $menu -Visible
-            if ($item -and $item.Current.IsEnabled) { return $item }
-            $clipboard = Find-Element 'Clipboard' $menu -Visible
-            if ($clipboard) {
-                $expand = $clipboard.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
-                if ($expand.Current.ExpandCollapseState -eq 'Collapsed') { $expand.Expand() }
-            } elseif (!(Find-Element 'Settings' $menu -Visible) -and
-                (!$lastInvoke.IsRunning -or $lastInvoke.ElapsedMilliseconds -ge 500)) {
-                # WinUI can report the old menu hidden before its close animation releases the trigger.
-                $trigger = Find-Element 'Tab menu' $button -Visible
-                if ($trigger -and $trigger.Current.IsEnabled) {
-                    $lastInvoke.Restart()
-                    Invoke-Button $trigger
-                }
-            }
-        } catch {
-            if (!(Test-RetiredNativeProvider $_)) { throw }
-        }
-    }
-}
 function Start-Paste([string]$Route) {
     if ($realClipboard) {
         $null = Wait-Until "the fixture window to own foreground before $Route paste" {
@@ -132,11 +107,7 @@ function Start-Paste([string]$Route) {
     }
     $raw = $Route -in 'Raw','CtrlAltV'
     $name = if ($raw) { 'Paste raw (no bracketed paste)' } else { 'Paste' }
-    Invoke-Button (Get-PasteMenuAction $name)
-    $null = Wait-Until 'the paste flyout closes' {
-        !(Find-Element $name $menu -Visible) -and !(Find-Element 'Clipboard' $menu -Visible) -and
-            !(Find-Element 'Settings' $menu -Visible)
-    }
+    Invoke-TabMenuAction $name -Submenu 'Clipboard'
 }
 function Wait-Prompt([string]$Primary, [string]$Reason) {
     $notice = $pasteNotices[$Reason]
@@ -155,6 +126,19 @@ function Wait-Prompt([string]$Primary, [string]$Reason) {
             Find-Element $pasteNotices[$_] -Visible
         }) -join ', '
         throw "$_ Dialog=$dialog Action=$action Destination=$matchesPane Warnings=[$warnings] Foreground=$([FixtureMessages]::GetForegroundWindow()) Fixture=$window"
+    }
+}
+function Wait-ClipboardPreview([string]$Display, [int]$Lines, [int]$Bytes) {
+    $type = [System.Windows.Automation.ControlType]::Text
+    $lineWord = if ($Lines -eq 1) { 'line' } else { 'lines' }
+    $byteWord = if ($Bytes -eq 1) { 'byte' } else { 'bytes' }
+    $summary = "$Lines $lineWord $([char]0xb7) $Bytes UTF-8 $byteWord"
+    $forms = @($Display, $Display.Replace("`n", "`r`n"), $Display.Replace("`n", "`r")) | Select-Object -Unique
+    $null = Wait-Until "read-only Clipboard preview with $summary and the expected text" {
+        if (!(Find-Element 'Clipboard preview' $type -Visible) -or !(Find-Element $summary $type -Visible)) { return }
+        foreach ($form in $forms) {
+            if (Find-Element $form $type -Visible) { return $true }
+        }
     }
 }
 function Wait-NoPrompt {
@@ -226,7 +210,9 @@ try {
     Set-FixtureClipboard 'first/'
     Start-Paste 'Right'
     Expect-Bytes 'first/'
-    $plain = "two$([char]10)lines"
+    $prepared = "two`nlines $snow"
+    $plain = $prepared + '  '
+    $preparedBytes = $utf8.GetByteCount($prepared)
     Set-FixtureClipboard $plain
     Start-Paste 'CtrlV'
     Wait-Prompt 'Paste' 'multiple lines'
@@ -235,10 +221,33 @@ try {
     Terminal-Marker 'after-cancel/'
     Start-Paste 'CtrlV'
     Wait-Prompt 'Paste' 'multiple lines'
+    Wait-ClipboardPreview $prepared 2 $preparedBytes
     Set-FixtureClipboard 'discard-replacement'
+    Wait-ClipboardPreview $prepared 2 $preparedBytes
     Click 'Paste'
     Wait-NoPrompt
-    Expect-Bytes ("two" + [char]13 + 'lines')
+    Expect-Bytes ($prepared.Replace("`n", "`r"))
+
+    $controlText = 'discard-control/' + $esc + [char]9 + '\t'
+    Set-FixtureClipboard $controlText
+    Start-Paste 'Raw'
+    Wait-Prompt 'Paste raw' 'control characters'
+    Wait-ClipboardPreview 'discard-control/\u{1b}\t\\t' 1 ($utf8.GetByteCount($controlText))
+    Click 'Cancel'
+    Wait-TerminalInput
+
+    $excerptText = @('discard-begin', 'two', 'three', 'omitted', 'five', 'six', 'end') -join "`n"
+    $excerptBytes = $utf8.GetByteCount($excerptText)
+    Set-FixtureClipboard $excerptText
+    Start-Paste 'Raw'
+    Wait-Prompt 'Paste raw' 'multiple lines'
+    Wait-ClipboardPreview "discard-begin`ntwo`nthree" 7 $excerptBytes
+    Wait-ClipboardPreview "five`nsix`nend" 7 $excerptBytes
+    $null = Wait-Until 'explicit omission label between the excerpts' {
+        Find-Element 'Preview omits 9 UTF-8 bytes' ([System.Windows.Automation.ControlType]::Text) -Visible
+    }
+    Click 'Cancel'
+    Wait-TerminalInput
 
     $mode = $esc + '[?2004hbrackets-on'
     Fence $mode

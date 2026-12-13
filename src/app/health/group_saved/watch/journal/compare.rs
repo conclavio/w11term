@@ -2,7 +2,7 @@ use super::{PaneRequest, Watch, *};
 use crate::app::health::{
     group_saved::Action as GroupAction,
     journal_services::{Discovery, Scan, ViewState as ServiceView, Window},
-    log_comparison::JournalOrigin,
+    log_comparison::Origin,
     saved_logs::{JournalDraft, JournalEdit, JournalSourceKind},
 };
 use w11term::ssh::health::{
@@ -395,8 +395,8 @@ impl TerminalApp {
         draft.cancel_service_scan();
         let watches = CaptureWatches::Single(watch.document.clone());
         let targets = self.watch_round_targets(rounds);
-        self.compare_saved_health_journals(
-            JournalOrigin::SingleWatch,
+        self.compare_logs_from_saved_view(
+            Origin::SingleWatch,
             targets,
             sources,
             Some(watches),

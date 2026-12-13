@@ -16,7 +16,7 @@ impl Browser {
         let sides = page.selection.sides();
         let selected = self
             .expanded
-            .and_then(|index| index.checked_sub(page.first));
+            .and_then(|entry| entry.index.checked_sub(page.first));
         let shown = page.rows.len().min(MAX_REVIEW_ROWS);
         let mut evidence = format!(
             "SSH log comparison\n{} · Rows {}–{} of {} matching rows · {shown} included\n",
@@ -83,7 +83,7 @@ fn write_coverage(output: &mut String, side: &str, capture: &Capture) {
         let _ = write!(output, " · {} earlier lines dropped", header.dropped);
     }
     if header.shortened {
-        output.push_str(" · Some live lines were shortened");
+        let _ = write!(output, " · {}", header.shortened_label());
     }
     output.push('\n');
 }

@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 
 $combo = [System.Windows.Automation.ControlType]::ComboBox
 $expandPattern = [System.Windows.Automation.ExpandCollapsePattern]::Pattern
@@ -219,15 +220,7 @@ try {
     }
     $jsonBase = Join-Path $State 'structured triage comparison'
     Click ('Export comparison' + [char]0x2026)
-    $save = Wait-Until 'owned JSON export dialog' { Find-OwnedDialog 'Save Linux triage comparison' }
-    $null = Wait-Until 'select JSON triage comparison' {
-        [FixtureDialog]::SelectFileType($save, 'JSON report (*.json)')
-    }
-    $null = Wait-Until 'enter the JSON comparison export path' {
-        [FixtureDialog]::SetFilename($save, $jsonBase, 'linux-triage-comparison.txt') -or
-            [FixtureDialog]::SetFilename($save, $jsonBase, 'linux-triage-comparison.json')
-    }
-    $null = Wait-Until 'save the comparison as JSON' { [FixtureDialog]::ClickButton($save, 1) }
+    Save-ComparisonDialog 'Save Linux triage comparison' $jsonBase 'JSON report (*.json)'
     $null = Wait-Until 'JSON report is published with the selected extension' {
         [IO.File]::Exists("$jsonBase.json")
     }
@@ -246,12 +239,7 @@ try {
     }
     $swappedPath = Join-Path $State 'swapped triage comparison.txt'
     Click ('Export comparison' + [char]0x2026)
-    $save = Wait-Until 'owned swapped comparison export dialog' { Find-OwnedDialog 'Save Linux triage comparison' }
-    $null = Wait-Until 'enter the swapped comparison export path' {
-        [FixtureDialog]::SetFilename($save, $swappedPath, 'linux-triage-comparison.txt') -or
-            [FixtureDialog]::SetCommonDialogFilename($save, $swappedPath)
-    }
-    $null = Wait-Until 'save the swapped report' { [FixtureDialog]::ClickButton($save, 1) }
+    Save-ComparisonDialog 'Save Linux triage comparison' $swappedPath 'Text report (*.txt)'
     $null = Wait-Until 'the swapped report is published' { [IO.File]::Exists($swappedPath) }
     $cliSwapped = Join-Path $State 'offline swapped triage.txt'
     $null = & $Cli compare-linux-triage $afterReport $report --format text --output-file $cliSwapped
@@ -279,12 +267,7 @@ try {
     }
     $savedDisks = Join-Path $State 'disk comparison.txt'
     Click ('Export comparison' + [char]0x2026)
-    $save = Wait-Until 'owned disk comparison export dialog' { Find-OwnedDialog 'Save Linux triage comparison' }
-    $null = Wait-Until 'enter the disk comparison export path' {
-        [FixtureDialog]::SetFilename($save, $savedDisks, 'linux-triage-comparison.txt') -or
-            [FixtureDialog]::SetCommonDialogFilename($save, $savedDisks)
-    }
-    $null = Wait-Until 'save the disk comparison' { [FixtureDialog]::ClickButton($save, 1) }
+    Save-ComparisonDialog 'Save Linux triage comparison' $savedDisks 'Text report (*.txt)'
     $null = Wait-Until 'disk comparison report is published' { [IO.File]::Exists($savedDisks) }
     $cliDisks = Join-Path $State 'offline disk comparison.txt'
     $null = & $Cli compare-linux-triage $afterReport $report --scope disks --format text --output-file $cliDisks
@@ -317,12 +300,7 @@ try {
     }
     $savedInterfaces = Join-Path $State 'interface comparison.txt'
     Click ('Export comparison' + [char]0x2026)
-    $save = Wait-Until 'owned interface comparison export dialog' { Find-OwnedDialog 'Save Linux triage comparison' }
-    $null = Wait-Until 'enter the interface comparison export path' {
-        [FixtureDialog]::SetFilename($save, $savedInterfaces, 'linux-triage-comparison.txt') -or
-            [FixtureDialog]::SetCommonDialogFilename($save, $savedInterfaces)
-    }
-    $null = Wait-Until 'save the interface comparison' { [FixtureDialog]::ClickButton($save, 1) }
+    Save-ComparisonDialog 'Save Linux triage comparison' $savedInterfaces 'Text report (*.txt)'
     $null = Wait-Until 'interface comparison report is published' { [IO.File]::Exists($savedInterfaces) }
     $cliInterfaces = Join-Path $State 'offline interface comparison.txt'
     $null = & $Cli compare-linux-triage $afterReport $report --scope interfaces --format text --output-file $cliInterfaces
@@ -439,12 +417,7 @@ try {
     $null = Wait-Until 'original report order restored in process view' { Find-Element "Before${dot}40.0%${dot}PID 32" }
     $filteredPath = Join-Path $State 'filtered processes.txt'
     Click ('Export comparison' + [char]0x2026)
-    $save = Wait-Until 'owned filtered process export dialog' { Find-OwnedDialog 'Save Linux triage comparison' }
-    $null = Wait-Until 'set filtered process export filename' {
-        [FixtureDialog]::SetFilename($save, $filteredPath, 'linux-triage-comparison.txt') -or
-            [FixtureDialog]::SetCommonDialogFilename($save, $filteredPath)
-    }
-    $null = Wait-Until 'save filtered process report' { [FixtureDialog]::ClickButton($save, 1) }
+    Save-ComparisonDialog 'Save Linux triage comparison' $filteredPath 'Text report (*.txt)'
     $null = Wait-Until 'filtered process report is published' { [IO.File]::Exists($filteredPath) }
     $offlineFilter = Join-Path $State 'offline filtered processes.txt'
     $null = & $Cli compare-linux-triage $report $afterReport --scope processes --query 'RENDER PID 88' --changes-only --format text --output-file $offlineFilter

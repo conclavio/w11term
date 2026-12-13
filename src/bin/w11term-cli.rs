@@ -2,7 +2,8 @@
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
-    io::{Read, Write},
+    fmt,
+    io::{self, Read, Write},
     path::PathBuf,
     process::ExitCode,
 };
@@ -11,6 +12,8 @@ use w11term::control::{self, Reply, Request};
 mod automation;
 #[path = "w11term-cli/command_reference.rs"]
 mod command_reference;
+#[path = "w11term-cli/compare_command_output.rs"]
+mod compare_command_output;
 #[path = "w11term-cli/cpu_profile.rs"]
 mod cpu_profile;
 #[path = "w11term-cli/deployment_evidence.rs"]
@@ -21,6 +24,10 @@ mod diagnostics;
 mod dotfile_profiles;
 #[path = "w11term-cli/dotfiles.rs"]
 mod dotfiles;
+#[path = "w11term-cli/explorer_menu.rs"]
+mod explorer_menu;
+#[path = "w11term-cli/group_files.rs"]
+mod group_files;
 #[path = "w11term-cli/health.rs"]
 mod health;
 #[path = "w11term-cli/local_forwards.rs"]
@@ -33,6 +40,8 @@ mod logs;
 mod offline;
 #[path = "w11term-cli/packet_capture.rs"]
 mod packet_capture;
+#[path = "w11term-cli/pane_text.rs"]
+mod pane_text;
 #[path = "w11term-cli/sftp.rs"]
 mod sftp_args;
 #[path = "w11term-cli/sftp_folder_capture.rs"]
@@ -41,6 +50,8 @@ mod sftp_folder_capture;
 mod sftp_folder_check;
 #[path = "w11term-cli/syscall_capture.rs"]
 mod syscall_capture;
+#[path = "w11term-cli/text_files.rs"]
+mod text_files;
 #[path = "w11term-cli/timers.rs"]
 mod timers;
 #[path = "w11term-cli/tool_bundles.rs"]
@@ -50,7 +61,7 @@ mod triage;
 #[path = "w11term-cli/workspace_file.rs"]
 mod workspace_file;
 
-const HELP: &str = "w11term-cli [--pid PID] list\nw11term-cli [--pid PID] list-windows\nw11term-cli [--pid PID] list-tabs --window ID\nw11term-cli [--pid PID] reorder-tabs --window ID --tab ID [--tab ID ...]\nw11term-cli [--pid PID] rename-tab --window ID --tab ID (--name NAME | --reset)\nw11term-cli [--pid PID] rename-pane --pane ID (--name NAME | --reset)\nw11term-cli [--pid PID] pin-tab --window ID --tab ID (--on | --off)\nw11term-cli [--pid PID] set-tab-color --window ID --tab ID (--color NAME | --reset)\nw11term-cli [--pid PID] list-profiles\nw11term-cli [--pid PID] list-workspaces\nw11term-cli [--pid PID] get-workspace --name NAME [--window ID]\nw11term-cli [--pid PID] rename-workspace --name OLD --to NEW\nw11term-cli [--pid PID] repair-workspace --window ID --name NAME --replace OLD NEW [--replace OLD NEW ...]\nw11term-cli [--pid PID] save-workspace --window ID --name NAME\nw11term-cli [--pid PID] open-workspace (--window ID [--activate] | --new-window) --name NAME\nw11term-cli [--pid PID] send-text --pane ID --no-paste [--connection-generation N] [TEXT | --base64 BASE64 | --file PATH | --stdin]\nw11term-cli [--pid PID] get-text --pane ID\nw11term-cli [--pid PID] screenshot --pane ID PATH\nw11term-cli instances\n\nTEXT is literal UTF-8 (no escape interpretation). Use --base64/--file/--stdin for arbitrary bytes.\nControl commands without --pid require exactly one live instance. No command starts a GUI or changes focus.";
+const HELP: &str = "w11term-cli [--pid PID] list\nw11term-cli [--pid PID] list-windows\nw11term-cli [--pid PID] find-window --name NAME [--timeout SECONDS]\nw11term-cli [--pid PID] list-alerts --window ID|@NAME [--unread] [--pane ID | --tab ID] [--filter QUERY] [--after-arrival ID] [--include-text] [--timeout SECONDS]\nw11term-cli [--pid PID] mark-alerts-read --window ID|@NAME --arrival ID [--arrival ID ...]\nw11term-cli [--pid PID] list-tabs --window ID|@NAME\nw11term-cli [--pid PID] set-tab-position --window ID|@NAME --tab ID --position N|first|last\nw11term-cli [--pid PID] reorder-tabs --window ID|@NAME --tab ID [--tab ID ...]\nw11term-cli [--pid PID] rename-window --window ID|@NAME (--name NAME | --reset)\nw11term-cli [--pid PID] rename-tab --window ID|@NAME --tab ID (--name NAME | --reset)\nw11term-cli [--pid PID] rename-pane --pane ID (--name NAME | --reset)\nw11term-cli [--pid PID] pin-tab --window ID|@NAME --tab ID (--on | --off)\nw11term-cli [--pid PID] set-tab-color --window ID|@NAME --tab ID (--color NAME | --reset)\nw11term-cli [--pid PID] list-profiles\nw11term-cli [--pid PID] list-workspaces\nw11term-cli [--pid PID] get-workspace --name NAME [--window ID|@NAME]\nw11term-cli [--pid PID] rename-workspace --name OLD --to NEW\nw11term-cli [--pid PID] repair-workspace --window ID|@NAME --name NAME --replace OLD NEW [--replace OLD NEW ...]\nw11term-cli [--pid PID] save-workspace --window ID|@NAME --name NAME\nw11term-cli [--pid PID] open-workspace (--window ID|@NAME [--activate] | --new-window [--window-name TITLE]) --name NAME\nw11term-cli [--pid PID] send-text --pane ID --no-paste [--connection-generation N] [TEXT | --base64 BASE64 | --file PATH | --stdin]\nw11term-cli [--pid PID] get-text --pane ID\nw11term-cli [--pid PID] screenshot --pane ID PATH\nw11term-cli instances\n\nTEXT is literal UTF-8 (no escape interpretation). Use --base64/--file/--stdin for arbitrary bytes.\nControl commands without --pid require exactly one live instance. No command starts a GUI or changes focus.";
 
 #[derive(Debug)]
 struct Invocation {
@@ -59,14 +70,17 @@ struct Invocation {
     success_check: Option<SuccessCheck>,
     wireshark: Option<PathBuf>,
     deployment_evidence: deployment_evidence::BatchOptions,
-    deployment_package: Option<w11term::sftp::deployment_settings_bundle::Prepared>,
+    deployment_inputs: Option<w11term::sftp::deployment_settings_bundle::Prepared>,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum SuccessCheck {
     Command,
+    TextMatch,
     SshGroup,
     OomEvidence,
+    DockerUsageRepeat,
+    LinuxTriageMany,
     SftpDeployment,
     SftpDeploymentBatch,
     SftpRegressionGate,
@@ -80,20 +94,18 @@ impl Invocation {
             success_check: None,
             wireshark: None,
             deployment_evidence: deployment_evidence::BatchOptions::default(),
-            deployment_package: None,
+            deployment_inputs: None,
         }
     }
 
     async fn call(mut self) -> Result<Reply> {
         let evidence = self.deployment_evidence.stage(&mut self.request)?;
         let mut reply = control::call(self.pid, &self.request).await?;
+        if let Some(prepared) = &self.deployment_inputs {
+            sftp_folder_capture::restore_reply_metadata(prepared, &mut reply)?;
+        }
         if let Some(evidence) = evidence {
             evidence.finish(&mut reply);
-        }
-        if let Some(package) = self.deployment_package
-            && let Some(error) = &mut reply.error
-        {
-            *error = package.redact_staging_path(error);
         }
         if let Some(executable) = self.wireshark {
             packet_capture::open_in_wireshark(&mut reply, executable);
@@ -105,6 +117,7 @@ impl Invocation {
 fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
     let mut args = args.into_iter();
     let mut pid = None;
+    let mut repeated_pid = false;
     let mut verb = None;
     let mut pane = None;
     let mut no_paste = false;
@@ -118,6 +131,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
         };
         match arg.as_str() {
             "find-text"
+            | "wait-for-activity"
             | "wait-for-text"
             | "events"
             | "open"
@@ -129,13 +143,20 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "retry-ssh-now"
             | "disconnect-ssh-shell"
             | "wait-ssh-connected"
+            | "wait-ssh-disconnected"
             | "wait-pane-exit"
             | "close-pane"
             | "split-pane"
+            | "open-ssh-shell"
             | "move-pane"
             | "move-tab"
+            | "find-window"
+            | "list-alerts"
+            | "mark-alerts-read"
             | "list-tabs"
             | "reorder-tabs"
+            | "set-tab-position"
+            | "rename-window"
             | "rename-tab"
             | "rename-pane"
             | "pin-tab"
@@ -145,6 +166,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "get-tab-layout"
             | "resize-split"
             | "list-commands"
+            | "find-command-output"
             | "get-command"
             | "get-running-output"
             | "wait-running-output"
@@ -192,6 +214,54 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 );
                 return automation::parse(&arg, args, pid, pane);
             }
+            compare_command_output::VERB if verb.is_none() => {
+                ensure!(
+                    !repeated_pid
+                        && payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "{arg} accepts only --pid and --pane before the command"
+                );
+                return compare_command_output::parse(pid, pane, args);
+            }
+            pane_text::VERB if verb.is_none() => {
+                ensure!(
+                    !repeated_pid
+                        && pane.is_none()
+                        && payload.is_none()
+                        && path.is_none()
+                        && !no_paste,
+                    "{arg} accepts only one --pid before the command"
+                );
+                return pane_text::parse(pid, args);
+            }
+            group_files::live::SNAPSHOT if verb.is_none() => {
+                ensure!(
+                    !repeated_pid
+                        && pane.is_none()
+                        && payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "{arg} accepts only one --pid before the command"
+                );
+                return Ok(Invocation::new(pid, group_files::live::parse(args)?));
+            }
+            triage::MANY_VERB if verb.is_none() => {
+                ensure!(
+                    pane.is_none()
+                        && payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "{arg} accepts only --pid before the command"
+                );
+                ensure!(!repeated_pid, "specify --pid only once");
+                let mut invocation = Invocation::new(pid, triage::parse_many(args)?);
+                invocation.success_check = Some(SuccessCheck::LinuxTriageMany);
+                return Ok(invocation);
+            }
             "open-diagnostic" if verb.is_none() => {
                 ensure!(
                     pane.is_none()
@@ -203,7 +273,10 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 );
                 return Ok(Invocation::new(pid, diagnostics::parse(args)?));
             }
-            health::docker_usage::CAPTURE_VERB | health::docker_usage::RECORD_VERB
+            health::docker_usage::CAPTURE_VERB
+            | health::docker_usage::RECORD_VERB
+            | health::docker_usage::PEAK_EVIDENCE_VERB
+            | health::docker_usage::REPEAT_VERB
                 if verb.is_none() =>
             {
                 ensure!(
@@ -213,10 +286,20 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                         && connection_generation.is_none(),
                     "{arg} accepts --pid and --pane before the command"
                 );
-                return Ok(Invocation::new(
-                    pid,
-                    health::docker_usage::parse_live(&arg, args, pane)?,
-                ));
+                let request = match arg.as_str() {
+                    health::docker_usage::PEAK_EVIDENCE_VERB => {
+                        health::docker_usage::parse_peak_evidence(args, pane)?
+                    }
+                    health::docker_usage::REPEAT_VERB => {
+                        health::docker_usage::parse_repeat(args, pane)?
+                    }
+                    _ => health::docker_usage::parse_live(&arg, args, pane)?,
+                };
+                let mut invocation = Invocation::new(pid, request);
+                if arg == health::docker_usage::REPEAT_VERB {
+                    invocation.success_check = Some(SuccessCheck::DockerUsageRepeat);
+                }
+                return Ok(invocation);
             }
             health::rollout::OPEN_VERB if verb.is_none() => {
                 ensure!(
@@ -262,7 +345,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 let sftp_folder_capture::Parsed {
                     request,
                     evidence,
-                    package,
+                    prepared,
                 } = sftp_folder_capture::parse(&arg, args)?;
                 let mut invocation = Invocation::new(pid, request);
                 invocation.success_check = match arg.as_str() {
@@ -274,7 +357,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                     _ => None,
                 };
                 invocation.deployment_evidence = evidence;
-                invocation.deployment_package = package;
+                invocation.deployment_inputs = prepared;
                 return Ok(invocation);
             }
             timers::LIST_VERB | timers::INSPECT_VERB if verb.is_none() => {
@@ -288,6 +371,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 return Ok(Invocation::new(pid, timers::parse(&arg, args, pane)?));
             }
             log_capture::VERB
+            | log_capture::WAIT_VERB
             | log_capture::OOM_VERB
             | log_capture::SERVICE_RUNS_VERB
             | log_capture::COMPARE_SERVICE_RUNS_VERB
@@ -303,6 +387,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 );
                 let request = match arg.as_str() {
                     log_capture::VERB => log_capture::parse(args, pane)?,
+                    log_capture::WAIT_VERB => log_capture::parse_wait(args, pane)?,
                     log_capture::OOM_VERB => log_capture::parse_oom(args, pane)?,
                     log_capture::COMPARE_WATCH_JOURNALS_VERB => {
                         log_capture::parse_watch_journals(args, pane)?
@@ -382,7 +467,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 return sftp_args::parse(args, pid, pane)
                     .map(|(pid, request)| Invocation::new(pid, request));
             }
-            "--pid" => pid = Some(value(&mut args)?.parse()?),
+            "--pid" => repeated_pid |= pid.replace(value(&mut args)?.parse()?).is_some(),
             "--pane" => {
                 ensure!(pane.is_none(), "specify --pane only once");
                 pane = Some(value(&mut args)?.parse()?);
@@ -512,9 +597,15 @@ async fn main() -> ExitCode {
             tool_bundles::HELP
         );
         println!("\n{}", local_forwards::HELP);
+        println!("\n{}", explorer_menu::HELP);
         println!(
             "\nw11term-cli [--pid PID] preview-linux-triage --pane ID\nw11term-cli [--pid PID] linux-triage --pane ID --connection-generation N --output-file PATH"
         );
+        println!("{}", triage::MANY_HELP);
+        println!("{}", pane_text::HELP);
+        println!("{}", compare_command_output::HELP);
+        println!("{}", text_files::COMPARE_HELP);
+        println!("{}", text_files::CHECK_HELP);
         println!(
             "w11term-cli [--pid PID] ssh-health-snapshot --pane ID [--connection-generation N] [--processes] [--process-io] [--output-file PATH]"
         );
@@ -542,10 +633,16 @@ async fn main() -> ExitCode {
         println!("{}", health::COMPARE_HELP);
         println!("{}", health::docker_usage::HELP);
         println!("{}", health::docker_usage::CHECK_HELP);
+        println!("{}", health::docker_usage::CHECK_RECORDING_HELP);
+        println!("{}", health::docker_usage::COMPARE_RECORDINGS_HELP);
+        println!("{}", health::docker_usage::CHECK_RECORDINGS_HELP);
+        println!("{}", health::docker_usage::PEAK_EVIDENCE_HELP);
         println!("{}", health::docker_usage::CAPTURE_HELP);
         println!("{}", health::docker_usage::RECORD_HELP);
+        println!("{}", health::docker_usage::REPEAT_HELP);
         println!("{}", health::docker_usage::SUMMARY_HELP);
         println!("{}", health::docker_usage::EXTRACT_HELP);
+        println!("{}", health::docker_usage::EXTRACT_ARCHIVE_HELP);
         println!("{}", health::COMPARE_GROUP_HELP);
         println!("{}", health::COMPARE_GROUP_CHECKS_HELP);
         println!("{}", health::COMPARE_GROUP_WATCHES_HELP);
@@ -575,6 +672,7 @@ async fn main() -> ExitCode {
         println!("{}", log_capture::COMPARE_SERVICE_RUNS_HELP);
         println!("{}", log_capture::COMPARE_WATCH_JOURNALS_HELP);
         println!("{}", log_capture::HELP);
+        println!("{}", log_capture::WAIT_HELP);
         println!("{}", log_capture::OOM_HELP);
         println!("{}", health::CHECK_HELP);
         println!("{}", health::CHECK_GROUP_HELP);
@@ -611,9 +709,14 @@ async fn main() -> ExitCode {
         println!("{}", deployment_evidence::EXTRACT_RUN_HELP);
         println!("{}", deployment_evidence::COMPARE_HELP);
         println!("{}", sftp_folder_check::HELP);
+        println!("{}", group_files::live::HELP);
+        println!("{}", group_files::live::CHECK_HELP);
+        println!("{}", group_files::HELP);
         println!("{}", sftp_folder_check::SAVE_POLICY_HELP);
         println!("{}", triage::COMPARE_HELP);
+        println!("{}", triage::COMPARE_BATCHES_HELP);
         println!("{}", triage::CHECK_HELP);
+        println!("{}", triage::CHECK_BATCHES_HELP);
         println!("{}", triage::SAVE_SETTINGS_HELP);
         println!(
             "\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
@@ -685,6 +788,10 @@ async fn main() -> ExitCode {
         println!("{}", diagnostics::HELP);
         return ExitCode::SUCCESS;
     }
+    if args == [triage::MANY_VERB, "--help"] || args == [triage::MANY_VERB, "-h"] {
+        println!("{}", triage::MANY_HELP);
+        return ExitCode::SUCCESS;
+    }
     if args == [health::docker_usage::CAPTURE_VERB, "--help"]
         || args == [health::docker_usage::CAPTURE_VERB, "-h"]
     {
@@ -695,6 +802,18 @@ async fn main() -> ExitCode {
         || args == [health::docker_usage::RECORD_VERB, "-h"]
     {
         println!("{}", health::docker_usage::RECORD_HELP);
+        return ExitCode::SUCCESS;
+    }
+    if args == [health::docker_usage::REPEAT_VERB, "--help"]
+        || args == [health::docker_usage::REPEAT_VERB, "-h"]
+    {
+        println!("{}", health::docker_usage::REPEAT_HELP);
+        return ExitCode::SUCCESS;
+    }
+    if args == [health::docker_usage::PEAK_EVIDENCE_VERB, "--help"]
+        || args == [health::docker_usage::PEAK_EVIDENCE_VERB, "-h"]
+    {
+        println!("{}", health::docker_usage::PEAK_EVIDENCE_HELP);
         return ExitCode::SUCCESS;
     }
     if args == [health::rollout::OPEN_VERB, "--help"] || args == [health::rollout::OPEN_VERB, "-h"]
@@ -710,6 +829,10 @@ async fn main() -> ExitCode {
         println!("{}", sftp_folder_capture::HELP);
         return ExitCode::SUCCESS;
     }
+    if args == [log_capture::WAIT_VERB, "--help"] || args == [log_capture::WAIT_VERB, "-h"] {
+        println!("{}", log_capture::WAIT_HELP);
+        return ExitCode::SUCCESS;
+    }
     if args == [log_capture::OOM_VERB, "--help"] || args == [log_capture::OOM_VERB, "-h"] {
         println!("{}", log_capture::OOM_HELP);
         return ExitCode::SUCCESS;
@@ -719,6 +842,22 @@ async fn main() -> ExitCode {
     {
         println!("{}", command_reference::OPEN_HELP);
         return ExitCode::SUCCESS;
+    }
+    if args == [group_files::live::SNAPSHOT, "--help"]
+        || args == [group_files::live::SNAPSHOT, "-h"]
+    {
+        println!("{}", group_files::live::HELP);
+        return ExitCode::SUCCESS;
+    }
+    let live_files = match args.as_slice() {
+        [flag, pid, verb, flags @ ..] if flag == "--pid" && verb == group_files::live::CHECK => {
+            Some((Some(pid.as_str()), flags))
+        }
+        [verb, flags @ ..] if verb == group_files::live::CHECK => Some((None, flags)),
+        _ => None,
+    };
+    if let Some((pid, flags)) = live_files {
+        return group_files::live::run_check(pid, flags).await;
     }
     let live_group = match args.as_slice() {
         [flag, pid, verb, flags @ ..] if flag == "--pid" => {
@@ -752,25 +891,12 @@ async fn main() -> ExitCode {
                 request: request @ Request::FollowSshGroupOutput { .. },
                 ..
             }) => {
-                match control::follow(pid, &request, |reply| {
-                    let mut stdout = std::io::stdout().lock();
-                    let bytes = serde_json::to_vec(reply)?;
-                    stdout.write_all(&bytes)?;
-                    stdout.write_all(b"\n")?;
-                    stdout.flush()?;
-                    Ok(())
+                let followed = control::follow(pid, &request, |reply| {
+                    write_follow_reply(&mut io::stdout().lock(), reply)
                 })
-                .await
-                {
-                    Ok(true) => return ExitCode::SUCCESS,
-                    Ok(false) => return ExitCode::FAILURE,
-                    Err(error)
-                        if error.downcast_ref::<std::io::Error>().is_some_and(|error| {
-                            error.kind() == std::io::ErrorKind::BrokenPipe
-                        }) =>
-                    {
-                        return ExitCode::SUCCESS;
-                    }
+                .await;
+                match follow_exit_code(followed) {
+                    Ok(status) => return status,
                     Err(error) => Err(error),
                 }
             }
@@ -786,6 +912,38 @@ async fn main() -> ExitCode {
     cli_exit_code(&reply, success_check)
 }
 
+#[derive(Debug)]
+struct FollowStdoutClosed;
+
+impl fmt::Display for FollowStdoutClosed {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("standard output closed while following SSH group output")
+    }
+}
+
+impl std::error::Error for FollowStdoutClosed {}
+
+fn write_follow_reply(stdout: &mut impl Write, reply: &Reply) -> Result<()> {
+    let bytes = serde_json::to_vec(reply)?;
+    stdout
+        .write_all(&bytes)
+        .and_then(|()| stdout.write_all(b"\n"))
+        .and_then(|()| stdout.flush())
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::BrokenPipe => FollowStdoutClosed.into(),
+            _ => error.into(),
+        })
+}
+
+fn follow_exit_code(result: Result<bool>) -> Result<ExitCode> {
+    match result {
+        Ok(true) => Ok(ExitCode::SUCCESS),
+        Ok(false) => Ok(ExitCode::FAILURE),
+        Err(error) if error.is::<FollowStdoutClosed>() => Ok(ExitCode::SUCCESS),
+        Err(error) => Err(error),
+    }
+}
+
 fn cli_exit_code(reply: &Reply, success_check: Option<SuccessCheck>) -> ExitCode {
     if !reply.ok {
         return ExitCode::FAILURE;
@@ -796,6 +954,13 @@ fn cli_exit_code(reply: &Reply, success_check: Option<SuccessCheck>) -> ExitCode
     let Some(result) = reply.result.as_ref() else {
         return ExitCode::FAILURE;
     };
+    if success_check == SuccessCheck::TextMatch {
+        return match result["matches"].as_bool() {
+            Some(true) => ExitCode::SUCCESS,
+            Some(false) => ExitCode::from(2),
+            None => ExitCode::FAILURE,
+        };
+    }
     if success_check == SuccessCheck::Command {
         return if result["exit_code"].as_i64() == Some(0) {
             ExitCode::SUCCESS
@@ -806,6 +971,19 @@ fn cli_exit_code(reply: &Reply, success_check: Option<SuccessCheck>) -> ExitCode
     if success_check == SuccessCheck::OomEvidence {
         return match result["oom_evidence"]["status"].as_str() {
             Some("saved" | "no-recorded-increase") => ExitCode::SUCCESS,
+            _ => ExitCode::FAILURE,
+        };
+    }
+    if success_check == SuccessCheck::DockerUsageRepeat {
+        use serde::Deserialize;
+        use w11term::ssh::health::saved::Outcome;
+        return Outcome::deserialize(&result["outcome"])
+            .map_or(ExitCode::FAILURE, health::check_exit_code);
+    }
+    if success_check == SuccessCheck::LinuxTriageMany {
+        return match result["outcome"].as_str() {
+            Some("complete") => ExitCode::SUCCESS,
+            Some("partial") => ExitCode::from(2),
             _ => ExitCode::FAILURE,
         };
     }
@@ -869,6 +1047,335 @@ mod tests {
     }
 
     #[test]
+    fn linux_triage_many_preserves_target_order_and_maps_capture_outcomes() {
+        let invocation = parse_invocation(
+            [
+                "--pid",
+                "27",
+                triage::MANY_VERB,
+                "--target",
+                "8:2",
+                "--target",
+                "2:9",
+                "--target",
+                "9:2",
+                "--target",
+                "3:10",
+                "--output-directory",
+                "fleet triage",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .unwrap();
+        let Request::LinuxTriageMany {
+            targets,
+            output_directory,
+        } = invocation.request
+        else {
+            panic!("expected a fleet Linux triage request");
+        };
+        assert_eq!(invocation.pid, Some(27));
+        assert_eq!(
+            targets
+                .iter()
+                .map(|target| (target.pane.get(), target.connection_generation.get()))
+                .collect::<Vec<_>>(),
+            [(8, 2), (2, 9), (9, 2), (3, 10)],
+        );
+        assert_eq!(
+            output_directory,
+            std::path::absolute("fleet triage").unwrap()
+        );
+        assert_eq!(
+            invocation.success_check,
+            Some(SuccessCheck::LinuxTriageMany)
+        );
+
+        for (outcome, expected) in [
+            ("complete", ExitCode::SUCCESS),
+            ("partial", ExitCode::from(2)),
+            ("failed", ExitCode::FAILURE),
+            ("unknown", ExitCode::FAILURE),
+        ] {
+            let reply = Reply::from_result(Ok(serde_json::json!({"outcome": outcome})));
+            assert_eq!(cli_exit_code(&reply, invocation.success_check), expected);
+        }
+        let refusal = Reply::from_result(Err(anyhow::anyhow!("Invalid target")));
+        assert_eq!(
+            cli_exit_code(&refusal, invocation.success_check),
+            ExitCode::FAILURE
+        );
+    }
+
+    #[test]
+    fn linux_triage_many_requires_two_to_four_distinct_generation_pinned_panes() {
+        let parse_line = |line: &str| parse(line.split_ascii_whitespace().map(str::to_owned));
+        let valid = format!(
+            "{} --target 1:3 --target 2:9 --output-directory reports",
+            triage::MANY_VERB
+        );
+        assert!(parse_line(&valid).is_ok());
+        for replacement in [
+            "",
+            "--target 2",
+            "--target 0:3",
+            "--target 2:0",
+            "--target 2:1:9",
+            "--target 1:9",
+        ] {
+            let invalid = valid.replacen("--target 2:9", replacement, 1);
+            assert!(parse_line(&invalid).is_err(), "{invalid}");
+        }
+        for extra in [
+            "--target 3:4 --target 4:4 --target 5:4",
+            "--output-directory other",
+            "--pane 1",
+            "--connection-generation 3",
+            "--pid 27",
+        ] {
+            assert!(parse_line(&format!("{valid} {extra}")).is_err(), "{extra}");
+        }
+        for prefix in ["--pane 1", "--connection-generation 3", "--pid 27 --pid 28"] {
+            assert!(
+                parse_line(&format!("{prefix} {valid}")).is_err(),
+                "{prefix}"
+            );
+        }
+        assert!(parse_line(&valid.replace("--output-directory reports", "")).is_err());
+    }
+
+    #[test]
+    fn docker_usage_repeat_pins_the_baseline_and_uses_gate_exit_codes() {
+        use w11term::ssh::health::saved::docker_usage::Sort;
+
+        let invocation = parse_invocation(
+            [
+                "--pid",
+                "27",
+                "--pane",
+                "4",
+                health::docker_usage::REPEAT_VERB,
+                "before recording.json",
+                "--connection-generation",
+                "6",
+                "--match-replacements-by-name",
+                "--max-cpu-increase-pp",
+                "34.99",
+                "--max-memory-increase-bytes",
+                "1024",
+                "--max-memory-limit-increase-pp",
+                "0",
+                "--output-file",
+                "checked recordings.json",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .unwrap();
+        let Request::SshCheckDockerUsageRepeat(request) = invocation.request else {
+            panic!("expected a Docker baseline repeat request");
+        };
+        assert_eq!(invocation.pid, Some(27));
+        assert_eq!(request.pane, 4);
+        assert_eq!(
+            request.connection_generation.map(std::num::NonZeroU64::get),
+            Some(6)
+        );
+        assert_eq!(
+            request.baseline,
+            std::path::absolute("before recording.json").unwrap()
+        );
+        assert!(request.match_replacements_by_name);
+        assert_eq!(
+            request.output_file,
+            std::path::absolute("checked recordings.json").unwrap()
+        );
+        assert_eq!(
+            request
+                .budgets
+                .iter()
+                .map(|budget| (budget.metric, budget.maximum))
+                .collect::<Vec<_>>(),
+            [
+                (Sort::Cpu, 3499),
+                (Sort::Memory, 1024),
+                (Sort::MemoryLimit, 0)
+            ],
+        );
+
+        for (outcome, expected) in [
+            ("passed", ExitCode::SUCCESS),
+            ("exceeded", ExitCode::from(2)),
+            ("inconclusive", ExitCode::FAILURE),
+            ("unknown", ExitCode::FAILURE),
+        ] {
+            let reply = Reply::from_result(Ok(serde_json::json!({"outcome": outcome})));
+            assert_eq!(cli_exit_code(&reply, invocation.success_check), expected);
+        }
+    }
+
+    #[test]
+    fn docker_usage_repeat_rejects_missing_limits_and_capture_overrides() {
+        let parse_line = |line: &str| parse(line.split_ascii_whitespace().map(str::to_owned));
+        let base = health::docker_usage::REPEAT_VERB;
+        let valid = format!(
+            "{base} baseline.json --pane 4 --max-cpu-increase-pp 0 --output-file pair.json"
+        );
+        let (_, Request::SshCheckDockerUsageRepeat(request)) = parse_line(&valid).unwrap() else {
+            panic!("expected a Docker baseline repeat request");
+        };
+        assert!(!request.match_replacements_by_name);
+        assert_eq!(request.connection_generation, None);
+        for (from, to) in [
+            ("baseline.json", ""),
+            ("--pane 4", "--pane 0"),
+            ("--pane 4", "--pane 4 --connection-generation 0"),
+            ("--max-cpu-increase-pp 0", ""),
+            ("--max-cpu-increase-pp 0", "--max-cpu-increase-pp 0.001"),
+            (
+                "--max-cpu-increase-pp 0",
+                "--max-cpu-increase-pp 0 --max-cpu-increase-pp 1",
+            ),
+            ("--output-file pair.json", ""),
+        ] {
+            let invalid = valid.replacen(from, to, 1);
+            assert!(parse_line(&invalid).is_err(), "{invalid}");
+        }
+        for extra in [
+            "--seconds 5",
+            "--filter worker",
+            "--sort cpu",
+            "--compose-project another",
+            "--match-replacements-by-name --match-replacements-by-name",
+        ] {
+            assert!(parse_line(&format!("{valid} {extra}")).is_err(), "{extra}");
+        }
+    }
+
+    #[test]
+    fn docker_peak_evidence_preserves_both_recordings_and_the_exact_capture_options() {
+        use w11term::{control::DockerPeakEvidenceSource, ssh::health::saved::docker_usage::Sort};
+
+        let before_id = "a".repeat(64);
+        let after_id = "b".repeat(64);
+        let invocation = parse_invocation(
+            [
+                "--pid",
+                "27",
+                "--pane",
+                "4",
+                health::docker_usage::PEAK_EVIDENCE_VERB,
+                "before recording.json",
+                "after recording.json",
+                "--connection-generation",
+                "6",
+                "--before-id",
+                &before_id,
+                "--after-id",
+                &after_id,
+                "--logs",
+                "--max-cpu-increase-pp",
+                "34.99",
+                "--output-file",
+                "peak evidence.w11log",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .unwrap();
+
+        let Request::CompareSshDockerPeakEvidence(request) = invocation.request else {
+            panic!("expected a Docker peak evidence capture");
+        };
+        assert_eq!(invocation.pid, Some(27));
+        assert_eq!(request.pane, 4);
+        assert_eq!(
+            request.connection_generation.map(std::num::NonZeroU64::get),
+            Some(6)
+        );
+        assert_eq!(
+            request.before,
+            std::path::absolute("before recording.json").unwrap()
+        );
+        assert_eq!(
+            request.after,
+            Some(std::path::absolute("after recording.json").unwrap())
+        );
+        assert_eq!(request.before_id, before_id);
+        assert_eq!(request.after_id, Some(after_id));
+        assert!(matches!(request.source, DockerPeakEvidenceSource::Logs));
+        assert_eq!(request.metric, Sort::Cpu);
+        assert_eq!(request.maximum, 3499);
+        assert_eq!(
+            request.output_file,
+            std::path::absolute("peak evidence.w11log").unwrap()
+        );
+        for outcome in ["exceeded", "inconclusive"] {
+            let reply =
+                Reply::from_result(Ok(serde_json::json!({ "verdict": { "outcome": outcome } })));
+            assert_eq!(
+                cli_exit_code(&reply, invocation.success_check),
+                ExitCode::SUCCESS
+            );
+        }
+    }
+
+    #[test]
+    fn docker_peak_evidence_accepts_an_archive_and_rejects_ambiguous_inputs() {
+        use w11term::{control::DockerPeakEvidenceSource, ssh::health::saved::docker_usage::Sort};
+
+        let before_id = "a".repeat(64);
+        let uppercase_id = before_id.to_ascii_uppercase();
+        let command = format!(
+            "{} pair.json --pane 4 --before-id {before_id} --events --max-memory-limit-increase-pp 0 --output-file peak.w11log",
+            health::docker_usage::PEAK_EVIDENCE_VERB,
+        );
+        let parse_line = |line: &str| parse(line.split_ascii_whitespace().map(str::to_owned));
+        let (_, Request::CompareSshDockerPeakEvidence(request)) = parse_line(&command).unwrap()
+        else {
+            panic!("expected a Docker peak evidence capture");
+        };
+        assert_eq!(request.before, std::path::absolute("pair.json").unwrap());
+        assert_eq!(request.after, None);
+        assert_eq!(request.after_id, None);
+        assert!(matches!(request.source, DockerPeakEvidenceSource::Events));
+        assert_eq!(request.metric, Sort::MemoryLimit);
+        assert_eq!(request.maximum, 0);
+
+        for (valid, invalid) in [
+            ("pair.json", ""),
+            ("pair.json", "one.json two.json three.json"),
+            ("--pane 4", ""),
+            ("--pane 4", "--pane 0"),
+            ("--pane 4", "--pane 4 --pane 5"),
+            ("--pane 4", "--pane 4 --connection-generation 0"),
+            (before_id.as_str(), "abc"),
+            (before_id.as_str(), uppercase_id.as_str()),
+            ("--events", ""),
+            ("--events", "--events --logs"),
+            ("--events", "--events --after-id invalid"),
+            ("--max-memory-limit-increase-pp 0", ""),
+            (
+                "--max-memory-limit-increase-pp 0",
+                "--max-cpu-increase-pp 0.001",
+            ),
+            (
+                "--max-memory-limit-increase-pp 0",
+                "--max-memory-increase-bytes 1 --max-cpu-increase-pp 0",
+            ),
+            ("--output-file peak.w11log", ""),
+            (
+                "--output-file peak.w11log",
+                "--output-file peak.w11log --output-file second.w11log",
+            ),
+        ] {
+            let invalid_command = command.replacen(valid, invalid, 1);
+            assert!(parse_line(&invalid_command).is_err(), "{invalid_command}");
+        }
+    }
+
+    #[test]
     fn deployment_batch_gate_requires_an_earlier_archive() {
         let batch = "check-sftp-deployments --reference-file base.w11folder --policy policy.json --current-root /deploy --current-pane 4";
         let parse_options = |flags: &str| {
@@ -890,6 +1397,7 @@ mod tests {
                 .deployment_evidence
                 .compare_with
                 .unwrap()
+                .value()
                 .path()
                 .ends_with("before.zip")
         );
@@ -1126,7 +1634,7 @@ mod tests {
         assert!(matches!(
             request,
             Request::Open {
-                window_id: Some(12),
+                window_id: Some(control::WindowTarget::Id(12)),
                 activate: true,
                 ..
             }
@@ -1293,6 +1801,127 @@ mod tests {
     }
 
     #[test]
+    fn existing_window_targets_support_exact_names_and_keep_numeric_ids() {
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        for command in [
+            "open --profile desk",
+            "move-tab --pane 1",
+            "list-alerts",
+            "mark-alerts-read --arrival 0",
+            "list-tabs",
+            "reorder-tabs --tab 1",
+            "set-tab-position --tab 1 --position last",
+            "rename-window --reset",
+            "rename-tab --tab 1 --name Ops",
+            "pin-tab --tab 1 --on",
+            "set-tab-color --tab 1 --reset",
+            "get-workspace --name W",
+            "open-workspace --name W",
+            "repair-workspace --name W --replace A B",
+            "save-workspace --name W",
+        ] {
+            for (target, expected) in [
+                ("5", serde_json::json!(5)),
+                ("@5", serde_json::json!({"name":"5"})),
+                ("@@Build", serde_json::json!({"name":"@Build"})),
+            ] {
+                let (_, request) = parse_line(&format!("{command} --window {target}")).unwrap();
+                let wire = serde_json::to_value(request).unwrap();
+                assert_eq!(wire["window_id"], expected, "{command}");
+                serde_json::from_value::<Request>(wire).unwrap();
+            }
+        }
+        for malformed in [
+            "list-tabs --window @",
+            "list-tabs --window Ops",
+            "list-tabs --window 1 --window @Ops",
+            "open --profile desk --window @Ops --new-window",
+            "move-tab --pane 1 --window @Ops --new-window",
+            "rename-tab --window @Ops --tab @Ops --reset",
+            "get-ssh-group-roster --window @Ops --tab 1",
+        ] {
+            assert!(parse_line(malformed).is_err(), "{malformed}");
+        }
+        for bad in [
+            serde_json::json!({"name":"Ops","id":2}),
+            serde_json::json!({"name":""}),
+            serde_json::json!("Ops"),
+        ] {
+            assert!(
+                serde_json::from_value::<Request>(
+                    serde_json::json!({"verb":"list-tabs","window_id":bad})
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn finds_a_named_window_with_optional_bounded_wait() {
+        let (_, request) =
+            parse(["find-window", "--name", "Build logs"].map(str::to_owned)).unwrap();
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({"verb":"find-window","name":"Build logs"})
+        );
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        let (pid, request) = parse_line("--pid 7 find-window --timeout 12 --name Logs").unwrap();
+        assert_eq!(pid, Some(7));
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({"verb":"find-window","name":"Logs","timeout_seconds":12})
+        );
+        for invalid in [
+            "find-window",
+            "find-window --name A --name B",
+            "find-window --name A --window 2",
+            "find-window --name A --timeout 0",
+            "find-window --name A --timeout 3601",
+            "find-window --name A --timeout 1 --timeout 3",
+            "find-window --name A --activate",
+        ] {
+            assert!(parse_line(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn window_naming_requires_one_destination_and_an_explicit_name_or_reset() {
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        for (option, name) in [("--name Fleet", Some("Fleet")), ("--reset", None)] {
+            let (_, request) = parse_line(&format!("rename-window --window 12 {option}")).unwrap();
+            let wire = serde_json::json!({"verb":"rename-window","window_id":12,"name":name});
+            assert_eq!(serde_json::to_value(request).unwrap(), wire);
+            let Request::RenameWindow {
+                window_id: control::WindowTarget::Id(12),
+                name: parsed,
+            } = serde_json::from_value(wire).unwrap()
+            else {
+                panic!("wrong window request")
+            };
+            assert_eq!(parsed.as_ref().map(|title| title.as_str()), name);
+        }
+        for invalid in [
+            "rename-window --reset",
+            "rename-window --window 0 --reset",
+            "rename-window --window 1 --window 2 --reset",
+            "rename-window --window 1",
+            "rename-window --window 1 --reset --name Dev",
+            "rename-window --window 1 --name Dev --name Ops",
+            "rename-window --window 1 --tab 2 --reset",
+            "rename-window --window 1 --activate --reset",
+        ] {
+            assert!(parse_line(invalid).is_err(), "{invalid}");
+        }
+        for invalid in [
+            serde_json::json!({"verb":"rename-window","window_id":12}),
+            serde_json::json!({"verb":"rename-window","window_id":12,"name":" Leading"}),
+            serde_json::json!({"verb":"rename-window","window_id":12,"name":"a".repeat(129)}),
+        ] {
+            assert!(serde_json::from_value::<Request>(invalid).is_err());
+        }
+    }
+
+    #[test]
     fn names_terminal_tabs_and_panes_with_an_explicit_reset() {
         let (_, request) = parse(
             [
@@ -1345,11 +1974,144 @@ mod tests {
     }
 
     #[test]
+    fn single_tab_position_requires_a_unique_target_and_one_based_position_or_edge() {
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        let command = "set-tab-position --window 12 --tab 14";
+        for (arg, position) in [
+            ("3", serde_json::json!(3)),
+            ("FIRST", serde_json::json!("first")),
+            ("last", serde_json::json!("last")),
+        ] {
+            let (_, request) = parse_line(&format!("{command} --position {arg}")).unwrap();
+            let wire = serde_json::to_value(request).unwrap();
+            assert_eq!(
+                wire,
+                serde_json::json!({"verb":"set-tab-position","window_id":12,"tab_id":14,"position":position})
+            );
+            serde_json::from_value::<Request>(wire).unwrap();
+        }
+        for invalid in [
+            command,
+            "set-tab-position --window 12 --position 1",
+            "set-tab-position --tab 14 --position 1",
+            "set-tab-position --window 12 --tab 14 --position 0",
+            "set-tab-position --window 12 --tab 14 --position -1",
+            "set-tab-position --window 12 --tab 14 --position middle",
+            "set-tab-position --window 12 --tab 14 --position 1 --position last",
+            "set-tab-position --window 12 --tab 14 --position 1 --tab 15",
+            "reorder-tabs --window 12 --tab 14 --position 1",
+        ] {
+            assert!(parse_line(invalid).is_err(), "{invalid}");
+        }
+        for position in serde_json::json!([0, -1, 1.5, "1", "middle", null])
+            .as_array()
+            .unwrap()
+        {
+            let wire = serde_json::json!({"verb":"set-tab-position","window_id":12,"tab_id":14,"position":position});
+            assert!(
+                serde_json::from_value::<Request>(wire).is_err(),
+                "{position}"
+            );
+        }
+    }
+
+    #[test]
+    fn acknowledges_only_explicit_alert_ids_in_one_window() {
+        let parse_line = |args: &str| {
+            parse(
+                format!("mark-alerts-read {args}")
+                    .split_whitespace()
+                    .map(str::to_owned),
+            )
+        };
+        let (_, request) = parse_line("--window @Ops --arrival 0 --arrival 12").unwrap();
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({
+                "verb":"mark-alerts-read", "window_id":{"name":"Ops"}, "arrival_ids":[0,12]
+            })
+        );
+        for args in [
+            "--window 1",
+            "--arrival 1",
+            "--window 0 --arrival 1",
+            "--window 1 --arrival -1",
+            "--window 1 --arrival 2 --arrival 2",
+            "--window 1 --arrival 2 --pane 1",
+            "--window 1 --arrival 2 --tab 1",
+            "--window 1 --arrival 2 --unread",
+            "--window 1 --arrival 2 --include-text",
+            "--window 1 --arrival 2 --all",
+        ] {
+            assert!(parse_line(args).is_err(), "{args}");
+        }
+    }
+
+    #[test]
+    fn lists_alerts_only_for_one_explicit_window_and_scope() {
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        for (args, expected) in [
+            (
+                "--window @Ops --filter is:unread --timeout 15",
+                serde_json::json!({"verb":"list-alerts","window_id":{"name":"Ops"},"filter":"is:unread","timeout_seconds":15}),
+            ),
+            (
+                "--window @Ops --pane 4 --after-arrival 0 --filter type:bell",
+                serde_json::json!({"verb":"list-alerts","window_id":{"name":"Ops"},"pane":4,"filter":"type:bell","after_arrival":0}),
+            ),
+            (
+                "--window 2",
+                serde_json::json!({"verb":"list-alerts","window_id":2}),
+            ),
+            (
+                "--window @Ops --unread --tab 6",
+                serde_json::json!({"verb":"list-alerts","window_id":{"name":"Ops"},"tab_id":6,"unread":true}),
+            ),
+            (
+                "--window 2 --pane 7 --include-text",
+                serde_json::json!({"verb":"list-alerts","window_id":2,"pane":7,"include_text":true}),
+            ),
+        ] {
+            let (_, request) = parse_line(&format!("list-alerts {args}")).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), expected);
+        }
+        for args in [
+            "",
+            "--unread",
+            "--window 1 --pane 0",
+            "--window 1 --tab 0",
+            "--window 1 --tab 3 --pane 7",
+            "--window 1 --tab 3 --tab 4",
+            "--window 1 --unread --unread",
+            "--window 1 --filter --include-text",
+            "--window 1 --filter x --filter y",
+            "--window 1 --after-arrival -1",
+            "--window 1 --timeout 0",
+            "--window 1 --timeout 3601",
+            "--window 1 --timeout 2 --timeout 3",
+            "--window 1 --after-arrival 0 --after-arrival 1",
+            "--window 1 --include-text --include-text",
+            "--window 1 --window 2",
+            "--window 1 --activate",
+        ] {
+            assert!(
+                parse_line(&format!("list-alerts {args}")).is_err(),
+                "{args}"
+            );
+        }
+    }
+
+    #[test]
     fn lists_tabs_and_accepts_the_requested_order_in_one_window() {
         let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
         assert!(matches!(
             parse_line("--pid 7 list-tabs --window 12").unwrap(),
-            (Some(7), Request::ListTabs { window_id: 12 })
+            (
+                Some(7),
+                Request::ListTabs {
+                    window_id: control::WindowTarget::Id(12)
+                }
+            )
         ));
         let (_, request) = parse_line("reorder-tabs --window 12 --tab 14 --tab 2 --tab 6").unwrap();
         assert_eq!(
@@ -1367,6 +2129,62 @@ mod tests {
             "reorder-tabs --window 12 --tab 14 --activate",
         ] {
             assert!(parse_line(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn a_window_name_can_only_be_set_when_creating_a_distinct_window() {
+        for (command, verb, target, value) in [
+            (
+                "open --profile Dev",
+                "open-profile-window",
+                "profile",
+                serde_json::json!("Dev"),
+            ),
+            (
+                "open-workspace --name Ops",
+                "open-workspace-window",
+                "name",
+                serde_json::json!("Ops"),
+            ),
+            (
+                "move-tab --pane 42",
+                "move-tab",
+                "pane",
+                serde_json::json!(42),
+            ),
+        ] {
+            let parse_extra = |extra: &[&str]| {
+                parse(
+                    command
+                        .split_whitespace()
+                        .chain(extra.iter().copied())
+                        .map(str::to_owned),
+                )
+            };
+            let (_, request) = parse_extra(&["--window-name", "Ops 夜", "--new-window"]).unwrap();
+            let wire = serde_json::to_value(request).unwrap();
+            assert_eq!(wire["verb"], verb);
+            assert_eq!(wire[target], value);
+            assert_eq!(wire["window_name"], "Ops 夜");
+            assert!(serde_json::from_value::<Request>(wire.clone()).is_ok());
+            for invalid in [
+                &["--window", "1", "--window-name", "Wrong"][..],
+                &["--new-window", "--window-name", "Invalid "],
+                &[
+                    "--new-window",
+                    "--window-name",
+                    "First",
+                    "--window-name",
+                    "Second",
+                ],
+                &["--new-window", "--window-name"],
+            ] {
+                assert!(parse_extra(invalid).is_err(), "{command} {invalid:?}");
+            }
+            let mut invalid = wire;
+            invalid["window_name"] = serde_json::json!("invalid\nname");
+            assert!(serde_json::from_value::<Request>(invalid).is_err());
         }
     }
 
@@ -1425,6 +2243,156 @@ mod tests {
         ] {
             assert!(parse_line(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn opens_tabs_or_splits_only_on_an_explicit_ssh_login() {
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        let cmd = "open-ssh-shell --pane 42 --connection-generation 7";
+        let (_, request) = parse_line(cmd).unwrap();
+        let mut expected = serde_json::json!({
+            "verb": "open-ssh-shell", "pane": 42, "connection_generation": 7, "activate": false,
+        });
+        assert_eq!(serde_json::to_value(request).unwrap(), expected);
+        for axis in ["rows", "columns"] {
+            let (_, request) = parse_line(&format!("{cmd} --axis {axis} --activate")).unwrap();
+            expected["axis"] = axis.into();
+            expected["activate"] = true.into();
+            assert_eq!(serde_json::to_value(request).unwrap(), expected);
+        }
+        for args in [
+            "--pane 42",
+            "--connection-generation 7",
+            "--pane 0 --connection-generation 7",
+            "--pane 42 --connection-generation 0",
+        ] {
+            assert!(
+                parse_line(&format!("open-ssh-shell {args}")).is_err(),
+                "{args}"
+            );
+        }
+        for extra in [
+            "--pane 2",
+            "--connection-generation 2",
+            "--axis rows --axis columns",
+            "--axis right",
+            "--profile desk",
+            "--new-window",
+            "--window 3",
+        ] {
+            assert!(parse_line(&format!("{cmd} {extra}")).is_err(), "{extra}");
+        }
+    }
+
+    #[test]
+    fn fresh_profile_directories_resolve_at_the_caller_and_keep_posix_paths_literal() {
+        let here = std::env::current_dir().unwrap();
+        let posix = "/srv/Project's $source;#雪";
+        for (args, verb, path) in [
+            (vec!["open", "--window", "1"], "open", "."),
+            (vec!["open", "--new-window"], "open-profile-window", posix),
+            (
+                vec!["split-pane", "--pane", "8", "--axis", "columns"],
+                "split-pane",
+                posix,
+            ),
+        ] {
+            let parse_args = |extra: &[&str]| {
+                parse(
+                    args.iter()
+                        .copied()
+                        .chain(["--profile", "Dev"])
+                        .chain(extra.iter().copied())
+                        .map(str::to_owned),
+                )
+            };
+            let request = parse_args(&["--directory", path]).unwrap().1;
+            let json = serde_json::to_value(request).unwrap();
+            assert_eq!(json["verb"], verb);
+            assert_eq!(
+                json["directory"],
+                if path == "." {
+                    here.to_str().unwrap()
+                } else {
+                    posix
+                }
+            );
+            let decoded: Request = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), json);
+            assert!(
+                serde_json::to_value(parse_args(&[]).unwrap().1)
+                    .unwrap()
+                    .get("directory")
+                    .is_none()
+            );
+            for invalid in [
+                &["--directory"][..],
+                &["--directory", ""],
+                &["--directory", "/bad\npath"],
+                &["--directory", "/tmp", "--directory", "."],
+                &["--current-directory"],
+                &["--command-directory", "2"],
+            ] {
+                assert!(parse_args(invalid).is_err(), "{args:?} {invalid:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn ssh_shell_directories_are_literal_or_resolved_in_the_gui() {
+        let base = [
+            "open-ssh-shell",
+            "--pane",
+            "8",
+            "--connection-generation",
+            "7",
+        ];
+        let parse_opts =
+            |options: &[&str]| parse(base.iter().chain(options).copied().map(str::to_owned));
+        let path = "/srv/Pilot's $project #雪 ";
+        for (args, expected) in [
+            (vec!["--directory", path, "--axis", "rows"], path),
+            (vec!["--current-directory"], "current"),
+            (vec!["--command-directory", "42"], "command:42"),
+            (vec!["--directory", "/command:42"], "/command:42"),
+        ] {
+            let request = parse_opts(&args).unwrap().1;
+            let json = serde_json::to_value(request).unwrap();
+            assert_eq!(json["directory"], expected);
+            let decoded: Request = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), json);
+        }
+        for args in [
+            vec!["--directory"],
+            vec!["--directory", "current"],
+            vec!["--directory", "relative"],
+            vec!["--directory", "/bad\npath"],
+            vec!["--directory", "/one", "--directory", "/two"],
+            vec!["--current-directory", "--current-directory"],
+            vec!["--current-directory", "--directory", "/tmp"],
+            vec!["--directory", "/", "--current-directory"],
+            vec!["--command-directory"],
+            vec!["--directory", "command:1"],
+            vec!["--command-directory", "3", "--directory", "/tmp"],
+            vec!["--current-directory", "--command-directory", "3"],
+            vec!["--command-directory", "3", "--command-directory", "4"],
+        ] {
+            assert!(parse_opts(&args).is_err(), "{args:?}");
+        }
+        for value in ["", ".", "relative", "/bad\rpath", "/bad\0path"] {
+            let raw = serde_json::json!({"verb":"open-ssh-shell", "pane":8,
+                "connection_generation":7, "directory":value});
+            assert!(serde_json::from_value::<Request>(raw).is_err(), "{value:?}");
+        }
+        for id in ["", "0", "-1", "+2", " 3", "1:2", "18446744073709551616"] {
+            assert!(parse_opts(&["--command-directory", id]).is_err(), "{id:?}");
+            let raw = serde_json::json!({"verb":"open-ssh-shell", "pane":8,
+                "connection_generation":7, "directory":format!("command:{id}")});
+            assert!(serde_json::from_value::<Request>(raw).is_err(), "{id:?}");
+        }
+        assert!(
+            parse(["open", "--profile", "a", "--current-directory"].map(str::to_owned)).is_err()
+        );
     }
 
     #[test]
@@ -2310,6 +3278,59 @@ mod tests {
     }
 
     #[test]
+    fn ssh_group_follow_reports_a_broken_control_pipe_as_failure() {
+        let transport = io::Error::new(io::ErrorKind::BrokenPipe, "control pipe closed");
+        let error = follow_exit_code(Err(transport.into())).unwrap_err();
+        let reply = Reply::from_result(Err(error));
+
+        assert_eq!(cli_exit_code(&reply, None), ExitCode::FAILURE);
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            serde_json::json!({"version": control::VERSION, "ok": false, "error": "control pipe closed"})
+        );
+    }
+
+    #[test]
+    fn ssh_group_follow_tolerates_only_broken_stdout_writes_and_flushes() {
+        struct FailingStdout {
+            fail_on_flush: bool,
+            error_kind: io::ErrorKind,
+        }
+
+        impl Write for FailingStdout {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.fail_on_flush {
+                    Ok(bytes.len())
+                } else {
+                    Err(self.error_kind.into())
+                }
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Err(self.error_kind.into())
+            }
+        }
+
+        let reply = Reply::from_result(Ok(serde_json::json!({"kind": "line"})));
+        for fail_on_flush in [false, true] {
+            let mut stdout = FailingStdout {
+                fail_on_flush,
+                error_kind: io::ErrorKind::BrokenPipe,
+            };
+            let result = write_follow_reply(&mut stdout, &reply).map(|()| false);
+            assert_eq!(follow_exit_code(result).unwrap(), ExitCode::SUCCESS);
+
+            stdout.error_kind = io::ErrorKind::PermissionDenied;
+            let result = write_follow_reply(&mut stdout, &reply).map(|()| false);
+            let error = follow_exit_code(result).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<io::Error>().unwrap().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+    }
+
+    #[test]
     fn playback_requires_one_pane_and_at_most_one_action() {
         use w11term::session::ReplayAction;
         let cli = |line: &str| parse(line.split_ascii_whitespace().map(str::to_owned));
@@ -2462,6 +3483,37 @@ mod tests {
             "wait-command --pane 8 --start-token 27 --timeout 0",
         ] {
             assert!(parse_line(line).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn ssh_disconnect_wait_requires_one_observed_generation_and_a_bounded_timeout() {
+        let parse_line = |line: &str| parse(line.split_ascii_whitespace().map(str::to_owned));
+        for (args, seconds) in [("", 30), (" --timeout 3600", 3600)] {
+            let line =
+                format!("--pid 9 wait-ssh-disconnected --pane 7 --connection-generation 4{args}");
+            assert!(
+                matches!(parse_line(&line).unwrap(), (Some(9), Request::WaitSshDisconnected {
+                pane: 7, connection_generation, timeout_seconds
+            }) if connection_generation.get() == 4 && timeout_seconds == seconds)
+            );
+        }
+        for args in [
+            "--connection-generation 4",
+            "--pane 0 --connection-generation 4",
+            "--pane 7",
+            "--pane 7 --after-generation 4",
+            "--pane 7 --connection-generation 0",
+            "--pane 7 --connection-generation 4 --connection-generation 5",
+            "--pane 7 --connection-generation 4 --pane 8",
+            "--pane 7 --connection-generation 4 --timeout 0",
+            "--pane 7 --connection-generation 4 --timeout 3601",
+            "--pane 7 --connection-generation 4 --timeout 1 --timeout 2",
+        ] {
+            assert!(
+                parse_line(&format!("wait-ssh-disconnected {args}")).is_err(),
+                "{args}"
+            );
         }
     }
 
@@ -2705,6 +3757,31 @@ mod tests {
     #[test]
     fn find_text_requires_an_explicit_scope_and_keeps_literal_input() {
         let parse_args = |args: &[&str]| parse(args.iter().map(|arg| arg.to_string()));
+        assert!(matches!(
+            parse_args(&["find-text", "--pane", "7", "--newest-first", "--limit", "2", "--", "--newest-first"]).unwrap().1,
+            Request::FindText { pattern, newest_first: true, limit: Some(2), .. } if pattern == "--newest-first"
+        ));
+        assert!(matches!(
+            parse_args(&["find-text", "--pane", "7", "--context", "0", "--", "--context"]).unwrap().1,
+            Request::FindText { pattern, context: Some(0), .. } if pattern == "--context"
+        ));
+        for args in [
+            &["find-text", "--all-panes", "--context", "1", "err"][..],
+            &["find-text", "--pane", "7", "--context", "51", "err"],
+            &["find-text", "--pane", "7", "--context", "-1", "err"],
+            &[
+                "find-text",
+                "--pane",
+                "7",
+                "--context",
+                "1",
+                "--context",
+                "1",
+                "err",
+            ],
+        ] {
+            assert!(parse_args(args).is_err());
+        }
         let (pid, request) = parse_args(&[
             "--pid",
             "42",
@@ -2721,25 +3798,119 @@ mod tests {
             serde_json::json!({"verb":"find-text","pane":7,"all_panes":false,"pattern":"--Some Text"})
         );
         assert!(
-            matches!(request, Request::FindText { pattern, pane: Some(7), all_panes: false, regex: false, match_case: false } if pattern == "--Some Text")
+            matches!(request, Request::FindText { pattern, pane: Some(7), all_panes: false, newest_first: false, context: None, regex: false, match_case: false, whole_word: false, occurrence: None, offset: None, limit: None } if pattern == "--Some Text")
+        );
+        let (_, words) = parse_args(&[
+            "find-text",
+            "--pane",
+            "7",
+            "--whole-word",
+            "--occurrence",
+            "2",
+            "--",
+            "--whole-word",
+        ])
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(words).unwrap(),
+            serde_json::json!({"verb":"find-text","pane":7,"all_panes":false,"pattern":"--whole-word","whole_word":true,"occurrence":2})
         );
         assert!(matches!(
             parse_args(&["find-text", "--all-panes", "  x "]).unwrap().1,
             Request::FindText { pattern, pane: None, all_panes: true, .. } if pattern == "  x "
         ));
         assert!(matches!(
-            parse_args(&["find-text", "--all-panes", "--match-case", "--regex", "--", "--Err[0-9]+"]).unwrap().1,
-            Request::FindText { pattern, pane: None, all_panes: true, regex: true, match_case: true } if pattern == "--Err[0-9]+"
+            parse_args(&["find-text", "--all-panes", "--match-case", "--regex", "--whole-word", "--", "--Err[0-9]+"]).unwrap().1,
+            Request::FindText { pattern, pane: None, all_panes: true, regex: true, match_case: true, whole_word: true, occurrence: None, .. } if pattern == "--Err[0-9]+"
+        ));
+        assert!(matches!(
+            parse_args(&["find-text","--all-panes","--occurrence","10000","--regex","--","--occurrence"]).unwrap().1,
+            Request::FindText { pattern, all_panes: true, occurrence: Some(10_000), regex: true, .. } if pattern == "--occurrence"
         ));
         for args in [
             &["find-text", "x"][..],
+            &["find-text", "--pane", "3", "--limit", "0", "x"],
+            &["find-text", "--pane", "3", "--limit", "65", "x"],
+            &["find-text", "--pane", "3", "--offset", "1", "x"],
+            &[
+                "find-text",
+                "--pane",
+                "3",
+                "--limit",
+                "1",
+                "--offset",
+                "10000",
+                "x",
+            ],
+            &[
+                "find-text",
+                "--pane",
+                "3",
+                "--limit",
+                "1",
+                "--offset",
+                "1",
+                "--offset",
+                "1",
+                "x",
+            ],
+            &[
+                "find-text",
+                "--pane",
+                "3",
+                "--limit",
+                "1",
+                "--limit",
+                "1",
+                "x",
+            ],
+            &[
+                "find-text",
+                "--pane",
+                "3",
+                "--limit",
+                "1",
+                "--occurrence",
+                "1",
+                "x",
+            ],
+            &["find-text", "--all-panes", "--limit", "1", "x"],
             &["find-text", "--pane", "7", "--all-panes", "x"],
             &["find-text", "--all-panes", ""],
             &["find-text", "--all-panes", "--regex"],
+            &["find-text", "--all-panes", "--occurrence", "0", "x"],
+            &["find-text", "--all-panes", "--occurrence", "10001", "x"],
+            &["find-text", "--pane", "7", "--occurrence", "-1", "x"],
+            &[
+                "find-text",
+                "--pane",
+                "7",
+                "--occurrence",
+                "1",
+                "--occurrence",
+                "2",
+                "x",
+            ],
+            &["wait-for-text", "--pane", "7", "--occurrence", "1", "x"],
             &["wait-for-text", "--pane", "7", "--match-case", "x"],
+            &["wait-for-text", "--pane", "7", "--whole-word", "x"],
         ] {
             assert!(parse_args(args).is_err(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn paged_search_serializes_the_zero_based_offset_and_respects_the_option_terminator() {
+        let (_, request) = parse(
+            "find-text --pane 4 --whole-word --offset 9999 --limit 64 -- --limit"
+                .split_ascii_whitespace()
+                .map(str::to_owned),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({"verb":"find-text","pane":4,"all_panes":false,"pattern":"--limit","whole_word":true,"limit":64,"offset":9999})
+        );
     }
 
     #[test]

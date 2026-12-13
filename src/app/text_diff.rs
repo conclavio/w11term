@@ -4,6 +4,8 @@ use std::{
     io::{self, Write},
 };
 
+mod file_changes;
+pub(super) use file_changes::{ChangePosition, FileChanges};
 mod merge;
 pub(super) use merge::{MergePlan, Side, plan_file_merge};
 
@@ -15,40 +17,32 @@ const MAX_LINE_BYTES: usize = 2048;
 enum LineFormat {
     Output,
     File,
+    WithoutEndings,
 }
+
+use w11term::sftp::comparison_lines as file_lines;
 
 impl LineFormat {
     fn lines(self, text: &str) -> Vec<&str> {
         match self {
             Self::Output => text.split_inclusive('\n').collect(),
-            Self::File => {
-                let mut lines = Vec::new();
-                let mut start = 0;
-                let mut endings = text.match_indices(['\r', '\n']).peekable();
-                while let Some((index, ending)) = endings.next() {
-                    let mut end = index + 1;
-                    if ending == "\r"
-                        && endings
-                            .next_if(|(next, sep)| *next == end && *sep == "\n")
-                            .is_some()
-                    {
-                        end += 1;
-                    }
-                    lines.push(&text[start..end]);
-                    start = end;
-                }
-                if start != text.len() {
-                    lines.push(&text[start..]);
-                }
-                lines
-            }
+            Self::File | Self::WithoutEndings => file_lines(text).collect(),
+        }
+    }
+
+    // Only strip the separator for matching. Keep each source slice intact
+    // for line numbering, context navigation and the full text report.
+    fn key(self, line: &str) -> &str {
+        match self {
+            Self::WithoutEndings => line.trim_end_matches(['\r', '\n']),
+            _ => line,
         }
     }
 
     fn describe(self, line: usize, text: &str) -> (&str, &'static str, &'static str) {
         let (mut text, mut ending) = line_parts(text);
         let mut bom = "";
-        if matches!(self, Self::File) {
+        if matches!(self, Self::File | Self::WithoutEndings) {
             if ending.is_empty() {
                 ending = " [CRLF]";
             } else if let Some(body) = text.strip_suffix('\r') {
@@ -85,6 +79,7 @@ pub(super) struct Change {
     pub(super) edit: Edit,
     pub(super) line: usize,
     pub(super) text: String,
+    pub(super) omitted_bytes: usize,
 }
 
 #[derive(Default)]
@@ -98,6 +93,7 @@ struct ChangedSections<'a> {
     before: Vec<&'a str>,
     after: Vec<&'a str>,
     prefix: usize,
+    format: LineFormat,
 }
 
 impl<'a> ChangedSections<'a> {
@@ -107,13 +103,13 @@ impl<'a> ChangedSections<'a> {
         let prefix = before
             .iter()
             .zip(&after)
-            .take_while(|(a, b)| a == b)
+            .take_while(|(a, b)| format.key(a) == format.key(b))
             .count();
         let suffix = before[prefix..]
             .iter()
             .rev()
             .zip(after[prefix..].iter().rev())
-            .take_while(|(a, b)| a == b)
+            .take_while(|(a, b)| format.key(a) == format.key(b))
             .count();
         before.truncate(before.len() - suffix);
         after.truncate(after.len() - suffix);
@@ -121,6 +117,7 @@ impl<'a> ChangedSections<'a> {
             before,
             after,
             prefix,
+            format,
         }
     }
 
@@ -151,7 +148,7 @@ impl<'a> ChangedSections<'a> {
                 .iter()
                 .map(|&line| {
                     let next = ids.len();
-                    *ids.entry(line).or_insert(next)
+                    *ids.entry(self.format.key(line)).or_insert(next)
                 })
                 .collect::<Vec<_>>()
         };
@@ -250,8 +247,25 @@ impl Difference {
             self.limited = true;
             return Err(());
         }
-        let (text, bom, ending) = format.describe(line, text);
-        let end = text.floor_char_boundary(text.len().min(MAX_LINE_BYTES));
+        let (text, omitted_bytes) = format.preview_line(line, text);
+        self.changes.push(Change {
+            edit,
+            line,
+            text,
+            omitted_bytes,
+        });
+        Ok(())
+    }
+}
+
+impl LineFormat {
+    fn preview_line(self, line: usize, text: &str) -> (String, usize) {
+        self.display_line(line, text, MAX_LINE_BYTES)
+    }
+
+    fn display_line(self, line: usize, text: &str, max_bytes: usize) -> (String, usize) {
+        let (text, bom, ending) = self.describe(line, text);
+        let end = text.floor_char_boundary(text.len().min(max_bytes));
         let clipped = if end < text.len() { "…" } else { "" };
         let trailing_spaces = text.len() - text.trim_end_matches(' ').len();
         let trailing = if trailing_spaces > 0 {
@@ -264,12 +278,40 @@ impl Difference {
         } else {
             String::new()
         };
-        self.changes.push(Change {
-            edit,
-            line,
-            text: format!("{bom}{}{clipped}{trailing}{ending}", &text[..end]),
-        });
-        Ok(())
+        (
+            format!("{bom}{}{clipped}{trailing}{ending}", &text[..end]),
+            text.len() - end,
+        )
+    }
+}
+
+impl Change {
+    pub(super) fn file_context(&self, before: &str, after: &str) -> String {
+        use std::fmt::Write as _;
+        let source = match self.edit {
+            Edit::Removed => before,
+            Edit::Added => after,
+        };
+        let mut output = String::new();
+        let start = self.line.saturating_sub(3);
+        for (offset, raw) in file_lines(source)
+            .enumerate()
+            .skip(start)
+            .take(self.line + 2 - start)
+        {
+            let line = offset + 1;
+            let mark = if line == self.line { "▶" } else { " " };
+            // A match can start past the list's clipping point. Only the
+            // selected line is expanded, within the captured file size cap.
+            let limit = if line == self.line {
+                raw.len()
+            } else {
+                MAX_LINE_BYTES
+            };
+            let (text, _) = LineFormat::File.display_line(line, raw, limit);
+            let _ = writeln!(output, "{mark} {line} · {text}");
+        }
+        output
     }
 }
 
@@ -290,6 +332,23 @@ pub(super) fn write_file_changes(file: impl Write, before: &str, after: &str) ->
         "The file snapshots are identical.",
         LineFormat::File,
     )
+}
+
+pub(super) fn write_snapshot_changes(
+    file: impl Write,
+    before: &str,
+    after: &str,
+    ignore_endings: bool,
+) -> io::Result<()> {
+    let (message, format) = if ignore_endings {
+        (
+            "The captured text matches when line endings are ignored.",
+            LineFormat::WithoutEndings,
+        )
+    } else {
+        ("The captured text is identical.", LineFormat::File)
+    };
+    write_changes_with(file, before, after, message, format)
 }
 
 fn write_changes_with(
@@ -356,6 +415,27 @@ pub(super) fn output_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn change_context_reads_only_nearby_lines_from_the_corresponding_snapshot() {
+        let before = "\u{feff}top\r\nsame\rold \rnext\nlast\ntail";
+        let after = "\u{feff}top\r\nsame\rnew\nnext\nlast\ntail";
+        let diff = Difference::compare_files(before, after);
+        let old = diff.changes[0].file_context(before, after);
+        assert!(old.contains("1 · [UTF-8 BOM] top [CRLF]"));
+        assert!(old.contains("▶ 3 · old  [1 trailing space] [CR]"));
+        assert!(old.contains("5 · last [LF]"));
+        assert!(!old.contains("tail"));
+        let new = diff.changes[1].file_context(before, after);
+        assert!(new.contains("▶ 3 · new [LF]"));
+        assert!(!new.contains("old"));
+        let end = "雪".repeat(MAX_LINE_BYTES);
+        let diff = Difference::compare_files("", &end);
+        let one = diff.changes[0].file_context("", &end);
+        assert!(one.starts_with("▶ 1 · 雪"));
+        assert!(one.ends_with("雪 [no newline]\n"));
+        assert_eq!(one.matches('雪').count(), MAX_LINE_BYTES);
+    }
 
     #[test]
     fn file_comparison_discloses_bom_and_line_ending_changes() {

@@ -15,7 +15,17 @@ $app = $null
 function Start-Fixture([string]$Name, [string[]]$Arguments) {
     $script:phase = $Name
     $script:app = Start-Process -FilePath $Gui -ArgumentList (@('--profiles',('"' + $profiles + '"')) + $Arguments) -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $State "$Name.log")
-    $null = Wait-Until "control pipe for $Name" { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+    # Windows can reuse a PID whose previous fixture left a discovery file.
+    # Probe the live endpoint before sending any playback or recording commands.
+    $manifest = Get-ControlManifestPath $app.Id
+    $null = Wait-Until "live control pipe and pane 1 for $Name" {
+        if (!(Test-Path -LiteralPath $manifest)) { return }
+        try {
+            (Control @('list')).sessions.id -contains 1
+        } catch {
+            if ($_.Exception.Message -notlike "*no accessible w11term instance at PID $($app.Id)*os error 2*") { throw }
+        }
+    }
 }
 function Stop-Fixture {
     if (!$app) { return }

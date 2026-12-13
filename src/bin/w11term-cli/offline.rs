@@ -1,7 +1,7 @@
 use super::{
     command_reference, cpu_profile, deployment_evidence, diagnostics, dotfile_profiles, dotfiles,
-    health, logs, packet_capture, sftp_folder_capture, sftp_folder_check, syscall_capture,
-    tool_bundles, triage, workspace_file,
+    group_files, health, logs, packet_capture, sftp_folder_capture, sftp_folder_check,
+    syscall_capture, text_files, tool_bundles, triage, workspace_file,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -9,12 +9,32 @@ use std::{
     path::{self, Path, PathBuf},
     process::ExitCode,
 };
-use w11term::{control::Reply, options::default_profiles_path, profiles::ProfileStore, transcript};
+use w11term::{
+    control::Reply, diagnostic_text::parse_unsigned_hundredths, options::default_profiles_path,
+    profiles::ProfileStore, transcript,
+};
 
 type OfflineCommand = fn(&[String], &mut dyn Write) -> Result<()>;
 
 pub(super) fn run(args: &[String]) -> Option<ExitCode> {
     let (verb, args) = args.split_first()?;
+    if verb == "explorer-menu" {
+        return Some(run_command(
+            args,
+            super::explorer_menu::HELP,
+            super::explorer_menu::run,
+        ));
+    }
+    if verb == text_files::COMPARE_VERB {
+        return Some(run_command(
+            args,
+            text_files::COMPARE_HELP,
+            text_files::compare,
+        ));
+    }
+    if verb == text_files::CHECK_VERB {
+        return Some(run_command(args, text_files::CHECK_HELP, text_files::check));
+    }
     if verb == tool_bundles::PREPARE_VERB {
         return Some(run_command(
             args,
@@ -67,6 +87,20 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             health::docker_usage::check,
         ));
     }
+    if verb == health::docker_usage::CHECK_RECORDING_VERB {
+        return Some(run_command(
+            args,
+            health::docker_usage::CHECK_RECORDING_HELP,
+            health::docker_usage::check_recording,
+        ));
+    }
+    if verb == health::docker_usage::CHECK_RECORDINGS_VERB {
+        return Some(run_command(
+            args,
+            health::docker_usage::CHECK_RECORDINGS_HELP,
+            health::docker_usage::check_recordings,
+        ));
+    }
     if verb == health::CHECK_GROUP_VERB {
         return Some(run_command(
             args,
@@ -87,6 +121,9 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             health::watch_evidence::CHECK_HELP,
             health::watch_evidence::check,
         ));
+    }
+    if verb == group_files::VERB {
+        return Some(run_command(args, group_files::HELP, group_files::check));
     }
     if verb == sftp_folder_check::VERB {
         return Some(run_command(
@@ -118,6 +155,13 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
     }
     if verb == triage::CHECK_VERB {
         return Some(run_command(args, triage::CHECK_HELP, triage::check_files));
+    }
+    if verb == triage::CHECK_BATCHES_VERB {
+        return Some(run_command(
+            args,
+            triage::CHECK_BATCHES_HELP,
+            triage::check_batches,
+        ));
     }
     if verb == logs::CHECK_VERB {
         return Some(run_command(args, logs::CHECK_HELP, logs::check_files));
@@ -276,9 +320,14 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
             syscall_capture::verify_report,
         ),
         triage::COMPARE_VERB => (triage::COMPARE_HELP, triage::compare_files),
+        triage::COMPARE_BATCHES_VERB => (triage::COMPARE_BATCHES_HELP, triage::compare_batches),
         triage::SAVE_SETTINGS_VERB => (triage::SAVE_SETTINGS_HELP, triage::save_settings),
         health::COMPARE_VERB => (health::COMPARE_HELP, health::compare_files),
         health::docker_usage::VERB => (health::docker_usage::HELP, health::docker_usage::compare),
+        health::docker_usage::COMPARE_RECORDINGS_VERB => (
+            health::docker_usage::COMPARE_RECORDINGS_HELP,
+            health::docker_usage::compare_recordings,
+        ),
         health::docker_usage::SUMMARY_VERB => (
             health::docker_usage::SUMMARY_HELP,
             health::docker_usage::summarize,
@@ -286,6 +335,10 @@ pub(super) fn run(args: &[String]) -> Option<ExitCode> {
         health::docker_usage::EXTRACT_VERB => (
             health::docker_usage::EXTRACT_HELP,
             health::docker_usage::extract,
+        ),
+        health::docker_usage::EXTRACT_ARCHIVE_VERB => (
+            health::docker_usage::EXTRACT_ARCHIVE_HELP,
+            health::docker_usage::extract_archive,
         ),
         health::COMPARE_GROUP_VERB => (health::COMPARE_GROUP_HELP, health::compare_group_files),
         health::COMPARE_GROUP_CHECKS_VERB => (
@@ -534,28 +587,6 @@ pub(super) fn parse_percentage_points(flag: &str, value: &str) -> Result<u16> {
         .with_context(|| {
             format!("{flag} requires a number from 0 to 100 with up to two decimal places")
         })
-}
-
-pub(super) fn parse_unsigned_hundredths(value: &str) -> Option<u64> {
-    let (whole, fraction) = value
-        .split_once('.')
-        .map_or((value, ""), |(whole, fraction)| (whole, fraction));
-    let decimal_places = fraction.len();
-    if whole.is_empty()
-        || !whole.bytes().all(|byte| byte.is_ascii_digit())
-        || decimal_places > 2
-        || (decimal_places == 0 && value.contains('.'))
-        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return None;
-    }
-    let whole = whole.parse::<u64>().ok()?;
-    let hundredths = match decimal_places {
-        0 => 0,
-        1 => fraction.parse::<u64>().ok()? * 10,
-        _ => fraction.parse::<u64>().ok()?,
-    };
-    whole.checked_mul(100)?.checked_add(hundredths)
 }
 
 pub(super) fn write_report(

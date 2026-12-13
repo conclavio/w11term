@@ -55,6 +55,18 @@ function Get-AdvancedSearchSummary {
     $summary = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
     if ($summary) { $summary.Current.Name }
 }
+function Wait-AdvancedSearchValue([string]$Label, [string]$Expected) {
+    Wait-Until "editable search filter '$Label' with value '$Expected'" {
+        try {
+            $field = Find-Element $Label ([System.Windows.Automation.ControlType]::Edit)
+            if (!$field -or !$field.Current.IsEnabled) { return }
+            $pattern = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+            if (!$pattern.Current.IsReadOnly -and $pattern.Current.Value -ceq $Expected) { $pattern }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            # The search editor can be rebuilt after the previous filter changes.
+        }
+    }
+}
 function Set-AdvancedSearchField([string]$Label, [string]$Value, [string]$ExpectedSummary) {
     if (Button 'More filters') { Click 'More filters' }
     $edit = Wait-Until "advanced search field '$Label'" {
@@ -562,19 +574,13 @@ try {
             $summary.Contains('Max size 1048576') -and $summary.Contains("Modified through $savedThrough local")
     }
     Click 'More filters'
-    $excludeField = Wait-Until 'saved advanced fields are visible after expanding' {
-        Find-Element $excludeLabel ([System.Windows.Automation.ControlType]::Edit)
+    $restoredFilters = [ordered]@{
+        $excludeLabel = $savedExclusion
+        $maxSizeLabel = '1048576'
+        $throughLabel = $savedThrough
     }
-    if ($excludeField.GetCurrentPattern($value).Current.Value -cne $savedExclusion) {
-        throw 'Saved search did not restore its folder exclusion'
-    }
-    $maximumSize = Find-Element $maxSizeLabel ([System.Windows.Automation.ControlType]::Edit)
-    if ($maximumSize.GetCurrentPattern($value).Current.Value -cne '1048576') {
-        throw 'Saved search did not restore its maximum size'
-    }
-    $throughField = Find-Element $throughLabel ([System.Windows.Automation.ControlType]::Edit)
-    if ($throughField.GetCurrentPattern($value).Current.Value -cne $savedThrough) {
-        throw 'Saved search did not restore its modified-through date'
+    foreach ($label in $restoredFilters.Keys) {
+        $null = Wait-AdvancedSearchValue $label $restoredFilters[$label]
     }
     Click $savedSearchesButton
     Click 'Remove saved search'
@@ -584,12 +590,10 @@ try {
     }
     Click 'Hide saved searches'
     Set-SearchChoice 'Sort search results' 'Sort by folder'
-    $excludeField = Find-Element $excludeLabel ([System.Windows.Automation.ControlType]::Edit)
-    $excludeField.GetCurrentPattern($value).SetValue('')
-    $maximumSize = Find-Element $maxSizeLabel ([System.Windows.Automation.ControlType]::Edit)
-    $maximumSize.GetCurrentPattern($value).SetValue('')
-    $throughField = Find-Element $throughLabel ([System.Windows.Automation.ControlType]::Edit)
-    $throughField.GetCurrentPattern($value).SetValue('')
+    foreach ($label in $restoredFilters.Keys) {
+        (Wait-AdvancedSearchValue $label $restoredFilters[$label]).SetValue('')
+        $null = Wait-AdvancedSearchValue $label ''
+    }
     (Wait-CheckBox 'Match path' $on).Toggle()
     $null = Wait-CheckBox 'Match path' $off
     $field = Wait-Until 'filename search field restored' {

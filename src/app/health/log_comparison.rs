@@ -1,5 +1,6 @@
 use super::*;
-use crate::app::log_text::Query;
+use crate::app::log_text::{self, Query};
+use anyhow::Context;
 use std::path::PathBuf;
 use w11term::{
     diagnostic_history::Kind,
@@ -8,20 +9,29 @@ use w11term::{
     ssh::health::{
         Target,
         log_snapshot::{
-            Scope,
+            DockerSampleContext, DockerSampleKind, Scope,
+            archive::Side,
             comparison::{
                 Capture, CaptureRequest, CaptureSource, CaptureWatches, Category, Comparison,
-                FirstTiming, Group, JsonRows, Row, Sort, Table,
+                FirstDifference, FirstTiming, Group, JsonRows, RecordedDockerVerdict, Row, Sort,
+                Table,
             },
+        },
+        saved::{
+            docker_usage::{Sort as DockerMetric, format_percent, format_points},
+            history::format_sample_time,
         },
     },
 };
 
 mod assistance;
+mod order;
 mod report;
 mod source_watch;
 
 pub(super) const TITLE: &str = "SSH log comparison";
+const DOCKER_EVENT_TITLE: &str = "Docker event comparison";
+const DOCKER_EVENT_RETENTION: &str = "Shows Docker events still retained by the daemon.";
 const PAGE_SIZE: usize = 20;
 const SWAP: &str = "Swap Before and After logs";
 
@@ -29,20 +39,21 @@ pub enum Action {
     Loaded(Arc<()>, Result<Option<Box<Browser>>, String>),
     Navigate(Arc<()>, Change),
     PageReady(Arc<()>, Arc<()>, Result<PageUpdate, String>),
+    OrderReady(Arc<()>, Arc<()>, Result<Box<FirstDifference>, String>),
     Export(Arc<()>, report::Export),
     SaveArchive {
         visit: Arc<()>,
         include_sources: bool,
     },
     ReviewWithOpenRouter(Arc<()>),
-    InspectEntry(Arc<()>, usize, usize),
+    InspectSource(Arc<()>, EntryTarget, usize),
     OpenSourceWatch(Arc<()>, usize),
     SourceWatchReady(
         Arc<()>,
         Arc<()>,
         Result<Option<group_saved::JournalWatch>, String>,
     ),
-    ReturnToJournals(JournalOrigin),
+    ReturnToSource(Origin),
 }
 
 #[derive(Clone)]
@@ -53,11 +64,13 @@ pub enum Change {
     FilterRegex(bool),
     FilterCase(bool),
     GroupingExpanded(bool),
+    OrderExpanded(bool),
     EditGrouping(String),
     ApplyGrouping,
     ApplyFilter,
     Page(usize),
     Expand(usize, bool),
+    LastOccurrence(usize, bool),
     Swap,
 }
 
@@ -70,27 +83,33 @@ pub(super) enum State {
 enum Source {
     Snapshots([PathBuf; 2]),
     Archive(PathBuf),
-    Journals {
+    Live {
         requests: Box<[CaptureRequest; 2]>,
         watches: Option<CaptureWatches>,
     },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum JournalOrigin {
+pub enum Origin {
     HealthPeaks,
     WatchRounds,
     SingleWatch,
     ServiceRuns,
+    DockerSamples,
+    DockerEventSamples,
+    DockerPeakLogs,
+    DockerPeakEvents,
 }
 
-impl JournalOrigin {
+impl Origin {
     fn back_label(self) -> &'static str {
         match self {
             Self::HealthPeaks => "Back to history comparison",
             Self::WatchRounds => "Back to watch host history",
             Self::SingleWatch => "Back to watch round",
             Self::ServiceRuns => "Back to service runs",
+            Self::DockerSamples | Self::DockerEventSamples => "Back to trend comparison",
+            Self::DockerPeakLogs | Self::DockerPeakEvents => "Back to regression verdict",
         }
     }
 
@@ -101,6 +120,10 @@ impl JournalOrigin {
                 "Capturing journals around the selected watch rounds…"
             }
             Self::ServiceRuns => "Capturing the selected service run journals…",
+            Self::DockerSamples => "Capturing logs around the selected Docker samples…",
+            Self::DockerEventSamples => "Capturing Docker events around the selected samples…",
+            Self::DockerPeakLogs => "Capturing logs around the observed Docker peaks…",
+            Self::DockerPeakEvents => "Capturing Docker events around the observed peaks…",
         }
     }
 }
@@ -108,7 +131,7 @@ impl JournalOrigin {
 pub(super) struct Pending {
     ticket: Arc<()>,
     cancel: TransferCancel,
-    _journal_cancel: Option<[oneshot::Sender<()>; 2]>,
+    _capture_cancel: Option<[oneshot::Sender<()>; 2]>,
 }
 
 impl Pending {
@@ -116,7 +139,7 @@ impl Pending {
         Self {
             ticket: Arc::new(()),
             cancel: TransferCancel::default(),
-            _journal_cancel: None,
+            _capture_cancel: None,
         }
     }
 }
@@ -138,19 +161,31 @@ impl State {
     pub(super) fn view(
         &self,
         export_idle: bool,
-        origin: Option<JournalOrigin>,
+        origin: Option<Origin>,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
+        let docker_events = matches!(
+            origin,
+            Some(Origin::DockerEventSamples | Origin::DockerPeakEvents)
+        ) || matches!(self, Self::Ready(browser) if is_docker_event_comparison(&browser.model));
+        let (title, close, swap) = if docker_events {
+            (
+                DOCKER_EVENT_TITLE,
+                "Close Docker event comparison",
+                "Swap Before and After events",
+            )
+        } else {
+            (TITLE, "Close SSH log comparison", SWAP)
+        };
         let back = origin.map(|origin| {
             (
                 origin.back_label(),
-                ctx.callback(move |_| message(Action::ReturnToJournals(origin))),
+                ctx.callback(move |_| message(Action::ReturnToSource(origin))),
             )
         });
         let (body, action) = match self {
             Self::Loading(_) => (
-                caption(origin.map_or("Comparing SSH log snapshots…", JournalOrigin::loading))
-                    .into(),
+                caption(origin.map_or("Comparing SSH log snapshots…", Origin::loading)).into(),
                 None,
             ),
             Self::Failed(error) => (caption(&safe_text(error)).into(), None),
@@ -161,7 +196,7 @@ impl State {
                         .orientation(Orientation::Horizontal)
                         .children((
                             saved::comparison_button(
-                                SWAP,
+                                swap,
                                 "\u{e8ab}",
                                 browser.pending.is_none(),
                                 browser.callback(Change::Swap, ctx),
@@ -193,8 +228,8 @@ impl State {
                 Border::new()
                     .margin(10.0)
                     .content(diagnostics::header_with_action(
-                        TITLE,
-                        "Close SSH log comparison",
+                        title,
+                        close,
                         ctx.callback(|_| Message::Health(super::Action::Close)),
                         action,
                         back,
@@ -260,20 +295,69 @@ impl Page {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Expanded {
+    index: usize,
+    last: bool,
+}
+
+impl Expanded {
+    fn lines(self, row: &Row) -> [usize; 2] {
+        if self.last {
+            row.occurrences.last
+        } else {
+            row.occurrences.first
+        }
+    }
+}
+
+pub enum EntryTarget {
+    Complete,
+    Occurrence(Expanded),
+    Order(Arc<()>, OrderPoint),
+}
+
+#[derive(Clone, Copy)]
+pub enum OrderPoint {
+    Difference,
+    Start(usize),
+    End(usize),
+}
+
 pub struct Browser {
+    pub(super) view_id: u64,
     visit: Arc<()>,
     model: Arc<Comparison>,
     page: Page,
     draft: Query,
     grouping_open: bool,
     grouping_draft: String,
-    expanded: Option<usize>,
+    expanded: Option<Expanded>,
+    order: Option<order::Check>,
     pending: Option<Pending>,
     error: Option<String>,
 }
 
 impl Browser {
+    pub(super) fn open_archived_entry(
+        path: PathBuf,
+        side: Side,
+        cancel: &TransferCancel,
+    ) -> anyhow::Result<(Box<Self>, inventory::saved_log::Entry)> {
+        let visit = Arc::new(());
+        let browser = Self::open(visit.clone(), Source::Archive(path), cancel)?;
+        let index = match side {
+            Side::Before => 0,
+            Side::After => 1,
+        };
+        let entry = browser
+            .entry(&visit, EntryTarget::Complete, index)
+            .context("Missing the selected SSH log in the comparison")?;
+        Ok((browser, entry))
+    }
+
     pub(super) fn renew_visit(&mut self) {
+        self.view_id = log_text::next_view_id();
         self.visit = Arc::new(());
     }
 
@@ -281,8 +365,8 @@ impl Browser {
         let model = Arc::new(match source {
             Source::Snapshots(paths) => Comparison::open(paths, cancel)?,
             Source::Archive(path) => Comparison::open_archive(path, cancel)?,
-            Source::Journals { requests, watches } => {
-                Comparison::capture_journals_with_watches(*requests, watches, cancel)?
+            Source::Live { requests, watches } => {
+                Comparison::capture_live_with_watches(*requests, watches, cancel)?
             }
         });
         let category = Category::ALL
@@ -307,6 +391,7 @@ impl Browser {
         let page = Page::load(selection, &model, None, 0, cancel)?;
         let grouping_draft = model.grouping.clone().unwrap_or_default();
         Ok(Box::new(Self {
+            view_id: log_text::next_view_id(),
             visit,
             model,
             page,
@@ -314,6 +399,7 @@ impl Browser {
             grouping_open: false,
             grouping_draft,
             expanded: None,
+            order: None,
             pending: None,
             error: None,
         }))
@@ -364,6 +450,7 @@ impl Browser {
                     .children((
                         TextBox::new()
                             .automation_name("Grouping regex")
+                            .automation_id(crate::input::LOG_COMPARISON_GROUPING_TAG)
                             .placeholder_text("Regex to mask")
                             .is_enabled(idle)
                             .text(&self.grouping_draft)
@@ -414,7 +501,7 @@ impl Browser {
                 .children((
                     TextBox::new()
                         .automation_name("Filter log messages")
-                        .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
+                        .automation_id(crate::input::LOG_COMPARISON_FILTER_TAG)
                         .placeholder_text("Filter messages")
                         .is_enabled(idle)
                         .text(&self.draft.text)
@@ -482,7 +569,9 @@ impl Browser {
         let category_visit = self.visit.clone();
         let sort_visit = self.visit.clone();
         let groups = Group::choices(self.model.timing_table().is_some());
-        let card = |side, index: usize| {
+        let verdict = self.model.docker_peak_verdict();
+        let [before_role, after_role] = reversed_verdict_roles(verdict.as_ref(), before);
+        let card = |side, index: usize, original_role| {
             let capture = &self.model.captures[index];
             let action = if source_watch_available && capture.header.watch_round.is_some() {
                 source_watch::button(
@@ -496,11 +585,41 @@ impl Browser {
             } else {
                 View::empty()
             };
-            capture_card(side, capture, action)
+            let visit = self.visit.clone();
+            let label = format!("Open complete {side} log");
+            let open = title_tools::button(&label)
+                .is_enabled(idle)
+                .on_click(ctx.callback(move |_| {
+                    message(Action::InspectSource(
+                        visit.clone(),
+                        EntryTarget::Complete,
+                        index,
+                    ))
+                }))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e8a5}")
+                        .tooltip_with(title_tools::below(&label)),
+                );
+            capture_card(side, capture, original_role, open, action)
         };
         let mut rows = vec![
-            KeyedView::new("before", card("Before", before)),
-            KeyedView::new("after", card("After", after)),
+            KeyedView::new(
+                "docker-verdict",
+                verdict.as_ref().map_or_else(View::empty, |verdict| {
+                    caption(&docker_verdict_caption(verdict)).into()
+                }),
+            ),
+            KeyedView::new("before", card("Before", before, before_role)),
+            KeyedView::new("after", card("After", after, after_role)),
+            KeyedView::new(
+                "event-retention",
+                if is_docker_event_comparison(&self.model) {
+                    caption(DOCKER_EVENT_RETENTION).into()
+                } else {
+                    View::empty()
+                },
+            ),
             KeyedView::new(
                 "totals",
                 caption(&format!(
@@ -572,6 +691,7 @@ impl Browser {
             ),
             KeyedView::new("filter", self.filter_controls(idle, ctx)),
             KeyedView::new("grouping", self.grouping_controls(idle, ctx)),
+            KeyedView::new("log-order", self.order_view(ctx)),
         ];
         if let Some(path) = self.model.archive_path() {
             rows.insert(
@@ -588,7 +708,7 @@ impl Browser {
                 )),
             ));
         }
-        if !idle {
+        if !idle && !matches!(self.order, Some(order::Check::Loading)) {
             rows.push(KeyedView::new("busy", caption("Reading log comparison…")));
         }
         if let Some(error) = &self.error {
@@ -674,7 +794,7 @@ impl Browser {
         } else {
             counts
         };
-        let open = self.expanded == Some(index);
+        let expanded = self.expanded.filter(|entry| entry.index == index);
         let visit = self.visit.clone();
         let in_timing_view = self.page.selection.group == Group::Timing;
         let timing = row
@@ -683,13 +803,32 @@ impl Browser {
             .map(timing_caption);
         let timing_view = |show: bool| {
             if show && let Some(text) = &timing {
+                if expanded.is_some_and(|entry| entry.last) {
+                    return caption(&format!("First entry · {text}")).into();
+                }
                 return caption(text).into();
             }
             View::empty()
         };
-        let details = if open {
-            let [before_line, after_line] =
-                [row.occurrences.first[before], row.occurrences.first[after]];
+        let details = if let Some(target) = expanded {
+            let lines = target.lines(row);
+            let which = if target.last { "Last" } else { "First" };
+            let occurrence = if a > 1 || b > 1 {
+                let visit = self.visit.clone();
+                CheckBox::new()
+                    .min_width(0.0)
+                    .is_enabled(self.pending.is_none())
+                    .is_checked(target.last)
+                    .on_is_checked_changed(ctx.callback(move |last| {
+                        message(Action::Navigate(
+                            visit.clone(),
+                            Change::LastOccurrence(index, last),
+                        ))
+                    }))
+                    .content("Last occurrence")
+            } else {
+                View::empty()
+            };
             let line = |number: usize| {
                 if number == 0 {
                     "—".into()
@@ -698,7 +837,7 @@ impl Browser {
                 }
             };
             let entry = |side, label, name| -> View {
-                if row.occurrences.first[side] == 0 {
+                if lines[side] == 0 {
                     return View::empty();
                 }
                 let visit = self.visit.clone();
@@ -707,18 +846,23 @@ impl Browser {
                     .automation_name(name)
                     .is_enabled(self.pending.is_none())
                     .on_click(ctx.callback(move |_| {
-                        message(Action::InspectEntry(visit.clone(), index, side))
+                        message(Action::InspectSource(
+                            visit.clone(),
+                            EntryTarget::Occurrence(target),
+                            side,
+                        ))
                     }))
                     .content(label)
             };
             StackPanel::new().spacing(4.0).children((
                 caption(&format!(
-                    "First entry · Before line {} · After line {}",
-                    line(before_line),
-                    line(after_line)
+                    "{which} entry · Before line {} · After line {}",
+                    line(lines[before]),
+                    line(lines[after])
                 )),
                 caption(&message_text).is_text_selection_enabled(true),
                 timing_view(!in_timing_view),
+                occurrence,
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .spacing(4.0)
@@ -733,7 +877,7 @@ impl Browser {
         Expander::new()
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .automation_name(&trimmed)
-            .is_expanded(open)
+            .is_expanded(expanded.is_some())
             .on_is_expanded_changed(ctx.callback(move |open| {
                 message(Action::Navigate(visit.clone(), Change::Expand(index, open)))
             }))
@@ -753,27 +897,48 @@ impl Browser {
     fn entry(
         &self,
         visit: &Arc<()>,
-        index: usize,
+        target: EntryTarget,
         side: usize,
     ) -> Option<inventory::saved_log::Entry> {
-        if !Arc::ptr_eq(&self.visit, visit)
-            || self.pending.is_some()
-            || self.expanded != Some(index)
-        {
+        if !Arc::ptr_eq(&self.visit, visit) || self.pending.is_some() {
             return None;
         }
         let capture = self.model.captures.get(side)?;
-        let row = self.page.rows.get(index.checked_sub(self.page.first)?)?;
-        let number = row.occurrences.first[side];
-        if number == 0 {
-            return None;
-        }
-        Some(inventory::saved_log::Entry {
+        let mut entry = inventory::saved_log::Entry {
+            archive: self
+                .model
+                .archive_path()
+                .map(|path| (path.to_owned(), [Side::Before, Side::After][side])),
             path: capture.path.clone(),
             source: capture.file.clone(),
             header: capture.header.clone(),
-            number,
-        })
+            number: None,
+            occurrence: None,
+        };
+        if let EntryTarget::Order(ticket, point) = target {
+            entry.number = Some(self.order_line(&ticket, point, side)?);
+        } else if let EntryTarget::Occurrence(target) = target {
+            if self.expanded != Some(target) {
+                return None;
+            }
+            let row = self
+                .page
+                .rows
+                .get(target.index.checked_sub(self.page.first)?)?;
+            let number = target.lines(row)[side];
+            if number == 0 {
+                return None;
+            }
+            entry.number = Some(number);
+            entry.occurrence = inventory::saved_log::Position::new(
+                row,
+                side,
+                capture.header.dropped,
+                self.model.grouping.as_deref(),
+                target.last,
+            );
+        }
+        Some(entry)
     }
 
     fn navigate(&mut self, change: Change, ctx: &ComponentContext<TerminalApp>) {
@@ -782,17 +947,34 @@ impl Browser {
             Change::FilterRegex(value) => self.draft.regex = value,
             Change::FilterCase(value) => self.draft.match_case = value,
             Change::EditGrouping(text) => self.grouping_draft = text,
+            Change::OrderExpanded(open) => return self.toggle_order(open, ctx),
             Change::GroupingExpanded(open) => {
                 self.grouping_open = open;
                 return;
             }
             Change::Expand(index, true) => {
-                self.expanded = Some(index);
+                if self.expanded.is_none_or(|entry| entry.index != index) {
+                    let last = self.page.selection.sort == Sort::Last
+                        && index
+                            .checked_sub(self.page.first)
+                            .and_then(|offset| self.page.rows.get(offset))
+                            .is_some_and(|row| row.occurrences.count.iter().any(|&n| n > 1));
+                    self.expanded = Some(Expanded { index, last });
+                }
                 return;
             }
             Change::Expand(index, false) => {
-                if self.expanded == Some(index) {
+                if self.expanded.is_some_and(|entry| entry.index == index) {
                     self.expanded = None;
+                }
+                return;
+            }
+            Change::LastOccurrence(index, last) => {
+                if self.pending.is_none()
+                    && let Some(entry) = &mut self.expanded
+                    && entry.index == index
+                {
+                    entry.last = last;
                 }
                 return;
             }
@@ -846,7 +1028,7 @@ impl Browser {
             }
             Change::Swap => {
                 selection.swapped = !selection.swapped;
-                selection.group == selection.group.swapped()
+                selection.sort != Sort::Last && selection.group == selection.group.swapped()
             }
             _ => return,
         };
@@ -893,7 +1075,77 @@ fn timing_caption(timing: FirstTiming) -> String {
     )
 }
 
-fn capture_card(side: &str, capture: &Capture, watch_action: View) -> View {
+fn is_docker_event_comparison(model: &Comparison) -> bool {
+    model
+        .captures
+        .iter()
+        .all(|capture| capture.header.is_docker_events())
+}
+
+fn docker_metric_label(metric: DockerMetric) -> &'static str {
+    match metric {
+        DockerMetric::Cpu => "CPU",
+        DockerMetric::Memory => "Memory used",
+        DockerMetric::MemoryLimit => "Memory limit usage",
+    }
+}
+
+fn docker_sample_caption(sample: &DockerSampleContext) -> String {
+    let metric = docker_metric_label(sample.metric);
+    let reading = match (sample.metric, sample.value) {
+        (_, None) => "unavailable".into(),
+        (DockerMetric::Memory, Some(value)) => format!("{value} B"),
+        (_, Some(value)) => format_percent(value),
+    };
+    let description = match sample.kind {
+        DockerSampleKind::Trend => metric.to_owned(),
+        DockerSampleKind::ObservedPeak => format!("Observed {metric} peak"),
+    };
+    format!(
+        "{description} {reading} · +{} s · {}",
+        sample.offset_seconds,
+        format_sample_time(sample.sampled_at.fixed_offset())
+    )
+}
+
+fn docker_verdict_caption(recorded: &RecordedDockerVerdict<'_>) -> String {
+    let verdict = recorded.verdict;
+    let amount = |value| match recorded.metric {
+        DockerMetric::Memory => format!("{value} B"),
+        _ => format_points(value),
+    };
+    let mut summary = format!(
+        "Recorded {} verdict · {} · Limit {} · Observed increase {}",
+        docker_metric_label(recorded.metric),
+        verdict.outcome.label(),
+        amount(verdict.maximum),
+        amount(verdict.observed_increase),
+    );
+    if let Some(reason) = verdict.reason {
+        summary.push_str(" · ");
+        summary.push_str(reason.label());
+    }
+    summary
+}
+
+fn reversed_verdict_roles(
+    verdict: Option<&RecordedDockerVerdict<'_>>,
+    displayed_before: usize,
+) -> [Option<&'static str>; 2] {
+    if verdict.is_some_and(|verdict| verdict.original_before != displayed_before) {
+        [Some("After"), Some("Before")]
+    } else {
+        [None, None]
+    }
+}
+
+fn capture_card(
+    side: &str,
+    capture: &Capture,
+    original_role: Option<&str>,
+    open: View,
+    watch_action: View,
+) -> View {
     let header = &capture.header;
     let scope = match header.scope {
         Scope::Recent => caption("Recent entries"),
@@ -909,12 +1161,36 @@ fn capture_card(side: &str, capture: &Capture, watch_action: View) -> View {
         coverage.push_str(&format!(" · {} earlier lines dropped", header.dropped));
     }
     if header.shortened {
-        coverage.push_str(" · Some live lines were shortened");
+        coverage.push_str(" · ");
+        coverage.push_str(header.shortened_label());
     }
     StackPanel::new().spacing(3.0).children((
-        caption(&format!("{side} · {}", safe_text(&capture.name()))),
+        Grid::new()
+            .columns([GridLength::Auto, GridLength::Star(1.0)])
+            .column_spacing(6.0)
+            .children((
+                open,
+                caption(&format!("{side} · {}", safe_text(&capture.name())))
+                    .grid_column(1)
+                    .vertical_alignment(VerticalAlignment::Center),
+            )),
+        original_role.map_or_else(View::empty, |role| {
+            caption(&format!("Original verdict side · {role}")).into()
+        }),
         caption(&format!("SSH {}", safe_text(&header.endpoint))),
         caption(&safe_text(&header.source)),
+        header
+            .docker_sample
+            .as_ref()
+            .map_or_else(View::empty, |sample| {
+                StackPanel::new().spacing(3.0).children((
+                    caption(&format!(
+                        "Recording · {}",
+                        safe_text(&sample.recording_name)
+                    )),
+                    caption(&docker_sample_caption(sample)),
+                ))
+            }),
         header
             .watch_round
             .as_ref()
@@ -941,6 +1217,29 @@ fn capture_card(side: &str, capture: &Capture, watch_action: View) -> View {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn submit_log_comparison(
+        &mut self,
+        id: u64,
+        grouping: bool,
+        ctx: &ComponentContext<Self>,
+    ) {
+        if self.health.open
+            && let Some(saved::ViewState::LogComparison(State::Ready(browser))) =
+                &mut self.health.saved
+            && browser.view_id == id
+            && (!grouping || browser.grouping_open)
+        {
+            browser.navigate(
+                if grouping {
+                    Change::ApplyGrouping
+                } else {
+                    Change::ApplyFilter
+                },
+                ctx,
+            );
+        }
+    }
+
     pub(in crate::app) fn compare_saved_health_logs(
         &mut self,
         paths: [PathBuf; 2],
@@ -973,27 +1272,27 @@ impl TerminalApp {
         true
     }
 
-    pub(super) fn compare_saved_health_journals(
+    pub(super) fn compare_logs_from_saved_view(
         &mut self,
-        origin: JournalOrigin,
+        origin: Origin,
         targets: anyhow::Result<[Target; 2]>,
         sources: [CaptureSource; 2],
         watches: Option<CaptureWatches>,
         ctx: &ComponentContext<Self>,
     ) {
         self.health.log_inspection = self.health.saved.take();
-        self.compare_health_journals(origin, targets, sources, watches, ctx);
+        self.compare_health_logs(origin, targets, sources, watches, ctx);
     }
 
-    pub(super) fn compare_health_journals(
+    pub(super) fn compare_health_logs(
         &mut self,
-        origin: JournalOrigin,
+        origin: Origin,
         targets: anyhow::Result<[Target; 2]>,
         sources: [CaptureSource; 2],
         watches: Option<CaptureWatches>,
         ctx: &ComponentContext<Self>,
     ) {
-        self.health.journal_comparison = Some(origin);
+        self.health.log_comparison_origin = Some(origin);
         let [before_target, after_target] = match targets {
             Ok(targets) => targets,
             Err(error) => {
@@ -1006,7 +1305,7 @@ impl TerminalApp {
         let [(before, before_canceled), (after, after_canceled)] =
             [oneshot::channel(), oneshot::channel()];
         let mut pending = Pending::new();
-        pending._journal_cancel = Some([before, after]);
+        pending._capture_cancel = Some([before, after]);
         let [before_source, after_source] = sources;
         let requests = [
             CaptureRequest {
@@ -1021,7 +1320,7 @@ impl TerminalApp {
             },
         ];
         self.load_health_log_comparison(
-            Source::Journals {
+            Source::Live {
                 requests: Box::new(requests),
                 watches,
             },
@@ -1072,7 +1371,7 @@ impl TerminalApp {
                     return;
                 }
                 let state = match result {
-                    Ok(Some(browser)) if self.health.journal_comparison.is_some() => {
+                    Ok(Some(browser)) if self.health.log_comparison_origin.is_some() => {
                         State::Ready(browser)
                     }
                     Ok(Some(browser)) => {
@@ -1112,6 +1411,14 @@ impl TerminalApp {
                     browser.navigate(change, ctx);
                 }
             }
+            Action::OrderReady(visit, ticket, result) => {
+                if let Some(saved::ViewState::LogComparison(State::Ready(browser))) =
+                    &mut self.health.saved
+                    && Arc::ptr_eq(&browser.visit, &visit)
+                {
+                    browser.finish_order(ticket, result);
+                }
+            }
             Action::PageReady(visit, ticket, result) => {
                 if let Some(saved::ViewState::LogComparison(State::Ready(browser))) =
                     &mut self.health.saved
@@ -1124,6 +1431,12 @@ impl TerminalApp {
                     browser.pending = None;
                     match result {
                         Ok(PageUpdate { model, page }) => {
+                            if model.grouping != browser.model.grouping
+                                || page.selection.filter != browser.page.selection.filter
+                                || page.selection.swapped != browser.page.selection.swapped
+                            {
+                                browser.order = None;
+                            }
                             browser.model = model;
                             browser.page = page;
                             browser.expanded = None;
@@ -1147,7 +1460,7 @@ impl TerminalApp {
                     self.review_log_comparison_with_openrouter(browser.review_evidence(), ctx);
                 }
             }
-            Action::InspectEntry(visit, row, side) => {
+            Action::InspectSource(visit, row, side) => {
                 let Some(saved::ViewState::LogComparison(State::Ready(browser))) =
                     &self.health.saved
                 else {
@@ -1164,18 +1477,22 @@ impl TerminalApp {
             Action::SourceWatchReady(visit, ticket, result) => {
                 self.finish_log_source_watch(&visit, &ticket, result, ctx);
             }
-            Action::ReturnToJournals(origin) => {
-                if self.health.journal_comparison == Some(origin)
+            Action::ReturnToSource(origin) => {
+                if self.health.log_comparison_origin == Some(origin)
                     && matches!(&self.health.saved, Some(saved::ViewState::LogComparison(_)))
                 {
-                    self.health.journal_comparison = None;
+                    self.health.log_comparison_origin = None;
                     match origin {
-                        JournalOrigin::HealthPeaks
-                        | JournalOrigin::WatchRounds
-                        | JournalOrigin::SingleWatch => {
+                        Origin::HealthPeaks
+                        | Origin::WatchRounds
+                        | Origin::SingleWatch
+                        | Origin::DockerSamples
+                        | Origin::DockerEventSamples
+                        | Origin::DockerPeakLogs
+                        | Origin::DockerPeakEvents => {
                             self.return_from_saved_health_logs();
                         }
-                        JournalOrigin::ServiceRuns => self.health.saved = None,
+                        Origin::ServiceRuns => self.health.saved = None,
                     }
                 }
             }

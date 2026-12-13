@@ -12,7 +12,7 @@ $diskTrace = Join-Path $fixture 'disk-trace'
 $diskRelease = Join-Path $fixture 'disk-release'
 $tick = [char]9
 
-function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced) {
+function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced, [switch]$PartialDisk) {
     $sampleTime = if ($Cooled) { '86471.60' } elseif ($Second) { '86466.35' } else { '86461.10' }
     $totalUser = if ($Second -or $Cooled) { 1200 } else { 1000 }
     $totalIdle = if ($Cooled) { 3800 } elseif ($Second) { 3000 } else { 2400 }
@@ -36,6 +36,10 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced) {
         "mount${tick}23${tick}/archive-bind${tick}xfs${tick}259:0", "mount${tick}42${tick}/net${tick}nfs4${tick}0:50",
         "space${tick}10000000000${tick}2100000000${tick}7900000000${tick}/"
     )
+    if ($PartialDisk) {
+        $lines = @($lines | Where-Object { !($_.StartsWith("mount${tick}22${tick}")) })
+        $lines += @("mount-end${tick}partial", "space-end${tick}timed-out")
+    }
     if (($Second -or $Cooled) -and !$Replaced) {
         $cpuPressure = if ($Cooled) { '1.25' } else { '15.25' }
         $lines += @(
@@ -90,20 +94,42 @@ function Write-Snapshot([switch]$Second, [switch]$Cooled, [switch]$Replaced) {
 
 function Click-Health([string]$Name) {
     $scroll = @{ scroll = $null }
-    Invoke-Button (Wait-Until "enabled '$Name'" {
+    $null = Wait-Until "invoke enabled Health button '$Name'" {
         $element = Find-Element $Name $button
         if (!$element -or !$element.Current.IsEnabled) { return }
-        if ($element.Current.IsOffscreen) { Move-NativeControlIntoView $element $scroll }
-        else { $element }
-    })
+        if ($element.Current.IsOffscreen) {
+            Move-NativeControlIntoView $element $scroll
+            return
+        }
+        # A background sample can disable Refresh between IsEnabled and Invoke.
+        # Retry only an explicit rejection. Never repeat a successful click.
+        try {
+            Invoke-Button $element
+            return $true
+        } catch {
+            if ($_.Exception.GetBaseException() -isnot [System.Windows.Automation.ElementNotEnabledException]) {
+                throw
+            }
+        }
+    }
+}
+
+function Get-HealthChannels([string]$EventName) {
+    # Rust can append the event name, channel digits and newline in separate writes.
+    # Never select a channel from a prefix such as "process-probe 1" for channel 12.
+    $events = [string](Get-Content -LiteralPath $trace -Raw)
+    $pattern = '(?m)^' + [regex]::Escape($EventName) + ' ([0-9]+)\r?\n'
+    foreach ($record in [regex]::Matches($events, $pattern)) {
+        $record.Groups[1].Value
+    }
 }
 
 function Get-Probes {
-    @(Get-Content -LiteralPath $trace | Where-Object { $_ -match '^probe ' })
+    Get-HealthChannels 'probe'
 }
 
 function Get-ProcessProbes {
-    @(Get-Content -LiteralPath $trace | Where-Object { $_ -match '^process-probe ' })
+    Get-HealthChannels 'process-probe'
 }
 
 function Assert-LiveShell([int]$Pane, [string]$Marker) {
@@ -147,7 +173,11 @@ try {
         Get-Probes | Select-Object -First 1
     }
     $shell = @(Get-Content -LiteralPath (Join-Path $fixture 'pty-trace'))[0]
-    if ($first -eq "probe $shell") { throw 'Health reused the shell channel' }
+    if ($first -eq $shell) { throw 'Health reused the shell channel' }
+    $null = Wait-Until 'Refresh is disabled while the first sample is held' {
+        $refresh = Find-Element 'Refresh SSH Health' $button
+        $refresh -and !$refresh.Current.IsEnabled
+    }
     Assert-LiveShell $remote 'shell-live-before-health/'
     if (Find-Element 'CPU') { throw 'The fixture has not replied to the Health probe' }
 
@@ -334,6 +364,25 @@ try {
         $media = Find-Element 'Scan directory media' $button -Visible
         $logs -and $media -and $logs.Current.BoundingRectangle.Top -lt $media.Current.BoundingRectangle.Top
     }
+    Write-Snapshot -Cooled -PartialDisk
+    Click-Health 'Refresh SSH Health'
+    $null = Wait-Until 'the incomplete disk sample keeps the current directory scan' {
+        (Find-Element 'Mount inventory is partial.') -and
+            (Find-Element 'Filesystem capacity sampling timed out.') -and
+            (Find-Element 'Scan directory logs' $button)
+    }
+    $partial = (Control @('ssh-health-snapshot','--pane',"$remote")).snapshot
+    $diskRoot = $partial.mounts | Where-Object path -eq '/'
+    if ($partial.mount_coverage -ne 'partial' -or $partial.capacity_coverage -ne 'timed_out' -or
+        $diskRoot.space.available_bytes -ne 7900000000 -or $partial.memory.available_bytes -ne 5368709120 -or
+        @($partial.cpu.logical_cpus).Count -ne 8) {
+        throw 'The snapshot reply lost disk coverage or valid disk, CPU, or memory readings'
+    }
+    Write-Snapshot -Cooled
+    Click-Health 'Refresh SSH Health'
+    $null = Wait-Until 'complete disk coverage returns without leaving the scan' {
+        (Find-Element 'Scan directory logs' $button) -and !(Find-Element 'Mount inventory is partial.')
+    }
     Click-Health 'Scan directory logs'
     $null = Wait-Until 'a partial child scan still shows finished directories' {
         (Find-Element 'Partial disk scan') -and (Find-Element 'Scan directory old' $button)
@@ -353,7 +402,7 @@ try {
     $scanChannel = $scan.Split(' ')[1]
     Click-Health 'Stop disk scan'
     $null = Wait-Until 'Stop closes only the disk scan channel' {
-        (Find-Element 'Disk scan stopped') -and ((Get-Content -LiteralPath $trace) -contains "close $scanChannel")
+        (Find-Element 'Disk scan stopped') -and ((Get-HealthChannels 'close') -contains $scanChannel)
     }
     Click-Health 'Mounts'
     $null = Wait-Until 'the scoped mount list returns without starting a scan' {
@@ -394,20 +443,21 @@ try {
     [IO.File]::WriteAllText($mode, 'hold')
     $beforeClose = @(Get-ProcessProbes).Count
     Set-NativeExpansion 'Memory' $true
-    $started = Wait-Until 'a later Health process scan is held' {
+    $channel = Wait-Until 'a later Health process scan is held' {
         $probes = @(Get-ProcessProbes)
         if ($probes.Count -gt $beforeClose) { $probes[-1] }
     }
-    $channel = $started.Substring('process-probe '.Length)
     $null = Control @('focus-pane','--pane',"$local")
     Wait-Focus $local
-    $null = Wait-Until 'leaving the SSH pane retires its readings and closes the tool channel' {
+    $null = Wait-Until "leaving the SSH pane closes Health channel $channel" {
+        (Get-HealthChannels 'close') -contains $channel
+    }
+    $null = Wait-Until 'leaving the SSH pane retires its readings' {
         (Find-Element 'Select a connected Linux SSH pane') -and
             !(Find-Element 'Disk I/O') -and
             !(Find-Element '5.0 GiB available of 8.0 GiB') -and
             !(Find-Element "Total CPU history${dot}Peak 25%" -Visible) -and
-            !(Find-Element "RAM used history${dot}Peak 75%") -and
-            ((Get-Content -LiteralPath $trace) -contains "close $channel")
+            !(Find-Element "RAM used history${dot}Peak 75%")
     }
     Click-Health 'Close SSH Health'
     Run-Palette 'SSH Health'
@@ -421,6 +471,8 @@ try {
     Assert-LiveShell $remote 'shell-live-after-health/'
     Start-Sleep -Milliseconds 5500
     if (@(Get-Probes).Count -ne $count) { throw 'Health kept sampling after closing the sidebar' }
+} catch {
+    throw "$_ at $($_.ScriptStackTrace)"
 } finally {
     Close-FixtureApp $app
 }

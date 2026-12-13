@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'tab-address.txt'
 $tab = [System.Windows.Automation.ControlType]::TabItem
 $menu = [System.Windows.Automation.ControlType]::MenuItem
 $edit = [System.Windows.Automation.ControlType]::Edit
@@ -18,8 +19,10 @@ foreach ($label in 'Left shell','Keep shell','Right shell','Pinned shell') {
 
 . (Join-Path $PSScriptRoot 'support/tab-context.ps1')
 
+# Debug builds use the console subsystem. Hide the startup console so its
+# Windows Terminal window cannot cover the independently activated WinUI tabs.
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile',
-    'palette-ssh', '--cols', '115', '--rows', '26') -WindowStyle Normal -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+    'palette-ssh', '--cols', '115', '--rows', '26') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
@@ -41,11 +44,17 @@ try {
     Wait-Focus $ssh
     Invoke-Button (Open-Context $renamed 'Pin tab')
     $pinned = "Pinned: $renamed"
-    $null = Wait-Until 'the background tab is pinned' { Find-Element $pinned $tab -Visible }
+    $null = Wait-Until 'the pinned tab moved ahead of SSH' {
+        $first = Find-Element $pinned $tab -Visible
+        $next = Find-Element 'palette-ssh' $tab -Visible
+        $first -and $next -and $first.Current.BoundingRectangle.Left -lt $next.Current.BoundingRectangle.Left
+    }
     Wait-Focus $ssh
     $close = Open-Context $pinned 'Close tab'
+    $unpin = Wait-Until 'the clicked menu belongs to the pinned tab' { Find-Element 'Unpin tab' $menu -Visible }
     if ($close.Current.IsEnabled) { throw 'Pinned tab could be closed' }
-    Invoke-Button (Wait-Until 'Unpin tab' { Find-Element 'Unpin tab' $menu -Visible })
+    if (Find-Element 'Copy SSH address' $menu -Visible) { throw 'Local PowerShell offered an SSH address' }
+    Invoke-Button $unpin
     $null = Wait-Until 'the background tab was unpinned' { Find-Element $renamed $tab -Visible }
     Wait-Focus $ssh
     $colors = Open-Context $renamed 'Tab color'
@@ -54,9 +63,44 @@ try {
     $colored = "$renamed (Blue tab)"
     $null = Wait-Until 'the background tab changed color' { Find-Element $colored $tab -Visible }
     Wait-Focus $ssh
+    $null = Control @('focus-pane','--pane',"$shell")
+    Wait-Focus $shell
+    $peer = $config.profiles.'palette-ssh'
+    $address = "$($peer.user)@$($peer.host):$($peer.port)"
+    $copyAddress = Open-Context 'palette-ssh' 'Copy SSH address'
+    if (Find-Element 'Copy current directory' $menu -Visible) { throw 'Missing folder was offered' }
+    Invoke-Button $copyAddress
+    $null = Wait-Until 'background SSH tab copied its own address' { (Read-ClipboardFixture) -ceq $address }
+    Wait-Focus $shell
+    Report-TabFolder $ssh 'file://127.0.0.1/srv/Build%20Logs' 'folder-ready'
+    $null = Wait-Until 'SSH tab shows the decoded path' {
+        (Find-Element 'palette-ssh' $tab -Visible).Current.HelpText -like '*/srv/Build Logs*'
+    }
+    Invoke-Button (Open-Context 'palette-ssh' 'Copy current directory')
+    $null = Wait-Until 'background SSH tab copied its own folder' { (Read-ClipboardFixture) -ceq '/srv/Build Logs' }
+    Wait-Focus $shell
+    Report-TabFolder $ssh 'file://foreign.invalid/srv/no' 'foreign-ready'
+    $null = Wait-Until 'the foreign report clears the old preview' {
+        (Find-Element 'palette-ssh' $tab -Visible).Current.HelpText -ceq $address
+    }
+    $copyAddress = Open-Context 'palette-ssh' 'Copy SSH address'
+    if (Find-Element 'Copy current directory' $menu -Visible) { throw 'Foreign folder was offered' }
+    Invoke-Button $copyAddress
+    $null = Wait-Until 'address still works after a foreign report' { (Read-ClipboardFixture) -ceq $address }
+    $null = Control @('focus-pane','--pane',"$ssh")
+    Wait-Focus $ssh
     foreach ($ch in 'still-in-ssh'.ToCharArray()) { Post-Key 0x102 ([uint32]$ch) }
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','12','still-in-ssh')
 
+    $command = "[Console]::Write([string][char]27 + ']7;file:///C:/Project%20Root' + [char]7); 'local-' + 'ready'" + [char]13
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($command))
+    $null = Control @('send-text','--pane',"$shell",'--no-paste','--base64',$encoded)
+    $null = Control @('wait-for-text','--pane',"$shell",'--timeout','15','local-ready')
+    Invoke-Button (Open-Context $colored 'Copy current directory')
+    $null = Wait-Until 'renamed PowerShell tab copied a native Windows path' {
+        (Read-ClipboardFixture) -ceq 'C:\Project Root'
+    }
+    Wait-Focus $ssh
     Invoke-Button (Open-Context $colored 'Duplicate tab layout')
     $copy = Wait-Until 'a new local session from the clicked tab is active' {
         $session = (Control @('list')).sessions | Where-Object {
@@ -69,6 +113,23 @@ try {
     $sshHeader = Wait-Until 'SSH tab header' { Find-Element 'palette-ssh' $tab -Visible }
     $sshHeader.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-Focus $ssh
+    # The control pipe can report SSH focus before WinUI has removed the
+    # identical duplicate header and updated the selected tab's preview.
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $tabItems = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $tab)
+    $null = Wait-Until 'the original shell and selected SSH destination remain in the strip' {
+        try {
+            $headers = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabItems)
+            if ($headers.Count -ne 2) { return }
+            $target = Find-Element 'palette-ssh' $tab -Visible
+            $target -and $target.Current.HelpText -ceq $address -and
+                $target.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected -and
+                (Find-Element $colored $tab -Visible)
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
     Invoke-Button (Open-Context $colored 'Close tab')
     $null = Wait-Until 'the clicked shell closed and the original SSH remains active' {
         $sessions = @((Control @('list')).sessions)
@@ -92,6 +153,12 @@ try {
     $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','12','still-in-ssh-after-close-right')
 
     $right = (Control @('open','--profile','Right shell','--activate')).pane
+    Wait-Focus $right
+    Invoke-Button (Open-Context 'Keep shell' 'Close tabs to the left')
+    $null = Wait-Until 'the background boundary keeps the pinned shell and everything on its right' {
+        $sessions = @((Control @('list')).sessions)
+        $sessions.Count -eq 3 -and $anchor -in $sessions.id -and $saved -in $sessions.id -and $right -in $sessions.id
+    }
     Wait-Focus $right
     Invoke-Button (Open-Context 'Keep shell' 'Close other tabs')
     $null = Wait-Until 'Close other tabs preserves the clicked anchor and the separate pin' {

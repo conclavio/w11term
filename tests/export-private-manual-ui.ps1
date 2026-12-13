@@ -95,7 +95,7 @@ try {
     $window = Wait-InputWindow
     $pane = (Sessions | Where-Object label -ceq 'palette-ssh').id
     Wait-Text $pane 'private-manual-export-ready'
-    Invoke-NativeMenuAction 'Tab menu' 'Command reference'
+    Invoke-TabMenuAction 'Command reference'
     $search = Wait-Until 'command reference editor' { Find-Element 'Search command reference' $edit }
     $search.GetCurrentPattern($value).SetValue('fleet-review')
     $null = Wait-Until 'the existing private manual is open' { Find-Element 'Saved fleet manual' }

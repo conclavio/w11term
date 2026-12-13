@@ -169,7 +169,7 @@ pub(super) fn with_back(
 
 impl TerminalApp {
     fn begin_deployment_bundle(&mut self, context: &ComponentContext<Self>) -> Option<u64> {
-        if !self.can_show_offline_file_dialog() {
+        if !self.can_open_window_dialog() {
             return None;
         }
         let mut panel = SavedPanel::new(context);

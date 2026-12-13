@@ -55,12 +55,30 @@ try {
     Click "Edit local profile $source"
     $saved = (Catalog).$source
     Set-Field 'Executable' 'unsaved-command.exe'
+    Run-Palette 'Close tab    Ctrl+Shift+W'
+    Click 'Resume draft'
+    $null = Wait-Until 'return to the unchanged local edit' {
+        !(Find-Element 'Discard and close' $button) -and (Text-Value 'Executable').Current.Value -ceq 'unsaved-command.exe'
+    }
+    if ((Catalog).$source.executable -cne $saved.executable) { throw 'Returning to the draft changed the source' }
     Click ('Duplicate saved profile' + [char]0x2026)
     $null = Wait-Until 'fresh copy with saved executable' {
         (Text-Value 'Profile name').Current.Value -ceq $copy -and
         (Text-Value 'Executable').Current.Value -ceq $saved.executable
     }
+    Set-NativeExpansion 'Terminal and appearance' $true
     Set-Field 'Scrollback lines' '27'
+    $app.Refresh()
+    if ($app.MainWindowHandle -ne $window -or
+        ![FixtureMessages]::PostMessage($window, 0x10, [UIntPtr]::Zero, [IntPtr]::Zero)) {
+        throw 'Could not request closing the local profile fixture'
+    }
+    Click 'Find drafts'
+    $picker = Wait-PickerEditor 'Search unsaved drafts' 'find local profile changes'
+    $sep = ' ' + [char]0xb7 + ' '
+    $picker.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('copy')
+    Invoke-PaletteResult ('Resume local profile' + $sep + $copy + $sep + 'tab 4') -Enter
+    if ((Text-Value 'Scrollback lines').Current.Value -cne '27') { throw 'Resuming the copy lost edits' }
     Click 'Save copy'
     # Verify the on-disk document only after Settings reports that the
     # replacement succeeded. An open reader can race Windows' atomic rename.
@@ -94,6 +112,7 @@ try {
     $null = Control @('wait-for-text','--pane',"$pane",'--timeout','15',"still-running-$childPid-$childPid")
 
     Click "Edit local profile $installed"
+    Set-NativeExpansion 'Terminal and appearance' $true
     Set-Field 'Scrollback lines' '11'
     Click 'Save profile'
     $null = Wait-Until 'overridden profile appears in Settings' { Find-Element "Edit local profile $installed" $button }
@@ -104,6 +123,7 @@ try {
     $null = Wait-Until 'installed shell rediscovered' { Find-Element "Edit local profile $installed" $button }
     if ((Catalog).$installed) { throw 'Restoring defaults left the installed override in the catalog' }
     Click "Edit local profile $installed"
+    Set-NativeExpansion 'Terminal and appearance' $true
     if ((Text-Value 'Scrollback lines').Current.Value -cne '10000') { throw 'Installed profile kept the override' }
     foreach ($action in 'Delete profile','Restore defaults') {
         if (Find-Element ($action + [char]0x2026) $button) { throw "Pristine installed shell offered '$action'" }

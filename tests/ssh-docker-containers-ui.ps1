@@ -216,6 +216,784 @@ function Test-UsageRecording([int]$LocalPane) {
     }
 }
 
+function Test-UsageRepeat([int]$LocalPane) {
+    $rankingMode = Join-Path $fixture 'docker-ranking-mode'
+    $rankingTrace = Join-Path $fixture 'docker-ranking-trace'
+    $baseline = Join-Path $State 'docker-repeat-baseline.json'
+    $archive = Join-Path $State 'docker-repeat-comparison.json'
+    $id = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
+    $ssh = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
+    $endpoint = @{ host = $ssh.host; user = $ssh.user; port = $ssh.port }
+    $scope = @{ compose_project = 'edge-prod'; compose_service = 'gateway'; filter = 'WEB' }
+    $started = [DateTimeOffset]::Parse('2026-01-01T00:00:00Z')
+    $samples = @(for ($i = 0; $i -lt 2; $i++) {
+        $offset = 5 * $i
+        @{
+            offset_seconds = $offset; status = 'captured'; sampled_at = $started.AddSeconds($offset).ToString('o')
+            containers = @(@{
+                id = $id; name = 'web'; usage = @{
+                    cpu_basis_points = @(7000, 8000)[$i]; memory_used_bytes = 32MB; memory_limit_basis_points = 5000
+                    memory_display = '32MiB / 64MiB'; network_display = '--'; block_io_display = '--'; tasks = 7
+                }
+            })
+        }
+    })
+    $recording = @{
+        kind = 'w11term-docker-usage-recording'; schema_version = 1
+        endpoint = $endpoint; scope = $scope; sort = 'memory_used'; started_at = $started.ToString('o')
+        duration_seconds = 5; interval_seconds = 5; samples = $samples
+    }
+    [IO.File]::WriteAllText($baseline, ($recording | ConvertTo-Json -Depth 8))
+    $wrongBaseline = Join-Path $State 'docker-repeat-wrong-endpoint.json'
+    $recording.endpoint = @{ host = $ssh.host; user = 'other-recorded-user'; port = $ssh.port }
+    [IO.File]::WriteAllText($wrongBaseline, ($recording | ConvertTo-Json -Depth 8))
+
+    $connection = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','3')
+    $generation = $connection.connection_generation
+    $verb = 'ssh-check-docker-usage-repeat'
+    $options = @('--pane', "$remote", '--max-cpu-increase-pp', '125.00')
+    $oldNativePreference = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $priorCount = @(Read-LiveLogTrace $rankingTrace).Count
+        [IO.File]::WriteAllText($rankingMode, 'ok')
+        $reply = & $Cli --pid $app.Id $verb $baseline @options --connection-generation "$generation" --output-file $archive | ConvertFrom-Json
+        $result = $reply.result
+        if ($LASTEXITCODE -ne 2 -or !$reply.ok -or $result.outcome -cne 'exceeded' -or
+            $result.pane -ne $remote -or $result.connection_generation -ne $generation -or $result.path -cne $archive -or
+            $result.endpoint.host -cne $endpoint.host -or $result.endpoint.user -cne $endpoint.user -or
+            $result.endpoint.port -ne $endpoint.port -or $result.scope.compose_project -cne $scope.compose_project -or
+            $result.scope.compose_service -cne $scope.compose_service -or $result.scope.filter -cne $scope.filter -or
+            $result.sort -cne 'memory_used' -or $result.duration_seconds -ne 5 -or
+            $result.scheduled_samples -ne 2 -or $result.captured_samples -ne 2 -or
+            $result.budgets.Count -ne 1 -or $result.budgets[0].metric -cne 'cpu' -or $result.budgets[0].maximum -ne 12500) {
+            throw "The Docker repeat did not preserve the verified target, baseline settings, and breach: $($reply | ConvertTo-Json -Compress -Depth 8)"
+        }
+        $requests = @(Read-LiveLogTrace $rankingTrace | Select-Object -Skip $priorCount)
+        if ($requests.Count -ne 2 -or @($requests | Where-Object { $_.Split(' ', 2)[1] -cne "ok $id" }).Count -ne 0) {
+            throw "The repeat should make two scoped usage reads for $id. Actual reads: $($requests -join ' | ')"
+        }
+
+        $original = [IO.File]::ReadAllText($archive)
+        $bundle = $original | ConvertFrom-Json
+        if ($bundle.kind -cne 'w11term-docker-usage-recording-comparison-archive' -or
+            $bundle.gate.outcome -cne 'exceeded' -or $bundle.gate.budgets.Count -ne 1 -or
+            $bundle.gate.budgets[0].metric -cne 'cpu' -or $bundle.gate.budgets[0].maximum -ne 12500 -or
+            $bundle.before.name -cne [IO.Path]::GetFileName($baseline)) {
+            throw 'The repeat archive did not embed the baseline and applied budget'
+        }
+        $recordings = @($bundle.before.report, $bundle.after.report)
+        $cpu = @(@(7000, 8000), @(21875, 21875))
+        for ($side = 0; $side -lt 2; $side++) {
+            $saved = $recordings[$side]
+            if ($saved.scope.compose_project -cne $scope.compose_project -or
+                $saved.scope.compose_service -cne $scope.compose_service -or $saved.scope.filter -cne $scope.filter -or
+                $saved.sort -cne 'memory_used' -or $saved.duration_seconds -ne 5 -or
+                $saved.interval_seconds -ne 5 -or $saved.samples.Count -ne 2) {
+                throw 'An embedded Docker recording lost its original scope, sort, or schedule'
+            }
+            for ($slot = 0; $slot -lt 2; $slot++) {
+                $sample = $saved.samples[$slot]
+                if ($sample.offset_seconds -ne (5 * $slot) -or $sample.status -cne 'captured' -or
+                    $sample.containers.Count -ne 1 -or $sample.containers[0].id -cne $id -or
+                    $sample.containers[0].usage.cpu_basis_points -ne $cpu[$side][$slot]) {
+                    throw 'An embedded Docker recording lost its exact measured samples'
+                }
+            }
+        }
+
+        $inventoryBeforeRejection = [IO.File]::ReadAllText($trace)
+        $missing = Join-Path $State 'docker-repeat-rejected.json'
+        $rejections = @(
+            @{ Case = 'a different endpoint'; Baseline = $wrongBaseline; Generation = $generation; Output = $missing },
+            @{ Case = 'a stale generation'; Baseline = $baseline; Generation = $generation + 1; Output = $missing },
+            @{ Case = 'an existing archive'; Baseline = $baseline; Generation = $generation; Output = $archive }
+        )
+        foreach ($rejection in $rejections) {
+            $rejected = & $Cli --pid $app.Id $verb $rejection.Baseline @options --connection-generation "$($rejection.Generation)" --output-file $rejection.Output | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 1 -or $rejected.ok -or [IO.File]::Exists($missing) -or
+                @(Read-LiveLogTrace $rankingTrace).Count -ne ($priorCount + 2) -or
+                [IO.File]::ReadAllText($trace) -cne $inventoryBeforeRejection -or [IO.File]::ReadAllText($archive) -cne $original) {
+                throw "Rejecting $($rejection.Case) did not stop before reads or archive changes"
+            }
+        }
+
+        [IO.File]::Move($baseline, "$baseline.moved")
+        $replay = & $Cli check-docker-usage-recordings $archive | ConvertFrom-Json
+        $cpuCheck = $replay.checks[0]
+        $row = $cpuCheck.containers[0]
+        if ($LASTEXITCODE -ne 2 -or $replay.outcome -cne 'exceeded' -or !$replay.comparison.scope_matches -or
+            !$replay.comparison.schedule_matches -or $replay.comparison.sort -cne 'memory_used' -or
+            $replay.checks.Count -ne 1 -or $cpuCheck.metric -cne 'cpu' -or $cpuCheck.maximum -ne 12500 -or
+            $cpuCheck.containers.Count -ne 1 -or $row.before_id -cne $id -or $row.after_id -cne $id -or
+            $row.outcome -cne 'exceeded' -or $row.observed_increase -ne 13875) {
+            throw 'The offline check did not replay the stored repeat budget after moving the baseline'
+        }
+        $override = & $Cli check-docker-usage-recordings $archive --max-cpu-increase-pp 150 | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or $override.outcome -cne 'passed' -or
+            $override.checks[0].maximum -ne 15000 -or $override.checks[0].containers[0].observed_increase -ne 13875) {
+            throw 'The explicit offline limit did not override the stored budget for the same evidence'
+        }
+        if (!(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
+            throw 'Repeating the Docker baseline changed the active PowerShell pane'
+        }
+        Assert-LiveShell 'shell-after-background-docker-repeat/'
+        $archive
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $oldNativePreference
+        [IO.File]::Delete($rankingMode)
+    }
+}
+
+function Test-NativeUsageRecording {
+    $rankingMode = Join-Path $fixture 'docker-ranking-mode'
+    $rankingTrace = Join-Path $fixture 'docker-ranking-trace'
+    $healthTrace = Join-Path $fixture 'health-trace'
+    $priorMode = [IO.File]::ReadAllText($rankingMode)
+    $id = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
+    $previous = @(Read-LiveLogTrace $rankingTrace).Count
+    try {
+        Select-NativeComboItem 'Sort Docker usage' 'Memory used' -Close
+        [IO.File]::WriteAllText($rankingMode, 'hold')
+        Invoke-NativeMenuAction 'Record Docker usage' 'Record for 30 seconds'
+        $held = Wait-Until 'the recording opens a tools channel for only the matching container' {
+            $requests = @(Read-LiveLogTrace $rankingTrace)
+            if ($requests.Count -gt $previous -and $requests[$previous] -like "* hold $id") {
+                $requests[$previous].Split(' ')[0]
+            }
+        }
+        Assert-LiveShell 'shell-during-native-docker-recording/'
+        Click-Docker 'Cancel Docker usage recording'
+        $null = Wait-Until 'cancel drops the tools channel and releases the recording slot' {
+            (Read-LiveLogTrace $healthTrace | Where-Object { $_ -ceq "close $held" }) -and
+                (Find-Element 'Docker usage recording canceled') -and
+                !(Find-Element 'Inspect Docker usage recording' $button)
+        }
+
+        [IO.File]::WriteAllText($rankingMode, 'ok')
+        $previous = @(Read-LiveLogTrace $rankingTrace).Count
+        Invoke-NativeMenuAction 'Record Docker usage' 'Record for 5 seconds'
+        $null = Wait-Until 'the restarted recording takes its first scoped sample' {
+            $requests = @(Read-LiveLogTrace $rankingTrace)
+            $requests.Count -gt $previous -and $requests[$previous] -like "* ok $id"
+        }
+        [IO.File]::WriteAllText($rankingMode, 'live')
+        $null = Wait-Until 'the timed recording is complete with both samples' {
+            (Find-Element 'Docker usage recording ready') -and
+                (Find-Element '2 of 2 Docker samples captured')
+        }
+        Click-Docker 'Inspect Docker usage recording'
+        $null = Wait-Until 'the captured recording opens without saving' {
+            (Find-Element 'Captured in SSH Health') -and (Find-Element '2 of 2 samples captured') -and
+                (Find-Element 'Capture filter') -and (Find-Element 'gateway') -and !(Find-Element 'web-shadow')
+        }
+        Set-NativeExpansion 'Docker peak budgets' $true
+        $cpuLimit = Wait-Until 'CPU limit on the in-memory recording' {
+            Find-Element 'Max CPU (%)' ([System.Windows.Automation.ControlType]::Edit)
+        }
+        $cpuLimit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('218.75')
+        $null = Wait-Until 'the complete recording passes at its exact peak limit' {
+            (Find-Element 'Docker budgets passed') -and
+                (Find-Element "CPU${dot}Passed${dot}Limit 218.75%")
+        }
+        Set-NativeExpansion 'Docker peak budgets' $false
+        Click-Docker 'Set baseline'
+        Select-NativeComboItem 'Docker recording sample' "+5 s${dot}Captured" -Close
+        Click-Docker 'Compare with baseline'
+        $null = Wait-Until 'the live capture can compare its two samples in memory' {
+            (Find-Element 'Docker usage snapshot comparison') -and
+                (Find-Element 'Docker usage recording (+0 s)') -and
+                (Find-Element 'Docker usage recording (+5 s)')
+        }
+        Click-Docker 'Back to recording'
+        $filter = Wait-Until 'the recording filter is restored' { Find-Element 'Filter recording containers' }
+        $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('web')
+        Test-RecordingSampleLogs 'web' $id
+        Test-RecordingSampleEvents 'web' $id
+        $null = Wait-Until 'returning from events restores the selected recording and review state' {
+            $filter = Find-Element 'Filter recording containers'
+            $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'web' -and
+                (Find-Element "Baseline${dot}+0 s") -and (Find-Element "CPU 128.50%${dot}Memory 64MiB / 128MiB (50.00%)")
+        }
+        Click-Docker ('Save Docker usage recording' + [char]0x2026)
+        $dialog = Wait-OwnedDialog 'Save Docker usage recording'
+        $path = Join-Path $State 'docker-native-usage-recording.json'
+        $null = Wait-Until 'enter the recording output filename' {
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $path) -or
+                [FixtureDialog]::SetFilename($dialog, $path, 'docker-usage-recording.json')
+        }
+        $null = Wait-Until 'confirm the recording save' { [FixtureDialog]::ClickButton($dialog, 1) }
+        $null = Wait-Until 'the recording is written' { [IO.File]::Exists($path) }
+        $saved = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+        if ($saved.kind -cne 'w11term-docker-usage-recording' -or
+            $saved.sort -cne 'memory_used' -or $saved.duration_seconds -ne 5 -or
+            $saved.scope.compose_project -cne 'edge-prod' -or $saved.scope.filter -cne 'gateway' -or
+            $saved.samples.Count -ne 2 -or $saved.samples[0].offset_seconds -ne 0 -or
+            $saved.samples[1].offset_seconds -ne 5 -or
+            @($saved.samples | Where-Object { $_.status -cne 'captured' -or
+                $_.containers.Count -ne 1 -or $_.containers[0].id -cne $id }).Count -ne 0 -or
+            $saved.samples[0].containers[0].usage.cpu_basis_points -ne 21875 -or
+            $saved.samples[1].containers[0].usage.cpu_basis_points -ne 12850) {
+            throw 'The saved recording lost its original scope, schedule, or readings'
+        }
+        Click-Docker 'Return to SSH Health'
+        $null = Wait-Until 'returning to Health restores the live Docker ranking and completed recording' {
+            (Find-Element 'Record Docker usage' $button) -and (Find-Element 'Docker usage recording ready') -and
+                (Find-Element 'Sort Docker usage') -and !(Find-Element 'web-shadow')
+        }
+        Click-Docker 'Dismiss Docker usage recording'
+    } finally {
+        [IO.File]::WriteAllText($rankingMode, $priorMode)
+    }
+}
+
+function Get-RecordingSampleTime {
+    $samplePrefix = "Sampled${dot}"
+    $stamp = Wait-Until 'the recording displays the actual sample time' {
+        Get-NativeTextLabels | Where-Object { $_.StartsWith($samplePrefix, [StringComparison]::Ordinal) } |
+            Select-Object -First 1
+    }
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    @{
+        Label = $stamp
+        Time = [DateTimeOffset]::ParseExact($stamp.Substring($samplePrefix.Length), 'yyyy-MM-dd HH:mm:ss zzz', $culture)
+    }
+}
+
+function Test-RecordingSampleLogs([string]$Name, [string]$Id, [int]$LocalPane = 0) {
+    $sample = Get-RecordingSampleTime
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $at = $sample.Time.ToUniversalTime()
+    $since = $at.AddSeconds(-150).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", $culture)
+    $until = $at.AddSeconds(149).ToString("yyyy-MM-dd'T'HH:mm:ss'.999999999Z'", $culture)
+    $range = "--since=$since --until=$until"
+    $logTrace = Join-Path $fixture 'log-history-trace'
+    $logMode = Join-Path $fixture 'log-history-mode'
+    [IO.File]::WriteAllLines((Join-Path $fixture 'log-history-command-windows'), [string[]]@('', $range))
+    [IO.File]::WriteAllText($logTrace, '')
+    [IO.File]::WriteAllText($logMode, 'command-window')
+    try {
+        Click-Docker "Logs around sample for $Name"
+        $null = Wait-Until 'selected sample logs load from the captured full container ID' {
+            (Get-ContainerLog) -like '*command window docker stderr*'
+        }
+        $expected = "LC_ALL=C docker container logs --timestamps $range -- $Id"
+        $requests = @(Read-LiveLogTrace $logTrace | ForEach-Object { $_.Split(' ', 2)[1] })
+        if ($requests.Count -ne 1 -or $requests[0] -cne $expected) {
+            throw "Expected the recorded sample to open '$expected'. Actual requests: $($requests -join ' | ')"
+        }
+        if ($LocalPane -and !(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
+            throw 'Opening logs from a recorded sample changed the active PowerShell pane'
+        }
+        Assert-LiveShell "shell-during-recorded-docker-logs-$([Guid]::NewGuid().ToString('N'))/"
+        Click-Docker 'Back to Docker recording'
+        $null = Wait-Until 'Back returns to the exact captured sample' { Find-Element $sample.Label }
+    } finally {
+        [IO.File]::Delete($logMode)
+    }
+}
+
+function Test-RecordingSampleEvents([string]$Name, [string]$Id, [int]$LocalPane = 0) {
+    $sample = Get-RecordingSampleTime
+    $actual = $sample.Time.ToUnixTimeSeconds()
+    $since = $actual - 150
+    $through = $actual + 149
+    $rangeTrace = Join-Path $fixture 'docker-events-range-trace'
+    $rangeRelease = Join-Path $fixture 'docker-events-range-release'
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $timeFormat = 'yyyy-MM-dd HH:mm:ss zzz'
+    $started = [DateTimeOffset]::FromUnixTimeSeconds($since).ToLocalTime().ToString($timeFormat, $culture)
+    $destroyed = $sample.Time.ToLocalTime().ToString($timeFormat, $culture)
+    $entries = @(
+        @{ action = 'outside-before'; time = $since - 1 },
+        @{ action = 'start'; time = $since },
+        @{ action = 'destroy'; time = $actual },
+        @{ action = 'outside-after'; time = $through + 1 }
+    )
+    $lines = foreach ($entry in $entries) {
+        $entry.id = $Id
+        $entry.kind = 'container'
+        $entry.time_nano = 0
+        $entry | ConvertTo-Json -Compress
+    }
+    [IO.File]::WriteAllLines((Join-Path $fixture 'docker-events-range'), [string[]]$lines)
+    [IO.File]::WriteAllText((Join-Path $fixture 'docker-events-range-window'), "$since $through")
+    [IO.File]::WriteAllText($rangeTrace, '')
+    [IO.File]::Delete($rangeRelease)
+    try {
+        Click-Docker "Events around sample for $Name"
+        $null = Wait-Until 'the matching container event query uses the recorded sample bounds' {
+            (Find-Element 'Back to Docker recording' $button) -and (Read-LiveLogTrace $rangeTrace)
+        }
+        Assert-LiveShell "shell-during-recorded-docker-events-$([Guid]::NewGuid().ToString('N'))/"
+        [IO.File]::WriteAllText($rangeRelease, '')
+        $null = Wait-Until 'the retained events preserve local time and the precise sample window' {
+            $events = Get-DockerEventHistory
+            $events -and $events.Contains("$started${dot}start") -and $events.Contains("$destroyed${dot}destroy") -and
+                $events.IndexOf("$destroyed${dot}destroy") -lt $events.IndexOf("$started${dot}start") -and
+                !$events.Contains('outside-before') -and !$events.Contains('outside-after')
+        }
+        $requests = @(Read-LiveLogTrace $rangeTrace | ForEach-Object { $_.Split(' ', 2)[1] })
+        if ($requests.Count -ne 1 -or $requests[0] -cne "$since $through $Id") {
+            throw "Expected one event query for '$since $through $Id'. Actual requests: $($requests -join ' | ')"
+        }
+        if ($LocalPane -and !(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
+            throw 'Opening events from a recorded sample changed the active PowerShell pane'
+        }
+        Click-Docker 'Back to Docker recording'
+        $null = Wait-Until 'Back restores the sample used to query events' { Find-Element $sample.Label }
+    } finally {
+        [IO.File]::WriteAllText($rangeRelease, '')
+    }
+}
+
+function Test-BackgroundRecordingSampleTools([int]$LocalPane) {
+    $path = Join-Path $State 'docker-recording.json'
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $id = [IO.File]::ReadAllText((Join-Path $fixture 'docker-id'))
+    $null = Control @('open-diagnostic','--window',"$windowId",'--kind','docker-usage-recording','--file',$path)
+    Select-NativeComboItem 'Docker recording sample' "+5 s${dot}Capture failed" -Close
+    $null = Wait-Until 'a gap stays offline even with an eligible SSH pane' {
+        (Find-Element "+5 s${dot}Capture failed") -and !(Find-Element 'Logs around sample for web' $button) -and
+            !(Find-Element 'Events around sample for web' $button)
+    }
+    Select-NativeComboItem 'Docker recording sample' "+10 s${dot}Captured" -Close
+    Test-RecordingSampleLogs 'web' $id $LocalPane
+    Test-RecordingSampleEvents 'web' $id $LocalPane
+    Click-Docker 'Close saved Docker usage'
+}
+
+function Assert-RecordingEvidenceRequests([string]$Trace, [string[]]$Expected) {
+    $requests = @(Read-LiveLogTrace $Trace)
+    $commands = @($requests | ForEach-Object { $_.Split(' ', 2)[1] } | Sort-Object)
+    $newline = [Environment]::NewLine
+    if ($requests.Count -ne $Expected.Count -or ($commands -join $newline) -cne (($Expected | Sort-Object) -join $newline)) {
+        throw "The comparison issued unexpected requests in '$Trace': $($requests -join ' | ')"
+    }
+    $shellChannels = [IO.File]::ReadAllLines((Join-Path $fixture 'pty-trace'))
+    foreach ($request in $requests) {
+        if ($shellChannels -ccontains $request.Split(' ', 2)[0]) {
+            throw "The paired Docker capture used a shell channel: $request"
+        }
+    }
+}
+
+function Assert-PeakEvidenceCommandFails([string]$Case, [string[]]$Command) {
+    $previousNativePreference = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $reply = & $Cli --pid $app.Id @Command 2>&1
+        if ($LASTEXITCODE -ne 1) {
+            throw "Expected peak evidence command to reject $Case with exit 1. Reply: $($reply -join ' ')"
+        }
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $previousNativePreference
+    }
+}
+
+function Test-DetachedPeakEvidence([int]$LocalPane, [string[]]$Paths, [string[]]$Ids,
+        [DateTimeOffset[]]$Times, [hashtable]$Expected) {
+    $verb = 'compare-ssh-docker-peak-evidence'
+    $connection = Control @('wait-ssh-connected','--pane',"$remote",'--timeout','3')
+    $generation = $connection.connection_generation
+    $endpoint = ([IO.File]::ReadAllText($Paths[0]) | ConvertFrom-Json).endpoint
+    $target = @('--pane', "$remote", '--before-id', $Ids[0], '--max-cpu-increase-pp', '34.99')
+    $pair = @($verb) + $Paths + $target + @('--after-id', $Ids[1])
+    $pin = @('--connection-generation', "$generation")
+    $inputArchive = Join-Path $State 'docker-cli-recording-comparison.json'
+    $null = & $Cli compare-docker-usage-recordings $Paths[0] $Paths[1] --filter 'excluded-by-archive-view' --archive --output-file $inputArchive
+    if ($LASTEXITCODE -ne 0 -or ![IO.File]::Exists($inputArchive)) {
+        throw 'The offline CLI did not save the fixture recording comparison archive'
+    }
+    $archivedInput = @($verb, $inputArchive) + $target + @('--after-id', $Ids[1])
+    $logMode = Join-Path $fixture 'log-history-mode'
+    $eventTrace = Join-Path $fixture 'docker-events-paired-trace'
+    $eventWindows = Join-Path $fixture 'docker-events-paired-windows'
+    $offsets = @(5, 0)
+    $captures = @(
+        @{ Kind = 'logs'; Input = $pair + $pin; Trace = (Join-Path $fixture 'log-history-trace'); Requests = $Expected.Logs },
+        @{ Kind = 'events'; Input = $archivedInput; Trace = $eventTrace; Requests = $Expected.Events }
+    )
+    foreach ($capture in $captures) {
+        if ($capture.Kind -eq 'events') { [IO.File]::Delete($logMode) }
+        $destination = Join-Path $State "docker-cli-peak-$($capture.Kind).w11log"
+        $saved = Control ($capture.Input + @("--$($capture.Kind)", '--output-file', $destination))
+        if ($saved.pane -ne $remote -or $saved.connection_generation -ne $generation -or
+            $saved.endpoint.host -cne $endpoint.host -or $saved.endpoint.user -cne $endpoint.user -or
+            $saved.endpoint.port -ne $endpoint.port -or $saved.source -cne $capture.Kind -or $saved.metric -cne 'cpu' -or
+            $saved.path -cne $destination -or ![IO.File]::Exists($destination) -or
+            $saved.verdict.outcome -cne 'exceeded' -or $saved.verdict.maximum -ne 3499 -or
+            $saved.verdict.observed_increase -ne 3500) {
+            throw "The detached peak receipt lost its verified target, output, or budget: $($saved | ConvertTo-Json -Compress -Depth 8)"
+        }
+        $samples = @($saved.before, $saved.after)
+        for ($i = 0; $i -lt 2; $i++) {
+            $sample = $samples[$i]
+            $seconds = $Times[$i].ToUnixTimeSeconds()
+            if ($sample.container_id -cne $Ids[$i] -or [DateTimeOffset]$sample.sampled_at -ne $Times[$i] -or
+                $sample.offset_seconds -ne $offsets[$i] -or $sample.range.from -ne ($seconds - 150) -or
+                $sample.range.before -ne ($seconds + 150)) {
+                throw "The detached peak receipt lost the precise sample and range: $($sample | ConvertTo-Json -Compress -Depth 5)"
+            }
+        }
+        Assert-RecordingEvidenceRequests $capture.Trace $capture.Requests
+    }
+    $eventReceipt = $saved
+    $originalBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($eventReceipt.path))
+    [IO.File]::WriteAllText($eventTrace, '')
+    $missing = Join-Path $State 'docker-cli-rejected.w11log'
+    $output = @('--events', '--output-file', $missing)
+    $wrongEndpointPaths = @(for ($i = 0; $i -lt 2; $i++) {
+        $document = [IO.File]::ReadAllText($Paths[$i]) | ConvertFrom-Json
+        $document.endpoint.user = 'other-recorded-user'
+        $path = Join-Path $State "docker-cli-wrong-endpoint-$i.json"
+        [IO.File]::WriteAllText($path, ($document | ConvertTo-Json -Depth 8))
+        $path
+    })
+    Assert-PeakEvidenceCommandFails 'a different recording endpoint' `
+        (@($verb) + $wrongEndpointPaths + $target + @('--after-id', $Ids[1]) + $pin + $output)
+    Assert-PeakEvidenceCommandFails 'a stale SSH generation' `
+        ($pair + @('--connection-generation', "$($generation + 1)") + $output)
+    Assert-PeakEvidenceCommandFails 'an unpaired full container ID' `
+        (@($verb) + $Paths + $target + @('--after-id', ('b' * 64)) + $pin + $output)
+    Assert-PeakEvidenceCommandFails 'an existing destination' `
+        ($pair + $pin + @('--events', '--output-file', $eventReceipt.path))
+    if ((Read-LiveLogTrace $eventTrace) -or [IO.File]::Exists($missing) -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($eventReceipt.path)) -cne $originalBytes) {
+        throw 'Rejected peak evidence requests contacted Docker or changed an output file'
+    }
+
+    [IO.File]::WriteAllLines($eventWindows, [string[]]@($Expected.Events[0]))
+    Assert-PeakEvidenceCommandFails 'a failed After event read' ($pair + $pin + $output)
+    Assert-RecordingEvidenceRequests $eventTrace $Expected.Events
+    if ([IO.File]::Exists($missing)) { throw 'A failed After event read published a partial archive' }
+    if (!(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
+        throw 'Detached Docker peak evidence changed the active PowerShell pane'
+    }
+    Assert-LiveShell 'shell-after-detached-docker-peak-evidence/'
+    $eventReceipt
+}
+
+function Test-RecordingEvidenceContext([string[]]$Recordings, [string[]]$Details, [string[]]$Sources,
+        [string]$Verdict, [switch]$ReversedVerdict) {
+    $labels = @(Get-NativeTextLabels)
+    $before = @("Recording${dot}$($Recordings[0])", $Details[0], $Sources[0])
+    $after = @("Recording${dot}$($Recordings[1])", $Details[1], $Sources[1])
+    if ($ReversedVerdict) {
+        $before += "Original verdict side${dot}After"
+        $after += "Original verdict side${dot}Before"
+    } elseif ($labels -clike "Original verdict side${dot}*") {
+        return $false
+    }
+    $beforeIndices = @($before | ForEach-Object { [Array]::IndexOf($labels, $_) })
+    $afterIndices = @($after | ForEach-Object { [Array]::IndexOf($labels, $_) })
+    if ($beforeIndices -contains -1 -or $afterIndices -contains -1) { return $false }
+    if ($Verdict) {
+        $verdictIndex = [Array]::IndexOf($labels, $Verdict)
+        if ($verdictIndex -lt 0 -or $verdictIndex -ge ($beforeIndices | Measure-Object -Minimum).Minimum) { return $false }
+    } elseif ($labels -clike "Recorded * verdict${dot}*") {
+        return $false
+    }
+    ($beforeIndices | Measure-Object -Maximum).Maximum -lt ($afterIndices | Measure-Object -Minimum).Minimum
+}
+
+function Test-RecordingTrendEvidence([int]$LocalPane) {
+    $sshProfile = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
+    $endpoint = @{ host = $sshProfile.host; user = $sshProfile.user; port = $sshProfile.port }
+    $ids = @([IO.File]::ReadAllText((Join-Path $fixture 'docker-id')), (('a' * 63) + '2'))
+    $logSources = @($ids | ForEach-Object { "Docker logs for $_" })
+    $eventSources = @($ids | ForEach-Object { "Docker events for $_" })
+    $invariant = [Globalization.CultureInfo]::InvariantCulture
+    $actual = @(
+        [DateTimeOffset]::Parse('2026-01-01T00:07:41.456Z', $invariant),
+        [DateTimeOffset]::Parse('2026-07-01T00:07:52.789Z', $invariant)
+    )
+    $paths = @((Join-Path $State 'docker-trend-before.json'), (Join-Path $State 'docker-trend-after.json'))
+    $recordingNames = @($paths | ForEach-Object { [IO.Path]::GetFileName($_) })
+    $cpu = @(@(1000, 2500, 1500), @(6000, 4000, $null))
+    $starts = @($actual[0].AddSeconds(-11), $actual[1].AddSeconds(-11))
+    for ($i = 0; $i -lt 2; $i++) {
+        $sampleTimes = @($starts[$i], $actual[$i], $actual[$i].AddSeconds(5))
+        $samples = @(for ($slot = 0; $slot -lt $sampleTimes.Count; $slot++) {
+            $offset = 5 * $slot
+            $reading = $cpu[$i][$slot]
+            if ($null -eq $reading) {
+                @{ offset_seconds = $offset; status = 'gap'; reason = 'capture-failed' }
+            } else {
+                @{
+                    offset_seconds = $offset; status = 'captured'; sampled_at = $sampleTimes[$slot].ToString('o')
+                    containers = @(@{
+                        id = $ids[$i]; name = 'paired-web'
+                        usage = @{
+                            cpu_basis_points = $reading; memory_used_bytes = 64MB; memory_limit_basis_points = 5000
+                            memory_display = '64MiB / 128MiB'; network_display = '0B / 0B'
+                            block_io_display = '0B / 0B'; tasks = 1
+                        }
+                    })
+                }
+            }
+        })
+        $recording = @{
+            kind = 'w11term-docker-usage-recording'; schema_version = 1
+            endpoint = $endpoint; scope = @{ filter = '' }; sort = 'cpu'
+            started_at = $starts[$i].ToString('o'); duration_seconds = 10; interval_seconds = 5; samples = $samples
+        }
+        [IO.File]::WriteAllText($paths[$i], ($recording | ConvertTo-Json -Depth 7))
+    }
+    $beforeOnly = 'before-only docker event'
+    $afterOnly = 'after-only docker event'
+    $messages = @($beforeOnly, $afterOnly)
+    $logWindows = Join-Path $fixture 'log-history-docker-windows'
+    $logTrace = Join-Path $fixture 'log-history-trace'
+    $logMode = Join-Path $fixture 'log-history-mode'
+    $eventWindows = Join-Path $fixture 'docker-events-paired-windows'
+    $eventTrace = Join-Path $fixture 'docker-events-paired-trace'
+    $setWindows = {
+        param([DateTimeOffset[]]$Times)
+        $logs = @(for ($i = 0; $i -lt $Times.Count; $i++) {
+            $since = $Times[$i].AddSeconds(-150).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", $invariant)
+            $until = $Times[$i].AddSeconds(149).ToString("yyyy-MM-dd'T'HH:mm:ss'.999999999Z'", $invariant)
+            "LC_ALL=C docker container logs --timestamps --since=$since --until=$until -- $($ids[$i])"
+        })
+        $events = @(for ($i = 0; $i -lt $Times.Count; $i++) {
+            $seconds = $Times[$i].ToUnixTimeSeconds()
+            "$($seconds - 150) $($seconds + 149) $($ids[$i])"
+        })
+        for ($i = 0; $i -lt $Times.Count; $i++) {
+            $stamp = $Times[$i].ToString('o')
+            [IO.File]::WriteAllLines((Join-Path $fixture "log-history-docker-$i-stdout"), [string[]]@("$stamp shared docker event"))
+            [IO.File]::WriteAllLines((Join-Path $fixture "log-history-docker-$i-stderr"), [string[]]@("$stamp $($messages[$i])"))
+            $seconds = $Times[$i].ToUnixTimeSeconds()
+            $entries = @(
+                @{ action = 'outside-before'; time = $seconds - 151; time_nano = 0 },
+                @{ action = 'start'; time = $seconds - 150; time_nano = 0 }
+            )
+            $entries += @{
+                action = @('die', 'restart')[$i]
+                time = $seconds; time_nano = $Times[$i].ToUnixTimeMilliseconds() * 1000000
+                exit_code = @('137', '')[$i]
+            }
+            $entries += @{ action = 'outside-after'; time = $seconds + 150; time_nano = 0 }
+            $lines = foreach ($entry in $entries) {
+                $entry.id = $ids[$i]
+                $entry.kind = 'container'
+                $entry | ConvertTo-Json -Compress
+            }
+            [IO.File]::WriteAllLines((Join-Path $fixture "docker-events-paired-$i"), [string[]]$lines)
+        }
+        [IO.File]::WriteAllLines($logWindows, [string[]]$logs)
+        [IO.File]::WriteAllLines($eventWindows, [string[]]$events)
+        [IO.File]::WriteAllText($logTrace, '')
+        [IO.File]::WriteAllText($eventTrace, '')
+        [IO.File]::WriteAllText($logMode, 'docker-windows')
+        @{ Logs = $logs; Events = $events }
+    }
+    try {
+        $expected = & $setWindows $actual
+        $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+        $receipt = Control @('open-diagnostic','--window',"$windowId",'--kind','docker-usage-recording',
+            '--file',$paths[0],'--compare-with',$paths[1])
+        if (!$receipt.comparison) { throw 'Control did not open the recording comparison' }
+        (Wait-CheckBox 'Match Docker replacements by name' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+        Click-Docker 'Compare trends for paired-web'
+        Select-NativeComboItem 'Docker paired trend offset' '+10 s' -Close
+        $null = Wait-Until 'a missing After sample disables both paired comparisons' {
+            $compareLogs = Find-Element 'Compare logs around samples' $button
+            $compareEvents = Find-Element 'Compare events around samples' $button
+            (Find-Element "After${dot}Capture failed") -and $compareLogs -and !$compareLogs.Current.IsEnabled -and
+                $compareEvents -and !$compareEvents.Current.IsEnabled
+        }
+        if ((Read-LiveLogTrace $logTrace) -or (Read-LiveLogTrace $eventTrace)) {
+            throw 'An unavailable sample started a paired comparison request'
+        }
+        Select-NativeComboItem 'Docker paired trend offset' '+5 s' -Close
+        Select-NativeComboItem 'Docker paired trend metric' 'Memory used' -Close
+        $beforeTime = $actual[0].ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+        $afterTime = $actual[1].ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+        $trendDetails = @(
+            "Memory used 67108864 B${dot}+5 s${dot}$beforeTime",
+            "Memory used 67108864 B${dot}+5 s${dot}$afterTime"
+        )
+        Click-Docker 'Compare logs around samples'
+        $summary = "1 new${dot}1 missing${dot}0 frequency changes${dot}1 unchanged"
+        $null = Wait-Until 'the trend log comparison retains both recorded memory samples' {
+            (Find-Element 'SSH log comparison') -and (Find-Element $summary) -and
+                (Test-RecordingEvidenceContext $recordingNames $trendDetails $logSources)
+        }
+        Select-NativeComboItem 'Log change category' 'All changes' -Close
+        $null = Wait-Until 'exact Before and After Docker messages appear in the comparison' {
+            (Find-Element $beforeOnly) -and (Find-Element $afterOnly)
+        }
+        Assert-RecordingEvidenceRequests $logTrace $expected.Logs
+        if (!(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
+            throw 'Comparing recorded Docker logs changed the active PowerShell pane'
+        }
+        Assert-LiveShell 'shell-during-recorded-docker-log-comparison/'
+
+        Set-NativeExpansion $beforeOnly $true
+        Click-Docker 'Open Before log entry'
+        $null = Wait-Until 'Before entry comes from the original container window' {
+            $text = Read-DisplayedHealthLog $window
+            $text -and $text.Contains($beforeOnly) -and !$text.Contains($afterOnly)
+        }
+        Click-Docker 'Return to SSH log comparison'
+        Set-NativeExpansion $afterOnly $true
+        Click-Docker 'Open After log entry'
+        $null = Wait-Until 'After entry comes from the replacement container window' {
+            $text = Read-DisplayedHealthLog $window
+            $text -and $text.Contains($afterOnly) -and !$text.Contains($beforeOnly)
+        }
+        Click-Docker 'Return to SSH log comparison'
+        Click-Docker 'Back to trend comparison'
+        $selectionRestored = {
+            $metric = Find-Element 'Docker paired trend metric' ([System.Windows.Automation.ControlType]::ComboBox)
+            if ($metric) {
+                $selected = @($metric.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
+                $selected.Count -eq 1 -and $selected[0].Current.Name -ceq 'Memory used' -and
+                    (Find-Element "Before sampled${dot}$beforeTime") -and (Find-Element "After sampled${dot}$afterTime")
+            }
+        }
+        $null = Wait-Until 'Back from the logs restores the selected recording offset and metric' $selectionRestored
+
+        [IO.File]::Delete($logMode)
+        Click-Docker 'Compare events around samples'
+        $null = Wait-Until 'the event comparison retains both recorded memory samples across replacement IDs' {
+            (Find-Element 'Docker event comparison') -and (Find-Element $summary) -and
+                (Test-RecordingEvidenceContext $recordingNames $trendDetails $eventSources)
+        }
+        Select-NativeComboItem 'Log change category' 'All changes' -Close
+        $die = "die${dot}Exit 137"
+        $null = Wait-Until 'the original exit and replacement restart both appear' {
+            (Find-Element $die) -and (Find-Element 'restart')
+        }
+        Assert-RecordingEvidenceRequests $eventTrace $expected.Events
+        if (!(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
+            throw 'Comparing recorded Docker events changed the active PowerShell pane'
+        }
+        Assert-LiveShell 'shell-during-recorded-docker-event-comparison/'
+
+        Set-NativeExpansion $die $true
+        Click-Docker 'Open Before log entry'
+        $beforeEventTime = Local-LogTimestamp ($actual[0].ToString('o')) '.456'
+        $null = Wait-Until 'the original exit entry keeps its precise Windows-local timestamp' {
+            $text = Read-DisplayedHealthLog $window
+            $text -and $text.Contains("$beforeEventTime $die") -and !$text.Contains('restart') -and
+                !$text.Contains('outside-before') -and !$text.Contains('outside-after')
+        }
+        Click-Docker 'Return to SSH log comparison'
+        Click-Docker 'Back to trend comparison'
+        $null = Wait-Until 'Back from the events restores the selected recording offset and metric' $selectionRestored
+
+        Click-Docker 'Back to recording comparison'
+        $edit = [System.Windows.Automation.ControlType]::Edit
+        $filter = Wait-Until 'the peak comparison filter' { Find-Element 'Filter compared Docker recordings' $edit }
+        $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('paired-web')
+        Select-NativeComboItem 'Docker recording comparison metric' 'Memory peak change' -Close
+        Set-NativeExpansion 'Docker peak increase budgets' $true
+        $limit = Wait-Until 'the CPU peak increase budget' { Find-Element 'Max CPU peak increase (pp)' $edit }
+        $limit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('34.99')
+        $peakAfterLocal = $starts[1].ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)
+        $verdict = "CPU${dot}Exceeded${dot}Limit 34.99 pp"
+        $example = "paired-web${dot}Observed increase 35.00 pp"
+        $recordedVerdict = "Recorded CPU verdict${dot}Exceeded${dot}Limit 34.99 pp${dot}Observed increase 35.00 pp"
+        $null = Wait-Until 'the CPU verdict names peaks at different offsets across replacements' {
+            (Find-Element $verdict) -and (Find-Element $example) -and
+                (Find-Element "Before observed peak 25.00%${dot}+5 s${dot}$beforeTime") -and
+                (Find-Element "After observed peak 60.00%${dot}+0 s${dot}$peakAfterLocal")
+        }
+        $peakTimes = @($actual[0], $starts[1])
+        $expected = & $setWindows $peakTimes
+        $cliEvidence = Test-DetachedPeakEvidence $LocalPane $paths $ids $peakTimes $expected
+        $expected = & $setWindows $peakTimes
+        $captures = @(
+            @{ Kind = 'logs'; Title = 'SSH log comparison'; Trace = $logTrace; Commands = $expected.Logs; Sources = $logSources },
+            @{ Kind = 'events'; Title = 'Docker event comparison'; Trace = $eventTrace; Commands = $expected.Events; Sources = $eventSources }
+        )
+        $peakDetails = @(
+            "Observed CPU peak 25.00%${dot}+5 s${dot}$beforeTime",
+            "Observed CPU peak 60.00%${dot}+0 s${dot}$peakAfterLocal"
+        )
+        $swappedEvidence = {
+            (Find-Element 'Docker event comparison') -and (Find-Element $summary) -and
+                (Test-RecordingEvidenceContext $recordingNames[1,0] $peakDetails[1,0] $eventSources[1,0] `
+                    -Verdict $recordedVerdict -ReversedVerdict)
+        }
+        $archive = Join-Path $State 'docker-peak-events.w11log'
+        foreach ($capture in $captures) {
+            if ($capture.Kind -eq 'events') { [IO.File]::Delete($logMode) }
+            Click-Docker "Compare CPU peak $($capture.Kind)"
+            $null = Wait-Until "peak $($capture.Kind) preserve the verdict and its original CPU samples" {
+                (Find-Element $capture.Title) -and (Find-Element $summary) -and
+                    (Test-RecordingEvidenceContext $recordingNames $peakDetails $capture.Sources -Verdict $recordedVerdict)
+            }
+            Assert-RecordingEvidenceRequests $capture.Trace $capture.Commands
+            if (!(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
+                throw "Comparing Docker peak $($capture.Kind) changed the active PowerShell pane"
+            }
+            Assert-LiveShell "shell-during-docker-peak-$($capture.Kind)-comparison/"
+            if ($capture.Kind -eq 'events') {
+                Click-Docker 'Swap Before and After events'
+                $null = Wait-Until 'swapping event cards keeps the recorded outcome, amounts, and original roles' $swappedEvidence
+                Invoke-NativeMenuAction 'Export log comparison' ('Save reopenable log comparison' + [char]0x2026)
+                $dialog = Wait-OwnedDialog 'Save SSH log comparison'
+                $null = Wait-Until 'enter the Docker peak event archive path' {
+                    [FixtureDialog]::SetCommonDialogFilename($dialog, $archive) -or
+                        [FixtureDialog]::SetFilename($dialog, $archive, 'ssh-log-comparison.w11log')
+                }
+                $null = Wait-Until 'save the Docker peak event archive' { [FixtureDialog]::ClickButton($dialog, 1) }
+                $null = Wait-Until 'the Docker peak comparison was archived' { [IO.File]::Exists($archive) }
+            }
+            Click-Docker 'Back to regression verdict'
+            $null = Wait-CheckBox 'Match Docker replacements by name' ([System.Windows.Automation.ToggleState]::On)
+            $null = Wait-Until "Back from peak $($capture.Kind) restores the verdict, filter, and comparator metric" {
+                $field = Find-Element 'Filter compared Docker recordings' $edit
+                $metric = Find-Element 'Docker recording comparison metric' ([System.Windows.Automation.ControlType]::ComboBox)
+                $selected = if ($metric) {
+                    $metric.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection() |
+                        ForEach-Object { $_.Current.Name }
+                }
+                $field -and $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'paired-web' -and
+                    $selected -ceq 'Memory peak change' -and (Find-Element $verdict) -and (Find-Element $example)
+            }
+        }
+        $archiveText = [IO.File]::ReadAllText($archive)
+        foreach ($path in $paths) {
+            $encodedPath = (ConvertTo-Json -InputObject $path -Compress).Trim('"')
+            if ($archiveText.Contains($path) -or $archiveText.Contains($encodedPath)) {
+                throw 'The portable comparison exposed a local recording path'
+            }
+            [IO.File]::Move($path, "$path.moved")
+        }
+        $offline = & $Cli compare-ssh-logs $cliEvidence.path | ConvertFrom-Json
+        $capturedVerdict = $offline.metadata.docker_peak_verdict
+        if ($LASTEXITCODE -ne 0 -or $offline.kind -cne 'w11term-ssh-log-comparison' -or
+            $capturedVerdict.metric -cne $cliEvidence.metric -or $capturedVerdict.original_before -cne 'before' -or
+            $capturedVerdict.verdict.outcome -cne $cliEvidence.verdict.outcome -or
+            $capturedVerdict.verdict.maximum -ne $cliEvidence.verdict.maximum -or
+            $capturedVerdict.verdict.observed_increase -ne $cliEvidence.verdict.observed_increase -or
+            $offline.metadata.before.container_id -cne $ids[0] -or $offline.metadata.after.container_id -cne $ids[1] -or
+            $offline.metadata.before.docker_sample.offset_seconds -ne $cliEvidence.before.offset_seconds -or
+            $offline.metadata.after.docker_sample.offset_seconds -ne $cliEvidence.after.offset_seconds) {
+            throw 'The detached CLI archive lost its paired Docker samples or verdict when read offline'
+        }
+        $receipt = Control @('open-diagnostic','--window',"$windowId",'--kind','health-log-comparison','--file',$archive)
+        if ($receipt.kind -cne 'health-log-comparison' -or !$receipt.comparison) {
+            throw 'Control did not reopen the Docker peak comparison archive'
+        }
+        $null = Wait-Until 'the archive restores the original verdict and reversed cards without the recordings' {
+            (& $swappedEvidence) -and !(Find-Element 'Back to regression verdict' $button)
+        }
+        Assert-RecordingEvidenceRequests $logTrace $expected.Logs
+        Assert-RecordingEvidenceRequests $eventTrace $expected.Events
+        if (!(Sessions | Where-Object { $_.id -eq $LocalPane -and $_.active })) {
+            throw 'Reopening the Docker peak comparison archive changed the active PowerShell pane'
+        }
+    } finally {
+        [IO.File]::Delete($eventWindows)
+        [IO.File]::Delete($logMode)
+    }
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -512,15 +1290,22 @@ try {
         if ($entries.Count -eq 2) { $entries | ForEach-Object { $_.Split(' ')[1] } }
     })
     Assert-LiveShell 'shell-during-compose-project-follow/'
-    $null = Wait-Until 'both container streams contribute to the live log' {
+    $null = Wait-Until 'the initial follow entries are ordered across both containers' {
         $text = Get-ContainerLog
-        (Find-Element 'Following 2 of 2 containers') -and $text -and
-            $text.Contains('[web] follow gateway') -and $text.Contains('[web-shadow] follow worker stderr')
+        if (!(Find-Element 'Following 2 of 2 containers') -or !$text) { return $false }
+        $gateway = $text.IndexOf('[web] follow gateway')
+        $worker = $text.IndexOf('[web-shadow] follow worker stderr')
+        $gateway -ge 0 -and $worker -gt $gateway
     }
-    [IO.File]::AppendAllText($projectLiveOutput, "2026-07-01T00:04:00.000000003Z live marker before pause`n")
-    $null = Wait-Until 'later project entries appear with their source' {
+    # The older timestamp must not move a live append into the published startup entries.
+    [IO.File]::AppendAllText($projectLiveOutput, "2026-07-01T00:03:59.999999999Z live marker before pause`n")
+    $null = Wait-Until 'a late-arriving entry appends after both initial follow entries' {
         $text = Get-ContainerLog
-        $text -and $text.Contains('[web] live marker before pause')
+        if (!$text) { return $false }
+        $gateway = $text.IndexOf('[web] follow gateway')
+        $worker = $text.IndexOf('[web-shadow] follow worker stderr')
+        $live = $text.IndexOf('[web] live marker before pause')
+        $gateway -ge 0 -and $worker -gt $gateway -and $live -gt $worker
     }
     Click-Docker 'Pause follow'
     foreach ($channel in $projectChannels) { Wait-LiveLogClose $followTrace $channel }
@@ -561,7 +1346,26 @@ try {
         $text = Get-ContainerLog
         $text -and $text.Contains('[web] gateway error') -and !$text.Contains('[web-shadow] worker saved') -and
             (Find-Element 'Received logs from 1 of 2 containers') -and
-            ((Get-NativeTextLabels) -like "web-shadow${dot}*project log access denied")
+            ((Get-NativeTextLabels) -like "web-shadow${dot}*project log access denied") -and
+            (Find-Element 'Some log lines were omitted or shortened')
+    }
+    $partialComposeLog = Join-Path $State 'partial-compose-range.txt'
+    Click-Docker ('Save log snapshot' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Save SSH log snapshot'
+    $null = Wait-Until 'enter the partial Compose log snapshot path' {
+        [FixtureDialog]::SetCommonDialogFilename($dialog, $partialComposeLog) -or
+            [FixtureDialog]::SetFilename($dialog, $partialComposeLog, 'ssh-log-snapshot.txt')
+    }
+    $null = Wait-Until 'save the partial Compose log snapshot' {
+        [FixtureDialog]::ClickButton($dialog, 1)
+    }
+    $null = Wait-Until 'the partial Compose log snapshot is published' {
+        Test-Path -LiteralPath $partialComposeLog
+    }
+    $savedSearch = & $Cli search-ssh-log $partialComposeLog 'gateway error' | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$savedSearch.ok -or !$savedSearch.result.shortened -or
+        $savedSearch.result.dropped_lines -ne 0 -or $savedSearch.result.matches[0].line -ne 2) {
+        throw 'The saved Compose range lost its incomplete coverage or original merged line positions'
     }
     [IO.File]::WriteAllText($composeMode, 'denied')
     Click-Docker 'Refresh Compose logs'
@@ -692,6 +1496,7 @@ try {
         ((Get-NativeTextLabels) -like 'Usage reported for 1 of 1 containers*') -and
             (Find-Element $gatewayUsage) -and !(Find-Element 'Inspect container web-shadow' $button)
     }
+    Test-NativeUsageRecording
     Click-Docker 'Back to project containers'
     $null = Wait-Until 'closing the usage comparison restores the container filter' {
         $filter = Find-Element 'Filter project containers'
@@ -824,6 +1629,34 @@ try {
         $filter = Find-Element 'Filter Compose services'
         $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'worker'
     }
+    $dockerList = Join-Path $fixture 'docker-list'
+    $originalRows = [IO.File]::ReadAllBytes($dockerList)
+    try {
+        [IO.File]::Copy((Join-Path $fixture 'docker-list-escaped-service'), $dockerList, $true)
+        Click-Docker 'Refresh Compose services'
+        $rawService = "worker$([char]0x202e)-fixture"
+        $serviceLabel = 'worker\u{202e}-fixture'
+        $serviceButton = "Open Compose service $serviceLabel"
+        $serviceFilter = Find-Element 'Filter Compose services'
+        $serviceFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($serviceLabel)
+        $null = Wait-Until 'the display escape is not part of the service name used for lookup' {
+            (Find-Element '0 of 2 services') -and !(Find-Element $serviceButton $button)
+        }
+        $serviceFilter = Find-Element 'Filter Compose services'
+        $serviceFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($rawService)
+        $null = Wait-Until 'the raw query finds an escaped service label and automation name' {
+            (Find-Element '1 of 2 services') -and (Find-Element $serviceButton $button) -and
+                ((Get-NativeTextLabels) -ccontains $serviceLabel)
+        }
+        Click-Docker $serviceButton
+        $null = Wait-Until 'the raw service lookup opens the right replica under an escaped heading' {
+            (Find-Element '1 of 1 containers') -and ((Get-NativeTextLabels) -ccontains $serviceLabel) -and
+                (Find-Element 'Logs for web-shadow' $button) -and !(Find-Element 'Logs for web' $button)
+        }
+        Click-Docker 'Back to Compose services'
+    } finally {
+        [IO.File]::WriteAllBytes($dockerList, $originalRows)
+    }
     Click-Docker 'Back to project containers'
     $null = Wait-Until 'returning to project containers restores the independent project filter' {
         $filter = Find-Element 'Filter project containers'
@@ -928,13 +1761,19 @@ try {
             (Find-Element "Consecutive failures${dot}3") -and
             (Get-SelectedHealthRun) -ceq $failedRun -and
             (Find-Element "Duration${dot}120 ms") -and
+            !(Find-Element 'Check output preview truncated') -and
             $output -and $output.Contains("Probe failed $([char]0x96ea)") -and
             $output.Contains('  detail: escaped\u{1b} control') -and
             $output -match '[\r\n\v\u2028]' -and !$output.Contains([string][char]27)
     }
     Select-NativeComboItem 'Health check run' $olderRun -Close
-    $null = Wait-Until 'a previous health check can be read without a new SSH request' {
-        (Get-SelectedHealthRun) -ceq $olderRun -and (Get-DockerHealthOutput) -like '*earlier probe passed*'
+    $null = Wait-Until 'a previous health check shows the first 128 output rows and a truncation notice' {
+        $output = Get-DockerHealthOutput
+        (Get-SelectedHealthRun) -ceq $olderRun -and
+            (Find-Element 'Check output preview truncated') -and
+            $output -and $output.Contains('earlier probe passed') -and
+            $output.Contains('older probe row 128') -and !$output.Contains('older probe row 129') -and
+            !$output.Contains('older probe tail beyond preview')
     }
     if (@(Read-LiveLogTrace $healthTrace).Count -ne 1) { throw 'Selecting a cached run contacted Docker' }
 
@@ -1238,13 +2077,45 @@ try {
         $usage -and $usage.Contains("Paused${dot}") -and (Find-Element $peak)
     }
     [IO.File]::Delete((Join-Path $fixture 'log-history-mode'))
+    $usageRows = [ordered]@{
+        'CPU' = '23.75%'
+        'Memory' = '32MiB / 256MiB (12.50%)'
+        'Network received / sent' = '20kB / 5kB'
+        'Block I/O read / written' = '9kB / 3kB'
+        'Processes and threads' = '7'
+    }
+    $partialUsageModes = [ordered]@{
+        'missing-cpu' = 'CPU'
+        'missing-memory' = 'Memory'
+        'missing-network-io' = 'Network received / sent'
+        'missing-block-io' = 'Block I/O read / written'
+        'missing-tasks' = 'Processes and threads'
+    }
+    foreach ($partialMode in $partialUsageModes.Keys) {
+        $missing = $partialUsageModes[$partialMode]
+        [IO.File]::WriteAllText($usageMode, $partialMode)
+        Click-Docker 'Resume live usage'
+        $null = Wait-Until "Docker usage stays available with missing $missing" {
+            $usage = Get-DockerDetails 'usage'
+            if (!$usage -or !$usage.Contains("Last sampled${dot}") -or $usage.Contains('Sampling failed')) {
+                return $false
+            }
+            foreach ($field in $usageRows.Keys) {
+                $expected = if ($field -eq $missing) { 'Unavailable' } else { $usageRows[$field] }
+                if (!$usage.Contains("${field}${dot}$expected")) { return $false }
+            }
+            return $true
+        }
+        Click-Docker 'Pause live usage'
+    }
+    [IO.File]::WriteAllText($usageMode, 'ok')
     Click-Docker 'Back to project containers'
     $null = Wait-Until 'return from inspection keeps the project filter' {
         $filter = Find-Element 'Filter project containers'
         $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'gateway'
     }
     Click-Docker 'Logs for web'
-    $null = Wait-Until 'stdout and stderr appear in SSH arrival order' { Has-BothStreams }
+    $null = Wait-Until 'stdout and stderr records appear in completion order' { Has-BothStreams }
     $winter = Local-LogTimestamp '2026-01-01T00:05:00Z' '.001020300'
     $summer = Local-LogTimestamp '2026-07-01T00:05:00Z' '.000000010'
     $null = Wait-Until 'Docker logs preserve precision in both Windows seasonal offsets' {
@@ -1800,6 +2671,7 @@ try {
     if (Find-Element 'Container logs') { throw 'The old container log survived switching to PowerShell' }
     Test-UsageCapture $local
     Test-UsageRecording $local
+    $repeatArchive = Test-UsageRepeat $local
     $null = Control @('focus-pane','--pane',"$remote")
     $null = Wait-Until 'returning to the original SSH pane restores its Health sidebar' {
         (Sessions | Where-Object id -eq $remote).active -and (Find-Element 'Inspect container web' $button)
@@ -1826,6 +2698,20 @@ try {
     $null = Control @('wait-for-text','--pane',"$container",'--timeout','5','container-shell-ended')
     $null = Control @('close-pane','--pane',"$container")
     Assert-LiveShell 'original-shell-after-container-exit/'
+    $null = Control @('focus-pane','--pane',"$local")
+    Test-BackgroundRecordingSampleTools $local
+    Test-RecordingTrendEvidence $local
+    $windowId = ((Control @('list-windows')).windows | Select-Object -First 1).window_id
+    $reopened = Control @('open-diagnostic','--window',"$windowId",'--kind','docker-usage-recording-archive','--file',$repeatArchive)
+    if (!$reopened.comparison) { throw 'Control did not open the archived repeat as a recording comparison' }
+    $null = Wait-Until 'Diagnostics restores the repeat verdict and its saved CPU limit' {
+        (Find-Element 'Docker recording comparison') -and (Find-Element 'Docker regression budget exceeded') -and
+            (Find-Element "CPU${dot}Exceeded${dot}Limit 125.00 pp") -and
+            (Find-Element "web${dot}Observed increase 138.75 pp")
+    }
+    if (!(Sessions | Where-Object { $_.id -eq $local -and $_.active })) {
+        throw 'Opening the stored repeat verdict changed the active PowerShell pane'
+    }
 } catch {
     $failure = $_
     $labels = try { (Get-NativeTextLabels) -join ' | ' } catch { $_.Exception.Message }

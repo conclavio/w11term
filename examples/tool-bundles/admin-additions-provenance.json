@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "tools": {
+    "bandwhich": {
+      "repository": "imsnif/bandwhich",
+      "tag": "v0.23.1",
+      "archive_only_reason": "This upstream release has no published asset checksum or build attestation."
+    },
+    "diskwatch": {
+      "repository": "matthart1983/diskwatch",
+      "tag": "v0.7.2",
+      "checksum_asset": "SHA256SUMS"
+    },
+    "mdd": {
+      "repository": "qu8n/mddog",
+      "tag": "v1.5.1",
+      "checksum_asset": "{archive}.sha256"
+    },
+    "ncdu": {
+      "repository": "BratishkaErik/ncdu",
+      "tag": "v2.13.0",
+      "signer_workflow": ".github/workflows/zig-release.yml",
+      "source_digest": "2407d773ab9edb40786c7a54c4920f7ad57cf9a6"
+    },
+    "netwatch": {
+      "repository": "matthart1983/netwatch",
+      "tag": "v1.0.0",
+      "checksum_asset": "SHA256SUMS",
+      "signer_workflow": ".github/workflows/release.yml",
+      "source_digest": "78f85143a2d43cd86c9ed4e65b48bbace4a21441"
+    }
+  }
+}

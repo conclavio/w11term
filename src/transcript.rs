@@ -1,9 +1,40 @@
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::File,
-    io::{self, Write},
+    io::{self, BufWriter, Write},
     path::Path,
 };
+
+pub(crate) struct BoundedWriter<W: Write> {
+    output: BufWriter<W>,
+    remaining: u64,
+    too_large: &'static str,
+}
+
+impl<W: Write> BoundedWriter<W> {
+    pub(crate) fn new(output: W, remaining: u64, too_large: &'static str) -> Self {
+        Self {
+            output: BufWriter::new(output),
+            remaining,
+            too_large,
+        }
+    }
+}
+
+impl<W: Write> Write for BoundedWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() as u64 > self.remaining {
+            return Err(io::Error::other(self.too_large));
+        }
+        let written = self.output.write(bytes)?;
+        self.remaining -= written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.output.flush()
+    }
+}
 
 /// Publish complete UTF-8 text with a single rename in the destination directory.
 pub fn save(path: &Path, text: &str, overwrite: bool) -> Result<()> {
@@ -50,6 +81,21 @@ pub(crate) fn save_with_before_publish(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn bounded_writer_shares_one_budget_across_writes() -> Result<()> {
+        let mut output = Vec::new();
+        {
+            let mut writer = BoundedWriter::new(&mut output, 4, "Output exceeds its limit");
+            writer.write_all(b"abc")?;
+            let error = writer.write_all(b"de").unwrap_err();
+            assert_eq!(error.to_string(), "Output exceeds its limit");
+            writer.write_all(b"d")?;
+            writer.flush()?;
+        }
+        assert_eq!(output, b"abcd");
+        Ok(())
+    }
 
     #[test]
     fn cancellation_after_staging_keeps_the_previous_export() {

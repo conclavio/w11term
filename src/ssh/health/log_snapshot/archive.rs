@@ -4,7 +4,7 @@ use super::{
     file::{open_read_only, open_snapshot_file},
     grouping,
 };
-use crate::sftp::TransferCancel;
+use crate::{sftp::TransferCancel, ssh::health::diagnostic_scratch};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -324,7 +324,7 @@ pub(super) fn write_with_watches(
 
 /// Extracts the bounded, validated members into private temporary files.
 pub fn extract(file: File, cancel: &TransferCancel) -> Result<Contents> {
-    let directory = tempfile::Builder::new().prefix(STAGING_PREFIX).tempdir()?;
+    let directory = diagnostic_scratch::tempdir()?;
     extract_into(file, cancel, directory)
 }
 
@@ -370,6 +370,82 @@ pub fn snapshot_headers(path: &Path) -> Result<[(String, Header); 2]> {
     let file = open_read_only(path).context("Opening the SSH log comparison file")?;
     let (mut input, manifest) = read_manifest(file)?;
     read_snapshot_headers(&mut input, manifest.sources)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Before,
+    After,
+}
+
+impl Side {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Before => "Before",
+            Self::After => "After",
+        }
+    }
+}
+
+impl std::str::FromStr for Side {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "before" => Ok(Self::Before),
+            "after" => Ok(Self::After),
+            _ => anyhow::bail!("--side requires before or after"),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct Member {
+    pub side: Side,
+    pub file_name: String,
+    pub grouping_regex: Option<String>,
+}
+
+pub(super) struct MemberInput {
+    pub file: File,
+    pub start: u64,
+    pub header: Header,
+    pub body: std::ops::Range<u64>,
+    pub member: Member,
+}
+
+/// Locate a single log by its stored role, independent of its display name.
+pub(super) fn open_member(path: &Path, side: Side) -> Result<MemberInput> {
+    let file = open_read_only(path).context("Opening the SSH log comparison file")?;
+    read_member(file, side)
+}
+
+pub(super) fn read_member(file: File, side: Side) -> Result<MemberInput> {
+    let (mut input, manifest) = read_manifest(file)?;
+    let [before, after] = manifest.sources;
+    let mut start = input.stream_position()?;
+    let source = match side {
+        Side::Before => before,
+        Side::After => {
+            start += before.bytes;
+            input.seek(SeekFrom::Start(start))?;
+            after
+        }
+    };
+    let header = Header::read(&mut (&mut input).take(source.bytes))
+        .context("Reading the selected SSH log header")?;
+    Ok(MemberInput {
+        file: input.into_inner(),
+        start,
+        body: start + header.body_offset..start + source.bytes,
+        header,
+        member: Member {
+            side,
+            file_name: source.name,
+            grouping_regex: manifest.grouping,
+        },
+    })
 }
 
 fn read_snapshot_headers(
@@ -476,10 +552,15 @@ mod tests {
         )?;
         assert!(has_magic(&path)?);
         let opened = extract(File::open(&path)?, &TransferCancel::default())?;
+        let scratch = diagnostic_scratch::tempdir()?;
+        let extracted = opened.directory.path().to_owned();
+        assert_eq!(extracted.parent(), scratch.path().parent());
         assert_eq!(opened.names, ["new.txt", "old.txt"]);
         assert_eq!(opened.grouping.as_deref(), Some("[0-9]+"));
         assert_eq!(fs::read(&opened.files[0])?, bytes[1]);
         assert_eq!(fs::read(&opened.files[1])?, bytes[0]);
+        drop(opened);
+        assert!(!extracted.try_exists()?);
 
         let cancel = TransferCancel::default();
         cancel.cancel();

@@ -1,4 +1,12 @@
 use super::*;
+use crate::ssh::folder_share::filesystem::VolumeSpace;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+
+const LOW_SPACE: u64 = 128 * 1024 * 1024;
+const RECOVERED_SPACE: u64 = 512 * 1024 * 1024;
 
 fn writable(folder: &tempfile::TempDir) -> Export {
     Export::new(Root::open(folder.path()).unwrap().with_write_access(true))
@@ -34,6 +42,145 @@ fn set_size(handle: &str, len: u64) -> FSetStat {
             ..FileAttributes::empty()
         },
     }
+}
+
+fn writable_with_space(folder: &tempfile::TempDir, available: Arc<AtomicU64>) -> Export {
+    let mut root = Root::open(folder.path())
+        .unwrap()
+        .with_write_access(true)
+        .with_test_volume_space(move |selected| {
+            assert!(selected.metadata()?.is_dir());
+            Ok(VolumeSpace {
+                total_bytes: 8 * 1024 * 1024 * 1024,
+                available_bytes: available.load(Ordering::Relaxed),
+                cluster_bytes: 4096,
+            })
+        });
+    root.pin_write_location().unwrap();
+    Export::new(root)
+}
+
+#[test]
+fn low_volume_space_rejects_allocating_requests_without_publishing_changes() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("data");
+    fs::write(&path, b"original").unwrap();
+    let available = Arc::new(AtomicU64::new(LOW_SPACE));
+    let mut export = writable_with_space(&folder, available.clone());
+
+    let create = OpenFlags::WRITE | OpenFlags::CREATE;
+    for flags in [create, create | OpenFlags::EXCLUDE] {
+        status(
+            request(&mut export, open("new", flags)),
+            StatusCode::Failure,
+        );
+    }
+    status(
+        request(
+            &mut export,
+            MkDir {
+                id: ID,
+                path: "new-dir".into(),
+                attrs: FileAttributes::empty(),
+            },
+        ),
+        StatusCode::Failure,
+    );
+    status(
+        request(
+            &mut export,
+            Rename {
+                id: ID,
+                oldpath: "data".into(),
+                newpath: "renamed".into(),
+            },
+        ),
+        StatusCode::Failure,
+    );
+    for absent in ["new", "new-dir", "renamed"] {
+        assert!(!folder.path().join(absent).exists());
+    }
+
+    let edit = handle(request(&mut export, open("data", OpenFlags::WRITE)));
+    let append = handle(request(
+        &mut export,
+        open("data", OpenFlags::WRITE | OpenFlags::APPEND),
+    ));
+    status(write(&mut export, &edit, 1, b"X"), StatusCode::Failure);
+    status(write(&mut export, &edit, 9, b"!"), StatusCode::Failure);
+    status(write(&mut export, &append, 0, b"!"), StatusCode::Failure);
+    status(
+        request(&mut export, set_size(&edit, 12)),
+        StatusCode::Failure,
+    );
+    status(
+        request(
+            &mut export,
+            SetStat {
+                id: ID,
+                path: "data".into(),
+                attrs: FileAttributes {
+                    size: Some(12),
+                    ..FileAttributes::empty()
+                },
+            },
+        ),
+        StatusCode::Failure,
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"original");
+
+    available.store(RECOVERED_SPACE, Ordering::Relaxed);
+    status(write(&mut export, &edit, 9, b"!"), StatusCode::Ok);
+    assert_eq!(fs::read(&path).unwrap(), b"original\0!");
+}
+
+#[test]
+fn low_volume_space_allows_reading_existing_files_and_reclaiming_space() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("data");
+    fs::write(&path, b"original").unwrap();
+    let removed = folder.path().join("remove-me");
+    fs::write(&removed, b"contents").unwrap();
+    let empty = folder.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    let mut export = writable_with_space(&folder, Arc::new(AtomicU64::new(LOW_SPACE)));
+
+    let create = OpenFlags::READ | OpenFlags::WRITE | OpenFlags::CREATE;
+    let edit = handle(request(&mut export, open("data", create)));
+    let Packet::Data(data) = read(&mut export, &edit, 0, 16) else {
+        panic!("expected DATA from the existing file");
+    };
+    assert_eq!(data.data, b"original");
+    status(request(&mut export, set_size(&edit, 3)), StatusCode::Ok);
+    assert_eq!(fs::read(&path).unwrap(), b"ori");
+    handle(request(
+        &mut export,
+        open("data", create | OpenFlags::TRUNCATE),
+    ));
+    assert!(fs::read(&path).unwrap().is_empty());
+
+    status(
+        request(
+            &mut export,
+            Remove {
+                id: ID,
+                filename: "remove-me".into(),
+            },
+        ),
+        StatusCode::Ok,
+    );
+    status(
+        request(
+            &mut export,
+            RmDir {
+                id: ID,
+                path: "empty".into(),
+            },
+        ),
+        StatusCode::Ok,
+    );
+    assert!(!removed.exists());
+    assert!(!empty.exists());
 }
 
 #[test]

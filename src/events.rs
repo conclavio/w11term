@@ -11,11 +11,13 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Notify;
+pub mod activity;
 mod dotfile_sync;
 mod group_command;
 mod group_transcript;
 mod inbox;
 mod kitty_notification;
+mod output_watch;
 mod running_output;
 mod ssh_attempt;
 mod tool_bundle;
@@ -31,12 +33,17 @@ pub use group_transcript::{
     GroupTranscriptStream, GroupWriteReceipt,
 };
 pub(crate) use inbox::display_field;
-pub use inbox::{Inbox, InboxWake, NoticeTarget, SshLoginResult};
+pub use inbox::{
+    Inbox, InboxWake, Notice, NoticeCategory, NoticeSource, NoticeTarget, SshLoginResult,
+};
 pub use kitty_notification::{NotificationChoice, NotificationResponse};
+pub use output_watch::MatchWatch;
+pub use output_watch::{OutputTrigger, OutputWatch, PaneWatches};
 pub use running_output::RunningOutputResult;
-pub(crate) use ssh_attempt::{AttemptGuard, RetryWait, SshConnectionSnapshot};
+pub(crate) use ssh_attempt::{AttemptGuard, RetryWait};
 pub use ssh_attempt::{
     PendingSshAttempt, PendingSshRetry, SshAttemptCompletion, SshAttemptOutcome,
+    SshConnectionSnapshot, SshInterruption,
 };
 pub use tool_bundle::{ToolBundleSyncReport, ToolBundleSyncStatus, ToolPathSyncStatus};
 
@@ -51,6 +58,8 @@ pub struct Event {
     pub data: Value,
     #[serde(skip)]
     pub(crate) command: Option<CommandLink>,
+    #[serde(skip)]
+    matched_line: Option<(u64, crate::search::MatchLocation)>,
     #[serde(skip)]
     saved_download: Option<SavedDownload>,
     #[serde(skip)]
@@ -95,6 +104,7 @@ pub struct SftpTransferItem {
 
 #[derive(Default)]
 struct EventLinks {
+    matched_line: Option<(u64, crate::search::MatchLocation)>,
     command: Option<CommandLink>,
     saved_download: Option<SavedDownload>,
 }
@@ -172,6 +182,30 @@ pub enum SshConnectionPhase {
     Failed(Arc<str>),
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+enum SshDisconnectWatch {
+    #[default]
+    Off,
+    Armed,
+    AwaitingRecovery,
+}
+
+impl SshDisconnectWatch {
+    fn observe(&mut self, was_connected: bool, connected: bool) -> Option<&'static str> {
+        match (&*self, was_connected, connected) {
+            (Self::Armed, true, false) => {
+                *self = Self::AwaitingRecovery;
+                Some("disconnected")
+            }
+            (Self::AwaitingRecovery, _, true) => {
+                *self = Self::Armed;
+                Some("restored")
+            }
+            _ => None,
+        }
+    }
+}
+
 impl SshConnectionPhase {
     pub(crate) fn as_json(&self) -> Value {
         use serde_json::json;
@@ -219,6 +253,7 @@ struct State {
     recent_sftp_transfers: VecDeque<RecentSftpTransfer>,
     progress: wezterm_term::Progress,
     program_status: Option<Arc<wezterm_term::ProgramStatus>>,
+    activity: activity::History,
     recording: Option<(u64, Arc<Path>)>,
     replay: Option<crate::session::ReplayState>,
     inbox: Option<(u64, Arc<str>, Inbox)>,
@@ -232,8 +267,12 @@ struct State {
     group_serial: u64,
     next_prompt: u64,
     notify_long_commands: bool,
+    ssh_disconnect_watch: SshDisconnectWatch,
     ssh_connection_phase: Option<SshConnectionPhase>,
     connected_generation: Option<u64>,
+    // Retained while offline, including after the journal rolls over.
+    last_ssh_generation: u64,
+    ssh_interruption: Option<SshInterruption>,
     dotfile_sync: Option<Arc<DotfileSyncReport>>,
     tool_bundle_sync: Option<Arc<ToolBundleSyncReport>>,
     pane_process: PaneProcessState,
@@ -245,8 +284,12 @@ struct State {
 #[derive(Debug)]
 struct CommandWatch {
     generation: u64,
+    output: OutputWatch,
+    find: MatchWatch,
+    quiet_deadline: Option<tokio::time::Instant>,
     armed: Option<ManualCommandWatch>,
     running: Option<RunningCommand>,
+    prompt_command: Option<PromptCommand>,
     prompt: ShellPrompt,
     saw_markers: bool,
 }
@@ -276,17 +319,90 @@ impl CommandWatch {
     fn new(generation: u64) -> Self {
         Self {
             generation,
+            output: OutputWatch::new(generation),
+            find: MatchWatch {
+                generation,
+                revision: 0,
+            },
+            quiet_deadline: None,
             armed: None,
             running: None,
+            prompt_command: None,
             prompt: ShellPrompt::Unverified,
             saw_markers: false,
         }
     }
 
     fn reset(&mut self) {
-        let saw_markers = self.saw_markers;
-        *self = Self::new(self.generation);
-        self.saw_markers = saw_markers;
+        self.armed = None;
+        self.running = None;
+        // Resetting the terminal drops its capture while the shell command can keep running.
+        self.prompt = if self.prompt_command.is_some() {
+            ShellPrompt::InUse
+        } else {
+            ShellPrompt::Unverified
+        };
+    }
+
+    fn observe_prompt(&mut self, marker: &wezterm_term::FinalTermSemanticPrompt, serial: &mut u64) {
+        use wezterm_term::{FinalTermPromptKind, FinalTermSemanticPrompt::*};
+        if matches!(
+            marker,
+            FreshLine | StartPrompt(FinalTermPromptKind::RightSide)
+        ) {
+            return;
+        }
+        self.saw_markers = true;
+        if let Some(command) = &self.prompt_command {
+            if command.ended_by(marker) {
+                self.prompt_command = None;
+            }
+            self.prompt = ShellPrompt::InUse;
+            return;
+        }
+        match marker {
+            MarkEndOfInputAndStartOfOutput { aid, .. } => {
+                self.prompt_command = Some(PromptCommand {
+                    aid: application_id(aid.as_deref()),
+                });
+                self.prompt = ShellPrompt::InUse;
+            }
+            FreshLineAndStartPrompt { .. } | StartPrompt(FinalTermPromptKind::Initial) => {
+                self.prompt = ShellPrompt::Opening;
+            }
+            MarkEndOfPromptAndStartOfInputUntilNextMarker
+            | MarkEndOfPromptAndStartOfInputUntilEndOfLine
+                if self.prompt == ShellPrompt::Opening =>
+            {
+                *serial += 1;
+                self.prompt = ShellPrompt::Ready(PromptToken {
+                    connection: self.generation,
+                    serial: *serial,
+                });
+            }
+            MarkEndOfPromptAndStartOfInputUntilNextMarker
+            | MarkEndOfPromptAndStartOfInputUntilEndOfLine
+                if self.prompt == ShellPrompt::Unverified => {}
+            _ => self.prompt = ShellPrompt::InUse,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct PromptCommand {
+    aid: Option<[u8; 32]>,
+}
+
+impl PromptCommand {
+    fn ended_by(&self, marker: &wezterm_term::FinalTermSemanticPrompt) -> bool {
+        use wezterm_term::FinalTermSemanticPrompt::*;
+        match marker {
+            CommandStatus { aid, .. } => self.aid == application_id(aid.as_deref()),
+            MarkEndOfCommandWithFreshLine { aid, .. } => {
+                self.aid.is_some() && self.aid == application_id(aid.as_deref())
+            }
+            _ => false,
+        }
     }
 }
 
@@ -314,7 +430,7 @@ impl State {
         if previous != self.watch_state()
             && let Some((_, _, inbox)) = &self.inbox
         {
-            inbox.refresh();
+            inbox.watches_changed();
         }
     }
 }
@@ -322,6 +438,7 @@ impl State {
 pub struct Events {
     state: Arc<Mutex<State>>,
     changed: Arc<Notify>,
+    activity_changed: Arc<Notify>,
 }
 impl Events {
     pub(crate) fn with_group_prompt_pattern(pattern: Option<GroupPromptPattern>) -> Self {
@@ -331,6 +448,7 @@ impl Events {
                 ..State::default()
             })),
             changed: Arc::new(Notify::new()),
+            activity_changed: Arc::new(Notify::new()),
         }
     }
 
@@ -442,6 +560,41 @@ impl Events {
         self.state.lock().unwrap().ssh_connection_phase.clone()
     }
 
+    pub(crate) fn ssh_inspection(&self) -> (Option<SshConnectionPhase>, Option<SshInterruption>) {
+        let state = self.state.lock().unwrap();
+        (state.ssh_connection_phase.clone(), state.ssh_interruption)
+    }
+
+    pub fn ssh_disconnect_notifications(&self) -> bool {
+        self.state.lock().unwrap().ssh_disconnect_watch != SshDisconnectWatch::Off
+    }
+
+    /// A pane setting. Changing connection generations does not disarm it.
+    pub fn set_ssh_disconnect_notifications(&self, enabled: bool) {
+        let mut state = self.state.lock().unwrap();
+        if state.restart_closed
+            || (state.ssh_disconnect_watch != SshDisconnectWatch::Off) == enabled
+        {
+            return;
+        }
+        state.ssh_disconnect_watch = if enabled {
+            SshDisconnectWatch::Armed
+        } else {
+            SshDisconnectWatch::Off
+        };
+        if let Some((_, _, inbox)) = &state.inbox {
+            inbox.refresh();
+        }
+    }
+
+    // Hidden tabs do not subscribe to frame changes. Notify live searches
+    // after a private prompt appears or clears, without journaling its data.
+    pub(crate) fn ssh_prompt_changed(&self) {
+        if let Some((_, _, inbox)) = &self.state.lock().unwrap().inbox {
+            inbox.activity_changed(false);
+        }
+    }
+
     pub(crate) fn set_ssh_connection_phase(&self, phase: SshConnectionPhase) {
         let mut state = self.state.lock().unwrap();
         let changed = Self::record_ssh_phase(&mut state, phase);
@@ -457,6 +610,12 @@ impl Events {
             return;
         }
         let generation_changed = state.connected_generation.replace(generation) != Some(generation);
+        if ssh {
+            state.last_ssh_generation = generation;
+        }
+        if generation_changed {
+            state.activity.connected();
+        }
         let phase_changed =
             ssh && Self::record_ssh_phase(&mut state, SshConnectionPhase::Connected);
         drop(state);
@@ -471,9 +630,22 @@ impl Events {
         if state.ssh_connection_phase.as_ref() == Some(&phase) {
             return invalidated;
         }
-        let data = phase.as_json();
+        // A connection can end with a failure or pane exit after the live
+        // generation has already been cleared. Use the last published phase.
+        let was_connected = state.ssh_connection_phase == Some(SshConnectionPhase::Connected);
+        let connected = phase == SshConnectionPhase::Connected;
+        let mut data = phase.as_json();
+        if let Some(alert) = state.ssh_disconnect_watch.observe(was_connected, connected) {
+            data["alert"] = alert.into();
+        }
         state.ssh_connection_phase = Some(phase);
-        Self::append_locked(state, "ssh-connection", data, EventLinks::default());
+        let timestamp = Self::append_locked(state, "ssh-connection", data, EventLinks::default());
+        SshInterruption::observe(state, was_connected, connected, timestamp);
+        // Refresh open live searches even if the terminal produces no new
+        // frame. The UI wake is independent of the program activity journal.
+        if let Some((_, _, inbox)) = &state.inbox {
+            inbox.activity_changed(false);
+        }
         true
     }
 
@@ -627,6 +799,7 @@ impl Events {
             return false;
         }
         let closed = !std::mem::replace(&mut state.restart_closed, true);
+        state.ssh_disconnect_watch = SshDisconnectWatch::Off;
         state.connected_generation = None;
         let changed = state.ssh_connection_phase.is_some()
             && Self::record_ssh_phase(&mut state, SshConnectionPhase::Disconnected);
@@ -740,7 +913,8 @@ impl Events {
         let Some(watch) = &mut state.command_watch else {
             return false;
         };
-        if !matches!(watch.prompt, ShellPrompt::Ready(current) | ShellPrompt::Matched(current) if current == token)
+        if watch.prompt_command.is_some()
+            || !matches!(watch.prompt, ShellPrompt::Ready(current) | ShellPrompt::Matched(current) if current == token)
         {
             return false;
         }
@@ -953,7 +1127,11 @@ impl Events {
                 .send(Err("shell connection changed before command completion"));
         }
         state.command_watch = generation.map(CommandWatch::new);
-        state.refresh_watch(previous);
+        if (previous.is_some() || generation.is_some())
+            && let Some((_, _, inbox)) = &state.inbox
+        {
+            inbox.watches_changed();
+        }
     }
 
     pub(crate) fn reset_command_watch(&self) {
@@ -1067,43 +1245,15 @@ impl Events {
         use wezterm_term::FinalTermSemanticPrompt::*;
         let previous = state.watch_state();
         let notify_long_commands = state.notify_long_commands;
-        let input_marker = matches!(
-            marker,
-            MarkEndOfPromptAndStartOfInputUntilNextMarker
-                | MarkEndOfPromptAndStartOfInputUntilEndOfLine
-        );
-        let serial = if input_marker
-            && state
-                .command_watch
-                .as_ref()
-                .is_some_and(|watch| watch.prompt == ShellPrompt::Opening)
-        {
-            state.next_prompt += 1;
-            Some(state.next_prompt)
-        } else {
-            None
-        };
-        let Some(watch) = &mut state.command_watch else {
+        let State {
+            command_watch,
+            next_prompt,
+            ..
+        } = &mut *state;
+        let Some(watch) = command_watch else {
             return;
         };
-        use wezterm_term::FinalTermPromptKind;
-        if !matches!(
-            marker,
-            FreshLine | StartPrompt(FinalTermPromptKind::RightSide)
-        ) {
-            watch.saw_markers = true;
-            if matches!(watch.prompt, ShellPrompt::Matched(_)) {
-                watch.prompt = ShellPrompt::InUse;
-            }
-        }
-        match marker {
-            FreshLineAndStartPrompt { .. } | StartPrompt(FinalTermPromptKind::Initial) => {
-                watch.prompt = ShellPrompt::Opening;
-            }
-            FreshLine | StartPrompt(FinalTermPromptKind::RightSide) => {}
-            _ if !input_marker => watch.prompt = ShellPrompt::InUse,
-            _ => {}
-        }
+        watch.observe_prompt(marker, next_prompt);
         let (aid, exit_code) = match marker {
             MarkEndOfInputAndStartOfOutput { aid, .. } => {
                 if matches!(watch.armed, Some(ManualCommandWatch::Running(_))) {
@@ -1139,16 +1289,8 @@ impl Events {
                     .as_ref()
                     .is_some_and(|command| command.aid.is_none())
                 {
-                    watch.reset();
-                }
-                if let Some(serial) = serial {
-                    watch.prompt = ShellPrompt::Ready(PromptToken {
-                        connection: watch.generation,
-                        serial,
-                    });
-                } else if matches!(watch.prompt, ShellPrompt::Ready(_)) {
-                    // Redrawing a prompt suffix can leave partially edited input in place.
-                    watch.prompt = ShellPrompt::InUse;
+                    watch.running = None;
+                    watch.armed = None;
                 }
                 state.refresh_watch(previous);
                 return;
@@ -1177,6 +1319,7 @@ impl Events {
             Some(ManualCommandWatch::CurrentOrNext) => true,
             None => false,
         };
+        state.refresh_watch(previous);
         if manual || automatic {
             let data = if automatic {
                 serde_json::json!({"exit_code":exit_code,"duration_ms":elapsed.as_millis() as u64})
@@ -1184,8 +1327,6 @@ impl Events {
                 serde_json::json!({"exit_code":exit_code})
             };
             self.append(state, "command-finished", data, command);
-        } else {
-            state.refresh_watch(previous);
         }
     }
 
@@ -1212,10 +1353,35 @@ impl Events {
     ) {
         let mut state = self.state.lock().unwrap();
         if state.progress != progress || state.program_status != status {
+            let State {
+                command_watch,
+                program_status,
+                ..
+            } = &mut *state;
+            let alert = command_watch.as_mut().and_then(|shell| {
+                shell
+                    .output
+                    .observe_program(program_status.as_deref(), status.as_deref())
+                    .map(|outcome| (shell.generation, outcome))
+            });
             state.progress = progress;
             state.program_status = status;
+            let report = activity::Report::from_reports(progress, state.program_status.as_deref());
+            if state.activity.update(report) {
+                self.activity_changed.notify_waiters();
+            }
             if let Some((_, _, inbox)) = &state.inbox {
-                inbox.refresh();
+                inbox.activity_changed(alert.is_some());
+            }
+            if let Some((connection, outcome)) = alert {
+                self.append(
+                    state,
+                    "pane-program",
+                    serde_json::json!({
+                        "connection": connection, "status": outcome
+                    }),
+                    None,
+                );
             }
         }
     }
@@ -1453,6 +1619,7 @@ impl Events {
             kind: kind.into(),
             data,
             command: links.command,
+            matched_line: links.matched_line,
             saved_download: links.saved_download,
             eviction,
         };
@@ -1799,6 +1966,89 @@ mod tests {
     }
 
     #[test]
+    fn ssh_phase_changes_wake_open_searches_only_on_transitions() {
+        let inbox = Inbox::new(|| {});
+        let pane = Events::default();
+        pane.connect_inbox(11, "Loopback", &inbox);
+        pane.set_ssh_connection_phase(SshConnectionPhase::Connecting);
+        let wake = inbox.acknowledge_wake();
+        assert!(wake.activity_changed);
+        assert!(!wake.watches_changed && !wake.flash_taskbar && wake.bells.is_empty());
+        pane.set_ssh_connection_phase(SshConnectionPhase::Connecting);
+        assert!(!inbox.acknowledge_wake().activity_changed);
+        pane.terminal_connected(1, true);
+        assert!(inbox.acknowledge_wake().activity_changed);
+        pane.pane_exited(1, Some(SshConnectionPhase::Disconnected), true);
+        assert!(inbox.acknowledge_wake().activity_changed);
+        assert_eq!(inbox.unread_count(), 0);
+    }
+
+    #[test]
+    fn ssh_alerts_pair_disconnects_and_recoveries_without_repeating_or_leaking_errors() {
+        use SshConnectionPhase::*;
+        let inbox = Inbox::new(|| {});
+        let pane = Events::default();
+        pane.connect_inbox(12, "Loopback", &inbox);
+        assert!(!pane.ssh_disconnect_notifications());
+        pane.set_ssh_disconnect_notifications(true);
+        pane.set_ssh_connection_phase(Connecting);
+        pane.set_ssh_connection_phase(Failed("private setup error".into()));
+        pane.terminal_connected(1, true);
+        assert_eq!(inbox.unread_count(), 0);
+        pane.set_ssh_connection_phase(Disconnected);
+        pane.set_ssh_connection_phase(Disconnected);
+        for attempt in 1..=3 {
+            pane.set_ssh_connection_phase(Reconnecting {
+                attempt: Some(attempt),
+            });
+            pane.set_ssh_connection_phase(Disconnected);
+        }
+        pane.pane_exited(7, Some(Stopped), true);
+        assert_eq!(inbox.unread_count(), 1);
+        assert_eq!(inbox.rows()[0].message, "SSH disconnected");
+        assert!(inbox.acknowledge_wake().flash_taskbar);
+        pane.set_ssh_disconnect_notifications(true);
+        let (commands, _recv) = tokio::sync::mpsc::unbounded_channel();
+        pane.restart_exited(&commands, 7).unwrap();
+        pane.terminal_connected(2, true);
+        pane.terminal_connected(2, true);
+        assert_eq!(inbox.unread_count(), 2);
+        assert_eq!(inbox.rows()[0].message, "SSH connection restored");
+        assert!(!inbox.acknowledge_wake().flash_taskbar);
+        pane.pane_exited(8, Some(Failed("private error".into())), true);
+        assert_eq!(inbox.rows()[0].message, "SSH disconnected");
+        assert_eq!(inbox.unread_count(), 3);
+        let alerts: Vec<_> = pane
+            .since(0)
+            .events
+            .into_iter()
+            .filter_map(|e| e.data["alert"].as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(alerts, ["disconnected", "restored", "disconnected"]);
+    }
+
+    #[test]
+    fn ssh_alerts_ignore_earlier_outages_cancellation_and_window_teardown() {
+        use SshConnectionPhase::*;
+        let inbox = Inbox::new(|| {});
+        let pane = Events::default();
+        pane.connect_inbox(11, "Loopback", &inbox);
+        pane.terminal_connected(1, true);
+        pane.set_ssh_connection_phase(Disconnected);
+        pane.set_ssh_disconnect_notifications(true);
+        pane.terminal_connected(2, true);
+        assert!(inbox.rows().is_empty());
+        pane.set_ssh_connection_phase(Reconnecting { attempt: Some(1) });
+        pane.set_ssh_disconnect_notifications(false);
+        pane.set_ssh_disconnect_notifications(true);
+        pane.terminal_connected(3, true);
+        pane.close_restart();
+        pane.set_ssh_disconnect_notifications(true);
+        assert!(!pane.ssh_disconnect_notifications());
+        assert_eq!(inbox.unread_count(), 1);
+    }
+
+    #[test]
     fn ssh_lifecycle_records_each_change_and_keeps_the_exit_token_with_the_phase() {
         use SshConnectionPhase::*;
         use serde_json::json;
@@ -2064,11 +2314,15 @@ mod tests {
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert_eq!(inbox.unread_count(), 0);
         assert!(pane.since(0).events.is_empty());
-        inbox.acknowledge_wake();
+        let wake = inbox.acknowledge_wake();
+        assert!(wake.activity_changed);
+        assert!(!wake.watches_changed);
         pane.set_terminal_activity(Progress::Percentage(100), None);
+        assert!(!inbox.acknowledge_wake().activity_changed);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         pane.set_terminal_activity(Progress::None, None);
         assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert!(inbox.acknowledge_wake().activity_changed);
     }
 
     #[tokio::test]
@@ -2150,6 +2404,72 @@ mod tests {
         assert!(missed.lost);
         assert!(missed.events.is_empty());
         assert_eq!(missed.next, scanned.next);
+    }
+
+    #[test]
+    fn group_readiness_waits_for_the_observed_command_to_end() {
+        use wezterm_term::{FinalTermPromptKind, FinalTermSemanticPrompt::*};
+        let events = Events::default();
+        let now = Instant::now();
+        let emit = |marker| events.semantic_prompt_at(&marker, None, now);
+        let start = |aid: &str| MarkEndOfInputAndStartOfOutput {
+            aid: Some(aid.into()),
+            command: None,
+        };
+        let end = |aid: &str| CommandStatus {
+            aid: Some(aid.into()),
+            status: Some(0),
+        };
+        let prompt_start = StartPrompt(FinalTermPromptKind::Initial);
+        let prompt_end = MarkEndOfPromptAndStartOfInputUntilNextMarker;
+        let prompt = || {
+            emit(prompt_start.clone());
+            emit(prompt_end.clone());
+            events.shell_prompt()
+        };
+
+        events.command_stream(Some(1));
+        let Some(ShellPrompt::Ready(reviewed)) = prompt() else {
+            panic!("expected a fresh initial prompt");
+        };
+        emit(start("outer"));
+        emit(start("nested"));
+        assert_eq!(prompt(), Some(ShellPrompt::InUse));
+        assert!(!events.claim_shell_prompt(reviewed));
+        emit(end("nested"));
+        assert_eq!(prompt(), Some(ShellPrompt::InUse));
+
+        events.reset_command_watch();
+        events.observe_matched_shell_prompt();
+        assert_eq!(prompt(), Some(ShellPrompt::InUse));
+        emit(MarkEndOfCommandWithFreshLine {
+            aid: None,
+            cl: None,
+        });
+        assert_eq!(prompt(), Some(ShellPrompt::InUse));
+        emit(end("outer"));
+        emit(prompt_end.clone());
+        assert_eq!(events.shell_prompt(), Some(ShellPrompt::InUse));
+        let Some(ShellPrompt::Ready(recovered)) = prompt() else {
+            panic!("expected a new prompt after the matching command end");
+        };
+        assert!(!events.claim_shell_prompt(reviewed));
+        assert!(events.claim_shell_prompt(recovered));
+
+        emit(start("outer"));
+        emit(MarkEndOfCommandWithFreshLine {
+            aid: Some("outer".into()),
+            cl: None,
+        });
+        assert!(matches!(prompt(), Some(ShellPrompt::Ready(_))));
+
+        emit(start("old connection"));
+        events.command_stream(Some(2));
+        let Some(ShellPrompt::Ready(reconnected)) = prompt() else {
+            panic!("expected readiness on the new connection");
+        };
+        assert!(!events.claim_shell_prompt(recovered));
+        assert!(events.claim_shell_prompt(reconnected));
     }
 
     #[test]

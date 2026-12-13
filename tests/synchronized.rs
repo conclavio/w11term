@@ -186,7 +186,7 @@ async fn in_place_kitty_edits_do_not_mutate_committed_pixels() {
     }
     fn pixels(snapshot: &Snapshot) -> Vec<u8> {
         match snapshot.image_data(&image(snapshot)) {
-            ImageDataType::Rgba8 { data, .. } => data.clone(),
+            ImageDataType::Rgba8 { data, .. } => data.as_slice().to_vec(),
             _ => panic!("unexpected format"),
         }
     }

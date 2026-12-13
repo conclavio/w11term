@@ -34,29 +34,54 @@ fn glob(pattern: &str, value: &str) -> bool {
     }
     p == pattern.len()
 }
-fn matches(patterns: &str, host: &str) -> Result<bool> {
+fn matches_pattern(pattern: &[u8], host: &str) -> Result<bool> {
+    let pattern = str::from_utf8(pattern).context("host pattern is not UTF-8")?;
+    ensure!(
+        !pattern.is_empty() && !pattern.contains('\0'),
+        "empty or invalid host pattern"
+    );
+    let Some(hash) = pattern.strip_prefix('|') else {
+        return Ok(glob(&pattern.to_ascii_lowercase(), host));
+    };
+    let Some(("1", encoded)) = hash.split_once('|') else {
+        bail!("unsupported hashed host entry");
+    };
+    let (salt, hash) = encoded
+        .split_once('|')
+        .context("incomplete hashed host entry")?;
+    let salt = STANDARD.decode(salt).context("invalid hashed host salt")?;
+    let hash = STANDARD
+        .decode(hash)
+        .context("invalid hashed host digest")?;
+    ensure!(
+        !salt.is_empty() && hash.len() == 20,
+        "invalid hashed host entry length"
+    );
+    let hmac = Hmac::<Sha1>::new_from_slice(&salt)?;
+    Ok(hmac.chain_update(host).verify_slice(&hash).is_ok())
+}
+
+fn matches(patterns: &[u8], host: &str, line: usize) -> Result<bool> {
     let mut positive = false;
-    for entry in patterns.split(',') {
+    let mut malformed = None;
+    for entry in patterns.split(|byte| *byte == b',') {
         let (negated, entry) = entry
-            .strip_prefix('!')
+            .strip_prefix(b"!")
             .map_or((false, entry), |s| (true, s));
-        let matched = if entry.starts_with('|') {
-            let parts: Vec<_> = entry.split('|').collect();
-            ensure!(
-                parts.len() == 4 && parts[1] == "1",
-                "unsupported hashed host entry"
-            );
-            let salt = STANDARD.decode(parts[2])?;
-            let hash = STANDARD.decode(parts[3])?;
-            let hmac = Hmac::<Sha1>::new_from_slice(&salt)?;
-            hmac.chain_update(host).verify_slice(&hash).is_ok()
-        } else {
-            glob(&entry.to_ascii_lowercase(), host)
-        };
-        if matched && negated {
-            return Ok(false);
+        match matches_pattern(entry, host) {
+            Ok(true) if negated => return Ok(false),
+            Ok(matched) => positive |= matched,
+            Err(error) => {
+                malformed.get_or_insert(error);
+            }
         }
-        positive |= matched;
+    }
+    if let Some(error) = malformed {
+        if positive {
+            // A damaged companion selector may have excluded this host.
+            return Err(error).with_context(|| format!("known_hosts line {line}"));
+        }
+        log::warn!("Skipping unusable known_hosts selector at line {line}: {error:#}");
     }
     Ok(positive)
 }
@@ -68,78 +93,99 @@ enum Marker {
     Revoked,
 }
 
+fn matching_key<'a>(
+    marker: Option<&[u8]>,
+    mut fields: impl Iterator<Item = &'a [u8]>,
+) -> Result<(Marker, PublicKey)> {
+    let marker = match marker {
+        None => Marker::Host,
+        Some(b"@revoked") => Marker::Revoked,
+        Some(b"@cert-authority") => Marker::Authority,
+        Some(_) => bail!("unsupported known_hosts marker on matching host"),
+    };
+    let algorithm = str::from_utf8(fields.next().context("missing known_hosts key algorithm")?)?;
+    let encoded = str::from_utf8(fields.next().context("missing known_hosts public key")?)?;
+    let recorded = PublicKey::from_openssh(&format!("{algorithm} {encoded}"))?;
+    Ok((marker, recorded))
+}
+
 fn matching_keys(
     path: &Path,
     host: &str,
     port: u16,
     mut visit: impl FnMut(Marker, PublicKey, usize) -> Result<()>,
 ) -> Result<()> {
-    let text = match std::fs::read_to_string(path) {
+    let text = match std::fs::read(path) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error).context("reading known_hosts"),
     };
+    ensure!(
+        ![b"\xff\xfe".as_slice(), b"\xfe\xff", b"\0\0\xfe\xff"]
+            .iter()
+            .any(|bom| text.starts_with(bom)),
+        "known_hosts must be a UTF-8 or OpenSSH text file"
+    );
+    let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&text);
     let host = host.to_ascii_lowercase();
     let host = if port == 22 {
         host
     } else {
         format!("[{host}]:{port}")
     };
-    for (index, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+    for (index, line) in text.split(|byte| *byte == b'\n').enumerate() {
+        let line_number = index + 1;
+        // Only the selector, marker and key fields affect trust. Comments may
+        // contain byte sequences from another local text encoding.
+        let mut text_fields = str::from_utf8(line).ok().map(str::split_whitespace);
+        let mut byte_fields = line
+            .split(|byte| byte.is_ascii_whitespace())
+            .filter(|field| !field.is_empty());
+        let mut fields = std::iter::from_fn(|| match &mut text_fields {
+            Some(fields) => fields.next().map(str::as_bytes),
+            None => byte_fields.next(),
+        });
+        let Some(first) = fields.next() else {
+            continue;
+        };
+        if first.starts_with(b"#") {
             continue;
         }
-        let mut fields = line.split_whitespace();
-        let first = fields.next().unwrap();
-        let (marker, patterns) = if first.starts_with('@') {
-            (
-                Some(first),
-                fields.next().context("missing known_hosts host pattern")?,
-            )
+        let (marker, patterns) = if first.starts_with(b"@") {
+            let Some(patterns) = fields.next() else {
+                log::warn!("Skipping known_hosts line {line_number} with no host pattern");
+                continue;
+            };
+            (Some(first), patterns)
         } else {
             (None, first)
         };
-        if !matches(patterns, &host).with_context(|| format!("known_hosts line {}", index + 1))? {
+        if !matches(patterns, &host, line_number)? {
             continue;
         }
-        let algorithm = fields.next().context("missing known_hosts key algorithm")?;
-        let encoded = fields.next().context("missing known_hosts public key")?;
-        let recorded = PublicKey::from_openssh(&format!("{algorithm} {encoded}"))?;
-        let marker = match marker {
-            None => Marker::Host,
-            Some("@revoked") => Marker::Revoked,
-            Some("@cert-authority") => Marker::Authority,
-            Some(marker) => bail!("unsupported known_hosts marker {marker} on matching host"),
-        };
-        visit(marker, recorded, index + 1)?;
+        let (marker, recorded) = matching_key(marker, fields)
+            .with_context(|| format!("known_hosts line {line_number}"))?;
+        visit(marker, recorded, line_number)?;
     }
     Ok(())
 }
 
-pub(super) fn has_authority(path: &Path, host: &str, port: u16) -> Result<bool> {
-    let mut found = false;
-    matching_keys(path, host, port, |marker, _, _| {
-        found |= marker == Marker::Authority;
-        Ok(())
-    })?;
-    Ok(found)
-}
-
-/// Key algorithms already recorded for this host, in file order.
+/// Whether a host has a certificate authority, and key algorithms in file order.
 ///
 /// OpenSSH asks for these first so a host known by one key type is not judged
 /// against a different key the server also holds.
-pub(super) fn recorded_algorithms(path: &Path, host: &str, port: u16) -> Result<Vec<Algorithm>> {
+pub(super) fn preferences(path: &Path, host: &str, port: u16) -> Result<(bool, Vec<Algorithm>)> {
+    let mut authority = false;
     let mut found = Vec::new();
     matching_keys(path, host, port, |marker, key, _| {
+        authority |= marker == Marker::Authority;
         let algorithm = key.algorithm();
         if marker == Marker::Host && !found.contains(&algorithm) {
             found.push(algorithm);
         }
         Ok(())
     })?;
-    Ok(found)
+    Ok((authority, found))
 }
 
 fn allowed_ca_signature(algorithm: Algorithm) -> bool {
@@ -261,6 +307,82 @@ pub(super) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damaged_unrelated_records_and_opaque_comments_leave_valid_keys_in_order() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("known_hosts");
+        let key = signing_key().public_key().clone();
+        let stored = key.to_openssh().unwrap();
+        let mut text = b"\xef\xbb\xbf# non-UTF-8 comment: \xff\r\n@unknown\r\n\
+            |1|not-base64|nope ignored\r\nother.example,\xfe corrupted key\r\n\
+            @revoked other.example corrupt key\r\n"
+            .to_vec();
+        text.extend_from_slice(format!("fixture.example\t{stored} ").as_bytes());
+        text.extend_from_slice(b"\xff\r\n");
+        text.extend_from_slice(format!("fixture.example\u{a0}{stored}\r\n").as_bytes());
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(
+            preferences(&path, "fixture.example", 22).unwrap(),
+            (false, vec![Algorithm::Ed25519])
+        );
+        let key = PublicKeyOrCertificate::from(key);
+        assert!(verify(&path, "fixture.example", 22, &key, None).unwrap());
+        assert!(!verify(&path, "fresh.example", 22, &key, None).unwrap());
+    }
+
+    #[test]
+    fn damaged_matching_records_fail_with_the_line_number_even_with_a_pin() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("known_hosts");
+        let key = signing_key().public_key().clone();
+        let stored = key.to_openssh().unwrap();
+        let pin = key.fingerprint(HashAlg::Sha256).to_string();
+        let key = PublicKeyOrCertificate::from(key);
+        for bad in [
+            b"fixture.example ssh-ed25519 invalid".as_slice(),
+            b"@cert-authority fixture.example ssh-ed25519 invalid",
+            b"@revoked fixture.example ssh-ed25519",
+            b"@unsupported fixture.example ssh-ed25519 invalid",
+            b"fixture.example,!|1|bad|hash ssh-ed25519 invalid",
+        ] {
+            let mut text = format!("fixture.example {stored}\n").into_bytes();
+            text.extend_from_slice(bad);
+            std::fs::write(&path, text).unwrap();
+            for result in [
+                preferences(&path, "fixture.example", 22).map(|_| ()),
+                verify(&path, "fixture.example", 22, &key, Some(&pin)).map(|_| ()),
+            ] {
+                let error = result.unwrap_err();
+                assert!(
+                    format!("{error:#}").contains("known_hosts line 2"),
+                    "{error:#}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_known_negative_selector_still_excludes_a_damaged_record() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("known_hosts");
+        std::fs::write(&path, b"*,\xff,!fixture.example corrupted key\n").unwrap();
+        assert_eq!(
+            preferences(&path, "fixture.example", 22).unwrap(),
+            (false, Vec::new()),
+        );
+        assert!(preferences(&path, "other.example", 22).is_err());
+    }
+
+    #[test]
+    fn a_utf16_trust_store_is_rejected_as_a_whole() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("known_hosts");
+        std::fs::write(&path, b"\xff\xfef\0i\0x\0t\0u\0r\0e\0").unwrap();
+        let error = preferences(&path, "fixture", 22).unwrap_err();
+        assert!(error.to_string().contains("known_hosts must be"));
+    }
+
     #[test]
     fn revocation_patterns_hashes_and_authorities_never_fall_back_to_tofu() {
         let dir = tempfile::tempdir().unwrap();
@@ -415,9 +537,9 @@ mod tests {
         let check = |pin: Option<&str>| verify(&path, host, 2222, &cert, pin);
 
         std::fs::write(&path, format!("{rule}[{host}]:2222 {unrelated}")).unwrap();
-        assert!(has_authority(&path, host, 2222).unwrap());
-        assert!(!has_authority(&path, host, 22).unwrap());
-        assert!(!has_authority(&path, "blocked.example.com", 2222).unwrap());
+        assert!(preferences(&path, host, 2222).unwrap().0);
+        assert!(!preferences(&path, host, 22).unwrap().0);
+        assert!(!preferences(&path, "blocked.example.com", 2222).unwrap().0);
         assert!(check(None).unwrap());
         assert!(check(Some(&leaf_pin)).unwrap());
         assert!(check(Some(&ca_pin)).is_err());

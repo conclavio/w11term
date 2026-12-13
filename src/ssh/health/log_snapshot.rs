@@ -1,9 +1,12 @@
 //! Header of an exported SSH log snapshot.
 
-use super::{InvocationId, JournalBootId, JournalSeverity, LogRange, ServiceUnit};
+use super::{
+    ContainerId, InvocationId, JournalBootId, JournalSeverity, LogRange, ServiceUnit,
+    saved::docker_usage::Sort,
+};
 use anyhow::{Context, Result, bail, ensure};
-use chrono::{DateTime, Local, Utc};
-use serde::{Deserialize, Serialize};
+use chrono::{DateTime, Local, SecondsFormat, Utc};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     fs::File,
     io::{self, BufRead, Read, Write},
@@ -16,12 +19,15 @@ pub mod bookmarks;
 pub mod capture;
 pub mod comparison;
 pub mod context;
+mod docker_verdict;
 pub mod file;
 pub mod grouping;
 pub mod search;
 pub mod text;
 pub mod time_lookup;
 pub mod timeline_report;
+
+pub use docker_verdict::DockerBudgetVerdict;
 
 pub const MAGIC: &str = "w11term SSH log snapshot";
 pub const SYSTEM_JOURNAL_SOURCE: &str = super::HostJournal::System.label();
@@ -31,8 +37,23 @@ pub const JOURNAL_SEVERITY_PREFIX: &str = "Journal severity · ";
 pub const JOURNAL_BOOT_PREFIX: &str = "Journal boot · ";
 const WATCH_ROUND_PREFIX: &str = "Watch round metadata · ";
 const MAX_WATCH_NAME_BYTES: usize = 1024;
+const DOCKER_SAMPLE_PREFIX: &str = "Docker sample metadata · ";
+const MAX_RECORDING_NAME_BYTES: usize = 1024;
+const MAX_DOCKER_SAMPLE_BYTES: usize = 4096;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const SFTP_SOURCE_PREFIX: &str = "SFTP log ";
+const DOCKER_LOGS_SOURCE_PREFIX: &str = "Docker logs for ";
+const COMPOSE_LOGS_SOURCE_PREFIX: &str = "Docker Compose logs for ";
+const DOCKER_EVENTS_SOURCE_PREFIX: &str = "Docker events for ";
+const DROPPED_LIVE_LINES: &str = " earlier live lines dropped";
+const SHORTENED_LIVE_LINES: &str = "Some live lines were shortened";
+const OMITTED_JOURNAL_LINES: &str = " earlier journal lines omitted";
+const OMITTED_JOURNAL_TAIL: &str = "Incomplete or oversized final journal lines omitted";
+const OMITTED_DOCKER_LINES: &str = " earlier Docker log lines omitted";
+const OMITTED_DOCKER_TAIL: &str = "Incomplete or oversized final Docker log lines omitted";
+const OMITTED_COMPOSE_OUTPUT: &str = "Some Docker Compose log output was omitted";
+const COMPOSE_OFFSET_ERROR: &str =
+    "Merged Docker Compose snapshots cannot have a global line offset";
 // Display escapes can expand otherwise single-byte control characters sixfold.
 pub const MAX_BYTES: u64 = super::LOG_RANGE_MAX_BYTES as u64 * 6 + MAX_HEADER_BYTES as u64 + 1;
 
@@ -75,11 +96,128 @@ pub struct Header {
     pub severity: JournalSeverity,
     pub boot: Option<JournalBootId>,
     pub watch_round: Option<WatchRound>,
+    pub docker_sample: Option<DockerSampleContext>,
     pub scope: Scope,
     pub clock: Clock,
     pub dropped: usize,
     pub shortened: bool,
     pub body_offset: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockerSampleKind {
+    Trend,
+    ObservedPeak,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DockerSampleContext {
+    pub recording_name: String,
+    pub kind: DockerSampleKind,
+    pub offset_seconds: u64,
+    #[serde(
+        serialize_with = "write_sample_time",
+        deserialize_with = "read_sample_time"
+    )]
+    pub sampled_at: DateTime<Utc>,
+    pub metric: Sort,
+    /// Bytes for memory used, hundredths of a percent for CPU and memory limit usage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recorded_verdict: Option<docker_verdict::SampleVerdict>,
+}
+
+fn write_sample_time<S: Serializer>(
+    time: &DateTime<Utc>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&time.to_rfc3339_opts(SecondsFormat::AutoSi, true))
+}
+
+fn read_sample_time<'de, D: Deserializer<'de>>(deserializer: D) -> Result<DateTime<Utc>, D::Error> {
+    let time = String::deserialize(deserializer)?;
+    DateTime::parse_from_rfc3339(&time)
+        .map(|value| value.to_utc())
+        .map_err(serde::de::Error::custom)
+}
+
+impl DockerSampleContext {
+    pub fn new(
+        recording_source: &str,
+        kind: DockerSampleKind,
+        offset_seconds: u64,
+        sampled_at: DateTime<Utc>,
+        metric: Sort,
+        value: Option<u64>,
+    ) -> Result<Self> {
+        let recording_name = recording_source
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let sample = Self {
+            recording_name,
+            kind,
+            offset_seconds,
+            sampled_at,
+            metric,
+            value,
+            recorded_verdict: None,
+        };
+        sample.window()?;
+        Ok(sample)
+    }
+
+    fn window(&self) -> Result<LogRange> {
+        let name = &self.recording_name;
+        ensure!(
+            !matches!(name.trim(), "" | "." | "..")
+                && name.len() <= MAX_RECORDING_NAME_BYTES
+                && !name.contains(['/', '\\', ':'])
+                && !name.chars().any(char::is_control)
+                && crate::diagnostic_text::safe_text(name) == *name,
+            "Invalid Docker recording name"
+        );
+        ensure!(
+            self.kind != DockerSampleKind::ObservedPeak || self.value.is_some(),
+            "A Docker peak sample requires an observed metric value"
+        );
+        if let Some(verdict) = &self.recorded_verdict {
+            verdict.validate_sample(self.kind)?;
+        }
+        LogRange::around_sample(self.sampled_at).context("Invalid Docker sample timestamp")
+    }
+
+    fn validate_range(&self, range: LogRange) -> Result<()> {
+        ensure!(
+            self.window()? == range,
+            "Docker sample timestamp does not match the capture window"
+        );
+        Ok(())
+    }
+
+    fn validate_header(
+        &self,
+        source: &str,
+        container_id: Option<&str>,
+        scope: Scope,
+    ) -> Result<()> {
+        let id = container_id.context("A Docker sample requires a full container ID")?;
+        let source_id = source
+            .strip_prefix(DOCKER_LOGS_SOURCE_PREFIX)
+            .or_else(|| source.strip_prefix(DOCKER_EVENTS_SOURCE_PREFIX));
+        ensure!(
+            source_id == Some(id) && ContainerId::parse(id.into()).is_ok(),
+            "A Docker sample requires a matching full container ID and Docker source"
+        );
+        let Scope::Range(range) = scope else {
+            bail!("A Docker sample requires a bounded capture window");
+        };
+        self.validate_range(range)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -176,6 +314,14 @@ pub fn has_magic(path: &Path) -> io::Result<bool> {
 }
 
 impl Header {
+    pub fn is_docker_events(&self) -> bool {
+        self.source.starts_with(DOCKER_EVENTS_SOURCE_PREFIX)
+    }
+
+    pub fn shortened_label(&self) -> &'static str {
+        retention_labels(self.scope, &self.source).1
+    }
+
     /// Writes the shared metadata between the document title and its body.
     pub fn write_metadata(&self, mut output: impl Write, clock_label: &str) -> io::Result<()> {
         writeln!(output, "SSH {}", self.endpoint)?;
@@ -197,6 +343,14 @@ impl Header {
             serde_json::to_writer(&mut output, round).map_err(io::Error::other)?;
             writeln!(output)?;
         }
+        if let Some(sample) = &self.docker_sample {
+            sample
+                .validate_header(&self.source, self.container_id.as_deref(), self.scope)
+                .map_err(io::Error::other)?;
+            write!(output, "{DOCKER_SAMPLE_PREFIX}")?;
+            serde_json::to_writer(&mut output, sample).map_err(io::Error::other)?;
+            writeln!(output)?;
+        }
         match self.scope {
             Scope::Range(range) => {
                 let (from, before) = range.bounds();
@@ -208,11 +362,13 @@ impl Header {
             Scope::SftpFile => writeln!(output, "{SFTP_FILE_SCOPE}")?,
         }
         writeln!(output, "{clock_label}")?;
+        let (drop_suffix, shortened_label) = retention_labels(self.scope, &self.source);
         if self.dropped != 0 {
-            writeln!(output, "{} earlier live lines dropped", self.dropped)?;
+            let suffix = drop_suffix.ok_or_else(|| io::Error::other(COMPOSE_OFFSET_ERROR))?;
+            writeln!(output, "{}{suffix}", self.dropped)?;
         }
         if self.shortened {
-            writeln!(output, "Some live lines were shortened")?;
+            writeln!(output, "{shortened_label}")?;
         }
         Ok(())
     }
@@ -231,6 +387,7 @@ impl Header {
             severity: JournalSeverity::All,
             boot: None,
             watch_round: None,
+            docker_sample: None,
             scope: Scope::SftpFile,
             clock: Clock::Original,
             dropped: 0,
@@ -263,18 +420,21 @@ impl Header {
             .to_owned();
         let source = line()?;
         let journal = is_journal(&source);
+        let docker_logs = source.starts_with(DOCKER_LOGS_SOURCE_PREFIX);
+        let compose_logs = is_compose_logs(&source);
+        let docker_events = source.strip_prefix(DOCKER_EVENTS_SOURCE_PREFIX);
         let sftp = source
             .strip_prefix(SFTP_SOURCE_PREFIX)
             .is_some_and(|path| !path.is_empty());
         ensure!(
-            journal || source.starts_with("Docker logs for ") || sftp,
+            journal || docker_logs || compose_logs || docker_events.is_some() || sftp,
             "Invalid SSH log source"
         );
 
         let mut label = line()?;
         let container_id = if let Some(id) = label.strip_prefix("Container ID ") {
             ensure!(
-                source.starts_with("Docker logs for "),
+                docker_logs || docker_events.is_some(),
                 "Unexpected container ID"
             );
             ensure!(
@@ -314,6 +474,18 @@ impl Header {
         } else {
             None
         };
+        let docker_sample = if let Some(value) = label.strip_prefix(DOCKER_SAMPLE_PREFIX) {
+            ensure!(
+                value.len() <= MAX_DOCKER_SAMPLE_BYTES,
+                "Docker sample metadata is too long"
+            );
+            let sample: DockerSampleContext =
+                serde_json::from_str(value).context("Invalid Docker sample metadata")?;
+            label = line()?;
+            Some(sample)
+        } else {
+            None
+        };
         let scope = match label.as_str() {
             "Retained live output" => Scope::Retained,
             "Recent entries" => Scope::Recent,
@@ -337,8 +509,17 @@ impl Header {
             sftp == (scope == Scope::SftpFile),
             "Invalid SSH log source and scope"
         );
+        if let Some(id) = docker_events {
+            ensure!(
+                container_id.as_deref() == Some(id) && matches!(scope, Scope::Range(_)),
+                "Docker event snapshots require a matching container ID and time range"
+            );
+        }
         if let Some(round) = &watch_round {
             round.validate(scope, journal)?;
+        }
+        if let Some(sample) = &docker_sample {
+            sample.validate_header(&source, container_id.as_deref(), scope)?;
         }
         let clock = match line()?.as_str() {
             value if value == Clock::Windows.label() => Clock::Windows,
@@ -348,13 +529,17 @@ impl Header {
 
         let mut label = line()?;
         let mut dropped = 0;
-        if let Some(number) = label.strip_suffix(" earlier live lines dropped") {
+        let (drop_suffix, shortened_label) = retention_labels(scope, &source);
+        let omitted = label
+            .strip_suffix(DROPPED_LIVE_LINES)
+            .or_else(|| label.strip_suffix(drop_suffix?));
+        if let Some(number) = omitted {
             dropped = number
                 .parse()
                 .context("Invalid dropped SSH log line count")?;
             label = line()?;
         }
-        let shortened = label == "Some live lines were shortened";
+        let shortened = label == SHORTENED_LIVE_LINES || label == shortened_label;
         if shortened {
             label = line()?;
         }
@@ -362,6 +547,10 @@ impl Header {
         ensure!(
             !sftp || (dropped == 0 && !shortened),
             "Unexpected SFTP log retention metadata"
+        );
+        ensure!(
+            drop_suffix.is_some() || dropped == 0,
+            "{COMPOSE_OFFSET_ERROR}"
         );
 
         Ok(Self {
@@ -371,6 +560,7 @@ impl Header {
             severity,
             boot,
             watch_round,
+            docker_sample,
             scope,
             clock,
             dropped,
@@ -383,6 +573,25 @@ impl Header {
 fn is_journal(source: &str) -> bool {
     matches!(source, SYSTEM_JOURNAL_SOURCE | KERNEL_JOURNAL_SOURCE)
         || source.starts_with("Systemd journal for ")
+}
+
+fn is_compose_logs(source: &str) -> bool {
+    source
+        .strip_prefix(COMPOSE_LOGS_SOURCE_PREFIX)
+        .is_some_and(|name| !name.trim().is_empty())
+}
+
+fn retention_labels(scope: Scope, source: &str) -> (Option<&'static str>, &'static str) {
+    match scope {
+        Scope::Recent if is_journal(source) => (Some(OMITTED_JOURNAL_LINES), OMITTED_JOURNAL_TAIL),
+        Scope::Recent if source.starts_with(DOCKER_LOGS_SOURCE_PREFIX) => {
+            (Some(OMITTED_DOCKER_LINES), OMITTED_DOCKER_TAIL)
+        }
+        Scope::Recent | Scope::Range(_) if is_compose_logs(source) => {
+            (None, OMITTED_COMPOSE_OUTPUT)
+        }
+        _ => (Some(DROPPED_LIVE_LINES), SHORTENED_LIVE_LINES),
+    }
 }
 
 fn read_line(input: &mut impl BufRead, offset: &mut usize) -> Result<String> {
@@ -406,6 +615,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn merged_compose_log_headers_reopen_with_coverage_and_without_a_global_offset() -> Result<()> {
+        let range = LogRange::new(
+            DateTime::parse_from_rfc3339("2026-07-10T12:00:00Z")?.to_utc(),
+            DateTime::parse_from_rfc3339("2026-07-10T12:02:00Z")?.to_utc(),
+        )?;
+        let write = |header: &Header| -> Result<String> {
+            let mut bytes = Vec::new();
+            writeln!(bytes, "{MAGIC}")?;
+            header.write_metadata(&mut bytes, header.clock.label())?;
+            writeln!(bytes, "\n[web] retained entry")?;
+            Ok(String::from_utf8(bytes)?)
+        };
+        for (scope, name) in [
+            (Scope::Recent, "edge-prod (2 of 2 containers read)"),
+            (
+                Scope::Range(range),
+                "edge-prod · web (1 of 2 containers read)",
+            ),
+        ] {
+            let header = Header {
+                endpoint: "dev@example:22".into(),
+                source: format!("{COMPOSE_LOGS_SOURCE_PREFIX}{name}"),
+                container_id: None,
+                severity: JournalSeverity::All,
+                boot: None,
+                watch_round: None,
+                docker_sample: None,
+                scope,
+                clock: Clock::Original,
+                dropped: 0,
+                shortened: true,
+                body_offset: 0,
+            };
+            let saved = write(&header)?;
+            assert!(saved.contains("Some Docker Compose log output was omitted\n\n"));
+            let mut input = saved.as_bytes();
+            let reopened = Header::read(&mut input)?;
+            assert_eq!(reopened.scope, scope);
+            assert_eq!(reopened.source, header.source);
+            assert_eq!(reopened.dropped, 0);
+            assert!(reopened.shortened);
+            assert_eq!(input, b"[web] retained entry\n");
+
+            let legacy = saved.replace(OMITTED_COMPOSE_OUTPUT, SHORTENED_LIVE_LINES);
+            assert!(Header::read(&mut legacy.as_bytes())?.shortened);
+            let bad_offset = saved.replace(
+                OMITTED_COMPOSE_OUTPUT,
+                "3 earlier live lines dropped\nSome live lines were shortened",
+            );
+            assert!(Header::read(&mut bad_offset.as_bytes()).is_err());
+
+            let live = write(&Header {
+                scope: Scope::Retained,
+                dropped: 3,
+                ..header
+            })?;
+            assert!(
+                live.contains("3 earlier live lines dropped\nSome live lines were shortened\n")
+            );
+            assert_eq!(Header::read(&mut live.as_bytes())?.dropped, 3);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn watch_round_provenance_round_trips_and_requires_a_matching_journal_range() -> Result<()> {
         let from = DateTime::parse_from_rfc3339("2026-11-01T01:29:50-07:00")?.to_utc();
         let before = DateTime::parse_from_rfc3339("2026-11-01T01:30:20-07:00")?.to_utc();
@@ -424,6 +698,7 @@ mod tests {
             severity: JournalSeverity::Warning,
             boot: None,
             watch_round: Some(watch.clone()),
+            docker_sample: None,
             scope: Scope::Range(LogRange::new(from, before)?),
             clock: Clock::Original,
             dropped: 0,
@@ -567,6 +842,7 @@ mod tests {
         let mut input = text.as_bytes();
         let parsed = Header::read(&mut input).unwrap();
         assert_eq!(parsed.container_id.as_deref(), Some(id.as_str()));
+        assert!(parsed.docker_sample.is_none());
         assert_eq!(parsed.clock, Clock::Windows);
         let Scope::Range(range) = parsed.scope else {
             panic!("expected a historical range");
@@ -574,6 +850,121 @@ mod tests {
         let (from, before) = range.bounds();
         assert_eq!((before - from).num_minutes(), 10);
         assert_eq!(input, b"docker log\n");
+    }
+
+    #[test]
+    fn docker_event_metadata_requires_an_exact_container_id_and_range() {
+        let id = "a".repeat(64);
+        let other = "b".repeat(64);
+        let range = "From 2026-07-10T12:00:00Z · Before 2026-07-10T12:05:00Z";
+        let read = |id_line: &str, scope: &str| {
+            let text = format!(
+                "{MAGIC}\nSSH test@example:22\n{DOCKER_EVENTS_SOURCE_PREFIX}{id}\n{id_line}{scope}\n{}\n\n",
+                Clock::Windows.label(),
+            );
+            Header::read(&mut text.as_bytes())
+        };
+        assert!(read(&format!("Container ID {id}\n"), range).is_ok());
+        assert!(read("", range).is_err());
+        assert!(read(&format!("Container ID {other}\n"), range).is_err());
+        assert!(read(&format!("Container ID {id}\n"), "Recent entries").is_err());
+    }
+
+    #[test]
+    fn docker_sample_metadata_is_bounded_and_requires_exact_docker_evidence() -> Result<()> {
+        let id = "a".repeat(64);
+        let sampled_at =
+            DateTime::parse_from_rfc3339("2026-11-01T01:30:05.240889001-07:00")?.to_utc();
+        let sample = DockerSampleContext::new(
+            r"D:\private\before.json",
+            DockerSampleKind::Trend,
+            25,
+            sampled_at,
+            Sort::Cpu,
+            None,
+        )?;
+        assert_eq!(sample.recording_name, "before.json");
+        assert!(
+            DockerSampleContext::new(
+                "before.json",
+                DockerSampleKind::ObservedPeak,
+                25,
+                sampled_at,
+                Sort::Cpu,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            DockerSampleContext::new(
+                "..",
+                DockerSampleKind::Trend,
+                25,
+                sampled_at,
+                Sort::Cpu,
+                None
+            )
+            .is_err()
+        );
+        let docker = format!("{DOCKER_LOGS_SOURCE_PREFIX}{id}");
+        let container = format!("Container ID {id}\n");
+        let (from, before) = LogRange::around_sample(sampled_at).unwrap().bounds();
+        let range = format!(
+            "From {} · Before {}",
+            from.to_rfc3339(),
+            before.to_rfc3339()
+        );
+        let read = |source: &str, id_line: &str, range: &str, json: &str| {
+            let text = format!(
+                "{MAGIC}\nSSH ops@example:22\n{source}\n{id_line}{DOCKER_SAMPLE_PREFIX}{json}\n{range}\n{}\n\n",
+                Clock::Original.label()
+            );
+            Header::read(&mut text.as_bytes())
+        };
+        let json = serde_json::to_string(&sample)?;
+        assert_eq!(
+            read(&docker, &container, &range, &json)?.docker_sample,
+            Some(sample.clone())
+        );
+        assert!(read(&docker, "", &range, &json).is_err());
+        assert!(read("Docker logs for same-name", &container, &range, &json).is_err());
+        assert!(read(SYSTEM_JOURNAL_SOURCE, "", &range, &json).is_err());
+        assert!(read("SFTP log /remote.log", "", SFTP_FILE_SCOPE, &json).is_err());
+        assert!(read(&docker, &container, "Recent entries", &json).is_err());
+
+        let mut malformed = sample;
+        malformed.sampled_at += chrono::TimeDelta::seconds(1);
+        assert!(
+            read(
+                &docker,
+                &container,
+                &range,
+                &serde_json::to_string(&malformed)?
+            )
+            .is_err()
+        );
+        malformed.sampled_at = sampled_at;
+        malformed.recording_name = String::from("outside/before.json");
+        assert!(
+            read(
+                &docker,
+                &container,
+                &range,
+                &serde_json::to_string(&malformed)?
+            )
+            .is_err()
+        );
+        malformed.recording_name = "x".repeat(MAX_DOCKER_SAMPLE_BYTES);
+        assert!(
+            read(
+                &docker,
+                &container,
+                &range,
+                &serde_json::to_string(&malformed)?
+            )
+            .is_err()
+        );
+        Ok(())
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Shared search options and rendering for captured SSH log text.
 use chrono::{DateTime, Local, Utc};
-use std::{fmt::Write as _, path::Path, sync::LazyLock};
+use std::{borrow::Cow, fmt::Write as _, path::Path, sync::LazyLock};
+use w11term::ssh::health::log_snapshot::archive::Side;
 use windows_reactor::{
     AutomationExt, Button, Callback, ChildrenControl, Color, ContentControl, Grid, GridChildExt,
     GridLength, LayoutControl, Orientation, RichText, RichTextBlock, RichTextInline, RichTextRun,
@@ -16,6 +17,37 @@ const WARNING: Color = Color::rgb(247, 203, 119);
 const INFO: Color = Color::rgb(131, 211, 181);
 
 pub(super) const LINE_CONTEXT: usize = 2;
+pub(super) const DISPLAY_COLUMNS: usize = 2048;
+
+/// Keep late matches in view without sending an entire long row to WinUI.
+/// The offset refers to the timestamp representation being displayed.
+pub(super) fn preview(line: Cow<'_, str>, focus: Option<usize>) -> Cow<'_, str> {
+    let Some((end, _)) = line.char_indices().nth(DISPLAY_COLUMNS) else {
+        return line;
+    };
+    let Some(prefix) = focus
+        .filter(|&byte| byte >= end)
+        .and_then(|byte| line.get(..byte))
+    else {
+        return format!("{}…", &line[..end]).into();
+    };
+    let start = prefix
+        .char_indices()
+        .rev()
+        .nth(80)
+        .map_or(0, |(start, _)| start);
+    let context = &line[start..];
+    match context.char_indices().nth(DISPLAY_COLUMNS) {
+        Some((end, _)) => format!("…{}…", &context[..end]).into(),
+        None => format!("…{context}").into(),
+    }
+}
+
+pub(super) fn next_view_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 pub(super) fn visible_text(text: &str) -> String {
     text.chars()
@@ -58,6 +90,7 @@ pub(super) fn original_line_index(
 pub(super) fn line_navigation(
     summary: &str,
     summary_id: &str,
+    input_id: &str,
     input: &str,
     enabled: bool,
     on_input: Callback<String>,
@@ -79,6 +112,7 @@ pub(super) fn line_navigation(
                 .children((
                     TextBox::new()
                         .automation_name("Log line number")
+                        .automation_id(input_id)
                         .placeholder_text("Line")
                         .width(82.0)
                         .min_width(0.0)
@@ -97,10 +131,15 @@ pub(super) fn parse_time(text: &str) -> Result<DateTime<Utc>, String> {
     w11term::ssh::health::parse_log_time(text, &Local).map_err(|error| format!("{error:#}"))
 }
 
+pub(super) struct SnapshotRef<'a> {
+    pub path: &'a Path,
+    pub archive: Option<(&'a Path, Side)>,
+}
+
 pub(super) fn copy_entry(
     endpoint: &str,
     source: &str,
-    snapshot: Option<&Path>,
+    snapshot: Option<SnapshotRef<'_>>,
     line: usize,
     text: &str,
 ) -> String {
@@ -113,13 +152,21 @@ pub(super) fn copy_entry(
 fn entry_reference(
     endpoint: &str,
     source: &str,
-    snapshot: Option<&Path>,
+    snapshot: Option<SnapshotRef<'_>>,
     line: usize,
     text: &str,
 ) -> String {
     use w11term::diagnostic_text::safe_text;
     let mut reference = format!("SSH {}\r\n{}\r\n", safe_text(endpoint), safe_text(source));
-    if let Some(path) = snapshot {
+    if let Some(SnapshotRef { path, archive }) = snapshot {
+        if let Some((archive, side)) = archive {
+            let _ = write!(
+                reference,
+                "Comparison {}\r\nSaved side {}\r\n",
+                safe_text(&archive.to_string_lossy()),
+                side.label(),
+            );
+        }
         let _ = write!(
             reference,
             "Snapshot {}\r\n",
@@ -131,6 +178,7 @@ fn entry_reference(
 }
 
 pub(super) fn time_navigation(
+    input_id: &str,
     input: &str,
     enabled: bool,
     on_input: Callback<String>,
@@ -142,6 +190,7 @@ pub(super) fn time_navigation(
         .children((
             TextBox::new()
                 .automation_name("Log timestamp")
+                .automation_id(input_id)
                 .placeholder_text("YYYY-MM-DD HH:MM")
                 .min_width(0.0)
                 .is_enabled(enabled)
@@ -162,12 +211,20 @@ pub(super) fn view(
     lines: impl IntoIterator<Item = impl AsRef<str>>,
     matched_line: Option<usize>,
 ) -> RichTextBlock {
+    numbered_view(name, id, (first..).zip(lines), matched_line)
+}
+
+pub(super) fn numbered_view(
+    name: &str,
+    id: &str,
+    lines: impl IntoIterator<Item = (usize, impl AsRef<str>)>,
+    matched_line: Option<usize>,
+) -> RichTextBlock {
     let mut text = Vec::new();
-    for (offset, line) in lines.into_iter().enumerate() {
+    for (offset, (number, line)) in lines.into_iter().enumerate() {
         if offset != 0 {
             text.push(RichTextInline::LineBreak);
         }
-        let number = first + offset;
         let matched = matched_line == Some(number);
         text.push(RichTextInline::Run(RichTextRun {
             text: format!("{:>7}  ", number + 1),
@@ -256,7 +313,10 @@ mod tests {
         let reference = entry_reference(
             "dev@[2001:db8::1]:2222",
             "System journal",
-            Some(Path::new(r"C:\Logs\worker log.txt")),
+            Some(SnapshotRef {
+                path: Path::new(r"C:\Logs\worker log.txt"),
+                archive: None,
+            }),
             2003,
             "2026-11-01T01:30:00-07:00 worker ready 雪",
         );

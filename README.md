@@ -27,6 +27,11 @@ Startup failures write `%LOCALAPPDATA%\w11term\startup.log` (or the directory in
 console shows a native error dialog. A missing Windows App Runtime is a packaging
 error; renaming `profiles.json` does not repair it.
 
+Rust panics append a bounded record to `panic.log` in the same data directory,
+even when the GUI has no console. Each record includes the build, thread,
+source location, and panic message. Both files use the protected ProgramData
+directory when w11term runs elevated.
+
 ```powershell
 cargo run
 cargo run -- --profile root
@@ -34,12 +39,37 @@ cargo run -- --profile play-6789
 cargo run -- --profile play-6792
 cargo run -- --profile root --tab play-6789 --tab play-6792
 cargo run -- --workspace "Admin console"
+cargo run -- --workspace "Admin console" --window-name "Operations" --summon-key Ctrl+Alt+F8
+cargo run -- --profile root --window-name "Logs" --drop-down=60 --summon-key Ctrl+Alt+F9
 cargo run -- --profile "Windows PowerShell"
+cargo run -- --directory .
+cargo run -- --profile "PowerShell 7" --directory "C:\src\Team project"
+cargo run -- --profile root --directory /srv/app --tab "Windows PowerShell"
 cargo run -- --list-profiles
 cargo run -- ssh user@example.com --identity C:\path\to\id_ed25519
 cargo run -- ssh user@example.com --port 2222 --host-key SHA256:verified-fingerprint
 cargo run -- ssh play@conclav.io --port 6789 --auth none
 ```
+
+When saving a Windows shortcut for a profile, folder, or workspace, choose which settings to reuse. The Save dialog offers **Window name**, **Summon key**, **Drop-down**, **Fullscreen**, **Focus mode**, and **Always on top** when active in the current window. Each starts unchecked. **Drop-down** includes the height and auto-hide preference. Saving leaves the live window and profile unchanged.
+
+Use `--focus-mode` for a compact title bar or `--always-on-top` to keep a monitoring window visible above ordinary windows. Either works with `--fullscreen` or a drop-down. For example, `w11term --profile root --focus-mode --fullscreen` starts a compact fullscreen session. Press **F11** to restore the normal window and choose **Exit focus mode** to bring the tabs back. Fullscreen and drop-down are mutually exclusive and use the monitor size, so omit `--cols` and `--rows` with either one.
+
+To set a name and system-wide key manually, add `--window-name "Operations" --summon-key Ctrl+Alt+F8` to its target. Either option works on its own. They apply only when the command creates its initial window. Child windows start with their own defaults, and switching to an existing workspace leaves its name and key alone.
+
+Use **Find window** to search for the name or shortcut. A malformed key fails argument validation. If the key is already assigned, the shell opens with a warning and you can pick a different shortcut in **Settings → Keyboard → Summon this window**. These options leave saved profiles, workspaces and keyboard settings unchanged.
+
+Use `--drop-down` to start in the upper half of the work area, or `--drop-down=60` for the upper 60 percent. Choose a whole percentage from 25 through 90. The monitor determines the terminal grid, so omit `--cols` and `--rows`. **Exit drop-down mode** in the command palette returns to the normal placement. Entering the mode again in that window keeps the chosen height. New windows use their own launch settings.
+
+Use `w11term.exe --directory .` to start the system Windows PowerShell in the caller’s folder, even when a remote profile or workspace normally opens at startup. Choose `--profile NAME` for another shell. A Windows path can be absolute or relative to the caller. The folder applies only to the first shell. Additional `--tab` profiles and the saved catalog keep their settings.
+
+In an existing window, choose **Open folder in Windows PowerShell…** in the command palette. Pick a folder on a local drive to open a new tab named after it. The picker starts in the current PowerShell folder when available. This uses the system shell even if a saved profile has the same name. Cancel to stay in the original tab.
+
+To add **Open w11term here**, open **Settings → Application → File Explorer menu** and choose **Add to File Explorer**. Right-click a folder, its background or a drive. On Windows 11, look under [Show more options](https://blogs.windows.com/blog/2021/07/19/extending-the-context-menu-and-share-dialog-in-windows-11/). The command opens Windows PowerShell in that folder in a new window.
+
+The menu is optional and applies to your Windows account. The setting shows the active copy of w11term. If you move the application, choose **Use this copy** from its new location. Use **Repair menu** to restore missing entries or **Remove menu** to turn it off. Scripts can run [`w11term-cli explorer-menu status`, `install` or `remove`](CONTROL.md#file-explorer-menu) without opening a window.
+
+For a named interactive WSL profile or a direct SSH shell, give an absolute Linux path such as `/srv/app`. This also works with `w11term.exe ssh user@example.com --directory /srv/app`. SSH needs a POSIX shell and exec support. A missing remote folder is reported by the session. Durable and RustMUSH profiles manage their own starting location.
 
 Without a launch target, the app opens the **local terminal lab** until you choose a startup profile or workspace. The lab’s ANSI colors, Unicode text, and kitty image are actual VT traffic processed by the same engine used for SSH. Typing in the lab exercises local echo. Use `--demo` to open the lab directly.
 
@@ -101,9 +131,13 @@ In a connected SSH pane, **Installed SSH tools** lists active commands from w11t
 
 Use **Settings → Edit profile → SSH tools** to sync an approved bundle of Linux utilities before login or reconnect. The profile can append its launcher directory to Bash or Zsh's `PATH`. The control CLI can preview, install, and roll back bundles on an existing SSH connection. [SSH tool bundle setup](CONTROL.md#sync-a-tool-bundle-on-ssh-connect)
 
+Saved dotfile and SSH tool profile rollout receipts can authorize rollback in the w11term data directory and Windows account that created them. Reopen a receipt to start a fresh rollback review. Earlier unauthenticated receipts and receipts from other data directories or Windows accounts remain readable as JSON. To restore the previous approvals in those cases, select the original bundle or manifest and affected profiles, then review and apply a new rollout. [Dotfile setup](CONTROL.md#sync-dotfiles-on-ssh-connect), [SSH tool setup](CONTROL.md#sync-a-tool-bundle-on-ssh-connect)
+
 If a managed PATH edit is skipped at login, **Install SSH tools → Review PATH repair** shows the proposed startup-file changes before you apply them on the connected pane. The repaired PATH takes effect in new shells. [SSH tool bundle setup](CONTROL.md#sync-a-tool-bundle-on-ssh-connect)
 
 Choose **Linux essentials** in the profile editor to prepare `rg`, `jq`, `dust`, and `hyperfine` for Linux x86-64 and ARM64. **Linux admin tools** adds `bandwhich`, `diskwatch`, `mdd` (mddog), `ncdu`, and `netwatch`. Use **Custom tools** to select just the commands a profile needs. All built-in selections share the same managed bundle and rollback history. [Download a pinned SSH tool bundle](CONTROL.md#download-a-pinned-ssh-tool-bundle)
+
+The admin additions record their source releases and the evidence available for each pin. CI checks the archive and executable hashes on both architectures, compares upstream checksums where available, and verifies the signed ncdu and netwatch builds. Bandwhich v0.23.1 is checked against the repository's pins and the bytes served by its upstream release. Maintainers can rerun the same checks with `python scripts/verify_admin_bundle_provenance.py` and an authenticated GitHub CLI. [Admin utility provenance](examples/tool-bundles/admin-additions-provenance.json)
 
 Use **Create bundle from local tools** to package your own Linux executables. w11term detects x86-64 and ARM64, pins each file by SHA-256, and selects the saved manifest for profile review. **Revise selected tool bundle** opens a saved manifest and saves your changes as a new file for review. [SSH tool bundle setup](CONTROL.md#sync-a-tool-bundle-on-ssh-connect)
 
@@ -112,6 +146,8 @@ Choose **Copy** to copy an example, or **Edit example** to fill in its placehold
 Choose **Save page** on a manual to keep it in **Saved pages**. Each entry remembers the command and its platform, including private pages with the same command name as a bundled manual. The list stays available after restarting w11term. Use **Remove from saved pages** on an open manual to remove its shortcut. When a manual disappears from the catalog, its saved entry offers removal from the list.
 
 In the private page editor, choose **Import Markdown…** to load a UTF-8 manual from a file. Review or edit it in the draft and choose **Save private page** to publish it for the displayed command and platform.
+
+Switch to another sidebar and reopen **Command reference** to resume a draft or return to an installer. Work already in progress can finish while the sidebar is hidden.
 
 Choose **Export Markdown…** in the editor to save a UTF-8 copy of the current draft to a separate file. The draft stays open and the library keeps its saved version.
 
@@ -129,27 +165,179 @@ Use **Ctrl+Shift+P** or **More → Find pane…** to search terminal panes in ev
 
 Find Pane accepts ordered-letter abbreviations such as `bldout` for **Build output**. Combine an abbreviation with an SSH address or port to narrow the results. Whole-query literal matches appear first.
 
+Highlight a different pane in **Find pane** and press **Ctrl+Enter** or choose **Compare selected pane with active pane**. The comparison opens in your current window. It uses the active pane as the reference and the highlighted preview as the second capture. The other window can stay minimized. Closing the comparison returns you to the original pane, and any reference you previously pinned stays in place unless you pin a new one.
+
+Choose **Refresh both** to compare the same two panes again after their output changes. The dialog keeps your changed-line filter when differences remain. If either pane is empty, unavailable, prompting for credentials or on a new connection, you can still inspect and save the previous comparison. Refreshing leaves pinned snapshots unchanged.
+
+With an SSH pane highlighted, press **Ctrl+Shift+C** or use the copy icon to copy `user@host:port` for Quick Connect. The search stays open and the target window stays where it is. This also works when choosing a destination in **Move pane** or finding a host in a group. **Ctrl+C** still copies selected text in the search field.
+
+In **Find pane** or **Move pane**, search by a folder reported by an SSH, PowerShell or WSL shell. Try `ops@conclav.dev /srv/logs` or `C:\src\w11term`. Folder matches use literal text and ignore case. The path appears in the result when it explains the match. A directory report for a different SSH host is ignored.
+
+Start a **Find pane** or **Move pane** search with `ssh:here` to show only panes sharing the current SSH login, including those in other tabs and windows. A second login to the same host stays separate. Try `ssh:here logs` or `ssh:here Window 2`. The list updates as shells join or leave the connection. To search for the literal text instead, use `'ssh:here`.
+
+Start **Find pane**, **Move pane** or **Find tab** with `cwd:here` to find shells working in the same folder across windows. Try `cwd:here logs` or `cwd:here Window 2`. Both shells must report their current folder. SSH matches require the same user, host and port, even across separate logins. Use `ssh:here cwd:here` to limit results to one login. WSL matches stay within the same distribution. Local Windows paths ignore case, while Linux paths preserve it. Results follow folder changes while the search is open. Use `'cwd:here` to search for those words literally.
+
+Choose **Find panes with unread alerts** in the command palette or assign `find_unread_panes` under **Settings → Keyboard**. You can also start **Find pane** or **Move pane** with `is:unread` to see the unread alert count for each pane across windows, including panes hidden by zoom. Try `is:unread Window 2` or `ssh:here is:unread ssh:connected` to narrow the results. Counts update while you search. Searching and focusing a pane leave its alerts unread. SSH group notices stay with the group. Use `'is:unread` to find a literal title.
+
+Use `is:watched` to list panes waiting for a matching line, output, silence or command completion. The picker shows each one-shot watch and updates as watches fire or are canceled. Try `is:watched quiet`, `is:watched Tab 2` or `ssh:here is:watched`. To search for the literal text, use `'is:watched`.
+
+Start **Find pane** or **Move pane** with `has:status` to see live program reports across windows. Use `is:waiting` for requests for input, `is:working` for running jobs, `is:paused` for paused progress, `is:error` for errors or `is:done` for completed work. Try `is:waiting approval`, `is:error Tab 2` or `ssh:here is:working`. Results follow the status shown for each pane and update while the picker is open. These filters use reported states, so an ordinary shell prompt or a pane named “Error” does not count. Start with an apostrophe to search for a literal filter name.
+
+Use `ssh:all` in **Find pane** or **Move pane** to see SSH connections and their current states across windows. `ssh:offline` finds disconnected, stopped and failed sessions. `ssh:pending` shows queued connections, initial logins and reconnect attempts. Narrow it to an exact state with `ssh:connected`, `ssh:queued`, `ssh:connecting`, `ssh:reconnecting`, `ssh:disconnected`, `ssh:stopped` or `ssh:failed`. Add a host, profile or position, for example `ssh:offline prod` or `ssh:pending Window 2`. The list updates even when the remote shell is silent. Selecting an offline result takes you to the pane without starting another connection.
+
+Use **Find SSH prompts** or start **Find pane** with `ssh:prompt` to locate sessions waiting for host-key verification, sign-in or a key passphrase. Press Enter to focus the pane and review its dialog. The search never answers a prompt. Results use fixed labels and omit challenge text, fingerprints and key paths. `is:waiting` continues to search for input requested by running programs. You can assign `find_ssh_prompts` under **Settings → Keyboard**.
+
+Run **Show SSH connections** or **Find offline SSH panes** in the command palette to start one of these searches. Type a host or profile to narrow the results. Both actions accept optional shortcuts under **Settings → Keyboard** (`find_ssh_connections` and `find_offline_ssh`).
+
+Run **Show pane activity** or **Find panes waiting for input** from the command palette to open **Find pane** with `has:status` or `is:waiting` already filled in. Edit the query to narrow it. Press Enter to visit the highlighted pane or Escape to stay where you are. Both actions start unassigned in **Settings → Keyboard** (`find_pane_activity` and `find_waiting_panes`).
+
+Use **Focus next waiting pane** or **Focus previous waiting pane** to jump directly to another program asking for input in this window. Both commands follow tab and split order, wrap around, and skip the current pane. They leave approval requests unanswered. Paused progress alone does not count. Assign `focus_next_waiting` and `focus_previous_waiting` in **Settings → Keyboard** if you want shortcuts.
+
 Choose **More → Find in all panes…** to search terminal text across tabs and splits in every window in the same w11term instance. Type a word or phrase to see each matching pane, its match count and an excerpt from the first match. Results in other windows show their window number. The search includes retained scrollback and words split across soft wraps. In an alternate-screen application it searches the current screen. Use Up and Down to choose a pane. Enter brings its window forward and opens its Find bar at the displayed match, where you can step through the other occurrences. Escape returns to your original pane and scroll position. You can assign **Find in all panes** a shortcut under **Settings → Keyboard**.
 
-Results show the text present when you searched. Use **Refresh** to include later output. Turn on **Match case** for case-sensitive matching or **Regex** for a regular expression. Both choices carry over to the selected pane’s Find bar. Queries accept up to 4,096 UTF-8 bytes, and results show `10,000+` when a pane contains additional matches. Regex search skips logical lines larger than 64 KiB and flags panes with incomplete results.
+Press **F3** or **Shift+F3** to preview the next or previous match in the highlighted pane. The excerpt and position update without scrolling the terminal. Navigation wraps at either end. Press **Enter** to open that exact occurrence.
+
+Press **F4** or select **Show surrounding lines** to preview the highlighted match. The **±2** menu sets how many lines to show on each side. Choose zero for the matching line alone, one, two (the default) or five. **Shift+F4** cycles these sizes for the current search. The preview joins soft wraps, masks concealed text, and highlights the matching line. Use **Up** and **Down** to change results or **F3** to step through hits in the same pane. **Esc** or **F4** returns to the list at the same hit. **Enter** opens the match. Use **F5** to refresh if the terminal rewrote the matching row.
+
+Choose **Copy surrounding lines** inside the preview to copy the match line and its neighbors as plain text. The copy includes complete lines even if the preview shortens them, preserves blank lines and omits line numbers. **Ctrl+Shift+C** still copies just the match.
+
+When a pane has several matches, press **Ctrl+Enter** or choose **List matches in this pane** to see a page of excerpts from it. Use **Up**, **Down**, **Page Up** and **Page Down** to browse. **Enter** opens the selected occurrence. **Escape** or the back arrow restores the original list of panes and the preview you left there. Editing the search or pressing **F5** returns to results for the selected scope. If the pane changes and the original match is no longer there, refresh the search.
+
+Use the copy icon or **Ctrl+Shift+C** to copy just the bold match as plain text. You get the original spelling from the displayed result, including for case-insensitive and regex searches. The search stays open. If the match itself exceeds the 16 KiB preview limit, copying is disabled. **Ctrl+C** still copies selected text in the search field.
+
+To widen a search you already have open, choose the panes icon beside the arrows in the Find bar, use **More → Find in all panes…**, or press your assigned shortcut. The wider search starts with the current text and the **Match case**, **Regex** and **Whole word** settings. Edit it freely and press Escape to return to the original search.
+
+With the Find bar closed, select a phrase and open **Find in all panes** to search for it literally. This works with mouse selections and keyboard copy mode and reads the text directly from the terminal. Soft wraps are fine. A selection with a hard line break, an oversized selection or no selection leaves the field empty. The wider search ignores options from a closed Find bar.
+
+Use the scope selector or press **F7** to cycle through **All windows**, **This window**, **This tab**, **This pane**, **This SSH login**, **This profile** and **This folder** when available. The search runs again with the same text and options. **This tab** includes every split, even when one pane is zoomed. **This pane** shows a list of occurrences in just the focused split. Starting **Find in all panes** normally selects **All windows**.
+
+Press **F8** or use the arrow beside the scope to switch between oldest and newest matches first. This changes the order within each pane and keeps the panes in place. For long logs, **Newest first** searches from the bottom and retains the latest 10,000 matches per pane. Opening a result preserves that range in the Find bar, where the arrows still follow screen order. **Ctrl+Enter** reopens the list at that match with the same ordering.
+
+**This folder** appears when the active shell reports a valid directory. It uses the same matching rules as `cwd:here` and searches the entire retained history of each matching pane, including output from before it entered that directory. If either shell changes folders, press **F5** to search again. Losing the active folder report leaves the scope selected and the search paused until you refresh or choose another scope.
+
+**This SSH login** searches the retained text of shells sharing your connection across tabs and windows. Separate logins to the same address stay out of the results. If a shell disconnects, its old match won’t switch you to a replacement session. Use **Refresh** to search the current set of shells.
+
+**This profile** searches panes opened from the same named local or SSH profile in any window. It includes independent SSH logins with the same username, host and port. Other profiles at that address stay out of the results. The profile scope appears in panes with a profile, and the login scope appears in SSH panes.
+
+Press **F5** or choose **Refresh** to include later output. The same pane stays highlighted if it still matches, even if its position changes. Otherwise the first remaining result is selected. Refresh leaves the terminal views alone until you open a result.
+
+Turn on **Match case** for case-sensitive matching or **Regex** for a regular expression. **Whole word** excludes matches next to Unicode word characters such as letters, digits, combining marks and underscores. These settings carry over to the selected pane’s Find bar. Queries accept up to 4,096 UTF-8 bytes, and results show `10,000+` when a pane contains additional matches. Regex search skips logical lines larger than 64 KiB and flags panes with incomplete results.
 
 The native WinUI tab strip sits in the title bar. Click **+** to open a profile in a new tab. **+** and **More** stay in the toolbar beside the window controls as tabs fill the strip. The other toolbar icons toggle SFTP files in an SSH pane, open **Pane layout**, open scrollback Find, and open the command palette or Attention inbox. When space gets tight, **Terminal tools** groups SFTP, pane layout, Find, and the command palette beside the inbox. **More** (the ellipsis) includes those commands alongside Workspaces, SSH host groups, SFTP transfers, Attention inbox, and Settings.
 
+Open **Tab width and title bar…** in the command palette to change tab placement, width, numbers or title bar tools. Each group marks the current choice. Type `width wide` to show more of each title or `width compact` to fit more tabs. Enter applies the choice and Escape leaves your settings alone. The same presets are available in **Settings → Interaction → Tab width**. **Standard** is the default. **Adaptive** keeps the same toolbar icons as Standard and stretches tabs into unused space up to the Wide size. While recording the active pane, Adaptive leaves the extra space for the recording indicator. The setting applies immediately. The tab strip can still shrink in small windows to leave room for dragging the window and using the caption buttons.
+
+Under **Settings → Interaction → Tab placement**, choose **Top** (the default), **Left** or **Top and left**. In the title bar picker, search for `placement left !top` to use just the sidebar. The active title, **+**, **More** and the toolbar stay in the title bar. Choose **Top and left** to keep the draggable strip alongside the sidebar.
+
+The left side shows numbered tabs and the focused pane’s connection or folder when available. Click to switch, right-click for tab actions, or use the magnifier to search. Below 1,040 logical pixels of window width (1,560 pixels at 150% scaling), the top strip takes over. Widen the window to restore the sidebar automatically. Focus mode hides both.
+
+Open **Tabs** at the top of the sidebar to change its width, **Expand all split tabs** or **Collapse all split tabs**. The two actions also appear in the command palette and accept optional shortcuts under **Settings → Keyboard**. They leave focus and zoom in place. Newly split tabs start collapsed.
+
+The sidebar shows when SSH needs a host-key decision, sign-in or key passphrase. A collapsed split tab counts these prompts first, separately from offline or connecting panes, even when PowerShell has focus. Expand it to see each affected pane’s state. The label clears when SSH connects.
+
+Expand a split tab with its chevron to see each pane’s name and destination in layout order. You can inspect a background tab without leaving the current shell. Select a pane to focus it directly. Right-click a pane and choose **Zoom pane** to fill the tab with it, even from a background tab. Selecting another pane keeps it zoomed. Choose **Restore panes** on the zoomed row to return to the split layout. Use **Rename pane…** on any row to label a shell without switching to it. **Use default** clears that label. Collapsing the list leaves the split layout alone.
+
+Right-click a tab in the strip or sidebar and choose **Copy SSH address** to copy its focused pane’s Quick Connect destination, including any nondefault port. For a different pane, expand the tab in the sidebar and right-click that pane. Both actions leave focus and zoom alone, even on background tabs.
+
+When a direct SSH, PowerShell or named WSL shell reports its folder, the same menus offer **Copy current directory**. You can copy a path from a hidden split while another pane stays zoomed. If the shell changes folders or reconnects after you open the menu, reopen it to copy the new path.
+
+Use **Show tab sidebar** or **Hide tab sidebar** in the command palette, or click the left chevron to collapse it. Reopening it restores your last choice of **Left** or **Top and left**. You can assign **Toggle tab sidebar** under **Settings → Keyboard** (`toggle_tab_sidebar`, unbound by default).
+
+Drag the right edge of the tab sidebar to resize it. Release the divider to save the width for future windows. While the sidebar is visible, use **Widen tab sidebar** or **Narrow tab sidebar** in the command palette. Each step is 48 logical pixels. **Reset tab sidebar width** restores the default of 240. You can assign shortcuts to all three actions under **Settings → Keyboard**. The saved width ranges from 192 to 480 logical pixels. A smaller window temporarily limits the width to leave at least 800 for the workspace.
+
+Choose **Fit tab sidebar to titles** to size the list to the full tab captions and expanded pane names, including those on background tabs. The command measures the current text once. Later title changes leave the saved width alone. Assign `fit_tab_sidebar` in **Settings → Keyboard** for a shortcut.
+
+Long tab titles shorten in the middle so you can still see the host ending or port. When that would make different titles look identical, w11term tries to show the part that differs, such as `…prod-db-01…` and `…prod-db-02…`. Hover over a tab for the full title. **Find tab**, screen readers, and the CLI keep the full name.
+
+When a program status and title cannot fit together, the tab strip and sidebar use a short status mark to leave room for the host. `?` means input is needed, `!` means an error, `Ⅱ` means paused, `▶` means running and `✓` means done. Running tasks with a percentage keep their number. Hover over the tab for the full status and title.
+
+When titles match, the strip shows their positions, for example `2 · PowerShell` and `5 · PowerShell`. The numbers follow the tab order and match **Ctrl+Alt+1** through **Ctrl+Alt+9**. They disappear when the titles become distinct. Under **Settings → Interaction → Tab numbers**, choose **Matching titles only** (default), **Always**, or **Never**.
+
+Hold **Ctrl** and press **Tab** or **Shift+Tab** to look through tabs in this window. Use Up and Down to move one row, Page Up and Page Down to move one visible page, or Home and End to jump to the first or last choice. Release Ctrl to switch or press Escape to stay put.
+
+To go straight to tab 10, press **Ctrl+Tab**, keep holding **Ctrl**, type **10**, then release **Ctrl**. Use the number row or keypad. Backspace corrects a digit. If the number doesn't match a tab, releasing Ctrl leaves you where you started.
+
+The highlighted row stays in view as you cycle. Row numbers follow the tab strip even in most-recently-used order. Each terminal shows its focused pane’s SSH destination or shell and reported folder when available. In short windows, hover over a row for those details.
+
+The tooltip and Windows UI Automation help text identify the original SSH destination or local shell even when you rename the tab. Both the tooltip and **Ctrl+Tab** show SSH prompts, pending connections and offline panes even with the sidebar hidden. Split tabs count each affected pane once. For a split tab, the last focused pane comes first, followed by up to three other panes.
+
+The **Folder** line shows the last focused pane’s reported working directory, even in a background tab. SSH, PowerShell and named WSL shells can report folders. Reports for other hosts and invalid paths clear the line. The directory is a hint from the shell and may differ from the folder a program is using.
+
+Under **Settings → Interaction → Title bar tools**, **Automatic** adjusts the toolbar to the available space. Choose **Compact** to group tools into a menu next to the inbox even in wide windows, or **Minimal** to keep just **+** and **More**. You can still reach the other tools through **More**.
+
 Choose **+ → Find profile…** to search launchable profiles by name or SSH address, including the username and port. Profile names accept abbreviations, and the profile pickers for tabs, windows, and splits support the command palette's search operators. For example, `^fleet :2222$ !staging` finds Fleet profiles at port 2222 and excludes staging. Press **F1** or choose **?** for syntax help. Press Enter to open the selected profile in a new tab or Escape to return without opening anything. Local shell profiles appear alongside SSH profiles. **Find profile…** is also available in the command palette.
 
+Use **Open profile in** or press **F7** to cycle through **New tab**, **New window**, **Split right** and **Split below** while searching. Changing the destination keeps the query and highlighted profile. Press **Enter** to launch it. Only terminal panes offer splits. Choosing a jump host or saving a Windows shortcut keeps its original action.
+
+In **Find profile** and **Settings → Profiles**, use `type:ssh`, `type:local`, `is:pinned`, `is:startup`, `has:jump` or `color:blue` to narrow the list. For example, `type:ssh !has:jump color:none` finds direct SSH profiles without a tab color.
+
+Use `host:conclav.io`, `user:play` or `port:6792` to search only the destination field. Ports match exactly. Usernames and hostnames match part of the text, ignoring case. Anchor either end with `^` or `$`, as in `host:^conclav.io$` or `host:^[2001:db8::1]$`. Use `via:bastion` to find profiles that pass through a matching jump hostname. The result shows the matching hop. Combine filters to narrow a route, such as `host:prod user:ops !via:staging`. A leading single quote searches for literal text such as `'host:prod`.
+
+Filter the destination’s saved login method with `auth:key` (key file), `auth:agent`, `auth:certificate`, `auth:password`, `auth:vault`, `auth:interactive` or `auth:none`. Certificates also match their key file or agent. Try `auth:agent | auth:key has:jump` to find logins through a jump host. Prefix a filter with a single quote to search for its literal text.
+
 Type an abbreviation such as `fltnrth` for **Fleet North**, or combine it with an address term such as `fltnrth 6792`. Literal matches appear first. The same search works when opening a profile in a new window or split.
+
+Run **Find profiles for this SSH address…** from the command palette in an SSH pane, Quick Connect or the SSH profile editor to check for existing profiles before creating another. Only profiles with the same username, host and port appear. Clearing the filter keeps that restriction. **Ctrl+Enter** edits a match, **Enter** opens it with its saved settings, and **Esc** returns to your original pane or draft. Assign a shortcut in **Settings → Keyboard** (`find_matching_ssh_profiles`, unbound by default).
+
+In Quick Connect and the SSH profile editor, a count such as **1 saved** appears beside the title when the address matches a saved login. Hover to see the profile name, or select the count to browse the matches. When editing a profile, the count stays hidden if the only match is the profile being edited. You can still save another profile with different authentication or a different route.
+
+Use `is:open` to find profiles with at least one pane in this process, `is:multiple` for two or more panes or `!is:open` to hide profiles already in use. These filters work in **Settings → Profiles** and the profile pickers. They count open panes, including disconnected SSH sessions, across all windows. Try `type:ssh is:open !is:multiple` to find profiles with exactly one SSH pane.
+
+In a profile picker, press **F2** or select the info icon to inspect the highlighted profile. The preview follows your search and selection. SSH details include the destination, the jump hosts in connection order, the authentication method and host key policy at each hop. Local details show the executable name and any recognized WSL distribution. The preview omits key paths, vault references, arguments and working directories. If the saved connection changes while the preview is open, Enter refreshes it for review before launch. **F1** switches to search help.
+
+Press **F5** on a saved SSH profile or select **Test saved SSH connection** in **F2** details. The profile editor opens and tests the saved login, including jump hosts. You can respond to trust and authentication prompts or cancel the test there. No shell starts and the test leaves the profile unchanged. If another edit changed the saved settings, review the refreshed result first. For an unsaved draft, use **Ctrl+Enter** to return to the editor and review the changes before testing.
+
+Press **F6** in a saved profile picker or use the pin in **F2** details to add or remove the highlighted profile from **New Tab** favorites. The picker stays open and keeps your query. Search for `is:pinned` to review favorites. Unpinning a match removes it from that filtered list immediately.
+
+Click the **2 open** count beside a profile or press **F4** to find its existing panes across windows. Search within those panes and press **Enter** to focus one, or press **Escape** to return to your original profile search. SSH panes must match both the profile name and the saved address. The same controls work when choosing a profile for a new window or split.
+
+Click the pencil beside a result or press **Ctrl+Enter** on the highlighted profile to edit it without opening a session. The finder returns to any unsaved SSH or local profile draft already open in this window. If the SSH address changed on disk while the finder was open, review the refreshed result and choose again.
+
+Choose **Save Windows shortcut for profile…** in the command palette. Search by profile name or SSH address, press **Enter** and choose a new `.lnk` on your desktop or in another folder. Saving a shortcut leaves the current session alone. Double-click it to open just that profile in a new window. The shortcut references this copy of w11term, the profiles file and profile name. Credentials and shell arguments stay out of the link. After renaming a profile, changing the SSH route or replacing the local shell, review the profile and save a new shortcut.
+
+Hover over the copy icon beside the profile search field to check the selected SSH address. Click it or press **Ctrl+Shift+C** to copy `user@host:port` and keep searching. If the address changed on disk, the finder refreshes the result and leaves the clipboard alone. **Ctrl+C** still copies selected text in the search field.
+
+In **Settings → Keyboard**, assign shortcuts to **Quick connect…**, **Find recent SSH address…**, **New Profile…**, **Find profile…**, **Open profile in new window…**, **Find profile to split right…** or **Find profile to split below…**. These start unassigned. The split shortcuts work from a terminal pane. The others also work from Settings and other utility tabs. Quick connect and New Profile open an editor without connecting or saving.
 
 Choose **+ → Open profile in new window…** or use the same command in the palette to start a fresh SSH login or local shell in another window. The new window uses the profile’s saved placement when available. Both windows appear in **Find window…**, and the source window keeps its tabs and sessions.
 
 To reorder the selected tab, drag it or use **Move tab left** or **Move tab right** in **More** or the command palette. Both actions can be assigned shortcuts under **Settings → Keyboard**. Moving a tab keeps the same pane focused. Numbered tab shortcuts follow the new order. Closing a tab closes its panes, and closing the last tab closes the window. Each visible pane renders independently. Background sessions continue receiving output.
 
-Choose **More → Find tab…** or search for **Find tab** in the command palette. Search by title, tab position, or window name across this w11term instance, including SSH groups and utility tabs beyond the visible strip. Search accepts abbreviations such as `ckpttls` for **Cockpit tools** and the command palette's operators. For example, `Window 2 ^cockpit !logs` finds titles starting with Cockpit in Window 2 and excludes logs. Press **F1** or choose **?** for syntax help. Use Up and Down to choose a match, Enter to bring its window forward and switch tabs, and Escape to keep your current tab. Assign a shortcut for **Find tab** under **Settings → Keyboard**.
+Choose **Move tab to position…** in the palette or right-click a tab in the strip or sidebar. Type a one-based position such as `3` or `Tab 3`, search for a title, or enter `first` or `last`. Each choice shows where the moved tab will land relative to the named tab. Pinned and unpinned tabs stay in their own sections. Moving a background tab keeps the current terminal selected. Press Escape to cancel. The `move_tab_to_position` shortcut starts unassigned.
+
+Choose **More → Find tab…** or search for **Find tab** in the command palette. Search by title, tab position, window name, pane name, profile, SSH address or reported folder across this w11term instance, including tabs beyond the visible strip. A query like `Window 2 ops@conclav.dev /srv/logs` finds a connection even if you renamed the tab. The profile, address and folder must match the same pane. Each tab appears once, with the folder shown when it explains the match.
+
+Filter **Find tab** by `is:pinned`, `is:unread`, `is:split`, `is:zoomed` or a color such as `color:blue`. The color follows the tab’s displayed marker, including profile defaults and `color:none`. Try `is:unread !is:pinned` for unread work outside your pins or `Window 2 is:split color:red | color:orange` for red or orange splits. Positive filters show their matches beside the tab number. Use `'is:pinned` to search for that literal text in a title.
+
+In **Find tab**, type `Tab 10` to jump to the tenth position, even beyond the visible strip. In **Find pane** and the move destination picker, combine positions such as `Window 2 Tab 3 Pane 1` with names or addresses. These are one-based positions in each window and tab. Filtering keeps the original positions. To search for the phrase “Tab 1” in a title, escape the space as `Tab\ 1`.
+
+**Find tab** also matches the address in an open SSH profile editor or Quick Connect form. Look for **Draft** beside the address. Hover over the tab or use **Ctrl+Tab** to see the destination. Selecting a draft takes you back to the form without connecting.
+
+While testing an SSH profile, the tab tooltip, **Ctrl+Tab** and **Find tab** show **Testing**, **Input needed**, **Test passed** or **Test failed**. Try `draft failed` to find a login to fix or `input needed` to return to a prompt. Editing the connection clears its test status. Prompt text and error details stay in the editor.
+
+When a draft has matching SSH panes, choose **2 open** (or the count shown) or press **F4** to preview them across windows. The username, host and port must match exactly. Press **Escape** to restore the tab search or **Enter** to focus a pane. Pressing **Enter** on the draft itself still opens the editor.
+
+To pick a particular split, click the pane count beside a **Find tab** result or press **F4**. The preview starts on the pane whose name, profile, SSH address or folder matched your query. A tab title match starts on the last active pane. You can still browse the other panes in that tab. Enter focuses the chosen pane. Escape or the back arrow restores your tab search and selection. The pane search keeps any `ssh:here` and `cwd:here` filters. Remove them to include other panes in that tab.
+
+For a direct jump from **Find tab**, press **Ctrl+Enter** or choose **Focus matching pane** beside the search field. The arrow appears when the match is in a different split from the one you last used. Plain Enter still returns to the last active split.
+
+Press **Ctrl+Shift+C** or choose the copy icon in **Find tab** to copy the SSH address of the matching pane or draft. Hover over the icon to check the exact `user@host:port`. A title-only match uses the tab’s last focused pane. Copying leaves the search open and the target window in place. Local panes and drafts without a complete, unambiguous address have no copy action.
+
+Start a **Find tab** query with `ssh:here` to see tabs with a pane on your current SSH connection. Separate logins to the same address stay out of the results. Try `ssh:here Window 2 /srv` to find a shared shell by window and folder. Tab numbers keep their original positions. The list updates as shells join or leave the connection.
+
+Search accepts abbreviations such as `ckpttls` for **Cockpit tools** and the command palette's operators. Press **F1** or choose **?** for syntax help. Use Up and Down to choose a match, Enter to bring its window forward and restore the tab's last focused pane, and Escape to keep your current tab. To focus a particular split, use **Find pane**. Assign a shortcut for **Find tab** under **Settings → Keyboard**.
 
 Choose **More → Rename window…** or run **Rename window** from the command palette to name the current window. The name appears in the Windows title and in cross-window search and move results. Search by its name in **Find tab…**, **Find pane…**, or **Move pane to existing tab**. The numeric **Window N** filter remains available if several windows share a name. Names last until the window closes. **Use default** clears the name.
 
-Use **More → Find window…** or run **Find window** from the command palette to switch between windows in the same w11term instance. Search by name, active tab title, or **Window N**. Names and titles accept abbreviations and the command palette's operators. For example, `^production 'build' !logs` matches a name starting with Production and a whole word “build” while excluding “logs.” Press **F1** or choose **?** for syntax help. Enter brings the selected window forward, restores it if minimized, and keeps its active tab and pane. Escape keeps you in the current window. Assign a shortcut under **Settings → Keyboard**.
+Use **More → Find window…** or run **Find window** from the command palette to switch between windows in the same w11term instance. Search by name, any tab title, **Window N**, or the assigned **Summon this window** shortcut. For example, type `^Ctrl+Alt+F8$` to find that exact shortcut. Search for `minimized`, `fullscreen`, `drop-down`, `auto-hide`, `focus mode`, or `always on top` to narrow the list. Use `focus !always` to find compact windows without Always on top. Combine them with a name or height, as in `logs drop-down 60% minimized`. Names and titles accept abbreviations and the command palette's operators. For example, `^production 'build' !logs` matches a name starting with Production and a whole word “build” while excluding “logs.” Press **F1** or choose **?** for syntax help. Enter brings the selected window forward, restores it if minimized, and keeps its active tab and pane. Escape keeps you in the current window. Assign a shortcut under **Settings → Keyboard**.
 
-Builds, deployments, and other programs that emit **OSC 9;4** can report progress in the tab header and on the window’s Windows taskbar button. The header shows a percentage, **Paused**, **Error**, or **In progress**. When several panes report at once, an error takes priority, followed by paused, normal, and indeterminate progress. Within the same state the least complete operation wins. Clearing a pane’s progress reveals the next one. [Windows Terminal progress sequences](https://learn.microsoft.com/en-us/windows/terminal/tutorials/progress-bar-sequences)
+Combine a window name or mode with a tab number or state. For example, `minimized is:unread`, `Window 2 Tab 3` and `production is:split color:blue` each show one row per matching window. The tab title, position and state must all match the same tab. When a background tab matches, the row shows its number and title followed by the active title.
+
+To jump directly to a matching background tab, press **Ctrl+Enter** in **Find window** or choose **Focus matching tab** beside the search field. The action restores the tab’s last focused pane. Plain Enter keeps the window’s active tab. The arrow only appears for a background match.
+
+To look inside a window before switching, choose its tab count or press **F4**. All of that window’s tabs appear, with the matching tab selected. A window-only match selects the active tab. Press **F4** again to browse a tab’s panes. Enter switches to the selected result. Escape or the back arrow returns one level and restores the previous search. You can preview panes in a minimized window without restoring it.
+
+Builds, deployments, and other programs that emit **OSC 9;4** can report progress in the tab header and on the window’s Windows taskbar button. The header shows a percentage, **Paused**, **Error**, or **In progress**. When several panes report at once, an error takes priority, followed by paused, normal, and indeterminate progress. Within the same state the least complete operation wins. Clearing a pane’s progress reveals the next one. Expand the tab in the left sidebar to see each pane’s own progress and program status, including which pane needs approval. [Windows Terminal progress sequences](https://learn.microsoft.com/en-us/windows/terminal/tutorials/progress-bar-sequences)
 
 Programs that emit **OSC 7501** can also show **Done**, **Needs approval**, **Needs an answer**, or **Needs sign-in** on their tab. Hover over the tab to read the reported title and message and identify the pane that sent them. Each live pane keeps up to 64 reports. A new shell prompt or process exit clears active work while leaving completed and failed results visible. A terminal reset or a fresh connection clears all reports. [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)
 
@@ -160,6 +348,8 @@ In **Pane layout**, choose **Find profile to split right…** or **Find profile 
 Choose **More → Panes → Broadcast typing to panes** or search for it in the command palette to type into the connected, writable direct SSH and local shells visible in the current tab. The bar below the panes shows the recipient count and lets you stop. Switching tabs or changing the eligible panes ends the broadcast. Typing and committed IME text are mirrored. Use the per-pane paste commands for clipboard text.
 
 Choose **More → SSH host group** or search for it in the command palette to submit one shell command to selected SSH panes across this window’s tabs. Each target shows its profile or pane name, SSH address, and prompt state. A fresh OSC 133 or OSC 633 prompt with start and input markers reports **Ready**. The bundled Bash and Zsh integrations emit these markers. Typing into a pane uses its prompt until the shell reports a fresh one. Select one or more targets, enter the line, and choose **Send to _n_ hosts**. Each result reports whether the command reached that SSH channel. Use **Focus pane** to read its output or respond to an authentication prompt.
+
+When w11term sees a command start, the pane waits for an explicit end for that command and a fresh prompt before group sends resume. A prompt redraw or terminal reset can occur while a command is still running. Readiness reflects the shell's reported state. If a shell integration omits command ends, use the pane interactively and reconnect after updating the integration.
 
 For an appliance SSH shell, set **SSH group prompt regex** in its profile and open a new pane from that profile. For example, `rack-[12]>>` matches the visible prompt on either rack. The regex matches the full line up to the cursor with trailing spaces removed. A fresh match reports **Ready · prompt match**, and the next match after a submission reports **Prompt returned · exit status unavailable**. Inspect the pane for command output. OSC 133 and OSC 633 take precedence when present. Choose a pattern specific to the prompt because matching output can also mark the pane ready.
 
@@ -173,7 +363,7 @@ The command bar above the host filter shows how many selected, visible hosts are
 
 Expand **Dispatch settings** to configure readiness, parallelism, pacing, expiry, and canary behavior. The collapsed header shows the active non-default settings. The adjacent **Preview send order** button shows how the current draft would run.
 
-Turn on **Require all recipients ready** to wait for every visible, checked host to have a verified prompt before **Send** or **Send and record** becomes available. Choose when to send once they are ready. The app checks every prompt again before dispatch, and each pane reports its own delivery outcome.
+Turn on **Require all recipients ready** to wait for every visible, checked host to have a fresh prompt before **Send** or **Send and record** becomes available. Choose when to send once they are ready. The app checks every prompt again before dispatch, and each pane reports its own delivery outcome.
 
 Set **Parallel SSH commands** to run a submission in batches. The default is **Unlimited**. With a limit, the results show queued hosts and the next host gets a slot when an earlier command settles. A queued command still needs the original verified prompt. **Cancel queued commands** withholds the remaining sends while active commands continue.
 
@@ -207,7 +397,7 @@ Use **Copy login report** or **Save login report…** to share the captured resu
 
 Use **Review failed logins** to see which failures from the report can still be retried. Confirm to reconnect the listed panes through the roster's login queue. If a pane has already reconnected or the eligible hosts change, review the remaining hosts again.
 
-Choose **Close ended SSH panes…** to review and close checked, visible panes whose connection has ended. Closing discards their scrollback. Panes in pinned tabs stay open, and a pane that reconnects before confirmation is kept. The command palette offers **Review close for ended SSH panes**.
+Choose **Close ended SSH panes…** to review and close checked, visible panes whose connection has ended. Closing discards their scrollback. Panes in pinned tabs, panes with unsaved SFTP drafts and panes that reconnect before confirmation stay open. The command palette offers **Review close for ended SSH panes**.
 
 Choose **Open next SSH prompt** to open the first pending host-key or sign-in prompt in the displayed roster. The button shows how many visible hosts are waiting and follows the roster filters and sort order. Select the group tab to return to the roster.
 
@@ -259,7 +449,7 @@ From the command palette, choose **Find armed SSH output alerts…** to review a
 
 Choose **Send options → Send with alert…** to catch a match from the start of a command. Review the command and recipients, set the search rule, then choose **Send with alert**. w11term rechecks the command and prompts and arms the alert before dispatch, including for queued and canary runs.
 
-Turn on **Record full output** in the same review to choose a new text file before sending. The alert uses your search rule, and the recording captures all marked output and final outcomes until the run settles. Cancelling the file picker leaves the command unsent. Scripts can use `submit-ssh-group-command --record-output PATH` and wait for the writer with `wait-ssh-group-run`.
+Turn on **Record full output** in the same review to choose a new text file before sending. The alert uses your search rule, and the recording retains marked output up to its size limit and saves host outcomes when the run settles. Cancelling the file picker leaves the command unsent. Scripts can use `submit-ssh-group-command --record-output PATH` and wait for the writer with `wait-ssh-group-run`.
 
 Open **Saved alert rules…** in Live output or the send-with-alert review to save a named copy of the current query and matching options. Select its name to fill in the search for a new run. The preset uses the current view's host scope, and you choose when to arm or send. Saved rules are available across windows and restarts.
 
@@ -272,6 +462,8 @@ The run selector switches among retained submissions and keeps the text search, 
 Choose **Copy shown output** or **Save shown output…** to share a plain-text excerpt of the active view, with source labels and newest lines first. The save dialog takes a snapshot when it opens. Paused views export the frozen lines that match the current filters.
 
 In **Live output…**, choose **Record output…** to write that submission's host-labeled output to a new UTF-8 text file in arrival order. The recording starts with the retained lines and continues while the view is paused or another tab is focused. Missing or shortened lines are marked in the file. Choose **Stop recording** to finish writing and see the saved path.
+
+Each SSH group recording is capped at 256 MiB, including its header and host outcomes. The file marks where capture reached the limit and reserves space for outcomes when the run settles. You can also choose **Stop recording** to save the outcomes known so far. Commands and live output continue after the cap. For CLI recordings, `--record-max-bytes` can set a smaller limit.
 
 At the end of a recording, **Host outcomes** lists each checked host's delivery status and the shell result known at the time. A host still running when you stop is shown as running. For confirmed completions the file includes the exit code when the shell reported one.
 
@@ -397,6 +589,53 @@ Choose **Saved group actions → Export saved group hosts…** to share a saved 
 
 Choose **Roster actions → Upload files…** to send local files by SFTP to the checked hosts shown in the roster. For one file, enter the full remote path, including the filename. For several files, enter an existing absolute remote directory. Each file keeps its local name, and the group reports an outcome for each host and file. Existing files are kept, and a collision leaves other files eligible to upload. Review the recipients and choose **Upload to _n_ hosts**. A host that reconnects during review needs a fresh review. The group offers cancellation while uploads are active.
 
+Choose **Roster actions → Compare file…** to check the same absolute path on 2 to 64 checked, visible SSH panes. Review the hosts and choose **Compare on … hosts**. w11term reads up to four hosts at once over SFTP, groups identical UTF-8 files by their exact bytes and shows each host's version and file size. The limit is 256 KiB per regular file. Line endings count. Missing files, unreadable files and replaced connections are listed separately. **Compare again** reads the same path on the reviewed connections. Return to the roster to include a reconnected host. No shell input or local file copies are needed.
+
+For binaries or larger files, select **Compare by SHA-256** before starting. w11term streams each regular file through the existing SFTP channel and calculates its SHA-256 locally, up to 64 MiB per host. Review the total transfer limit before starting. Results group files by size and full digest. You can select the digest text, change the reference host and filter the results. **Compare again** keeps the first digest beside the new one on changed hosts. The hash report retains no file contents.
+
+For two different versions up to 256 KiB each, select **Reference host** and **Compare with**, then choose **Read text differences**. w11term reads only those two files again over SFTP. The viewer opens when both files are UTF-8 and their sizes and SHA-256 digests still match the report. If a file changed, the original results stay visible. Choose **Compare again** to refresh them.
+
+To check a deployment against a known build, paste its 64-digit checksum into **Expected SHA-256** in the results or choose **Choose local file…**. w11term hashes that Windows file once. Changing the expectation checks the captured digests without another SFTP read. The summary and filter separate matches, mismatches and unavailable files. **Compare again** keeps the same expected digest even if the Windows file changes. Pick it again to capture a new digest, or clear the field to return to comparing hosts.
+
+When each host has its own configuration, choose **Compare with saved report…** in the text or SHA-256 results menu. Pick a trusted JSON report from the UI or `ssh-group-file-snapshot`. The remote path and set of SSH addresses must match exactly, with one pane per address. Pane numbers and tab order can change. w11term compares each host with its latest saved size and SHA-256 and displays the saved time in your local time zone.
+
+In a text comparison, filter to **Changed since saved report** and choose **View saved change** to inspect the changed lines. The report contains only fingerprints. The viewer can show the old version when its size and SHA-256 match text already captured in the first check, current check or local reference. When no text matches, the row explains why the old version is unavailable. This lookup never opens a file or contacts a server.
+
+**Changed since saved report** shows confirmed differences. **Unverified against saved report** shows hosts missing either reading. Loading or clearing the baseline uses the files already captured. **Compare again** keeps the baseline alongside the first reading and any expected digest. **Clear saved baseline** removes that comparison. Saving the current report leaves the imported baseline out, so keep both JSON files to repeat the review.
+
+For a local configuration template, choose **Compare with local text file…** from the results dropdown after a text comparison. Select a UTF-8 file up to 256 KiB. **Different from local file** shows just the mismatched hosts, even when every server has the same configuration. Choose a host in **Compare with** and use **View differences** to see the local file on the left and the host’s file on the right. Both are captured copies. Line endings and a UTF-8 byte order mark count.
+
+**Compare again** refreshes the remote files and keeps the same local copy. Choose the template again to load local edits. **Clear local reference** restores the host pair. The full JSON report includes the expected SHA-256 and match results and omits the template name and contents. A reopenable `.w11diff` includes both texts and their labels.
+
+When text versions differ, choose **Reference host** and **Compare with**, then **View differences**. The first two distinct versions are selected initially. Switching the reference to the other selected host reverses the comparison. The viewer uses the captured files, even if a server has changed since the check. You can filter the changed lines, inspect surrounding text, save the full differences or save the two complete files in a reopenable `.w11diff`. Treat that archive as sensitive if either file contains secrets.
+
+After **Compare again**, the version numbers describe the latest files. Each row also shows what changed on that host since the first check. Choose **View change** to compare that host's first and latest file, even after all the hosts agree. Cancelling a refresh keeps the previous report. **Back to host group** clears the captured files from this view.
+
+Use the dropdown beside the summary to show only readable files that differ from the reference, hosts that changed since the first check (including lost or recovered access), or unavailable hosts. Switching the reference updates the list immediately. The filter only changes the rows you see. The summary and **Compare again** still cover all reviewed hosts.
+
+To follow up on a subset, filter the comparison and choose **Select only these … hosts**. Only those panes stay checked. This also clears checks hidden by the original roster filter. The command draft stays in place and nothing is sent. If one of the chosen connections has changed, w11term keeps the selection intact and explains why. Before submitting, **Restore draft** returns to the saved draft, filter and checks.
+
+From the results dropdown, choose **Save full report as JSON…** to record every reviewed host, including rows hidden by a results filter. The file contains the remote path, pane names and addresses, reviewed connection generations, file sizes, SHA-256 digests, version numbers and availability. Text comparisons include the digest of the exact captured UTF-8 bytes. Repeated checks include first and current fingerprints, completion times in the client's time zone and per-host changes. An expected digest, if set, is included with the match result for each readable host. The export omits file contents, raw server errors and the local comparison file path. Treat host details and digests as sensitive.
+
+Capture the same SHA-256 report from a running window with `ssh-group-file-snapshot`. It reads the checked, shown hosts even when another tab is active. [Capture options and limits](CONTROL.md#capture-one-file-across-an-ssh-group)
+
+For a one-step check, run `w11term-cli --pid 12345 check-live-ssh-group-files --window 1 --tab 9 --path /opt/app --local-file .\build\app`. It returns the same verdict and exit codes without creating a snapshot on disk. Both the local build and its file path stay on the client.
+
+Check the saved JSON offline with `w11term-cli check-ssh-group-files`. For example, a deployment job can require two specific hosts and compare every captured file with a Windows build.
+
+```powershell
+w11term-cli --pid 12345 ssh-group-file-snapshot --window 1 --tab 9 --path /opt/app --output-file .\ssh-group-files.json
+w11term-cli check-ssh-group-files .\ssh-group-files.json --require-path /opt/app --require-address ops@east:22 --require-address ops@west:22 --local-file .\build\app
+```
+
+Use `--expected-sha256 HEX` or `--local-file PATH` to supply an independent expectation. Without an explicit expectation or baseline, the offline checker uses the recorded digest when present, or requires every readable file to agree. Repeat `--require-address` to check for specific hosts. Add `--exact-roster` to require exactly those hosts, one pane per address. The live checker verifies this before reading remote files. `--require-unchanged` also requires a readable first capture for each host and checks it against the latest. `--output-file PATH` writes the verdict to a new JSON file.
+
+Use `--baseline prior.json` on either file checker for hosts with intentionally different configurations. Each host must match its own saved file. The live checker requires the exact saved SSH addresses before reading any remote files. [Compare with per-host baselines](CONTROL.md#check-files-against-a-per-host-baseline)
+
+For a rolling deployment, add `--attempts 6 --interval 10` to a live check with a complete baseline or an exact roster and a known build. The CLI stops at the first complete match and reports each attempt in one verdict. [Wait for a rollout](CONTROL.md#wait-for-a-rollout)
+
+Exit 0 means every required check passed. Exit 2 means a difference was found, even if some hosts were unavailable. Exit 1 covers malformed input, a different remote path, or incomplete evidence without a confirmed difference. Inspect `complete` and `missing_addresses` in the verdict for coverage. The offline checker reads only the report and any explicitly chosen local file. It checks internal consistency and cannot authenticate a report or confirm the current state of a server.
+
 Choose **Roster actions → Download files…** to collect files from the checked hosts shown in the roster. Enter one absolute remote file path per line, pick a local parent folder, and review the hosts. w11term skips blank lines and repeated paths. It creates a new `ssh-group-download-*` folder and names each completed file by pane ID and, for a batch of several paths, the path's position among the distinct entries. It includes the original filename where Windows permits it. The report shows each host and remote file, its status, and the local filename if it downloaded. Cancelling discards incomplete downloads and keeps completed files.
 
 Choose **Roster actions → Export group variables…** to set Polysh-compatible environment variables in the checked, shown SSH shells. Review the command for each host and choose POSIX shell or Fish syntax. `POLYSH_NR_SHELLS` is the reviewed host count, `POLYSH_RANK` starts at zero in roster order, `POLYSH_NAME` is the SSH hostname, and `POLYSH_DISPLAY_NAME` is the roster label. Each host needs a fresh prompt. If the reviewed prompts or recipients change, review again. The variables are available to later commands in the same shell and need to be exported again after reconnecting to a fresh shell. [Polysh control commands](https://github.com/innogames/polysh#control-commands)
@@ -405,7 +644,13 @@ Under **Settings → Saved commands**, add a name and a one-line command you reu
 
 Choose **Panes → New tab in current directory** to start another shell in the folder the focused shell reports. The new tab opens at full width and the original pane keeps its running program. To see both shells side by side, choose **Split right in current directory** or **Split below in current directory** from the same menu. All three actions are also available in the command palette and under **Settings → Keyboard**.
 
-From a connected direct SSH pane, choose **Panes → Split on this SSH connection** and pick a direction, or search for the same action in the command palette. The split opens a separate shell in the account's default directory over the current authenticated connection. If the server refuses the channel or the connection drops, the split reports the failure and leaves the pane available. Choose **Restart exited pane** to explicitly start a fresh login.
+From a connected direct SSH pane, choose **Panes → Open on this SSH connection** to open a new tab or split right or below. You can also run **New tab on this SSH connection** from the command palette. Each shell has its own input, output and scrollback and starts in the account's default directory. No working directory report or second login is needed. Closing the original pane leaves the other shells running.
+
+Scripts can use [`w11term-cli open-ssh-shell`](CONTROL.md#panes-and-terminal-input) with the source pane ID and connection generation to open a tab or split in the background. Use `--current-directory` to follow the source shell's reported folder or `--directory "/srv/Team Projects"` to start in a specific remote folder on that login.
+
+If the server refuses the extra channel or the connection drops, the new pane reports the failure. Choose **Restart exited pane** to explicitly start a fresh login.
+
+In **Settings → Keyboard**, assign shortcuts to **New tab on this SSH connection**, **Split right on this SSH connection** and **Split below on this SSH connection**. All three start unassigned. The menu and command palette show the chosen shortcuts.
 
 In a local PowerShell pane, change to a checkout and use either action to start a separate PowerShell process there. The bundled PowerShell integration reports the folder with OSC 7. Existing prompts can also report a drive path with Windows Terminal’s OSC 9;9, for example `ESC ] 9 ; 9 ; "C:\My Projects" BEL`. Both quoted and unquoted paths work with BEL or ST termination. A reported location such as `Env:` clears the previous directory. [Windows Terminal shell integration](https://learn.microsoft.com/en-us/windows/terminal/tutorials/shell-integration)
 
@@ -414,6 +659,10 @@ On an ordinary SSH connection, the actions use the directory reported by the rem
 In a named WSL shell, the same actions open another shell in the distribution using the reported directory. The shell can send an OSC 7 file URI such as `file:///home/dev/my%20project`, or an OSC 9;9 path from `wslpath -w "$PWD"`. For example, follow the Bash or Zsh instructions for reporting the working directory. Duplicate and Reopen start fresh WSL processes using each pane’s saved launch directory. [WSL prompt examples](https://learn.microsoft.com/windows/terminal/tutorials/new-tab-same-directory#bash)
 
 Choose **Panes → Copy current directory** to put the focused shell’s reported path on the Windows clipboard as plain text. It works in direct SSH, PowerShell and named WSL panes after they report a directory. WSL paths use Linux syntax, including Windows drives mounted by that distribution. Find the command in the palette or assign it a shortcut under **Settings → Keyboard**.
+
+To return to a project from Windows, choose **Save Windows shortcut for current folder…** in the command palette and save a new `.lnk`. The focused pane must match a saved profile and report a folder on that host. Direct SSH and named WSL shells use absolute Linux paths. PowerShell uses a local drive path. Double-click the shortcut to start a fresh shell in that folder. The link includes the path and leaves your profile’s starting directory unchanged.
+
+To keep the project in the profile list, choose **Duplicate profile in current folder…** in the command palette. Give the copy a name, review the starting folder and choose **Save copy**. SSH uses **Remote starting directory** under **Connection settings**, PowerShell uses **Starting directory** and a named WSL shell uses its `--cd` argument. The original profile and running shell stay as they were.
 
 Choose **Panes → Open current folder in File Explorer**, or search for it in the command palette, to browse the folder reported by the focused PowerShell or named WSL shell. For Linux paths, Explorer opens the folder through that distribution’s Windows share. The action becomes available after the shell reports a supported directory. [WSL file access from Windows](https://learn.microsoft.com/en-us/windows/dev-environment/wsl-interop#access-linux-files-from-windows)
 
@@ -435,7 +684,21 @@ Choose **More → Pin tab** or use the command palette to keep a terminal tab on
 
 Right-click a tab header to rename it, set its color, pin or unpin it, duplicate its layout, or close it. Rename, color, pin and close can operate on a background tab while your current pane stays selected. Duplicating opens and selects the new tab.
 
-Choose **Close other tabs** or **Close tabs to the right** from the More menu or command palette to close tabs around your selection. From a tab's right-click menu, both commands use the clicked tab. All pinned tabs stay open. Focus stays on the selected tab if it survives and moves to the clicked tab if the selection closes. Closed terminal layouts enter the usual reopen history, with the rightmost eligible tab reopening first.
+Assign **Rename tab…**, **Rename focused pane…**, or **Rename window…** under **Settings → Keyboard**. All three start unassigned. Tab and pane shortcuts apply to terminals. The window shortcut also works from utility tabs. Choose **Use default** in the rename dialog to clear a custom name.
+
+Choose **Close tabs to the left**, **Close tabs to the right** or **Close other tabs** from the More menu or command palette to close tabs around your selection. From a tab's right-click menu, these commands use the clicked tab. All pinned tabs stay open. Focus stays on the selected tab if it survives and moves to the clicked tab if the selection closes. Closed terminal layouts enter the usual reopen history, with the rightmost eligible tab reopening first.
+
+If a bulk close includes a profile editor, a Quick Connect form or an unsaved SFTP draft, w11term asks before closing it. **Keep editors** preserves each affected tab and all its panes, even when the Files drawer is closed or another split is focused. Only the other targeted tabs close. **Cancel** keeps everything open. Confirming the full count discards these drafts, which cannot be reopened from terminal history.
+
+**Close pane** checks the selected pane for unsaved SFTP work. **Close tab** checks every pane in the tab, including hidden splits. Closing a window checks every tab in that window, including pinned tabs.
+
+Closing a tab or window also checks for changes to SSH and local shell profiles, including unfinished jump hosts, forwarding fields and profile copies. Quick Connect protects entered details, even an unfinished SSH command. Blank and unchanged forms close immediately. A form’s own **Cancel** button discards it directly.
+
+Use **Find unsaved drafts…** in the command palette to check this window for pending files, SSH and local profile edits, and Quick Connect forms. You can pin the finder or assign it a shortcut in **Settings → Keyboard** (`find_unsaved_drafts`, unbound by default). Individual results stay out of pins and recent commands. Search by filename, profile, form, tab or pane number. Quick Connect results show the tab number and omit the address and key paths.
+
+When closing with one draft, **Resume draft** cancels the close and returns directly to its editor. With several, **Find drafts** lists just the files and forms that would be lost. Enter resumes the selected draft and Esc returns to your current tab. Both keep all panes open.
+
+**Cancel** keeps your current pane selected. **Discard and close** closes without saving. If an editor dialog is open, finish or close that dialog first. The CLI `close-pane` command returns an error for an unsaved SFTP draft and leaves keyboard focus alone. Drafts are held in memory and cannot survive a forced process exit.
 
 Choose **More → Duplicate tab layout** to open a fresh copy near the current tab. It keeps the tab name, pane arrangement, divider positions, focused pane, zoom and read-only input locks. Each SSH pane makes an independent login, and each local shell starts a new process. The original tab keeps its jobs and scrollback. A configured local or SSH starting directory carries over. Copies start unpinned. You can assign **Duplicate tab layout** a shortcut in Settings.
 
@@ -447,7 +710,15 @@ Choose **More → Recently closed tabs…** to reopen a specific layout from tha
 
 In **Recently closed tabs…**, choose **Reopen in new window** or press **Ctrl+Enter** to restore the selected layout in its own window. The layout stays in history until the new window opens successfully.
 
-Choose **More → Reopen last closed pane** to recover one ordinary SSH or local shell that you closed from a split. It starts a fresh shell with the pane name and input lock, then focuses it on the original side of the divider. The other panes keep running. If those panes moved or the original split position is gone, the shell opens in its own tab. Each window remembers one eligible split pane. The action is also available in the command palette and **Settings → Keyboard**.
+Choose **More → Reopen last closed pane** to recover an ordinary SSH or local shell you closed from a split. Each window remembers up to ten panes separately from closed tabs. Repeat the action to rebuild nested splits, newest first. If you also closed their tab, reopen the tab layout in the same window first.
+
+Each reopened pane starts a fresh shell with its name, text size and input lock. Surviving panes keep running. If the original split position or its neighbors have changed, the shell opens in its own tab. The action is also available in the command palette and **Settings → Keyboard**.
+
+To pick an older pane, run **Recently closed panes…** from the command palette or assign it a shortcut in **Settings → Keyboard**. Search by pane name, tab title, profile or SSH address. Each result shows the original side of the split. Press **F1** for search syntax, **Enter** to reopen the selection or **Esc** to leave the history unchanged.
+
+Choose **Reopen in new tab** or press **Ctrl+Enter** to give the selected pane its own tab and leave the current splits alone. A **New tab** marker in the results means the original split is unavailable, so plain **Enter** will also open a new tab.
+
+In either **Recently closed panes…** or **Recently closed tabs…**, select an entry and choose **Remove from history** (trash icon) or press **Ctrl+Shift+Delete**. This removes just that entry from the window's reopen history. Live shells, saved profiles and workspaces stay unchanged. Plain **Delete** still edits the search text.
 
 Duplication works with ordinary SSH and interactive local shell launches. The menu explains when a workspace startup command, durable viewer, RustMUSH player session or local command makes a tab ineligible. If a profile has been edited or removed, the duplicate still uses the original pane’s connection settings.
 
@@ -477,11 +748,17 @@ To move a running shell beside one in another tab, choose **More → Panes → M
 
 By default, a tab shows its focused pane’s label. Turn on **Settings → Use application titles for tabs** to let a shell or editor name its tab. For example, when Vim saves the shell title, sets its own and restores the original on exit, the tab header follows each change. Switching between split panes shows the focused pane’s title. The window title and tab switcher follow the same setting.
 
+Hover over a tab to see its full title and connection details. SSH panes show the login, host and port used to open the pane. Local panes show the executable name or WSL distribution. A custom title still leaves the saved profile visible in the tooltip. Split tabs list the last focused pane first, then up to three more panes in layout order. The numbers match the pane IDs in `w11term-cli list`.
+
 Choose **More → Rename tab…** to give a group of panes a name such as `Production logs`. That name takes precedence across the tab strip, window title, tab switcher and pane picker. Saving a workspace keeps the name. Choose **Use default** to let the focused pane supply the label again. The control pipe’s `list` reply includes the optional explicit `tab_title` alongside each pane’s own `label` and terminal `title`.
 
 Choose **Pane layout → Rename focused pane…** to tell two shells on the same host apart. The command is also available under **More → Panes**. For example, name one `Deploy` and the other `Logs`, then type either name in the pane picker. You can still search by the shell’s title, profile or SSH address. Your pane name follows the shell when you move it and is saved with its workspace. An unnamed tab shows its focused pane’s custom name, even when application titles are enabled. **Use default** restores the usual label for that pane.
 
 Choose **+ → Windows PowerShell · Local** to start a local shell or **More → Panes → Split right with profile** to put it beside an SSH session. PowerShell 7 appears separately when installed. Under **Settings → New local shell profile…**, choose an executable, its arguments and an optional starting directory. Each argument is a separate value, so paths with spaces need no extra quoting. The same profiles work with `--profile`, `--tab` and `w11term-cli open --profile`.
+
+Use the folder icons beside **Executable** and **Starting directory** to browse from the current paths. Relative folders start beside the profiles file. Choosing a path updates only the draft.
+
+The local profile editor keeps **Save profile** and **Cancel** in view as you scroll. The footer shows which required field is missing. Expand **Terminal and appearance** to change scrollback, color scheme, text size or tab color. Cancel discards the draft.
 
 Installed Windows Subsystem for Linux distributions appear as **WSL: <distribution>** local profiles. Open them from **+**, split with them from the pane menu or command palette, or save them in a workspace. Each starts in the distribution user's home directory. w11term reads the current user's registrations when it loads the profile catalog and leaves Docker Desktop and Rancher Desktop helper distributions out of the menu. [WSL launch options](https://learn.microsoft.com/windows/wsl/basic-commands)
 
@@ -527,11 +804,25 @@ For a saved SSH profile, open **More folder actions → Default download folder 
 
 Use **More folder actions → Default upload folder** to choose a separate starting point for file and folder upload pickers. Pick the source items in each dialog. Each submenu can open its saved folder in File Explorer, and **Use Windows default upload folder** clears the upload preference.
 
-Select a regular file and choose **Preview text…** to read it over the pane’s existing SSH connection. You can select and copy text from the preview. It accepts UTF-8 files up to 256 KiB, including empty files. **Close preview** returns to the listing.
+Select a regular file and choose **Preview text…** to read it over the pane’s existing SSH connection. You can select and copy text from the preview. It accepts UTF-8 files up to 256 KiB, including empty files. The top row groups **Edit**, **Snapshot**, **Dotfiles** and **Local diff…**. **Dotfiles** opens eligible source text in the saved profile’s dotfiles editor. **Close preview** returns to the listing.
 
-Markdown files add **Source** and **Preview**. Both use the same captured file, and **Edit** opens the source text. Preview formats headings, lists, tables, and fenced code. HTTP and HTTPS links are clickable. Image alt text and embedded HTML are displayed as text.
+**Find in preview** searches the captured text without another SFTP request. Type a case-insensitive literal and use **Enter** or **Shift+Enter** to move between matching lines. Type `:42` to go to line 42, or `::443` to find the literal text `:443`. Clear the field to return to the original diagnostic, folder search match or full file.
 
-From **Edit**, choose **Open in VS Code** to open a local working copy of an existing remote text file. Save in VS Code, then choose **Review saved changes** to compare the proposed upload with the captured remote text. **Upload reviewed changes** sends that reviewed snapshot after checking for remote edits. **Use in editor** brings the reviewed draft into the built-in editor. The handoff uses the standard Windows VS Code installation locations or a Code.exe on PATH and is available when w11term runs without administrator rights.
+Choose **Copy location** beside the selected line to copy the remote path and line number, such as `/srv/app/src/main.rs:42`. This works for diagnostics, line jumps and search matches. The clipboard receives just the location.
+
+**Find recent SFTP file…** searches the last 32 successful text and image previews in the current SSH pane. Filter by filename or folder, then press **Enter** to read the current remote file and return to the last selected line when available. Closing Files keeps the recent list in memory. Reconnecting or closing the pane clears the history.
+
+In either recent file or recent log search, press **F4** or choose **Show in Files** to list the containing directory and select the entry. This works for pinned paths too. It reads the directory listing without downloading the file or starting a log viewer.
+
+Press **Ctrl+Shift+C** or click **Copy selected remote path** in recent file, recent log, visited folder or SFTP bookmark search. This copies the literal absolute path as plain text and keeps the picker open. Line numbers, pin labels and shell quoting stay out of the clipboard. **Ctrl+C** copies selected text in the search field.
+
+On a saved SSH profile, choose **Pin file to profile** or press **Ctrl+Enter** in that picker. Pins appear first and keep the line selected when you pinned the file. Opening a pin reads the current remote file. **Unpin file** or **Ctrl+Enter** removes a pin even if the file has disappeared. Each profile can store up to 64 pins per verified SSH destination. Pins store the remote path, preview type and optional line number in `profiles.json`. File contents and searches stay out of the pin. A different host key, account, port or host-key alias has its own list.
+
+Markdown files add **Source** and **Preview**. Both use the same captured file, and **Edit** opens the source text. Preview formats headings, lists, tables, and fenced code. Click the displayed HTTP or HTTPS address to follow a link. Image alt text and embedded HTML are displayed as text.
+
+From **Edit**, choose **Open in VS Code** to open a local working copy of an existing remote text file. If you opened a diagnostic or selected a file search match, the first handoff uses [VS Code’s Go to Line option](https://code.visualstudio.com/docs/configure/command-line) to jump to that line. Editing the text or refreshing the remote version first drops the jump. Save in VS Code, then choose **Review saved changes** to compare the proposed upload with the captured remote text. **Upload reviewed changes** sends that reviewed snapshot after checking for remote edits. **Use in editor** brings the reviewed draft into the built-in editor. The handoff uses the standard Windows VS Code installation locations or a Code.exe on PATH and is available when w11term runs without administrator rights.
+
+Remote `.code-workspace` files open as local text copies. Uploads use the original SSH filename. For an older working copy with the original extension, choose **Edit copy → Save as text copy** before opening it in VS Code.
 
 To resume after closing w11term, reopen the same remote file in **Edit** and choose **Recover VS Code copy…**. Pick from the registered copies for that file, ordered by modification time in the Windows time zone. Selecting a copy shows its local path. Choose **Review copy** when the authenticated SSH destination, remote path, and original remote bytes match.
 
@@ -559,17 +850,21 @@ Choose **Version actions → Import local version…** from an active copy to br
 
 Choose **Version actions → Archive version** from a local review to take that version out of the active lists. Select **Archived versions** under **Saved copy view** to find it by name, path, or SSH destination. You can review and export archived copies offline. Choose **Version actions → Return to active copies** to use a version for editing, comparison, or SSH review again. Archiving preserves the local file, its name, and the captured original.
 
+To permanently remove an archived version, open its review and choose **Version actions → Delete archived version…**, then confirm **Delete archived version**. This removes the Windows copy and its captured original and deployment record. If the working folder contains other files, move them to a separate folder before retrying.
+
 Choose **Open in VS Code** or **Save as…** from the selected version. Export copies the exact saved bytes to a new Windows file, keeps existing destinations intact, and applies the same Windows security marking as an SFTP download. The local review, open, and export actions work when the original remote file is unavailable.
 
 Choose **Review on SSH…** from the connected picker to compare the selected snapshot with that file's current SSH contents. If the file changed since handoff, independent edits merge against the captured original and overlaps open the conflict resolver. **Upload reviewed changes** checks the live file again before replacing it.
 
-**Close editor** and **Resume draft** preserve the exact SSH review for later approval. Choose **Save review locally** to register a separate SFTP version containing the reviewed bytes and the SSH file used as its baseline. It appears in the saved-copy library after a restart. A review resumed after reconnecting can still be saved under its original SSH destination.
+**Close editor** and **Resume draft** preserve the exact SSH review for later approval. From any tab in the same window, search the command palette for **Resume SFTP draft**, a filename, profile or pane number. Choose a result to reopen the editor in its original pane. These entries disappear when the draft is gone and stay out of pinned and recent commands.
+
+Choose **Save review locally** to register a separate SFTP version containing the reviewed bytes and the SSH file used as its baseline. It appears in the saved-copy library after a restart. A review resumed after reconnecting can still be saved under its original SSH destination.
 
 Check **Keep deployed version** before choosing **Upload reviewed changes** to save the reviewed bytes and their SSH baseline on Windows before sending them. The copy appears in **Saved copy view → Deployed versions** after SSH acknowledges the upload. If the upload fails, the local draft stays in **Saved files**. Review or export the deployed snapshot, or use **Edit copy…** to start a new draft from it.
 
 From a connected saved-copy review, choose **Compare against → Current SSH file** to see changes from the selected saved snapshot to the live file. The comparison reads the file without opening an editor or writing to SSH. **Refresh SSH comparison** reads the live file again and keeps the prior comparison visible if the read fails.
 
-Choose **Save SSH snapshot** from a text preview or a live comparison to keep the exact SSH bytes already read. The new **SSH snapshot** appears under **Named versions** and retains the captured file as its original. You can find, compare, or edit it offline, including when no earlier working copy exists.
+Choose **Snapshot** above a text preview or **Save SSH snapshot** in a live comparison to keep the exact SSH bytes already read. The new **SSH snapshot** appears under **Named versions** and retains the captured file as its original. You can find, compare, or edit it offline, including when no earlier working copy exists.
 
 The live comparison also checks the acknowledged deployment history for that SSH destination and file, including archived versions. If the captured SSH bytes match a recorded version, **Review matching deployment** opens the most recent match found. A match describes the file at the time of the comparison.
 
@@ -583,21 +878,37 @@ Copies made against older remote contents are marked **Remote file changed**. Ne
 
 Use **Browse…** to select a registered copy directly, including one outside the list. The picker starts in that file's working-copy directory. Open its dated draft folder, then **work**, and select the saved file. Copies created before recovery was added can still be opened directly from **editor-work** in the application data directory.
 
-Choose **Compare with local file…** from a text preview to see changed lines with their original remote and local line numbers. The comparison includes line endings, final newlines and UTF-8 byte order marks. It compares a local UTF-8 file up to 256 KiB with the remote snapshot already displayed. Choose **Return to preview** to go back to the remote file.
+Choose **Local diff…** above a text preview to see changed lines with their original remote and local line numbers. The comparison includes line endings, final newlines and UTF-8 byte order marks. It compares a local UTF-8 file up to 256 KiB with the remote snapshot already displayed. Choose **Return to preview** to go back to the remote file.
 
-To compare two remote text files, open the first preview and choose **Set as comparison reference**. Browse to the second file and choose **Compare selected with reference…**, or use **Compare with reference…** in the search results. The view shows both paths and uses the captured reference text. The reference belongs to the SSH pane and expires when it reconnects. Use **Clear comparison reference** when you’re done.
+To compare two remote text files, open the first preview and choose **Set** in the **Pane reference** row. Browse to the second file and choose **Compare selected with reference…**, or use **Compare with reference…** in the search results. The view shows both paths and uses the captured reference text. The reference belongs to the SSH pane and expires when it reconnects. Use **Clear comparison reference** when you’re done.
 
-To compare files across SSH panes, choose **Set as window reference** in the first text preview. Open a preview in another SSH pane in the same window and choose **Compare** beside the window reference. The diff identifies both SSH destinations and paths. The window reference keeps the captured text after the source pane closes, until you replace or clear it.
+To compare files across SSH panes, choose **Set** in the first preview’s **Window reference** row. Open a preview in another SSH pane in the same window and choose **Compare** beside the window reference. The diff identifies both SSH destinations and paths. The window reference keeps the captured text after the source pane closes, until you replace or clear it.
+
+To check the same configuration on another server, open the command palette in the target SSH pane and choose **Compare SFTP file with window reference…**. Review both SSH destinations and the suggested remote path. Change it if the file lives elsewhere, then choose **Compare files**. The target file is read only after confirmation. The source stays as captured, even if its pane has closed.
 
 When a window reference is pinned, **Compare with window reference…** is also available for a selected file and in file search results. It reads the selected file and opens the diff directly. The Files drawer shows the pinned destination and path and lets you clear the reference.
 
+After a deployment, choose **Compare again** in a pane or window reference diff. Only the current file is read again. The reference stays as captured. **Return to preview** shows the last successfully read version. If a refresh fails, the previous comparison stays visible with an explanation.
+
+File preview diffs, saved comparisons, and the **Compare text** view in folder reports show up to 256 changed lines per page. Use the arrows beside the range to move one page, or **First** and **Last** to jump to either end.
+
+**Filter changed lines** searches the complete text of added and removed lines across all pages. Matching is literal and case-insensitive. Clear the field to return to your earlier position. **Compare again** reapplies the filter to the new comparison. Reports and saved comparisons always include the full result.
+
+With the filter focused, **Enter** opens the first change on the current page and **Shift+Enter** opens the last. Press them again to step forward or backward through the matching changes. Navigation stops at the ends.
+
+**Show context** starts at the first change on the current page. Step through changes across page boundaries to see the full selected line, its original number, and up to two neighboring lines on each side from the corresponding snapshot. **All changes** returns to the page containing that change. Navigation never rereads either file.
+
 Choose **Save full differences…** in a text-preview comparison to save the complete changes between the captured files. The report identifies both sides and includes lines that the preview clips or omits. You can use it for a Windows file, a pane reference, or a reference from another SSH host.
 
-Choose **Save reopenable comparison…** to keep both captured text snapshots and their source labels in a `.w11diff` file. Use **Open saved file comparison…** in the command palette to review it offline and export its full differences again. The archive contains the complete captured text of both files.
+If Windows and Linux line endings obscure the changes, turn on **Ignore line endings**. It appears only when switching modes changes which lines are shown. The comparison keeps spaces, blank lines and byte order marks significant. The filter stays in place when you switch modes. Text reports follow the selected mode and show each changed line's original ending.
+
+Choose **Save reopenable comparison…** to keep both captured text snapshots and their source labels in a `.w11diff` file. Use **Open saved file comparison…** in the command palette to review it offline and export its full differences again. The archive keeps the original line endings and always reopens in exact mode.
+
+Open a file or pane comparison with `w11term --open-file-comparison check.w11diff` to skip the startup profile and review the captures without a shell. You can also drop the archive onto **Diagnostics overview** or [open it in a running window from a script](CONTROL.md#compare-pane-text). These paths add the archive to **Recent files**. The command palette's **Open saved file comparison…** keeps it out of Diagnostics history.
 
 To compare remote folders, open the first folder and go to **More folder actions → Compare folders**. Choose **Set folder as comparison reference…**, browse to the second folder, and choose **Compare folder with reference…** from the same menu. The report compares relative paths, entry types, and regular-file sizes and modification times. Entries with missing metadata and otherwise matching symbolic links appear under **Needs inspection**. Filter the complete result by change type and by a case-insensitive substring of the relative path. Use **Previous differences** and **Next differences** to browse the filtered results. The scan reads directory metadata and can see changes made while it runs. A stopped scan, an unreadable folder, or a scan that exceeds the limits leaves the previous reference in place. The reference lasts until you clear it, close the pane, or reconnect.
 
-To compare folders across SSH panes, capture the first folder, then choose **More folder actions → Window folder reference → Pin folder reference**. In the second pane, browse to the folder and choose **Compare with window folder reference…**. The report and JSON export identify both SSH destinations. File text and SHA-256 comparisons read each side over its original connection. The pinned metadata remains available after the source pane closes. To compare live contents after its connection ends, capture and pin a fresh reference.
+To compare folders across SSH panes, capture the first folder, then choose **More folder actions → Window folder reference → Pin folder reference**. In the second pane, run **Compare SFTP folder with window reference…** from the command palette. Review both SSH destinations and keep or edit the suggested path. **Compare folders** scans metadata, including subfolders. If the server resolves the path to a different folder, review that path and enter it explicitly. You can also browse to the folder and choose **Compare with window folder reference…**. The report and JSON export identify both SSH destinations. File text and SHA-256 comparisons read each side over its original connection. The pinned metadata remains available after the source pane closes. To compare live contents after its connection ends, capture and pin a fresh reference.
 
 Choose **Set Windows folder as reference…** to capture a folder from the Windows file picker. Then use **Compare folder with reference…** on a remote folder. The Windows snapshot stays in w11term and uses exact relative path spelling and timestamps at SFTP’s one-second resolution. Junctions and other reparse points appear as entries without traversing their targets. Choose the Windows folder again to capture later changes.
 
@@ -649,23 +960,39 @@ Choose **Tail text file…** in the listing or search results to read up to 200 
 
 Choose **Follow tail** to refresh about once a second and keep new output in view. The tail shows leading timestamps with an explicit offset in the client’s Windows time zone. Clear **Windows local timestamps** to see and copy the original text. The last snapshot stays visible while the file is temporarily unavailable during rotation. **Pause follow** stops the automatic reads and keeps the snapshot available to select and copy. Closing the tail also stops the reads.
 
-Choose **Open full log…** from the file actions, search results, or a paused tail. It opens on the newest page with selectable monospace text, aligned line numbers, and color for common timestamps and severity labels. A leading ISO timestamp with an explicit offset is shown in the client’s Windows time zone, using the offset in effect on that date. Clear **Windows local timestamps** to view the original timestamp. **Find** searches the timestamps as displayed and supports regex and case matching. **Previous match** and **Next match** jump between matching lines.
+Run **Preview SFTP file…** from the command palette to read a remote file by path. PNG, JPEG and GIF paths switch to **Preview image** and hide the line field. Choose **Open SFTP log…** for the full log viewer. Enter a line number to see that line in context. Leave it blank for the entire text preview or the newest log page.
 
-Choose **Save log snapshot…** to save the entire current capture with its SSH endpoint and remote path. The snapshot keeps the original file bytes, timestamps, and line numbers. Open it from **Open saved diagnostic…** or with `w11term --open-health-log` to browse it offline. The saved file also works with `w11term-cli search-ssh-log`.
+You can also paste a location such as `/srv/app/main.rs:42` or `src/trace.rs:11:1` into either path field. Leave **Line number** empty and choose **Use line 42** or **Use line 11** to split the location into editable fields. Skip that action to keep a literal filename such as `server.log:12`.
+
+Select a path such as `src/trace.rs:11:1` in the terminal before running either command to prefill the path and line. Selected relative paths use the shell’s reported directory. For paths you type, the open drawer’s folder takes precedence. The dialog shows the host and base directory. You can edit both fields or cancel before w11term reads anything. **Preview file** or **Open log** lists the parent directory over SFTP and opens the exact regular file. Spaces and shell metacharacters are literal. You need permission to list the folder and read the file.
+
+Choose **Find recent SFTP log…** to search pinned logs and the last 32 distinct log paths opened successfully in this SSH pane. Search by filename or folder and press **Enter** to read the current file from the server and show the newest page. To start watching for new entries immediately, press **Shift+Enter** or choose **Follow**. **Pause follow** stops the automatic updates. Closing the drawer keeps the history in memory. Reconnecting or closing the pane clears the history.
+
+To select the log in its folder without opening it, press **F4** or choose **Show in Files**.
+
+In the picker, choose **Pin log to profile** or press **Ctrl+Enter** to remember a live log across connections. Choose **Unpin log** or press **Ctrl+Enter** again to remove it. The saved profile keeps up to 64 log paths per verified SSH destination, separately from file preview pins. Opening a pinned log always reads the newest page at that path, even after rotation. Use a saved log bookmark to keep a particular snapshot and line.
+
+Choose **Open full log…** from the file actions, search results, or a paused tail. It opens on the newest page with selectable monospace text, aligned line numbers, and color for common timestamps and severity labels. A leading ISO timestamp with an explicit offset is shown in the client’s Windows time zone, using the offset in effect on that date. Clear **Windows local timestamps** to view the original timestamp. **Find** searches the timestamps as displayed and supports regex and case matching. In the Find field, press **Enter** to find the first matching line or advance to the next one. **Shift+Enter** starts at the last matching line or moves back. Both directions wrap. You can also choose **Previous match** or **Next match**.
+
+Choose **Save log snapshot…** to save the entire current capture with its SSH endpoint and remote path. The snapshot keeps the original file bytes, timestamps, and line numbers. Open it from **Open saved diagnostic…** or with `w11term --open-health-log` to browse it offline. To find pauses between repeated events, run `w11term-cli search-ssh-log service.txt --gaps --limit 5 heartbeat`. The [gap report](CONTROL.md#find-gaps-between-matching-entries) gives the longest intervals, timestamps and original line numbers across the whole search.
 
 Highlight a line and choose the bookmark icon beside **Copy log entry** to save and name it in one dialog. The snapshot keeps the full captured file with its original timestamps, and the bookmark keeps the original line number. Use **Find saved log bookmark…** to return to it later.
 
 After finding a match, choose **Save matches…** beside **Find** to write a local UTF-8 report. It includes the SSH endpoint, remote path, search options, and matching lines from every page with their original line numbers. The report uses the selected timestamp format and the snapshot available when the save dialog opens. It records any lines skipped by the 64 KiB search limit.
 
-Choose **Show matches** to browse the captured file's matching lines. Select a line to see its surrounding entries, then choose **Back to matches** to return to the same results page. **Save with context…** includes nearby entries for the whole search. Resuming follow clears the list so a later search uses the new capture.
+Choose **Show matches** to browse the captured file's matching lines. Expand **Longest gaps between matches** to find pauses across the full captured file. Choose either line number to inspect that end of the gap. Select a line to see its surrounding entries, then choose **Back to matches** to return to the same results page. **Save with context…** includes nearby entries for the whole search. Resuming follow clears the list so a later search uses the new capture.
 
-Enter a line number next to the displayed range and choose **Go to line** to highlight that line. An out-of-range number leaves the current page visible and reports the available range. Like paging or searching, jumping to a line pauses follow.
+Type a line number next to the displayed range and press **Enter** or choose **Go to line** to highlight that line. An out-of-range number leaves the current page visible and reports the available range. Like paging or searching, jumping to a line pauses follow.
 
-Enter an incident time and choose **Go to time** to highlight the earliest captured timestamp at or after that instant. Use a Windows-local time such as `2026-06-30 17:05` or include a UTC offset to distinguish repeated local times. The jump searches the captured text and pauses follow.
+Use **Back** and **Forward** beside the page arrows to revisit up to 32 positions in the open SFTP log. Jumps by line, time, page or match share one history. A new jump after going back replaces the forward path. If you change searches, a previous match reopens as a selected line. Resuming follow clears the history so an old position cannot lead into a rotated file.
+
+Type an incident time and press **Enter** or choose **Go to time** to highlight the earliest captured timestamp at or after that instant. Use a Windows-local time such as `2026-06-30 17:05` or include a UTC offset to distinguish repeated local times. The jump searches the captured text and pauses follow.
 
 Choose **Copy log entry** when a line is highlighted to copy the SSH endpoint, remote path, original line number, and displayed entry as plain text.
 
-Choose **Follow log** to jump to the end and read appended bytes as the log grows. **Pause follow** keeps your current position while checks for new output continue. Paging or searching also pauses follow. A shorter file or a changed byte sample at the saved boundaries marks a log change. Resuming follow after such a change opens the current file and restarts line numbering. The viewer uses a temporary local file and supports up to 256 MiB. Very long lines are shortened for display, and lines over 64 KiB are skipped during search. The lightweight **Follow tail** view continues to work for larger files.
+Choose **Follow log** to jump to the end and read appended bytes as the log grows. **Pause follow** keeps your current position and cancels an in-progress download while checks for new output continue. Paging or searching also pauses follow. A shorter file or a changed byte sample at the saved boundaries marks a log change. Resuming follow after such a change opens the current file and restarts line numbering. The viewer uses a temporary local file and supports up to 256 MiB. Long lines are shortened for display. When you open a match, the preview shows the matching part. **Copy log entry** includes the selected line up to 64 KiB, even when the preview is shorter. Longer lines are skipped during search and labeled **Copy shortened entry** when selected by number or time. The lightweight **Follow tail** view continues to work for larger files.
+
+While following an SFTP file, enter text or a regex and choose **Pause on next match**. This watches newly completed lines in each download using the current case and timestamp settings. A partial line waits for its newline. Truncation or replacement restarts the watch at the first line of the new file. The first match opens in context, and the rest of that download stays searchable. **Cancel pause on match** or editing the search disarms the watch without stopping follow.
 
 Choose **Properties…** on a file, folder or symbolic link to read its current metadata. The dialog shows the remote path, entry type, size in bytes, octal permissions, numeric owner and group, and modification and access times in the Windows time zone. Unreported fields are marked **Not reported**. For a symbolic link, the dialog shows the link’s own attributes and asks the server for its target path. This also works for a dangling link.
 
@@ -696,8 +1023,11 @@ to receive it. For example, choosing `Downloads` for `/tmp/diagnostics`
 creates `Downloads\diagnostics`. The transfer preserves regular files, dotfiles
 and empty directories, and reports skipped symbolic links and special entries.
 It stages the tree beside the destination and publishes it after the download
-finishes. An existing destination or a name Windows cannot represent stops
-the download. Use **Cancel transfer** in the drawer to stop it.
+finishes. The final rename retries briefly if Windows has the staged tree
+open. If a completed tree still cannot be published, the error gives the
+location of the saved download beside the destination. An existing destination
+or an invalid Windows name stops the download. Use **Cancel transfer** in the
+drawer to stop it.
 
 Choose **Upload folder…** to copy a Windows folder into the displayed remote
 directory. Choosing `C:\Projects\cockpit` while viewing `/tmp` creates
@@ -724,6 +1054,8 @@ Choose **Go to folder…** to enter a remote directory directly. An absolute pat
 Use **Back** and **Forward** to revisit folders opened in the current SSH pane, including folders visited while following the shell. For example, after jumping from a project to `/var/log`, choose **Back** to return to the project. Opening a different folder from there starts a new history branch. Refreshing the listing or trying a path the server cannot open preserves your place. Reconnecting starts a fresh history.
 
 Choose **Find visited SFTP folder…** in the command palette to search up to 32 distinct folders you’ve opened in the current SSH pane. Try `^/srv/ bldout !archive` to match a folder such as `build-output`. The list keeps visits from earlier Back and Forward branches and puts the newer visit first when matches tie. Enter opens the folder on the same SSH connection, even when the drawer is closed. Reconnecting clears the list.
+
+With a saved SSH profile, select a visited folder and press **Ctrl+Enter** or click the star to add or remove its bookmark. **Bookmarked** appears beside saved paths. Your filter, selected path and current listing stay in place. In **Find SFTP bookmark…**, the same shortcut removes the selected bookmark.
 
 Choose **Cancel transfer** to stop the current upload or download and skip the rest of that batch. The drawer waits for the server to acknowledge an in-flight request. A cancelled download leaves an existing local file intact. A cancelled direct upload can leave a partial file once it opens its final destination. The drawer reports the remote path and acknowledged byte count. The SSH shell and subsequent transfers remain available.
 
@@ -811,9 +1143,13 @@ SFTP v3 addresses entries by path. Another process can replace an entry between 
 
 Connect to a saved SSH profile, open **More → Shared folders… → Add folder…**, and choose a local NTFS directory. Check the displayed SSH account, host and fingerprint. Enter a mount name and select **Save folder**. For example, sharing `C:\Projects\sprites` as `sprites` makes its files available at `~/windows/sprites` on Linux. New and existing folders default to **Read-only**.
 
+Linux reports the Windows modification and access times for shared files and directories with whole-second precision. SSHFS may briefly cache these values after a Windows edit. [SFTP file attributes](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-02#section-5)
+
 Select **Allow write access** when adding a folder to let programs running as that Linux account create, edit, rename and delete files in it. The saved row shows **Read/write**. To change access, choose **Forget**, then select the directory again. Writable selections exclude w11term’s private data directory and the active profile catalog.
 
 Linux waits for Windows to commit each write. An interrupted upload can leave a partial file. If the connection drops after Windows commits a write but before the reply arrives, check the file after reconnecting. The new mount never replays pending writes. Editing file contents requires local NTFS with Windows transaction support. EFS-encrypted files and conflicting Windows opens can cause a write to fail. Renaming to an existing destination is refused. [Windows transactional file I/O](https://learn.microsoft.com/en-us/windows/win32/fileio/programming-considerations-for-transacted-fileio-)
+
+Writable exports check the selected volume before writes, file growth, creation, and renames. They refuse operations projected to leave less than the smaller of 256 MiB and 5% of the volume free. Reads, deletions, and shrinking files are still available. Other Windows processes can change available space after the check.
 
 **Unmount** stops the current export. **Mount** retries it. **Forget** revokes the saved permission. Reconnecting the same profile can remount its folders. A changed host key, account, profile identity or replaced Windows directory requires a new selection. Windows keeps the grants under `%LOCALAPPDATA%\w11term\folder-shares`. A copied profile carries only an opaque identifier. Drive roots, junctions, reparse points and multiply linked files are excluded.
 
@@ -823,15 +1159,25 @@ Older builds decline to load a grant file containing settings they do not recogn
 
 To stop sharing every folder for a profile, open **Settings**, edit the saved SSH profile and choose **Revoke all shared folders…**. Confirm the profile name. This works while the host is offline. Running exports for that profile refuse new reads and writes. Revocation waits for admitted writes to finish. Reconnecting leaves the folders unmounted until you select them again. Files already read or cached on Linux remain available there. Other profiles and open SSH shells keep working.
 
-On a mounted row, **Copy Linux path** puts its absolute path on the Windows clipboard. **Open in SFTP drawer** returns to the originating pane and lists that path over its SSH connection. This works when the host exposes the mount at the same absolute path through SFTP, even if SFTP starts in another directory.
+On a mounted row, **Copy POSIX shell path** puts its absolute path on the Windows clipboard as one shell argument, with quotes where needed. The row shows visible escapes for invisible formatting or control characters. **Open in SFTP drawer** lists the exact path over the originating pane’s SSH connection, including paths with characters that prevent shell copying. This works when the host exposes the mount at the same absolute path through SFTP, even if SFTP starts in another directory.
 
 The remote account needs SSH exec channels, stock SSHFS 3, `fusermount3` 3.15 or newer, access to `/dev/fuse`, and ordinary Linux shell utilities including util-linux. Run `fusermount3 --version` on the host to check. Version 3.14 can leave an owner-only mount behind after SSHFS exits. w11term reports older helpers before creating the mount. The interactive SSH shell remains available. [SSHFS passive mode](https://github.com/libfuse/sshfs/blob/ba33bab77006cfb81cbd6ecc44a8fc2728d24793/sshfs.rst#L150-L154) · [libfuse owner-only unmount fix](https://github.com/libfuse/libfuse/blob/fuse-3.15.0/util/fusermount.c#L1164-L1201)
 
-The **Inbox** button beside the tab menu shows how many bells and terminal notifications are unread across this window. The inbox keeps the newest 128 alerts, including alerts from background tabs and splits. Select a message to mark it read and focus its source pane. **Mark all read** acknowledges the remaining messages, and **Clear inbox** empties the list. Both leave the per-pane control event journals available to scripts.
+The **Inbox** button beside the tab menu shows how many bells and terminal notifications are unread across this window. The inbox keeps the newest 128 alerts, including alerts from background tabs and splits. Times use your Windows time zone. Hover over an alert to see its full date, milliseconds and UTC offset, including when the clocks change. Select a message to mark it read and focus its source pane. To stay in the inbox, right-click an active message and choose **Mark as read** or **Mark as unread**. Changing the read state updates the badges without responding to the remote application. With **Unread only** enabled, a message disappears when marked read. Turn off the filter to find it again. **Mark all read** acknowledges the remaining messages, and **Clear inbox** empties the list. Both leave the per-pane control event journals available to scripts.
 
-Tabs also show an unread count. A split tab combines alerts from its panes, and the count follows a pane when you move it. Hover over the tab for the exact count when its marker shows **9+**. Select an alert in the Inbox to acknowledge it.
+Tabs also show an unread count. A split tab combines alerts from its panes, and the count follows a pane when you move it. Expand the tab in the sidebar to see which panes have unread alerts. Hover over the tab or pane for the exact count when its marker shows **9+**. Focusing a pane leaves its alerts unread. Select an alert in the Inbox to acknowledge it.
+
+Choose **Find alert** from the command palette or bind `find_alert` (unassigned by default) to search alerts from open panes and SSH groups in this window. Results use the inbox filters above and show the newest first. Press F1 for examples, Enter to focus the source, or Esc to return to your pane. Focusing preserves the read status and sends no Kitty notification response.
+
+In **Find alert**, press F6 to mark the selected alert read or unread. The results update in place, so you can work through `is:unread` without leaving your current pane. Ctrl+Shift+C or the copy icon copies only the message as plain text. Ctrl+C still copies selected search text. In the inbox, right-click an alert and choose **Copy message**. Copying leaves read status unchanged.
+
+Choose **Focus next unread source** or **Focus previous unread source** in the command palette to cycle through panes and SSH groups with unread alerts in this window. They follow tab and split order, wrap around and skip closed sources. Each pane appears once, even with several alerts. Focusing leaves alerts unread and sends no notification action to the server. Use **Mark current source read** to acknowledge alerts for just the focused pane or SSH group. Other splits keep their unread alerts and the inbox retains the messages. All three shortcuts start unassigned in **Settings → Keyboard**.
+
+To review one split, right-click its row in the tab sidebar and choose **Show pane alerts**. You can also run **Show pane alerts** from the command palette in the focused pane, including a single-pane tab. Assign a shortcut under **Settings → Keyboard** (`show_pane_alerts`, unassigned by default). **Mark pane read** only acknowledges alerts for that pane. With a filter active, **Mark matches read** only acknowledges the displayed matches.
 
 Right-click a terminal or SSH group tab and choose **Show tab alerts** to see its recent alerts. **Mark tab read** acknowledges alerts from that tab. **Show all alerts** returns to the window-wide Inbox.
+
+Use **Filter alerts** in either view to search sources, messages, pane numbers and SSH group runs with the command palette’s search operators. For example, `bldfn !staging` finds “Build finished” and excludes Staging. Use `pane:17` for the exact pane ID or `run:17` for an SSH group run. Choose `is:read` or `is:unread` to filter by status. Combine local calendar dates and alert types, for example `type:ssh on:2026-12-13 !staging` or `type:bell | type:notification after:2026-12-01`. `before:` and `after:` exclude the named day. Types are `bell`, `notification`, `command`, `ssh`, `sftp`, `output`, `program`, `recording` and `group`. A leading apostrophe searches for literal text such as `'type:bell`. **Unread only** hides acknowledged messages. New matches appear first. **Mark matches read** acknowledges the displayed results and leaves hidden alerts unread. Clear the filters to restore the full view and its actions.
 
 SSH applications can send Kitty OSC 99 notifications to the Attention inbox, including multipart titles and bodies and action buttons. Run this in a remote shell to send a title followed by a body.
 
@@ -847,7 +1193,13 @@ To keep a remote directory for another session, open it in the SFTP drawer and c
 
 From a connected SSH profile, choose **Find SFTP bookmark…** in the command palette to search those folders. Try `^/srv/ bldout !archive` to find a folder such as `build-output` under `/srv` and exclude archive paths. The search uses local bookmarks. Enter opens the selected folder in SFTP, including when the drawer is closed. Press **F1** for syntax help or **Esc** to return to the current pane.
 
+In **Find SFTP bookmark…** or **Find visited SFTP folder…**, press **Shift+Enter** for a new shell tab in the selected folder, **Alt+Right** to split right or **Alt+Down** to split below. These actions require a direct SSH shell and reuse its authenticated connection. They leave the SFTP listing and browsing history alone. The server must allow SSH exec and expose the same folder in the shell.
+
 On a direct SSH shell, **Open shell here** opens a right-hand split in the directory displayed by the SFTP drawer. You can browse to a folder or reopen a bookmark even when the running shell does not report its working directory. The new shell reuses the authenticated SSH connection, and the original pane keeps its running program and file selection. The server must allow SSH exec and expose the selected path to the shell.
+
+For other layouts, choose **More folder actions → Shell in this folder** and select **New tab**, **Split right** or **Split below**. Each uses the current login and the folder shown in the drawer. When the login matches a saved profile, **Save Windows shortcut…** in the same submenu creates a `.lnk` for that folder. Opening the link starts a fresh SSH login.
+
+In the same submenu, **Duplicate profile…** opens a copy of the matching SSH profile with the listed folder as its starting directory. This works even when the remote shell doesn't report its current directory. You can review the copy or cancel before saving.
 
 Check **Follow shell directory** under **File options** to track later directory changes from that shell. The drawer waits for active transfers and file pickers to finish, then reads the latest reported directory when visible. It ignores invalid and foreign-host reports. Opening a folder manually or revealing a file turns following off for that pane.
 
@@ -875,7 +1227,11 @@ In **Manage…**, choose **Duplicate…** to save the recipe under another name.
 
 Choose **Manage… → Export workspace…** to save one workspace as a JSON file. Use **Import workspace…** on the Workspaces page to review its pane sources, startup commands and local executables, then save it under a new name. Under **SSH profiles**, keep each saved name or choose a compatible profile from the current catalog. Each choice updates all panes that refer to that name. Use **Refresh SSH profiles** if you edit a profile during review. You can keep missing references for later and repair them from Workspaces. Local executable and recording paths may need adjustment on another installation. Open the imported layout separately when you want to start its panes.
 
+Use a locally configured SSH profile for jump hosts, host-key pins or aliases, and durable sessions. An inline SSH pane uses ordinary host-key verification and keeps interactive or unauthenticated sign-in. If it named a key, agent, or saved credential, the review shows that the pane will prompt for a password. Inline dotfile and tool sync, local forwards, custom group prompts, and RustMUSH services require a local profile. Imported layouts support up to 64 tabs and 256 panes. Workspace replays read regular files and their sidecars from local drives.
+
 Run `w11term --import-workspace "shared desk.json"` to open the same review directly. Add `--profiles PATH` to pick the profile catalog used by the review. The new window starts on Workspaces, and saving adds the reviewed layout to the catalog for a separate launch.
+
+Use `w11term-cli import-workspace "shared desk.json"` to review the structured launch recipe offline. Repeat with the returned `--review` token and the same options to save it. [CLI workspace import](CONTROL.md#portable-workspace-files)
 
 If an SSH profile was renamed or removed, choose **Manage… → Repair SSH profiles…**. Choose a saved profile for each missing name you want to replace. A choice applies to every pane that refers to that name. Startup commands and durable sessions still require compatible SSH accounts. The repaired layout takes effect the next time you open it.
 
@@ -889,6 +1245,8 @@ The recipe belongs to that pane in the saved workspace and is bound to its SSH h
 
 **Settings → Import OpenSSH config** previews aliases from your Windows SSH config. You can also open the preview from **OpenSSH aliases…** in Quick Connect. Choose **Browse…** to select a different file and preview it, or type a path and choose **Preview hosts**. Search by alias, hostname, user, or port. Alias and hostname terms accept abbreviations, and space-separated terms narrow the same results together. Pick an alias to see its destination, identity, jump hosts and any unsupported directives. **Connect once** opens a native SSH tab using the reviewed settings and keeps the preview available. **Save profile** creates an editable w11term profile. The preview reads the selected file, and routes or trust settings that cannot be represented are flagged before connecting or saving.
 
+Choose **Edit and test…** to open the reviewed alias in a separate New Profile tab. If its name is taken, the editor suggests a free name. You can change the route, use **Test connection** or save the profile. Opening the draft leaves the preview and its filter in place and makes no connection or file changes.
+
 Both the preview and group review accept the command palette’s search operators. Try `^web :2300$ !staging` to find web aliases on port 2300 and exclude staging. Choose **?** beside either search box for examples.
 
 Choose **Create SSH group from aliases…** to review several aliases together. The group review starts with the preview's search. **Check shown aliases** checks eligible aliases on the current page. Checks carry across filters and pages. An alias can reuse an identically configured saved SSH profile. Edit the profile name for any new profile, including aliases whose original name is already taken. Saving creates the group and any new profiles together. Open the saved group from **SSH host groups** when you are ready to connect.
@@ -900,6 +1258,8 @@ When `IdentityFile` points to a plain OpenSSH public key on a local drive, w11te
 OpenSSH import reads `IdentityAgent` for each destination and jump host that uses agent authentication. It accepts local Windows named pipes and `SSH_AUTH_SOCK` or `$SSH_AUTH_SOCK`. For a host with `IdentityAgent none`, import uses an explicitly configured private `IdentityFile` when supplied and reports an unavailable profile otherwise. [OpenSSH IdentityAgent](https://man.openbsd.org/ssh_config#IdentityAgent)
 
 Imported `ProxyJump` routes use SSH `direct-tcpip` channels. Each jump host and the final destination have their own authentication and host-key checks. The resulting SSH shell and its SFTP drawer use the destination connection. For a manually configured profile, `proxy_jump` is an ordered array of objects with `host`, `user`, optional `port`, `auth` and optional `host_key`. Each hop supports the same authentication choices as the destination.
+
+In **SSH jump hosts**, choose **From profile…** to search saved SSH profiles by name or address. Review the selected profile’s jump hosts and destination, then choose **Append jump hosts** to add them in that order after any existing hops. The draft gets an independent copy of the SSH settings. The original profile stays unchanged, and Windows vault passwords must be entered again on first login. The route can contain up to eight jump hosts.
 
 In the SSH profile editor, expand **SSH jump hosts** to add or change the route. Use each hop’s **Actions** menu to edit, reorder, or remove it. Apply the hop edit and save the profile. New connections visit the hops from top to bottom before opening the destination shell. Each hop has its own authentication, host-key settings, connection timeout, and keepalives. For private-key authentication, use **Browse…** to select the key or enter a path. Relative paths resolve beside `profiles.json`.
 
@@ -913,7 +1273,29 @@ Choose **Settings → Keyboard** to edit shortcuts for panes, tabs, the command 
 | Zoom pane or restore layout | Ctrl+Alt+Shift+Z |
 | Close focused pane | Ctrl+Alt+Shift+W |
 
-The **+ → New Profile…** form supports host, user, port, agent/key-file/none/password/keyboard-interactive authentication, an optional verified host fingerprint, device-key generation, and player preferences. **Save and connect** adds the profile to the selected configuration file and opens it. New Profile refuses duplicate names. **Settings → Profiles → Edit…** or **More → Edit current profile…** opens an existing profile with its saved values. The editor supports renaming and all connection/player fields. **Save changes** updates it without opening or disconnecting a session; **Save and connect** opens the updated connection. Connection changes apply to new sessions; sound and game options update open tabs. Edits preserve unrelated fields and unchanged relative key paths, refuse name collisions, and report a conflict if the profile changed on disk while the editor was open. Saving preserves unrelated configuration fields and atomically replaces the file. Only the key file's path is stored; private key contents never go into the configuration.
+Open **+ → New Profile…** and start typing the profile name. Press Tab to move through the form, enter the host, port and user, then choose **Authentication**. Any key or certificate fields appear directly under that choice. Choose **Save** beside the name to add the profile without contacting the server. The editor stays open for further changes. **Save and connect** saves the profile and opens the SSH session. A duplicate name is rejected.
+
+You can paste `play@conclav.io:6792`, an `ssh://` URL or a command such as `ssh -p 2222 -i "C:\Work Keys\id" ops@build` into **Host** on a new profile. Review the destination and choose **Fill fields**. This replaces Host, User and Port (22 if omitted). A supplied identity selects private key authentication and clears any previous certificate. Without an identity, the authentication choice stays as entered. The command is never executed. Supported options are `-l`, `-p`, `-i`, `-J`, `-o IdentityFile=…` and `-o ProxyJump=…`.
+
+For a route such as `ssh -J ops@edge:2201,dev@inner -i game.key pilot@game`, give each jump host an explicit user and address. Each hop starts with SSH agent authentication. The key applies to the destination. **Review SSH command** in Quick Connect opens a separate New Profile draft with **SSH jump hosts** expanded. Review or change each hop before using **Test connection** or **Connect without saving**. Use **Import OpenSSH config** for aliases that need settings from a config file.
+
+Each time you choose **+ → New Profile…**, you get a fresh tab. You can work on several connections at once and switch back to a draft without losing its settings or test result. The tab shows the host and any nonstandard port until you give the profile a name. Use **Find tab** to jump back to it.
+
+Choose **Test connection** beside **Authentication** to try the current SSH settings before saving a new profile, an edit or a duplicate. The test uses the values in the form, even if the profile has no name yet. It checks the jump hosts, verifies the destination and signs in, then disconnects without requesting a shell, running setup tasks or starting forwards. The footer shows the current step and the address of the jump host or destination, then the result. **Cancel test** or edit the connection to stop the attempt. Accepting a new host key still writes to `known_hosts`. For a Windows vault password, testing prompts for the password and leaves the vault unchanged.
+
+From anywhere in the SSH profile editor or Quick Connect, choose **Test connection** in the command palette or assign it a shortcut under **Settings → Keyboard**. It starts unassigned. The shortcut only applies to those forms, so the same keys still work in a shell.
+
+After a successful test, expand **Verified SSH route** under Authentication to inspect the destination and each jump host. The total setup time is broken down by TCP connection (including DNS) or tunnel, key exchange and authentication. Times include any waits for you to answer prompts. If a step fails, the footer names the step and host, shows the time spent on that step and gives the error. Expand **Failed SSH test timings** in the editor or Quick Connect to see the total time and each step up to the failure. The last step is marked **failed**. The section appears only if SSH setup started.
+
+You can select and copy key fingerprints and review the authentication methods and negotiated algorithms from that login. You can name the profile and change its tab color, color scheme, text size or scrollback limit without interrupting a test or losing the result. Editing the connection or starting another test clears the previous result.
+
+Optional settings start collapsed. **Connection settings** includes host verification, agent pipe, timeouts, keepalives and reconnect. **Terminal and appearance** includes scrollback, colors, text size and TERM. Open **Device key** to generate a key or **Game and sound** for player preferences.
+
+The action bar stays visible while you scroll. When you test, connect or save, the editor explains what needs correcting and takes you to the field, even if you scrolled past it. It also opens **Connection settings**, **Terminal and appearance** or **Game and sound** when the field is inside a collapsed section.
+
+Opening **SSH jump hosts** just to look is fine. For a pending edit, choose **Show jump edit** in the action bar to return to the address field or review a copied route, even when the section is collapsed. Resuming a profile draft also reveals the pending edit. Choose **Apply jump host** to keep a manual edit or **Append jump hosts** to accept a route. **Discard jump edit** leaves your other edits intact.
+
+**Settings → Profiles → Edit…** or **More → Edit current profile…** opens an existing profile with its saved values. **Save changes** updates it without opening or disconnecting a session. **Save and connect** opens the updated connection. Connection changes apply to new sessions. Sound and game options update open tabs. Edits preserve unrelated fields and unchanged relative key paths, refuse name collisions, and report a conflict if the profile changed on disk while the editor was open. Saving atomically replaces the file. Only key paths are stored in the configuration.
 
 From the profile editor, **Duplicate saved profile…** opens a copy of the last saved settings, including key paths and custom fields. Give the copy a name, then choose **Save copy** or **Save and connect**. **Delete profile…** asks you to confirm the saved name. Open sessions in this window keep running independently, and key files stay on disk.
 
@@ -921,15 +1303,37 @@ To connect once, open **+ → New Profile…**, enter the SSH details and choose
 
 For a shorter route, choose **+ → Quick connect…** or search for it in the command palette. Paste an explicit address such as `play@conclav.io:6792`, `ssh://play@conclav.io:6792`, or `user@[2001:db8::1]:2222`, choose authentication, and select **Connect**. Quick Connect uses the existing host-key and authentication prompts. It leaves the profile catalog untouched.
 
+In Quick Connect, choose **Test connection** beside **Authentication** to check sign-in before starting a shell. You can cancel the test, switch tabs while it runs, or expand **Verified SSH route** after success to check the host key and timings. A test leaves recent addresses and saved profiles unchanged. Accepting a new host key still saves it in `known_hosts`. Editing the connection cancels the test and clears its result. **Connect** starts a fresh login.
+
+Choose **New Profile…** in Quick Connect to copy the address, authentication fields and remote starting directory into a separate draft. A successful test follows the copy, including the verified route and timings. Naming the profile keeps the report. Changing the login clears it in that draft alone. The report stays in memory and never fills the profile’s **Host fingerprint** field. Opening the draft keeps Quick Connect intact and leaves recent addresses unchanged. Switch back to the Quick Connect tab or cancel the profile to resume editing the SSH address.
+
+From an SSH pane, run **Copy SSH address** in the command palette to copy its original `user@host:port` for Quick Connect. The command copies only the destination, even if you renamed the tab or changed the saved profile. Authentication, jump hosts and startup settings stay out of the clipboard.
+
+For troubleshooting, choose **Copy verified SSH route** in the command palette after a successful test or from a connected SSH pane. The plain-text report identifies its source and lists the destination and each jump host, including usernames, host-key aliases, public fingerprints, authentication methods and negotiated algorithms. Test reports also include setup timings. Check those details before sharing. The report excludes passwords, private keys, file paths and terminal output.
+
 You can also paste `ssh -p 6792 -i "C:\Keys\game key" play@conclav.io` into **SSH destination** and select **Review SSH command**. Quick Connect reads the destination and the `-p`, `-l`, `-i` and `-o IdentityFile=path` options into the editable form. Quoted paths are literal. Review the result and choose **Connect** to start the native SSH session. Other options and remote commands are rejected. [OpenSSH command reference](https://man.openbsd.org/ssh)
 
-To open a Unix shell in a specific folder, enter an absolute path such as `/srv/my project` in **Remote starting directory**. The path is literal, including spaces. Leave the field blank for the server's default shell startup. A starting directory requires the server to accept SSH exec requests, and it can be retained by saving the pane in a workspace.
+To open a Unix shell in a specific folder, enter an absolute path such as `/srv/my project` in **Remote starting directory**. Find it in Quick Connect or under **Connection settings** when creating or editing an SSH profile (`remote_starting_directory` in JSON). Paths are literal, including spaces. Leave it blank for the server's default shell startup.
 
-**Recent addresses** lists the last 12 distinct destinations submitted through Quick Connect. Choose one to fill the editable destination field, then select **Connect** when ready. The history survives restarts and stores addresses only. Use **Clear recent addresses** to empty it.
+The profile directory applies on connect and reconnect. An explicit workspace startup or split directory takes precedence. This requires a server that accepts SSH exec requests and is unavailable for durable and RustMUSH profiles. **Test connection** validates the path format and checks sign-in without starting a shell or checking that the folder exists.
+
+**Recent addresses** lists the last 12 distinct destinations submitted through Quick Connect. Choose one to fill the editable destination field, then select **Connect** when ready. The history survives restarts and stores addresses only. Use **Recent addresses → Forget address** to remove one entry or **Clear recent addresses** to empty the list. Both actions leave the current draft and saved profiles intact.
+
+Choose **Find recent SSH address…** from the command palette or **Recent addresses** to search by username, host or port. You can assign a shortcut in **Settings → Keyboard** (`find_recent_ssh_address`, unbound by default). For example, `ops :2222$ !test` finds matching logins on port 2222 and excludes test hosts. Press **Enter** to review the original address in a separate Quick Connect draft, or **Esc** to go back. Reviewing a result leaves unfinished drafts intact and starts no connection.
+
+Select the open pane count or press **F4** to browse live panes for that SSH login across windows. **Esc** restores your search. **Ctrl+Shift+C** copies the selected `user@host:port`. **Ctrl+Enter** opens a new profile with that username, host and port. You can choose authentication and test the connection before saving.
+
+When a saved SSH profile has the same username, host and port, its name appears alongside the recent address. Search by that name or combine it with a port. If several profiles match, the finder shows the matching name and a count of the others. Select the profile name or press **F3** to browse those saved profiles. **Enter** there uses the saved authentication and route. **Esc** returns to the same history search. Selecting the address itself still opens Quick Connect with its defaults.
+
+If the same SSH username, host and port are already open, choose the count beside **Quick connect** (for example, **2 open**) to preview those panes across windows. Search by tab name, profile or folder and press **Enter** to switch to the existing pane. **Escape** returns to the address field. Browsing leaves your draft and recent addresses intact. **Connect** still starts a new login.
 
 Select a full `user@host[:port]` address or `ssh://` URL in a terminal and choose **Quick connect from selected address** from More or the command palette. It opens a separate Quick Connect draft with the selected destination. Review the address and authentication before choosing **Connect**.
 
 Once a one-off SSH pane is connected, choose **Save SSH connection as profile…** from the More menu or command palette. Enter a new name to add the connection to the profile list and bind it to the current pane. The SSH session and its scrollback stay in place. The profile records the authentication method and any key file path. Passwords and keyboard-interactive answers stay in the session.
+
+If you chose a starting directory in Quick Connect, a directory split or a directory-only workspace, the new profile remembers that folder. Changing folders in the shell leaves this setting alone. Workspace commands and their working directories stay in the workspace.
+
+In a one-off interactive PowerShell or named WSL pane, choose **Save local shell as profile…** in the More menu or command palette. Pick a new name to keep the launch settings and original starting folder. The running process stays in its current directory. This also works after opening a project from File Explorer or the Windows folder picker. The action is unavailable on an already named profile or a shell launched to run a command.
 
 The same destinations work with `w11term ssh`. The optional `--port` flag takes precedence over a port in the address.
 
@@ -939,13 +1343,27 @@ The More menu displays **On**/**Off** for fullscreen, mute, game mode, alternate
 
 Use **More → Always on top** or the command palette to keep the current window above ordinary windows. The action shows its current state, works from any tab, and lasts until you turn it off or close that window. Assign a shortcut under **Settings → Keyboard**. [Windows window positioning](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos)
 
+Choose **Enter drop-down mode** in the command palette to use the upper half of the current monitor’s [work area](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-monitorinfo). The taskbar stays clear. Switch tabs, minimize and summon the window, or press **F11** twice to visit fullscreen and return. **Exit drop-down mode** restores the original size, position and maximized state. Assign **Toggle drop-down mode** under **Settings → Keyboard** to switch layouts without opening the palette. The global summon shortcut below controls visibility independently.
+
+Choose **Set drop-down height…** in the palette to dock a normal window or resize an existing drop-down. Pick a preset or type a whole percentage such as `37%` and press **Enter**. The picker accepts 25 through 90 and marks the current height. **Escape** leaves the layout unchanged. The chosen height lasts for this window.
+
+Choose **Enable drop-down auto-hide** in the palette to minimize this drop-down when you switch to another app. Restore it with the taskbar or its summon key. Auto-hide stays off by default and pauses in fullscreen. Use **Disable drop-down auto-hide** to turn it off, or bind **Toggle drop-down auto-hide** in Keyboard settings. `--drop-down-auto-hide` starts a drop-down with auto-hide enabled. Pair it with `--drop-down=60` to choose a height.
+
+Search the command palette for **Set global shortcut to summon this window…**, or open **Settings → Keyboard → Summon this window**. Assign a system-wide shortcut such as **Ctrl+Alt+F8** to bring that window forward from another app. Press it again while that window has focus to minimize it. Windows start unassigned unless launched with `--summon-key`. **Clear shortcut** or close the window to release it. Pick two modifiers or a function key with Ctrl or Alt. [Windows reserves F12](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey). If another app or window already uses the new shortcut, the previous one stays active.
+
 Choose **More → Enter focus mode** or look up the action in the command palette to hide the current window's tab strip and toolbar. The compact title bar keeps **Exit focus mode** and the Windows caption controls. Tab and pane shortcuts still work, and **F11** can toggle fullscreen independently. Focus mode resets when the window closes. Assign a shortcut under **Settings → Keyboard → Toggle focus mode**.
 
 Choose **More → Terminal inspector** to see the focused pane’s cell grid, text area in physical pixels, DPI, in-band resize subscription, primary or alternate screen, mouse and keyboard modes, bracketed paste and synchronized output. The panel follows focus across splits and tabs. It reads the local parser, so it can show a pending synchronized update while the terminal still displays the last committed frame. Close it with **×** or the More menu. To inspect a background pane, run `w11term-cli inspect --pane ID`. [Control protocol and example](CONTROL.md#live-pane-inspection)
 
-When shell integration reports a command start, the inspector shows the running command, its starting directory when available, and a live elapsed time. The control reply supplies the full shell-reported command line and its capture ID. When the command finishes, look up that ID in command history.
+After an established SSH connection ends, **Disconnects** shows how many times this pane has gone offline and how long the current interruption has lasted. The clock keeps running through retries and freezes when a replacement connection succeeds. Hover over the line for the original connection number and local time. A manual disconnect counts too. This works with inbox notifications off.
+
+**Reported directory** shows the shell’s latest folder URI, including while idle. Check it when the tab tooltip has no folder. For example, a nested SSH login can report a different hostname. The inspector shows that report even when folder actions can’t use it.
+
+When shell integration reports a command start, the inspector shows the running command, its starting directory when available, and a live elapsed time. A matching directory appears only once. If the shell reports a new directory, both are shown. The control reply supplies the full shell-reported command line and its capture ID. When the command finishes, look up that ID in command history.
 
 Choose **Find running commands…** from More or the command palette to see active shell captures across the window, longest-running first. Search by command, starting directory, pane name, profile, or SSH address. **Enter** focuses the source pane, and **Esc** returns to the original pane. The list refreshes while open and removes completed or disconnected commands.
+
+Start with `cwd:here` to find commands that started in your current folder, or `ssh:here` to find commands sharing your current SSH connection. Combine them with literal or fuzzy terms, for example `cwd:here ssh:here build`. If the active shell reports a new folder, the picker updates while each running command keeps its original starting folder. A leading apostrophe searches for the filter word itself.
 
 Press **F6** or check **Fuzzy search** to find an active command by abbreviation. Try `gst ^ops@ !debug` to find a running **git status** on an SSH session for `ops` and exclude commands or panes containing `debug`. Matches rank by relevance, with the longest-running first when ranks tie. Press **F1** or choose **?** for syntax help. Literal matching is the default for shell text and paths.
 
@@ -985,9 +1403,11 @@ Set **Cursor guide** to **On** for a horizontal rule at the focused pane’s liv
 
 SSH supports OpenSSH private keys supplied with `--identity`, protected w11term device keys, the Windows OpenSSH agent (the default for `ssh user@host`), `--auth none`, `--auth password`, and `--auth keyboard-interactive`. Password and MFA challenges use native dialogs. Hidden answers never enter terminal input, profiles, event logs, or recordings. The **Password** method keeps a successful password in memory for reconnection. One-time codes are requested again. Passphrase-protected OpenSSH key files can be unlocked directly in a masked dialog. The passphrase unlocks the file locally and is cleared after each attempt. Choose **Keep this key unlocked for reconnects** to retain the decrypted key in memory after authentication. The choice applies to that SSH session and key file. The key is released when the pane closes or its SSH worker ends. An independent pane or a changed encrypted file prompts again. Direct unlock supports OpenSSH keys with up to 1024 bcrypt rounds. The SSH agent can also supply a previously unlocked key.
 
-Choose **Windows vault password** when editing an SSH profile or jump host to save a successful password in Windows Credential Manager for your Windows account on this PC. Future connections look it up after verifying the server key. If the password is missing or rejected, the masked prompt lets you sign in and save the accepted password. The credential is scoped to the SSH host, port, username and verified host key. The profile contains only `"auth": "windows-vault"` and its opaque `credential_ref`. Open **Credential Manager → Windows Credentials → Generic Credentials** to remove the saved entry for the SSH account. [Windows generic credentials](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw)
+Choose **Windows vault password** when editing an SSH profile or jump host to save a successful password in Windows Credential Manager for your Windows account on this PC. Future connections look it up after verifying the server key. If the password is missing or rejected, the masked prompt lets you sign in and save the accepted password. The credential is scoped to the SSH host, port, username and verified host key. The profile contains only `"auth": "windows-vault"` and its opaque `credential_ref`. In a saved profile’s editor, choose **Forget saved password…**, select the destination or jump host if more than one is listed, then check the endpoint and confirm **Forget password**. This clears the Windows vault entries for that reference, including entries used by other profiles that share it. A later successful sign-in can save the password again. [Windows generic credentials](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw)
 
 Choose **Private key file** in Quick Connect or an SSH profile, then use **Browse…** to select the file through the Windows dialog. The picker starts beside the entered path when that folder is available locally, or in your OpenSSH `.ssh` folder when it exists.
+
+SSH sign-in accepts key and certificate files up to 1 MiB each and waits up to 15 seconds for each file. Other SSH sessions keep running, and you can close the pane while it waits.
 
 Choose **Specific SSH agent key** when an SSH destination or jump host should receive a single plain key from the Windows SSH agent. Select **Load agent keys** and pick a key by its comment and SHA256 fingerprint, or enter the fingerprint yourself. A missing or rejected selection stops authentication. From the command line, use `w11term ssh user@host --agent-key SHA256:…`. The profile stores only `"auth": "agent-key"` and `"agent_fingerprint": "SHA256:…"` for this choice. [OpenSSH identity selection](https://man.openbsd.org/ssh_config#IdentitiesOnly)
 
@@ -997,9 +1417,11 @@ If your SSH server trusts a user CA, choose **User certificate file (optional)**
 
 If the signing key is in your Windows SSH agent, choose **SSH agent with user certificate** and select the certificate file. w11term finds the matching key in the agent and uses it to sign. From the command line, use `w11term ssh user@host --certificate KEY-cert.pub` with the default agent authentication, or add `--agent-key SHA256:…` to require a specific signing fingerprint. The profile fields are `"auth": "agent-certificate"`, `"certificate"`, and the optional `"agent_fingerprint"`. [OpenSSH CertificateFile](https://man.openbsd.org/ssh_config#CertificateFile)
 
-When a server accepts a key or certificate and requests a password or keyboard-interactive challenge to finish authentication, w11term opens a **Verify sign-in** dialog. This also works with agent keys and on jump hosts. If the server offers both methods, w11term tries keyboard-interactive first. It requests fresh answers for each connection, including reconnects. [OpenSSH authentication methods](https://man.openbsd.org/sshd_config#AuthenticationMethods)
+SSH sign-in dialogs show the server address and account separately, including when a jump host requests credentials. When a server accepts a key or certificate and asks for a password or keyboard-interactive challenge to finish authentication, w11term opens a **Verify SSH sign-in** dialog. This also works with agent keys. If the server offers both methods, w11term tries keyboard-interactive first. It requests fresh answers for each connection, including reconnects. [OpenSSH authentication methods](https://man.openbsd.org/sshd_config#AuthenticationMethods)
 
 The first connection to an unknown host shows its algorithm and SHA256 fingerprint. **Accept and save** writes the public key to OpenSSH `known_hosts`. Cancel stops the connection. A changed known key fails without offering to replace it. An explicitly verified `--host-key SHA256:...` pin remains an alternative. Headless probes fail on unknown hosts instead of opening a dialog.
+
+w11term logs the line number of a damaged `known_hosts` entry it cannot associate with the connection. A damaged record that selects the current host still stops sign-in with its line number.
 
 To trust a fleet’s SSH host CA, add its public key to `%USERPROFILE%\.ssh\known_hosts`.
 For example, a line beginning with `@cert-authority *.example.net ssh-ed25519`
@@ -1116,7 +1538,7 @@ Expand **Group memory breakdown** to see the selected group’s anonymous, file,
 
 Choose **Save process memory report…** in the Memory header to keep the displayed reading, including its SSH endpoint, PID, Linux start tick, and any cgroup observations. A report saved after a failed refresh marks the previous reading as stale. Reopen it offline from **Diagnostics overview → Open saved diagnostic…**, Recent diagnostics, or `w11term --open-health-process-memory PATH`. The viewer shows the sample time in the viewing machine’s Windows time zone.
 
-Use **Record process memory** in the same header to sample every five seconds for 5, 15, 30, 60, or 115 seconds. The status shows progress and lets you cancel. You can keep using the SSH shell during the capture. When it finishes, choose **Inspect process memory recording** to see the peak and original readings, or **Save process memory recording…** to keep the history for later.
+Use **Record process memory** in the same header to sample every five seconds for 5, 15, 30, 60, or 115 seconds. The status shows progress and lets you cancel. You can keep using the SSH shell during the capture. If the process disappears after a reading, the recording keeps the earlier samples and shows when it ended. Choose **Inspect process memory recording** to see the peak and original readings, or **Save process memory recording…** to keep the history for later.
 
 While inspecting a completed recording, choose **Compare with saved process memory history…** to use a saved recording as Before and the current recording as After. You can check budgets, swap the histories, save a comparison that embeds both recordings, or return to the sample you were inspecting.
 
@@ -1213,6 +1635,8 @@ Run `w11term-cli check-packet-captures` or `check-packet-excerpts` to enforce CI
 ## Inspect Linux disk activity
 
 Expand **Disk I/O** in SSH Health to see per-device read and write rates, time spent busy during the sample interval, and requests currently in flight. The list puts the busiest devices first. Device and partition rows can show activity from the same storage stack. A new or reset device needs two comparable readings for rates. The regular **Disk** section shows mount capacity and directory sizes. [Linux block I/O statistics](https://docs.kernel.org/admin-guide/iostats.html)
+
+The **Disk** section flags partial or unavailable mount inventories and filesystem capacity readings. Valid capacity rows and the rest of the Health sample stay visible when a filesystem probe fails, times out, or reaches its output limit.
 
 **Read wait** and **Write wait** show how long completed requests spent in the Linux block layer on average. A dash means the interval had no completed requests in that direction or Linux did not provide a comparable timing. **Avg queue** estimates the average number of requests in flight over the sample interval. Saved SSH Health snapshots and their comparisons carry all three measurements. [Snapshot fields](CONTROL.md#collect-an-ssh-health-snapshot)
 
@@ -1332,6 +1756,8 @@ Use `w11term-cli compare-ssh-health BEFORE AFTER` to compare snapshots offline i
 
 Open **SSH Health** from the tab menu, then choose **Systemd services**. The view combines installed service files and loaded units with failed services first. Filter by unit name, state, or description. Choose a service to read up to 200 recent journal entries, then use **Back to services** to return to the same filter.
 
+If a recent journal exceeds the 256 KiB snapshot budget, the viewer keeps the newest complete lines that fit. The viewer and saved snapshots identify omitted lines, and search results keep their original line numbers.
+
 Use the inspect icon beside a service or **Inspect service** from its journal to see the main PID, last process exit, automatic restarts, resource accounting, and unit file. Start and exit times use the client’s Windows time zone. When a listed name is an alias, the inspector shows the canonical unit. **Refresh service details** checks the selected unit again. **Back** returns to the same list filter or journal search. [systemctl show](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html)
 
 Choose **Open unit file in Files** to preview the reported main unit file over SFTP on the same SSH connection. When the unit has overrides, **Drop-ins** lists them in the order systemd reports. Select any path to preview that file. Close the read-only preview to browse the containing folder with the file selected. [systemd drop-in files](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html)
@@ -1421,11 +1847,11 @@ Choose **Activity** beside the logs button on a Compose project or service to re
 
 Choose **Resources** inside a Compose project to browse its networks and volumes. It includes resources carrying the project’s exact Compose label and resources reported on its containers, including stopped ones. Each row shows why it appears and how many project containers report the attachment. The results show inspection coverage and unresolved attachments. Use the existing resource inspectors to see endpoints or volume consumers, then return to the same project. [Compose network labels](https://docs.docker.com/reference/compose-file/networks/#labels) · [Compose volume labels](https://docs.docker.com/reference/compose-file/volumes/#labels)
 
-Choose **Project logs** to read the matching containers across all pages of the project list. The combined view labels each entry with its container, orders entries by timestamp, and supports search, time ranges, and snapshot export. Filter the project to at most 16 containers. Each read is limited to 128 KiB per container, with up to 100 displayed lines per container. Use a narrower time range if a source exceeds its byte limit. **Project log sources** shows the full IDs that refreshes use. Individual read failures are shown beside results from the other containers. If every read fails during a refresh, the previous snapshot stays visible. [Docker log timestamps and time filters](https://docs.docker.com/reference/cli/docker/container/logs/)
+Choose **Project logs** to read the matching containers across all pages of the project list. The combined view labels each entry with its container, orders entries by timestamp, and supports search, time ranges, and snapshot export. Filter the project to at most 16 containers. Each snapshot keeps up to 100 recent lines and 128 KiB per container within the requested window, and marks omitted output in the viewer and saved snapshot. **Project log sources** shows the full IDs that refreshes use. Individual read failures are shown beside results from the other containers. If every read fails during a refresh, the previous snapshot stays visible. [Docker log timestamps and time filters](https://docs.docker.com/reference/cli/docker/container/logs/)
 
-Choose **Follow log** in recent project logs to read a fresh tail and stream updates from the same containers. The combined live view adds new entries in batches and shows which containers are still following or have failed. **Pause follow** closes the streams and keeps the displayed lines for search or export. Starting a time-range query, navigating away, or changing SSH panes also stops the streams. The project shares one 2,000-line, 256 KiB live buffer. [Docker log follow](https://docs.docker.com/reference/cli/docker/container/logs/#follow)
+Choose **Follow log** in recent project logs to read a fresh tail and stream updates from the same containers. The initial tail keeps the newest entries across containers by timestamp. The combined live view then adds new entries in batches and shows which containers are still following or have failed. **Pause follow** closes the streams and keeps the displayed lines for search or export. Starting a time-range query, navigating away, or changing SSH panes also stops the streams. The project shares one 2,000-line, 256 KiB live buffer. [Docker log follow](https://docs.docker.com/reference/cli/docker/container/logs/#follow)
 
-Choose a container to view up to 200 recent timestamped log entries from stdout and stderr. The viewer shows the full ID used for every refresh and supports the same local search as the service journal. Both views show selectable monospace text, snapshot line numbers, and timestamp and severity highlighting. Queries use the Docker CLI and daemon configured for the remote SSH account.
+Choose a container to view up to 200 recent timestamped log entries from stdout and stderr. If the reply exceeds the 256 KiB snapshot budget, the viewer keeps the newest lines that fit and reports omissions. Search and snapshot exports preserve the original line numbers. The viewer shows the full ID used for every refresh and supports the same local search as the service journal. Both views show selectable monospace text, snapshot line numbers, and timestamp and severity highlighting. Queries use the Docker CLI and daemon configured for the remote SSH account.
 
 Use the inspect icon beside a container or **Inspect container** in its log view to see runtime state, health, restarts, resource limits, network addresses, published ports, and mounts. Docker timestamps use the client’s Windows time zone. **Refresh container details** checks the same full container ID. Leaving the details view restores the container filter or the displayed logs and search position. [Docker inspect fields and templates](https://docs.docker.com/reference/cli/docker/inspect/)
 
@@ -1433,7 +1859,7 @@ Choose **Inspect volume** under **Mounts** to see its Docker driver, scope, host
 
 Choose **Inspect image** to see the image ID pinned to the container alongside the original requested reference, current local tags, registry digests, platform, size, creation time in the Windows client’s time zone, and filesystem layer IDs in base-first order. **Containers using this image** verifies the full image ID of each candidate, lists stopped containers as well as running ones, and reports coverage when the search reaches its 256-candidate limit. Filter the list and open a container by its full ID. [Docker image inspect](https://docs.docker.com/reference/cli/docker/image/inspect/)
 
-Choose **Health checks** in a container inspection to see its current health status and consecutive failures. Select a recent check to read its completion time in the Windows client’s time zone, exit status, elapsed time, and recorded stdout and stderr. **Refresh health checks** rereads the same full container ID and keeps a selected older check while Docker still retains it. Probe output is fetched when you open or refresh this view. [Docker health checks](https://docs.docker.com/reference/dockerfile/#healthcheck)
+Choose **Health checks** in a container inspection to see its current health status and consecutive failures. Select a recent check to read its completion time in the Windows client’s time zone, exit status, elapsed time, and recorded stdout and stderr. The selectable output preview uses the first 8 KiB of recorded output, up to 128 lines. **Refresh health checks** rereads the same full container ID and keeps a selected older check while Docker still retains it. Probe output is fetched when you open or refresh this view. [Docker health checks](https://docs.docker.com/reference/dockerfile/#healthcheck)
 
 Choose **Events** in **Container details** to see Docker’s retained activity for the full container ID, newest first. Switch between the last 15 minutes, hour, or 24 hours, then use **Refresh container events** for a fresh snapshot. The timeline shows Windows-local timestamps, lifecycle actions, health transitions, and any reported exit code or signal. Docker retains up to 256 events across the daemon, so busy hosts may have less history than the selected window. [Docker events](https://docs.docker.com/reference/cli/docker/system/events/)
 
@@ -1479,7 +1905,43 @@ Use `w11term-cli ssh-docker-usage-snapshot --pane ID --output-file capture.json`
 
 Use `w11term-cli ssh-docker-usage-record --pane ID --seconds 30 --output-file incident.json` to collect a timed series. The offline summary reports coverage and per-container peaks, and you can extract a successful sample for comparison. [Timed Docker recording options](CONTROL.md#record-docker-usage-over-time)
 
+Use `w11term-cli check-docker-usage-recording` to enforce peak CPU, memory, and memory-limit budgets across the whole recording. The verdict includes the sample offset and actual timestamp of each peak. [Recording budget options](CONTROL.md#check-peak-docker-usage-in-a-recording)
+
+In **Health → Docker containers → Usage**, open **Record Docker usage** and choose a duration. The recording samples at the start and every five seconds, keeping the current Compose scope, inventory filter, and sort. Health shows progress and lets you cancel while the SSH shell stays usable. When it finishes, inspect the samples immediately or save the recording as JSON for later review in Diagnostics.
+
 Reopen the recording in **Diagnostics → Open saved diagnostic…** to navigate scheduled samples and gaps. Filter by container name or ID, use **Show peaks** to jump to a container’s peak by metric, or save the selected sample for a separate comparison.
+
+Use the trend icon beside a container in a sample or the peaks list to chart its CPU, memory, or memory-limit readings. The chart follows the full container ID through renames and gives each scheduled slot a column. Gaps and unavailable readings have their own markers. Captured slots show when the reading was taken in the viewing PC’s time zone. Choose a slot and use **Open selected sample** to inspect its saved reading.
+
+Use the log icon beside a captured container to view its logs for the five minutes centered on that sample’s actual timestamp. w11term uses the full recorded container ID and a live SSH pane with the same host, user, and port. It uses the active pane when it matches or the only matching background pane. **Back to Docker recording** restores the selected sample and review controls.
+
+Use **Events around sample** for retained Docker lifecycle activity in the same window. The view can include events from a container that Docker has since removed. For a fresh capture, **Refresh container events** can pick up activity that arrives later in the window. [Docker event retention and timestamps](https://docs.docker.com/reference/cli/docker/system/events/)
+
+Expand **Docker peak budgets** to set optional CPU, memory, and memory-limit ceilings for the recording. The check follows the container filter across recorded names and IDs. Open a metric’s peak sample to inspect the reading, or save the same JSON verdict the CLI produces.
+
+Use `w11term-cli compare-docker-usage-recordings BEFORE AFTER` to compare per-container peaks and capture coverage across two runs. For a deployment that recreates containers, `--match-replacements-by-name` pairs clearly identified replacements and records both IDs. [Compare Docker recordings](CONTROL.md#compare-peaks-across-docker-recordings)
+
+Use `w11term-cli check-docker-usage-recordings` to gate peak increases between two captures or from a comparison archive. The verdict includes each container’s measured change and coverage. [Recording regression checks](CONTROL.md#check-peak-regressions-between-docker-recordings)
+
+Use `w11term-cli ssh-check-docker-usage-repeat` to repeat a saved baseline’s scope and schedule on a matching SSH pane and check the new recording. One archive keeps both recordings, the limits, and the verdict. [Repeat a Docker baseline](CONTROL.md#repeat-a-docker-baseline-and-check-its-budget)
+
+From a Docker recording comparison, save the full **Before** or **After** recording from the export menu. The offline CLI can also extract either side of an archive, including a candidate you want to use as the next baseline. [Extract a full Docker recording](CONTROL.md#extract-a-full-docker-recording)
+
+Expand **Docker peak increase budgets** in a Docker recording comparison to evaluate those limits with the current filter and matching mode. Use **Open Before** or **Open After** below a verdict’s example to inspect the exact sample behind an observed peak. **Back to recording comparison** restores the budget and filters. You can also save the same JSON the CLI produces.
+
+When the example has observed peaks on both sides, **Compare peak logs** and **Compare peak events** use a matching SSH pane to read five minutes around each peak’s actual capture time. Each side uses its own recorded container ID and time, including when the peaks occurred at different offsets. **Back to regression verdict** restores the budget review.
+
+The evidence view and its exports retain the selected container’s original budget verdict, limit, observed increase, and any reason the verdict was inconclusive. If you swap Before and After, the cards label their original verdict roles.
+
+Use `w11term-cli compare-ssh-docker-peak-evidence` to capture the logs or events for two exact container peaks through a background SSH pane and save them with the budget verdict for offline review. [Capture Docker peak evidence from a script](CONTROL.md#capture-docker-peak-evidence-from-a-script)
+
+In Diagnostics, use **Compare saved diagnostics…** to choose two Docker recordings. Filter the containers, switch between CPU and memory metrics, and open a Before or After peak at its recorded sample. Use **Match replacements by name** for unambiguous replacements. The export menu saves either the JSON report or a reopenable archive with both complete recordings and the current comparison settings.
+
+Use **Compare trends** on a matched container to see Before and After on the same scale. The charts align by scheduled time since each recording began. A shorter run shows where its schedule ends, and a failed capture shows as a gap. Select an offset to see each actual capture time, the change when both sides have a reading, and links to the exact saved samples.
+
+When both sides captured that container at the selected offset, use **Compare logs** or **Compare events** on a matching SSH connection. Each comparison reads five minutes around each side’s actual capture time and uses each side’s full container ID. The event comparison shows differences in lifecycle actions, exit codes, and signals and can include retained events for removed containers. **Back to trend comparison** restores the same offset and metric.
+
+Docker log and event comparison cards show the recording filename, metric, observed value, and sample offset and time. Reports and reopenable log comparisons retain these details so they can be read without the source recordings.
 
 Choose **Set baseline** on a captured sample, select another captured sample, and choose **Compare with baseline**. Diagnostics uses the baseline as Before and the selected sample as After, in either time order. The comparison supports Markdown and archive export. **Back to recording** restores your place in the recording.
 
@@ -1490,6 +1952,12 @@ In **Container details**, choose **Change restart policy** to select **Never**, 
 **Windows local timestamps** is on by default in these viewers. The timestamp at the beginning of each log line uses the offset that Windows applies to that date and keeps any fractional seconds. Turn the option off to view or copy the server's original timestamp. Search uses the timestamps currently displayed.
 
 In these log viewers, choose **Follow log** to see the latest 200 entries and subsequent output on a separate SSH channel. **Pause follow** freezes the displayed text for reading and search. Searching or moving to an earlier page also pauses the stream. Following again loads the current recent tail. Leaving the viewer or switching panes stops the old channel. The live buffer keeps the newest 2,000 lines, up to 256 KiB, and marks when older text has dropped out. [journalctl follow](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html) · [Docker log follow](https://docs.docker.com/reference/cli/docker/container/logs/)
+
+To watch a subset of a busy log, enter text or a regex while following and choose **Show only matching live lines**. The funnel shows the latest 32 matching lines with their original numbers and keeps watching for new ones. Check **Hide matches** to suppress repeated messages such as health checks and show the latest 32 other lines. This only changes which lines you see. **Pause on next match** still watches for the search text. **Show all live lines** or editing the search restores the full retained log.
+
+**Pause follow** in a filtered view highlights the last visible line in the full log. To inspect a different entry, use **Go to line** with any retained line number, including hidden ones. **Find** pauses and searches the entire retained log. **Save filtered lines…** writes a numbered text report of all retained lines in the filter count, including those beyond the 32-line preview. The report freezes when the dialog opens. In **Hide matches** mode it omits the query itself. **Save log snapshot…** still includes the hidden lines.
+
+To catch a specific event, enter text or a regex while following and choose **Pause on next match** beside the search box. The viewer stops at the first new complete matching line, highlights it, and keeps the preceding entries available for paging or export. The search uses the selected case and timestamp settings and skips shortened lines. **Cancel pause on match** or changing the query or search options keeps the stream running. The search stays on Windows and pausing leaves your interactive shell connected. Scripts can [wait for a new SSH log line](CONTROL.md#wait-for-a-new-ssh-log-line) without opening the viewer.
 Choose **Time range…** in a log viewer to query older entries. **From** includes its time and **Before** excludes its time. Enter dates and times in the Windows time zone, or paste a timestamp such as `2026-11-01 01:30:00 -07:00`. Keep the offset when the clock repeats an hour to distinguish the two occurrences. The returned range is stored in a local temporary file and opens on the last page. You can jump to the first or last page and search across the snapshot. Lines over 64 KiB are shortened in the viewer and skipped by search. The text export includes their full contents. A range request has a 30-second deadline and a 128 MiB output limit. Narrow the range if the host returns too much data. An unsuccessful refresh leaves the previous result available. Choose **Recent logs** to return to the tail or resume following. [journalctl time filters](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html) · [Docker log time filters](https://docs.docker.com/reference/cli/docker/container/logs/)
 
 Under **Time range…**, use **Quick range…** to load the last 15 minutes, hour, or 24 hours, or choose **Today** for entries since the start of the current Windows calendar day. Refreshing a preset reloads the same absolute interval. Choose the preset again to include newer entries.
@@ -1498,21 +1966,31 @@ Use the **Save log snapshot** button next to **Time range…** to write a UTF-8 
 
 After **Find** returns results, choose **Save matches…** beside the match count to save only the matching lines from the whole search. The text report includes the source, search options, and the line numbers and timestamp format shown in the viewer. This also works when searching a saved snapshot offline.
 
-Choose **Show matches** to browse the matching lines by page in SSH Health or in a saved snapshot. Select a result to open its original log context. **Back to matches** returns to the same results page. Line numbers include earlier dropped entries, and changing the search or timestamp display clears the results.
+Choose **Show matches** to browse the matching lines by page in SSH Health or in a saved snapshot. **Longest gaps between matches** lists up to five positive gaps across all results when the matching lines have usable timestamps. Select a line number to see where the gap started or ended. Untimed matches, backward timestamps and skipped oversized entries interrupt the measurement. Select a result to open its original log context. **Back to matches** returns to the same results page. Line numbers include earlier dropped entries, and changing the search or timestamp display clears the results.
 
 From the results list, **Save with context…** exports the whole search with up to three lines before and after each match. The UTF-8 report labels each row as a match or context and includes overlapping lines once. Surrounding text over 2 KiB is marked as shortened. Matching rows keep their full captured text, and all rows use the selected timestamp display.
 
-Use **Go to line** to return to an original line number from an export. SSH Health and saved snapshots use the displayed line numbers, including the original numbering when earlier live output was dropped.
+In SSH Health and saved log snapshots, type a line number and press **Enter** or choose **Go to line** to return to an original line from an export. SSH Health and saved snapshots use the displayed line numbers, including the original numbering when earlier live output was dropped.
 
-Use **Go to time** beside the log navigation controls in SSH Health and saved logs. It resolves the timestamp across the whole capture and leaves the current page visible when no entry qualifies.
+After a jump, use the **Back in log** and **Forward in log** arrows to revisit up to 32 positions in the current snapshot. These include page changes, matches, bookmarks, and jumps to a line or time. Returning to a match restores its place in the current search. If the query has changed, the old line stays selected without replacing your new query. Refreshing the snapshot or starting live follow clears the history.
+
+With the cursor in **Find** in an SSH Health log or saved snapshot, press **Enter** to search and move to the next matching line. **Shift+Enter** starts from the last match or moves to the previous one. Both wrap at the ends. Searching pauses a live follow.
+
+In SSH Health and saved logs, enter a timestamp and press **Enter** or choose **Go to time**. The viewer searches the whole capture and keeps the current page visible when no entry qualifies.
 
 Choose **Copy log entry** when a line is highlighted to copy the SSH endpoint, source, original line number, and displayed entry as plain text. For saved snapshots, the copied reference also includes the local path.
+
+For an entry inside a saved comparison, the viewer and copied text identify the archive, the saved **Before** or **After** side, and the embedded filename. The clipboard includes the local archive path. **Save bookmarked excerpts…** uses filenames only, so the shared Markdown omits local folders.
 
 In a live SSH Health log, highlight a line and choose the bookmark icon beside **Copy log entry**. Pick a snapshot destination and enter a bookmark name in the same dialog. The snapshot captures the retained lines, and **Find saved log bookmark…** can take you back to that entry later. SSH Health stays on the live log.
 
 In a saved log, highlight a line with search, **Go to line**, or **Go to time**. Open **Log bookmarks** to name the line and return to it later. Jump to a bookmark to highlight it, then choose **Edit highlighted bookmark** to rename or remove it. Bookmarks are stored on this PC and follow byte-identical copies of the snapshot.
 
 Use **Find saved log bookmark…** in the command palette to search labels, snapshot filenames, SSH sources, and original line numbers. Opening a result verifies the snapshot before jumping. If the file moved or changed, choose **Locate matching snapshot…** and open a byte-identical copy to jump to the line and update the bookmark’s location.
+
+When you bookmark a line inside a saved comparison, the picker shows the `.w11log` filename and the saved **Before** or **After** side. If the archive moves, use **Locate matching comparison…**. w11term checks the selected log’s contents before opening the line. Opening a standalone copy of the same log also updates its bookmark location.
+
+Use `w11term-cli list-ssh-log-bookmarks pair.w11log --side after` to see the same bookmarks in a script. The import and export commands accept the same `--side` option, so you can share bookmarks for one log in a comparison.
 
 Choose **Save bookmarked excerpts…** under **Log bookmarks** to share the bookmarked lines as Markdown. The report includes the original line numbers, bookmark names, and up to three lines before and after each bookmark. Overlapping excerpts share a single copy of each line. Timestamps use the viewer’s current format.
 
@@ -1528,6 +2006,22 @@ Use `w11term --open-health-log journal.txt --at-time '2026-11-01T01:30:00-07:00'
 
 Use `w11term-cli search-ssh-log journal.txt --regex 'request .* failed'` to search a saved snapshot without opening a window. It returns matching lines as JSON with the original line numbers you can pass to `--line`. Add `--context 3` to include nearby entries in the reply. [Saved log search options](CONTROL.md#search-a-saved-ssh-log)
 
+Use `w11term-cli search-ssh-log pair.w11log --side after 'request failed'` to search one log inside a saved comparison. Change `after` to `before` for the other log. You can search the archive directly even if the original files have moved.
+
+If the counts match but events happened in a different order, run `w11term-cli compare-ssh-logs pair.w11log --first-difference`. It reports how many entries matched in sequence and where the two logs first diverged. [Find the first difference in log order](CONTROL.md#find-the-first-difference-in-ssh-log-order)
+
+In the Windows comparison viewer, expand **Log order and step timing**. Choose the document icon beside the first difference to inspect the original line. **Return to SSH log comparison** keeps the result open. The scan uses the applied filter and grouping across all retained entries, independent of the count category and sort order.
+
+The viewer also shows the largest delay and speedup between consecutive matching entries. The line numbers beside each duration open the start and end of that step in the original log. Timing stops at the first difference. Missing or backward timestamps reduce the number of timed steps.
+
+To find a slow retry even when the messages match, run `w11term-cli compare-ssh-logs baseline.txt incident.txt --first-difference`. The [step timing report](CONTROL.md#compare-elapsed-time-between-matching-log-entries) shows where the time between consecutive messages increased or decreased most. It compares only the matching part of the two runs.
+
+For a regression test, run `w11term-cli check-ssh-logs baseline.txt incident.txt --max-step-delay-ms 250`. This permits each gap to grow by up to 250 ms. The check returns 0 on success, 2 for a slowdown over the limit and 1 for a comparison error or incomplete evidence.
+
+Open a match with `w11term --open-health-log-comparison pair.w11log --side after --line 42`. Use the side and original line number from the search result. **Return to SSH log comparison** takes you back to the pair.
+
+To see the individual requests behind a grouped row, use `w11term-cli search-ssh-log pair.w11log --side after --exact-message 'request * failed'`. The search applies the saved grouping rule to each entry and returns the original request IDs.
+
 In **Diagnostics**, choose **More diagnostic file actions** → **Search saved SSH logs…** and select up to 32 snapshots. Search for text or a regex, optionally within a time window. The timeline merges timestamped hits in chronological order. Select a hit to see nearby lines or open its source at the original line. Use **Save timeline…** or **Save entries…** in the **Export** menu to keep the current batch and its context in a reopenable report.
 
 Use `w11term-cli search-ssh-logs journal.txt app-log.txt 'request failed'` to look for the same message across several saved logs. Add `--from` and `--before` for an incident window, using Windows-local times or explicit offsets. Add `--timeline` to read one chronological sequence across the captures, and add `--context 3` to include source lines around each hit. [Multi-file search options](CONTROL.md#search-several-saved-ssh-logs)
@@ -1540,9 +2034,13 @@ Select a timestamped hit and choose **Open another source at this time…** to c
 
 In the same menu, choose **Compare all sources at this time** to see the matched lines and time offsets together. The comparison shows each source's latest available timestamp when its capture ends before the selected hit. Open a matching line for more context, then return to the comparison or the original timeline. The comparison's export icon saves the displayed evidence as a Markdown report you can share.
 
-Use **Compare saved diagnostics…** to open two SSH log snapshots as Before and After. The comparison groups identical messages after removing valid leading timestamps and shows new messages, missing messages, and changes in frequency. Choose **All changes** in the category picker to search all three types together. That view labels each result by how it changed. **Filter messages** searches every page in the selected view and defaults to case-insensitive literal matching. Select **Regex** or **Match case**, then choose **Apply**. Clear the field and apply again to see every result. Expand a message and choose **Open Before** or **Open After** to highlight its first occurrence in the original snapshot, with surrounding entries. **Back** restores the same comparison page, category, filter, and expanded message. The capture summaries show the source, time range, and any dropped, shortened, or oversized lines. Diagnostics keeps the pair in recent comparisons. You can also launch `w11term --open-health-log BEFORE --compare-with AFTER`.
+Use **Compare saved diagnostics…** to open two SSH log snapshots as Before and After. Select the document icon beside either filename to open the complete saved log, even if all messages are unchanged. The comparison groups identical messages after removing valid leading timestamps and shows new messages, missing messages, and changes in frequency. Choose **All changes** in the category picker to search all three types together. That view labels each result by how it changed. **Filter messages** searches every page in the selected view and defaults to case-insensitive literal matching. Choose **Regex** or **Match case** as needed, then press **Enter** in the filter field or choose **Apply**. Clear the field and apply again to see every result. In **Message grouping**, press **Enter** in the grouping regex field to apply just that rule. Expand a message and choose **Open Before** or **Open After** to highlight its first occurrence in context. For repeated messages, select **Last occurrence** to jump to the final match in file order. The displayed line numbers change for both snapshots. Timing shifts still compare the first entries. **Back** restores your page, category, filter, expanded message, and occurrence choice. The capture summaries show the source, time range, and any dropped, shortened, or oversized lines. Diagnostics keeps the pair in recent comparisons. You can also launch `w11term --open-health-log BEFORE --compare-with AFTER`.
 
 Choose **Largest change first** under **Sort** to rank the matching messages by the absolute difference between their Before and After counts. Equal changes are ordered by message text. The sort covers every page, including in **All changes**.
+
+Choose **Last occurrence first** to work backward from the end of After. Messages found only in Before follow, starting with the last one in that file. This works with missing or out-of-order timestamps. Expanding a repeated message selects its final occurrence by default. Clear **Last occurrence** to inspect where it began.
+
+Inside an opened Before or After log, use the arrows beside **Occurrence** to step through every repeat of the compared message. The arrows follow the original file order and use the grouping rule from the comparison. Each stop highlights the original entry with its surrounding lines. Find keeps its own search and position.
 
 Under **Message grouping**, enter a regex that matches variable parts such as request IDs, then choose **Apply**. w11term replaces each nonempty match with `*` after removing the leading timestamp, then compares the resulting messages. **Open Before** and **Open After** still show the original lines. Clear the regex and apply again to compare messages by their original text. Markdown reports record the applied regex, and reopenable comparisons save it alongside the original snapshots.
 
@@ -1556,7 +2054,11 @@ Add `--boot BOOT_ID` to either a system journal or `--service UNIT` capture to s
 
 Use `w11term-cli check-ssh-logs` in CI to limit new or missing messages and increases or decreases in message frequency. [Exit codes and capture coverage](CONTROL.md#check-ssh-log-limits)
 
+To catch a change in startup sequence, run `w11term-cli check-ssh-logs startup.w11log --require-same-order`. Use `--filter` to focus on the steps that matter. Exit code 2 flags a difference. Exit code 1 signals a failed check or insufficient evidence, including a filter that matched neither log.
+
 Choose **Save reopenable log comparison** from the same menu to save one `.w11log` file with both original snapshots in the displayed Before and After order. From a script, use `w11term-cli compare-ssh-logs BEFORE AFTER --archive --output-file comparison.w11log`. The file includes the full log contents. Open it offline with **Open saved diagnostic…**, from recent diagnostics, or with `w11term --open-health-log-comparison PATH`. You can still open a changed message in its source snapshot. [Bundle options](CONTROL.md#save-an-ssh-log-comparison-bundle)
+
+Log comparisons and offline OOM journal reports use private scratch storage under w11term’s standard local Windows data directory. When a process first needs this storage, it reclaims verified scratch files from abandoned w11term runs in bounded batches. Running captures and viewers keep their scratch files until they finish.
 
 Use `w11term-cli unpack-ssh-logs comparison.w11log --output-dir recovered` to recover the original Before and After snapshots for other tools. The receipt records which original name belongs to each file and any saved grouping rule. [Bundle options](CONTROL.md#save-an-ssh-log-comparison-bundle)
 
@@ -1572,7 +2074,11 @@ The OpenSSH profile importer recognizes loopback port pairs such as `LocalForwar
 
 To manage these pairs directly, open **Settings → Profiles → Edit… → Saved local forwards**. Enter the Windows and remote loopback ports and choose **Add saved forward**, or remove an existing pair. Give a pair an optional name such as **Dev dashboard** to identify it in the preset picker, active forwards, and CLI replies. Enable **Start on connect** on the pairs you want to open automatically. Save the profile and open a new session to use the updated list.
 
-An automatic listener starts after SSH authentication and is restored after reconnect, including in background tabs. **Stop** closes it for the current connection. If the Windows port is already in use, **Active port forwards** shows the error and the other saved pairs can still start. You can free the port and start that pair manually, or let it try again on the next connection.
+If you leave a port pair unfinished, the profile action bar explains which port needs attention, flags a duplicate, or reminds you to add the pair. **Show forward** returns to the fields even when the section is collapsed. **Clear ports** discards just the two input fields. Add or clear the pair before testing, saving or connecting.
+
+Several destinations can share the same Windows port as manual presets. When one already starts automatically, the other checkbox names the destination it would replace. Selecting it switches automatic startup for just that Windows port. Both presets remain available. If an existing profile already has conflicting automatic destinations, the editor flags them and preserves the settings until you change them.
+
+An automatic listener starts after SSH authentication and is restored after reconnect, including in background tabs. **Stop** closes it for the current connection. If the Windows port is already in use, the other saved pairs can still start. Free the port and choose **Retry** beside the error in **Active port forwards** or **Forward a local port…**. This retries just that pair on the original SSH connection and leaves any ports you were typing alone. You can also wait for the next connection.
 
 Scripts can start a loopback forward with `w11term-cli start-local-forward`, list active listeners, and stop a listener by ID. The start reply includes the Windows address, including any port assigned by Windows. To use a saved pair, pass its `--name` to `start-local-forward` or `wait-local-forward`. [Local forward control commands](CONTROL.md#manage-ssh-local-port-forwards)
 
@@ -1610,6 +2116,8 @@ In an SSH profile, set **SSH keepalive interval (seconds)** and **Unanswered kee
 
 Set **SSH connection timeout (seconds)** to limit how long a new connection waits for an endpoint. The same budget covers opening the TCP connection or jump channel and completing the SSH key exchange. The timer pauses for first-time host key approval and ends before user authentication. Leave the field blank to use w11term's default limits of 15 seconds to open the connection and 300 seconds for the handshake. In JSON, set `"connect_timeout_seconds": 20` on the destination or an entry under `proxy_jump`. OpenSSH import applies each endpoint's `ConnectTimeout`. A value of zero or `none` uses w11term's default limits. [OpenSSH connection timeout](https://man.openbsd.org/ssh_config#ConnectTimeout)
 
+After key exchange, each jump host and the destination get a separate 60-second budget for SSH authentication exchanges and Windows SSH agent calls. Time spent at a password, passphrase, or verification dialog is outside that budget. A stalled exchange ends the attempt and names the stage that timed out.
+
 Applications that negotiate the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) can distinguish keypad Enter and Num Lock-off navigation from the main Enter and navigation cluster. With disambiguation enabled, printable keypad digits and operators still type the text produced by the active Windows layout. Report-all mode identifies the physical keypad function, including a localized decimal key, and reports associated text when requested.
 
 Applications that request alternate keys can also recognize shortcuts by their physical position on a standard US PC keyboard. For example, Ctrl+с on a Russian layout can report both Cyrillic `с` and the physical `c` key. The application chooses which identity to bind. Ordinary text follows the active Windows layout. [Kitty alternate key reporting](https://sw.kovidgoyal.net/kitty/keyboard-protocol/#key-codes)
@@ -1617,6 +2125,8 @@ Applications that request alternate keys can also recognize shortcuts by their p
 Programs using xterm's `modifyOtherKeys` can select levels 0–3 with `CSI > 4 ; level m`. Level 2 distinguishes Ctrl+I from Tab, and level 3 also reports unmodified keys. With the default format, Ctrl+I at level 2 sends `CSI 27 ; 5 ; 105 ~`. Select `CSI > 4 ; 1 f` to receive `CSI 105 ; 5 u` instead. Query the active level and format with `CSI ? 4 m` and `CSI ? 4 g`, or view them in the Terminal inspector. Function, cursor and physical keypad keys retain their existing encodings. Kitty negotiation takes priority while active. [Xterm keyboard controls](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html) · [Xterm modified-key examples](https://www.invisible-island.net/xterm/modified-keys-us-pc105.html)
 
 Game mode suppresses held-key repeats while preserving the initial press and final release. Normal terminal mode sends negotiated kitty repeat event type 2 and release type 3. The More menu toggles game mode and mute for the active saved profile. **F11** or the More menu toggles borderless fullscreen. Normal window size and position are remembered per profile in `%LOCALAPPDATA%\w11term\windows.json`, clamped to the current monitor on restore. Explicit launch `--cols`/`--rows` takes precedence. The status bar displays columns × rows throughout resizing.
+
+To keep the same window on your desktop as you move between hosts, turn off **Settings → Interaction → Restore window size and position on tab switch**. New tabs and tab switches then keep the window’s current bounds. Opening a new window still restores its launch profile. w11term continues saving each profile’s last placement when you leave it or close the window.
 
 Alternate-screen wheel-to-arrow compatibility is disabled by default in game mode.
 `player.alternate_scroll` defaults to `null` (follow game mode); set it to `true` or
@@ -1658,6 +2168,9 @@ cargo run -- --demo --smoke-seconds 5
 ```
 
 You can open a raw VT file containing inline images directly with `--replay`.
+Raw replay accepts recordings up to 256 MiB and geometry sidecars up to 64 KiB.
+Playback displays the recorded terminal output and titles without applying
+recorded clipboard requests, sounds, or notifications.
 The GUI uses the pane's measured cell grid for captures without recording metadata.
 Use `--cols` and `--rows` to choose an initial grid for a particular capture.
 For a restored background replay pane with unknown dimensions, showing the pane
@@ -1683,25 +2196,63 @@ Use **Copy pane as image** or **Save pane image…** under **Tab menu → Panes*
 
 Choose **Copy visible pane text** to copy the same viewport as plain text without selecting it first. It joins soft-wrapped rows, trims trailing space on hard lines, and omits unused rows at the bottom.
 
+In the command palette, **Save visible pane text…** writes just the rows in view. **Save selection as text…** writes only the selected range, including selected rows in scrollback. Both freeze the text before the Save dialog opens, omit concealed characters and accept up to 32 MiB. **Save pane text reference…** writes the pinned snapshot with its original line endings, even after the pane has closed. These commands write UTF-8 files and leave the clipboard alone.
+
+For scripts, `w11term-cli save-text --pane ID --viewport shown.txt` saves the same view as the Windows dialog. Choose `--screen` to capture the live screen while someone reads scrollback. Omit both flags to save the full history. [Control reference](CONTROL.md)
+
+To compare terminal output without shell integration, bring the first block of text into view and run **Use visible pane text as reference** from the command palette. In another pane or later in the same pane, run **Compare visible pane text with reference**. Both captures use the text visible at the time you run each command, including any scrolled-back rows. Hidden text marked with SGR 8 is omitted. Each side can contain up to 256 KiB of UTF-8 text.
+
+The reference stays in this window until you replace it, run **Clear pane text reference**, or close the window. Viewing the diff leaves the clipboard and both shells untouched. You can search changed lines, save a text report, or save both complete snapshots in a `.w11diff` and reopen it with **Open saved file comparison…**. Treat saved comparisons as sensitive when your terminal displays private data.
+
+To check against a known-good transcript, run **Use local file as pane text reference…** and choose a UTF-8 file up to 256 KiB. The reference keeps a snapshot with the filename and original line endings. Editing the file later, canceling the picker, or choosing an invalid file leaves that snapshot in place.
+
+Choose **Refresh current** to compare the latest visible output from the same session against the original reference. You can pin either capture for your next comparison without changing the reference in this one. A comparison of a selected range or a reopened archive stays frozen.
+
+Scripts can run `w11term-cli compare-pane-text --pane 2 --against-pane 1 --require-match` or use `--against-file expected.txt`. Add `--save-comparison check.w11diff` to inspect both original captures in the Windows viewer. [Pane comparison commands](CONTROL.md#compare-pane-text)
+
+To check a new session against the saved output of pane 2, run `w11term-cli compare-pane-text --pane 3 --against-comparison check.w11diff --side after --require-match`. Choose `--side before` to reuse the original reference from pane 1. The original sessions can be closed.
+
+For CI without a running GUI, use `w11term-cli compare-text-files expected.txt actual.txt --require-match --save-comparison check.w11diff`. Recheck a file or pane archive with `w11term-cli check-file-comparison check.w11diff --require-match`. Both return exit code 2 for a difference when a match is required. [Offline comparison examples](CONTROL.md#compare-text-files-offline)
+
+Use `--wait 30` to give the target pane up to 30 seconds to match the original reference. The check wakes on committed frames and keeps the original login. A mismatch at timeout exits 2 and can still supply a comparison for the viewer. [Waiting for a match](CONTROL.md#wait-for-a-pane-to-match)
+
+Pane comparisons start with exact text. When it would change the result, **Ignore line endings** treats LF, CRLF and CR alike and ignores a missing final newline. Blank rows, spaces and byte order marks still count. Text reports follow this choice. Reopenable comparisons always keep the original text and reopen in exact mode.
+
+To reuse either side of a live or saved pane comparison, choose the pin beside its name. A check mark confirms the choice. Close the comparison and compare fresh output against that capture. Pinning leaves the open comparison and its saved file unchanged. You can reuse a saved capture after the original session has closed.
+
+To compare only part of the output, select text with the mouse or a screen reader and choose **Use selection as pane text reference** in the command palette. Select the second range and choose **Compare selection with pane text reference**. You can mix a selection with a visible pane capture in either order. Comparing adds no clipboard writes. Mouse selection still follows **Copy on select**.
+
+In **Keyboard copy mode**, press **s** to save the selection as text, **p** to pin it or **d** to compare it with the reference. These keys also work after **Select all terminal text**. Each action reads the full selected range, including offscreen rows, and honors rectangular selection padding. If the terminal changes the selected rows before capture, select them again. Saving accepts up to 32 MiB. Pinning and comparing accept up to 256 KiB per selection.
+
 **Ctrl+Shift+X** or **More → Panes → Keyboard copy mode** lets you select text in the focused pane while its session continues running. Move with the arrow keys or **h/j/k/l**, page with **Page Up/Down**, use **Home/End** or **0/$** for the edges of a row, and **g/G** or **Ctrl+Home/End** for the ends of retained history. Press **v** for character selection or **Shift+V** for whole rows, then **y** or **Enter** to copy plain text. Soft-wrapped rows join in character and line selections. **Esc** cancels and restores your previous viewport. Inside an alternate screen the current grid is available. Remap the activation shortcut under **Settings → Keyboard**.
 
 To copy columns from a table, move to one corner, press **Ctrl+V** or **r** in copy mode, move to the opposite corner, then press **y** or **Enter**. A rectangular selection copies each displayed row on its own line, including across a soft wrap. **Settings → Remove trailing whitespace in block selections** controls whether short rows are trimmed or padded to the selected width. Press the same selection key again to clear the selection, or switch between character, line and rectangular selection while keeping the original anchor.
 
 In copy mode, **w** or **Ctrl+Right** moves to the next word start, **b** or **Ctrl+Left** moves to the previous word start, and **e** moves to the next word end. To copy a path, move to its first character, press **v**, then **e** and **y**. The **Word selection delimiters** setting controls where punctuation splits a word. For example, removing `/` from the delimiters lets you select `/srv/game/zone` as one word. Motions skip whitespace and continue through soft wraps and retained scrollback.
 
-**Ctrl+Shift+H** or **More → Panes → Keyboard hints** freezes the focused viewport and labels its URLs and file paths. Type the letters shown beside a target. **Enter** opens a URL or copies a path, **C** copies either, **Backspace** edits the label, and **Esc** returns to the live pane. URLs use the same link rules as Ctrl+click, including OSC 8 hyperlinks. Paths can include quoted spaces, soft wraps, and compiler-style line and column suffixes.
+**Ctrl+Shift+H** or **More → Panes → Keyboard hints** freezes the focused viewport and labels its URLs and file paths. Type the letters shown beside a target. **Enter** opens a URL or copies a path, **C** copies either, **Backspace** edits the label, and **Esc** returns to the live pane. URLs use the same link rules as Ctrl+click, including OSC 8 hyperlinks. Paths can include quoted spaces and soft wraps. Keyboard hints and selected paths recognize `src/main.rs:12:8`, MSBuild locations such as `src/App.cs(12,8)`, and Python traceback frames such as `File "src/task runner.py", line 12, in check`. Copying or revealing a file hint uses the filename alone. The SSH preview and log viewer use the reported line.
 
-In a PowerShell or named WSL pane, press **R** to select a file or folder in File Explorer. For example, when a build prints `src/main.rs:12:8`, select its hint and press **R** to highlight `main.rs`. WSL translates the path in the selected distribution, including files on Windows drives mounted there. In an SSH pane, **R** reveals the selected Unix path in that pane’s SFTP drawer. Relative paths use the directory the shell reported when hints opened. Absolute paths work without a directory report. [WSL path translation](https://learn.microsoft.com/en-us/windows/dev-environment/wsl-interop#path-translation)
+In a PowerShell or named WSL pane, press **R** to select a file or folder in File Explorer. For example, when a build prints `src/main.rs:12:8`, select its hint and press **R** to highlight `main.rs`. WSL translates the path in the selected distribution, including files on Windows drives mounted there.
+
+In an SSH pane, **R** reveals the selected Unix path in that pane’s SFTP drawer. For a file, press **P** to preview text or a PNG, JPEG or GIF image without leaving w11term. A diagnostic such as `src/main.rs:12:8` shows line 12 with two lines of context on either side. **Show full file** and **Back to source line** switch views without another download. If the line is out of range, the preview explains why and shows the full file. **Edit** opens the entire source for eligible files.
+
+Press **L** to open the full log viewer with the reported line highlighted and ready to copy. If that line no longer exists, the viewer explains why and shows the end of the file. Paths without a line number open on the newest page. Relative paths use the directory the shell reported when hints opened. Absolute paths work without a directory report. [WSL path translation](https://learn.microsoft.com/en-us/windows/dev-environment/wsl-interop#path-translation)
 
 Use **Settings → Hint patterns** to add, edit or remove named regular expressions. For example, an **Issue** pattern with `\bOPS-[0-9]+\b` labels issue numbers such as `OPS-104`. Select its label and press **Enter** or **C** to copy exactly the matched text. When the entire match is a supported URL, **O** opens it. When it is a recognized path, **R** reveals it in File Explorer or SFTP according to the pane.
 
 Patterns match across soft wraps within a visible logical line. Explicit OSC 8 links take priority, followed by custom patterns in saved order, then automatic links and paths. Patterns use Rust regex syntax and must consume at least one character. You can save up to 16 patterns. Each invocation considers up to 512 custom matches across 256 KiB of viewport text and skips logical lines longer than 16 KiB.
 
+Terminal URL destinations can use up to 8 KiB of UTF-8 text. An OSC 8 link with a longer destination or more than 1 KiB of parameters keeps its visible label as text. Keyboard hints include up to 512 explicit links and 256 KiB of their destination text per viewport.
+
 For focus-independent automation, raw SSH input, screen text, PNG capture, and launch geometry, see [External control](CONTROL.md).
+
+Choose **Roster actions → Collect Linux triage…** in an SSH group, or use `w11term-cli linux-triage-many`, to run the 60-second Linux checklist across two to four connected SSH panes. Use **Compare with batch…** in Diagnostics or `w11term-cli compare-linux-triage-batches` to compare saved runs and drill into a host's measurements. [Collect Linux triage across SSH panes](CONTROL.md#collect-linux-triage-across-ssh-panes)
+
+Use **Batch budget actions → Check budgets…** in Diagnostics or `w11term-cli check-linux-triage-batches` to apply one set of regression limits to two saved fleet runs. Both can save the verdict and per-host evidence as JSON. [Check fleet regression budgets](CONTROL.md#check-fleet-regression-budgets)
 
 | Input | Behavior |
 | --- | --- |
-| Ctrl+Tab / Ctrl+Shift+Tab | Open/cycle the tab switcher; release Ctrl to commit; Escape cancels |
+| Ctrl+Tab / Ctrl+Shift+Tab | Cycle through tabs or type a tab number. Release Ctrl to switch or press Escape to cancel |
 | Ctrl+Shift+T | Open another tab using the startup connection or terminal lab |
 | Ctrl+Shift+W | Close the selected tab |
 | Ctrl+Alt+1 through Ctrl+Alt+9 | Select a tab by its position |
@@ -1735,17 +2286,41 @@ Use **Settings → Word selection delimiters…** to choose which punctuation se
 
 Find searches the current pane’s retained history and visible screen. It starts with a case-insensitive literal search using Unicode lowercase matching. Turn on **Regex** for patterns such as `error\s+[0-9]+`, or **Match case** to distinguish uppercase and lowercase. Matches can span a line wrapped by the terminal and stop at a hard newline. Enter and Shift+Enter move between highlighted matches. Escape closes Find and restores terminal input.
 
+Find, search excerpts, `find-text` and **Notify on next matching line** treat text concealed with SGR 8 as blanks. A selection that includes concealed text leaves the search field unchanged. This affects search only. Terminal recordings can still contain the original bytes.
+
+In the Find text box, press **Up** for an older search and **Down** for a newer one. Down past the newest search restores the draft you were editing. Each pane remembers up to 16 distinct queries with their **Match case**, **Regex** and **Whole word** settings. Navigate to a match or close Find after the results appear to keep a search. Invalid expressions and unedited selections stay out of the list. History lives in memory until the pane closes.
+
 Select a filename or error code and open **Find in scrollback** to search for it. Mouse, keyboard copy mode, and accessibility selections work. Find uses the selected text literally, including punctuation, and keeps the pane’s **Match case** setting. A single line can wrap across several displayed rows. With no eligible selection, Find restores the pane’s previous query and options. **Find next** and **Find previous** continue the previous search.
 
+Turn on **Whole word** to find `error` in `error: denied` while skipping `errors` and `error_count`. It also works with regular expressions, terms starting with punctuation like `--debug`, and **Notify on next matching line**. A soft wrap never creates a word break. Opening Find from a selection clears **Regex** and **Whole word** so you can find that exact text again.
+
 Under **Settings → Keyboard**, you can change or clear **Find in scrollback**, **Find next**, and **Find previous**. For example, clearing **Find next** gives the default F3 key back to the terminal application. The command palette shows the current assignments. Enter and Shift+Enter also navigate while the Find box is open.
+
+In the Find text box, press **Ctrl+Up** for the oldest match or **Ctrl+Down** for the newest. Both shortcuts reach the ends of retained scrollback even when the match count exceeds 10,000. Find keeps up to 10,000 matches at the chosen end for navigation. **Up** and **Down** alone still recall previous searches.
 
 Queries accept up to 4,096 UTF-8 bytes. The match count refreshes as output arrives, and `+` indicates more than 10,000 matches. If a pattern is invalid, the Find bar shows the reason as you edit. Regex search skips logical lines larger than 64 KiB and shows when the results are incomplete. Ordinary scrolling stays anchored to retained rows as new output arrives.
 
 When a pane has scrollback, drag the scrollbar at its right edge to browse history, or click the track above or below the thumb to move one page. While Find is open, marks on the scrollbar show matching rows throughout the retained history. The selected match has its own color and follows Find Next and Previous. Pink marks beside the track locate captured output from commands that exited with a nonzero status. Click one to jump to that output, or use **Previous failed command** and **Next failed command** in the command palette. The marks are on by default and can be hidden under **Settings → Interaction**. Drag to the bottom to follow new output. The scrollbar uses the pane's existing padding and preserves its column count. Assistive technology can use the focused terminal's UI Automation Scroll pattern to read the position, page through history or jump to a percentage.
 
+To browse matches in one pane, click the match count in **Find in scrollback** or press **Ctrl+Enter**. The list opens at the current occurrence and keeps your search options. Move with **Up**, **Down**, **Page Up** or **Page Down**. Press **Enter** to reveal the selected match or **Esc** to return to the original Find bar. You can edit the query in the list without changing the original search until you choose a result.
+
+In **Find in scrollback**, choose **Copy current match** or press **Ctrl+Shift+C** to copy the selected occurrence as plain text. For example, searching for `id=[0-9]+` with Regex on and Match case off can copy `ID=123`. Soft wraps add no newlines. Concealed cells contribute spaces. Matches larger than 64 KiB leave the clipboard unchanged. **Ctrl+C** copies selected text in the search field.
+
+Open the arrow beside the copy icon for **Copy current line**, **Copy all matching lines** or **Save all matching lines…**. Each log entry appears once in screen order even if it wraps or contains several matches. Repeated entries on separate lines stay separate. Both routes mask concealed text and trim trailing spaces.
+
+Copying and saving all matches cover the entire retained buffer, even beyond the 10,000 matches available for navigation. The clipboard holds up to 1 MiB. Saving captures up to 32 MiB as UTF-8 before the dialog opens and leaves the clipboard alone. If a regex skips a long line, or the text exceeds the chosen limit, the operation stops without writing a partial result.
+
+While **Find in scrollback** is open, the star beside the bell marks the start of the selected match. A filled star removes the line’s bookmark. The shortcut assigned to **Toggle scrollback bookmark** does the same while Find has focus. Your search and scroll position stay in place. If resizing puts several marks on one row, use bookmark search to edit them separately.
+
 Use **Toggle scrollback bookmark** in the command palette to mark the current cursor row or, while viewing history, the top visible row. Click a blue mark at the outer edge of the scrollbar, or use **Previous bookmark** and **Next bookmark**. Run the toggle again at the row to remove the bookmark. Each pane holds up to 256 marks and keeps them with retained text as the window resizes. They expire when their rows are discarded or when the terminal connection resets.
 
 Choose **Find scrollback bookmark…** to search the focused pane’s bookmarks by their line previews or row positions. Try `^deploy dplalph !omega` to find a marked line beginning with Deploy that matches the abbreviation for Deploy Alpha and excludes Omega. Literal matches rank ahead of abbreviations, and equally ranked marks appear newest first. Concealed terminal text is omitted. Press **F1** or choose **?** for syntax help, **Enter** to jump to the highlighted result, or **Esc** to return at the current scroll position.
+
+Choose **Find bookmarks across panes…** in the command palette to search the current window’s tabs and split panes. Each result shows the marked line, pane number, SSH destination when available and row position. Combine words from the line with a profile, pane name or tab title. For example, `^deploy omega palette-ssh` narrows a list of deployment checkpoints to one profile. Search leaves your panes in place. **Enter** switches to the source pane and reveals the mark after the terminal confirms it still exists. **Esc** keeps your current view. Press **F5** or choose **Refresh bookmark search** in either picker to update the excerpts and positions after new output or a resize. Refresh keeps your query and stays on the original connection in a focused search.
+
+Give a marked line a name in either search with **F2** or the pencil button. Press **Enter** to save, **Esc** to discard the edit, or save an empty name to keep just the mark. The trash button removes just that bookmark, even if two marks share a row after resizing. The terminal text, active pane and current query stay in place. Names appear beside the original line and can be searched separately, so `^rollout palette-ssh` finds a mark named “Rollout gate” in that profile. Names stay local to the pane and expire with the marked text.
+
+Under **Settings → Keyboard**, assign shortcuts to **Toggle scrollback bookmark**, **Previous bookmark**, **Next bookmark**, **Find scrollback bookmark**, **Find bookmarks across panes**, **Previous failed command** and **Next failed command**. All seven start unassigned. Window-wide search also works from a utility tab. The other six shortcuts apply to the focused terminal. Holding the toggle key changes the bookmark once.
 
 The alternate screen has no local scrollback. A TUI receives wheel reports when it enables mouse reporting. For other TUIs, **Alternate-screen wheel keys** enables the arrow-key fallback used by pagers. It defaults to on for standard profiles and off in game mode. Shift+wheel scrolls local primary-screen history and has no effect on the alternate screen. Find on the alternate screen searches its current contents. Returning to the primary screen restores its history position.
 
@@ -1753,33 +2328,65 @@ When you scroll into the middle of a command’s retained output, its command li
 
 **OSC 133 semantic prompts.** With shell integration enabled, Ctrl+Shift+Up/Down jumps between prompt starts. **More → Panes → Command history** opens the focused pane’s completed commands, newest first. Type in **Search command history** to match any part of the captured command line, including text beyond its shortened list label. The search ignores case and treats punctuation literally. Check **Include command output** to also search the full retained output. When an output match is found, the preview starts near the first match. Use **Command status** to narrow the results to failed commands, successful commands, or commands whose shell omitted the exit status. Select a command to preview its output and exit status. **Copy command** copies the captured command line. **Copy output** copies its full plain text, joining soft wraps and preserving hard newlines. **Refresh history** selects the latest matching command, and **Return to pane** takes you back to the originating shell. **Copy last command output** remains available directly in the Panes menu.
 
+The toolbar stays above the preview as you scroll. **Command** groups manual lookup, insertion and saving a reusable command. **Output** lets you find the original output in the pane or save it. Hover over an icon for its action name.
+
+Choose **Explain output with OpenRouter…** to review the selected command’s exit status and captured output, even after the command scrolls offscreen. The draft omits the command line, directory report and connection details. Output itself can contain sensitive text. Edit or redact the draft before reviewing and sending. Long captures keep the beginning or the area around your search match plus the final lines, with gaps marked. **Back to command history** returns to the filtered history.
+
 Choose **Save output as text…** to write the selected command’s captured output to a UTF-8 file. It uses the same plain text as **Copy output**, including blank lines, and remains available for a read-only source pane.
 
+When a command has an earlier capture, choose **Compare earlier runs** on the Output toolbar. **Previous run** compares with the most recent earlier invocation. **Previous successful run** uses the last earlier exit code of zero. Both choices use the exact command line and reported folder from the same pane and connection. If neither run reported a folder, w11term matches on the command line alone. The search ignores history filters and sort order. Missing output disables that choice. Returning to history keeps your selection and any pinned reference.
+
 To compare two captures in the same window, select the first and choose **Use output as reference**. Select a second capture in any pane’s history and choose **Compare with reference**. The view shows both exit statuses and the changed lines with their original line numbers. Choose **Save full differences…** to export all changed lines while both captures are retained.
+
+**Review command differences with OpenRouter…** prepares the two exit statuses and changed lines for local review. Each side has its own space in the preview, with original line numbers and notices for shortened or omitted content. The draft leaves out unchanged lines and identifying headers. When sections are too large to align, it skips lines present on both sides, including moved lines and changes in repeat counts. Review the text before sending. Choose **Back to command differences** to inspect the same comparison again.
+
+Choose **Save both command outputs…** in the comparison toolbar to keep both sides in a `.w11diff` file. Reopen it with `w11term --open-file-comparison run.w11diff` after the sessions close. The archive contains the full output, including any sensitive text, and supports up to 256 KiB per side. For larger captures, use **Save full differences…** or save each output separately.
+
+Scripts can use [`compare-command-output`](CONTROL.md#compare-retained-command-output) to compare with the previous run, the last successful run, or a specific capture from another pane. Add `--require-match` to exit with code 2 if the output or exit code differs. The reply omits command lines and output text. Add `--save-comparison run.w11diff` to save a new archive.
+
+After the panes close, run `w11term-cli check-file-comparison run.w11diff --require-match` to check both the output and saved exit codes. Add `--output-only` to check just the text. Older archives without recorded exit codes still use text alone.
 
 Choose **Show output in pane** to return to the source pane and scroll to where the selected command’s output began. The location follows the text when the pane is resized. If its start has left scrollback, history stays open and you can still copy or save the captured output.
 
 When the shell reports a working directory, history shows the path captured at the command’s start. **Open command directory** opens an SSH path in the original pane’s file drawer while its connection is available, or opens a supported local path in File Explorer. A later directory change leaves the saved path intact.
 
+Choose **+** beside **Open command directory** to start a fresh shell there. Pick **New tab**, **Split right of source pane** or **Split below source pane**. The original pane keeps its current directory. This works with live direct SSH sessions, interactive PowerShell and named WSL distributions. SSH uses the original login. The command itself stays in history and never runs automatically.
+
 Command history shows the selected capture’s timestamps in the Windows time zone and the elapsed time observed between shell markers. Choose **Slowest first** under **Command order** to compare commands with measured durations. Captures without a start marker show their finish time and sort after timed commands.
 
-Choose **Insert command** to return to the source pane and paste the selected command for editing. Press Enter in the shell when you are ready to submit it. The action requires a live, writable shell on the same connection. Commands containing line breaks or tabs require bracketed paste.
+Choose **Insert command** to paste the selected one-line command into its source pane for editing. Press Enter in the shell when you are ready to submit it. The action requires a live, writable shell on the same connection. You can still copy commands that contain line breaks or tabs.
 
-Scripts can read the same OSC 133 history with `w11term-cli list-commands` and retrieve one command’s output with `get-command`. [Command history in the control reference](CONTROL.md#completed-shell-commands)
+Scripts can read the same OSC 133 history with `w11term-cli list-commands` and retrieve one command’s output with `get-command`. Use `w11term-cli find-command-output --pane 2 --status failed --regex 'error|timeout'` to get matching lines with their command IDs and line numbers, even after the output leaves scrollback. Add `--context 2` to include two lines on each side within the same command. [Command history in the control reference](CONTROL.md#completed-shell-commands)
 
 Choose **Panes → Save scrollback as text…** to keep the output of a completed build or SSH session. The Save dialog writes a snapshot of the originating pane, including text that has scrolled out of view. The UTF-8 file joins soft wraps and preserves hard line breaks. On the alternate screen it contains the current application grid. Scripts can save the same text with `w11term-cli save-text --pane ID PATH`. [Control reference](CONTROL.md)
 
 Choose **Panes → Clear scrollback** to discard the rows above the current screen in that pane and return to its live output. The current screen, cursor and shell stay in place. The action is available when the primary screen has history, including in a read-only pane or after a shell exits. Find and text exports immediately use the remaining rows. You can assign the action a shortcut under **Settings → Keyboard**.
 
+To restart a background shell, right-click its tab and choose **Restart exited pane**. This acts on that tab’s focused pane. For another split, expand the tab in the sidebar and right-click the individual pane, even if a sibling is zoomed. The current shell keeps focus. The action appears only when that pane can restart.
+
 When a direct SSH shell or local program has exited, choose **Panes → Restart exited pane** or find the action in the command palette. It opens a fresh login or local process in the same split, with the same pane ID and retained scrollback. The action becomes available after the previous transport finishes, including any automatic reconnect attempts. Durable sessions use their own reattach actions. Saved remote startup commands require an explicit new launch.
 
-While a direct SSH pane is connecting or retrying, choose **Panes → Stop SSH attempt** or find the same action in the command palette. The pane and its scrollback stay available for **Restart exited pane**. For a background pane, scripts can read its attempt token from `w11term-cli list` and pass it to `stop-ssh-attempt`.
+While a direct SSH pane is connecting or retrying, choose **Panes → Stop SSH attempt** or find the same action in the command palette. The pane and its scrollback stay available for **Restart exited pane**. For a background connection, right-click the tab or its individual pane in the sidebar and choose **Stop SSH attempt**. Scripts can read its attempt token from `w11term-cli list` and pass it to `stop-ssh-attempt`.
 
-When a direct SSH pane is waiting between retries, choose **Panes → Retry SSH now** or find it in the command palette. It starts the next retry early in the same pane using the time left in the existing retry window. Scripts can use `w11term-cli retry-ssh-now` with the token from `list` or `events`.
+When a direct SSH pane is waiting between retries, choose **Panes → Retry SSH now** or find it in the command palette. This action also appears when you right-click a waiting tab or sidebar pane. It starts the next retry early in the same pane using the time left in the existing retry window. Scripts can use `w11term-cli retry-ssh-now` with the token from `list` or `events`.
 
 For a connected direct SSH pane, choose **Panes → Disconnect SSH shell…** or find it in the command palette. Confirm to end that shell and any file transfers in the pane. The pane and scrollback stay open, and **Restart exited pane** opens a fresh shell when you want to reconnect. Scripts can disconnect an exact connection generation with `w11term-cli disconnect-ssh-shell`.
 
+Choose **Panes → Output notifications** to watch a connected SSH or local shell once, even without prompt integration. **Notify on next terminal output** is useful for a quiet log tail. To catch a stalled build, choose **Notify after 10 seconds without output**, 1 minute or 5 minutes. The timer starts when you arm it and restarts on any incoming terminal bytes, including control sequences and echoed typing. Output from other panes and file transfers has no effect.
+
+For programs that report **OSC 7501** status, choose **Notify when a program needs input** or **Notify when a program finishes** in the same menu. The first watches for a new approval request, question, sign-in or other input request. The second watches for a new **Done** or **Error** report. Repeated updates to the same state, ordinary prompts and a progress bar disappearing do not trigger these alerts.
+
+The alert appears in the **Attention inbox** and leaves your active pane selected. Choosing another output watch replaces the current one. **Cancel output notification** or a disconnect clears it. Output watches are independent of command completion watches. Durable viewers and replays are excluded.
+
+To watch a busy log for a specific message, open **Find** (Ctrl+Shift+F), enter text or a regex and click the bell **Notify on next matching line**. Close Find or change your search without changing the watch. The first completed line with newly printed matching text alerts you once. Color changes and soft wraps are fine. Lines over 64 KiB and empty matches are skipped. To cancel, click the bell again or choose **Cancel matching line notification** from the command palette or **Panes → Output notifications**. This watch is independent of the output timer and ends on disconnect.
+
+Choose **Matching terminal line** in the inbox to return to the matching row, even if the log has scrolled past it. If the row is already visible, was rewritten or discarded, or belongs to a previous connection, the pane keeps its current view. The inbox stores no search or log text for this alert.
+
 Choose **Panes → Notify when command finishes** before starting a build or while it is running, then switch panes or use another application. Its exit status appears once in the **Attention inbox**. Selecting the entry takes you back to the originating pane. Choose **View command** beside the alert to open that command’s captured output and exit status while it is still in the pane’s history. If another window has focus, the owning window’s taskbar button flashes. Choose **Cancel command notification** to disarm it.
+
+Turn on **Panes → Notify on SSH disconnect** to watch the current SSH pane. You can also right-click a tab to watch its last focused SSH pane or right-click an individual pane in the expanded tab sidebar. Both menus show whether the watch is on and keep your current pane active. The Attention inbox reports one disconnect after an established connection ends, then one recovery when that pane connects again. Repeated retries stay quiet. The watch follows the pane through restarts and ends when you turn it off or close the pane. The notices use fixed labels and leave focus alone. In `events`, the corresponding `ssh-connection` entries carry `alert` equal to `disconnected` or `restored`.
+
+To start new panes with this watch on, open **Connection settings** in the SSH profile editor and check **Notify when SSH disconnects or reconnects** (`player.notify_on_disconnect`). It defaults to off and works even if automatic reconnect is disabled. Editing the profile leaves current watches alone. Toggling the watch in a pane leaves the saved default alone.
 
 Turn on **Panes → Notify for long commands** to receive an alert whenever a command runs for at least 10 seconds in that pane. It starts off in each new pane and follows that pane through reconnects. An explicitly watched command can still alert sooner. A command that qualifies for both alerts creates one inbox entry.
 
@@ -1791,9 +2398,17 @@ For a timed command from a connected Linux SSH pane, choose **Logs around comman
 
 Choose **Find command history…** from More or the command palette to search retained SSH and local shell commands across the current window. Search ignores case and matches the full command line, captured working directory, pane name, profile, or SSH address. Use **Command status** to show failures, successes, or commands with an unknown exit status. Results default to **Newest first**. **Slowest first** shows elapsed times and puts captures without timing last. Check **Include command output** to match literal text in retained output and open the preview near the match. **F7** cycles status, **F8** changes order, and **F9** toggles output search. Use the arrow keys and **Enter** to open a result. **Back to search results** restores your query, filters, and selected capture if it is still retained. **Esc** closes the picker and returns to the tab or pane where you started if it is still open. You can assign a shortcut to open the picker under **Settings → Keyboard**.
 
+Start **Find command history…** with `cwd:here` to find commands that started in the active shell’s current directory. A command remains searchable from that directory after its shell moves elsewhere. The same endpoint and folder rules apply as in **Find pane**. Start with `ssh:here` for commands from shells sharing your current login. Try `ssh:here cwd:here cargo` or combine either filter with **Include command output** or **Fuzzy search**. A missing folder report or login gives no matches for that filter. To search for a literal filter name, use `'cwd:here` or `'ssh:here`.
+
+In either command history search, turn off **Fuzzy search** and type `out:error` to find captures whose output contains “error”. This excludes commands that only mention the word in their name, arguments, or folder. Use `out:` alone for all commands with nonempty retained output. In **Find command history…**, try `ssh:here cwd:here out:timed out` to narrow a search to the current login and folder. **F3** and **Shift+F3** step through matches. Removing `out:` restores your previous **Include command output** setting. Start with `'out:` to search for the literal prefix.
+
 In a pane’s **Command history** view, check **Fuzzy search** to match abbreviations and search operators against full command lines. For example, `gst ^git !debug` finds a command such as `git status` and excludes lines containing `debug`. Choose **?** for syntax help. The status filter and selected sort order still apply. Switching back to literal mode restores the previous **Include command output** setting.
 
 In **Find command history…**, highlight a result and choose **Look up command manual** to open its capture with an offline manual for the source pane’s platform.
+
+With **Include command output** enabled, use **F3** or **Shift+F3** to step through matches within the highlighted command’s output. The excerpt shows your position and wraps at either end. **Enter** opens the preview near that occurrence. In the preview, the arrow buttons and the **Find next** and **Find previous** shortcuts (default **F3** and **Shift+F3**) continue through the output. This also works in a pane’s **Command history** with output search enabled. **Back to search results** restores the occurrence you reached for the window-wide query. Changing the pane’s filter leaves that saved search alone. **Copy matching output line** copies the full line containing the selected match, including original spacing, without its line ending. **Copy output** still copies the entire capture.
+
+To compare two results, select the baseline and press **Ctrl+Enter** or choose **Use output as reference**. Search for another capture in the same window and press **Ctrl+Enter** again to compare. Both search and per-pane history share the reference. **Back to search results** restores the query, filters and selection. Use the **Clear reference** button beside the reference title to start over.
 
 Enable **Fuzzy search** with **F6** to use the command palette’s search operators on commands, working directories, pane names, profiles, and SSH addresses. For example, `^git glg :2290$ !status` finds Git log commands from port 2290 and excludes status matches. **?** or **F1** shows examples. Switch back to literal mode to search retained output. The status and order controls work in both modes.
 
@@ -1802,6 +2417,8 @@ Choose **Save results as JSON…** or **Ctrl+S** to export the query, filters, a
 The Settings tab exposes auto-copy, block-selection trimming, paste trimming, grid snapping, tab-switcher mode (tab order/MRU/disabled), Ctrl+scroll zoom, URL detection, and remote OSC 52 writes. These switches default to enabled, and the tab switcher defaults to tab order. Copies contain plain text. By default, normal paste removes trailing whitespace at the end of the entire payload when the application receives ordinary input. When the application requests bracketed paste, trailing spaces and newlines are preserved. Raw paste always preserves the original UTF-8 bytes. The resize border snaps to cell boundaries during manual dragging. [Windows Terminal interaction settings](https://learn.microsoft.com/en-us/windows/terminal/customize-settings/interaction)
 
 Under **Settings → Multiline paste warning**, **Automatic** asks before sending multiple lines to an ordinary prompt or using raw paste. It lets a bracketed paste through without the multiline prompt. **Always** asks for multiline text in either mode, and **Never** turns off that prompt. **Warn about large pastes** is an independent switch, enabled by default, for clipboard text over 5,120 UTF-16 code units. A paste that meets both conditions opens one dialog. Confirmation sends the clipboard text captured when you invoked paste to the original pane and connection. Cancel sends nothing. These settings apply to keyboard, menu, and right-click clipboard paste. Scripts using `w11term-cli send-text` keep their existing byte and paste behavior.
+
+**Confirm paste** shows the prepared text after any trimming and before terminal paste encoding. The dialog shows line and UTF-8 byte counts, displays control characters as escapes, and marks any content omitted from the preview.
 
 Remote programs can set the local Windows clipboard with **OSC 52**, without a forwarded control pipe. For example, on the SSH host:
 
@@ -1841,6 +2458,11 @@ expires after 150 ms. `get-text`, screenshots and `wait-for-text` observe commit
 frames. Capture queries and no-op input do not publish another frame. Oversized or
 invalid image resources are skipped without disabling a tab, and visible textures
 are retained when the GPU budget is full.
+
+Each terminal transport allows up to 1,024 pending automatic replies and 256 KiB
+of reply data. If the reader falls behind, the terminal skips new replies that
+would exceed either limit. Keyboard, mouse and paste input still use the
+ordered transport queue.
 
 The local control pipe uses a protected user/SYSTEM DACL and an explicit mandatory
 integrity label matching its process. Lower-integrity clients are rejected; the CLI

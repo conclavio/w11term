@@ -44,6 +44,10 @@ try {
     $source = ((Control @('list')).sessions | Where-Object label -eq 'reference-ssh').id
     $null = Control @('wait-for-text','--pane',"$source",'--timeout','15','src/trace.rs')
     Run-Palette 'Open files here'
+    # The first directory listing replaces the folder menu as the drawer opens.
+    $null = Wait-Until 'the reference host listing in Files' {
+        (Find-Element $beforeLabel) -and (Find-Element 'source-only.txt' $button)
+    }
     Invoke-SftpFolderAction ('Set folder as comparison reference' + [char]0x2026) -Comparison
     $null = Wait-Until 'reference inventory captured' {
         (Get-NativeTextLabels) -like 'Captured folder reference*entries'
@@ -58,7 +62,31 @@ try {
     $target = (Control @('open','--profile','comparison-ssh','--activate')).pane
     Wait-Focus $target
     $null = Control @('wait-for-text','--pane',"$target",'--timeout','15','src/trace.rs')
-    Run-Palette 'Open files here'
+    $command = 'Compare SFTP folder with window reference' + [char]0x2026
+    $listingTrace = Join-Path (Split-Path -Parent $currentFolder) 'listing-trace'
+    [IO.File]::WriteAllText($listingTrace, '')
+    Run-Palette $command -Enter
+    $value = [System.Windows.Automation.ValuePattern]::Pattern
+    $field = Wait-Until 'review both SSH hosts and the pinned folder before scanning' {
+        $path = Find-Element 'Folder to compare'
+        if ($path -and $path.GetCurrentPattern($value).Current.Value -ceq '/shell directory' -and
+            ((Get-NativeTextLabels) -like "Window folder reference  $beforeLabel* /shell directory*Compare on  $afterLabel*")) {
+            $path
+        }
+    }
+    $field.GetCurrentPattern($value).SetValue('/shell directory/../')
+    $null = Wait-Until 'refuse ambiguous scan roots' {
+        !(Find-Element 'Compare folders' $button).Current.IsEnabled -and (Find-Element 'Use a folder path without . or .. components')
+    }
+    Click 'Cancel'
+    $null = Wait-Until 'cancel back to the second shell' { !(Find-Element 'Folder to compare') }
+    if ([IO.File]::ReadAllText($listingTrace) -cne '') {
+        throw 'Comparison draft listed a remote folder before confirmation'
+    }
+    Run-PaletteAfterDialog $command
+    Click 'Compare folders'
+    Wait-FolderReport
+    Click 'Close folder comparison'
     Window-FolderAction $compare
     Wait-FolderReport
 
@@ -73,6 +101,22 @@ try {
                 ($labels -like "Live reference  $beforeLabel* /shell directory/config.txt") -and
                 ($labels -like "Current remote file  $afterLabel* /shell directory/config.txt")
         }
+    }
+    $dot = [char]0xb7
+    $filter = Wait-Until 'change filter in the folder text comparison' { Find-Element 'Filter changed lines' }
+    $filter.SetFocus()
+    $null = Wait-Until 'the change filter owns Enter' { $filter.Current.HasKeyboardFocus }
+    $null = Press-FocusedKey 13
+    $null = Wait-Until 'folder text context starts on the reference' {
+        Find-Element "1 of 2 $dot Removed line 1"
+    }
+    Click 'Next change'
+    $null = Wait-Until 'folder text context selects the second host without another read' {
+        $item = Find-Element 'Text differences'
+        if (!$item -or !(Find-Element "2 of 2 $dot Added line 1")) { return }
+        $diff = $item.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+        $diff.Contains('current from second host') -and !$diff.Contains('live reference after capture') -and
+            !(Find-Element 'Next change' $button).Current.IsEnabled
     }
     Click 'Back to comparison'
     Click 'Compare contents of config.txt'

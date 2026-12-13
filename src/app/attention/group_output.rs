@@ -110,11 +110,9 @@ impl TerminalApp {
                             .content("Back to inbox"),
                         Button::new()
                             .is_enabled(self.group_run_retained(tab, submission))
-                            .on_click(
-                                ctx.callback(move |_| {
-                                    Message::Attention(Action::VisitGroup(target))
-                                }),
-                            )
+                            .on_click(ctx.callback(move |_| {
+                                Message::Attention(Action::VisitGroup(target, None))
+                            }))
                             .content("Open run results"),
                     )),
                 ScrollViewer::new().grid_row(3).content(body),

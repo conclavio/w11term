@@ -22,7 +22,10 @@ pub enum Action {
 pub enum Outcome {
     Saved(anyhow::Result<Verified>),
     Verified(Verified),
-    RawVerified(PathBuf),
+    RawVerified {
+        report: Arc<CpuProfileCaptureReport>,
+        path: PathBuf,
+    },
 }
 
 #[derive(Clone)]
@@ -99,7 +102,7 @@ impl Task {
             )?)),
             Self::VerifyRaw(report) => {
                 report.verify_raw_recording(&path)?;
-                Ok(Outcome::RawVerified(path))
+                Ok(Outcome::RawVerified { report, path })
             }
         }
     }
@@ -142,24 +145,18 @@ impl TerminalApp {
                     "Choosing where to save the CPU profile report…",
                 )
             }
-            Action::Verify => {
-                if matches!(&loaded.report, Some(Source::Verified(_))) {
-                    loaded.report = None;
-                }
-                (
-                    report_picker(false),
-                    Task::Verify(loaded.source()),
-                    "Choosing a CPU profile report to verify…",
-                )
-            }
+            Action::Verify => (
+                report_picker(false),
+                Task::Verify(loaded.source()),
+                "Choosing a CPU profile report to verify…",
+            ),
             Action::VerifyRaw => {
-                let Some(Source::Verified(verified)) = &mut loaded.report else {
+                let Some(Source::Verified(verified)) = &loaded.report else {
                     return;
                 };
                 if verified.report.raw_perf_data.is_none() {
                     return;
                 }
-                verified.raw_path = None;
                 (
                     file_picker::Purpose::VerifyRawPerfData(verified.path.clone()),
                     Task::VerifyRaw(verified.report.clone()),
@@ -211,10 +208,14 @@ pub(super) fn finish(panel: &mut Panel, result: Outcome) -> Option<(PathBuf, Pat
             loaded.report = Some(Source::Verified(verified));
             format!("Folded profile matches report · {bytes} bytes verified")
         }
-        Outcome::RawVerified(path) => {
-            if let Some(Source::Verified(verified)) = &mut loaded.report {
-                verified.raw_path = Some(path);
+        Outcome::RawVerified { report, path } => {
+            let Some(Source::Verified(verified)) = &mut loaded.report else {
+                return None;
+            };
+            if !Arc::ptr_eq(&verified.report, &report) {
+                return None;
             }
+            verified.raw_path = Some(path);
             "Raw perf recording matches report".into()
         }
     });

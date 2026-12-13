@@ -63,7 +63,7 @@ impl Presentation {
         view.prompt = old.prompt.clone();
         view.scrollback_clear_generation = old.scrollback_clear_generation;
         view.scrollback_clear_floor = old.scrollback_clear_floor;
-        view.search = search.snapshot_for_frame(&view);
+        view.search = search.snapshot_for_frame(&view, terminal);
         view
     }
     pub fn publish_scroll(&mut self, mut view: Snapshot) {
@@ -178,7 +178,7 @@ impl Presentation {
             snapshot.prompt = prompt.clone();
             snapshot.connection_generation = connection;
             if !synchronized || has_new_content {
-                snapshot.search = search.snapshot_for_frame(snapshot);
+                snapshot.search = search.snapshot_for_frame(snapshot, terminal);
             }
         }
         let view_changed =
@@ -362,6 +362,40 @@ mod tests {
         publish(&mut p, &terminal, 0);
         assert_eq!(p.frames.load().generation, reverse.generation + 1);
         assert_eq!(p.live.load().palette, normal.palette);
+    }
+
+    #[test]
+    fn tab_folder_wakes_only_on_changed_committed_reports_for_the_watched_pane() {
+        let (mut terminal, mut p) = fixture();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let inbox = crate::events::Inbox::new(move || tx.send(()).unwrap());
+        p.frames.watch_header(
+            &inbox,
+            1,
+            crate::terminal::HeaderWatch {
+                title: false,
+                directory: true,
+            },
+        );
+        publish(&mut p, &terminal, 0);
+        let mut write = |bytes: &[u8]| {
+            p.advance(&mut terminal, bytes, 0, "test", 0);
+            publish(&mut p, &terminal, 0);
+            let wake = rx.try_recv().is_ok();
+            inbox.acknowledge_wake();
+            wake
+        };
+        assert!(!write(b"\x1b]2;other title\x07output"));
+        assert!(!write(b"\x1b[?2026h\x1b]7;file:///pending\x07"));
+        assert!(write(b"\x1b]7;file:///final\x07\x1b[?2026l"));
+        assert!(!write(b"more output\x1b]7;file:///final\x07"));
+        assert!(!write(b"plain output"));
+        assert!(write(b"\x1b]7;file:///next\x07"));
+        assert!(write(b"\x1bc"));
+        p.frames.watch_header(&inbox, 1, Default::default());
+        p.advance(&mut terminal, b"\x1b]7;file:///sibling\x07", 0, "test", 0);
+        publish(&mut p, &terminal, 0);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

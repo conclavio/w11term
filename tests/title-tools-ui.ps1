@@ -92,6 +92,16 @@ function Wait-FilesToggle([string]$Expected) {
     }
 }
 
+function Wait-CaptionGap([string]$LastTool = 'Attention inbox, 0 unread') {
+    $null = Wait-Until 'a small clear gap between the toolbar and the system buttons' {
+        $last = Find-Element $LastTool $button -Visible
+        $minimize = Find-Element 'Minimize' $button -Visible
+        if (!$last -or !$minimize) { return }
+        $gap = ($minimize.Current.BoundingRectangle.Left - $last.Current.BoundingRectangle.Right) / $scale
+        $gap -ge 8 -and $gap -le 24
+    }
+}
+
 function Wait-CompactTitle([string]$Description) {
     $null = Wait-Until $Description {
         (Find-Element 'New tab' $button -Visible) -and
@@ -102,11 +112,123 @@ function Wait-CompactTitle([string]$Description) {
     }
 }
 
+function Check-TabCaption([int]$Pane, [string]$Title, [string]$Ending) {
+    $session = (Control @('list')).sessions | Where-Object id -eq $Pane
+    $target = @('rename-tab','--window',"$($session.window_id)",'--tab',"$($session.tab_id)")
+    $null = Control ($target + @('--name',$Title))
+    $null = Wait-Until "full accessible tab name '$Title' with visible ending '$Ending'" {
+        $label = Get-VisibleCaption $Title
+        if (!$label) { return }
+        if ($Ending) {
+            $label.StartsWith('a') -and $label.Contains([char]0x2026) -and $label.EndsWith($Ending)
+        } else {
+            $label -ceq $Title
+        }
+    }
+    $saved = (Control @('list-tabs','--window',"$($session.window_id)")).tabs | Where-Object tab_id -eq $session.tab_id
+    if ($saved.title -cne $Title) { throw 'Fitting the visible header modified the underlying tab title' }
+    if ($Pane -eq $remote) {
+        $null = Wait-Until 'accessible help keeps the real profile and SSH destination under a custom name' {
+            (Find-Element $Title $tab -Visible).Current.HelpText -ceq "palette-ssh $([char]0xb7) $endpoint"
+        }
+    }
+    $null = Control ($target + @('--reset'))
+    if ($Pane -eq $remote) {
+        $null = Wait-Until 'resetting the caption removes the repeated profile from accessible help' {
+            (Find-Element 'palette-ssh' $tab -Visible).Current.HelpText -ceq $endpoint
+        }
+    }
+}
+
+function Check-SimilarCaptions {
+    $sessions = (Control @('list')).sessions
+    $first = 'root@prod-db-01.conclav.dev'
+    $second = 'root@prod-db-02.conclav.dev'
+    $target = @('rename-tab','--window',"$($sessions[0].window_id)",'--tab')
+    $one = $target + @("$($sessions[0].tab_id)")
+    $two = $target + @("$($sessions[1].tab_id)")
+    $null = Control ($one + @('--name',$first))
+    $null = Wait-Until 'a single long host shows the domain ending' { (Get-VisibleCaption $first) -like '*.dev' }
+    $null = Control ($two + @('--name',$second))
+    $null = Wait-Until 'both similar hostnames show the distinct server number' {
+        (Get-VisibleCaption $first) -like '*01*' -and (Get-VisibleCaption $second) -like '*02*'
+    }
+    $null = Control ($two + @('--reset'))
+    $null = Wait-Until 'the first title returns to its regular form after the other is renamed' {
+        (Get-VisibleCaption $first) -like '*.dev'
+    }
+    $null = Control ($one + @('--reset'))
+}
+
+function Check-TabNumbers {
+    $sessions = (Control @('list')).sessions
+    $target = @('rename-tab','--window',"$($sessions[0].window_id)",'--tab')
+    $one = $target + @("$(($sessions | Where-Object id -eq $remote).tab_id)")
+    $two = $target + @("$(($sessions | Where-Object id -eq $local).tab_id)")
+    $null = Control ($one + @('--name','Twin'))
+    $null = Control ($two + @('--name','Twin'))
+    $byTab = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $tab)
+    $dot = [char]0xb7
+    $null = Wait-Until 'matching headers show their positions with unchanged accessible names' {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $twins = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $byTab) |
+            Where-Object { $_.Current.Name -ceq 'Twin' } | Sort-Object { $_.Current.BoundingRectangle.Left })
+        $twins.Count -eq 2 -and
+            (Get-VisibleCaption 'Twin' $twins[0]) -ceq "1 $dot Twin" -and
+            (Get-VisibleCaption 'Twin' $twins[1]) -ceq "2 $dot Twin" -and
+            $twins[0].Current.HelpText.EndsWith('Tab 1') -and $twins[1].Current.HelpText.EndsWith('Tab 2') -and
+            (Get-VisibleCaption 'Settings') -ceq 'Settings'
+    }
+    $tabs = (Control @('list-tabs','--window',"$($sessions[0].window_id)")).tabs
+    if (@($tabs | Where-Object title -ceq 'Twin').Count -ne 2) { throw 'Strip numbers changed the underlying titles' }
+    Select-NativeComboItem 'Tab numbers' 'Never' -Close
+    $null = Wait-Until 'numbering turns off for matching titles' { (Get-VisibleCaption 'Twin') -ceq 'Twin' }
+    Select-NativeComboItem 'Tab numbers' 'Always' -Close
+    $null = Wait-Until 'all positions are shown and persisted' {
+        if ((Get-VisibleCaption 'Settings') -cne "3 $dot Settings") { return }
+        (Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json).interaction.tabNumbers -ceq 'always'
+    }
+    Select-NativeComboItem 'Tab numbers' 'Matching titles only' -Close
+    $null = Wait-Until 'only the twins are numbered again' {
+        (Get-VisibleCaption 'Twin') -like "* $dot Twin" -and (Get-VisibleCaption 'Settings') -ceq 'Settings'
+    }
+    $null = Control ($two + @('--reset'))
+    $null = Wait-Until 'a unique title loses its number' { (Get-VisibleCaption 'Twin') -ceq 'Twin' }
+    $null = Control ($one + @('--reset'))
+}
+
+function Set-TabWidth([string]$Name, [int]$Min, [int]$Max) {
+    Select-NativeComboItem 'Tab width' $Name -Close
+    Wait-TabWidth $Name $Min $Max
+}
+
+function Wait-TabWidth([string]$Name, [int]$Min, [int]$Max) {
+    try {
+        $null = Wait-Until "$Name tab width applies and persists" {
+            $sshTab = Find-Element 'palette-ssh' $tab -Visible
+            if (!$sshTab) { return }
+            $width = $sshTab.Current.BoundingRectangle.Width / $scale
+            if ($width -lt $Min -or $width -gt $Max) { return }
+            $settings = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
+            $settings.interaction.tabWidth -ceq $Name.ToLowerInvariant() -and
+                $settings.shortcuts.command_palette -ceq 'F7'
+        }
+    } catch {
+        $settings = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
+        $sshTab = Find-Element 'palette-ssh' $tab
+        throw "$_, saved $($settings.interaction.tabWidth), shortcut $($settings.shortcuts.command_palette), scale $scale, SSH bounds $($sshTab.Current.BoundingRectangle)"
+    }
+    Wait-CaptionGap
+}
+
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', 'palette-ssh', '--cols', '110', '--rows', '28') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
     $null = Wait-Until 'control manifest' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
     $remote = ((Control @('list')).sessions | Where-Object label -eq 'palette-ssh').id
+    $profile = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'palette-ssh'
+    $endpoint = "$($profile.user)@$($profile.host):$($profile.port)"
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','ready')
     $newTab = Wait-Until 'visible New tab toolbar button' { Find-Element 'New tab' $button -Visible }
     $ink = Get-TitleInk $newTab
@@ -136,6 +258,7 @@ try {
     $bounds = $root.Current.BoundingRectangle
     $resize = $root.GetCurrentPattern([System.Windows.Automation.TransformPattern]::Pattern)
     $scale = [FixtureMessages]::GetDpiForWindow($window) / 96.0
+    Wait-CaptionGap
     $compactWidth = [Math]::Round(680 * $scale)
     $wideSsh = Control @('inspect','--pane',"$remote")
     $resize.Resize($compactWidth, $bounds.Height)
@@ -155,6 +278,12 @@ try {
         $item = Title-Files
         $item -and !$item.Current.IsEnabled -and $item.GetCurrentPattern($toggle).Current.ToggleState -eq 'Off'
     }
+    Check-TabCaption $remote 'admin@west.conclav.dev' '.dev'
+    Check-TabCaption $local 'admin@west.conclav.io' '.io'
+    Check-TabCaption $remote 'admin@west.conclav.io:6792' ':6792'
+    Check-TabCaption $local 'dev' ''
+    Check-SimilarCaptions
+    Wait-Focus $local
     Click 'Pane layout'
     Click 'Split right    Ctrl+Alt+Shift+Right' $menu
     $split = Wait-Until 'second PowerShell pane from the layout menu' {
@@ -162,6 +291,10 @@ try {
     }
     Wait-Focus $split
     $null = Control @('wait-for-text','--pane',"$split",'--timeout','15','PS ')
+    $null = Wait-Until 'split tab help identifies the focused pane before its neighbor' {
+        $help = (Find-Element 'Palette PowerShell' $tab -Visible).Current.HelpText
+        $help -and $help.StartsWith("Focused pane $split ") -and $help.Contains("`nPane $local ")
+    }
 
     $zoom = 'Zoom pane    Ctrl+Alt+Shift+Z'
     Invoke-NativeMenuAction 'Pane layout' $zoom
@@ -198,6 +331,7 @@ try {
 
     $resize.Resize($compactWidth, $bounds.Height)
     Wait-CompactTitle 'Terminal tools and Attention remain visible in the compact title bar'
+    Wait-CaptionGap
     $localFiles = Get-NativeMenuAction 'Terminal tools' 'Show SFTP files' -AllowDisabled
     if ($localFiles.Current.IsEnabled) { throw 'The compact menu offered SFTP for PowerShell' }
     Click 'Find in scrollback    Ctrl+Shift+F' $menu
@@ -243,11 +377,104 @@ try {
     $null = Wait-Until 'a wider title bar restores the individual tools' {
         (Find-Element 'Pane layout' $button -Visible) -and !(Find-Element 'Terminal tools' $button -Visible)
     }
+    $titleLabel = 'Tab width and title bar'
+    $titleCommand = $titleLabel + [char]0x2026
+    $widthPrefix = 'Tab width ' + [char]0xb7 + ' '
+    Run-Palette $titleCommand -Enter
+    $picker = Wait-PickerEditor $titleLabel 'choose a tab width while using SSH'
+    $null = Wait-Until 'the current width is identified' {
+        Find-Element ($widthPrefix + 'Standard    Current') $button
+    }
+    $picker.GetCurrentPattern($value).SetValue('wdth wide')
+    $null = Wait-Until 'Wide appears for the abbreviated width query' {
+        (Find-Element ($widthPrefix + 'Wide') $button) -and !(Find-Element ($widthPrefix + 'Standard    Current') $button)
+    }
+    Press-Key 13
+    $null = Wait-Until 'applying Wide closes the picker' { !(Find-Element $titleLabel $edit) }
+    Wait-Focus $remote
+    # The two terminal tabs share the strip padding until Settings adds a third.
+    Wait-TabWidth 'Wide' 190 206
+    Run-Palette $titleCommand
+    $picker = Wait-PickerEditor $titleLabel 'review the saved width'
+    $null = Wait-Until 'the selected width changed to Wide' {
+        Find-Element ($widthPrefix + 'Wide    Current') $button
+    }
+    $picker.GetCurrentPattern($value).SetValue('compact !tools')
+    $null = Wait-Until 'the Compact width appears' { Find-Element ($widthPrefix + 'Compact') $button }
+    Press-Key 27
+    $null = Wait-Until 'Escape closes the picker' { !(Find-Element $titleLabel $edit) }
+    Wait-Focus $remote
+    Wait-TabWidth 'Wide' 190 206
+    Run-Palette $titleCommand -Enter
+    $picker = Wait-PickerEditor $titleLabel 'choose adaptive tabs'
+    $picker.GetCurrentPattern($value).SetValue('width adaptive')
+    $null = Wait-Until 'Adaptive is a tab width choice' { Find-Element ($widthPrefix + 'Adaptive') $button }
+    Press-Key 13
+    $null = Wait-Until 'applying Adaptive closes the picker' { !(Find-Element $titleLabel $edit) }
+    Wait-Focus $remote
+    Wait-TabWidth 'Adaptive' 190 206
+    $null = Control @('record','--pane',"$remote",(Join-Path $State 'adaptive.vt'))
+    Wait-TabWidth 'Adaptive' 138 155
+    $null = Control @('record','--pane',"$remote",'--stop')
+    Wait-TabWidth 'Adaptive' 190 206
     Click 'Tab menu'
     Click 'Settings' $menu
     $null = Wait-Until 'Settings opened from More' {
         (Find-Element 'Settings' $tab) -and (Find-Element 'Profiles')
     }
+    $null = Wait-Until 'wide SSH tab label alongside PowerShell and Settings' {
+        $sshTab = Find-Element 'palette-ssh' $tab -Visible
+        $sshTab -and $sshTab.Current.BoundingRectangle.Width -ge 138 * $scale
+    }
+    Wait-CaptionGap
+    $resize.Resize([Math]::Max($bounds.Width, 1100 * $scale), $bounds.Height)
+    $search = Wait-Until 'Settings search' { Find-Element 'Search settings' $edit -Visible }
+    $search.GetCurrentPattern($value).SetValue('tab width')
+    Set-TabWidth 'Compact' 104 119
+    Set-TabWidth 'Wide' 182 201
+    Set-TabWidth 'Adaptive' 182 201
+    $resize.Resize([Math]::Round(960 * $scale), $bounds.Height)
+    Wait-TabWidth 'Adaptive' 151 177
+    $null = Wait-Until 'adaptive tabs keep the full toolbar at an intermediate width' {
+        (Find-Element 'Pane layout' $button -Visible) -and !(Find-Element 'Terminal tools' $button -Visible)
+    }
+    $sessions = (Control @('list')).sessions
+    $renameTab = @('rename-tab','--window',"$($sessions[0].window_id)",'--tab')
+    $firstTab = $renameTab + @("$(($sessions | Where-Object id -eq $remote).tab_id)")
+    $secondTab = $renameTab + @("$(($sessions | Where-Object id -eq $local).tab_id)")
+    $null = Control ($firstTab + @('--name','conclav.io'))
+    $null = Control ($secondTab + @('--name','conclav.dev'))
+    $null = Wait-Until 'both domain endings are visible at the same time' {
+        (Get-VisibleCaption 'conclav.io') -ceq 'conclav.io' -and (Get-VisibleCaption 'conclav.dev') -ceq 'conclav.dev'
+    }
+    $null = Control ($firstTab + @('--reset'))
+    $null = Control ($secondTab + @('--reset'))
+    $resize.Resize([Math]::Max($bounds.Width, 1100 * $scale), $bounds.Height)
+    Wait-TabWidth 'Adaptive' 182 201
+    Set-TabWidth 'Standard' 138 152
+    $search = Wait-Until 'Settings search after tab width' { Find-Element 'Search settings' $edit -Visible }
+    $search.GetCurrentPattern($value).SetValue('tab numbers')
+    $null = Wait-Until 'number preference in filtered settings' { Find-Element 'Tab numbers' ([System.Windows.Automation.ControlType]::ComboBox) }
+    Check-TabNumbers
+    $search = Wait-Until 'Settings search after tab numbering' { Find-Element 'Search settings' $edit -Visible }
+    $search.GetCurrentPattern($value).SetValue('toolbar')
+    Select-NativeComboItem 'Title bar tools' 'Compact (tools menu and inbox)' -Close
+    Wait-CompactTitle 'compact preference groups tools even in a wide window'
+    Wait-CaptionGap
+    Select-NativeComboItem 'Title bar tools' 'Minimal (New tab and More only)' -Close
+    $null = Wait-Until 'minimal preference keeps New tab and More and preserves tab settings' {
+        $settings = Get-Content -Raw -LiteralPath $env:W11TERM_SETTINGS_PATH | ConvertFrom-Json
+        $settings.interaction.toolbarMode -ceq 'minimal' -and $settings.interaction.tabWidth -ceq 'standard' -and
+            $settings.interaction.tabNumbers -ceq 'duplicates' -and
+            $settings.shortcuts.command_palette -ceq 'F7' -and
+            (Find-Element 'New tab' $button -Visible) -and (Find-Element 'Tab menu' $button -Visible) -and
+            !(Find-Element 'Terminal tools' $button -Visible) -and !(Find-Element 'Pane layout' $button -Visible) -and
+            !(Find-Element 'Attention inbox, 0 unread' $button -Visible)
+    }
+    Wait-CaptionGap 'Tab menu'
+    Select-NativeComboItem 'Title bar tools' 'Automatic' -Close
+    $null = Wait-Until 'automatic preference restores individual tools' { Find-Element 'Pane layout' $button -Visible }
+    Wait-CaptionGap
 } catch {
     $observed = if ($window) { [System.Windows.Automation.AutomationElement]::FromHandle($window) }
     $geometry = if ($observed) { $observed.Current.BoundingRectangle }

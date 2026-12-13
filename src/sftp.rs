@@ -1,4 +1,5 @@
 //! SFTP v3 on a sibling channel of the pane's authenticated SSH connection.
+use crate::ssh::SessionOpener;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use russh_sftp::{
@@ -27,14 +28,17 @@ use tokio::{
 
 mod atomic_upload;
 mod comparison_archive;
-pub use comparison_archive::ComparisonArchive;
+pub use comparison_archive::{
+    ComparisonArchive, PaneTextSide, TextDifference, comparison_lines, first_text_difference,
+};
 pub mod deployment_evidence;
 mod deployment_settings;
 pub use deployment_settings::bundle as deployment_settings_bundle;
 pub use deployment_settings::{
-    DeploymentCheckSettings, DeploymentSettingsSourceIssue, DeploymentSettingsVerification,
-    valid_deployment_timeout,
+    DeploymentCheckInputs, DeploymentCheckSettings, DeploymentInput, DeploymentSettingsSourceIssue,
+    DeploymentSettingsVerification, valid_deployment_timeout,
 };
+pub use folder_check::open_policy_input;
 mod directory;
 mod dotfiles;
 mod utilities;
@@ -54,11 +58,14 @@ pub use utilities::{
     fetch_tool_bundle_cancellable, prepare_builtin_tool_bundle,
 };
 mod group_download;
+pub mod group_file_report;
 pub use group_download::{GroupDownloadFolder, group_download_name, group_download_paths};
 mod group_upload;
 pub use group_upload::{GroupUploadFile, GroupUploadSet, validate_group_upload_path};
 mod drop_source;
 mod editor;
+#[doc(hidden)]
+pub mod editor_deletion;
 pub use editor::{export_editor_copy, export_editor_file, export_editor_text};
 mod file_tail;
 mod log_snapshot;
@@ -67,6 +74,8 @@ pub use log_snapshot::{LogChange, LogOutput, LogReport, LogVersion};
 mod find;
 pub mod folder_check;
 mod folder_comparison;
+pub(crate) use folder_comparison::compare as compare_folder_inventories;
+pub use folder_comparison::open_folder_reference_input;
 pub use folder_comparison::scope::FolderComparisonScope;
 pub use folder_comparison::{
     ComparedFolderText, ComparedRemoteContent, FILE_VERIFICATION_LIMIT, FolderChange,
@@ -74,9 +83,6 @@ pub use folder_comparison::{
     FolderInventory, FolderMatchedFile, FolderOrigin, FolderReferenceSource, FolderReportEndpoint,
     VerifiedFolderFile, capture_local_folder, open_folder_reference, valid_comparison_file_path,
     valid_folder_comparison_root, write_folder_comparison_report, write_folder_reference,
-};
-pub(crate) use folder_comparison::{
-    compare as compare_folder_inventories, open_folder_reference_with_digest,
 };
 mod image_preview;
 pub(crate) use find::MAX_PATH_BYTES as MAX_SEARCH_PATH_BYTES;
@@ -140,7 +146,7 @@ pub(crate) fn digest_hex(digest: Sha256) -> String {
 }
 
 pub(crate) async fn stage_diagnostic_download(
-    session: &russh::client::Handle<crate::ssh::Handler>,
+    opener: &SessionOpener,
     remote: &str,
     parent: &Path,
     length: u64,
@@ -154,7 +160,7 @@ pub(crate) async fn stage_diagnostic_download(
     })
     .await??;
     let mut file = tokio::fs::File::from_std(file);
-    let engine = Engine::connect(session).await?;
+    let engine = Engine::connect(opener).await?;
     let handle = engine
         .raw
         .open(remote, OpenFlags::READ, FileAttributes::empty())
@@ -876,7 +882,7 @@ enum JobStage {
     Ordinary,
     ResumableDownload,
     DirectoryDownload {
-        staging: Option<tempfile::TempDir>,
+        staging: Option<directory::StagedDirectory>,
         deadline: Instant,
     },
     DirectoryUpload(upload_directory::UploadState),
@@ -903,7 +909,7 @@ enum JobStage {
 }
 
 impl JobStage {
-    fn take_directory(&mut self) -> Option<tempfile::TempDir> {
+    fn take_directory(&mut self) -> Option<directory::StagedDirectory> {
         match self {
             Self::DirectoryDownload { staging, .. } => staging.take(),
             _ => None,
@@ -974,7 +980,7 @@ impl Drop for PendingReply {
 }
 
 pub(crate) async fn run(
-    session: Arc<russh::client::Handle<crate::ssh::Handler>>,
+    opener: SessionOpener,
     generation: u64,
     approved_tool_path: Option<crate::options::ToolSync>,
     mut jobs: mpsc::Receiver<Job>,
@@ -1286,13 +1292,21 @@ pub(crate) async fn run(
         // cancellation handle stops it, without resetting other CLI handles.
         let result = match tokio::time::timeout_at(deadline, async {
             if engine.is_none() {
-                engine = Some(Engine::connect(&session).await?);
+                // Bound SFTP setup independently of the bulk read deadline.
+                engine = Some(
+                    tokio::time::timeout(
+                        Duration::from_secs(DEFAULT_TIMEOUT),
+                        Engine::connect(&opener),
+                    )
+                    .await
+                    .context("SFTP setup timed out")??,
+                );
             }
             engine
                 .as_mut()
                 .unwrap()
                 .execute(
-                    &session,
+                    &opener,
                     approved_tool_path.as_ref(),
                     operation,
                     progress.as_ref(),
@@ -1401,24 +1415,10 @@ struct Engine {
     write_size: usize,
     dotfiles_review_scope: u128,
 }
-// Bare russh Channels do not close on drop. Guard negotiation too, so rejection
-// or cancellation cannot leave unused session channels on a long-lived SSH link.
-struct PendingChannel(Option<russh::Channel<russh::client::Msg>>);
-impl Drop for PendingChannel {
-    fn drop(&mut self) {
-        if let Some(channel) = self.0.take() {
-            drop(channel.into_stream());
-        }
-    }
-}
 impl Engine {
-    async fn connect(session: &russh::client::Handle<crate::ssh::Handler>) -> Result<Self> {
-        let channel = session
-            .channel_open_session()
-            .await
-            .context("opening SFTP channel")?;
-        let mut pending = PendingChannel(Some(channel));
-        let channel = pending.0.as_mut().unwrap();
+    async fn connect(opener: &SessionOpener) -> Result<Self> {
+        let mut session = opener.open().await.context("opening SFTP channel")?;
+        let channel = session.channel();
         channel.request_subsystem(true, "sftp").await?;
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -1433,7 +1433,7 @@ impl Engine {
         })
         .await
         .context("SFTP subsystem request timed out")??;
-        let mut raw = RawSftpSession::new(pending.0.take().unwrap().into_stream());
+        let mut raw = RawSftpSession::new(session.into_stream());
         let version = raw.init().await.context("initializing SFTP")?;
         ensure!(
             version.version == 3,
@@ -1740,7 +1740,7 @@ impl Engine {
 
     async fn execute(
         &mut self,
-        session: &russh::client::Handle<crate::ssh::Handler>,
+        opener: &SessionOpener,
         approved_tool_path: Option<&crate::options::ToolSync>,
         op: Operation,
         job_progress: Option<&JobProgress>,
@@ -1782,24 +1782,24 @@ impl Engine {
             ReviewToolPath { review } => {
                 let settings = approved_tool_path
                     .context("The verified SSH connection has no matching tool PATH approval")?;
-                self.review_tool_path(session, settings, review.as_deref(), stage)
+                self.review_tool_path(opener, settings, review.as_deref(), stage)
                     .await?
             }
             ReviewInstalledToolPath { installed, review } => {
-                self.review_installed_tool_path(session, installed, review.as_deref(), stage)
+                self.review_installed_tool_path(opener, installed, review.as_deref(), stage)
                     .await?
             }
-            PreviewToolBundle { bundle } => self.preview_utility_bundle(session, bundle).await?,
+            PreviewToolBundle { bundle } => self.preview_utility_bundle(opener, bundle).await?,
             ApplyToolBundle { bundle, review } => {
-                self.apply_utility_bundle(session, bundle, &review, stage)
+                self.apply_utility_bundle(opener, bundle, &review, stage)
                     .await?
             }
             AddToToolBundle { bundle, review } => {
-                self.add_to_utility_bundle(session, bundle, review.as_deref(), stage)
+                self.add_to_utility_bundle(opener, bundle, review.as_deref(), stage)
                     .await?
             }
             RemoveFromToolBundle { name, tool, review } => {
-                self.remove_from_utility_bundle(session, &name, &tool, review.as_deref(), stage)
+                self.remove_from_utility_bundle(opener, &name, &tool, review.as_deref(), stage)
                     .await?
             }
             RollbackToolBundle {
@@ -1807,7 +1807,7 @@ impl Engine {
                 bundle_sha256,
                 review,
             } => {
-                self.rollback_utility_bundle(session, name, bundle_sha256, review.as_deref(), stage)
+                self.rollback_utility_bundle(opener, name, bundle_sha256, review.as_deref(), stage)
                     .await?
             }
             PruneToolBundleRelease {
@@ -1816,7 +1816,7 @@ impl Engine {
                 review,
             } => {
                 self.prune_tool_bundle_release(
-                    session,
+                    opener,
                     &name,
                     &bundle_sha256,
                     review.as_deref(),
@@ -1830,7 +1830,7 @@ impl Engine {
                 review,
             } => {
                 self.set_utility_updates_paused(
-                    session,
+                    opener,
                     &name,
                     &bundle_sha256,
                     false,
@@ -1845,7 +1845,7 @@ impl Engine {
                 review,
             } => {
                 self.set_utility_updates_paused(
-                    session,
+                    opener,
                     &name,
                     &bundle_sha256,
                     true,
@@ -2615,20 +2615,11 @@ impl Engine {
             0
         };
         let mut digest = checks.sha256.as_ref().map(|_| Sha256::new());
-        if let Some(hash) = digest.as_mut().filter(|_| resumed_from != 0) {
-            if let Some(max) = checks.max_bytes {
-                ensure!(
-                    resumed_from <= max,
-                    "download exceeds --max-bytes limit ({max} bytes)"
-                );
-            }
-            let mut prefix = (&mut file).take(resumed_from);
-            let mut buffer = vec![0; CHUNK];
-            while !cancelled() && prefix.limit() != 0 {
-                let len = prefix.read(&mut buffer).await?;
-                ensure!(len > 0, "Partial download ended before its reported size");
-                hash.update(&buffer[..len]);
-            }
+        if let Some(max) = checks.max_bytes {
+            ensure!(
+                resumed_from <= max,
+                "download exceeds --max-bytes limit ({max} bytes)"
+            );
         }
         if cancelled() {
             drop(file.into_std().await);
@@ -2641,7 +2632,9 @@ impl Engine {
             .handle;
         let copied = async {
             // Some servers omit size or disallow FSTAT on readable files.
-            let attrs = if (progress.is_some() || checks.preserve_mtime) && !cancelled() {
+            let attrs = if (resumed_from != 0 || progress.is_some() || checks.preserve_mtime)
+                && !cancelled()
+            {
                 match self.raw.fstat(&h).await {
                     Ok(reply) => reply.attrs,
                     Err(error) if transport_error(&error) => return Err(error.into()),
@@ -2651,6 +2644,28 @@ impl Engine {
                 FileAttributes::empty()
             };
             let total = attrs.size;
+            // Check the opened source before reading any local checkpoint bytes.
+            if !cancelled()
+                && let (DownloadStaging::Resumable(partial), Some(total)) = (&staging, total)
+                && resumed_from > total
+            {
+                bail!(
+                    "Partial download is longer than the opened remote file ({resumed_from} versus {total} bytes). Move or remove the retained checkpoint at {} before retrying.",
+                    partial.path.display()
+                );
+            }
+            if let Some(hash) = digest.as_mut().filter(|_| resumed_from != 0) {
+                let mut prefix = (&mut file).take(resumed_from);
+                let mut buffer = vec![0; CHUNK];
+                while !cancelled() && prefix.limit() != 0 {
+                    let len = prefix.read(&mut buffer).await?;
+                    ensure!(len > 0, "Partial download ended before its reported size");
+                    hash.update(&buffer[..len]);
+                }
+            }
+            if cancelled() {
+                return Ok((resumed_from, None));
+            }
             report(progress, resumed_from, total);
             let transferred = self
                 .read_contents(

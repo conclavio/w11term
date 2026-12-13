@@ -17,6 +17,12 @@ pub use live_command_output::{
 };
 use multicell_reflow::{multicell_regions, reflow_multicell_rows, ReflowPoint};
 
+#[derive(Clone, Copy)]
+pub(crate) enum CommandText {
+    Input,
+    Output,
+}
+
 /// Horizontal scale of a DEC line rendition relative to the terminal grid.
 pub fn line_width_scale(line: &Line) -> usize {
     if line.is_double_width() || line.is_double_height_top() || line.is_double_height_bottom() {
@@ -72,13 +78,15 @@ pub struct Screen {
     command_output_revision: u64,
     /// Insertion rectangles are valid until a row is moved, reflowed or discarded.
     pub(crate) placement_row_revision: u64,
+    /// Invalidates cached Kitty tile lookups when cells or row coordinates can change.
+    pub(crate) kitty_grid_revision: u64,
     /// Identifies an explicit history erasure, which preserves surviving row coordinates.
     history_clear_count: u64,
     /// Start of the primary shell's current OSC 133 C/D output range.
     pub(crate) command_start: Option<(StableRowIndex, usize)>,
     // One anchor per retained completed command whose output can be located.
     command_outputs: Vec<CommandOutput>,
-    scrollback_bookmarks: Vec<(StableRowIndex, usize)>,
+    scrollback_bookmarks: Vec<ScrollbackBookmark>,
 
     /// config so we can access Maximum number of lines of scrollback
     config: Arc<dyn TerminalConfiguration>,
@@ -109,11 +117,31 @@ struct CommandOutput {
     end: Option<CommandPosition>,
 }
 
+#[derive(Debug, Clone)]
+struct ScrollbackBookmark {
+    row: StableRowIndex,
+    col: usize,
+    id: u64,
+    label: Option<String>,
+}
+
+impl ScrollbackBookmark {
+    fn remap(&mut self, row: StableRowIndex, col: usize) -> Self {
+        Self {
+            row,
+            col,
+            id: self.id,
+            label: self.label.take(),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ReflowAnchor {
     Start(usize),
     End(usize),
-    Bookmark,
+    Bookmark(usize),
+    Viewport,
     Cursor,
 }
 
@@ -148,6 +176,7 @@ impl Screen {
             row_epoch: Self::next_row_epoch(),
             command_output_revision: 0,
             placement_row_revision: 0,
+            kitty_grid_revision: 0,
             history_clear_count: 0,
             command_start: None,
             command_outputs: Vec::new(),
@@ -180,10 +209,15 @@ impl Screen {
     pub(crate) fn invalidate_visible_rows(&mut self) {
         self.row_epoch = Self::next_row_epoch();
         self.placement_rows_changed();
+        self.kitty_grid_changed();
     }
 
     pub(crate) fn placement_rows_changed(&mut self) {
         self.placement_row_revision = self.placement_row_revision.wrapping_add(1);
+    }
+
+    pub(crate) fn kitty_grid_changed(&mut self) {
+        self.kitty_grid_revision = self.kitty_grid_revision.wrapping_add(1);
     }
 
     pub fn row_epoch(&self) -> u64 {
@@ -259,7 +293,7 @@ impl Screen {
         let start = self.phys_to_stable_row_index(rows.start);
         let end = self.phys_to_stable_row_index(rows.end);
         self.scrollback_bookmarks
-            .retain(|&(row, _)| !(start..end).contains(&row));
+            .retain(|mark| !(start..end).contains(&mark.row));
         self.command_outputs.retain_mut(|command| {
             if command.start.0 < end && command.end.is_some_and(|p| (start, 0) < p) {
                 command.end = None;
@@ -272,7 +306,7 @@ impl Screen {
         let row = self.phys_to_stable_row_index(row);
         let max_col = self.physical_cols - 1;
         self.scrollback_bookmarks
-            .retain(|&(mark, col)| mark != row || !cols.contains(&col.min(max_col)));
+            .retain(|mark| mark.row != row || !cols.contains(&mark.col.min(max_col)));
         self.command_outputs.retain_mut(|command| {
             if cols.start < cols.end
                 && (row, cols.end) > command.start
@@ -297,13 +331,47 @@ impl Screen {
         let start = self.phys_to_stable_row_index(0);
         let end = self.phys_to_stable_row_index(self.lines.len());
         self.scrollback_bookmarks
-            .retain(|&(row, _)| (start..end).contains(&row));
+            .retain(|mark| (start..end).contains(&mark.row));
     }
 
     pub fn scrollback_bookmark_rows(&self) -> impl Iterator<Item = StableRowIndex> + '_ {
+        self.scrollback_bookmarks().map(|(row, _, _)| row)
+    }
+
+    pub fn scrollback_bookmarks(
+        &self,
+    ) -> impl Iterator<Item = (StableRowIndex, u64, Option<&str>)> + '_ {
         self.scrollback_bookmarks
             .iter()
-            .filter_map(move |&(row, _)| self.stable_row_to_phys(row).map(|_| row))
+            .filter(move |mark| self.stable_row_to_phys(mark.row).is_some())
+            .map(|mark| (mark.row, mark.id, mark.label.as_deref()))
+    }
+
+    pub fn set_scrollback_bookmark_label(&mut self, id: u64, label: Option<String>) -> bool {
+        self.retain_bookmark_rows();
+        let Some(mark) = self
+            .scrollback_bookmarks
+            .iter_mut()
+            .find(|mark| mark.id == id)
+        else {
+            return false;
+        };
+        mark.label = label;
+        true
+    }
+
+    /// Reflow can put several anchors on one row. Picker edits address only one.
+    pub fn remove_scrollback_bookmark(&mut self, id: u64) -> bool {
+        self.retain_bookmark_rows();
+        let Some(index) = self
+            .scrollback_bookmarks
+            .iter()
+            .position(|mark| mark.id == id)
+        else {
+            return false;
+        };
+        self.scrollback_bookmarks.remove(index);
+        true
     }
 
     pub fn toggle_scrollback_bookmark(&mut self, row: StableRowIndex, col: usize) -> bool {
@@ -314,15 +382,25 @@ impl Screen {
         self.retain_bookmark_rows();
         let first = self
             .scrollback_bookmarks
-            .partition_point(|&(mark, _)| mark < row);
+            .partition_point(|mark| mark.row < row);
         let last = self
             .scrollback_bookmarks
-            .partition_point(|&(mark, _)| mark <= row);
+            .partition_point(|mark| mark.row <= row);
         if first != last {
             self.scrollback_bookmarks.drain(first..last);
         } else {
-            self.scrollback_bookmarks
-                .insert(first, (row, col.min(self.physical_cols - 1)));
+            // A delayed picker action must not affect a new mark on the same row.
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT_BOOKMARK_ID: AtomicU64 = AtomicU64::new(1);
+            self.scrollback_bookmarks.insert(
+                first,
+                ScrollbackBookmark {
+                    row,
+                    col: col.min(self.physical_cols - 1),
+                    id: NEXT_BOOKMARK_ID.fetch_add(1, Ordering::Relaxed),
+                    label: None,
+                },
+            );
             if self.scrollback_bookmarks.len() > MAX_BOOKMARKS {
                 self.scrollback_bookmarks.remove(0);
             }
@@ -334,7 +412,7 @@ impl Screen {
         &mut self,
         end_row: VisibleRowIndex,
         end_col: usize,
-        max_bytes: usize,
+        kind: CommandText,
     ) -> Result<String, &'static str> {
         let (start_row, start_col) = self
             .command_start
@@ -349,6 +427,10 @@ impl Screen {
         }
         // Match the embedding's plain-text clipboard limit. Never silently
         // substitute a partial command or allocate an unbounded second history.
+        let max_bytes = match kind {
+            CommandText::Input => 4096,
+            CommandText::Output => 1024 * 1024,
+        };
         let mut output = String::new();
         for row in start..=end {
             let line = &self.lines[row];
@@ -365,6 +447,15 @@ impl Screen {
                 .skip_while(|c| c.cell_index() < first)
                 .take_while(|c| c.cell_index() < last)
             {
+                if cell.attrs().invisible() {
+                    // Replacing hidden input with blanks could create a
+                    // different command for a future Insert or Save action.
+                    if matches!(kind, CommandText::Input) {
+                        return Err("Command input includes concealed cells");
+                    }
+                    pending_spaces += cell.width();
+                    continue;
+                }
                 // Scrollback lines can be padded to the viewport width.
                 // Drop trailing padding only where a real newline follows.
                 if hard_break && cell.str() == " " {
@@ -383,6 +474,11 @@ impl Screen {
                     return Err("Command output exceeds the 1 MiB clipboard limit");
                 }
                 output.push_str("\r\n");
+            } else if pending_spaces != 0 {
+                if output.len() + pending_spaces > max_bytes {
+                    return Err("Command output exceeds the 1 MiB clipboard limit");
+                }
+                output.extend(std::iter::repeat_n(' ', pending_spaces));
             }
         }
         Ok(output)
@@ -403,6 +499,7 @@ impl Screen {
         cursor_x: usize,
         cursor_y: PhysRowIndex,
         seqno: SequenceNo,
+        viewport: &mut Option<StableRowIndex>,
     ) -> (usize, PhysRowIndex) {
         let mut rewrapped = VecDeque::new();
         let capacity = physical_rows + self.scrollback_size();
@@ -425,9 +522,22 @@ impl Screen {
                 }
             }
         }
-        for (row, col) in std::mem::take(&mut self.scrollback_bookmarks) {
-            if let Some(row) = self.stable_row_to_phys(row) {
-                outputs.push((row, ReflowAnchor::Bookmark, col));
+        if let Some(stable) = viewport.take() {
+            if let Some(phys) = self.stable_row_to_phys(stable) {
+                // A bookmark can point into a soft wrap. Keep that cell
+                // at the top even if its physical row splits again.
+                let col = self
+                    .scrollback_bookmarks
+                    .iter()
+                    .find(|mark| mark.row == stable)
+                    .map_or(0, |mark| mark.col);
+                outputs.push((phys, ReflowAnchor::Viewport, col));
+            }
+        }
+        let mut bookmarks = std::mem::take(&mut self.scrollback_bookmarks);
+        for (index, mark) in bookmarks.iter().enumerate() {
+            if let Some(row) = self.stable_row_to_phys(mark.row) {
+                outputs.push((row, ReflowAnchor::Bookmark(index), mark.col));
             }
         }
         outputs.sort_unstable_by_key(|&(row, _, _)| row);
@@ -480,9 +590,10 @@ impl Screen {
                     match anchor {
                         Some(ReflowAnchor::Start(index)) => remapped[index].0 = Some((stable, col)),
                         Some(ReflowAnchor::End(index)) => remapped[index].1 = Some((stable, col)),
-                        Some(ReflowAnchor::Bookmark) => {
-                            self.scrollback_bookmarks.push((stable, col))
-                        }
+                        Some(ReflowAnchor::Viewport) => *viewport = Some(stable),
+                        Some(ReflowAnchor::Bookmark(index)) => self
+                            .scrollback_bookmarks
+                            .push(bookmarks[index].remap(stable, col)),
                         Some(ReflowAnchor::Cursor) => {
                             adjusted_cursor = (col.min(physical_cols - 1), row)
                         }
@@ -602,9 +713,10 @@ impl Screen {
                                 remapped[index].0 = Some((row, col))
                             }
                             Some(ReflowAnchor::End(index)) => remapped[index].1 = Some((row, col)),
-                            Some(ReflowAnchor::Bookmark) => {
-                                self.scrollback_bookmarks.push((row, col))
-                            }
+                            Some(ReflowAnchor::Viewport) => *viewport = Some(row),
+                            Some(ReflowAnchor::Bookmark(index)) => self
+                                .scrollback_bookmarks
+                                .push(bookmarks[index].remap(row, col)),
                             Some(ReflowAnchor::Cursor) => unreachable!(),
                             None => self.command_start = Some((row, col)),
                         }
@@ -636,7 +748,8 @@ impl Screen {
         drop(lines);
         self.lines = rewrapped;
         self.stable_row_index_offset += discarded;
-        self.scrollback_bookmarks.sort_unstable();
+        self.scrollback_bookmarks
+            .sort_unstable_by_key(|mark| (mark.row, mark.col, mark.id));
         self.command_outputs = commands
             .into_iter()
             .zip(remapped)
@@ -661,6 +774,17 @@ impl Screen {
         seqno: SequenceNo,
         is_conpty: bool,
     ) -> CursorPosition {
+        self.resize_with_viewport(size, cursor, seqno, is_conpty, &mut None)
+    }
+
+    pub(crate) fn resize_with_viewport(
+        &mut self,
+        size: TerminalSize,
+        cursor: CursorPosition,
+        seqno: SequenceNo,
+        is_conpty: bool,
+        viewport: &mut Option<StableRowIndex>,
+    ) -> CursorPosition {
         let physical_rows = size.rows.max(1);
         let physical_cols = size.cols.max(1);
 
@@ -683,6 +807,9 @@ impl Screen {
             {
                 self.clip_multicell_text(physical_cols, physical_rows, seqno);
             }
+        } else {
+            // A DPI-only resize still prunes and can replace retained rows.
+            self.kitty_grid_changed();
         }
 
         // pre-prune blank lines that range from the cursor position to the end of the display;
@@ -710,7 +837,14 @@ impl Screen {
             // screen (hence the check for allow_scrollback), to avoid
             // conflicting screen updates with full screen apps.
             if self.allow_scrollback {
-                self.rewrap_lines(physical_cols, physical_rows, cursor.x, cursor_phys, seqno)
+                self.rewrap_lines(
+                    physical_cols,
+                    physical_rows,
+                    cursor.x,
+                    cursor_phys,
+                    seqno,
+                    viewport,
+                )
             } else {
                 for line in &mut self.lines {
                     if physical_cols < self.physical_cols {
@@ -834,6 +968,7 @@ impl Screen {
     }
 
     pub(crate) fn reset_visible_line_renditions(&mut self, seqno: SequenceNo) {
+        self.kitty_grid_changed();
         let start = self.phys_row(0);
         for line in self.lines.iter_mut().skip(start) {
             if line_width_scale(line) > 1 {
@@ -1390,9 +1525,9 @@ impl Screen {
             .command_start
             .and_then(|(row, col)| Some((surviving_row(row)?, col)));
         self.scrollback_bookmarks
-            .retain_mut(|(row, _)| match surviving_row(*row) {
+            .retain_mut(|mark| match surviving_row(mark.row) {
                 Some(survivor) => {
-                    *row = survivor;
+                    mark.row = survivor;
                     true
                 }
                 None => false,

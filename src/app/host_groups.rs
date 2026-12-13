@@ -1,6 +1,7 @@
 use super::*;
 use std::{borrow::Cow, collections::BTreeSet};
 use tokio::sync::{Semaphore, oneshot, oneshot::error::TryRecvError, watch};
+use w11term::diagnostic_text::approval_multiline_text;
 use w11term::events::{
     CommandLink, GroupExecution, GroupInterruptTarget, GroupOutput, GroupTranscript, PromptToken,
     ShellPrompt, SshConnectionPhase,
@@ -54,6 +55,8 @@ mod run_search;
 mod save_command;
 mod saved;
 mod transfer;
+mod triage;
+mod triage_path;
 
 pub(super) use address::display as ssh_address;
 pub(super) use live_output::displayed_line;
@@ -118,6 +121,7 @@ pub(super) struct HostGroup {
     transfer: transfer::State,
     deployment: deployment::State,
     health_check: Box<health_check::State>,
+    triage: triage::State,
     environment: environment::State,
 }
 
@@ -206,6 +210,10 @@ impl SubmissionContent {
             Self::Command(text) => text,
             Self::Environment(_) => environment::LABEL,
         }
+    }
+
+    fn display_label(&self) -> String {
+        approval_multiline_text(self.label())
     }
 
     fn command(&self) -> Option<&str> {
@@ -838,6 +846,7 @@ pub enum Action {
     Transfer(TabId, transfer::Action),
     Deployment(TabId, deployment::Action),
     HealthCheck(TabId, health_check::Action),
+    Triage(TabId, triage::Action),
     Environment(TabId, environment::Action),
     OpenSavedCommands(TabId),
     OpenRecentCommands(TabId),
@@ -1427,6 +1436,7 @@ impl TerminalApp {
             Action::Transfer(id, action) => self.handle_host_group_transfer(id, action, ctx),
             Action::Deployment(id, action) => self.handle_host_group_deployment(id, action, ctx),
             Action::HealthCheck(id, action) => self.handle_host_group_health(id, action, ctx),
+            Action::Triage(id, action) => self.handle_host_group_triage(id, action, ctx),
             Action::Environment(id, action) => self.handle_host_group_environment(id, action),
             Action::RecordedSend(id, action) => self.handle_recorded_send(id, action, ctx),
             Action::Tick => {
@@ -1464,8 +1474,8 @@ impl TerminalApp {
                         page.prompt_setup.poll();
                         page.disconnect.poll();
                         for submission in &mut page.submissions {
-                            if let Some(path) = submission.recording.poll() {
-                                submission.saved_recordings.add(path);
+                            if let Some(recording) = submission.recording.poll() {
+                                submission.saved_recordings.add(recording);
                             }
                             submission.refresh_deliveries();
                         }
@@ -2017,6 +2027,9 @@ impl TerminalApp {
             return view;
         }
         if let Some(view) = page.deployment.view(id, ctx) {
+            return view;
+        }
+        if let Some(view) = page.triage.view(id, ctx) {
             return view;
         }
         if let Some(view) = page
@@ -2576,7 +2589,10 @@ impl TerminalApp {
             StackPanel::new().spacing(4.0).children((
                 TextBlock::new()
                     .font_size(18.0)
-                    .text(format!("Submitted · {}", submission.content.label()))
+                    .text(format!(
+                        "Submitted · {}",
+                        submission.content.display_label()
+                    ))
                     .text_trimming(TextTrimming::CharacterEllipsis),
                 submission
                     .dispatch_policy
@@ -2670,7 +2686,7 @@ impl TerminalApp {
             rows.push(KeyedView::new(
                 "command",
                 TextBlock::new()
-                    .text(command)
+                    .text(approval_multiline_text(command))
                     .text_wrapping(TextWrapping::Wrap),
             ));
         }

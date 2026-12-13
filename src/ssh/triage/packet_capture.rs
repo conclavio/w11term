@@ -1,5 +1,5 @@
 use super::{
-    ArtifactMessages, ConnectionShare, PendingChannel, Target,
+    ArtifactMessages, ConnectionShare, Target,
     capture_job::{CaptureStop, Kind, validate_job},
     diagnostic_destination, quote,
 };
@@ -744,14 +744,11 @@ async fn capture_and_download(
         job,
         &stop,
     )?;
-    let handle = link.handle();
-    let mut guard = PendingChannel(Some(
-        handle
-            .channel_open_session()
-            .await
-            .context("Opening packet capture channel")?,
-    ));
-    let channel = guard.0.as_mut().unwrap();
+    let mut guard = link
+        .open_session()
+        .await
+        .context("Opening packet capture channel")?;
+    let channel = guard.channel();
     check_before_launch(&stop)?;
     channel
         .exec(
@@ -780,13 +777,19 @@ async fn capture_and_download(
     );
     let (capture, rotation) = match (kind, plan.rotation) {
         ("w11term-packet-ready-v1", None) => {
-            let file =
-                download_capture(&handle, &remote, parent, plan.options.budget_bytes(), data)
-                    .await?;
+            let file = download_capture(
+                link.session_opener(),
+                &remote,
+                parent,
+                plan.options.budget_bytes(),
+                data,
+            )
+            .await?;
             (file, None)
         }
         ("w11term-packet-ring-v1", Some(limits)) => {
-            let (file, summary) = ring::download(&handle, &remote, parent, limits, data).await?;
+            let (file, summary) =
+                ring::download(link.session_opener(), &remote, parent, limits, data).await?;
             (file, Some(summary))
         }
         _ => bail!("Packet capture format differs from the reviewed settings"),
@@ -847,7 +850,7 @@ fn parse_ready(line: &str) -> Result<(&str, &str, &str)> {
 }
 
 async fn download_capture(
-    handle: &russh::client::Handle<crate::ssh::Handler>,
+    session: &crate::ssh::SessionOpener,
     remote: &str,
     parent: &Path,
     budget: u64,
@@ -864,7 +867,7 @@ async fn download_capture(
     let sha256 = crate::sftp::normalize_sha256(hash)?;
     let path = format!("{remote}/{CAPTURE_FILE}");
     let file =
-        crate::sftp::stage_diagnostic_download(handle, &path, parent, bytes, &sha256).await?;
+        crate::sftp::stage_diagnostic_download(session, &path, parent, bytes, &sha256).await?;
     tokio::task::spawn_blocking(move || {
         let packets = count_packets(file.reopen()?, bytes)?;
         Ok(CaptureFile {

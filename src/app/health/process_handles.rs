@@ -96,7 +96,51 @@ impl Browser {
         self.pending.is_some() || self.reveal.is_pending()
     }
 
+    fn finish_load(&mut self, ticket: &Arc<()>, result: Result<ProcessHandles, String>) {
+        if self
+            .pending
+            .take_if(|pending| Arc::ptr_eq(&pending.ticket, ticket))
+            .is_none()
+        {
+            return;
+        }
+        match result {
+            Ok(result)
+                if self.watch.different_boot(result.boot_id.as_deref())
+                    || self
+                        .result
+                        .iter()
+                        .chain(&self.baseline)
+                        .any(|snapshot| snapshot.handles.different_boot(&result)) =>
+            {
+                self.error =
+                    Some("The host boot changed. Select a current process in SSH Health.".into());
+            }
+            Ok(result) => {
+                self.result = Some(Arc::new(Snapshot {
+                    observed_at: Local::now().fixed_offset(),
+                    handles: Arc::new(result),
+                    descriptor_history: None,
+                }));
+                self.error = None;
+                self.reveal = reveal::State::default();
+                self.set_page(self.page);
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    fn has_descriptor_rows(&self) -> bool {
+        self.result
+            .iter()
+            .chain(&self.baseline)
+            .all(|snapshot| snapshot.has_descriptor_details())
+    }
+
     fn rows<'a>(&'a self, result: &'a ProcessHandles) -> Vec<HandleRow<'a>> {
+        if !self.has_descriptor_rows() {
+            return Vec::new();
+        }
         if let Some(baseline) = &self.baseline {
             result.compare_to(&baseline.handles)
         } else {
@@ -278,9 +322,12 @@ impl Browser {
                     .content("Back to process details"),
             ));
         }
-        body.extend([
-            KeyedView::new("pid", caption(&format!("PID {}", self.identity.0))),
-            KeyedView::new(
+        body.push(KeyedView::new(
+            "pid",
+            caption(&format!("PID {}", self.identity.0)),
+        ));
+        if self.has_descriptor_rows() {
+            body.push(KeyedView::new(
                 "filter",
                 TextBox::new()
                     .automation_name("Filter open files and handles")
@@ -290,8 +337,8 @@ impl Browser {
                     .on_text_changed(
                         ctx.callback(move |text| dispatch(Action::Filter(filter.clone(), text))),
                     ),
-            ),
-        ]);
+            ));
+        }
         if self.pending.is_some() {
             body.push(KeyedView::new(
                 "loading",
@@ -314,13 +361,22 @@ impl Browser {
             return body;
         };
         let result = &snapshot.handles;
-        let rows = self.rows(result);
         body.extend(usage::rows(result, self.baseline.as_deref()));
         if self.live.is_some() {
             body.extend(self.watch.view(&self.visit, ctx));
         } else {
             body.extend(watch::saved_rows(self.baseline.as_deref(), snapshot));
         }
+        if !self.has_descriptor_rows() {
+            let label = if self.baseline.is_some() {
+                "Descriptor comparison unavailable for count-only samples"
+            } else {
+                "Descriptor details unavailable for this recording"
+            };
+            body.push(KeyedView::new("details-unavailable", caption(label)));
+            return body;
+        }
+        let rows = self.rows(result);
         body.extend(self.comparison_controls(snapshot, &rows, ctx));
         let total = rows.len();
         let matches = self.matches(rows);
@@ -533,6 +589,41 @@ fn display_target(target: &[u8]) -> String {
 }
 
 impl Panel {
+    fn live_process_panel_visible(&self) -> bool {
+        self.open && self.saved.is_none() && self.log_inspection.is_none()
+    }
+
+    fn active_process_handles(&self) -> bool {
+        self.live_process_panel_visible()
+            && self
+                .handles
+                .as_ref()
+                .is_some_and(|browser| browser.matches_live(self))
+    }
+
+    fn finish_process_handle_read(&mut self, action: Action) -> Option<Action> {
+        match action {
+            Action::Loaded(ticket, result) => {
+                if let Some(browser) = &mut self.handles {
+                    browser.finish_load(&ticket, result);
+                }
+            }
+            Action::CountSample(ticket, result) => {
+                if let Some(browser) = &mut self.handles {
+                    browser.watch.finish(&ticket, result);
+                }
+            }
+            Action::PathRead(ticket, _) if !self.active_process_handles() => {
+                // Release the request even if another view now owns navigation.
+                if let Some(browser) = &mut self.handles {
+                    let _ = browser.reveal.finish(&ticket);
+                }
+            }
+            action => return Some(action),
+        }
+        None
+    }
+
     pub(super) fn process_inspection_identity(&self, owner: &Arc<()>) -> Option<(NonZeroU32, u64)> {
         if let Some(inventory) = &self.inventory {
             inventory.handle_identity(owner)
@@ -553,6 +644,9 @@ impl Panel {
 
 impl TerminalApp {
     pub(super) fn process_handles_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        let Some(action) = self.health.finish_process_handle_read(action) else {
+            return;
+        };
         if let Action::SavedLoaded(ticket, path, result) = action {
             self.saved_process_handles_loaded(ticket, path, result, ctx);
             return;
@@ -569,6 +663,9 @@ impl TerminalApp {
             if let saved::ViewState::Handles(review::State::Ready(view)) = saved {
                 view.browser.list_action(action);
             }
+            return;
+        }
+        if !self.health.live_process_panel_visible() {
             return;
         }
         if let Action::Open(owner) = action {
@@ -593,6 +690,9 @@ impl TerminalApp {
                 });
                 self.load_process_handles(ctx);
             }
+            return;
+        }
+        if !self.health.active_process_handles() {
             return;
         }
         if let Action::Save(visit, comparison) = action {
@@ -649,7 +749,6 @@ impl TerminalApp {
                     browser.watch.pause();
                 }
             }
-            Action::CountSample(ticket, result) => browser.watch.finish(&ticket, result),
             Action::Baseline(visit, true)
                 if Arc::ptr_eq(&browser.visit, &visit) && !browser.pending() =>
             {
@@ -662,38 +761,6 @@ impl TerminalApp {
                 browser.baseline = None;
                 browser.changes_only = false;
                 browser.page = 0;
-            }
-            Action::Loaded(ticket, result)
-                if browser
-                    .pending
-                    .take_if(|pending| Arc::ptr_eq(&pending.ticket, &ticket))
-                    .is_some() =>
-            {
-                match result {
-                    Ok(result)
-                        if browser.watch.different_boot(result.boot_id.as_deref())
-                            || browser
-                                .result
-                                .iter()
-                                .chain(&browser.baseline)
-                                .any(|snapshot| snapshot.handles.different_boot(&result)) =>
-                    {
-                        browser.error = Some(
-                            "The host boot changed. Select a current process in SSH Health.".into(),
-                        );
-                    }
-                    Ok(result) => {
-                        browser.result = Some(Arc::new(Snapshot {
-                            observed_at: Local::now().fixed_offset(),
-                            handles: Arc::new(result),
-                            descriptor_history: None,
-                        }));
-                        browser.error = None;
-                        browser.reveal = reveal::State::default();
-                        browser.set_page(browser.page);
-                    }
-                    Err(error) => browser.error = Some(error),
-                }
             }
             action => browser.list_action(action),
         }

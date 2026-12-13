@@ -16,6 +16,9 @@ $report = Join-Path $State 'docker-usage-offline.json'
 $after = Join-Path $State 'docker-usage-after.json'
 $archive = Join-Path $State 'docker-usage-archive.json'
 $recording = Join-Path $State 'docker-recording-view.json'
+$deployedRecording = Join-Path $State 'docker-recording-deployed.json'
+$regressionBefore = Join-Path $State 'docker-regression-before.json'
+$regressionAfter = Join-Path $State 'docker-regression-after.json'
 $differentHost = Join-Path $State 'docker-usage-other-host.json'
 $future = Join-Path $State 'future-docker-usage.json'
 $profiles = Join-Path $State 'profiles.json'
@@ -63,7 +66,7 @@ $document.containers = @(
 )
 [IO.File]::WriteAllText($after, ($document | ConvertTo-Json -Depth 6))
 $baseline = [IO.File]::ReadAllText($report) | ConvertFrom-Json
-$recordedEnd = [DateTimeOffset]::Parse($stamp).AddSeconds(10)
+$recordedEnd = [DateTimeOffset]::Parse($stamp).AddSeconds(11)
 $recordedEndLocal = $recordedEnd.ToLocalTime().ToString(
     'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
 [IO.File]::WriteAllText($recording, (@{
@@ -74,6 +77,41 @@ $recordedEndLocal = $recordedEnd.ToLocalTime().ToString(
         @{ offset_seconds = 0; status = 'captured'; sampled_at = $stamp; containers = $baseline.containers },
         @{ offset_seconds = 5; status = 'gap'; reason = 'capture-failed' },
         @{ offset_seconds = 10; status = 'captured'; sampled_at = $recordedEnd.ToString('o'); containers = $document.containers }
+    )
+} | ConvertTo-Json -Depth 7))
+$replacementId = 'f' * 64
+$deployedEnd = [DateTimeOffset]::Parse($afterStamp).AddSeconds(5)
+$deployedEndLocal = $deployedEnd.ToLocalTime().ToString(
+    'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+[IO.File]::WriteAllText($deployedRecording, (@{
+    kind = 'w11term-docker-usage-recording'; schema_version = 1
+    endpoint = $baseline.endpoint; scope = $baseline.scope; sort = 'cpu'
+    started_at = $afterStamp; interval_seconds = 5; duration_seconds = 5
+    samples = @(
+        @{ offset_seconds = 0; status = 'captured'; sampled_at = $afterStamp; containers = @(
+            @{ id = $replacementId; name = 'cpu-heavy renamed'; usage = (Reading 15000 96MB 3750 '96MiB / 256MiB') },
+            @{ id = $stableId; name = 'stable app'; usage = (Reading 1000 16MB 2000 '16MiB / 80MiB') }
+        ) },
+        @{ offset_seconds = 5; status = 'captured'; sampled_at = $deployedEnd.ToString('o'); containers = @(
+            @{ id = $replacementId; name = 'cpu-heavy renamed'; usage = (Reading 25000 128MB 5000 '128MiB / 256MiB') },
+            @{ id = $stableId; name = 'stable app'; usage = (Reading 1000 16MB 2000 '16MiB / 80MiB') }
+        ) }
+    )
+} | ConvertTo-Json -Depth 7))
+[IO.File]::Copy($deployedRecording, $regressionBefore)
+$regressionStart = $deployedEnd.AddMinutes(1).ToString('o')
+$regressionStartLocal = [DateTimeOffset]::Parse($regressionStart).ToLocalTime().ToString(
+    'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+[IO.File]::WriteAllText($regressionAfter, (@{
+    kind = 'w11term-docker-usage-recording'; schema_version = 1
+    endpoint = $baseline.endpoint; scope = $baseline.scope; sort = 'cpu'
+    started_at = $regressionStart; interval_seconds = 5; duration_seconds = 5
+    samples = @(
+        @{ offset_seconds = 0; status = 'captured'; sampled_at = $regressionStart; containers = @(
+            @{ id = $replacementId; name = 'cpu-heavy renamed'; usage = (Reading 28000 128MB 5000 '128MiB / 256MiB') },
+            @{ id = $stableId; name = 'stable app'; usage = (Reading 1000 16MB 2000 '16MiB / 80MiB') }
+        ) },
+        @{ offset_seconds = 5; status = 'gap'; reason = 'capture-failed' }
     )
 } | ConvertTo-Json -Depth 7))
 $document.endpoint.host = 'other.example'
@@ -248,7 +286,10 @@ try {
     Pick-Report $recording
     $null = Wait-Until 'Diagnostics opens the recording and shows its first captured sample' {
         (Find-Element 'Saved Docker usage recording') -and (Find-Element '2 of 3 samples captured') -and
-            (Find-Element "Sampled${dot}$localStamp") -and (Find-Element 'cpu-heavy app')
+            (Find-Element "Sampled${dot}$localStamp") -and (Find-Element 'cpu-heavy app') -and
+            (Find-Element 'Use a matching SSH pane to view logs and events for this sample') -and
+            !(Find-Element 'Logs around sample for cpu-heavy app' $button) -and
+            !(Find-Element 'Events around sample for cpu-heavy app' $button)
     }
     Select-NativeComboItem 'Docker recording sample' "+5 s${dot}Capture failed" -Close
     $null = Wait-Until 'the failed slot has no sample rows or export action' {
@@ -282,6 +323,37 @@ try {
     (Wait-CheckBox 'Show recording peaks' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
     $null = Wait-Until 'the container peak uses both available readings across the gap' {
         (Find-Element 'Peak 218.75%') -and (Find-Element "2 measured${dot}2 present${dot}2 captured samples")
+    }
+    Click 'Usage trend for cpu-heavy renamed'
+    $null = Wait-Until 'the trend opens on the selected sample at its actual capture time' {
+        $open = Find-Element 'Open selected sample' $button
+        (Find-Element 'Container usage trend') -and (Find-Element "Sampled${dot}$recordedEndLocal") -and
+            (Find-Element ('ID ' + ('b' * 64))) -and $open -and $open.Current.IsEnabled
+    }
+    Select-NativeComboItem 'Docker trend metric' 'Memory limit usage' -Close
+    $null = Wait-Until 'changing the metric keeps the sample and reports its missing reading' {
+        (Find-Element "Sampled${dot}$recordedEndLocal") -and (Find-Element 'Metric unavailable')
+    }
+    Select-NativeComboItem 'Docker trend sample' "+0 s${dot}25.00%" -Close
+    $null = Wait-Until 'the trend follows the same ID to its earlier reading' {
+        (Find-Element "Sampled${dot}$localStamp") -and (Find-Element '25.00%')
+    }
+    Select-NativeComboItem 'Docker trend sample' "+5 s${dot}Capture failed" -Close
+    $null = Wait-Until 'a failed slot cannot open a captured sample' {
+        $open = Find-Element 'Open selected sample' $button
+        (Find-Element 'Capture failed') -and $open -and !$open.Current.IsEnabled
+    }
+    Click 'Back to recording'
+    $null = Wait-CheckBox 'Show recording peaks' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-Until 'Back restores the original peak view, selection, and filter' {
+        $filter = Find-Element 'Filter recording containers'
+        $picker = Find-Element 'Docker recording sample' ([System.Windows.Automation.ControlType]::ComboBox)
+        $selected = if ($picker) {
+            $picker.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection() |
+                ForEach-Object { $_.Current.Name }
+        }
+        $selected -ceq "+10 s${dot}Captured" -and (Find-Element 'Peak 218.75%') -and $filter -and
+            $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'cpu-heavy renamed'
     }
     Click 'Open peak sample for cpu-heavy renamed'
     $null = Wait-Until 'jumping to the peak selects the older name by its stable ID' {
@@ -328,15 +400,401 @@ try {
             (Find-Element "Sampled${dot}$localStamp") -and (Find-Element 'cpu-heavy app') -and
             !(Find-Element 'memory-heavy app')
     }
+    Click 'Usage trend for cpu-heavy app'
+    Select-NativeComboItem 'Docker trend metric' 'CPU usage' -Close
+    Select-NativeComboItem 'Docker trend sample' "+10 s${dot}12.50%" -Close
+    Click 'Open selected sample'
+    $null = Wait-Until 'the trend opens the exact later sample and filters by the same full ID' {
+        $filter = Find-Element 'Filter recording containers'
+        (Find-Element "Sampled${dot}$recordedEndLocal") -and (Find-Element "Baseline${dot}+10 s") -and
+            (Find-Element 'cpu-heavy renamed') -and !(Find-Element 'memory-heavy app') -and $filter -and
+            $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq ('b' * 64)
+    }
+    $filter = Wait-Until 'recording filter for budgets' { Find-Element 'Filter recording containers' }
+    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('cpu-heavy renamed')
+    Set-NativeExpansion 'Docker peak budgets' $true
+    $editType = [System.Windows.Automation.ControlType]::Edit
+    $cpuLimit = Wait-Until 'Docker CPU budget field' { Find-Element 'Max CPU (%)' $editType }
+    $cpuLimit = $cpuLimit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $cpuLimit.SetValue('200.001')
+    $null = Wait-Until 'the budget rejects an inexact percentage' {
+        (Find-Element 'Enter a nonnegative percentage with up to two decimal places for Max CPU (%).') -and
+            !(Find-Element ('Save Docker budget report' + [char]0x2026) $button)
+    }
+    $cpuLimit.SetValue('300')
+    $null = Wait-Until 'the missing sample makes a higher limit inconclusive' {
+        (Find-Element 'Docker budget inconclusive') -and
+            (Find-Element "CPU${dot}Inconclusive${dot}Limit 300.00%")
+    }
+    $cpuLimit.SetValue('200')
+    $memoryLimit = Wait-Until 'Docker memory budget field' { Find-Element 'Max memory used (bytes)' $editType }
+    $memoryLimit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('134217728')
+    $null = Wait-Until 'an earlier measured breach is still decisive with a gap and a renamed container' {
+        (Find-Element 'Docker budget exceeded') -and
+            (Find-Element "cpu-heavy renamed${dot}Peak 218.75%${dot}+0 s") -and
+            (Find-Element "Memory used${dot}Inconclusive${dot}Limit 134217728 B")
+    }
+    $budgetFile = Join-Path $State 'docker-recording-budget.json'
+    Click ('Save Docker budget report' + [char]0x2026)
+    $save = Wait-OwnedDialog 'Save Docker budget report'
+    $null = Wait-Until 'enter the budget output filename' {
+        [FixtureDialog]::SetCommonDialogFilename($save, $budgetFile) -or
+            [FixtureDialog]::SetFilename($save, $budgetFile, 'docker-usage-budget.json')
+    }
+    $null = Wait-Until 'confirm the Docker budget report save' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'the budget report was saved' { [IO.File]::Exists($budgetFile) }
+    $priorNativePreference = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $cliReport = & $Cli check-docker-usage-recording $recording --filter 'cpu-heavy renamed' --max-cpu-percent 200 --max-memory-bytes 134217728
+        if ($LASTEXITCODE -ne 2) { throw 'The CLI did not detect the same budget breach' }
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $priorNativePreference
+    }
+    $guiReport = [IO.File]::ReadAllText($budgetFile).Replace("`r`n", "`n").Trim()
+    if ($guiReport -cne ($cliReport -join "`n").Trim()) { throw 'The native budget report differed from the CLI JSON' }
+    Click 'Open CPU peak sample'
+    $null = Wait-Until 'jumping from the budget selects the exact earlier sample and container' {
+        (Find-Element "Sampled${dot}$localStamp") -and (Find-Element 'cpu-heavy app') -and
+            (Find-Element ('ID ' + ('b' * 64))) -and !(Find-Element 'memory-heavy app') -and
+            !(Find-Element ('Save Docker budget report' + [char]0x2026) $button)
+    }
+    Set-NativeExpansion 'Docker peak budgets' $true
+    $null = Wait-Until 'the budget stays active after visiting its sample' { Find-Element 'Docker budget exceeded' }
+    Set-NativeExpansion 'Docker peak budgets' $false
     Click 'Return to diagnostics overview'
     Pick-Report $recordingArchive
     $null = Wait-Until 'the saved recording comparison reopens with both embedded samples' {
         (Find-Element $delta) -and (Find-Element 'docker-recording-view.json (+10 s)') -and
             (Find-Element 'docker-recording-view.json (+0 s)') -and !(Find-Element 'Back to recording')
     }
+    Click 'Return to diagnostics overview'
+    Invoke-NativeMenuAction 'More diagnostic file actions' ('Compare saved diagnostics' + [char]0x2026)
+    Pick-File 'Choose baseline diagnostic' $recording
+    Pick-File 'Choose after Docker usage recording' $deployedRecording
+    $null = Wait-Until 'whole recordings open with coverage, schedule difference, and exact ID matches' {
+        (Find-Element 'Docker recording comparison') -and (Find-Element 'Sampling schedules differ') -and
+            (Find-Element "2 of 3 samples captured${dot}Compose${dot}edge / worker") -and
+            (Find-Element "1 matched by ID${dot}0 by name${dot}4 Before only${dot}1 After only")
+    }
+    (Wait-CheckBox 'Match Docker replacements by name' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    $null = Wait-Until 'the optional name match keeps the paired change marked as partial evidence' {
+        (Find-Element "Replacement matched by name${dot}Observed change +31.25 pp${dot}Partial evidence") -and
+            (Find-Element "1 matched by ID${dot}1 by name${dot}3 Before only${dot}0 After only")
+    }
+    $pairFilter = Wait-Until 'the recording comparison container filter' { Find-Element 'Filter compared Docker recordings' }
+    $pairFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('bbbbb fffff')
+    $null = Wait-Until 'the filter can match both IDs of the replacement' {
+        Find-Element "0 matched by ID${dot}1 by name${dot}0 Before only${dot}0 After only"
+    }
+    Select-NativeComboItem 'Docker recording comparison metric' 'Memory peak change' -Close
+    $null = Wait-Until 'the selected metric shows the memory peaks from both runs' {
+        Find-Element "Replacement matched by name${dot}Observed change 0 B${dot}Partial evidence"
+    }
+    Select-NativeComboItem 'Docker recording comparison metric' 'CPU peak change' -Close
+    Click 'Compare trends for cpu-heavy renamed'
+    $null = Wait-Until 'the paired trend shows both readings and disables Docker evidence capture offline' {
+        $compareLogs = Find-Element 'Compare logs around samples' $button
+        $compareEvents = Find-Element 'Compare events around samples' $button
+        (Find-Element 'Docker usage trends') -and (Find-Element 'Replacement matched by name') -and
+            (Find-Element "Before${dot}218.75%") -and (Find-Element "After${dot}150.00%") -and
+            (Find-Element "Before sampled${dot}$localStamp") -and
+            (Find-Element "After sampled${dot}$afterLocal") -and
+            (Find-Element "Change $([char]0x2212)68.75 pp") -and $compareLogs -and !$compareLogs.Current.IsEnabled -and
+            $compareEvents -and !$compareEvents.Current.IsEnabled
+    }
+    Select-NativeComboItem 'Docker paired trend offset' '+5 s' -Close
+    $null = Wait-Until 'the Before gap leaves the After sample available at the same offset' {
+        $beforeSample = Find-Element 'Open Before sample' $button
+        $afterSample = Find-Element 'Open After sample' $button
+        (Find-Element "Before${dot}Capture failed") -and (Find-Element "After${dot}250.00%") -and
+            (Find-Element "After sampled${dot}$deployedEndLocal") -and (Find-Element 'Change unavailable') -and
+            $beforeSample -and !$beforeSample.Current.IsEnabled -and $afterSample -and $afterSample.Current.IsEnabled
+    }
+    Click 'Open After sample'
+    $null = Wait-Until 'the After trend opens the exact replacement sample' {
+        (Find-Element 'Saved Docker usage recording') -and (Find-Element "Sampled${dot}$deployedEndLocal") -and
+            (Find-Element "ID $replacementId") -and !(Find-Element 'stable app')
+    }
+    Click 'Back to trend comparison'
+    $null = Wait-Until 'returning from the After sample restores the paired offset' {
+        (Find-Element "Before${dot}Capture failed") -and (Find-Element "After${dot}250.00%")
+    }
+    Select-NativeComboItem 'Docker paired trend offset' '+10 s' -Close
+    $null = Wait-Until 'the shorter recording ends before the delayed Before sample' {
+        $beforeSample = Find-Element 'Open Before sample' $button
+        $afterSample = Find-Element 'Open After sample' $button
+        (Find-Element "After${dot}Outside this recording") -and (Find-Element "Before${dot}12.50%") -and
+            (Find-Element "Before sampled${dot}$recordedEndLocal") -and (Find-Element 'Change unavailable') -and
+            $beforeSample -and $beforeSample.Current.IsEnabled -and $afterSample -and !$afterSample.Current.IsEnabled
+    }
+    Select-NativeComboItem 'Docker paired trend metric' 'Memory limit usage' -Close
+    $null = Wait-Until 'changing metrics keeps the offset and reports an unavailable reading' {
+        (Find-Element "Before sampled${dot}$recordedEndLocal") -and
+            (Find-Element "Before${dot}Metric unavailable") -and (Find-Element "After${dot}Outside this recording")
+    }
+    Click 'Open Before sample'
+    $null = Wait-Until 'the Before trend opens the original container reading by full ID' {
+        (Find-Element 'Saved Docker usage recording') -and (Find-Element "Sampled${dot}$recordedEndLocal") -and
+            (Find-Element ('ID ' + ('b' * 64))) -and !(Find-Element 'stable app')
+    }
+    Click 'Back to trend comparison'
+    $null = Wait-Until 'returning from the Before sample restores the offset and trend metric' {
+        (Find-Element "Before${dot}Metric unavailable") -and (Find-Element "After${dot}Outside this recording")
+    }
+    Click 'Back to recording comparison'
+    $null = Wait-CheckBox 'Match Docker replacements by name' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-Until 'leaving the trends restores the comparison filter and peak metric' {
+        $filter = Find-Element 'Filter compared Docker recordings'
+        $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'bbbbb fffff' -and
+            (Find-Element "Replacement matched by name${dot}Observed change +31.25 pp${dot}Partial evidence")
+    }
+    $pairOutput = Join-Path $State 'docker-recording-comparison.json'
+    Invoke-NativeMenuAction 'Export Docker recording comparison' ('Save Docker recording comparison' + [char]0x2026)
+    $save = Wait-OwnedDialog 'Save Docker recording comparison'
+    $null = Wait-Until 'enter the recording comparison output filename' {
+        [FixtureDialog]::SetCommonDialogFilename($save, $pairOutput) -or
+            [FixtureDialog]::SetFilename($save, $pairOutput, 'docker-recording-comparison.json')
+    }
+    $null = Wait-Until 'confirm the recording comparison save' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'the recording comparison was saved' { [IO.File]::Exists($pairOutput) }
+    $nativePair = [IO.File]::ReadAllText($pairOutput).Replace("`r`n", "`n").Trim()
+    $cliPair = & $Cli compare-docker-usage-recordings $recording $deployedRecording --match-replacements-by-name --filter 'bbbbb fffff'
+    if ($LASTEXITCODE -ne 0 -or $nativePair -cne ($cliPair -join "`n").Trim()) {
+        throw 'The native recording comparison differed from the CLI JSON'
+    }
+    Select-NativeComboItem 'Docker recording comparison metric' 'Memory peak change' -Close
+    $pairArchive = Join-Path $State 'docker-recording-comparison-archive.json'
+    Invoke-NativeMenuAction 'Export Docker recording comparison' ('Save reopenable Docker recording comparison' + [char]0x2026)
+    $save = Wait-OwnedDialog 'Save reopenable Docker recording comparison'
+    $null = Wait-Until 'enter the portable recording comparison filename' {
+        [FixtureDialog]::SetCommonDialogFilename($save, $pairArchive) -or
+            [FixtureDialog]::SetFilename($save, $pairArchive, 'docker-recording-comparison-archive.json')
+    }
+    $null = Wait-Until 'confirm the portable recording comparison save' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'the portable recording comparison was saved' { [IO.File]::Exists($pairArchive) }
+    Select-NativeComboItem 'Docker recording comparison metric' 'CPU peak change' -Close
+    Click 'Open After peak for cpu-heavy renamed'
+    $null = Wait-Until 'opening the After peak reveals the actual sample and replacement ID' {
+        (Find-Element 'Saved Docker usage recording') -and (Find-Element "Sampled${dot}$deployedEndLocal") -and
+            (Find-Element "ID $replacementId") -and !(Find-Element 'stable app')
+    }
+    Click 'Back to recording comparison'
+    $null = Wait-Until 'going back restores matching and filter settings' {
+        (Find-Element "Replacement matched by name${dot}Observed change +31.25 pp${dot}Partial evidence") -and
+            (Find-Element "0 matched by ID${dot}1 by name${dot}0 Before only${dot}0 After only")
+    }
+    Click 'Return to diagnostics overview'
+    $pair = "Docker usage recordings${dot}docker-recording-view.json $([char]0x2192) docker-recording-deployed.json"
+    Click "Reopen comparison $pair"
+    $null = Wait-Until 'recent Diagnostics reopen the pair in the original order' {
+        (Find-Element 'Docker recording comparison') -and
+            (Find-Element "1 matched by ID${dot}0 by name${dot}4 Before only${dot}1 After only")
+    }
+    [IO.File]::Move($recording, "$recording.moved")
+    [IO.File]::Move($deployedRecording, "$deployedRecording.moved")
+    Click 'Return to diagnostics overview'
+    Click 'Reopen docker-recording-comparison-archive.json'
+    $null = Wait-Until 'the archive restores the metric, filter, and replacement match without its originals' {
+        (Find-Element 'Docker recording comparison') -and
+            (Find-Element "0 matched by ID${dot}1 by name${dot}0 Before only${dot}0 After only") -and
+            (Find-Element "Replacement matched by name${dot}Observed change 0 B${dot}Partial evidence")
+    }
+    $savedAfterPath = Join-Path $State 'docker-recording-exported-after.json'
+    $saveAfter = Get-NativeMenuAction 'Export Docker recording comparison' ('Save After recording' + [char]0x2026)
+    $menuItem = [System.Windows.Automation.ControlType]::MenuItem
+    $null = Wait-Until 'the same export menu offers the Before source recording' {
+        $item = Find-Element ('Save Before recording' + [char]0x2026) $menuItem
+        $item -and $item.Current.IsEnabled
+    }
+    Invoke-Button $saveAfter
+    $save = Wait-OwnedDialog 'Save Docker usage recording'
+    $null = Wait-Until 'enter the extracted After recording filename' {
+        [FixtureDialog]::SetCommonDialogFilename($save, $savedAfterPath) -or
+            [FixtureDialog]::SetFilename($save, $savedAfterPath, 'docker-usage-recording.json')
+    }
+    $null = Wait-Until 'confirm the extracted recording save' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'the extracted After recording is saved' { [IO.File]::Exists($savedAfterPath) }
+    $exported = [IO.File]::ReadAllText($savedAfterPath) | ConvertFrom-Json
+    if ($exported.kind -cne 'w11term-docker-usage-recording' -or $exported.schema_version -ne 1 -or
+        $exported.endpoint.host -cne $baseline.endpoint.host -or $exported.endpoint.user -cne $baseline.endpoint.user -or
+        $exported.endpoint.port -ne $baseline.endpoint.port -or $exported.scope.compose_project -cne 'edge' -or
+        $exported.scope.compose_service -cne 'worker' -or $exported.scope.filter -cne $captureFilter -or
+        $exported.sort -cne 'cpu' -or $exported.duration_seconds -ne 5 -or $exported.interval_seconds -ne 5 -or
+        [DateTimeOffset]$exported.started_at -ne [DateTimeOffset]$afterStamp -or $exported.samples.Count -ne 2) {
+        throw 'The extracted recording lost the original After endpoint, scope, sort, or capture schedule'
+    }
+    $sampleTimes = @([DateTimeOffset]$afterStamp, $deployedEnd)
+    $cpuValues = @(15000, 25000)
+    $memoryValues = @(96MB, 128MB)
+    for ($slot = 0; $slot -lt 2; $slot++) {
+        $sample = $exported.samples[$slot]
+        $replacement = $sample.containers | Where-Object id -ceq $replacementId
+        $stable = $sample.containers | Where-Object id -ceq $stableId
+        if ($sample.offset_seconds -ne (5 * $slot) -or $sample.status -cne 'captured' -or
+            [DateTimeOffset]$sample.sampled_at -ne $sampleTimes[$slot] -or $sample.containers.Count -ne 2 -or
+            $replacement.name -cne 'cpu-heavy renamed' -or $replacement.usage.cpu_basis_points -ne $cpuValues[$slot] -or
+            $replacement.usage.memory_used_bytes -ne $memoryValues[$slot] -or $stable.name -cne 'stable app' -or
+            $stable.usage.cpu_basis_points -ne 1000 -or $stable.usage.memory_used_bytes -ne 16MB) {
+            throw 'The extracted recording lost an original sample or a container excluded by the comparison filter'
+        }
+    }
+    $null = Wait-CheckBox 'Match Docker replacements by name' ([System.Windows.Automation.ToggleState]::On)
+    $null = Wait-Until 'saving a source leaves the archive filter and memory comparison in place' {
+        $filter = Find-Element 'Filter compared Docker recordings' $editType
+        $metric = Find-Element 'Docker recording comparison metric' ([System.Windows.Automation.ControlType]::ComboBox)
+        $selected = if ($metric) {
+            $metric.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection() |
+                ForEach-Object { $_.Current.Name }
+        }
+        (Find-Element 'Docker recording comparison') -and
+            (Find-Element "Replacement matched by name${dot}Observed change 0 B${dot}Partial evidence") -and
+            $selected -ceq 'Memory peak change' -and $filter -and
+            $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'bbbbb fffff'
+    }
+    Click 'Compare trends for cpu-heavy renamed'
+    $null = Wait-Until 'both trend tracks can use the archived recording samples' {
+        (Find-Element 'Docker usage trends') -and (Find-Element "Before sampled${dot}$localStamp") -and
+            (Find-Element "After sampled${dot}$afterLocal")
+    }
+    Click 'Back to recording comparison'
+    Click 'Open After peak for cpu-heavy renamed'
+    $null = Wait-Until 'opening a peak uses the archived sample and exact replacement identity' {
+        (Find-Element "Sampled${dot}$deployedEndLocal") -and (Find-Element "ID $replacementId") -and
+            !(Find-Element 'stable app')
+    }
+    Click 'Back to recording comparison'
+    $exportReply = Control @('open-diagnostic', '--window', "$windowId", '--kind', 'docker-usage-recording', '--file', $savedAfterPath)
+    if ($exportReply.comparison) { throw 'The extracted recording opened as a comparison instead of a standalone recording' }
+    $null = Wait-Until 'the exported recording opens offline with the previously filtered container' {
+        (Find-Element 'Saved Docker usage recording') -and (Find-Element '2 of 2 samples captured') -and
+            (Find-Element "Sampled${dot}$afterLocal") -and (Find-Element "ID $replacementId") -and
+            (Find-Element 'stable app') -and (Find-Element "ID $stableId")
+    }
+    if ((@((Control @('list')).sessions | ForEach-Object { $_.id }) -join ',') -ne $demoPanes) {
+        throw 'Saving and reopening the extracted Docker recording opened an additional terminal pane'
+    }
+    $archiveReply = Control @('open-diagnostic', '--window', "$windowId", '--kind', 'docker-usage-recording-archive', '--file', $pairArchive)
+    if (!$archiveReply.comparison) { throw 'The control plane did not identify the portable archive as a comparison' }
+    $null = Wait-Until 'control opens the complete portable comparison without the original files' {
+        Find-Element "Replacement matched by name${dot}Observed change 0 B${dot}Partial evidence"
+    }
+    Set-NativeExpansion 'Docker peak increase budgets' $true
+    $limit = Wait-Until 'CPU increase limit is editable after opening the archive' {
+        Find-Element 'Max CPU peak increase (pp)' $editType
+    }
+    $limit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('25')
+    $null = Wait-Until 'the budget names the incompatible schedules as the reason' {
+        (Find-Element 'Docker regression budget inconclusive') -and
+            (Find-Element "CPU${dot}Inconclusive${dot}Limit 25.00 pp") -and
+            (Find-Element "cpu-heavy renamed${dot}Sampling schedules differ")
+    }
+    $regressionOutput = Join-Path $State 'docker-recording-regression.json'
+    Click ('Save Docker regression verdict' + [char]0x2026)
+    $save = Wait-OwnedDialog 'Save Docker regression verdict'
+    $null = Wait-Until 'enter the regression verdict filename' {
+        [FixtureDialog]::SetCommonDialogFilename($save, $regressionOutput) -or
+            [FixtureDialog]::SetFilename($save, $regressionOutput, 'docker-recording-regression.json')
+    }
+    $null = Wait-Until 'confirm the regression verdict save' { [FixtureDialog]::ClickButton($save, 1) }
+    $null = Wait-Until 'the regression verdict was saved' { [IO.File]::Exists($regressionOutput) }
+    $priorNativePreference = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $cliRegression = & $Cli check-docker-usage-recordings $pairArchive --max-cpu-increase-pp 25
+        if ($LASTEXITCODE -ne 1) { throw 'The CLI did not report the same inconclusive archived check' }
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $priorNativePreference
+    }
+    $guiRegression = [IO.File]::ReadAllText($regressionOutput).Replace("`r`n", "`n").Trim()
+    if ($guiRegression -cne ($cliRegression -join "`n").Trim()) {
+        throw 'The native regression verdict differed from the CLI JSON'
+    }
+    Click 'Open After CPU peak for cpu-heavy renamed'
+    $null = Wait-Until 'the archived verdict opens the recorded CPU peak' {
+        (Find-Element "Sampled${dot}$deployedEndLocal") -and (Find-Element "ID $replacementId")
+    }
+    Click 'Back to recording comparison'
+    $null = Wait-Until 'returning from a peak restores the regression panel and its limit' {
+        Find-Element "CPU${dot}Inconclusive${dot}Limit 25.00 pp"
+    }
+    $field = Wait-Until 'the archived comparison filter is ready' { Find-Element 'Filter compared Docker recordings' }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('aaaaa')
+    $null = Wait-Until 'the one-sided verdict offers only the available Before peak' {
+        $beforePeak = Find-Element 'Open Before CPU peak for memory-heavy app' $button
+        $afterPeak = Find-Element 'Open After CPU peak for memory-heavy app' $button
+        (Find-Element "memory-heavy app${dot}No matching container in the other run") -and
+            (Find-Element "Before observed peak 20.00%${dot}+10 s${dot}$recordedEndLocal") -and
+            $beforePeak -and $beforePeak.Current.IsEnabled -and !$afterPeak -and
+            !(Find-Element 'Compare CPU peak logs' $button) -and !(Find-Element 'Compare CPU peak events' $button)
+    }
+
+    Click 'Return to diagnostics overview'
+    Invoke-NativeMenuAction 'More diagnostic file actions' ('Compare saved diagnostics' + [char]0x2026)
+    Pick-File 'Choose baseline diagnostic' $regressionBefore
+    Pick-File 'Choose after Docker usage recording' $regressionAfter
+    $field = Wait-Until 'the new recording comparison filter is ready' { Find-Element 'Filter compared Docker recordings' }
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('fffff')
+    Select-NativeComboItem 'Docker recording comparison metric' 'Memory peak change' -Close
+    Set-NativeExpansion 'Docker peak increase budgets' $true
+    $limit = Wait-Until 'CPU limit in the comparison with a complete Before capture' {
+        Find-Element 'Max CPU peak increase (pp)' $editType
+    }
+    $limit = $limit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $limit.SetValue('30')
+    $null = Wait-Until 'an After gap makes a result at the threshold inconclusive' {
+        (Find-Element 'Docker regression budget inconclusive') -and
+            (Find-Element "cpu-heavy renamed${dot}Incomplete After readings")
+    }
+    $limit.SetValue('29.99')
+    $null = Wait-Until 'the measured breach is decisive and peak capture is disabled offline' {
+        $compareLogs = Find-Element 'Compare CPU peak logs' $button
+        $compareEvents = Find-Element 'Compare CPU peak events' $button
+        (Find-Element 'Docker regression budget exceeded') -and
+            (Find-Element "CPU${dot}Exceeded${dot}Limit 29.99 pp") -and
+            (Find-Element "cpu-heavy renamed${dot}Observed increase 30.00 pp") -and
+            $compareLogs -and !$compareLogs.Current.IsEnabled -and $compareEvents -and !$compareEvents.Current.IsEnabled
+    }
+    $peaks = @(
+        @{ Side = 'Before'; Offset = '+5 s'; Time = $deployedEndLocal; Cpu = '250.00%' },
+        @{ Side = 'After'; Offset = '+0 s'; Time = $regressionStartLocal; Cpu = '280.00%' }
+    )
+    foreach ($peak in $peaks) {
+        $null = Wait-Until "the verdict labels the $($peak.Side) CPU peak with its recorded time" {
+            Find-Element "$($peak.Side) observed peak $($peak.Cpu)${dot}$($peak.Offset)${dot}$($peak.Time)"
+        }
+        Click "Open $($peak.Side) CPU peak for cpu-heavy renamed"
+        $null = Wait-Until "the $($peak.Side) verdict link opens its exact CPU peak sample" {
+            $picker = Find-Element 'Docker recording sample' ([System.Windows.Automation.ControlType]::ComboBox)
+            $selected = if ($picker) {
+                $picker.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection() |
+                    ForEach-Object { $_.Current.Name }
+            }
+            $selected -ceq "$($peak.Offset)${dot}Captured" -and
+                (Find-Element "Sampled${dot}$($peak.Time)") -and (Find-Element "ID $replacementId") -and
+                (Find-Element "CPU $($peak.Cpu)${dot}Memory 128MiB / 256MiB (50.00%)") -and
+                !(Find-Element "ID $stableId")
+        }
+        Click 'Back to recording comparison'
+        $null = Wait-Until "Back from the $($peak.Side) sample restores the budget and comparison controls" {
+            $filter = Find-Element 'Filter compared Docker recordings'
+            $metric = Find-Element 'Docker recording comparison metric' ([System.Windows.Automation.ControlType]::ComboBox)
+            $selected = if ($metric) {
+                $metric.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection() |
+                    ForEach-Object { $_.Current.Name }
+            }
+            $filter -and $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'fffff' -and
+                $selected -ceq 'Memory peak change' -and (Find-Element "CPU${dot}Exceeded${dot}Limit 29.99 pp") -and
+                (Find-Element "cpu-heavy renamed${dot}Observed increase 30.00 pp")
+        }
+    }
     if ((@((Control @('list')).sessions | ForEach-Object { $_.id }) -join ',') -ne $demoPanes) {
         throw 'An offline report opened an additional terminal pane'
     }
+} catch {
+    $failure = $_
+    $labels = try { (Get-NativeTextLabels) -join ' | ' } catch { $_.Exception.Message }
+    throw "$($failure.Exception.Message)$([char]10)$($failure.ScriptStackTrace)$([char]10)Labels: $labels"
 } finally {
     Close-FixtureApp $app
 }

@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'verified-route-clipboard.txt'
 $profiles = Join-Path $State 'profiles.json'
 $jumps = Get-Content -Raw -LiteralPath (Join-Path $State 'fixture-jumps.json') | ConvertFrom-Json
 $outer, $inner = $jumps
@@ -86,8 +87,11 @@ function Add-Jump($Peer, [switch]$CheckInvalidPort) {
         Set-Field 'Jump host port' '0'
         Click 'Apply jump host'
         $null = Wait-Until 'zero jump port rejected' { Find-Element 'Port must be between 1 and 65535' }
-        if ((Find-Element 'Save profile changes' $button).Current.IsEnabled) {
-            throw 'Profile can be saved while a jump edit is pending'
+        foreach ($name in 'Save profile changes','Save and connect') {
+            $null = Wait-Until "disabled '$name' stays visible while a jump edit is pending" {
+                $item = Find-Element $name $button -Visible
+                $item -and !$item.Current.IsEnabled
+            }
         }
     }
     Set-Field 'Jump host port' $Peer.port
@@ -122,7 +126,36 @@ try {
     Set-NativeExpansion 'SSH jump hosts' $true
 
     Add-Jump $inner -CheckInvalidPort
-    Add-Jump $outer
+    $pickGateway = 'From profile' + [char]0x2026
+    $searchGateway = 'Search SSH profiles for a jump host'
+    $gatewayResult = "Outer gateway $separator $($outer.user)@$($outer.host):$($outer.port)"
+    foreach ($discard in $true,$false) {
+        Click $pickGateway
+        $null = Wait-Until 'jump profile finder excludes local profiles' {
+            (Find-Element $searchGateway $edit) -and (Find-Element $gatewayResult $button) -and
+                !(Find-Element "Palette PowerShell $separator Local" $button)
+        }
+        Set-Field $searchGateway "otrgw :$($outer.port)$"
+        Click $gatewayResult
+        $null = Wait-Until 'review the selected gateway and its pin before adding it' {
+            $save = Find-Element 'Save and connect' $button
+            $save -and !$save.Current.IsEnabled -and !(Find-Element 'Jump host 2 actions' $button) -and
+                (Get-NativeTextLabels | Where-Object { $_ -like "ProxyJump route*$($outer.user)@*$($outer.host_key)*" })
+        }
+        Set-NativeExpansion 'SSH jump hosts' $false
+        Click 'Show jump edit'
+        $null = Wait-Until 'copied route is visible and still pending' {
+            (Get-NativeExpander 'SSH jump hosts').Current.ExpandCollapseState -eq 'Expanded' -and
+                (Find-Element 'Append jump hosts' $button -Visible) -and
+                !(Find-Element 'Jump host 2 actions' $button) -and !(Find-Element 'Save and connect' $button).Current.IsEnabled
+        }
+        if ($discard) {
+            Click 'Discard jump edit'
+            Wait-Jump 1 $inner
+        } else {
+            Click 'Append jump hosts'
+        }
+    }
     Wait-Jump 1 $inner
     Wait-Jump 2 $outer
     Jump-Action 2 'Move earlier'
@@ -188,7 +221,23 @@ try {
         $verified[0].host_key_alias -cne 'outer.bastion.test') {
         throw "Wrong verified route: $($verified | ConvertTo-Json -Compress)"
     }
+    Run-Palette 'Copy verified SSH route'
+    $report = Wait-Until 'copy the authenticated multi-hop route from the live pane' {
+        $text = Read-ClipboardFixture
+        if ($text -and $text.StartsWith('Verified SSH route (live session)') -and
+            $text.Contains("Host key   $($outer.host_key)") -and $text.Contains("Host key   $($inner.host_key)") -and
+            $text.Contains('Host key alias   outer.bastion.test') -and $text.Contains('User certificate CA key   ') -and
+            $text.Contains('Cipher   ') -and $text.Contains('Jump 1   ') -and
+            $text.IndexOf('Jump 2   ') -gt $text.IndexOf('Jump 1   ')) { $text }
+    }
+    foreach ($excluded in @($selectedKey, $selectedCert, $chosenKey, $chosenCert, 'routed-shell-probe', 'SSH setup   ')) {
+        if ($excluded -and $report.Contains($excluded)) { throw 'The live SSH report included a file path, shell text or test timings' }
+    }
     $saved = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'palette-ssh'.proxy_jump
+    $source = (Get-Content -Raw -LiteralPath $profiles | ConvertFrom-Json).profiles.'Outer gateway'
+    if ($source.auth -cne 'none' -or $source.host_key_alias -or $saved[0].host_key -cne $outer.host_key) {
+        throw 'Editing the copied jump changed the saved source profile or lost its host key pin'
+    }
     if ($saved.Count -ne 2 -or $saved[0].user -cne $outer.user -or $saved[0].port -ne $outer.port -or
         $saved[1].user -cne $inner.user -or $saved[1].port -ne $inner.port -or
         $saved[0].connect_timeout_seconds -ne 9 -or $saved[0].keepalive.interval_seconds -ne 11 -or

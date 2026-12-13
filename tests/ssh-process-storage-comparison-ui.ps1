@@ -7,6 +7,7 @@ $env:W11TERM_EXPORT_SMOKE_DIR = $State
 
 $before = Join-Path $State 'before.json'
 $after = Join-Path $State 'after.json'
+$beforeEndpoint = 'fixture\u{1b}@before\u{202e}.example:22'
 $dot = ' ' + [char]0xb7 + ' '
 $readLimit = 'Max read peak increase (B/s)'
 $writeLimit = 'Max write peak increase (B/s)'
@@ -40,6 +41,8 @@ try {
             $beforeRead.Current.BoundingRectangle.Left -lt $afterRead.Current.BoundingRectangle.Left -and
             $summary -and
             (Find-Element ('Shared chart scale' + $dot + '0' + [char]0x2013 + '8.0 KiB/s')) -and
+            (Find-Element $beforeEndpoint) -and
+            (Find-Element 'fixture@after.example:22') -and
             (Find-Element "PID 42${dot}Start time 7 ticks") -and
             (Find-Element "PID 84${dot}Start time 71 ticks") -and
             (Find-Element "Before storage write rate history${dot}Peak 3.0 KiB/s") -and
@@ -111,9 +114,15 @@ try {
         $pair.before.history.process.pid -ne 42 -or $pair.after.history.process.pid -ne 84) {
         throw 'The archive did not preserve the two saved histories in their displayed order'
     }
+    if ($pair.before.history.endpoint.host -cne "before$([char]0x202e).example" -or
+        $pair.before.history.endpoint.user -cne "fixture$([char]0x1b)") {
+        throw 'The archive changed the original endpoint used by the saved history'
+    }
     $opened = Control @('open-diagnostic','--window',"$windowId",'--kind','health-process-storage-comparison','--file',$archive)
     if (!$opened.comparison) { throw 'Control did not reopen the exported comparison' }
-    $null = Wait-Until 'the archive comparison is ready' { Find-Element 'before.json' }
+    $null = Wait-Until 'the archive comparison still escapes the original endpoint' {
+        (Find-Element 'before.json') -and (Find-Element $beforeEndpoint)
+    }
     Set-NativeExpansion 'Peak budgets' $true
     $null = Wait-Until 'the reopened archive has fresh budget fields' { Find-Element 'Enter a read or write limit.' }
     Set-Budget $readLimit '7168'

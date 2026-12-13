@@ -16,6 +16,8 @@ use windows::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+pub(crate) mod credential_files;
+
 const MAGIC: &[u8] = b"W11TERM-DPAPI-KEY-V1\n";
 #[derive(Clone, Debug)]
 pub struct DeviceKey {
@@ -39,6 +41,10 @@ pub fn data_dir() -> Result<PathBuf> {
     {
         return Ok(std::path::absolute(path)?);
     }
+    default_data_dir()
+}
+
+pub(crate) fn default_data_dir() -> Result<PathBuf> {
     if crate::control::security::is_elevated()? {
         return crate::control::security::elevated_data_dir();
     }
@@ -160,9 +166,8 @@ pub fn load(path: &Path) -> Result<PrivateKey> {
 }
 
 pub(crate) fn read_identity(path: &Path) -> Result<(PrivateKey, Option<[u8; 32]>)> {
-    let bytes = Zeroizing::new(
-        std::fs::read(path).with_context(|| format!("reading identity {}", path.display()))?,
-    );
+    let bytes = credential_files::read(path)
+        .with_context(|| format!("reading identity {}", path.display()))?;
     let key = if let Some(encrypted) = bytes.strip_prefix(MAGIC) {
         let plain = crypt(encrypted, false)?;
         PrivateKey::from_openssh(plain.as_slice())?

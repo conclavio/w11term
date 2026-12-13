@@ -42,7 +42,11 @@ pub(super) fn read_local_bytes(path: &Path, limit: &PreviewLimit) -> Result<Vec<
     read_local_handle(file, size, limit)
 }
 
-fn read_local_handle(file: std::fs::File, size: u64, limit: &PreviewLimit) -> Result<Vec<u8>> {
+pub(super) fn read_local_handle(
+    file: std::fs::File,
+    size: u64,
+    limit: &PreviewLimit,
+) -> Result<Vec<u8>> {
     limit.check_size(Some(size))?;
     let mut bytes = Vec::with_capacity(size as usize);
     file.take(limit.bytes + 1)

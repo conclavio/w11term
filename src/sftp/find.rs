@@ -336,6 +336,16 @@ pub struct FileTextMatch {
 }
 
 impl FileTextMatch {
+    /// Locate a one-based diagnostic in the same text used for a file preview.
+    pub fn at_line(original: &str, line: std::num::NonZeroUsize) -> Option<Self> {
+        let (line_start, _) = file_lines(original).nth(line.get() - 1)?;
+        Some(Self {
+            line: line.get(),
+            line_start,
+            match_start: 0,
+        })
+    }
+
     pub fn excerpt(&self, original: &str) -> Option<String> {
         let line = original.get(self.line_start..)?.lines().next()?;
         line.get(..self.match_start)?;
@@ -426,18 +436,23 @@ fn unavailable(error: &anyhow::Error) -> bool {
     )
 }
 
+fn file_lines(original: &str) -> impl Iterator<Item = (usize, &str)> {
+    let text = original.strip_prefix('\u{feff}').unwrap_or(original);
+    let mut offset = original.len() - text.len();
+    text.split_inclusive('\n').map(move |raw| {
+        let line_start = offset;
+        offset += raw.len();
+        (line_start, raw.lines().next().unwrap_or_default())
+    })
+}
+
 fn matching_file_lines<'a>(
     original: &'a str,
     pattern: &'a regex::Regex,
 ) -> impl Iterator<Item = (FileTextMatch, &'a str)> + 'a {
-    let text = original.strip_prefix('\u{feff}').unwrap_or(original);
-    let mut offset = original.len() - text.len();
-    text.split_inclusive('\n')
+    file_lines(original)
         .enumerate()
-        .filter_map(move |(index, raw)| {
-            let line_start = offset;
-            offset += raw.len();
-            let line = raw.lines().next()?;
+        .filter_map(move |(index, (line_start, line))| {
             let matched = pattern.find(line)?;
             Some((
                 FileTextMatch {
@@ -772,6 +787,29 @@ impl<'a> Search<'a> {
                     };
                     if let Some(inventory) = &mut self.inventory {
                         if included {
+                            if !missing_type
+                                && kind == Some(EntryKind::File)
+                                && (attrs.size.is_none() || attrs.mtime.is_none())
+                            {
+                                match self.engine.raw.lstat(&child).await {
+                                    Ok(reply)
+                                        if reply
+                                            .attrs
+                                            .permissions
+                                            .is_some_and(|mode| mode & 0o170000 != 0) =>
+                                    {
+                                        ensure!(
+                                            EntryKind::from_permissions(reply.attrs.permissions)
+                                                == Some(EntryKind::File),
+                                            "The type of {relative_path} changed during the folder scan"
+                                        );
+                                        attrs.size = reply.attrs.size.or(attrs.size);
+                                        attrs.mtime = reply.attrs.mtime.or(attrs.mtime);
+                                    }
+                                    Err(error) if transport_error(&error) => return Err(error.into()),
+                                    _ => {}
+                                }
+                            }
                             inventory.insert(relative_path, &attrs)?;
                         } else {
                             ensure!(

@@ -1,6 +1,6 @@
 use super::{
-    Capture, Category, Comparison, Input, Query, Row, SORT_GROUPS, Sorter, TransferCancel,
-    grouping, json,
+    Capture, Category, Comparison, FirstDifference, Input, Query, Row, SORT_GROUPS, Sorter,
+    StepSpan, StepTiming, TransferCancel, grouping, json,
 };
 use crate::ssh::health::saved::Outcome;
 use anyhow::{Context, Result, ensure};
@@ -15,6 +15,8 @@ pub struct Limits {
     pub max_missing: Option<usize>,
     pub max_decrease: Option<usize>,
     pub max_delay_ms: Option<u64>,
+    pub max_step_delay_ms: Option<u64>,
+    pub require_same_order: bool,
 }
 
 impl Limits {
@@ -28,7 +30,9 @@ impl Limits {
             ]
             .iter()
             .any(Option::is_some)
-                || self.max_delay_ms.is_some(),
+                || self.max_delay_ms.is_some()
+                || self.max_step_delay_ms.is_some()
+                || self.require_same_order,
             "Specify at least one SSH log limit"
         );
         Ok(())
@@ -52,7 +56,103 @@ pub struct CheckReport<'a> {
     largest_decrease: Option<LargestDecrease>,
     #[serde(skip_serializing_if = "Option::is_none")]
     first_entry_timing: Option<TimingCoverage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_order: Option<OrderCoverage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step_timing: Option<StepCoverage>,
     checks: Vec<Evaluation>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum OrderCoverage {
+    NoMatches,
+    OversizedLines,
+    Equal {
+        matched_pairs: usize,
+    },
+    Different {
+        matched_pairs: usize,
+        before_line: Option<usize>,
+        after_line: Option<usize>,
+    },
+}
+
+impl OrderCoverage {
+    fn measure(
+        model: &Comparison,
+        query: &Query,
+        swapped: bool,
+        cancel: &TransferCancel,
+    ) -> Result<(Self, StepCoverage)> {
+        // A skipped entry could be anywhere in the sequence, even between two matches.
+        if model.captures.iter().any(|capture| capture.skipped != 0) {
+            return Ok((Self::OversizedLines, StepCoverage::default()));
+        }
+        let report = FirstDifference::from_comparison(model, query, swapped, cancel)?;
+        let matched_pairs = report.matched_pairs;
+        let order = if !report.equal {
+            Self::Different {
+                matched_pairs,
+                before_line: report.before.entry.map(|entry| entry.line),
+                after_line: report.after.entry.map(|entry| entry.line),
+            }
+        } else if matched_pairs == 0 {
+            Self::NoMatches
+        } else {
+            Self::Equal { matched_pairs }
+        };
+        Ok((order, report.step_timing.into()))
+    }
+
+    fn observed(&self) -> Option<u64> {
+        match self {
+            Self::Equal { .. } => Some(0),
+            Self::Different { .. } => Some(1),
+            Self::NoMatches | Self::OversizedLines => None,
+        }
+    }
+}
+
+// Step checks can run on every build. Keep their evidence to line numbers
+// and durations, without echoing the contents of otherwise unchanged logs.
+#[derive(Default, Serialize)]
+struct StepCoverage {
+    comparable_steps: usize,
+    missing_timestamps: usize,
+    reversed_timestamps: usize,
+    largest_delay: Option<StepDelay>,
+}
+
+#[derive(Serialize)]
+struct StepDelay {
+    step: usize,
+    before: StepSpan,
+    after: StepSpan,
+    delay_ms: u64,
+}
+
+impl From<StepTiming> for StepCoverage {
+    fn from(timing: StepTiming) -> Self {
+        Self {
+            comparable_steps: timing.comparable_steps,
+            missing_timestamps: timing.missing_timestamps,
+            reversed_timestamps: timing.reversed_timestamps,
+            largest_delay: timing.largest_delay.map(|change| StepDelay {
+                step: change.step,
+                before: change.before,
+                after: change.after,
+                delay_ms: change.delta_ms.unsigned_abs(),
+            }),
+        }
+    }
+}
+
+impl StepCoverage {
+    fn observed(&self) -> Option<u64> {
+        (self.comparable_steps > 0)
+            .then(|| self.largest_delay.as_ref().map_or(0, |step| step.delay_ms))
+    }
 }
 
 #[derive(Serialize)]
@@ -74,8 +174,8 @@ struct CountChange {
     message: String,
     before_count: usize,
     after_count: usize,
-    before_line: Option<usize>,
-    after_line: Option<usize>,
+    #[serde(flatten)]
+    lines: super::LineNumbers,
 }
 
 #[derive(Serialize)]
@@ -282,6 +382,34 @@ impl Comparison {
         } else {
             None
         };
+        let mut step_timing = None;
+        let message_order = if limits.require_same_order || limits.max_step_delay_ms.is_some() {
+            let (coverage, steps) = OrderCoverage::measure(self, filter, swapped, cancel)
+                .context("Checking SSH log message order")?;
+            if limits.require_same_order {
+                checks.push(Evaluation::new(
+                    "order_mismatch",
+                    0,
+                    coverage.observed(),
+                    incomplete,
+                ));
+            }
+            if let Some(maximum) = limits.max_step_delay_ms {
+                let partial = !matches!(coverage, OrderCoverage::Equal { .. })
+                    || steps.missing_timestamps != 0
+                    || steps.reversed_timestamps != 0;
+                checks.push(Evaluation::new(
+                    "largest_step_delay_ms",
+                    maximum,
+                    steps.observed(),
+                    incomplete || (!allow_partial && partial),
+                ));
+                step_timing = Some(steps);
+            }
+            Some(coverage)
+        } else {
+            None
+        };
         let outcome = if checks
             .iter()
             .any(|check| check.outcome == Outcome::Inconclusive)
@@ -311,6 +439,8 @@ impl Comparison {
             largest_decrease: largest_decrease
                 .map(|(decrease, change)| LargestDecrease { change, decrease }),
             first_entry_timing,
+            message_order,
+            step_timing,
             checks,
         })
     }
@@ -326,18 +456,13 @@ fn record_largest(
     if largest.as_ref().is_none_or(|(current, change)| {
         amount > *current || (amount == *current && row.message < change.message)
     }) {
-        let [before_line, after_line] = sides.map(|side| {
-            let line = row.occurrences.first[side];
-            (line != 0).then_some(line)
-        });
         *largest = Some((
             amount,
             CountChange {
                 message: row.message,
                 before_count,
                 after_count,
-                before_line,
-                after_line,
+                lines: row.occurrences.line_numbers(sides),
             },
         ));
     }

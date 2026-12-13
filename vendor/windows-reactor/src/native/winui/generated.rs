@@ -2932,18 +2932,22 @@ pub fn set_property(
                     match inline {
                         crate::RichTextInline::Run(value) => append_run(&inlines, value)?,
                         crate::RichTextInline::Hyperlink(value) => {
-                            let hyperlink = Hyperlink::new().map_err(native_error)?;
-                            let uri = Uri::CreateUri(&value.uri).map_err(native_error)?;
-                            hyperlink.SetNavigateUri(&uri).map_err(native_error)?;
+                            let text = crate::RichTextRun::plain(&value.text);
+                            let hyperlink = Uri::CreateUri(&value.uri).and_then(|uri| {
+                                let hyperlink = Hyperlink::new()?;
+                                hyperlink.SetNavigateUri(&uri)?;
+                                Ok(hyperlink)
+                            });
+                            let Ok(hyperlink) = hyperlink else {
+                                append_run(&inlines, &text)?;
+                                continue;
+                            };
                             let hyperlink_inlines: windows_collections::IVector<Inline> = hyperlink
                                 .cast::<ISpan>()
                                 .and_then(|hyperlink| hyperlink.Inlines())
                                 .and_then(|inlines| inlines.cast())
                                 .map_err(native_error)?;
-                            append_run(
-                                &hyperlink_inlines,
-                                &crate::RichTextRun::plain(&value.text),
-                            )?;
+                            append_run(&hyperlink_inlines, &text)?;
                             let hyperlink = hyperlink.cast::<Inline>().map_err(native_error)?;
                             inlines.Append(&hyperlink).map_err(native_error)?;
                         }

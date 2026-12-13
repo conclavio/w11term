@@ -1,7 +1,6 @@
 //! The terminal engine is independent of Reactor, rendering, and SSH.
 use crate::options::{ColorScheme, ResolvedColorScheme, ScrollbackLines};
 use std::collections::HashMap;
-use std::io::{self, Write};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -16,20 +15,26 @@ use wezterm_term::{
 mod color_scheme;
 mod export;
 mod kitty;
+mod reply_writer;
+pub use reply_writer::AutomaticReply;
+use reply_writer::{InputWriter, ReplyWriter};
 mod retained_rows;
 pub use retained_rows::RetainedRows;
 mod scrollback_view;
 pub use scrollback_view::{
-    BookmarkEntry, BookmarkScreen, BookmarkTarget, CommandContext, ScrollbackTarget, ScrollbackView,
+    BookmarkEntry, BookmarkKey, BookmarkScreen, BookmarkTarget, CommandContext, ScrollbackTarget,
+    ScrollbackView,
 };
 #[cfg(test)]
 mod program_status_tests;
 #[cfg(test)]
 mod scrollback_tests;
 #[cfg(test)]
+mod sixel_tests;
+#[cfg(test)]
 mod vscode_shell_tests;
-pub use export::viewport_text;
-pub(crate) use export::{export_text, retained_text_rows};
+pub(crate) use export::{MAX_TEXT as TEXT_EXPORT_LIMIT, export_text, retained_text_rows};
+pub use export::{comparison_viewport, export_viewport, viewport_text};
 pub use kitty::KeypadKey;
 
 pub type Rgba = [f32; 4];
@@ -127,8 +132,8 @@ pub enum TransportInput {
         reply: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
     Data(Vec<u8>),
-    /// Parser-generated reply on a viewer transport that distinguishes it from user input.
-    Automatic(Vec<u8>),
+    /// A terminal-generated report, distinct from interactive input.
+    Automatic(AutomaticReply),
     Raw(Vec<u8>, tokio::sync::oneshot::Sender<Result<(), String>>),
     /// The receiving transport must still be the one that approved this write.
     Scoped {
@@ -192,23 +197,6 @@ pub(crate) const GROUP_COMMAND_ENDED: &str = "The selected group command is no l
 pub(crate) const COMMAND_INTERRUPT_EXPIRED: &str =
     "The selected command is no longer interruptible; Ctrl+C was not sent.";
 
-struct ReplyWriter {
-    sender: mpsc::UnboundedSender<TransportInput>,
-    message: fn(Vec<u8>) -> TransportInput,
-}
-
-impl Write for ReplyWriter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.sender
-            .send((self.message)(bytes.to_vec()))
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "session closed"))?;
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 pub fn create(size: TerminalSize, writer: mpsc::UnboundedSender<TransportInput>) -> Terminal {
     create_with_profile(
         size,
@@ -234,16 +222,15 @@ pub(crate) fn create_with_palette(
     scrollback_lines: ScrollbackLines,
     scheme: ResolvedColorScheme,
 ) -> Terminal {
-    Terminal::with_nonblocking_writer(
+    let mut terminal = Terminal::with_nonblocking_writer(
         size,
         Arc::new(Config::new(scrollback_lines, scheme)),
         "w11term",
         env!("CARGO_PKG_VERSION"),
-        Box::new(ReplyWriter {
-            sender: writer,
-            message: TransportInput::Data,
-        }),
-    )
+        Box::new(InputWriter(writer.clone())),
+    );
+    terminal.set_nonblocking_reply_writer(Box::new(ReplyWriter::new(writer)));
+    terminal
 }
 
 pub(crate) fn set_color_scheme(
@@ -258,10 +245,8 @@ pub(crate) fn replace_transport(
     terminal: &mut Terminal,
     writer: mpsc::UnboundedSender<TransportInput>,
 ) {
-    terminal.replace_nonblocking_writer(Box::new(ReplyWriter {
-        sender: writer,
-        message: TransportInput::Data,
-    }));
+    terminal.replace_nonblocking_writer(Box::new(InputWriter(writer.clone())));
+    terminal.set_nonblocking_reply_writer(Box::new(ReplyWriter::new(writer)));
 }
 
 /// View archived or reconstructed output without applying historical desktop effects.
@@ -278,26 +263,6 @@ pub(crate) fn configure_output_viewer(terminal: &mut Terminal, events: &crate::e
     events.notification_stream(None);
     terminal.clear_clipboard();
     terminal.set_notification_handler(Box::new(ViewerAlerts(events.clone())));
-}
-
-/// Herdr can send a screen reconstruction on attach or while a viewer falls behind.
-/// Screen paint and subsequent live bytes share the same stream.
-pub(crate) fn enter_herdr_viewer(
-    terminal: &mut Terminal,
-    writer: &mpsc::UnboundedSender<TransportInput>,
-    events: &crate::events::Events,
-) {
-    configure_output_viewer(terminal, events);
-    terminal.set_nonblocking_viewer_writers(
-        Box::new(ReplyWriter {
-            sender: writer.clone(),
-            message: TransportInput::Data,
-        }),
-        Box::new(ReplyWriter {
-            sender: writer.clone(),
-            message: TransportInput::Automatic,
-        }),
-    );
 }
 
 /// WezTerm's kitty encoder lives in its input-types crate, outside Terminal::key_down.
@@ -756,6 +721,28 @@ impl Snapshot {
             .find(|command| command.id == link.id)
     }
 
+    /// Resolve an earlier run by the original command and directory reports,
+    /// independent of any display truncation, history filters or sort order.
+    pub fn previous_command_run(
+        &self,
+        selected: crate::events::CommandLink,
+        successful: bool,
+    ) -> Option<&Arc<wezterm_term::CompletedCommand>> {
+        let current = self.command_for_link(selected)?;
+        let command = current
+            .command
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())?;
+        // Resolve the run before checking output availability. An unavailable
+        // previous capture must never silently advance to an older baseline.
+        self.command_history.iter().rev().find(|entry| {
+            entry.id < current.id
+                && (!successful || entry.exit_code == Some(0))
+                && entry.reported_directory == current.reported_directory
+                && entry.command.as_deref() == Some(command)
+        })
+    }
+
     /// Summarize the newest completed command and identify its retained history entry.
     pub fn latest_command_output_preview(&self) -> Option<(crate::events::CommandLink, String)> {
         let command = self.command_history.back()?;
@@ -909,7 +896,7 @@ impl Snapshot {
                                     ImageDataType::Rgba8 {
                                         width: *width,
                                         height: *height,
-                                        data: frames[index].clone(),
+                                        data: frames[index].clone().into(),
                                         hash: hashes[index],
                                     }
                                 }
@@ -1131,7 +1118,15 @@ struct ViewState {
 struct WindowInbox {
     inbox: crate::events::Inbox,
     pane: u64,
-    follows_title: bool,
+    header: HeaderWatch,
+}
+
+/// Only a tab's last focused leaf supplies its header. Custom names
+/// suppress application titles but keep the folder in the tooltip live.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HeaderWatch {
+    pub title: bool,
+    pub directory: bool,
 }
 
 impl FrameStore {
@@ -1158,7 +1153,9 @@ impl FrameStore {
                 .as_ref()
                 .filter(|owner| {
                     let old = &state.frame;
-                    (owner.follows_title && frame.application_title() != old.application_title())
+                    (owner.header.title && frame.application_title() != old.application_title())
+                        || (owner.header.directory
+                            && frame.reported_directory != old.reported_directory)
                         || ((frame.connection_generation != old.connection_generation
                             || !Arc::ptr_eq(&frame.command_history, &old.command_history))
                             && owner.inbox.command_links_changed(owner.pane, |link| {
@@ -1178,10 +1175,25 @@ impl FrameStore {
 
     /// Wake the owning window when a committed caption or inbox link changes.
     pub fn watch_window(&self, owner: Option<(&crate::events::Inbox, u64, bool)>) {
-        self.0.0.lock().unwrap().inbox = owner.map(|(inbox, pane, follows_title)| WindowInbox {
+        if let Some((inbox, pane, title)) = owner {
+            self.watch_header(
+                inbox,
+                pane,
+                HeaderWatch {
+                    title,
+                    directory: false,
+                },
+            );
+        } else {
+            self.0.0.lock().unwrap().inbox = None;
+        }
+    }
+
+    pub fn watch_header(&self, inbox: &crate::events::Inbox, pane: u64, header: HeaderWatch) {
+        self.0.0.lock().unwrap().inbox = Some(WindowInbox {
             inbox: inbox.clone(),
             pane,
-            follows_title,
+            header,
         });
     }
     pub async fn changed(&self, generation: u64, deadline: tokio::time::Instant) -> bool {
@@ -1369,7 +1381,7 @@ mod tests {
 
     #[test]
     fn group_result_follows_exact_shell_markers_and_keeps_its_exit_status() {
-        use crate::events::{GroupExecution, GroupOutput};
+        use crate::events::{GroupExecution, GroupOutput, ShellPrompt};
         let (mut term, events) = watched_terminal();
         events.command_stream(Some(1));
         term.advance_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07");
@@ -1439,6 +1451,31 @@ mod tests {
             matches!(&*prompt_only.borrow(), GroupExecution::Finished(result)
             if result.exit_code.is_none())
         );
+        term.advance_bytes(b"$ \x1b]133;B\x07");
+        assert!(term.at_shell_input_start());
+        assert_eq!(events.shell_prompt(), Some(ShellPrompt::InUse));
+        term.advance_bytes(b"\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+        assert!(matches!(events.shell_prompt(), Some(ShellPrompt::Ready(_))));
+    }
+
+    #[test]
+    fn osc_633_reports_command_end_to_readiness_after_a_display_reset() {
+        use crate::events::ShellPrompt;
+
+        let (mut term, events) = watched_terminal();
+        let prompt = b"\x1b]633;A\x07$ \x1b]633;B\x07";
+        events.command_stream(Some(1));
+        term.advance_bytes(prompt);
+        assert!(matches!(events.shell_prompt(), Some(ShellPrompt::Ready(_))));
+        term.advance_bytes(b"status\r\n\x1b]633;C\x07");
+        term.advance_bytes(b"\x1bc");
+        term.advance_bytes(prompt);
+        assert_eq!(events.shell_prompt(), Some(ShellPrompt::InUse));
+
+        term.advance_bytes(b"\x1b]633;D\x07");
+        assert!(term.command_history().is_empty());
+        term.advance_bytes(prompt);
+        assert!(matches!(events.shell_prompt(), Some(ShellPrompt::Ready(_))));
     }
 
     #[test]
@@ -1721,7 +1758,7 @@ mod tests {
         assert!(events.set_command_watch(false));
         term.advance_bytes(b"\x1b]133;D;4\x07");
         assert!(events.set_command_watch(true));
-        enter_herdr_viewer(&mut term, &mpsc::unbounded_channel().0, &events);
+        configure_output_viewer(&mut term, &events);
         assert_eq!(events.shell_generation(), None);
         assert!(!events.set_command_watch(true));
         term.advance_bytes(b"\x1b]133;C\x07old bytes\x1b]133;D;99\x07");
@@ -1779,6 +1816,41 @@ mod tests {
         assert!(term.last_command().unwrap().command.is_none());
         assert!(Arc::ptr_eq(term.command_history().front().unwrap(), &first));
         assert_eq!(first.output.as_deref(), Ok("123456789\r\n\r\nend"));
+    }
+
+    #[test]
+    fn command_history_and_running_output_preserve_gaps_without_capturing_concealed_text() {
+        let (mut term, _) = engine();
+        term.advance_bytes(
+            "\x1b]133;B\x07show\x1b[8m secret\x1b[28m status\r\n\x1b]133;C\x07\
+             a\x1b[8m雪x\x1b[28mb\x1b[8mhidden\x1b[28m\r\nend\x1b[8mzz\x1b[28m"
+                .as_bytes(),
+        );
+        let live = term.recent_running_command_output().unwrap();
+        assert_eq!(live.lines.len(), 2);
+        assert_eq!(live.lines[0].text, "a   b");
+        assert_eq!(live.lines[1].text, "end");
+        term.advance_bytes(b"\x1b]133;D;1\x07");
+        let entry = term.last_command().unwrap();
+        assert_eq!(entry.command, None);
+        assert_eq!(entry.exit_code, Some(1));
+        assert_eq!(entry.output.as_deref(), Ok("a   b\r\nend  "));
+    }
+
+    #[test]
+    fn command_capture_preserves_explicit_shell_metadata_and_blanks_across_soft_wraps() {
+        let (mut term, _) = engine();
+        let prefix = "x".repeat(term.screen().physical_cols - 1);
+        term.advance_bytes(
+            format!(
+                "\x1b]133;B\x07\x1b[8mhidden\x1b[28m\r\n\x1b]133;C;cmdline_url=reported\x07\
+             {prefix}\x1b[8mabc\x1b[28mtail\x1b]133;D;0\x07"
+            )
+            .as_bytes(),
+        );
+        let entry = term.last_command().unwrap();
+        assert_eq!(entry.command.as_deref(), Some("reported"));
+        assert_eq!(entry.output.as_ref().unwrap(), &format!("{prefix}   tail"));
     }
 
     #[test]
@@ -3881,7 +3953,7 @@ mod tests {
             }
         }
         let (writer, mut received) = mpsc::unbounded_channel();
-        let mut term = create(Default::default(), writer.clone());
+        let mut term = create(Default::default(), writer);
         let sink = Arc::new(Clipboard::default());
         let clipboard: Arc<dyn wezterm_term::Clipboard> = sink.clone();
         term.set_clipboard(&clipboard);
@@ -3921,7 +3993,7 @@ mod tests {
         ));
         let cursor = events.since(0).next;
 
-        enter_herdr_viewer(&mut term, &writer, &events);
+        configure_output_viewer(&mut term, &events);
         term.reset_connection();
         for _ in 0..2 {
             // Reproduce both a whole repaint and OSCs split across DATA frames.
@@ -3940,9 +4012,13 @@ mod tests {
         assert!(updates.iter().all(|event| event.kind == "title"));
         assert_eq!(sink.0.lock().unwrap().len(), 1);
         assert!(pending.try_recv().is_err());
-        assert!(matches!(received.try_recv(), Ok(TransportInput::Automatic(v)) if v == b"\x1b[0n"));
+        assert!(
+            matches!(received.try_recv(), Ok(TransportInput::Automatic(v)) if v.as_slice() == b"\x1b[0n")
+        );
         assert!(matches!(received.try_recv(), Ok(TransportInput::Data(v)) if v == b"typed"));
-        assert!(matches!(received.try_recv(), Ok(TransportInput::Automatic(v)) if v == b"\x1b[0n"));
+        assert!(
+            matches!(received.try_recv(), Ok(TransportInput::Automatic(v)) if v.as_slice() == b"\x1b[0n")
+        );
         assert!(received.try_recv().is_err());
     }
 
@@ -4079,7 +4155,8 @@ mod tests {
                 .unwrap()
         }) {
             TransportInput::Data(bytes) => bytes,
-            _ => panic!("unexpected resize"),
+            TransportInput::Automatic(reply) => reply.as_slice().to_vec(),
+            other => panic!("unexpected terminal write: {other:?}"),
         }
     }
 
@@ -4364,19 +4441,25 @@ mod tests {
     }
 
     #[test]
-    fn in_band_resize_uses_the_automatic_reply_channel_on_a_framed_viewer() {
-        let (mut term, _ordinary) = engine();
-        let (tx, mut viewer) = mpsc::unbounded_channel();
-        enter_herdr_viewer(&mut term, &tx, &crate::events::Events::default());
+    fn in_band_resize_stays_ordered_after_the_transport_resize() {
+        let (mut term, mut previous) = engine();
         term.advance_bytes(b"\x1b[?2048h");
-        term.resize(TerminalSize::default());
-        for expected in [b"\x1b[48;24;80;480;800t".as_slice(), b"\x1b[48;24;80;0;0t"] {
-            match viewer.try_recv().unwrap() {
-                TransportInput::Automatic(bytes) => assert_eq!(bytes, expected),
-                _ => panic!("a size report was routed as user input"),
-            }
-        }
-        assert!(viewer.try_recv().is_err());
+        let (tx, mut output) = mpsc::unbounded_channel();
+        replace_transport(&mut term, tx.clone());
+        let size = TerminalSize::default();
+        tx.send(TransportInput::Resize(size)).unwrap();
+        term.resize(size);
+        assert!(matches!(
+            previous.try_recv(),
+            Ok(TransportInput::Automatic(reply)) if reply.as_slice() == b"\x1b[48;24;80;480;800t"
+        ));
+        assert!(previous.is_empty());
+        assert!(matches!(output.try_recv(), Ok(TransportInput::Resize(grid)) if grid == size));
+        assert!(matches!(
+            output.try_recv(),
+            Ok(TransportInput::Automatic(reply)) if reply.as_slice() == b"\x1b[48;24;80;0;0t"
+        ));
+        assert!(output.is_empty());
     }
 
     #[test]
@@ -5314,9 +5397,8 @@ mod tests {
     #[test]
     fn fragmented_rendition_query_only_emits_a_reply_and_keeps_local_metadata() {
         let (writer, mut output) = mpsc::unbounded_channel();
-        let mut terminal = create(TerminalSize::default(), writer.clone());
-        // The framed viewer distinguishes automatic replies from user input.
-        enter_herdr_viewer(&mut terminal, &writer, &crate::events::Events::default());
+        let mut terminal = create(TerminalSize::default(), writer);
+        configure_output_viewer(&mut terminal, &crate::events::Events::default());
         terminal
             .advance_bytes(b"sample\x1b]133;B\x07\x1b[3m\x1b]8;;https://example.com/private\x1b\\");
         let original_pen = terminal.pen();
@@ -5335,7 +5417,7 @@ mod tests {
         let TransportInput::Automatic(reply) = output.try_recv().unwrap() else {
             panic!("an SGR report must use the terminal reply transport");
         };
-        let params = sgr_parameters(&reply);
+        let params = sgr_parameters(reply.as_slice());
         let (mut other, _) = engine();
         other.advance_bytes(format!("\x1b[{params}m"));
         let mut expected = CellAttributes::default();
@@ -5352,7 +5434,7 @@ mod tests {
         )));
         terminal.advance_bytes(b"\x1bP$q!m\x1b\\");
         assert!(
-            matches!(output.try_recv(), Ok(TransportInput::Automatic(bytes)) if bytes == b"\x1bP0$r\x1b\\")
+            matches!(output.try_recv(), Ok(TransportInput::Automatic(reply)) if reply.as_slice() == b"\x1bP0$r\x1b\\")
         );
         assert!(output.try_recv().is_err(), "no extra replies or user input");
     }
@@ -5658,6 +5740,71 @@ mod tests {
                         .any(|c| ('\u{0080}'..='\u{009f}').contains(&c)),
                 "escaped control leaked into paste body: {inner:?} from {payload:?}"
             );
+        }
+    }
+
+    #[test]
+    fn ordinary_iterm_images_fit_the_viewport_at_automatic_size() {
+        use image::{ImageEncoder, codecs::png::PngEncoder};
+        use termwiz::escape::{
+            Action,
+            osc::{ITermDimension, ITermFileData, ITermProprietary, OperatingSystemCommand},
+        };
+
+        for ((width, height), (columns, rows)) in [
+            ((12, 8), (3, 2)),
+            ((24, 12), (4, 2)),
+            ((12, 24), (2, 4)),
+            ((24, 24), (4, 4)),
+            ((1, 24), (1, 4)),
+        ] {
+            let (mut terminal, _) = engine();
+            terminal.resize(TerminalSize {
+                cols: 4,
+                rows: 4,
+                pixel_width: 16,
+                pixel_height: 16,
+                dpi: 96,
+            });
+            let mut data = Vec::new();
+            PngEncoder::new(&mut data)
+                .write_image(
+                    &vec![255; (width * height * 4) as usize],
+                    width,
+                    height,
+                    image::ExtendedColorType::Rgba8,
+                )
+                .unwrap();
+            terminal.perform_actions(vec![Action::OperatingSystemCommand(Box::new(
+                OperatingSystemCommand::ITermProprietary(ITermProprietary::File(Box::new(
+                    ITermFileData {
+                        name: None,
+                        size: None,
+                        width: ITermDimension::Automatic,
+                        height: ITermDimension::Automatic,
+                        preserve_aspect_ratio: true,
+                        inline: true,
+                        do_not_move_cursor: true,
+                        data,
+                    },
+                ))),
+            ))]);
+
+            let snapshot = Snapshot::capture(&terminal, None, 1, 0, String::new(), 0);
+            assert_eq!(snapshot.images.len(), 1, "{width}x{height}");
+            assert_eq!(snapshot.rows.len(), 4);
+            for (row, line) in snapshot.rows.iter().enumerate() {
+                for col in 0..4 {
+                    let has_image = line
+                        .get_cell(col)
+                        .is_some_and(|cell| cell.attrs().images().is_some());
+                    assert_eq!(
+                        has_image,
+                        row < rows && col < columns,
+                        "{width}x{height} image at column {col}, row {row}"
+                    );
+                }
+            }
         }
     }
 

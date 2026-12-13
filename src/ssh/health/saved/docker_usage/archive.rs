@@ -97,7 +97,7 @@ impl Report {
     }
 }
 
-fn source_name(path: &Path) -> io::Result<String> {
+pub(super) fn source_name(path: &Path) -> io::Result<String> {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -106,7 +106,7 @@ fn source_name(path: &Path) -> io::Result<String> {
     Ok(name)
 }
 
-fn valid_source(name: &str) -> bool {
+pub(super) fn valid_source(name: &str) -> bool {
     !name.trim().is_empty()
         && !matches!(name, "." | "..")
         && !name.contains(['/', '\\', ':', '\0'])

@@ -3,11 +3,14 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
-$menu = [System.Windows.Automation.ControlType]::MenuItem
+$tab = [System.Windows.Automation.ControlType]::TabItem
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
+$selection = [System.Windows.Automation.SelectionItemPattern]::Pattern
 $on = [System.Windows.Automation.ToggleState]::On
 $off = [System.Windows.Automation.ToggleState]::Off
+$westScrollback = 16543
+$dot = ' ' + [char]0xb7 + ' '
 $candidate = Join-Path $State 'revision.json'
 $previous = Join-Path $State 'previous.json'
 $receipt = Join-Path $State 'Approved rollout.json'
@@ -28,18 +31,77 @@ function Wait-Control([string]$Name, $Type = $button) {
     }
 }
 function Click([string]$Name, $Type = $button) { Invoke-Button (Wait-Control $Name $Type) }
+function Save-ProfileDraft {
+    Invoke-Button (Wait-Until 'the profile save action is enabled' {
+        $save = Find-Element 'Save profile changes' $button
+        if ($save -and $save.Current.IsEnabled) { $save }
+    })
+}
+function Select-Tab([string]$Name) {
+    # Tab creation and selection can straddle a layout pass during shell startup.
+    # Reacquire the tab while it settles without invoking a menu command twice.
+    $null = Wait-Until "selected '$Name' tab" {
+        try {
+            $item = Find-Element $Name $tab
+            if (!$item) { return }
+            $provider = $item.GetCurrentPattern($selection)
+            if ($provider.Current.IsSelected) { return $true }
+            $provider.Select()
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
+}
+function Wait-WestDraft([string]$ExpectedBundle) {
+    $null = Wait-Until "the West draft keeps its scrollback edit and approval for '$ExpectedBundle'" {
+        $name = Find-Element 'Profile name' $edit
+        $bundle = Find-Element 'Dotfiles bundle' $edit
+        $scrollback = Find-Element 'Scrollback lines' $edit
+        $name -and $bundle -and $scrollback -and
+            $name.GetCurrentPattern($value).Current.Value -ceq 'West' -and
+            $bundle.GetCurrentPattern($value).Current.Value -ceq $ExpectedBundle -and
+            $scrollback.GetCurrentPattern($value).Current.Value -ceq [string]$westScrollback -and
+            (Find-Element "Approved for operator@west.example.test:22${dot}/home/operator")
+    }
+}
 function Open-RolloutReceipt([string]$Path) {
     Click 'Review rollout receipt'
     $dialog = Wait-OwnedDialog 'Open dotfile rollout receipt'
     $null = Wait-Until 'enter the rollout receipt filename' { [FixtureDialog]::SetFilename($dialog, $Path, '') }
     $null = Wait-Until 'open the rollout receipt' { [FixtureDialog]::ClickButton($dialog, 1) }
 }
+function Confirm-PromptFragment([string]$Label, [string]$Expected) {
+    Set-NativeExpansion $Label $true
+    $null = Wait-Until "'$Label' shows the complete prompt" {
+        Get-NativeTextLabels | Where-Object { $_.TrimEnd([char[]]@(13, 10)) -ceq $Expected }
+    }
+    Set-NativeExpansion $Label $false
+}
+function Confirm-RestoredPrompt {
+    Confirm-PromptFragment 'East restored prompt fragment' 'PS1=before'
+    if (Find-Element 'West restored prompt fragment') {
+        throw 'The missing Fish bundle was shown as a restorable fragment'
+    }
+}
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Fixture local"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
-    Click 'Tab menu'
-    Click 'Settings' $menu
+    Invoke-TabMenuAction 'Settings'
+    Select-Tab 'Settings'
+    Click 'Edit profile West'
+    Set-NativeExpansion 'Terminal and appearance' $true
+    $scrollback = Wait-Control 'Scrollback lines' $edit
+    $scrollback.SetFocus()
+    $null = Wait-Until 'the West scrollback field is focused' {
+        $field = Find-Element 'Scrollback lines' $edit
+        $field -and $field.Current.HasKeyboardFocus
+    }
+    (Find-Element 'Scrollback lines' $edit).GetCurrentPattern($value).SetValue([string]$westScrollback)
+    Set-NativeExpansion 'SSH dotfiles' $true
+    Wait-WestDraft $previous
+
+    Select-Tab 'Settings'
     Click 'Edit profile East'
     Set-NativeExpansion 'SSH dotfiles' $true
     $bundle = Wait-Control 'Dotfiles bundle' $edit
@@ -60,6 +122,7 @@ try {
         (Find-Element 'Compared with the approved pinned version.') -and
             (Find-Element 'The approved bundle could not be verified. Showing proposed fragments.')
     }
+    Confirm-PromptFragment 'East proposed prompt fragment' 'PS1=reviewed'
     Set-NativeExpansion 'East prompt changes' $true
     $null = Wait-Until 'the reviewed Bash lines show the old and new prompts' {
         Get-NativeTextLabels | Where-Object { $_.Contains('Removed line 1') -and $_.Contains('PS1=before') -and
@@ -88,6 +151,10 @@ try {
             $saved.Other.dotfiles.bundle -ceq 'previous.json'
     }
     $rolledOut = [IO.File]::ReadAllText($profiles)
+
+    Select-Tab 'Edit West'
+    Wait-WestDraft $candidate
+    Select-Tab 'Edit East'
     Click 'Save rollout receipt'
     $dialog = Wait-OwnedDialog 'Save dotfile rollout receipt'
     $null = Wait-Until 'cancel the receipt picker' { [FixtureDialog]::ClickButton($dialog, 2) }
@@ -123,6 +190,7 @@ try {
             (Find-Element 'The previous bundle matches its pin.') -and
             (Find-Element 'The previous bundle is unavailable for this shell.')
     }
+    Confirm-RestoredPrompt
     if ([IO.File]::ReadAllText($profiles) -cne $rolledOut) { throw 'Rollback preview changed the catalog' }
     [IO.File]::WriteAllText($previous, $oldBundle.Replace('PS1=before', 'PS1=changed'))
     Click 'Apply reviewed rollback'
@@ -146,12 +214,12 @@ try {
     $otherReply.result.profiles_path = $otherCatalog
     [IO.File]::WriteAllText($otherReceipt, ($otherReply | ConvertTo-Json -Depth 25))
     Open-RolloutReceipt $otherReceipt
-    $null = Wait-Until 'the window rejects a receipt for a different catalog' {
-        Find-Element 'This rollout receipt is for a different profile catalog'
+    $null = Wait-Until 'the window rejects an edited receipt catalog' {
+        Get-NativeTextLabels | Where-Object { $_ -like '*Rollout receipt authentication failed.*' }
     }
     if ([IO.File]::ReadAllText($profiles) -cne $rolledOut -or
         [IO.File]::ReadAllText($otherCatalog) -cne $rolledOut) {
-        throw 'Reviewing a receipt for a different catalog changed a catalog'
+        throw 'Reviewing a receipt with an edited catalog path changed a catalog'
     }
     Click 'Close rollout receipt'
 
@@ -161,6 +229,7 @@ try {
             (Find-Element 'The previous bundle matches its pin.') -and
             (Find-Element 'The previous bundle is unavailable for this shell.')
     }
+    Confirm-RestoredPrompt
     if ([IO.File]::ReadAllText($profiles) -cne $rolledOut) { throw 'Reviewing the reopened receipt changed the catalog' }
 
     $alternateBundle = Join-Path $State 'Alternate baseline.json'
@@ -170,7 +239,7 @@ try {
     [IO.File]::WriteAllText($receipt, ($editedReceipt | ConvertTo-Json -Depth 25))
     Click 'Apply reviewed rollback'
     $null = Wait-Until 'apply rejects a receipt changed after review' {
-        Find-Element 'The rollback files or approvals changed. Preview the rollback again.'
+        Get-NativeTextLabels | Where-Object { $_ -like '*Rollout receipt authentication failed.*' }
     }
     if ([IO.File]::ReadAllText($profiles) -cne $rolledOut) { throw 'An edited receipt changed the catalog' }
     [IO.File]::WriteAllText($receipt, $savedReceipt)
@@ -185,11 +254,23 @@ try {
     }
     Click 'Close rollout receipt'
     $null = Wait-Until 'the initiating draft shows its restored pin' { Find-Element "Pinned dotfile version $oldPin" }
-    Invoke-Button (Wait-Until 'the profile save action is enabled' {
-        $save = Find-Element 'Save profile changes' $button
-        if ($save -and $save.Current.IsEnabled) { $save }
-    })
+    Save-ProfileDraft
     $null = Wait-Until 'the initiating draft can still be saved' { Find-Element 'Changes saved.' }
+
+    Select-Tab 'Edit West'
+    Wait-WestDraft $previous
+    Save-ProfileDraft
+    $saved = Wait-Until 'the existing West draft saves its scrollback edit after rollback' {
+        if (Find-Element 'Changes saved.') {
+            $catalog = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles
+            if ($catalog.West.scrollback_lines -eq $westScrollback) { $catalog }
+        }
+    }
+    if ($saved.West.dotfiles.bundle -cne $previous -or $saved.West.dotfiles.bundle_sha256 -or
+        $saved.East.dotfiles.bundle -cne $previous -or $saved.East.dotfiles.bundle_sha256 -cne $oldPin -or
+        $saved.Other.dotfiles.bundle -cne 'previous.json') {
+        throw 'Saving the West draft lost its edit or altered a restored dotfiles approval'
+    }
 } finally {
     if ($app) { Close-FixtureApp $app }
 }

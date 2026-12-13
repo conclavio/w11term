@@ -20,6 +20,23 @@ use windows::Win32::{
 
 pub fn open_snapshot_file(path: &Path) -> anyhow::Result<(File, Header)> {
     let file = open_read_only(path).context("Opening the SSH log snapshot")?;
+    read_snapshot_header(file)
+}
+
+/// Open a snapshot named by a saved timeline using a pinned local file handle.
+pub fn open_linked_snapshot_file(path: &Path) -> Result<(File, Header)> {
+    read_snapshot_header(open_linked_file(path)?)
+}
+
+pub(super) fn open_linked_file(path: &Path) -> Result<File> {
+    const GUIDANCE: &str =
+        "The saved timeline file is unavailable as a local file. Locate and relink the snapshot.";
+    crate::local_files::open_read_only(path, FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .context(GUIDANCE)?
+        .context(GUIDANCE)
+}
+
+fn read_snapshot_header(file: File) -> Result<(File, Header)> {
     let metadata = file.metadata()?;
     anyhow::ensure!(metadata.is_file(), "Choose a regular SSH log snapshot file");
     anyhow::ensure!(
@@ -34,14 +51,31 @@ pub fn open_snapshot_file(path: &Path) -> anyhow::Result<(File, Header)> {
 pub fn scan_snapshot(
     file: &File,
     body_offset: u64,
+    check: impl FnMut() -> Result<()>,
+    visit: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<super::bookmarks::Digest> {
+    scan_region(file, 0..file.metadata()?.len(), body_offset, check, visit)
+}
+
+/// Hash exactly one snapshot, including its header, without consuming adjacent members.
+pub(super) fn scan_region(
+    file: &File,
+    region: std::ops::Range<u64>,
+    body_offset: u64,
     mut check: impl FnMut() -> Result<()>,
     mut visit: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<super::bookmarks::Digest> {
-    let end = file.metadata()?.len();
-    ensure!(body_offset <= end, "The log header extends beyond the file");
-    let mut reader = BufReader::with_capacity(64 * 1024, file.try_clone()?);
-    reader.seek(SeekFrom::Start(0))?;
-    let mut reader = reader.take(end);
+    let length = region
+        .end
+        .checked_sub(region.start)
+        .context("Invalid log snapshot bounds")?;
+    ensure!(
+        body_offset <= length,
+        "The log header extends beyond the file"
+    );
+    let mut input = file.try_clone()?;
+    input.seek(SeekFrom::Start(region.start))?;
+    let mut reader = BufReader::with_capacity(64 * 1024, input.take(length));
     let mut header_left = body_offset;
     let mut digest = Sha256::new();
     loop {
@@ -60,7 +94,10 @@ pub fn scan_snapshot(
         let consumed = bytes.len();
         reader.consume(consumed);
     }
-    ensure!(reader.limit() == 0, "The log became shorter while indexing");
+    ensure!(
+        reader.get_ref().limit() == 0,
+        "The log became shorter while indexing"
+    );
     Ok(digest.finalize().into())
 }
 

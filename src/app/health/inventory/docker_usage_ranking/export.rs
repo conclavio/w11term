@@ -1,5 +1,5 @@
 use super::*;
-use w11term::ssh::health::saved::docker_usage::{Endpoint, Reading, Report, Row, Scope};
+use w11term::ssh::health::saved::docker_usage::{Endpoint, Reading, Report, Row};
 
 impl Panel {
     fn capture(&self, browser: &Browser, endpoint: Endpoint) -> Option<Report> {
@@ -17,11 +17,7 @@ impl Panel {
             endpoint,
             snapshot.sampled_at.with_timezone(&Local).fixed_offset(),
             self.error.is_some(),
-            Scope {
-                compose_project: browser.compose_project().map(str::to_owned),
-                compose_service: browser.compose_service().map(str::to_owned),
-                filter: browser.query.clone(),
-            },
+            browser.docker_usage_scope(),
             Sort::OPTIONS[self.sort].0,
             containers,
         ))

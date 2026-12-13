@@ -7,7 +7,27 @@ const SINGLE_ROW_WIDTH: f64 = 310.0;
 
 #[derive(Default)]
 pub(super) struct ActionMenu {
-    actions: Vec<(&'static str, FileAction)>,
+    actions: Vec<(&'static str, MenuAction)>,
+}
+
+enum MenuAction {
+    File(FileAction),
+    Open(directory_split::Destination, directory_split::Origin),
+    SaveShortcut(directory_split::Origin),
+    DuplicateProfile(directory_split::Origin),
+}
+
+impl MenuAction {
+    fn message(&self) -> Message {
+        match self {
+            Self::File(action) => Message::Files(action.clone()),
+            Self::Open(destination, origin) => {
+                Message::OpenInDirectory(*destination, origin.clone())
+            }
+            Self::SaveShortcut(origin) => Message::SaveFolderShortcut(origin.clone()),
+            Self::DuplicateProfile(origin) => Message::DuplicateProfileInFolder(origin.clone()),
+        }
+    }
 }
 
 impl ActionMenu {
@@ -19,9 +39,47 @@ impl ActionMenu {
         action: FileAction,
     ) -> MenuItem {
         if enabled {
-            self.actions.push((label, action));
+            self.actions.push((label, MenuAction::File(action)));
         }
         command_menu_item(key, label, enabled)
+    }
+
+    fn shell_menu(&mut self, target: Option<directory_split::Origin>, can_save: bool) -> MenuItem {
+        use directory_split::Destination;
+        let mut open = |key, label, destination| {
+            if let Some(origin) = &target {
+                self.actions
+                    .push((label, MenuAction::Open(destination, origin.clone())));
+            }
+            command_menu_item(key, label, target.is_some())
+        };
+        let tab = open("shell-tab", "New tab", Destination::Tab);
+        let right = open(
+            "shell-right",
+            "Split right",
+            Destination::Split(Axis::Columns),
+        );
+        let below = open("shell-below", "Split below", Destination::Split(Axis::Rows));
+        let save = "Save Windows shortcut…";
+        let duplicate = "Duplicate profile…";
+        let enabled = can_save && target.is_some();
+        if let Some(origin) = target.filter(|_| can_save) {
+            self.actions
+                .push((duplicate, MenuAction::DuplicateProfile(origin.clone())));
+            self.actions.push((save, MenuAction::SaveShortcut(origin)));
+        }
+        MenuItem::submenu(
+            "folder-shell",
+            "Shell in this folder",
+            [
+                tab,
+                right,
+                below,
+                MenuItem::separator("shell-link"),
+                command_menu_item("shell-duplicate", duplicate, enabled),
+                command_menu_item("shell-shortcut", save, enabled),
+            ],
+        )
     }
 
     pub(super) fn button(
@@ -51,9 +109,7 @@ impl ActionMenu {
                     self.actions
                         .iter()
                         .find(|(name, _)| *name == label)
-                        .map_or(Message::ControlIdle, |(_, action)| {
-                            Message::Files(action.clone())
-                        })
+                        .map_or(Message::ControlIdle, |(_, action)| action.message())
                 }),
             ))
     }
@@ -89,7 +145,7 @@ impl FileDrawer {
         let DrawerViewport {
             layout,
             window_reference,
-            window_folder_reference,
+            ..
         } = viewport;
         let folder = self.directory.as_deref().unwrap_or(".");
         let ready = !self.busy();
@@ -180,7 +236,7 @@ impl FileDrawer {
                 ),
                 download,
                 self.selected_entry_menu(pane, selected.as_ref(), window_reference, context),
-                self.folder_menu(pane, profile, folder, window_folder_reference, context),
+                self.folder_menu(pane, profile, folder, viewport, context),
             ));
         let commands = if layout.content_width() >= SINGLE_ROW_WIDTH {
             Grid::new()
@@ -252,7 +308,7 @@ impl FileDrawer {
         pane: u64,
         profile: Option<&str>,
         folder: &str,
-        window_reference: Option<&Arc<WindowFolderReference>>,
+        viewport: DrawerViewport<'_>,
         context: &ViewContext<TerminalApp>,
     ) -> View {
         use FileAction::*;
@@ -264,9 +320,14 @@ impl FileDrawer {
         let can_report = writable && generation != 0;
         let has_reference = self.folder_reference.is_some();
         let mut menu = ActionMenu::default();
+        let target = viewport
+            .shell_ready
+            .then(|| self.shell_origin(pane))
+            .flatten();
+        let shell = menu.shell_menu(target, viewport.profile_ready);
         let mut item = |key, label, enabled, action| menu.item(key, label, enabled, action);
         let reports = |kind| ShowFolderReport(pane, generation, revision, kind);
-        let pinned = window_reference.map(Arc::downgrade);
+        let pinned = viewport.window_folder_reference.map(Arc::downgrade);
         let pinnable = self.pinnable_folder_reference().map(Arc::downgrade);
         let items = [
             item(
@@ -275,6 +336,7 @@ impl FileDrawer {
                 ready && profile.is_some(),
                 Bookmarks(pane, generation, bookmarks::Action::Show),
             ),
+            shell,
             item(
                 "copy-path",
                 "Copy directory path",

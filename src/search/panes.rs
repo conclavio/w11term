@@ -1,6 +1,7 @@
-use super::{Cell, LIMIT, MAX_QUERY_BYTES, Match, Search, compile_regex, literal, scan_regex};
+use super::{Cell, LIMIT, MAX_QUERY_BYTES, Match, Search, SearchOptions, literal, scan_regex};
 use crate::interaction::Point;
 use regex::Regex;
+use std::ops::Range;
 use std::sync::Arc;
 use wezterm_term::{Line, Terminal};
 
@@ -11,30 +12,75 @@ pub struct PaneSearchPreview {
     pub incomplete: bool,
     pub updating: bool,
     pub first: Option<(String, PaneSearchAnchor)>,
+    /// Additional occurrence requested by the control pipe, if any.
+    pub occurrence: Option<(String, PaneSearchAnchor)>,
+    /// A bounded window of occurrences from this same count pass.
+    pub matches: Vec<(String, PaneSearchAnchor)>,
+    /// Requested logical lines collected in the same worker turn as the hits.
+    pub context: Option<Result<Vec<super::ContextLine>, &'static str>>,
 }
 
 #[derive(Clone, Debug)]
 pub struct PaneSearchQuery {
     text: String,
-    sensitive: bool,
+    options: SearchOptions,
     pattern: Option<Regex>,
+    single: bool,
+    newest_first: bool,
+    context: Option<usize>,
+    page: Range<usize>,
 }
 
 impl PaneSearchQuery {
     pub fn new(text: String, sensitive: bool, regex: bool) -> Result<Self, String> {
-        if text.len() > MAX_QUERY_BYTES {
-            return Err(format!("Search text exceeds {MAX_QUERY_BYTES} UTF-8 bytes"));
-        }
-        let pattern = regex.then(|| compile_regex(&text, sensitive)).transpose()?;
+        Self::with_options(
+            text,
+            SearchOptions {
+                sensitive,
+                regex,
+                whole_word: false,
+            },
+        )
+    }
+
+    pub fn with_options(text: String, options: SearchOptions) -> Result<Self, String> {
+        let pattern = options.compile(&text)?;
         Ok(Self {
             text,
-            sensitive,
+            options,
             pattern,
+            single: false,
+            newest_first: false,
+            context: None,
+            page: 0..0,
         })
     }
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub fn with_newest_first(mut self, enabled: bool) -> Self {
+        self.newest_first = enabled;
+        self
+    }
+
+    pub(crate) fn with_context(mut self, lines: Option<usize>) -> Self {
+        self.context = lines;
+        self
+    }
+
+    pub(crate) fn with_occurrence(mut self, number: usize) -> Result<Self, String> {
+        super::validate_occurrence(number)?;
+        self.single = true;
+        self.page = number - 1..number;
+        Ok(self)
+    }
+
+    pub fn with_page(mut self, offset: usize, limit: usize) -> Result<Self, String> {
+        self.page = super::match_page(offset, limit)?;
+        self.single = false;
+        Ok(self)
     }
 }
 
@@ -42,8 +88,12 @@ impl From<String> for PaneSearchQuery {
     fn from(text: String) -> Self {
         Self {
             text,
-            sensitive: false,
+            options: SearchOptions::default(),
             pattern: None,
+            single: false,
+            newest_first: false,
+            context: None,
+            page: 0..0,
         }
     }
 }
@@ -63,6 +113,8 @@ pub struct PaneSearchAnchor {
     cols: usize,
     rows: usize,
     alternate: bool,
+    index: usize,
+    excerpt_match: Option<Range<usize>>,
     matched: Match,
     revisions: Vec<usize>,
 }
@@ -70,6 +122,102 @@ pub struct PaneSearchAnchor {
 impl PaneSearchAnchor {
     pub fn start(&self) -> Point {
         self.matched.start()
+    }
+
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Byte range of the complete matched terminal cells within the paired
+    /// excerpt. A shortened match must never be copied as a complete value.
+    pub fn excerpt_match(&self) -> Option<Range<usize>> {
+        self.excerpt_match.clone()
+    }
+
+    fn current(&self, terminal: &Terminal, origin: &Arc<()>) -> bool {
+        let screen = terminal.screen();
+        Arc::ptr_eq(origin, &self.origin)
+            && self.cols == screen.physical_cols
+            && self.rows == screen.physical_rows
+            && self.alternate == terminal.is_alt_screen_active()
+            && !terminal.synchronized_output()
+            && hit_rows(terminal, &self.matched).is_some_and(|rows| {
+                rows.map(Line::current_seqno)
+                    .eq(self.revisions.iter().copied())
+            })
+    }
+
+    pub(crate) fn context_lines(
+        &self,
+        terminal: &Terminal,
+        origin: &Arc<()>,
+        radius: u8,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<super::ContextLine>, &'static str> {
+        if radius > 5 {
+            return Err("Pane preview supports up to five lines per side.");
+        }
+        if cancelled() || !self.current(terminal, origin) {
+            return Err("The match changed. Refresh to search again.");
+        }
+        super::context::collect(terminal, [self], radius.into(), cancelled)
+            .map_err(|_| "Surrounding lines are unavailable or too long to preview.")
+    }
+
+    pub(crate) fn preview_at(
+        self,
+        terminal: &Terminal,
+        origin: &Arc<()>,
+        index: usize,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<(String, Self)> {
+        if index == self.index {
+            return None;
+        }
+        self.preview_page(terminal, origin, index, 1, cancelled)?
+            .pop()
+    }
+
+    pub(crate) fn preview_page(
+        self,
+        terminal: &Terminal,
+        origin: &Arc<()>,
+        offset: usize,
+        limit: usize,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Vec<(String, Self)>> {
+        let page = super::match_page(offset, limit).ok()?;
+        if cancelled() || !self.current(terminal, origin) {
+            return None;
+        }
+        // If earlier history rolled off, the same ordinal may now mean a
+        // different line. Verify the starting hit as well as the requested hit.
+        let mut hits = PreviewHits {
+            wanted: offset,
+            extra_range: offset + 1..page.end,
+            verify: Some((self.index, self.matched)),
+            ..Default::default()
+        };
+        hits.collect(terminal, &self.query, &cancelled);
+        if cancelled() || hits.verify.is_some() || hits.total < page.end {
+            return None;
+        }
+        let extra = std::mem::take(&mut hits.extra);
+        let mut entries = Vec::with_capacity(page.len());
+        entries.push(hits.excerpt(terminal, origin, self.query.clone())?);
+        for (index, hit) in extra {
+            if cancelled() {
+                return None;
+            }
+            entries.push(PreviewHits::render(
+                terminal,
+                origin,
+                self.query.clone(),
+                index,
+                hit,
+            )?);
+        }
+        (entries.len() == page.len()).then_some(entries)
     }
 
     pub(crate) fn prepare_reveal(
@@ -81,20 +229,7 @@ impl PaneSearchAnchor {
         cancelled: impl Fn() -> bool,
     ) -> Option<(Search, usize)> {
         let screen = terminal.screen();
-        if !Arc::ptr_eq(origin, &self.origin)
-            || query != self.query.text
-            || self.cols != screen.physical_cols
-            || self.rows != screen.physical_rows
-            || self.alternate != terminal.is_alt_screen_active()
-            || terminal.synchronized_output()
-            || cancelled()
-        {
-            return None;
-        }
-        if !hit_rows(terminal, &self.matched)?
-            .map(Line::current_seqno)
-            .eq(self.revisions)
-        {
+        if query != self.query.text || cancelled() || !self.current(terminal, origin) {
             return None;
         }
         // Build ordinary Find off to the side. Only the worker that delivers
@@ -102,9 +237,11 @@ impl PaneSearchAnchor {
         let mut search = Search {
             open: true,
             query,
-            sensitive: self.query.sensitive,
-            regex: self.query.pattern.is_some(),
+            sensitive: self.query.options.sensitive,
+            regex: self.query.options.regex,
+            whole_word: self.query.options.whole_word,
             compiled: self.query.pattern,
+            newest_window: self.query.newest_first,
             alternate: self.alternate,
             ..Search::default()
         };
@@ -113,13 +250,17 @@ impl PaneSearchAnchor {
             return None;
         }
         search.selected = Some(search.matches.iter().position(|hit| *hit == self.matched)?);
+        search.capture_match_text(terminal);
         search.update_match_rows(screen.row_epoch());
         let offset = search.reveal(terminal, offset);
         Some((search, offset))
     }
 }
 
-fn hit_rows<'a>(terminal: &'a Terminal, hit: &Match) -> Option<impl Iterator<Item = &'a Line>> {
+pub(super) fn hit_rows<'a>(
+    terminal: &'a Terminal,
+    hit: &Match,
+) -> Option<impl Iterator<Item = &'a Line>> {
     let screen = terminal.screen();
     let first = screen.stable_row_to_phys(hit.start().row)?;
     let last = screen.stable_row_to_phys(hit.spans.last()?.0.row)?;
@@ -133,6 +274,37 @@ impl PaneSearchPreview {
         query: PaneSearchQuery,
         cancelled: impl Fn() -> bool,
     ) -> Self {
+        let context = query.context;
+        let single = query.single;
+        let summary = query.page.is_empty();
+        let mut result = Self::scan_hits(terminal, origin, query, &cancelled);
+        if let Some(radius) = context
+            && !cancelled()
+            && !result.updating
+        {
+            let entries = if single {
+                result.occurrence.as_slice()
+            } else if summary {
+                result.first.as_slice()
+            } else {
+                result.matches.as_slice()
+            };
+            result.context = Some(super::context::collect(
+                terminal,
+                entries.iter().map(|(_, hit)| hit),
+                radius,
+                cancelled,
+            ));
+        }
+        result
+    }
+
+    fn scan_hits(
+        terminal: &Terminal,
+        origin: &Arc<()>,
+        query: PaneSearchQuery,
+        cancelled: impl Fn() -> bool,
+    ) -> Self {
         let mut preview = Self::default();
         if query.text.is_empty() || query.text.len() > MAX_QUERY_BYTES || cancelled() {
             return preview;
@@ -141,65 +313,194 @@ impl PaneSearchPreview {
             preview.updating = true;
             return preview;
         }
-        let mut first = None;
-        (preview.truncated, preview.incomplete) = if let Some(pattern) = &query.pattern {
-            scan_regex(terminal, pattern, &cancelled, |cells| {
-                add_preview_hit(&mut preview.total, &mut first, cells.iter())
-            })
-        } else {
-            (
-                literal::scan(
-                    terminal,
-                    &query.text,
-                    query.sensitive,
-                    &cancelled,
-                    |cells| add_preview_hit(&mut preview.total, &mut first, cells.iter()),
-                ),
-                false,
-            )
+        // Collect just the requested coordinates during the count pass.
+        // Output cannot change the numbering between count and lookup.
+        let mut hits = PreviewHits {
+            extra_range: query.page.clone(),
+            ..Default::default()
         };
-        if let Some(matched) = first
-            && !cancelled()
-        {
-            let mut revisions = Vec::with_capacity(matched.spans.len());
-            let rows = hit_rows(terminal, &matched).unwrap().inspect(|line| {
-                revisions.push(line.current_seqno());
-            });
-            let text = snippet(rows, &matched);
-            let screen = terminal.screen();
-            preview.first = Some((
-                text,
-                PaneSearchAnchor {
-                    origin: Arc::clone(origin),
-                    query,
-                    cols: screen.physical_cols,
-                    rows: screen.physical_rows,
-                    alternate: terminal.is_alt_screen_active(),
-                    matched,
-                    revisions,
-                },
-            ));
+        (preview.truncated, preview.incomplete) = hits.collect(terminal, &query, &cancelled);
+        preview.total = hits.total;
+        if !cancelled() {
+            if query.page.is_empty() {
+                preview.first = hits.excerpt(terminal, origin, query);
+                return preview;
+            }
+            let extra = std::mem::take(&mut hits.extra);
+            preview.first = hits.excerpt(terminal, origin, query.clone());
+            if query.page.contains(&0)
+                && let Some(first) = &preview.first
+            {
+                preview.matches.push(first.clone());
+            }
+            for (index, hit) in extra {
+                if cancelled() {
+                    return Self::default();
+                }
+                if let Some(entry) =
+                    PreviewHits::render(terminal, origin, query.clone(), index, hit)
+                {
+                    preview.matches.push(entry);
+                }
+            }
+            if query.single {
+                preview.occurrence = preview.matches.pop();
+            }
         }
         preview
     }
 }
 
-fn add_preview_hit<'a>(
-    total: &mut usize,
-    first: &mut Option<Match>,
-    cells: impl Iterator<Item = &'a Cell>,
-) -> bool {
-    if *total == LIMIT {
-        return false;
-    }
-    *total += 1;
-    if first.is_none() {
-        *first = Match::from_cells(cells);
-    }
-    true
+#[derive(Default)]
+struct PreviewHits {
+    total: usize,
+    wanted: usize,
+    matched: Option<Match>,
+    extra_range: Range<usize>,
+    extra: Vec<(usize, Match)>,
+    verify: Option<(usize, Match)>,
 }
 
-fn snippet<'a>(rows: impl Iterator<Item = &'a Line>, hit: &Match) -> String {
+impl PreviewHits {
+    fn collect(
+        &mut self,
+        terminal: &Terminal,
+        query: &PaneSearchQuery,
+        cancelled: impl Fn() -> bool,
+    ) -> (bool, bool) {
+        // The initial search counts every hit. A step can stop as soon as
+        // both the starting and requested occurrences have been seen.
+        let stop_after = self
+            .verify
+            .as_ref()
+            .map(|(index, _)| (self.wanted.max(*index) + 1).max(self.extra_range.end));
+        if query.newest_first {
+            let take = stop_after.unwrap_or_else(|| (self.wanted + 1).max(self.extra_range.end));
+            let recent = super::newest::scan(
+                terminal,
+                &query.text,
+                query.options,
+                query.pattern.as_ref(),
+                take,
+                cancelled,
+            );
+            self.total = recent.total;
+            for (index, hit) in recent.hits.into_iter().enumerate() {
+                if self
+                    .verify
+                    .as_ref()
+                    .is_some_and(|(at, expected)| index == *at && hit == *expected)
+                {
+                    self.verify = None;
+                }
+                if index == self.wanted {
+                    self.matched = Some(hit);
+                } else if self.extra_range.contains(&index) {
+                    self.extra.push((index, hit));
+                }
+            }
+            return (recent.truncated, recent.incomplete);
+        }
+        if let Some(pattern) = &query.pattern {
+            scan_regex(
+                terminal,
+                0..terminal.screen().scrollback_rows(),
+                pattern,
+                &cancelled,
+                |cells| self.add(cells.iter(), stop_after),
+            )
+        } else {
+            (
+                literal::scan(
+                    terminal,
+                    0..terminal.screen().scrollback_rows(),
+                    &query.text,
+                    query.options.sensitive,
+                    query.options.whole_word,
+                    &cancelled,
+                    |cells| self.add(cells, stop_after),
+                ),
+                false,
+            )
+        }
+    }
+
+    fn add<'a>(
+        &mut self,
+        cells: impl Iterator<Item = &'a Cell>,
+        stop_after: Option<usize>,
+    ) -> bool {
+        if self.total == LIMIT {
+            return false;
+        }
+        let verify = self
+            .verify
+            .as_ref()
+            .is_some_and(|(index, _)| *index == self.total);
+        if verify || self.total == self.wanted || self.extra_range.contains(&self.total) {
+            let hit = Match::from_cells(cells);
+            // The anchor itself may be anywhere inside the requested page.
+            if verify {
+                if self.verify.as_ref().map(|(_, expected)| expected) != hit.as_ref() {
+                    return false;
+                }
+                self.verify = None;
+            }
+            if self.total == self.wanted {
+                self.matched = hit;
+            } else if self.extra_range.contains(&self.total)
+                && let Some(hit) = hit
+            {
+                self.extra.push((self.total, hit));
+            }
+        }
+        self.total += 1;
+        Some(self.total) != stop_after
+    }
+
+    fn excerpt(
+        self,
+        terminal: &Terminal,
+        origin: &Arc<()>,
+        query: PaneSearchQuery,
+    ) -> Option<(String, PaneSearchAnchor)> {
+        Self::render(terminal, origin, query, self.wanted, self.matched?)
+    }
+
+    fn render(
+        terminal: &Terminal,
+        origin: &Arc<()>,
+        query: PaneSearchQuery,
+        index: usize,
+        matched: Match,
+    ) -> Option<(String, PaneSearchAnchor)> {
+        let mut revisions = Vec::with_capacity(matched.spans.len());
+        let rows = hit_rows(terminal, &matched)?.inspect(|line| {
+            revisions.push(line.current_seqno());
+        });
+        let (text, excerpt_match) = snippet(rows, &matched);
+        let screen = terminal.screen();
+        Some((
+            text,
+            PaneSearchAnchor {
+                origin: Arc::clone(origin),
+                query,
+                cols: screen.physical_cols,
+                rows: screen.physical_rows,
+                alternate: terminal.is_alt_screen_active(),
+                index,
+                excerpt_match,
+                matched,
+                revisions,
+            },
+        ))
+    }
+}
+
+fn snippet<'a>(
+    rows: impl Iterator<Item = &'a Line>,
+    hit: &Match,
+) -> (String, Option<Range<usize>>) {
     // Keep the original spelling of the match and a little context on either
     // side. A single terminal cell can contain arbitrarily many combining
     // marks, so bound bytes as well as columns before copying to the UI.
@@ -216,7 +517,7 @@ fn snippet<'a>(rows: impl Iterator<Item = &'a Line>, hit: &Match) -> String {
             if col >= right.saturating_add(CONTEXT) {
                 break;
             }
-            let text = cell.str();
+            let text = super::visible_text(&cell);
             if col < point.col {
                 if point.col - col <= CONTEXT {
                     if text.len() > MAX_CONTEXT_BYTES {
@@ -241,13 +542,15 @@ fn snippet<'a>(rows: impl Iterator<Item = &'a Line>, hit: &Match) -> String {
             }
         }
     }
-    format!(
-        "{}{}{}{}",
-        before.trim_start(),
-        body,
-        if oversize { "…" } else { "" },
-        after.trim_end()
-    )
+    let mut text = before.trim_start().to_owned();
+    let start = text.len();
+    text.push_str(&body);
+    let range = (!oversize && !body.is_empty()).then_some(start..text.len());
+    if oversize {
+        text.push('…');
+    }
+    text.push_str(after.trim_end());
+    (text, range)
 }
 
 #[cfg(test)]
@@ -273,6 +576,166 @@ mod tests {
 
     fn scan(t: &Terminal, id: &Arc<()>, query: &str) -> PaneSearchPreview {
         PaneSearchPreview::scan(t, id, query.into(), || false)
+    }
+
+    #[test]
+    fn preview_steps_reveal_the_exact_occurrence_for_literals_and_regex() {
+        let id = Arc::new(());
+        let term = screen(8, 7, "first RX-a\r\nsecond RX-b\r\nthird RX-c");
+        for (text, regex) in [("rx-", false), ("rx-[abc]", true)] {
+            let query = PaneSearchQuery::new(text.into(), false, regex).unwrap();
+            let preview = PaneSearchPreview::scan(&term, &id, query, || false);
+            assert_eq!(preview.total, 3);
+            let (_, mut anchor) = preview.first.unwrap();
+            for index in [2, 0, 1] {
+                let (excerpt, next) = anchor.preview_at(&term, &id, index, || false).unwrap();
+                assert_eq!(next.index(), index);
+                assert!(excerpt.contains(["RX-a", "RX-b", "RX-c"][index]));
+                let (find, _) = next
+                    .clone()
+                    .prepare_reveal(&term, &id, text.into(), 0, || false)
+                    .unwrap();
+                assert_eq!(find.selected, Some(index));
+                anchor = next;
+            }
+        }
+    }
+
+    #[test]
+    fn preview_steps_reject_replaced_shifted_and_cancelled_hits() {
+        let id = Arc::new(());
+        let mut term = screen(30, 6, "earlier hit\r\ncurrent hit\r\nlater hit");
+        let (_, first) = scan(&term, &id, "hit").first.unwrap();
+        let (_, middle) = first.clone().preview_at(&term, &id, 1, || false).unwrap();
+        for anchor in [first.clone(), middle.clone()] {
+            let page = anchor
+                .clone()
+                .preview_page(&term, &id, 0, 3, || false)
+                .unwrap();
+            assert_eq!(
+                page.iter().map(|(_, hit)| hit.index()).collect::<Vec<_>>(),
+                [0, 1, 2]
+            );
+            assert!(
+                anchor
+                    .clone()
+                    .preview_page(&term, &id, 1, 3, || false)
+                    .is_none()
+            );
+            assert!(
+                anchor
+                    .clone()
+                    .preview_page(&term, &id, 0, 2, || true)
+                    .is_none()
+            );
+            assert!(
+                anchor
+                    .preview_page(&term, &Arc::new(()), 0, 2, || false)
+                    .is_none()
+            );
+        }
+        assert!(first.clone().preview_at(&term, &id, 3, || false).is_none());
+        assert!(first.clone().preview_at(&term, &id, 1, || true).is_none());
+        assert!(
+            first
+                .clone()
+                .preview_at(&term, &Arc::new(()), 1, || false)
+                .is_none()
+        );
+        term.advance_bytes("\x1b[1;1H\x1b[2K");
+        // The second row itself is untouched, but no longer the second hit.
+        assert!(middle.current(&term, &id));
+        assert!(
+            middle
+                .clone()
+                .preview_page(&term, &id, 0, 2, || false)
+                .is_none()
+        );
+        assert!(middle.preview_at(&term, &id, 0, || false).is_none());
+        assert!(first.preview_at(&term, &id, 1, || false).is_none());
+    }
+
+    #[test]
+    fn preview_pages_count_once_and_keep_each_occurrence_revealable() {
+        let term = screen(8, 6, "id=1 id=2 id=3\r\nID=4\r\nid=5");
+        let origin = Arc::new(());
+        for regex in [false, true] {
+            let query = PaneSearchQuery::new("id=".into(), false, regex).unwrap();
+            for (offset, count) in [(0, 3), (1, 3), (4, 1), (5, 0)] {
+                let request = query.clone().with_page(offset, 3).unwrap();
+                let preview = PaneSearchPreview::scan(&term, &origin, request, || false);
+                assert_eq!(preview.total, 5);
+                assert_eq!(preview.matches.len(), count);
+                assert_eq!(preview.first.unwrap().1.index(), 0);
+                assert!(preview.occurrence.is_none());
+                for (i, (text, anchor)) in preview.matches.into_iter().enumerate() {
+                    assert_eq!(anchor.index(), offset + i);
+                    let spelling = if offset + i == 3 { "ID=" } else { "id=" };
+                    assert_eq!(&text[anchor.excerpt_match().unwrap()], spelling);
+                    let (find, _) = anchor
+                        .prepare_reveal(&term, &origin, "id=".into(), 0, || false)
+                        .unwrap();
+                    assert_eq!(find.selected, Some(offset + i));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn concealed_cells_are_blank_in_queries_context_copied_matches_and_reveals() {
+        let term = screen(64, 4, "left\x1b[8mhidden雪\x1b[28mright");
+        let id = Arc::new(());
+        for regex in [false, true] {
+            for pattern in ["hidden", "leftright", "雪"] {
+                let query = PaneSearchQuery::new(pattern.into(), false, regex).unwrap();
+                let preview = PaneSearchPreview::scan(&term, &id, query, || false);
+                assert_eq!(preview.total, 0);
+                assert!(preview.first.is_none());
+            }
+        }
+        let (context, anchor) = scan(&term, &id, "right").first.unwrap();
+        assert_eq!(context, "left       right");
+        assert_eq!(anchor.start().col, 12); // The wide character still occupies two columns.
+        let query = PaneSearchQuery::new("left.*right".into(), false, true).unwrap();
+        let (excerpt, anchor) = PaneSearchPreview::scan(&term, &id, query, || false)
+            .first
+            .unwrap();
+        assert_eq!(&excerpt[anchor.excerpt_match().unwrap()], context);
+        let (find, _) = anchor
+            .prepare_reveal(&term, &id, "left.*right".into(), 0, || false)
+            .unwrap();
+        assert_eq!(find.matches.len(), 1);
+        assert_eq!(find.matches[0].spans[0].1, 17);
+    }
+
+    #[test]
+    fn pane_preview_and_reveal_share_whole_word_options_and_occurrences() {
+        let term = screen(8, 6, "log_file LOG\r\nxlog log");
+        let id = Arc::new(());
+        for regex in [false, true] {
+            let query = PaneSearchQuery::with_options(
+                "log".into(),
+                SearchOptions {
+                    regex,
+                    sensitive: false,
+                    whole_word: true,
+                },
+            )
+            .unwrap()
+            .with_occurrence(2)
+            .unwrap();
+            let preview = PaneSearchPreview::scan(&term, &id, query, || false);
+            assert_eq!(preview.total, 2);
+            assert_eq!(preview.first.unwrap().1.index(), 0);
+            let (_, anchor) = preview.occurrence.unwrap();
+            assert_eq!(anchor.index(), 1);
+            let (find, _) = anchor
+                .prepare_reveal(&term, &id, "log".into(), 0, || false)
+                .unwrap();
+            assert!(find.whole_word);
+            assert_eq!(find.matches.len(), 2);
+            assert_eq!(find.selected, Some(1));
+        }
     }
 
     #[test]
@@ -316,8 +779,108 @@ mod tests {
         let preview = PaneSearchPreview::scan(&term, &id, query, || false);
         assert!(preview.incomplete);
         assert_eq!(preview.total, 1);
-        let (excerpt, _) = preview.first.unwrap();
+        let (excerpt, anchor) = preview.first.unwrap();
         assert_eq!(excerpt, format!("{}…", "a".repeat(MAX_QUERY_BYTES * 4)));
+        assert_eq!(anchor.excerpt_match(), None);
+    }
+
+    #[test]
+    fn newest_matches_start_after_the_old_cap_and_preserve_same_line_order() {
+        let id = Arc::new(());
+        let mut text = "a ".repeat(LIMIT + 3);
+        text.push_str("\r\nbottom a a");
+        let term = screen(160, 8, &text);
+        for regex in [true, false] {
+            let query = PaneSearchQuery::with_options(
+                "a".into(),
+                SearchOptions {
+                    regex,
+                    whole_word: true,
+                    sensitive: true,
+                },
+            )
+            .unwrap()
+            .with_newest_first(true)
+            .with_page(0, 3)
+            .unwrap();
+            let hits = PaneSearchPreview::scan(&term, &id, query, || false);
+            assert_eq!(hits.total, LIMIT);
+            assert!(hits.truncated);
+            assert_eq!(hits.matches.len(), 3);
+            let last = hits.first.unwrap().1;
+            assert_eq!(last.start().col, 9);
+            assert_eq!(hits.matches[1].1.start().col, 7);
+            assert!(hits.matches[2].1.start().row < last.start().row);
+            let (mut found, offset) = last
+                .clone()
+                .prepare_reveal(&term, &id, "a".into(), 0, || false)
+                .unwrap();
+            assert!(found.truncated && found.newest_window);
+            assert_eq!(found.selected, Some(LIMIT - 1));
+            assert!(found.match_rows.windows(2).all(|rows| rows[0] < rows[1]));
+            found.refresh(&term, offset);
+            assert_eq!(found.matches[found.selected.unwrap()].start(), last.start());
+            let page = last
+                .preview_page(&term, &id, LIMIT - 1, 1, || false)
+                .unwrap();
+            assert_eq!(page[0].1.start(), Point { row: 0, col: 10 });
+        }
+    }
+
+    #[test]
+    fn reverse_blocks_preserve_soft_wraps_and_forward_match_boundaries() {
+        let id = Arc::new(());
+        let text = format!(
+            "aaaaa\r\n{}XFleet.Target\r\n{}",
+            "z".repeat(6),
+            "filler\r\n".repeat(254)
+        );
+        let term = screen(8, 5, &text);
+        for (pattern, regex, word, expected) in [
+            ("aa", false, false, vec![(0, 2), (0, 0)]),
+            ("aa", true, false, vec![(0, 2), (0, 0)]),
+            ("Fleet.Target", false, true, vec![]),
+            ("Fleet.Target", false, false, vec![(1, 7)]),
+            ("XFleet[.]Target$", true, false, vec![(1, 6)]),
+            ("^leet", true, false, vec![]),
+        ] {
+            let query = PaneSearchQuery::with_options(
+                pattern.into(),
+                SearchOptions {
+                    regex,
+                    whole_word: word,
+                    sensitive: true,
+                },
+            )
+            .unwrap()
+            .with_newest_first(true)
+            .with_page(0, 8)
+            .unwrap();
+            let result = PaneSearchPreview::scan(&term, &id, query, || false);
+            let hits: Vec<_> = result
+                .matches
+                .into_iter()
+                .map(|(_, anchor)| (anchor.start().row, anchor.start().col))
+                .collect();
+            assert_eq!(hits, expected, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn preview_ranges_point_at_the_requested_occurrence_even_in_identical_context() {
+        let id = Arc::new(());
+        let term = screen(80, 4, "   界 token-42 / token-42   ");
+        let query = PaneSearchQuery::new(r"token-\d+".into(), false, true).unwrap();
+        let (first, anchor) = PaneSearchPreview::scan(&term, &id, query, || false)
+            .first
+            .unwrap();
+        let a = anchor.excerpt_match().unwrap();
+        let (next, other) = anchor.preview_at(&term, &id, 1, || false).unwrap();
+        let b = other.excerpt_match().unwrap();
+        assert_eq!(first, next);
+        assert_eq!(&first[a.clone()], "token-42");
+        assert_eq!(&next[b.clone()], "token-42");
+        assert!(a.end < b.start);
     }
 
     #[test]
@@ -331,6 +894,7 @@ mod tests {
         assert_eq!(preview.total, 1);
         let (snippet, anchor) = preview.first.unwrap();
         assert_eq!(snippet, "prefix界e\u{301}AbC x");
+        assert_eq!(&snippet[anchor.excerpt_match().unwrap()], "界e\u{301}AbC");
         assert_eq!(anchor.start(), Point { row: 0, col: 6 });
         assert_eq!(anchor.matched.spans.len(), 2);
         assert!(scan(&term, &id, "xthird").first.is_none());
@@ -343,7 +907,7 @@ mod tests {
         assert_eq!(find.matches.len(), 1);
         assert_eq!(find.matches[0].start(), Point { row: 0, col: 6 });
         let frame = terminal::Snapshot::capture(&term, None, 1, offset, String::new(), 0);
-        let result = find.snapshot_for_frame(&frame).unwrap();
+        let result = find.snapshot_for_frame(&frame, &term).unwrap();
         assert_eq!(&*result.match_rows, &[0]);
         assert_eq!(result.selected_row, Some(0));
     }
@@ -414,10 +978,16 @@ mod tests {
         assert_eq!(exact.total, LIMIT);
         assert!(!exact.truncated);
         term.advance_bytes("z");
-        let capped = scan(&term, &id, "z");
+        let query = PaneSearchQuery::from("z").with_occurrence(LIMIT).unwrap();
+        let capped = PaneSearchPreview::scan(&term, &id, query, || false);
         assert_eq!(capped.total, LIMIT);
         assert!(capped.truncated && !capped.updating);
-        assert!(capped.first.unwrap().0.len() < 100);
+        let (first, start) = capped.first.unwrap();
+        assert!(first.len() < 100);
+        let (excerpt, last) = capped.occurrence.unwrap();
+        assert_eq!(last.index(), LIMIT - 1);
+        assert!(last.start().row > start.start().row);
+        assert_eq!(&excerpt[last.excerpt_match().unwrap()], "z");
         let long = "z".repeat(MAX_QUERY_BYTES);
         assert!(scan(&term, &id, &long).first.unwrap().0.contains(&long));
         assert!(scan(&term, &id, &(long + "z")).first.is_none());

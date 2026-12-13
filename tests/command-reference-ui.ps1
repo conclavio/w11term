@@ -52,24 +52,32 @@ function Set-Field([string]$Name, [string]$Text) {
         }
     }
 }
-function Open-FirstExampleEditor {
+function Open-ReferenceControl([string]$Label, [scriptblock]$Opened, [int]$TimeoutSeconds = 15) {
+    # A panel update can replace or move the provider after Invoke returns.
+    # Only use this for opening an editor or picker, never applying changes.
     $search = @{ scroll = $null; retryAt = [DateTime]::MinValue }
-    $null = Wait-Until 'the first command example opens its editor' {
+    Wait-Until "Command Reference opens '$Label'" {
         try {
-            $field = Find-Element 'Edit command example' $edit
-            if ($field -and $field.Current.IsEnabled) { return $true }
+            $result = & $Opened
+            if ($result) { return $result }
             if ([DateTime]::UtcNow -lt $search.retryAt) { return }
-            $action = Find-Element 'Edit example 1' $button
+            $action = Find-Element $Label $button
             if (!$action -or !$action.Current.IsEnabled) { return }
             if ($action.Current.IsOffscreen) {
                 Move-NativeControlIntoView $action $search
                 return
             }
-            Invoke-Button $action
+            $null = Invoke-Button $action
             $search.retryAt = [DateTime]::UtcNow.AddMilliseconds(750)
         } catch {
             if (!(Test-RetiredNativeProvider $_)) { throw }
         }
+    } -TimeoutSeconds $TimeoutSeconds
+}
+function Open-FirstExampleEditor {
+    $null = Open-ReferenceControl 'Edit example 1' {
+        $field = Find-Element 'Edit command example' $edit
+        $field -and $field.Current.IsEnabled
     }
 }
 function Open-CommandReference {
@@ -239,11 +247,28 @@ try {
     $null = Wait-Until 'PATH repair completed without reconnecting' {
         Find-Element 'Managed PATH repaired for new shells'
     }
-    Click 'Browse for tool bundle'
-    $manifestDialog = Wait-OwnedDialog 'Choose SSH tool bundle'
+    # The pending label precedes creation of the native dialog. Browse stays
+    # disabled while the request is pending. Only the owned HWND proves it opened.
+    try {
+        $manifestDialog = Open-ReferenceControl 'Browse for tool bundle' {
+            Find-OwnedDialog 'Choose SSH tool bundle'
+        } -TimeoutSeconds 30
+    } catch {
+        $visible = [FixtureDialog]::DescribeWindows($app.Id)
+        $pending = $null -ne (Find-Element ('Choosing a manifest' + [char]0x2026))
+        throw "$_ Expected owner $window. Manifest request pending=$pending. Visible windows: $visible"
+    }
     $manifestPath = Join-Path $State 'Tool review.json'
-    $null = Wait-Until 'enter the full update manifest path' { [FixtureDialog]::SetFilename($manifestDialog, $manifestPath, '') }
-    $null = Wait-Until 'select the update manifest' { [FixtureDialog]::ClickButton($manifestDialog, 1) }
+    # Reproduce a partially populated filename editor after the Shell initializes.
+    $null = Wait-Until 'prepopulate part of the update manifest name' {
+        (Find-OwnedDialog 'Choose SSH tool bundle') -eq $manifestDialog -and
+            [FixtureDialog]::ConfirmDialogFilename($manifestDialog, 'Tool rev')
+    }
+    $null = Wait-Until 'confirm the full path and select the update manifest' {
+        (Find-OwnedDialog 'Choose SSH tool bundle') -eq $manifestDialog -and
+            [FixtureDialog]::ConfirmDialogFilename($manifestDialog, $manifestPath) -and
+            [FixtureDialog]::ClickButton($manifestDialog, 1)
+    }
     $null = Wait-Until 'close the update manifest picker' { !(Find-OwnedDialog 'Choose SSH tool bundle') }
     $manifestId = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'ssh-tool-install-manifest')
@@ -273,8 +298,42 @@ try {
     }
     $null = Control @('focus-pane','--pane',"$remotePane")
     Wait-Focus $remotePane
-    Click 'Install reviewed bundle'
-    $null = Wait-Until 'installation completed' { Find-Element 'Installed tool bundle portable' }
+    $selectorBeforeInstall = [IO.File]::ReadAllText($selectorPath)
+    $versions = Join-Path (Split-Path -Parent $selectorPath) 'versions'
+    $renameGate = Join-Path (Split-Path -Parent $remoteLocal) 'hold-tool-release-rename-reply'
+    [IO.File]::WriteAllText($renameGate, '')
+    try {
+        Click 'Install reviewed bundle'
+        # The loopback server holds the release directory rename reply after the
+        # staged files are published. The old selector proves installation is still pending.
+        $release = Wait-Until 'staged release published while the installation waits' {
+            Get-ChildItem -LiteralPath $versions -Directory | Where-Object {
+                $_.Name -cne $oldId -and $_.Name -cmatch '^[0-9a-f]{64}$' -and
+                    [IO.File]::Exists((Join-Path $_.FullName 'netwatch'))
+            } | Select-Object -First 1
+        }
+        if ([IO.File]::ReadAllText($selectorPath) -cne $selectorBeforeInstall) {
+            throw 'Installing the staged release changed the selector before the rename reply'
+        }
+        Invoke-Button (Get-NativeMenuAction 'Tab menu' 'Diagnostics overview' -Submenu 'Diagnostics')
+        $null = Wait-Until 'Diagnostics replaces the pending installer' {
+            (Find-Element 'Diagnostics overview panel' -Visible) -and
+                !(Find-Element 'Install reviewed bundle' $button -Visible)
+        }
+    } finally {
+        [IO.File]::Delete($renameGate)
+    }
+    # The pane's SFTP worker processes this request after the install finishes.
+    $null = Control @('sftp','--pane',"$remotePane",'stat','/.local/share/w11term/tools/portable/current')
+    $null = Wait-Until 'the staged release becomes active while Diagnostics is open' {
+        $currentId = ([IO.File]::ReadAllText($selectorPath).TrimEnd() -split '/')[-1]
+        ($currentId -ceq $release.Name) -and (Find-Element 'Diagnostics overview panel' -Visible)
+    }
+    Invoke-TabMenuAction 'Command reference'
+    $null = Wait-Until 'returning to Command Reference shows the installation result' {
+        (Find-Element 'Installed tool bundle portable' -Visible) -and
+            !(Find-Element 'Diagnostics overview panel' -Visible)
+    }
     Click 'Back to command reference'
     Select-InstalledTool 'netwatch'
     $null = Wait-Until 'newly installed tool is visible on the same pane' {
@@ -487,6 +546,8 @@ try {
     $null = Control @('focus-pane','--pane',"$remotePane")
     Wait-Focus $remotePane
     Open-CommandReference
+    Click 'Back to tool installer'
+    Click 'Back to command reference'
     $null = Wait-Until 'rollback invalidates the previously seen launcher' {
         (Find-Element 'netwatch') -and !(Find-Element '/.local/bin/netwatch')
     }

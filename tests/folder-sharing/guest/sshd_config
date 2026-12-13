@@ -3,7 +3,7 @@ ListenAddress 0.0.0.0
 HostKey /run/w11term-host-ed25519
 HostCertificate /run/w11term-host-ed25519-cert.pub
 PidFile /run/w11term-sshd.pid
-AllowUsers w11fixture
+AllowUsers w11fixture w11fixture-path
 PermitRootLogin no
 AuthenticationMethods publickey
 PubkeyAuthentication yes

@@ -1213,6 +1213,9 @@ impl<'a> Normalized<'a> {
                     .split_ascii_whitespace()
                     .next()
                     .unwrap_or("unavailable");
+                if token == "?" && event.outcome == Outcome::Success {
+                    return format!("No return (exit status {first})").into();
+                }
                 if token == "?" || event.outcome == Outcome::Incomplete {
                     return "Incomplete".into();
                 }

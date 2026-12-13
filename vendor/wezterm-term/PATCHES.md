@@ -3,7 +3,7 @@
 - The Contour color-scheme query reports the embedding's configured light or
   dark preference. Private mode 2031 subscribes the connection to user palette changes.
 
-- Framed terminal viewers can install separate nonblocking writers for user input and parser replies. The default writer remains threaded. The embedding can also detach its clipboard handler when a stream may repaint earlier output.
+- Embeddings can install a separate nonblocking writer for parser replies and automatic resize and color reports. w11term uses it to bound pending replies and to distinguish them from user input on framed transports. The default writer remains threaded. The embedding can also detach its clipboard handler when a stream may repaint earlier output.
 - DA1 reports the OSC 52 write capability only when the embedding has an enabled clipboard handler.
 - Kitty ED 22 archives the primary display through the normal scrollback buffer and clips relative image placements at the archived screen edge.
 - Kitty's `CSI Ps + T` restores history into the primary display. Surviving command output anchors follow their rows, and the embedding can keep a scrolled viewport anchored as rows leave history.
@@ -16,6 +16,8 @@
 Source: https://github.com/wezterm/wezterm/tree/e2a98e1b8af156988ad0ac778658ac27b60a55fb/term
 
 - The manifest expands workspace dependencies so this crate can be built outside the WezTerm workspace. Shared crates remain pinned to the same upstream revision.
+- The image caches use `lru` 0.18.2 or newer for the RUSTSEC-2026-0253 fix.
+- Both termwiz dependency declarations select image support explicitly. w11term uses normal PTY rendering for tmux sessions and leaves the separate control-mode parser disabled.
 - The embedded `termwiz/data/wezterm` terminfo blob is copied to `data/wezterm`, and its include path is adjusted for the standalone crate.
 - `src/screen.rs`: in `rewrap_lines`, only apply the wrap-boundary cursor adjustment when the logical cursor offset is greater than zero. A cursor at column zero on a hard-newline row must stay on that row when width changes. Previously widening an 80-column terminal containing `remote ready\r\n` to 100 columns moved its cursor from `(0, 1)` to `(99, 0)`. The next character appeared at the end of the previous row.
 
@@ -24,6 +26,9 @@ Regression coverage is in the parent project's `terminal.rs` unit tests and the 
 - `src/terminal.rs` / `terminalstate/performer.rs`: forward only private OSC 440 through an application alert. The host validates the version, verb, names, and queue policy. No general unknown-OSC execution hook is added.
 - `src/terminal.rs` / `terminalstate/mod.rs`: reset parser and negotiated modes on a new SSH transport while retaining the primary screen/scrollback and discarding old kitty transmission state.
 - `src/terminalstate/kitty.rs` bounds direct transmission, inflation and image-table resources and rejects local file and shared-memory transports. Each anonymous image and each placement without a client placement ID has its own lifetime. Named placements retain their client IDs for moves and targeted deletion. [Graphics audit](../../docs/graphics-audit.md)
+- Kitty graphics replies carry bounded printable diagnostic text. Inflate failures report their status without retaining decoded output in the reply text.
+- Automatic iTerm inline image sizing uses integer aspect-ratio comparisons
+  to fit the viewport, keeping both displayed axes at least one pixel.
 
 The original MIT license is preserved in `LICENSE.md`.
 
@@ -49,6 +54,12 @@ The original MIT license is preserved in `LICENSE.md`.
   allocation limits. Animations have 256-frame/32 MiB limits, grow the shared table
   accounting, and direct chunk metadata is bounded. Direct animation frames use
   the same chunk accounting as image transmissions. Chunked queries are rejected.
+
+- Each terminal reserves storage before allocating a sixel frame, with defaults
+  of 128 MiB of decoded pixels and 4,096 retained images. Cells, history, and
+  snapshots share the reservation for one pixel allocation. A bounded weak
+  cache reuses live identical images without extending their lifetime. Full
+  reset and reconnect clear the cache while retained images stay charged.
 
 - Reconnection moves the previous primary viewport into scrollback before resetting the transport modes and exposing a clean live screen.
 
@@ -186,7 +197,8 @@ The original MIT license is preserved in `LICENSE.md`.
 - Horizontal tab stops support DEC reporting and restoration. The parser
   bounds restore strings and applies them only after a complete ST.
   CTC edits the shared table and DECST8C resets the eight-column pattern.
-  Cursor tabbing visits only the stops on the active line.
+  Cursor tabbing visits only the stops on the active line. Setting a stop
+  outside the table leaves the table unchanged.
 
 - SGR pixel mouse reporting encodes Kitty pointer departures and clears the
   last motion sample so the first re-entry motion is reported again.

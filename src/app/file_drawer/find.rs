@@ -1140,8 +1140,12 @@ impl Panel {
                     } else {
                         "Preview text"
                     };
-                    entry_actions.push(preview("preview", label, PreviewKind::Text));
-                    entry_actions.push(preview("full-log", "Open full log", PreviewKind::Log));
+                    entry_actions.push(preview("preview", label, PreviewKind::Text(None)));
+                    entry_actions.push(preview(
+                        "full-log",
+                        "Open full log",
+                        PreviewKind::Log(LogStart::Page(None)),
+                    ));
                     entry_actions.push(preview("tail", "Tail text file", PreviewKind::Tail));
                     if let Some(id) = files.reference_id() {
                         let target = FileTarget::Search(serial, hit.clone());
@@ -2487,7 +2491,7 @@ mod tests {
         };
         let path = "/project/logs/settings.txt";
         let (preview, operation) = drawer
-            .begin_preview(FileTarget::Search(4, hit.clone()), PreviewKind::Text)
+            .begin_preview(FileTarget::Search(4, hit.clone()), PreviewKind::Text(None))
             .unwrap();
         assert!(matches!(operation, Operation::PreviewText { path: remote } if remote == path));
         drawer.finish_preview(preview, Ok(json!({"text": "original"})));
@@ -2497,7 +2501,7 @@ mod tests {
         assert!(drawer.editor.is_none());
         drawer.close_preview(preview);
         let (preview, _) = drawer
-            .begin_preview(FileTarget::Search(5, hit), PreviewKind::Text)
+            .begin_preview(FileTarget::Search(5, hit), PreviewKind::Text(None))
             .unwrap();
         drawer.finish_preview(preview, Ok(json!({"text": "original"})));
         drawer.start_editor(preview, None);

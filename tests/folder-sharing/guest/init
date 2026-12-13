@@ -32,12 +32,16 @@ tr -d '\r' <"$fw" > /run/w11term-client.pub
 read -r kind blob _ </run/w11term-client.pub || test -n "${blob:-}"
 test "$kind" = ssh-ed25519
 case $blob in ''|*[!A-Za-z0-9+/=]*) echo "Invalid fixture public key" >&2; exit 1;; esac
-auth=/home/w11fixture/.ssh
-install -d -m 0700 -o w11fixture -g w11fixture "$auth"
-printf 'ssh-ed25519 %s\n' "$blob" >"$auth/authorized_keys"
-ssh-keygen -lf "$auth/authorized_keys" >/dev/null
-chmod 0600 "$auth/authorized_keys"
-chown w11fixture:w11fixture "$auth/authorized_keys"
+for account in w11fixture w11fixture-path; do
+    home=$(getent passwd "$account" | cut -d : -f 6)
+    test -n "$home"
+    auth=$home/.ssh
+    install -d -m 0700 -o "$account" -g "$account" "$auth"
+    printf 'ssh-ed25519 %s\n' "$blob" >"$auth/authorized_keys"
+    ssh-keygen -lf "$auth/authorized_keys" >/dev/null
+    chmod 0600 "$auth/authorized_keys"
+    chown "$account:$account" "$auth/authorized_keys"
+done
 
 ssh-keygen -q -t ed25519 -N '' -f /run/w11term-host-ed25519
 ssh-keygen -q -t ed25519 -N '' -f /run/w11term-host-ca

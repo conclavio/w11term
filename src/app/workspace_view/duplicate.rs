@@ -2,7 +2,14 @@ use super::*;
 use anyhow::{Result, bail, ensure};
 use w11term::tabs::{TabLayoutRecipe, TabTitle};
 
-const CLOSED_TAB_LIMIT: usize = 10;
+const CLOSED_HISTORY_LIMIT: usize = 10;
+
+fn remember_recent<T>(history: &mut VecDeque<T>, item: T) {
+    if history.len() == CLOSED_HISTORY_LIMIT {
+        history.pop_front();
+    }
+    history.push_back(item);
+}
 
 /// Duplicating or reopening a tab starts ordinary shells. Keep this check cheap enough for
 /// disabled menu/palette state; filesystem preflight happens on invocation.
@@ -32,7 +39,8 @@ fn eligible(source: &Source, discovery: bool, startup: Option<&SshStartup>) -> R
         | Source::Replay(_)
         | Source::ViewRecording(_)
         | Source::TimedReplay(_)
-        | Source::PausedReplay(_) => {
+        | Source::PausedReplay(_)
+        | Source::WorkspaceRecording(_) => {
             bail!("Only tabs containing interactive SSH and local shells can be duplicated")
         }
     }
@@ -101,8 +109,46 @@ impl ClosedTab {
 
 pub(in crate::app) struct ClosedPane {
     pub(in crate::app) id: TabId,
+    tab: String,
     location: w11term::tabs::ClosedPaneLocation,
     shell: NewShell,
+}
+
+impl ClosedPane {
+    pub(in crate::app) fn can_restore_split(&self, tabs: &Tabs<AppTab>) -> bool {
+        tabs.can_reopen_in_place(&self.location)
+    }
+
+    pub(in crate::app) fn name(&self) -> &str {
+        self.shell
+            .pane_name
+            .as_ref()
+            .map_or(self.shell.label.as_str(), TabTitle::as_str)
+    }
+
+    pub(in crate::app) fn detail(&self) -> String {
+        let side = match self.location.side() {
+            Direction::Left => "Left",
+            Direction::Right => "Right",
+            Direction::Up => "Top",
+            Direction::Down => "Bottom",
+        };
+        let mut parts = Vec::new();
+        if self.shell.label != self.name() && self.shell.label != self.tab {
+            parts.push(self.shell.label.as_str());
+        }
+        if self.tab != self.name() {
+            parts.push(&self.tab);
+        }
+        parts.push(side);
+        parts.join(" · ")
+    }
+
+    pub(in crate::app) fn search_fields(&self) -> Vec<(String, bool)> {
+        let mut fields = vec![(self.tab.clone(), true), (self.detail(), false)];
+        self.shell.append_search_fields(&mut fields);
+        fields
+    }
 }
 
 pub(in crate::app) struct PreparedTabLayout(TabLayoutRecipe<NewShell>);
@@ -150,6 +196,20 @@ struct NewShell {
 }
 
 impl NewShell {
+    fn append_search_fields(&self, fields: &mut Vec<(String, bool)>) {
+        fields.extend(
+            [
+                Some(self.label.as_str()),
+                self.pane_name.as_ref().map(TabTitle::as_str),
+                self.profile.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|name| (name.to_owned(), true)),
+        );
+        fields.push((source_label(&self.source), false));
+    }
+
     fn capture(tab: &AppTab) -> Result<Self> {
         let live = eligible_pane(tab)?;
         let mut source = live.source.clone();
@@ -221,34 +281,74 @@ impl TerminalApp {
             && let Some(tab) = self.tabs.get(id)
             && let Ok(shell) = NewShell::capture(tab)
         {
-            self.closed_pane = Some(ClosedPane {
-                id,
-                location,
-                shell,
-            });
+            let tab = self.tabs.title_for(id).map_or_else(
+                || {
+                    let group = self.tabs.group_id(id);
+                    self.tabs
+                        .headers()
+                        .iter()
+                        .position(|header| group == Some(header.group_id()))
+                        .map_or_else(String::new, |index| format!("Tab {}", index + 1))
+                },
+                |title| title.as_str().to_owned(),
+            );
+            remember_recent(
+                &mut self.closed_panes,
+                ClosedPane {
+                    id,
+                    tab,
+                    location,
+                    shell,
+                },
+            );
         }
     }
 
     pub(in crate::app) fn reopen_closed_pane(
         &mut self,
         id: TabId,
+        new_tab: bool,
+        context: &ComponentContext<Self>,
+    ) {
+        self.window_error = self
+            .try_reopen_closed_pane(id, new_tab, context)
+            .err()
+            .map(|error| format!("Couldn’t reopen pane. {error:#}"));
+    }
+
+    fn try_reopen_closed_pane(
+        &mut self,
+        id: TabId,
+        new_tab: bool,
         context: &ComponentContext<Self>,
     ) -> Result<()> {
-        let Some(closed) = self.closed_pane.as_ref().filter(|closed| closed.id == id) else {
+        let Some(index) = self.closed_panes.iter().position(|closed| closed.id == id) else {
             return Ok(());
         };
+        let closed = &self.closed_panes[index];
         let catalog = self.store.catalog().ok();
         let shell = closed.shell.clone().prepare(catalog.as_ref())?;
         let preferences = self.appearance.read().unwrap().pane_preferences();
-        self.tabs
-            .reopen_pane(&closed.location, shell.launch(preferences));
-        self.closed_pane = None;
+        let pane = shell.launch(preferences);
+        let reopened = if new_tab {
+            self.tabs.insert(pane)
+        } else {
+            self.tabs.reopen_pane(&closed.location, pane)
+        };
+        self.closed_panes.remove(index);
+        for earlier in &mut self.closed_panes {
+            earlier.location.replace_sibling(id, reopened);
+        }
         self.sync_selection(context);
         self.activate(context);
         Ok(())
     }
 
-    pub(in crate::app) fn close_user_tab(&mut self, id: TabId, context: &ComponentContext<Self>) {
+    pub(in crate::app) fn close_tab_with_history(
+        &mut self,
+        id: TabId,
+        context: &ComponentContext<Self>,
+    ) {
         let Some(group) = self.tabs.group_id(id) else {
             return;
         };
@@ -275,28 +375,18 @@ impl TerminalApp {
         let title = self.tab_label(focused, follow_titles).into_owned();
         let mut search_fields = Vec::new();
         for shell in layout.panes() {
-            search_fields.extend(
-                [
-                    Some(shell.label.as_str()),
-                    shell.pane_name.as_ref().map(TabTitle::as_str),
-                    shell.profile.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .map(|name| (name.to_owned(), true)),
-            );
-            search_fields.push((source_label(&shell.source), false));
+            shell.append_search_fields(&mut search_fields);
         }
-        if self.closed_tabs.len() == CLOSED_TAB_LIMIT {
-            self.closed_tabs.pop_front();
-        }
-        self.closed_tabs.push_back(ClosedTab {
-            group,
-            title,
-            search_fields,
-            layout,
-            opening: None,
-        });
+        remember_recent(
+            &mut self.closed_tabs,
+            ClosedTab {
+                group,
+                title,
+                search_fields,
+                layout,
+                opening: None,
+            },
+        );
     }
 
     pub(in crate::app) fn reopen_closed_tab(
@@ -324,8 +414,9 @@ impl TerminalApp {
         };
         let catalog = self.store.catalog().ok();
         let preferences = self.appearance.read().unwrap().pane_preferences();
-        let reopened = self.tabs.reopen_group(
+        let reopened = self.tabs.reopen_group_with_locations(
             &self.closed_tabs[index].layout,
+            self.closed_panes.iter_mut().map(|pane| &mut pane.location),
             |recipe| recipe.clone().prepare(catalog.as_ref()),
             |shell| shell.launch(preferences),
         )?;
@@ -513,6 +604,47 @@ mod tests {
             font_size: None,
             tab_color: Default::default(),
         })
+    }
+
+    #[test]
+    fn closed_pane_includes_names_and_literal_ssh_address_in_search() {
+        let mut tabs = Tabs::default();
+        let left = tabs.insert(());
+        let id = tabs.split(left, (), Axis::Columns).unwrap();
+        let pane = ClosedPane {
+            id,
+            tab: "Operations".into(),
+            location: tabs.closed_pane_location(id).unwrap(),
+            shell: NewShell {
+                source: Source::Ssh(ssh()),
+                profile: Some("Build host".into()),
+                label: "Build host".into(),
+                pane_name: Some("Logs".to_owned().try_into().unwrap()),
+                size: TerminalSize::default(),
+                pane_font_size: None,
+                read_only: false,
+                startup: None,
+            },
+        };
+        assert_eq!(pane.name(), "Logs");
+        assert_eq!(pane.detail(), "Build host · Operations · Right");
+        let fields = pane.search_fields();
+        for name in ["Operations", "Build host", "Logs"] {
+            assert!(fields.contains(&(name.into(), true)));
+        }
+        assert!(fields.contains(&("dev@build.example:22".into(), false)));
+    }
+
+    #[test]
+    fn closed_history_discards_the_oldest_and_reopens_newest_first() {
+        let mut history = VecDeque::new();
+        for id in 1..=12 {
+            remember_recent(&mut history, id);
+        }
+        assert_eq!(
+            history.into_iter().rev().collect::<Vec<_>>(),
+            (3..=12).rev().collect::<Vec<_>>()
+        );
     }
 
     #[test]

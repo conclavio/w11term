@@ -24,21 +24,43 @@ fn saved_forward<'a>(source: &'a Source, name: &str) -> Result<&'a LocalForwardP
     Ok(preset)
 }
 
+fn forward_receipt(
+    id: u64,
+    name: Option<&str>,
+    (local_port, remote_port): (u16, u16),
+    stopping: bool,
+    status: LocalForwardStatus,
+) -> Value {
+    json!({
+        "id": id,
+        "name": name,
+        "local_port": local_port,
+        "remote_port": remote_port,
+        "local_address": windows_address(local_port),
+        "remote_address": format!("127.0.0.1:{remote_port}"),
+        "stopping": stopping,
+        "active_clients": status.active_clients,
+        "last_error": status.last_error,
+    })
+}
+
+fn ready_receipt(origin: Origin, forward: Value) -> LocalForwardReply {
+    LocalForwardReply::Ready(json!({
+        "pane": origin.pane,
+        "connection_generation": origin.generation,
+        "forward": forward,
+    }))
+}
+
 impl Route {
     fn control_receipt(&self, source: &Source, status: LocalForwardStatus) -> Value {
-        let local_port = self.handle.local_port();
-        let remote_port = self.handle.remote_port();
-        json!({
-            "id": self.id,
-            "name": self.preset_name(source),
-            "local_port": local_port,
-            "remote_port": remote_port,
-            "local_address": windows_address(local_port),
-            "remote_address": format!("127.0.0.1:{remote_port}"),
-            "stopping": self.stopping,
-            "active_clients": status.active_clients,
-            "last_error": status.last_error,
-        })
+        forward_receipt(
+            self.id,
+            self.preset_name(source),
+            (self.handle.local_port(), self.handle.remote_port()),
+            self.stopping,
+            status,
+        )
     }
 
     fn control_reply(
@@ -47,17 +69,35 @@ impl Route {
         source: &Source,
         status: LocalForwardStatus,
     ) -> LocalForwardReply {
-        LocalForwardReply::Ready(json!({
-            "pane": pane,
-            "connection_generation": self.generation,
-            "forward": self.control_receipt(source, status),
-        }))
+        ready_receipt(
+            Origin {
+                pane,
+                generation: self.generation,
+            },
+            self.control_receipt(source, status),
+        )
+    }
+}
+
+impl automatic::Ready {
+    fn control_reply(self) -> LocalForwardReply {
+        ready_receipt(
+            self.owner.origin,
+            forward_receipt(
+                self.owner.id,
+                self.owner.name.as_deref(),
+                (self.local, self.remote),
+                false,
+                self.status,
+            ),
+        )
     }
 }
 
 impl Routes {
     fn ready_reply(
         &self,
+        session: &Session,
         origin: Origin,
         source: &Source,
         local_port: u16,
@@ -76,6 +116,10 @@ impl Routes {
                 status
                     .running
                     .then(|| route.control_reply(origin.pane, source, status))
+            })
+            .or_else(|| {
+                self.shared_forward(session, origin.generation, source, local_port, remote_port)
+                    .map(automatic::Ready::control_reply)
             })
     }
 }
@@ -142,7 +186,9 @@ impl TerminalApp {
                         (local, Some(remote))
                     }
                 };
-                if let Some(reply) = routes.ready_reply(origin, source, local_port, remote_port) {
+                if let Some(reply) =
+                    routes.ready_reply(&tab.session, origin, source, local_port, remote_port)
+                {
                     return Ok(reply);
                 }
                 if let Some((_, error)) =
@@ -171,11 +217,14 @@ impl TerminalApp {
                 route.control_reply(pane, source, route.handle.status())
             }
             LocalForwardOperation::StartSaved { name } => {
-                let (local, remote) = saved_forward(source, &name)?.ports();
-                if let Some(reply) = routes.ready_reply(origin, source, local, Some(remote)) {
+                let preset = saved_forward(source, &name)?;
+                let (local, remote) = preset.ports();
+                if let Some(reply) =
+                    routes.ready_reply(&tab.session, origin, source, local, Some(remote))
+                {
                     return Ok(reply);
                 }
-                let route = routes.start(&tab.session, generation, local, remote)?;
+                let route = routes.start_saved(&tab.session, origin, preset)?;
                 route.control_reply(pane, source, route.handle.status())
             }
             LocalForwardOperation::Stop { forward_id } => {
@@ -211,6 +260,48 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_forward_receipt_uses_the_listener_owner_and_metadata() {
+        let ready = automatic::Ready {
+            owner: automatic::Owner {
+                origin: Origin {
+                    pane: 9,
+                    generation: 13,
+                },
+                id: 42,
+                name: Some("Dev dashboard".into()),
+            },
+            status: LocalForwardStatus {
+                running: true,
+                active_clients: 2,
+                last_error: Some("A previous SSH channel closed".into()),
+            },
+            local: 18080,
+            remote: 8080,
+        };
+        let LocalForwardReply::Ready(receipt) = ready.control_reply() else {
+            panic!("expected a ready receipt for the listener owner");
+        };
+        assert_eq!(
+            receipt,
+            json!({
+                "pane": 9,
+                "connection_generation": 13,
+                "forward": {
+                    "id": 42,
+                    "name": "Dev dashboard",
+                    "local_port": 18080,
+                    "remote_port": 8080,
+                    "local_address": "127.0.0.1:18080",
+                    "remote_address": "127.0.0.1:8080",
+                    "stopping": false,
+                    "active_clients": 2,
+                    "last_error": "A previous SSH channel closed",
+                },
+            }),
+        );
+    }
 
     #[test]
     fn resolving_a_saved_forward_matches_its_exact_name_and_rejects_distinct_pairs() {

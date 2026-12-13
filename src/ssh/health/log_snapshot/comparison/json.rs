@@ -34,7 +34,7 @@ impl Comparison {
             self.table(category).as_ref()
         });
         let [new, missing, frequency] = ordered.map(|table| table.len);
-        let metadata = json!({
+        let mut metadata = json!({
             "view": view_metadata(&rows),
             "grouping_regex": self.grouping.as_deref(),
             "before": capture_metadata(&self.captures[before]),
@@ -47,6 +47,13 @@ impl Comparison {
                 "unchanged": self.unchanged,
             },
         });
+        if let Some(recorded) = self.docker_peak_verdict() {
+            metadata["docker_peak_verdict"] = json!({
+                "metric": recorded.metric,
+                "verdict": recorded.verdict,
+                "original_before": if before == recorded.original_before { "before" } else { "after" },
+            });
+        }
         output
             .write_all(b"{\"kind\":\"w11term-ssh-log-comparison\",\"version\":1,\"metadata\":")?;
         serde_json::to_writer(&mut output, &metadata)?;
@@ -89,10 +96,6 @@ fn write_rows(
                     )
                 };
                 let [before_count, after_count] = sides.map(|side| row.occurrences.count[side]);
-                let [before_line, after_line] = sides.map(|side| {
-                    let line = row.occurrences.first[side];
-                    (line != 0).then_some(line)
-                });
                 if !first {
                     output.write_all(b",")?;
                 }
@@ -106,8 +109,7 @@ fn write_rows(
                         before_count,
                         after_count,
                         delta: after_count as i128 - before_count as i128,
-                        before_line,
-                        after_line,
+                        lines: row.occurrences.line_numbers(sides),
                         first_entry_timing: row.occurrences.first_timing(sides).map(|timing| {
                             ExportTiming {
                                 before_ms: timing.before_ms,
@@ -131,8 +133,8 @@ struct ExportRow<'a> {
     before_count: usize,
     after_count: usize,
     delta: i128,
-    before_line: Option<usize>,
-    after_line: Option<usize>,
+    #[serde(flatten)]
+    lines: super::LineNumbers,
     #[serde(skip_serializing_if = "Option::is_none")]
     first_entry_timing: Option<ExportTiming>,
 }
@@ -176,6 +178,7 @@ fn view_metadata(rows: &JsonRows<'_>) -> Value {
                 Sort::Largest if *group == Group::Timing => "largest_timing_shift",
                 Sort::Largest => "largest_change",
                 Sort::Timing => "largest_timing_shift",
+                Sort::Last => "last_occurrence",
             };
             let filter = filter_metadata(filter);
             json!({"scope": "current", "category": category, "order": order, "filter": filter})
@@ -241,6 +244,9 @@ pub(super) fn capture_metadata(capture: &Capture) -> Value {
             "round": round.round,
             "completed_at": round.local_completion(),
         });
+    }
+    if let Some(sample) = &header.docker_sample {
+        metadata["docker_sample"] = json!(sample);
     }
     metadata
 }

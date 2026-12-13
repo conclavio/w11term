@@ -1,12 +1,12 @@
-use super::DeploymentCheckSettings;
+use super::{DeploymentCheckInputs, DeploymentCheckSettings};
 use crate::sftp::{
     FolderInventory, TransferCancel,
     deployment_evidence::{
         Reference,
         compare::{EarlierInputVerification, EarlierRun, Match},
     },
-    folder_check::{DeploymentPolicy, SourceIssue, open_policy},
-    open_folder_reference_with_digest,
+    folder_check::{DeploymentPolicy, SourceIssue},
+    open_folder_reference_input, open_policy_input,
 };
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -41,7 +41,13 @@ impl From<SourceIssue<'_>> for DeploymentSettingsSourceIssue {
 }
 
 impl DeploymentCheckSettings {
-    /// Verify the local inputs and their eligibility for comparison without a live SSH target.
+    /// Verify the inputs referenced by saved settings without a live SSH target.
+    pub fn verify(&self, cancel: &TransferCancel) -> Result<DeploymentSettingsVerification> {
+        self.clone().into_inputs(true).verify(cancel)
+    }
+}
+
+impl DeploymentCheckInputs {
     pub fn verify(&self, cancel: &TransferCancel) -> Result<DeploymentSettingsVerification> {
         self.verify_with_inventory(cancel).map(|(check, _)| check)
     }
@@ -55,12 +61,15 @@ impl DeploymentCheckSettings {
             !cancel.is_cancelled(),
             "Stopped verifying deployment settings"
         );
-        let (inventory, digest) = open_folder_reference_with_digest(&self.reference_file)
-            .with_context(|| {
-                format!("Opening folder reference {}", self.reference_file.display())
+        let (inventory, digest) =
+            open_folder_reference_input(&self.reference_file).with_context(|| {
+                format!(
+                    "Opening folder reference {}",
+                    self.reference_file.value().display()
+                )
             })?;
         let baseline = Reference::from_saved_inventory(&inventory, digest)?;
-        let criteria = open_policy(&self.policy_file)?;
+        let criteria = open_policy_input(&self.policy_file)?;
         let source_issues: Vec<_> = [
             SourceIssue::check(
                 "reference",
@@ -95,7 +104,7 @@ impl DeploymentCheckSettings {
             .earlier_evidence
             .as_ref()
             .map(|input| {
-                EarlierRun::open(input, cancel)
+                EarlierRun::open_input(input, cancel)
                     .map(|earlier| earlier.verify_inputs(&baseline, &criteria, &self.current_root))
             })
             .transpose()?;
@@ -114,7 +123,7 @@ impl DeploymentCheckSettings {
             DeploymentSettingsVerification {
                 ready,
                 baseline,
-                policy: DeploymentPolicy::new(&self.policy_file, criteria),
+                policy: DeploymentPolicy::new(self.policy_file.value(), criteria),
                 source_issues,
                 missing_baseline_sha256,
                 earlier_comparison,

@@ -247,7 +247,7 @@ function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
     Invoke-Button (Get-NativeMenuAction $record 'Record for 115 seconds' -VisibleItem)
     $null = Wait-Until 'the live memory recording has started' {
         (Find-Element 'Process memory recording progress' ([System.Windows.Automation.ControlType]::ProgressBar)) -and
-            ((Get-Content -LiteralPath $trace -ErrorAction SilentlyContinue) -contains 'full')
+            (@(Read-LiveLogTrace $trace) -contains 'full')
     }
     Click-ProcessView 'Cancel process memory recording'
     $null = Wait-Until 'a canceled memory recording has no result to save' {
@@ -257,7 +257,7 @@ function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
     [IO.File]::WriteAllText($trace, '')
     Invoke-Button (Get-NativeMenuAction $record 'Record for 5 seconds' -VisibleItem)
     $null = Wait-Until 'the first memory reading uses the selected process' {
-        (Get-Content -LiteralPath $trace -ErrorAction SilentlyContinue) -contains 'full'
+        @(Read-LiveLogTrace $trace) -contains 'full'
     }
     [IO.File]::WriteAllText($mode, 'resident')
     $marker = 'source-shell-live-during-memory-recording'
@@ -308,7 +308,6 @@ function Test-LiveMemoryRecording([uint64]$Pane, [string]$Path) {
     $null = Wait-Until 'returning to Health restores the live memory inspector' {
         (Find-Element 'Refresh process memory' $button) -and (Find-Element 'Process memory recording ready')
     }
-    Click-ProcessView 'Dismiss process memory recording'
     [IO.File]::WriteAllText($mode, 'full')
 }
 
@@ -457,7 +456,11 @@ function Test-ControlMemorySnapshots([uint64]$RemotePane, [uint64]$Generation, [
         $stdout = $record.StandardOutput.ReadToEndAsync()
         $stderr = $record.StandardError.ReadToEndAsync()
         $null = Wait-Until 'first process memory sample' {
-            [IO.File]::ReadAllText($trace).Contains('full')
+            if ($record.HasExited -and $stdout.IsCompleted -and $stderr.IsCompleted) {
+                throw "Memory recorder exited before the sample check (exit $($record.ExitCode)) $($stdout.GetAwaiter().GetResult()) $($stderr.GetAwaiter().GetResult())"
+            }
+            # Allow the SSH fixture to append while we poll, and wait for a complete row.
+            @(Read-LiveLogTrace $trace) -contains 'full'
         }
         [IO.File]::WriteAllText($mode, 'resident')
         $busy = & $Cli --pid $app.Id ssh-health-record --pane $RemotePane --seconds 5 | ConvertFrom-Json
@@ -830,7 +833,32 @@ try {
             (Get-NativeTextLabels | Where-Object { $_.StartsWith("Previous reading${dot}") -and $_.Contains('I/O counters are unavailable') })
     }
     Click-ProcessView 'Back to process details'
-    Click-ProcessView 'Open files and handles'
+    $handleGate = Join-Path $fixture 'hold-process-handles-reply'
+    $handleTrace = Join-Path $fixture 'process-handles-trace'
+    $priorRequests = @(Get-Content -LiteralPath $handleTrace).Count
+    [IO.File]::WriteAllText($handleGate, '')
+    try {
+        Click-ProcessView 'Open files and handles'
+        $null = Wait-Until 'the open files request is waiting on the fixture reply' {
+            (@(Get-Content -LiteralPath $handleTrace).Count -gt $priorRequests) -and
+                (Find-Element ('Reading open files and handles' + [char]0x2026))
+        }
+        Click-ProcessView 'Inspect process memory recording'
+        $null = Wait-Until 'the saved memory recording overlays the live open files view' {
+            (Find-Element 'Current recording') -and (Find-Element 'Return to SSH Health' $button) -and
+                !(Find-Element 'Refresh open files and handles' $button -Visible)
+        }
+    } finally {
+        [IO.File]::Delete($handleGate)
+    }
+    # The snapshot uses the same connection's Health lock, behind the held read.
+    $null = Control @('ssh-health-snapshot','--pane',"$remote")
+    if (!(Find-Element 'Current recording')) {
+        throw 'The live descriptor reply closed the saved recording'
+    }
+    Select-NativeComboItem 'Process memory history sample' "+0 s${dot}RSS 4.0 MiB" -Close
+    $null = Wait-Until 'the recording can still display its first sample' { Find-Element '1.5 MiB' }
+    Click-ProcessView 'Return to SSH Health'
     $handles = Wait-Until 'file descriptor paths, kernel objects and metadata' {
         if ((Find-Element '4 of 4 handles') -and (Find-Element "Open descriptors${dot}4") -and
             (Find-Element "Open-file limits${dot}Soft 64${dot}Hard Unlimited") -and (Find-Element "FD 3${dot}Path") -and
@@ -842,6 +870,7 @@ try {
             Find-Element 'Filter open files and handles' $editType
         }
     }
+    Click-ProcessView 'Dismiss process memory recording'
     [IO.File]::WriteAllText($watchFixture, '4')
     Click-ProcessView 'Watch descriptor count'
     $null = Wait-Until 'first count from the watch channel' { Find-Element "Latest watched count${dot}4" }

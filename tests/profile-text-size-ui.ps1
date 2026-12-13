@@ -20,6 +20,7 @@ function Click([string]$Name) {
 function Edit-TextSize([string]$Name, [string]$EditButton, [string]$SaveButton, [int]$Size) {
     Run-Palette 'Settings'
     Click $EditButton
+    Set-NativeExpansion 'Terminal and appearance' $true
     $field = Wait-Until "text size editor for '$Name'" {
         $profile = Find-Element 'Profile name' $edit
         if ($profile -and $profile.GetCurrentPattern($valuePattern).Current.Value -ceq $Name) {

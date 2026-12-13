@@ -1,5 +1,8 @@
 //! Portable local inputs for a deployment check. Bundle paths are fixed by the format.
-use super::{DeploymentCheckSettings, DeploymentSettingsVerification, EarlierEvidence};
+use super::{
+    DeploymentCheckInputs, DeploymentCheckSettings, DeploymentInput,
+    DeploymentSettingsVerification, EarlierEvidence, open_referenced,
+};
 use crate::{
     local_files::publish_new_directory,
     sftp::{
@@ -140,11 +143,15 @@ impl Inspection {
     }
 }
 
-/// Holds the verified local inputs for as long as a live deployment check needs them.
+/// Holds staged local inputs for as long as a live deployment check needs them.
 #[derive(Debug)]
 pub struct Prepared {
+    // Windows must close the locked files before removing their directory.
+    _input_locks: Vec<File>,
     stage: tempfile::TempDir,
     settings: DeploymentCheckSettings,
+    original_reference: Option<PathBuf>,
+    original_policy: Option<PathBuf>,
 }
 
 impl Prepared {
@@ -152,7 +159,27 @@ impl Prepared {
         &self.settings
     }
 
+    pub fn original_reference(&self) -> Option<&Path> {
+        self.original_reference.as_deref()
+    }
+
+    pub fn original_policy(&self) -> Option<&Path> {
+        self.original_policy.as_deref()
+    }
+
     pub fn redact_staging_path(&self, error: &str) -> String {
+        let mut error = error.to_owned();
+        for (staged, original) in [
+            (&self.settings.reference_file, self.original_reference()),
+            (&self.settings.policy_file, self.original_policy()),
+        ] {
+            if let Some(original) = original {
+                error = error.replace(
+                    staged.to_string_lossy().as_ref(),
+                    original.to_string_lossy().as_ref(),
+                );
+            }
+        }
         error.replace(
             self.stage.path().to_string_lossy().as_ref(),
             "temporary deployment settings",
@@ -185,21 +212,38 @@ fn open_file(path: &Path) -> Result<(File, u64)> {
 }
 
 fn stage_input(
-    source: &Path,
+    source: DeploymentInput<&Path>,
     destination: &Path,
     limit: u64,
     cancel: &TransferCancel,
 ) -> Result<Payload> {
-    let (input, bytes) = open_file(source)?;
+    let (input, bytes) = match source {
+        DeploymentInput::Selected(path) => open_file(path)?,
+        DeploymentInput::Referenced(path) => {
+            let file = open_referenced(path)?;
+            let size = file.metadata()?.len();
+            (file, size)
+        }
+    };
     let output = File::create_new(destination)?;
+    let path = source.into_inner();
     let sha256 = copy_hashed(input, output, bytes, limit, cancel)
-        .with_context(|| format!("Copying {}", source.display()))?;
+        .with_context(|| format!("Copying {}", path.display()))?;
     Ok(Payload { bytes, sha256 })
 }
 
-/// Snapshot, verify, and bundle the exact local files selected for a deployment check.
+/// Snapshot, verify, and bundle the inputs referenced by a saved deployment check.
 pub fn pack(
     settings: &DeploymentCheckSettings,
+    destination: &Path,
+    cancel: &TransferCancel,
+) -> Result<DeploymentSettingsVerification> {
+    pack_inputs(&settings.clone().into_inputs(true), destination, cancel)
+}
+
+/// Snapshot, verify, and bundle the exact files used for a deployment check.
+pub fn pack_inputs(
+    settings: &DeploymentCheckInputs,
     destination: &Path,
     cancel: &TransferCancel,
 ) -> Result<DeploymentSettingsVerification> {
@@ -211,13 +255,13 @@ pub fn pack(
         .tempdir_in(parent)?;
     let directory = stage.path();
     let baseline = stage_input(
-        &settings.reference_file,
+        settings.reference_file.as_ref().map(PathBuf::as_path),
         &directory.join(BASELINE),
         REFERENCE_LIMIT.bytes,
         cancel,
     )?;
     let policy = stage_input(
-        &settings.policy_file,
+        settings.policy_file.as_ref().map(PathBuf::as_path),
         &directory.join(POLICY),
         MAX_POLICY_BYTES,
         cancel,
@@ -226,9 +270,13 @@ pub fn pack(
         .earlier_evidence
         .as_ref()
         .map(|evidence| -> Result<_> {
-            let payload =
-                stage_input(evidence.path(), &directory.join(EARLIER), ZIP_LIMIT, cancel)?;
-            if let EarlierEvidence::Pinned { sha256, .. } = evidence {
+            let payload = stage_input(
+                evidence.as_ref().map(EarlierEvidence::path),
+                &directory.join(EARLIER),
+                ZIP_LIMIT,
+                cancel,
+            )?;
+            if let EarlierEvidence::Pinned { sha256, .. } = evidence.value() {
                 ensure!(
                     payload.sha256 == *sha256,
                     "Earlier deployment evidence SHA-256 differs from the saved settings"
@@ -246,7 +294,10 @@ pub fn pack(
         policy,
         earlier,
     };
-    let check = manifest.settings(directory).verify(cancel)?;
+    let check = manifest
+        .settings(directory)
+        .into_inputs(false)
+        .verify(cancel)?;
     transcript::save_with_before_publish(
         destination,
         false,
@@ -321,7 +372,83 @@ pub fn prepare(bundle: &Path, cancel: &TransferCancel) -> Result<Prepared> {
         stage, manifest, ..
     } = verify_archive(bundle, None, cancel)?;
     let settings = manifest.settings(stage.path());
-    Ok(Prepared { stage, settings })
+    Ok(Prepared {
+        _input_locks: Vec::new(),
+        stage,
+        settings,
+        original_reference: None,
+        original_policy: None,
+    })
+}
+
+/// Stage referenced baseline/policy bytes for a live check across the local control pipe.
+/// The caller retains the earlier evidence's origin and opens it locally.
+pub fn prepare_inputs(inputs: &DeploymentCheckInputs, cancel: &TransferCancel) -> Result<Prepared> {
+    inputs.validate()?;
+    active(cancel)?;
+    let stage = tempfile::Builder::new().prefix(STAGING_PREFIX).tempdir()?;
+    let mut locks = Vec::new();
+    let mut settings = inputs.clone().into_settings();
+    let original_reference = if inputs.reference_file.is_referenced() {
+        let path = stage_control_input(
+            &settings.reference_file,
+            &stage.path().join("baseline"),
+            REFERENCE_LIMIT.bytes,
+            cancel,
+            &mut locks,
+        )?;
+        Some(std::mem::replace(&mut settings.reference_file, path))
+    } else {
+        None
+    };
+    let original_policy = if inputs.policy_file.is_referenced() {
+        let path = stage_control_input(
+            &settings.policy_file,
+            &stage.path().join("policy"),
+            MAX_POLICY_BYTES,
+            cancel,
+            &mut locks,
+        )?;
+        Some(std::mem::replace(&mut settings.policy_file, path))
+    } else {
+        None
+    };
+    Ok(Prepared {
+        _input_locks: locks,
+        stage,
+        settings,
+        original_reference,
+        original_policy,
+    })
+}
+
+fn stage_control_input(
+    source: &Path,
+    directory: &Path,
+    limit: u64,
+    cancel: &TransferCancel,
+    locks: &mut Vec<File>,
+) -> Result<PathBuf> {
+    let name = source.file_name().context("Choose a file for deployment")?;
+    std::fs::create_dir(directory)?;
+    let destination = directory.join(name);
+    stage_input(
+        DeploymentInput::Referenced(source),
+        &destination,
+        limit,
+        cancel,
+    )?;
+    // Keep another process from replacing the staged file while the GUI uses it.
+    let Source::File(file, _) = open_source(&destination, FILE_READ_DATA, FILE_SHARE_READ)
+        .with_context(|| format!("Locking the deployment input from {}", source.display()))?
+    else {
+        bail!(
+            "Staged deployment input is no longer a regular file: {}",
+            source.display()
+        );
+    };
+    locks.push(file);
+    Ok(destination)
 }
 
 fn verify_archive(
@@ -378,7 +505,7 @@ fn verify_archive(
             output.sync_all()?;
         }
     }
-    let (check, inventory) = settings.verify_with_inventory(cancel)?;
+    let (check, inventory) = settings.into_inputs(false).verify_with_inventory(cancel)?;
     Ok(Verified {
         stage,
         manifest,

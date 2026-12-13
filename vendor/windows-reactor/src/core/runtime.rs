@@ -453,6 +453,7 @@ impl Command {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OwnedMenuKind {
     ButtonFlyout,
+    ButtonContext,
     DropDownButtonFlyout,
     MenuBarItem,
     TabViewItemContext,

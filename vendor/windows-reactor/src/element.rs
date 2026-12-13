@@ -691,6 +691,7 @@ impl MenuItem {
 pub struct Menu {
     pub(crate) items: Vec<MenuItem>,
     pub(crate) on_click: Callback<String>,
+    pub(crate) button_context: bool,
 }
 
 impl Menu {
@@ -702,12 +703,19 @@ impl Menu {
         Self {
             items: items.into_iter().collect(),
             on_click: on_click.into_payload_callback(),
+            button_context: false,
         }
     }
 }
 
 /// Adds a context menu to a view.
 pub trait MenuExt: Into<View> + Sized {
+    /// Attach a context flyout while retaining the button's primary click action.
+    fn button_context_menu(self, mut menu: Menu) -> View {
+        menu.button_context = true;
+        self.menu(menu)
+    }
+
     fn menu(self, menu: Menu) -> View {
         View(ViewKind::Menu {
             target: Box::new(self.into().into_kind()),
@@ -1919,6 +1927,7 @@ pub(crate) struct ElementState {
     canvas_top: Option<f64>,
     automation_name: Option<String>,
     automation_id: Option<String>,
+    automation_help_text: Option<String>,
     automation_item_status: Option<String>,
     automation_heading_level: Option<AutomationHeadingLevel>,
     exit_transition: Option<ExitTransition>,
@@ -2662,6 +2671,15 @@ pub trait AutomationExt: LayoutControl + Sized {
         self
     }
 
+    fn automation_help_text(mut self, value: impl Into<String>) -> Self {
+        Rc::make_mut(
+            self.element_state_mut()
+                .get_or_insert_with(|| Rc::new(ElementState::default())),
+        )
+        .automation_help_text = Some(value.into());
+        self
+    }
+
     fn automation_item_status(mut self, value: impl Into<String>) -> Self {
         Rc::make_mut(
             self.element_state_mut()
@@ -2820,6 +2838,12 @@ pub(crate) fn visit_element_state(
         PropertyId::AutomationId,
         placement
             .and_then(|value| value.automation_id.as_deref())
+            .map(PropertyValueRef::Str),
+    );
+    visit(
+        PropertyId::AutomationHelpText,
+        placement
+            .and_then(|value| value.automation_help_text.as_deref())
             .map(PropertyValueRef::Str),
     );
     visit(

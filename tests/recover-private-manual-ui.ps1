@@ -66,7 +66,7 @@ try {
     $window = Wait-InputWindow
     $pane = (Sessions | Where-Object label -ceq 'palette-ssh').id
     Wait-Text $pane 'private-manual-recovery-ready'
-    Invoke-NativeMenuAction 'Tab menu' 'Command reference'
+    Invoke-TabMenuAction 'Command reference'
     $search = Wait-Until 'command reference search' { Find-Element 'Search command reference' $edit }
     $search.GetCurrentPattern($value).SetValue($command)
     Click 'New private page'

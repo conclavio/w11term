@@ -1,19 +1,25 @@
 use super::*;
+use crate::app::log_navigation::{History, Travel};
 use crate::app::log_text::{self, Query, TimestampFormat};
 use chrono::{DateTime, Utc};
-use std::{borrow::Cow, cell::OnceCell, num::NonZeroUsize, path::Path};
+use navigation::{Location, Movement, PageRequest};
+use std::{borrow::Cow, cell::OnceCell, num::NonZeroUsize};
 use w11term::sftp::TransferCancel;
-use w11term::ssh::health::LogFollowState;
+use w11term::ssh::health::{LogFollowState, RecentLogSnapshot};
 
 mod bookmark_report;
 mod bookmarks;
 mod disk;
 mod export;
+mod live_filter;
+mod navigation;
+mod occurrences;
 pub(in crate::app::health) mod offline;
 mod results;
 
 const PAGE_LINES: usize = 32;
-const DISPLAY_COLUMNS: usize = 2048;
+#[cfg(test)]
+use log_text::DISPLAY_COLUMNS;
 const MATCH_CONTEXT: usize = 3;
 const FOLLOW_POLL_MS: u32 = 200;
 
@@ -55,6 +61,14 @@ impl Snapshot {
         }
     }
 
+    pub(super) fn from_recent(snapshot: RecentLogSnapshot) -> Self {
+        Self {
+            first: snapshot.dropped,
+            shortened: snapshot.shortened,
+            ..Self::new(&snapshot.text)
+        }
+    }
+
     pub(super) fn from_file(
         file: std::fs::File,
         cancel: &mut oneshot::Receiver<()>,
@@ -91,7 +105,14 @@ impl Lines {
     ) -> anyhow::Result<SearchHits> {
         match self {
             Self::InMemory(lines) => {
-                find(lines, query, timestamps, cancel).map(|hits| SearchHits::InMemory(hits.into()))
+                let hits = find(lines, query, timestamps, cancel)?;
+                let mut tracker = crate::app::log_results::Gaps::tracker();
+                for hit in &hits {
+                    anyhow::ensure!(!cancel.is_cancelled(), "Log search cancelled");
+                    tracker.record(hit.line + 1, lines[hit.line].as_bytes());
+                }
+                let gaps = crate::app::log_results::Gaps::finish(tracker, |index| hits[index].byte);
+                Ok(SearchHits::InMemory(hits.into(), gaps))
             }
             Self::Indexed(snapshot) => snapshot
                 .find(query, timestamps, cancel)
@@ -128,19 +149,26 @@ impl Lines {
 pub enum Action {
     StartFollow,
     Save(SaveKind),
+    SaveFiltered(Arc<()>),
     SaveBookmarks(BookmarkSaveKind),
     CopyEntry,
     Bookmark(bookmarks::Action),
-    PauseFollow,
+    PauseFollow(Arc<()>, Option<usize>),
+    PauseOnMatch(Arc<()>),
+    FilterLive(Arc<()>),
+    HideMatches(Arc<()>, bool),
+    Filtered(Arc<()>, Option<(usize, Vec<Hit>)>),
     LocalTimestamps(bool),
     Query(String),
     Regex(bool),
     MatchCase(bool),
-    Find,
-    Found(Arc<()>, Result<SearchHits, String>),
+    Find { previous: bool },
+    Found(Arc<()>, bool, Result<SearchHits, String>),
     Match(bool),
+    StepOccurrence(usize, bool),
     ShowMatchResults,
     CloseMatchResults,
+    ExpandGaps(bool),
     MatchResultsPage(bool),
     MatchResultsReady(Arc<()>, Result<results::Page, String>),
     OpenMatchResult(usize),
@@ -150,6 +178,8 @@ pub enum Action {
     GoToTime,
     Page(bool),
     Boundary(bool),
+    Back,
+    Forward,
     PageReady(Arc<()>, Result<PageRead, String>),
 }
 
@@ -162,6 +192,7 @@ pub enum BookmarkSaveKind {
 #[derive(Clone)]
 pub enum PageRead {
     Page(disk::Page),
+    Occurrence(occurrences::Position, disk::Page),
     TimeEntry {
         line: usize,
         page: Option<disk::Page>,
@@ -189,21 +220,21 @@ struct Matches {
 
 #[derive(Clone)]
 pub enum SearchHits {
-    InMemory(Arc<[Hit]>),
+    InMemory(Arc<[Hit]>, Arc<crate::app::log_results::Gaps>),
     Indexed(Arc<disk::Matches>),
 }
 
 impl SearchHits {
     fn len(&self) -> usize {
         match self {
-            Self::InMemory(hits) => hits.len(),
+            Self::InMemory(hits, _) => hits.len(),
             Self::Indexed(hits) => hits.lines.len(),
         }
     }
 
     fn first(&self) -> Option<results::Cursor> {
         let hit = match self {
-            Self::InMemory(hits) => hits.first().copied(),
+            Self::InMemory(hits, _) => hits.first().copied(),
             Self::Indexed(hits) => hits.lines.first().map(Hit::at_line),
         }?;
         Some(results::Cursor {
@@ -213,9 +244,21 @@ impl SearchHits {
         })
     }
 
+    fn last(&self) -> Option<results::Cursor> {
+        let hit = match self {
+            Self::InMemory(hits, _) => hits.last().copied(),
+            Self::Indexed(hits) => hits.lines.last().map(Hit::at_line),
+        }?;
+        Some(results::Cursor {
+            index: self.len() - 1,
+            line: hit.line,
+            byte: hit.byte,
+        })
+    }
+
     fn adjacent(&self, current: results::Cursor, forward: bool) -> Option<results::Cursor> {
         current.adjacent(forward, |index| match self {
-            Self::InMemory(hits) => hits.get(index).map(|hit| (hit.line, hit.byte)),
+            Self::InMemory(hits, _) => hits.get(index).map(|hit| (hit.line, hit.byte)),
             Self::Indexed(hits) => hits
                 .lines
                 .adjacent(current.line, forward)
@@ -226,6 +269,9 @@ impl SearchHits {
 
 pub(super) struct Follow {
     stream: LogFollow,
+    query_ticket: Arc<()>,
+    received: bool,
+    filter: Option<Box<live_filter::Filter>>,
     _timer: Option<crate::ui_timer::RetryTimer>,
 }
 
@@ -239,6 +285,9 @@ impl Follow {
         .ok();
         Self {
             stream,
+            query_ticket: Arc::new(()),
+            received: false,
+            filter: None,
             _timer: timer,
         }
     }
@@ -265,10 +314,14 @@ impl Matches {
     }
 
     fn move_to_adjacent(&mut self, forward: bool) {
-        if let Some(current) = self.selected
-            && let Some(adjacent) = self.hits.adjacent(current, forward)
-        {
-            self.selected = Some(adjacent);
+        if let Some(current) = self.selected {
+            self.selected = self.hits.adjacent(current, forward).or_else(|| {
+                if forward {
+                    self.first
+                } else {
+                    self.hits.last()
+                }
+            });
         }
     }
 
@@ -295,6 +348,7 @@ impl Hit {
 }
 
 pub(super) struct Document {
+    search_id: u64,
     snapshot: Snapshot,
     visit: Arc<()>,
     query: Query,
@@ -302,6 +356,7 @@ pub(super) struct Document {
     matches: Option<Matches>,
     results: results::List,
     opened_entry: Option<usize>,
+    occurrence: Option<occurrences::Position>,
     line_input: String,
     time_input: String,
     selected_line: Option<usize>,
@@ -309,11 +364,13 @@ pub(super) struct Document {
     error: Option<String>,
     first: usize,
     disk_page: Option<disk::Page>,
-    page_request: Option<Pending>,
+    page_request: Option<PageRequest>,
+    history: History<Location>,
     page_error: Option<String>,
     page_view: OnceCell<View>,
     timestamps: TimestampFormat,
     follow: Option<Follow>,
+    paused_hit: Option<Hit>,
     follow_status: Option<String>,
     follow_sources: Option<Arc<[LogFollowState]>>,
     scroll_to_end: bool,
@@ -328,6 +385,7 @@ impl Document {
             |page| page.first,
         );
         Self {
+            search_id: log_text::next_view_id(),
             snapshot,
             visit: Arc::new(()),
             query: Query::default(),
@@ -335,6 +393,7 @@ impl Document {
             matches: None,
             results: results::List::default(),
             opened_entry: None,
+            occurrence: None,
             line_input: String::new(),
             time_input: String::new(),
             selected_line: None,
@@ -343,10 +402,12 @@ impl Document {
             first,
             disk_page,
             page_request: None,
+            history: History::default(),
             page_error: None,
             page_view: OnceCell::new(),
             timestamps: TimestampFormat::default(),
             follow: None,
+            paused_hit: None,
             follow_status: None,
             follow_sources: None,
             scroll_to_end: false,
@@ -369,12 +430,18 @@ impl Document {
         self.visit.clone()
     }
 
+    pub(super) fn matches_visit(&self, visit: &Arc<()>) -> bool {
+        Arc::ptr_eq(&self.visit, visit)
+    }
+
     pub(super) fn can_follow(&self, visit: &Arc<()>) -> bool {
-        Arc::ptr_eq(visit, &self.visit) && self.follow.is_none()
+        self.matches_visit(visit) && self.follow.is_none()
     }
 
     pub(super) fn start_follow(&mut self, stream: LogFollow, ctx: &ComponentContext<TerminalApp>) {
         self.invalidate_search();
+        self.history = History::default();
+        self.paused_hit = None;
         self.page_request = None;
         self.page_error = None;
         self.selected_line = None;
@@ -389,44 +456,74 @@ impl Document {
         if self.follow.take().is_none() {
             return false;
         }
+        self.page_view.take();
         self.scroll_to_end = false;
         self.follow_status = Some("Live follow paused".into());
         true
     }
 
-    pub(super) fn poll_follow(&mut self) {
+    fn install_tail(&mut self, snapshot: w11term::ssh::health::LogFollowSnapshot) {
+        self.disk_page = None;
+        self.snapshot = Snapshot {
+            lines: Lines::InMemory(snapshot.lines),
+            first: snapshot.first,
+            shortened: snapshot.shortened,
+            from_follow: true,
+        };
+        if self.live_filter().is_none() {
+            self.page_view.take();
+        }
+    }
+
+    pub(super) fn poll_follow(&mut self, ctx: &ComponentContext<TerminalApp>) {
         if self.scroll_to_end && self.end.request_bring_into_view() {
             self.scroll_to_end = false;
         }
-        let Some(update) = self.follow.as_mut().and_then(Follow::poll) else {
+        let Some(follow) = &mut self.follow else {
+            return;
+        };
+        let update = follow.poll();
+        // Observe a final match even if the remote process exited before
+        // the next tick. Dropping Follow retires only its tool channels.
+        if let Some((capture, byte)) = follow.stream.take_pause() {
+            let line = capture.lines.len() - 1;
+            self.follow = None;
+            self.follow_status = Some(format!(
+                "Paused on match · line {}",
+                capture.first + line + 1
+            ));
+            self.install_tail(capture);
+            self.first = line.saturating_sub(log_text::LINE_CONTEXT);
+            self.selected_line = Some(line);
+            self.paused_hit = Some(Hit { line, byte });
+            self.scroll_to_end = false;
+            return;
+        }
+        let Some(update) = update else {
             return;
         };
         self.follow_sources = update.sources;
         if let Some(snapshot) = update.snapshot
             && !matches!(&self.snapshot.lines, Lines::InMemory(lines) if Arc::ptr_eq(lines, &snapshot.lines))
         {
-            self.snapshot = Snapshot {
-                lines: Lines::InMemory(snapshot.lines),
-                first: snapshot.first,
-                shortened: snapshot.shortened,
-                from_follow: true,
-            };
+            follow.received = true;
+            self.install_tail(snapshot);
             self.first = self.snapshot.len().saturating_sub(PAGE_LINES);
-            self.page_view.take();
-            self.scroll_to_end = true;
+            self.scroll_to_end = self.live_filter().is_none();
         }
         self.follow_status = Some(match update.state {
             LogFollowState::Starting => "Starting live follow…".into(),
             LogFollowState::Following => "Following live output".into(),
             LogFollowState::Ended => {
-                self.follow = None;
+                self.pause_follow();
                 "Live log ended".into()
             }
             LogFollowState::Failed(error) => {
-                self.follow = None;
+                self.pause_follow();
                 triage::display_output(&error)
             }
         });
+        self.scan_live_tail(ctx);
     }
 
     pub(super) fn follow_sources(&self) -> Option<(&[LogFollowState], bool)> {
@@ -434,6 +531,18 @@ impl Document {
     }
 
     fn invalidate_search(&mut self) {
+        self.history.new_search();
+        if let Some(follow) = &mut self.follow {
+            follow.stream.cancel_pause();
+            follow.query_ticket = Arc::new(());
+            if follow.filter.take().is_some() {
+                self.page_view.take();
+                self.scroll_to_end = true;
+            }
+        }
+        if self.paused_hit.take().is_some() {
+            self.page_view.take();
+        }
         self.search = None;
         self.matches = None;
         self.results = results::List::default();
@@ -448,10 +557,10 @@ impl Document {
         })
     }
 
-    fn reveal_match(&mut self, ctx: &ComponentContext<TerminalApp>) {
+    fn reveal_match(&mut self, movement: Movement, ctx: &ComponentContext<TerminalApp>) {
         if let Some(hit) = self.selected() {
             self.selected_line = None;
-            self.show_page(hit.line.saturating_sub(MATCH_CONTEXT), ctx);
+            self.show_page(hit.line.saturating_sub(MATCH_CONTEXT), movement, ctx);
         }
     }
 
@@ -490,24 +599,24 @@ impl Document {
         );
     }
 
-    fn show_page(&mut self, first: usize, ctx: &ComponentContext<TerminalApp>) {
+    fn show_page(&mut self, first: usize, movement: Movement, ctx: &ComponentContext<TerminalApp>) {
         self.page_request = None;
         self.page_error = None;
-        if self.first == first {
+        if self.first != first
+            && let Some(index) = self.snapshot.index().cloned()
+        {
+            self.request_page(movement, ctx, move |cancel| {
+                index.page(first, cancel).map(PageRead::Page)
+            });
             return;
         }
-        let Some(index) = self.snapshot.index().cloned() else {
-            self.first = first;
-            return;
-        };
-
-        self.request_page(ctx, move |cancel| {
-            index.page(first, cancel).map(PageRead::Page)
-        });
+        self.first = first;
+        self.finish_movement(movement);
     }
 
     fn request_page(
         &mut self,
+        movement: Movement,
         ctx: &ComponentContext<TerminalApp>,
         read: impl FnOnce(&TransferCancel) -> anyhow::Result<PageRead> + Send + 'static,
     ) {
@@ -515,9 +624,12 @@ impl Document {
         let ticket = Arc::new(());
         let cancel = TransferCancel::default();
         self.page_error = None;
-        self.page_request = Some(Pending {
-            ticket: ticket.clone(),
-            cancel: cancel.clone(),
+        self.page_request = Some(PageRequest {
+            worker: Pending {
+                ticket: ticket.clone(),
+                cancel: cancel.clone(),
+            },
+            movement,
         });
         let rejected = message(super::Action::Document(
             visit.clone(),
@@ -565,9 +677,15 @@ impl Document {
     }
 
     fn show_line(&mut self, line: usize, ctx: &ComponentContext<TerminalApp>) {
+        let movement = self.movement(Travel::Visit);
+        if let Some(filter) = self.live_filter() {
+            self.paused_hit = filter
+                .focus(self.snapshot.first + line)
+                .map(|hit| Hit { line, ..hit });
+        }
         self.pause_follow();
         self.selected_line = Some(line);
-        self.show_page(line.saturating_sub(log_text::LINE_CONTEXT), ctx);
+        self.show_page(line.saturating_sub(log_text::LINE_CONTEXT), movement, ctx);
     }
 
     fn display_entry(&self, line: usize) -> Option<Cow<'_, str>> {
@@ -575,7 +693,8 @@ impl Document {
         let focus = self
             .matches
             .as_ref()
-            .and_then(|matches| matches.focus(line, &text));
+            .and_then(|matches| matches.focus(line, &text))
+            .or_else(|| self.paused_hit.filter(|hit| hit.line == line));
         Some(display_line(text, focus))
     }
 
@@ -584,7 +703,7 @@ impl Document {
         visit: &Arc<()>,
         endpoint: &str,
         source: &str,
-        snapshot: Option<&Path>,
+        snapshot: Option<log_text::SnapshotRef<'_>>,
     ) {
         if Arc::ptr_eq(&self.visit, visit)
             && let Some(line) = self.copyable_line()
@@ -606,17 +725,86 @@ impl Document {
         action: Action,
         ctx: &ComponentContext<TerminalApp>,
     ) {
-        if !Arc::ptr_eq(&self.visit, visit) {
+        if !self.matches_visit(visit) {
             return;
         }
-        if matches!(action, Action::PauseFollow) {
-            self.pause_follow();
+        if let Action::PauseFollow(ticket, anchor) = action {
+            if self
+                .follow
+                .as_ref()
+                .is_some_and(|follow| Arc::ptr_eq(&ticket, &follow.query_ticket))
+            {
+                if let Some(number) = anchor {
+                    // Use the original row the user saw when they clicked,
+                    // even if a newer page was published before dispatch.
+                    match log_text::original_line_index(
+                        number.checked_add(1),
+                        self.snapshot.first,
+                        self.snapshot.len(),
+                    ) {
+                        Ok(line) => self.show_line(line, ctx),
+                        Err(_) => {
+                            self.error =
+                                Some("That line has left the live log. Still following.".into())
+                        }
+                    }
+                } else {
+                    self.pause_follow();
+                }
+            }
             return;
         }
-        if !self.can_search() {
+        if let Action::Filtered(ticket, result) = action {
+            self.finish_live_filter(ticket, result, ctx);
+            return;
+        }
+        if let Action::FilterLive(ticket) = action {
+            self.toggle_live_filter(ticket, ctx);
+            return;
+        }
+        if let Action::HideMatches(ticket, hide) = action {
+            if let Some(follow) = &mut self.follow
+                && Arc::ptr_eq(&ticket, &follow.query_ticket)
+                && let Some(filter) = follow.filter.as_mut()
+                && filter.hide_matches != hide
+            {
+                filter.hide_matches = hide;
+                follow.query_ticket = Arc::new(());
+                self.page_view.take();
+                self.scroll_to_end = filter.visible_count() != 0;
+            }
+            return;
+        }
+        if let Action::PauseOnMatch(ticket) = action {
+            if let Some(follow) = &mut self.follow
+                && Arc::ptr_eq(&ticket, &follow.query_ticket)
+            {
+                follow.query_ticket = Arc::new(());
+                self.error = None;
+                if follow.stream.pause_armed() {
+                    follow.stream.cancel_pause();
+                } else if let Err(error) =
+                    follow.stream.pause_on_match(&self.query, self.timestamps)
+                {
+                    self.error = Some(format!("Invalid log search. {error}"));
+                }
+            }
+            return;
+        }
+        if !self.can_search()
+            && (self.follow.is_none()
+                || !matches!(
+                    action,
+                    Action::Query(_)
+                        | Action::Regex(_)
+                        | Action::MatchCase(_)
+                        | Action::LocalTimestamps(_)
+                ))
+        {
             return;
         }
         let before = (self.first, self.selected(), self.selected_line);
+        let movement = self.movement(Travel::Visit);
         match action {
             Action::LocalTimestamps(windows)
                 if windows != (self.timestamps == TimestampFormat::Windows) =>
@@ -651,7 +839,7 @@ impl Document {
                 self.time_input = text;
                 self.page_error = None;
             }
-            Action::Find if self.search.is_none() && !self.query.text.is_empty() => {
+            Action::Find { previous } if self.search.is_none() && !self.query.text.is_empty() => {
                 self.pause_follow();
                 let visit = self.visit.clone();
                 let ticket = Arc::new(());
@@ -660,6 +848,7 @@ impl Document {
                     visit.clone(),
                     Action::Found(
                         ticket.clone(),
+                        previous,
                         Err("Log search worker is unavailable".into()),
                     ),
                 ));
@@ -676,12 +865,15 @@ impl Document {
                         let found = lines
                             .find(&query, timestamps, &cancel)
                             .map_err(|error| format!("{error:#}"));
-                        message(super::Action::Document(visit, Action::Found(ticket, found)))
+                        message(super::Action::Document(
+                            visit,
+                            Action::Found(ticket, previous, found),
+                        ))
                     },
                     rejected,
                 );
             }
-            Action::Found(ticket, result)
+            Action::Found(ticket, previous, result)
                 if self
                     .search
                     .as_ref()
@@ -690,8 +882,12 @@ impl Document {
                 self.search = None;
                 match result {
                     Ok(hits) => {
-                        self.matches = Some(Matches::new(hits));
-                        self.reveal_match(ctx);
+                        let mut matches = Matches::new(hits);
+                        if previous {
+                            matches.selected = matches.hits.last();
+                        }
+                        self.matches = Some(matches);
+                        self.reveal_match(movement, ctx);
                     }
                     Err(error) => self.error = Some(error),
                 }
@@ -701,7 +897,8 @@ impl Document {
                     return;
                 };
                 matches.move_to_adjacent(forward);
-                self.reveal_match(ctx);
+                self.results.visible = false;
+                self.reveal_match(movement, ctx);
             }
             Action::ShowMatchResults
                 if self
@@ -718,6 +915,7 @@ impl Document {
                 }
             }
             Action::CloseMatchResults => self.results.visible = false,
+            Action::ExpandGaps(open) if self.results.visible => self.results.gaps_open = open,
             Action::MatchResultsPage(forward)
                 if self.results.visible && self.results.request.is_none() =>
             {
@@ -755,7 +953,22 @@ impl Document {
                 {
                     matches.selected = Some(cursor);
                     self.results.visible = false;
-                    self.reveal_match(ctx);
+                    self.reveal_match(movement, ctx);
+                }
+            }
+            Action::StepOccurrence(line, forward)
+                if self.search.is_none()
+                    && self.page_request.is_none()
+                    && !self.results.visible =>
+            {
+                if let Some(position) = self.occurrence.clone()
+                    && position.line == line
+                    && position.can_step(forward)
+                    && let Some(disk) = self.snapshot.index().cloned()
+                {
+                    self.request_page(movement, ctx, move |cancel| {
+                        position.step(&disk, forward, cancel)
+                    });
                 }
             }
             Action::GoToLine if self.search.is_none() && self.page_request.is_none() => {
@@ -773,9 +986,26 @@ impl Document {
                     Ok(time) => {
                         self.pause_follow();
                         let lines = self.snapshot.lines.clone();
-                        self.request_page(ctx, move |cancel| lines.page_at_time(time, cancel));
+                        self.request_page(movement, ctx, move |cancel| {
+                            lines.page_at_time(time, cancel)
+                        });
                     }
                     Err(error) => self.page_error = Some(error),
+                }
+            }
+            Action::Back | Action::Forward
+                if self.search.is_none()
+                    && self.page_request.is_none()
+                    && self.follow.is_none()
+                    && !self.results.visible =>
+            {
+                let travel = if matches!(action, Action::Back) {
+                    Travel::Back
+                } else {
+                    Travel::Forward
+                };
+                if let Some(location) = self.history.target(travel) {
+                    self.show_page(location.first, self.movement(travel), ctx);
                 }
             }
             Action::Page(forward) if self.page_request.is_none() => {
@@ -790,7 +1020,7 @@ impl Document {
                 };
                 self.pause_follow();
                 self.selected_line = None;
-                self.show_page(first, ctx);
+                self.show_page(first, movement, ctx);
             }
             Action::Boundary(latest) if self.page_request.is_none() => {
                 self.pause_follow();
@@ -800,27 +1030,38 @@ impl Document {
                 } else {
                     0
                 };
-                self.show_page(first, ctx);
+                self.show_page(first, movement, ctx);
             }
             Action::PageReady(ticket, result)
                 if self
                     .page_request
                     .as_ref()
-                    .is_some_and(|pending| Arc::ptr_eq(&pending.ticket, &ticket)) =>
+                    .is_some_and(|pending| Arc::ptr_eq(&pending.worker.ticket, &ticket)) =>
             {
-                self.page_request = None;
+                let movement = self.page_request.take().unwrap().movement;
                 match result {
                     Ok(PageRead::Page(page)) => {
                         self.first = page.first;
                         self.disk_page = Some(page);
+                    }
+                    Ok(PageRead::Occurrence(position, page)) => {
+                        self.first = page.first;
+                        self.disk_page = Some(page);
+                        self.selected_line = Some(position.line);
+                        self.occurrence = Some(position);
                     }
                     Ok(PageRead::TimeEntry { line, page }) => {
                         self.first = line.saturating_sub(log_text::LINE_CONTEXT);
                         self.disk_page = page;
                         self.selected_line = Some(line);
                     }
-                    Err(error) => self.page_error = Some(error),
+                    Err(error) => {
+                        self.restore_location(movement.from);
+                        self.page_error = Some(error);
+                        return;
+                    }
                 }
+                self.finish_movement(movement);
             }
             _ => {}
         }
@@ -831,8 +1072,15 @@ impl Document {
     }
 
     pub(super) fn follow_button(&self, available: bool, ctx: &ViewContext<TerminalApp>) -> View {
-        let (name, glyph, action) = if self.follow.is_some() {
-            ("Pause follow", "\u{e769}", Action::PauseFollow)
+        let anchor = self
+            .live_filter()
+            .and_then(live_filter::Filter::last_visible);
+        let (name, glyph, action) = if let Some(follow) = &self.follow {
+            (
+                "Pause follow",
+                "\u{e769}",
+                Action::PauseFollow(follow.query_ticket.clone(), anchor),
+            )
         } else {
             ("Follow log", "\u{e768}", Action::StartFollow)
         };
@@ -848,7 +1096,10 @@ impl Document {
             .content(
                 FontIcon::new()
                     .glyph(glyph)
-                    .tooltip_with(title_tools::below(name)),
+                    .tooltip_with(title_tools::below(match anchor {
+                        Some(line) => format!("Pause and show line {} in context", line + 1),
+                        None => name.to_owned(),
+                    })),
             )
     }
 
@@ -883,22 +1134,40 @@ impl Document {
                 )
         };
         let mut body = Vec::new();
-        if let Some(status) = &self.follow_status {
+        if self
+            .follow
+            .as_ref()
+            .is_some_and(|follow| follow.stream.pause_armed())
+        {
+            body.push(KeyedView::new(
+                "log-follow-status",
+                caption("Following until the next match"),
+            ));
+        } else if let Some(status) = &self.follow_status {
             body.push(KeyedView::new("log-follow-status", caption(status)));
         }
         if self.snapshot.first != 0 {
-            body.push(KeyedView::new(
-                "log-retention",
-                caption("Older lines dropped from the live buffer"),
-            ));
+            let retained = if self.snapshot.from_follow {
+                "Older lines dropped from the live buffer".into()
+            } else if self.snapshot.first == 1 {
+                "1 earlier log line omitted from this snapshot".into()
+            } else {
+                format!(
+                    "{} earlier log lines omitted from this snapshot",
+                    self.snapshot.first
+                )
+            };
+            body.push(KeyedView::new("log-retention", caption(&retained)));
         }
         if self.snapshot.shortened {
-            body.push(KeyedView::new(
-                "log-shortened",
-                caption("Long live log lines are shortened"),
-            ));
+            let shortened = if self.snapshot.from_follow {
+                "Long live log lines are shortened"
+            } else {
+                "Some log lines were omitted or shortened"
+            };
+            body.push(KeyedView::new("log-shortened", caption(shortened)));
         }
-        if !self.can_search() {
+        if !self.can_search() && self.follow.is_none() {
             body.push(KeyedView::new("log-empty", caption(empty)));
             return body;
         }
@@ -918,6 +1187,56 @@ impl Document {
         let edit_case = dispatch();
         let edit_timestamp_format = dispatch();
         let search_name = format!("Find in {}", name.to_lowercase());
+        let mut search = vec![KeyedView::new(
+            "query",
+            TextBox::new()
+                .automation_name(&search_name)
+                .automation_id(crate::input::HEALTH_LOG_QUERY_TAG)
+                .placeholder_text(search_name)
+                .text(&self.query.text)
+                .on_text_changed(ctx.callback(move |text| edit_query(Action::Query(text)))),
+        )];
+        if let Some(follow) = &self.follow {
+            let armed = follow.stream.pause_armed();
+            let (label, glyph) = if armed {
+                ("Cancel pause on match", "\u{e711}")
+            } else {
+                ("Pause on next match", "\u{e769}")
+            };
+            let ticket = follow.query_ticket.clone();
+            let send = dispatch();
+            search.push(KeyedView::new(
+                "pause",
+                title_tools::button(label)
+                    .grid_column(1)
+                    .is_enabled(armed || !self.query.text.is_empty())
+                    .on_click(ctx.callback(move |_| send(Action::PauseOnMatch(ticket.clone()))))
+                    .content(
+                        FontIcon::new()
+                            .glyph(glyph)
+                            .tooltip_with(title_tools::below(label)),
+                    ),
+            ));
+            let (label, glyph) = if follow.filter.is_some() {
+                ("Show all live lines", "\u{e894}")
+            } else {
+                ("Show only matching live lines", "\u{e71c}")
+            };
+            let ticket = follow.query_ticket.clone();
+            let send = dispatch();
+            search.push(KeyedView::new(
+                "filter",
+                title_tools::button(label)
+                    .grid_column(2)
+                    .is_enabled(!self.query.text.is_empty())
+                    .on_click(ctx.callback(move |_| send(Action::FilterLive(ticket.clone()))))
+                    .content(
+                        FontIcon::new()
+                            .glyph(glyph)
+                            .tooltip_with(title_tools::below(label)),
+                    ),
+            ));
+        }
         let last = (self.first + PAGE_LINES).min(self.snapshot.len());
         body.extend([
             KeyedView::new(
@@ -932,12 +1251,10 @@ impl Document {
             ),
             KeyedView::new(
                 "log-search",
-                TextBox::new()
-                    .automation_name(&search_name)
-                    .automation_id(crate::input::HEALTH_INVENTORY_FILTER_TAG)
-                    .placeholder_text(search_name)
-                    .text(&self.query.text)
-                    .on_text_changed(ctx.callback(move |text| edit_query(Action::Query(text)))),
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+                    .column_spacing(4.0)
+                    .keyed_children(search),
             ),
             KeyedView::new(
                 "log-search-options",
@@ -961,8 +1278,10 @@ impl Document {
                             .content("Match case"),
                         button(
                             "Find",
-                            self.search.is_none() && !self.query.text.is_empty(),
-                            Action::Find,
+                            self.can_search()
+                                && self.search.is_none()
+                                && !self.query.text.is_empty(),
+                            Action::Find { previous: false },
                         ),
                     )),
             ),
@@ -1028,35 +1347,140 @@ impl Document {
                 "log-search-status",
                 caption("Searching snapshot…"),
             ));
-        } else if self.matches.is_some() {
+        } else if self
+            .matches
+            .as_ref()
+            .is_some_and(|matches| matches.hits.len() == 0)
+        {
             body.push(KeyedView::new(
                 "log-search-status",
                 caption("No matching lines in this snapshot"),
             ));
         }
+        if let Some(follow) = &self.follow
+            && let Some(filter) = &follow.filter
+        {
+            let ticket = follow.query_ticket.clone();
+            let send = dispatch();
+            let export = dispatch();
+            let save_ticket = ticket.clone();
+            let save_label = "Save filtered lines…";
+            body.push(KeyedView::new(
+                "log-filter-count",
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                    .column_spacing(8.0)
+                    .children((
+                        CheckBox::new()
+                            .automation_name("Hide matches")
+                            .min_width(0.0)
+                            .is_checked(filter.hide_matches)
+                            .on_is_checked_changed(ctx.callback(move |hide| {
+                                send(Action::HideMatches(ticket.clone(), hide))
+                            }))
+                            .content("Hide matches"),
+                        caption(&filter.status())
+                            .grid_column(1)
+                            .vertical_alignment(VerticalAlignment::Center),
+                        title_tools::button(save_label)
+                            .grid_column(2)
+                            .width(32.0)
+                            .height(32.0)
+                            .is_enabled(save_allowed && filter.visible_count() != 0)
+                            .on_click(ctx.callback(move |_| {
+                                export(Action::SaveFiltered(save_ticket.clone()))
+                            }))
+                            .content(
+                                FontIcon::new()
+                                    .glyph("\u{e74e}")
+                                    .tooltip_with(title_tools::below(save_label)),
+                            ),
+                    )),
+            ));
+            if !follow.received {
+                return body;
+            }
+        }
+        if !self.can_search() {
+            body.push(KeyedView::new("log-empty", caption(empty)));
+            return body;
+        }
+        if let Some(position) = &self.occurrence {
+            let idle = self.search.is_none() && self.page_request.is_none();
+            let step = |label, glyph, forward| {
+                page_button(
+                    label,
+                    glyph,
+                    idle && position.can_step(forward),
+                    Action::StepOccurrence(position.line, forward),
+                )
+            };
+            body.push(KeyedView::new(
+                "compared-message",
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(4.0)
+                    .children((
+                        caption(&format!(
+                            "Occurrence {} of {} · line {}",
+                            position.ordinal,
+                            position.total,
+                            self.snapshot.first + position.line + 1
+                        ))
+                        .vertical_alignment(VerticalAlignment::Center),
+                        StackPanel::new()
+                            .grid_column(1)
+                            .orientation(Orientation::Horizontal)
+                            .children((
+                                step("Previous occurrence of compared message", "\u{e76b}", false),
+                                step("Next occurrence of compared message", "\u{e76c}", true),
+                            )),
+                    )),
+            ));
+        }
         let edit_line = dispatch();
         let jump = dispatch();
+        let range = if self.live_filter().is_some() {
+            format!(
+                "Retained lines {}–{}",
+                self.snapshot.first + 1,
+                self.snapshot.first + self.snapshot.len()
+            )
+        } else {
+            format!(
+                "Lines {}–{} of {}",
+                self.snapshot.first + self.first + 1,
+                self.snapshot.first + last,
+                self.snapshot.first + self.snapshot.len()
+            )
+        };
         body.push(KeyedView::new(
             "log-range",
             log_text::line_navigation(
-                &format!(
-                    "Lines {}–{} of {}",
-                    self.snapshot.first + self.first + 1,
-                    self.snapshot.first + last,
-                    self.snapshot.first + self.snapshot.len()
-                ),
+                &range,
                 "ssh-log-range",
+                crate::input::HEALTH_LOG_LINE_TAG,
                 &self.line_input,
                 self.search.is_none() && self.page_request.is_none(),
                 ctx.callback(move |text| edit_line(Action::LineInput(text))),
                 ctx.callback(move |_| jump(Action::GoToLine)),
             ),
         ));
+        if let Some(filter) = self.live_filter() {
+            if let Some(error) = &self.page_error {
+                body.push(KeyedView::new("log-page-status", caption(error)));
+            }
+            if filter.visible_count() != 0 {
+                body.push(self.log_page(name, last));
+            }
+            return body;
+        }
         let edit_time = dispatch();
         let jump_time = dispatch();
         body.push(KeyedView::new(
             "log-time",
             log_text::time_navigation(
+                crate::input::HEALTH_LOG_TIME_TAG,
                 &self.time_input,
                 self.search.is_none() && self.page_request.is_none(),
                 ctx.callback(move |text| edit_time(Action::TimeInput(text))),
@@ -1102,25 +1526,100 @@ impl Document {
                     .keyed_children(row),
             ));
         }
+        body.push(self.log_page(name, last));
+        let mut controls = Vec::new();
+        if self.history.can_back() || self.history.can_forward() {
+            let idle =
+                self.page_request.is_none() && self.search.is_none() && self.follow.is_none();
+            controls.extend([
+                KeyedView::new(
+                    "back",
+                    page_button(
+                        "Back in log",
+                        "\u{e72b}",
+                        idle && self.history.can_back(),
+                        Action::Back,
+                    ),
+                ),
+                KeyedView::new(
+                    "forward",
+                    page_button(
+                        "Forward in log",
+                        "\u{e72a}",
+                        idle && self.history.can_forward(),
+                        Action::Forward,
+                    ),
+                ),
+            ]);
+        }
+        if self.snapshot.len() > PAGE_LINES {
+            let earlier = self.page_request.is_none() && self.first > 0;
+            let later = self.page_request.is_none() && last < self.snapshot.len();
+            controls.extend([
+                KeyedView::new(
+                    "first",
+                    page_button(
+                        "First log page",
+                        "\u{e892}",
+                        earlier,
+                        Action::Boundary(false),
+                    ),
+                ),
+                KeyedView::new(
+                    "earlier",
+                    page_button("Earlier lines", "\u{e76b}", earlier, Action::Page(false)),
+                ),
+                KeyedView::new(
+                    "later",
+                    page_button("Later lines", "\u{e76c}", later, Action::Page(true)),
+                ),
+                KeyedView::new(
+                    "last",
+                    page_button("Last log page", "\u{e893}", later, Action::Boundary(true)),
+                ),
+            ]);
+        }
+        if !controls.is_empty() {
+            body.push(KeyedView::new(
+                "log-pages",
+                StackPanel::new()
+                    .spacing(6.0)
+                    .orientation(Orientation::Horizontal)
+                    .keyed_children(controls),
+            ));
+        }
+        body
+    }
+
+    fn log_page(&self, name: &str, last: usize) -> KeyedView {
         let highlighted = self.highlighted_line();
-        body.push(KeyedView::new(
-            format!("log-{}-{highlighted:?}", self.first),
+        let key = if self.live_filter().is_some() {
+            "log-filtered".to_owned()
+        } else {
+            format!("log-{}-{highlighted:?}", self.first)
+        };
+        KeyedView::new(
+            key,
             self.page_view
                 .get_or_init(|| {
-                    let displayed = (self.first..last).filter_map(|line| self.display_entry(line));
+                    let text = if let Some(filter) = self.live_filter() {
+                        log_text::numbered_view(name, "ssh-inventory-log", filter.rows(self), None)
+                    } else {
+                        log_text::view(
+                            name,
+                            "ssh-inventory-log",
+                            self.snapshot.first + self.first,
+                            (self.first..last).filter_map(|line| self.display_entry(line)),
+                            highlighted.map(|line| self.snapshot.first + line),
+                        )
+                    };
                     ScrollViewer::new()
                         .max_height(320.0)
                         .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
                         .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
                         .content(
                             StackPanel::new().children((
-                                log_text::view(
-                                    name,
-                                    "ssh-inventory-log",
-                                    self.snapshot.first + self.first,
-                                    displayed,
-                                    highlighted.map(|line| self.snapshot.first + line),
-                                ),
+                                text,
                                 Grid::new()
                                     .element_ref(&self.end)
                                     .height(1.0)
@@ -1130,49 +1629,55 @@ impl Document {
                         )
                 })
                 .clone(),
-        ));
-        if self.snapshot.len() > PAGE_LINES {
-            let earlier = self.page_request.is_none() && self.first > 0;
-            let later = self.page_request.is_none() && last < self.snapshot.len();
-            body.push(KeyedView::new(
-                "log-pages",
-                StackPanel::new()
-                    .spacing(6.0)
-                    .orientation(Orientation::Horizontal)
-                    .children((
-                        page_button(
-                            "First log page",
-                            "\u{e892}",
-                            earlier,
-                            Action::Boundary(false),
-                        ),
-                        page_button("Earlier lines", "\u{e76b}", earlier, Action::Page(false)),
-                        page_button("Later lines", "\u{e76c}", later, Action::Page(true)),
-                        page_button("Last log page", "\u{e893}", later, Action::Boundary(true)),
-                    )),
-            ));
-        }
-        body
+        )
+    }
+}
+
+impl crate::app::health::Panel {
+    fn searchable_log(&self) -> Option<&Document> {
+        let document = match &self.saved {
+            Some(saved::ViewState::Log(state)) => state.document()?,
+            Some(_) => return None,
+            None => self.inventory.as_ref()?.log.as_ref()?,
+        };
+        (self.open && document.can_search()).then_some(document)
+    }
+
+    pub(in crate::app::health) fn log_search_id(&self) -> Option<u64> {
+        self.searchable_log().map(|document| document.search_id)
+    }
+}
+
+impl TerminalApp {
+    pub(in crate::app) fn submit_health_log(
+        &mut self,
+        id: u64,
+        navigation: crate::input::LogNavigation,
+        ctx: &ComponentContext<Self>,
+    ) {
+        use crate::input::LogNavigation;
+        let Some(document) = self
+            .health
+            .searchable_log()
+            .filter(|log| log.search_id == id)
+        else {
+            return;
+        };
+        let action = match navigation {
+            LogNavigation::Find { previous } if document.selected().is_some() => {
+                Action::Match(!previous)
+            }
+            LogNavigation::Find { previous } => Action::Find { previous },
+            LogNavigation::Line if !document.line_input.trim().is_empty() => Action::GoToLine,
+            LogNavigation::Time if !document.time_input.trim().is_empty() => Action::GoToTime,
+            _ => return,
+        };
+        self.health_inventory_action(super::Action::Document(document.visit(), action), ctx);
     }
 }
 
 fn display_line(line: Cow<'_, str>, focus: Option<Hit>) -> Cow<'_, str> {
-    let Some((end, _)) = line.char_indices().nth(DISPLAY_COLUMNS) else {
-        return line;
-    };
-    let Some(focus) = focus.filter(|hit| hit.byte >= end) else {
-        return format!("{}…", &line[..end]).into();
-    };
-    let start = line[..focus.byte]
-        .char_indices()
-        .rev()
-        .nth(80)
-        .map_or(0, |(start, _)| start);
-    let context = &line[start..];
-    match context.char_indices().nth(DISPLAY_COLUMNS) {
-        Some((end, _)) => format!("…{}…", &context[..end]).into(),
-        None => format!("…{context}").into(),
-    }
+    log_text::preview(line, focus.map(|hit| hit.byte))
 }
 
 fn find(
@@ -1182,6 +1687,16 @@ fn find(
     cancel: &TransferCancel,
 ) -> anyhow::Result<Vec<Hit>> {
     let pattern = query.compile().context("Invalid log search")?;
+    Ok(scan(lines, 0, &pattern, timestamps, cancel))
+}
+
+fn scan(
+    lines: &[Arc<str>],
+    first: usize,
+    pattern: &regex::Regex,
+    timestamps: TimestampFormat,
+    cancel: &TransferCancel,
+) -> Vec<Hit> {
     let mut matches = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         if cancel.is_cancelled() {
@@ -1189,17 +1704,50 @@ fn find(
         }
         if let Some(hit) = pattern.find(&timestamps.for_line(line)) {
             matches.push(Hit {
-                line: index,
+                line: first + index,
                 byte: hit.start(),
             });
         }
     }
-    Ok(matches)
+    matches
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_match_navigation_wraps_in_both_directions() {
+        let mut matches = Matches::new(SearchHits::InMemory(
+            Arc::from([Hit { line: 3, byte: 1 }, Hit { line: 11, byte: 7 }]),
+            Default::default(),
+        ));
+        assert_eq!(matches.selected.unwrap().line, 3);
+        matches.move_to_adjacent(false);
+        assert_eq!(matches.selected.unwrap().line, 11);
+        assert_eq!(matches.selected.unwrap().byte, 7);
+        matches.move_to_adjacent(true);
+        assert_eq!(matches.selected.unwrap().line, 3);
+        matches.move_to_adjacent(true);
+        assert_eq!(matches.selected.unwrap().line, 11);
+    }
+
+    #[test]
+    fn recent_log_uses_the_original_line_numbers_after_omitting_a_prefix() {
+        let snapshot = Snapshot::from_recent(RecentLogSnapshot {
+            text: "retained first\nretained second\n".into(),
+            dropped: 17,
+            shortened: true,
+        });
+        assert_eq!(snapshot.len(), 2);
+        assert!(snapshot.shortened);
+        assert!(!snapshot.from_follow);
+        assert_eq!(
+            log_text::line_index("18", snapshot.first, snapshot.len()).unwrap(),
+            0
+        );
+        assert!(log_text::line_index("17", snapshot.first, snapshot.len()).is_err());
+    }
 
     #[test]
     fn matches_lines_across_the_capture_and_respects_search_options() {
@@ -1210,7 +1758,7 @@ mod tests {
         };
         let cancel = TransferCancel::default();
         let matching_lines = |query: &Query| {
-            let SearchHits::InMemory(hits) = snapshot
+            let SearchHits::InMemory(hits, _) = snapshot
                 .lines
                 .find(query, TimestampFormat::Windows, &cancel)
                 .unwrap()

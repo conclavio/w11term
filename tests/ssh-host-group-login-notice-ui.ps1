@@ -80,6 +80,11 @@ try {
     $null = Wait-Until 'one new unread notification while the group is in the background' {
         Find-Element 'Attention inbox, 1 unread' $button
     }
+    Run-Palette 'Focus previous unread source' -Enter
+    $null = Wait-Until 'jump from the inbox to the roster without acknowledging its report' {
+        (Find-Element 'Host filter') -and (Find-Element 'Attention inbox, 1 unread' $button)
+    }
+    Click-Button 'Attention inbox, 1 unread'
     $eastExit = Wait-Until 'East is restartable' {
         (Control @('events','--pane',"$east")).restart_token
     }
@@ -141,9 +146,18 @@ try {
     $groupTitle = "SSH group${dot}Notices"
     Invoke-Button (Open-Context $groupTitle 'Show tab alerts')
     $null = Wait-Until 'the inbox is scoped to the SSH group tab' { Find-Element "Alerts for $groupTitle" -Visible }
+    $filter = Find-Element 'Filter alerts' ([System.Windows.Automation.ControlType]::Edit) -Visible
+    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('ntcs lgns')
+    $null = Wait-Until 'group notice matches the source and message' {
+        (Find-Element 'Mark matches read' $button) -and (Find-Element $viewResults $button)
+    }
     Click-Button $viewResults
     Click-Button 'Back to inbox'
-    $null = Wait-Until 'returning from the login report keeps the SSH group scope' { Find-Element "Alerts for $groupTitle" -Visible }
+    $null = Wait-Until 'returning from the login report keeps the SSH group scope and query' {
+        $field = Find-Element 'Filter alerts' ([System.Windows.Automation.ControlType]::Edit) -Visible
+        (Find-Element "Alerts for $groupTitle" -Visible) -and $field -and
+            $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'ntcs lgns'
+    }
     Click-Button "Read${dot}SSH group${dot}Notices${dot}$message"
     $null = Wait-Until 'visiting the notice selects the original roster and marks it read' {
         (Find-Element 'Host filter') -and (Find-Element 'Attention inbox, 0 unread' $button)

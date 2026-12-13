@@ -1,14 +1,49 @@
 use super::*;
+use crate::events::{Inbox, NoticeSource};
 use std::collections::BTreeSet;
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
 use windows::core::w;
 
+mod alerts;
+
 pub type WindowId = u64;
 const LEGACY_WINDOW: WindowId = 1;
+
+/// The layout currently applied to the window, independent of minimization.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum WindowMode {
+    #[default]
+    Normal,
+    Fullscreen,
+    DropDown {
+        height_percent: u8,
+        auto_hide: bool,
+    },
+}
+
+/// These switches can coexist with any layout, including fullscreen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct WindowPresentation {
+    #[serde(flatten)]
+    pub mode: WindowMode,
+    pub focus_mode: bool,
+    pub always_on_top: bool,
+}
+
+impl From<WindowMode> for WindowPresentation {
+    fn from(mode: WindowMode) -> Self {
+        Self {
+            mode,
+            ..Self::default()
+        }
+    }
+}
 
 #[derive(Default)]
 struct Window {
     workspace: Option<String>,
+    inbox: Option<Inbox>,
     hwnd: usize,
     ui: Option<UiHandler>,
     capture: Option<CapturePng>,
@@ -18,22 +53,60 @@ struct Window {
 struct WindowDetails {
     name: Option<String>,
     active_tab_title: Option<String>,
+    summon_shortcut: Option<crate::shortcuts::Chord>,
+    presentation: WindowPresentation,
     tab_count: usize,
 }
 
 #[derive(Serialize)]
-struct WindowListing<'a> {
+struct WindowListing {
     window_id: WindowId,
-    name: Option<&'a str>,
-    active_tab_title: Option<&'a str>,
+    name: Option<String>,
+    active_tab_title: Option<String>,
+    #[serde(skip)]
+    inbox: Option<Inbox>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summon_shortcut: Option<crate::shortcuts::Chord>,
+    #[serde(flatten)]
+    presentation: WindowPresentation,
+    minimized: bool,
     tab_count: usize,
     pane_count: usize,
     active: bool,
 }
 
+impl WindowListing {
+    // Read the inbox only after releasing the registry lock.
+    fn into_json(self) -> Value {
+        let mut row = json!(self);
+        row["unread_alerts"] = self.inbox.as_ref().map_or(0, Inbox::unread_count).into();
+        row
+    }
+}
+
+impl Window {
+    fn listing(&self, id: WindowId, pane_count: usize, active: bool) -> Option<WindowListing> {
+        let details = self.details.as_ref()?;
+        Some(WindowListing {
+            window_id: id,
+            name: details.name.clone(),
+            active_tab_title: details.active_tab_title.clone(),
+            inbox: self.inbox.clone(),
+            summon_shortcut: details.summon_shortcut,
+            presentation: details.presentation,
+            // The shell can minimize a window without changing the tab snapshot.
+            minimized: self.hwnd != 0 && unsafe { IsIconic(HWND(self.hwnd as _)) }.as_bool(),
+            tab_count: details.tab_count,
+            pane_count,
+            active,
+        })
+    }
+}
+
 #[derive(Default)]
 struct State {
     windows: BTreeMap<WindowId, Window>,
+    name_changes: Option<tokio::sync::watch::Sender<()>>,
     used: BTreeSet<WindowId>,
     recent: Vec<WindowId>,
     // Each pane has one authoritative owner, including through a live move.
@@ -44,6 +117,36 @@ struct State {
 }
 
 impl State {
+    fn listing(&self) -> Vec<(WindowId, Pane)> {
+        let active = self.recent.last();
+        self.panes
+            .values()
+            .cloned()
+            .map(|(id, mut pane)| {
+                pane.active &= active == Some(&id);
+                (id, pane)
+            })
+            .collect()
+    }
+
+    fn named_window(&self, name: &str) -> Result<Option<WindowId>> {
+        let mut matches = self.windows.iter().filter_map(|(&id, window)| {
+            (window.details.as_ref()?.name.as_deref() == Some(name)).then_some(id)
+        });
+        let id = matches.next();
+        ensure!(
+            matches.next().is_none(),
+            "multiple windows named {name:?}. Use list-windows and a numeric ID"
+        );
+        Ok(id)
+    }
+
+    fn notify_name_change(&self) {
+        if let Some(changes) = &self.name_changes {
+            changes.send_replace(());
+        }
+    }
+
     fn legacy_workspace(&self) -> Option<String> {
         (self.windows.len() == 1)
             .then(|| self.windows.values().next()?.workspace.clone())
@@ -196,6 +299,10 @@ impl Registry {
             return Ok(());
         };
         clear_tag(window.hwnd, self.id);
+        if let Some(inbox) = &window.inbox {
+            inbox.notify_change();
+        }
+        state.notify_name_change();
         state.recent.retain(|w| *w != self.id);
         let State { panes, moving, .. } = &mut *state;
         panes.retain(|id, (owner, pane)| {
@@ -253,18 +360,39 @@ impl Registry {
         }
     }
 
+    pub fn set_inbox(&self, inbox: Inbox) {
+        if let Some(window) = self.state.lock().unwrap().windows.get_mut(&self.id)
+            && let Some(old) = window.inbox.replace(inbox)
+        {
+            old.notify_change();
+        }
+    }
+
     pub fn set_window_details(
         &self,
         name: Option<&str>,
         active_tab_title: Option<&str>,
         tab_count: usize,
+        summon_shortcut: Option<crate::shortcuts::Chord>,
+        presentation: impl Into<WindowPresentation>,
     ) {
-        if let Some(window) = self.state.lock().unwrap().windows.get_mut(&self.id) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(window) = state.windows.get_mut(&self.id) {
+            let changed = window
+                .details
+                .as_ref()
+                .and_then(|details| details.name.as_deref())
+                != name;
             window.details = Some(WindowDetails {
                 name: name.map(str::to_owned),
                 active_tab_title: active_tab_title.map(str::to_owned),
+                summon_shortcut,
+                presentation: presentation.into(),
                 tab_count,
             });
+            if changed {
+                state.notify_name_change();
+            }
         }
     }
 
@@ -296,6 +424,20 @@ impl Registry {
             .get(&owner)
             .and_then(|window| window.ui.clone())
             .context("Window's GUI control handler is unavailable")
+    }
+
+    // Resolve once before dispatch. The registry never reuses IDs, so even
+    // closing a window and reusing its name cannot redirect a queued action.
+    pub(super) fn target_id(&self, target: WindowTarget) -> Result<WindowId> {
+        match target {
+            WindowTarget::Id(id) => Ok(id),
+            WindowTarget::Named { name } => self
+                .state
+                .lock()
+                .unwrap()
+                .named_window(name.as_str())?
+                .with_context(|| format!("no window named {:?}", name.as_str())),
+        }
     }
 
     pub(super) fn window_ui(&self, id: WindowId) -> Result<UiHandler> {
@@ -401,10 +543,12 @@ impl Registry {
         if !state.windows.contains_key(&self.id) {
             return;
         }
+        let mut layout_changed = false;
         let State { panes, moving, .. } = &mut *state;
         panes.retain(|id, (owner, old)| {
             if let Some(new) = next.remove(id) {
                 if *owner == self.id || moving.contains_key(id) {
+                    layout_changed |= *owner != self.id || new.tab_id != old.tab_id;
                     *owner = self.id;
                     *old = new;
                     if let Some(detached) = moving.get_mut(id) {
@@ -424,7 +568,12 @@ impl Registry {
             }
             false
         });
+        layout_changed |= !next.is_empty();
         panes.extend(next.into_iter().map(|(id, pane)| (id, (self.id, pane))));
+        // An existing unread notice can start matching --tab after a split moves.
+        if layout_changed && let Some(inbox) = &state.windows[&self.id].inbox {
+            inbox.notify_change();
+        }
     }
 
     pub(super) fn pane(&self, id: u64) -> Result<Pane> {
@@ -448,15 +597,34 @@ impl Registry {
     }
 
     pub(super) fn listing(&self) -> Vec<(WindowId, Pane)> {
-        let state = self.state.lock().unwrap();
-        let active = state.recent.last();
-        state
-            .panes
-            .values()
-            .cloned()
-            .map(|(id, mut pane)| {
-                pane.active &= active == Some(&id);
-                (id, pane)
+        self.state.lock().unwrap().listing()
+    }
+
+    pub(super) fn sessions_with_unread(&self) -> Vec<(WindowId, Pane, usize)> {
+        let (sessions, inboxes) = {
+            let state = self.state.lock().unwrap();
+            let inboxes = state
+                .windows
+                .iter()
+                .filter_map(|(&id, window)| Some((id, window.inbox.clone()?)))
+                .collect::<Vec<_>>();
+            (state.listing(), inboxes)
+        };
+        // Read each bounded inbox once. Counts belong to the current owner,
+        // even when the same pane has just moved to a sibling window.
+        let mut counts = BTreeMap::new();
+        for (window, inbox) in inboxes {
+            for target in inbox.unread_targets() {
+                if let NoticeSource::Pane(pane) = target.source() {
+                    *counts.entry((window, pane)).or_insert(0) += 1;
+                }
+            }
+        }
+        sessions
+            .into_iter()
+            .map(|(id, pane)| {
+                let unread = counts.get(&(id, pane.id)).copied().unwrap_or_default();
+                (id, pane, unread)
             })
             .collect()
     }
@@ -472,18 +640,60 @@ impl Registry {
             .windows
             .iter()
             .filter_map(|(id, window)| {
-                let details = window.details.as_ref()?;
-                Some(WindowListing {
-                    window_id: *id,
-                    name: details.name.as_deref(),
-                    active_tab_title: details.active_tab_title.as_deref(),
-                    tab_count: details.tab_count,
-                    pane_count: pane_counts.get(id).copied().unwrap_or(0),
-                    active: active == Some(id),
-                })
+                window.listing(
+                    *id,
+                    pane_counts.get(id).copied().unwrap_or(0),
+                    active == Some(id),
+                )
             })
             .collect();
+        drop(state);
+        let windows: Vec<_> = windows.into_iter().map(WindowListing::into_json).collect();
         json!({ "windows": windows })
+    }
+
+    pub(super) async fn find_window(
+        &self,
+        name: &str,
+        timeout_seconds: Option<u64>,
+    ) -> Result<Value> {
+        let deadline = if let Some(seconds) = timeout_seconds {
+            ensure!(
+                (1..=3600).contains(&seconds),
+                "find-window timeout must be 1..=3600 seconds"
+            );
+            Some(tokio::time::Instant::now() + Duration::from_secs(seconds))
+        } else {
+            None
+        };
+        loop {
+            let (deadline, mut changes) = {
+                let mut state = self.state.lock().unwrap();
+                if let Some(id) = state.named_window(name)? {
+                    let count = state
+                        .panes
+                        .values()
+                        .filter(|(owner, _)| *owner == id)
+                        .count();
+                    let listing = state.windows[&id]
+                        .listing(id, count, state.recent.last() == Some(&id))
+                        .context("window is not published")?;
+                    drop(state);
+                    return Ok(listing.into_json());
+                }
+                let deadline = deadline.with_context(|| format!("no window named {name:?}"))?;
+                ensure!(!state.windows.is_empty(), "GUI is closed");
+                // Subscribe under the lookup lock so a concurrent rename cannot be missed.
+                let changes = state
+                    .name_changes
+                    .get_or_insert_with(|| tokio::sync::watch::channel(()).0);
+                (deadline, changes.subscribe())
+            };
+            tokio::time::timeout_at(deadline, changes.changed())
+                .await
+                .with_context(|| format!("timed out waiting for window {name:?}"))?
+                .context("GUI is closed")?;
+        }
     }
 
     pub fn pane_input_in_window(
@@ -570,6 +780,7 @@ mod tests {
                 UiRequest::Open { reply, .. }
                 | UiRequest::Resize { reply, .. }
                 | UiRequest::ClosePane { reply, .. }
+                | UiRequest::OpenSshShell { reply, .. }
                 | UiRequest::SplitPane { reply, .. }
                 | UiRequest::MoveTab { reply, .. }
                 | UiRequest::SelectPaneView { reply, .. }
@@ -685,6 +896,72 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn local_forward_wait_keeps_its_requester_scope_and_returns_the_shared_owner() {
+        use super::super::LocalForwardReply;
+        use std::num::NonZeroU64;
+        use tokio::sync::watch;
+
+        let registry = Registry::default();
+        registry.replace([pane(3), pane(9)]);
+        let (sent, mut requests) = mpsc::unbounded_channel();
+        registry.set_ui(move |request| sent.send(request).unwrap());
+        let waiting = tokio::spawn(async move {
+            registry
+                .execute(
+                    Request::WaitLocalForward {
+                        pane: 3,
+                        local_port: None,
+                        name: Some("Dashboard".into()),
+                        timeout_seconds: 10,
+                        connection_generation: None,
+                    },
+                    capture(),
+                )
+                .await
+        });
+        let UiRequest::LocalForward {
+            pane: 3,
+            connection_generation: None,
+            reply,
+            ..
+        } = requests.recv().await.unwrap()
+        else {
+            panic!("expected the initial forward request for the requesting pane");
+        };
+        let (routes, _) = watch::channel(());
+        let (connection, _) = watch::channel(());
+        let generation = NonZeroU64::new(7).unwrap();
+        reply
+            .send(Ok(LocalForwardReply::Waiting {
+                generation,
+                routes: routes.subscribe(),
+                connection: connection.subscribe(),
+            }))
+            .unwrap();
+
+        routes.send_replace(());
+        let UiRequest::LocalForward {
+            pane: 3,
+            connection_generation: Some(pinned),
+            reply,
+            ..
+        } = requests.recv().await.unwrap()
+        else {
+            panic!("expected the forward retry to retain the requesting pane and generation");
+        };
+        assert_eq!(pinned, generation);
+        let owner_receipt = serde_json::json!({
+            "pane": 9,
+            "connection_generation": 13,
+            "forward": {"id": 42},
+        });
+        reply
+            .send(Ok(LocalForwardReply::Ready(owner_receipt.clone())))
+            .unwrap();
+        assert_eq!(waiting.await.unwrap().unwrap(), owner_receipt);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn local_forward_wait_times_out_when_no_listener_starts() {
         use super::super::LocalForwardReply;
         use std::num::NonZeroU64;
@@ -776,13 +1053,19 @@ mod tests {
         assert_eq!(panels[1]["active"], true);
         let open = |window_id| Request::Open {
             profile: "fixture".into(),
+            directory: None,
             window_id,
             cols: None,
             rows: None,
             activate: false,
         };
         assert_eq!(one.execute(open(None), capture()).await.unwrap(), 2);
-        assert_eq!(one.execute(open(Some(1)), capture()).await.unwrap(), 1);
+        assert_eq!(
+            one.execute(open(Some(WindowTarget::Id(1))), capture())
+                .await
+                .unwrap(),
+            1
+        );
         assert_eq!(one.execute(open(None), capture()).await.unwrap(), 2);
         assert_eq!(
             two.execute(
@@ -800,7 +1083,7 @@ mod tests {
         two.unregister().unwrap();
         assert_eq!(two.execute(open(None), capture()).await.unwrap(), 1);
         assert_eq!(
-            two.execute(open(Some(2)), capture())
+            two.execute(open(Some(WindowTarget::Id(2))), capture())
                 .await
                 .unwrap_err()
                 .to_string(),
@@ -810,14 +1093,479 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn exact_window_lookup_rejects_ambiguous_names_and_ignores_titles() {
+        let first = Registry::default();
+        let second = first.register_window(2, None).unwrap();
+        first.set_window_details(None, Some("Ops 夜"), 1, None, WindowMode::Normal);
+        let find = || Request::FindWindow {
+            name: TabTitle::try_from("Ops 夜".to_owned()).unwrap(),
+            timeout_seconds: None,
+        };
+        assert!(first.execute(find(), capture()).await.is_err());
+        second.set_window_details(
+            Some("Ops 夜"),
+            Some("Build"),
+            2,
+            None,
+            WindowMode::Fullscreen,
+        );
+        second.replace([pane(22)]);
+        let found = first.execute(find(), capture()).await.unwrap();
+        assert_eq!(found, first.list_windows()["windows"][1]);
+        assert_eq!(found["pane_count"], 1);
+        assert_eq!(found["active"], false);
+        for name in ["ops 夜", "Ops", "Build"] {
+            assert!(first.find_window(name, None).await.is_err());
+        }
+        first.set_window_details(Some("Ops 夜"), None, 1, None, WindowMode::Normal);
+        let error = first.find_window("Ops 夜", Some(30)).await.unwrap_err();
+        assert!(error.to_string().contains("multiple windows"));
+        second.unregister().unwrap();
+        assert_eq!(
+            first.find_window("Ops 夜", None).await.unwrap()["window_id"],
+            1
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_for_names_follows_publication_and_renames_with_one_deadline() {
+        let registry = Registry::default();
+        let child = registry.register_window(2, None).unwrap();
+        let wait = registry.find_window("Ops", Some(10));
+        tokio::pin!(wait);
+        tokio::select! {
+            biased;
+            result = &mut wait => panic!("unpublished window matched {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        child.set_window_details(Some("Ops"), None, 1, None, WindowMode::Normal);
+        assert_eq!(wait.await.unwrap()["window_id"], 2);
+        let start = tokio::time::Instant::now();
+        let (result, found, ()) = tokio::join!(
+            registry.find_window("Missing", Some(5)),
+            registry.find_window("New", Some(5)),
+            async {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                child.set_window_details(Some("New"), None, 1, None, WindowMode::Normal);
+            }
+        );
+        assert!(result.unwrap_err().to_string().contains("timed out"));
+        assert_eq!(found.unwrap()["window_id"], 2);
+        assert_eq!(start.elapsed(), Duration::from_secs(5));
+        for invalid in [0, 3601] {
+            assert!(registry.find_window("New", Some(invalid)).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn named_destinations_never_fall_back_or_redirect_pending_actions() {
+        let first = Registry::default();
+        let second = first.register_window(2, None).unwrap();
+        first.set_ui(|_| panic!("request reached the foreground window"));
+        window_control(&second);
+        let open = || {
+            serde_json::from_value::<Request>(json!({
+                "verb": "open", "profile": "fixture", "window_id": {"name":"Ops"}
+            }))
+            .unwrap()
+        };
+        assert!(
+            first
+                .execute(open(), capture())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("no window named")
+        );
+        second.set_window_details(Some("Ops"), None, 1, None, WindowMode::Normal);
+        assert_eq!(first.execute(open(), capture()).await.unwrap(), 2);
+        let queued = first.target_id("@Ops".parse().unwrap()).unwrap();
+        first.set_window_details(Some("Ops"), None, 1, None, WindowMode::Normal);
+        assert!(
+            first
+                .execute(open(), capture())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("multiple windows")
+        );
+        second.unregister().unwrap();
+        assert!(first.window_ui(queued).is_err());
+        assert_eq!(first.target_id("@Ops".parse().unwrap()).unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn window_name_targets_an_inactive_window_and_never_falls_back_after_close() {
+        let one = Registry::default();
+        let two = one.register_window(2, None).unwrap();
+        one.set_ui(|_| panic!("rename reached the active window"));
+        two.set_ui(|request| {
+            let UiRequest::RenameWindow { name, reply } = request else {
+                panic!("unexpected window request");
+            };
+            let _ = reply.send(Ok(json!(name)));
+        });
+        one.activate();
+        let request = || Request::RenameWindow {
+            window_id: WindowTarget::Id(2),
+            name: Some(TabTitle::try_from("Night shift".to_string()).unwrap()),
+        };
+        assert_eq!(
+            one.execute(request(), capture()).await.unwrap(),
+            "Night shift"
+        );
+        two.unregister().unwrap();
+        let error = one.execute(request(), capture()).await.unwrap_err();
+        assert!(error.to_string().contains("unknown window 2"));
+    }
+
+    #[tokio::test]
+    async fn acknowledgements_cannot_follow_moved_alerts_into_another_window() {
+        let one = Registry::default();
+        let two = one.register_window(2, None).unwrap();
+        let first = Inbox::new(|| {});
+        let second = Inbox::new(|| {});
+        one.set_inbox(first.clone());
+        two.set_inbox(second.clone());
+        one.set_window_details(Some("Ops"), Some("SSH"), 2, None, WindowMode::Normal);
+        let events = crate::events::Events::default();
+        events.connect_inbox(11, "SSH", &first);
+        events.push("bell", Value::Null);
+        first.group_health_watch_needs_attention(11, 7, "Fleet", "East");
+        let group_id = first.rows()[0].arrival_id();
+        let pane_id = first.rows()[1].arrival_id();
+        events.connect_inbox(11, "SSH", &second);
+        let request: Request = serde_json::from_value(json!({
+            "verb":"mark-alerts-read","window_id":{"name":"Ops"},"arrival_ids":[group_id, pane_id]
+        }))
+        .unwrap();
+        assert!(one.execute(request, capture()).await.is_err());
+        assert_eq!(first.unread_count(), 1);
+        assert_eq!(second.unread_count(), 1);
+        let mark = || Request::MarkAlertsRead {
+            window_id: WindowTarget::Id(2),
+            arrival_ids: vec![pane_id],
+        };
+        assert_eq!(
+            one.execute(mark(), capture()).await.unwrap(),
+            json!({"window_id":2,"marked":1})
+        );
+        assert_eq!(one.execute(mark(), capture()).await.unwrap()["marked"], 0);
+        assert_eq!(first.unread_count(), 1);
+        assert_eq!(second.unread_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn listing_alerts_is_scoped_read_only_and_omits_text_by_default() {
+        let registry = Registry::default();
+        let inbox = Inbox::new(|| {});
+        registry.set_inbox(inbox.clone());
+        registry.set_window_details(Some("Ops"), Some("SSH"), 2, None, WindowMode::Normal);
+        registry.replace([pane(1)]);
+        let events = crate::events::Events::default();
+        events.connect_inbox(1, "private source", &inbox);
+        events.push("bell", Value::Null);
+        inbox.mark_all_read();
+        inbox.group_health_watch_needs_attention(1, 7, "Fleet", "private alert");
+        events.push("notification", json!({"title":"Hello\nthere"}));
+        let request: Request = serde_json::from_value(json!({
+            "verb":"list-alerts","window_id":{"name":"Ops"}
+        }))
+        .unwrap();
+        let listed = registry.execute(request, capture()).await.unwrap();
+        assert_eq!(listed["window_id"], 1);
+        let rows = listed["alerts"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(
+            rows.iter()
+                .all(|row| row.get("source").is_none() && row.get("message").is_none())
+        );
+        assert_eq!(rows[0]["arrival_id"], inbox.rows()[0].arrival_id());
+        assert_eq!(rows[0]["category"], "notification");
+        assert_eq!(rows[1]["category"], "group");
+        assert_eq!(rows[2]["category"], "bell");
+        for row in rows {
+            let local =
+                chrono::DateTime::parse_from_rfc3339(row["received_at"].as_str().unwrap()).unwrap();
+            assert_eq!(row["timestamp_ms"], local.timestamp_millis());
+            assert_eq!(local.offset(), local.with_timezone(&chrono::Local).offset());
+        }
+        assert_eq!(rows[0]["tab_id"], 11);
+        assert_eq!(rows[1]["kind"], "group-health-watch");
+        assert_eq!(rows[1]["watch_id"], 7);
+        assert_eq!(rows[1]["pane"], Value::Null);
+        assert_eq!(rows[2]["unread"], false);
+        let list = |id, pane, tab_id, unread, include_text| {
+            registry.list_alerts(AlertList {
+                window_id: WindowTarget::Id(id),
+                pane,
+                tab_id,
+                unread,
+                include_text,
+                filter: None,
+                after_arrival: None,
+                timeout_seconds: None,
+            })
+        };
+        let pane = list(1, Some(1), None, true, true).await.unwrap();
+        let pane = pane["alerts"].as_array().unwrap();
+        assert_eq!(pane.len(), 1);
+        assert_eq!(pane[0]["source"], "private source");
+        assert_eq!(pane[0]["message"], "Hello there");
+        let group = list(1, None, Some(1), true, false).await.unwrap();
+        assert_eq!(group["alerts"], json!([rows[1]]));
+        assert_eq!(inbox.unread_count(), 2);
+        registry.replace([]);
+        let closed = list(1, Some(1), None, false, false).await.unwrap();
+        assert_eq!(closed["alerts"][0]["tab_id"], Value::Null);
+        assert_eq!(closed["alerts"][1]["arrival_id"], rows[2]["arrival_id"]);
+        assert!(list(1, Some(1), Some(11), true, false).await.is_err());
+        assert!(list(1, None, Some(0), true, false).await.is_err());
+        assert!(list(2, None, None, true, false).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn alert_wait_tracks_the_original_window_and_excludes_older_notices() {
+        let one = Registry::default();
+        let two = one.register_window(2, None).unwrap();
+        one.set_window_details(Some("Ops"), None, 1, None, WindowMode::Normal);
+        let first = Inbox::new(|| {});
+        let second = Inbox::new(|| {});
+        one.set_inbox(first.clone());
+        two.set_inbox(second.clone());
+        let events = crate::events::Events::default();
+        events.connect_inbox(7, "SSH", &first);
+        events.push("bell", Value::Null);
+        let cursor = first.rows()[0].arrival_id();
+        let request: Request = serde_json::from_value(json!({
+            "verb":"list-alerts", "window_id":{"name":"Ops"}, "after_arrival":cursor,
+            "timeout_seconds":5, "filter":"type:bell"
+        }))
+        .unwrap();
+        let wait = one.execute(request, capture());
+        tokio::pin!(wait);
+        tokio::select! {
+            biased;
+            result = &mut wait => panic!("stale alert matched {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        one.set_window_details(Some("Renamed"), None, 1, None, WindowMode::Normal);
+        two.set_window_details(Some("Ops"), None, 1, None, WindowMode::Normal);
+        let other = crate::events::Events::default();
+        other.connect_inbox(8, "SSH", &second);
+        other.push("bell", Value::Null);
+        events.push("notification", json!({"title":"Bell"}));
+        tokio::select! {
+            biased;
+            result = &mut wait => panic!("unrelated alert matched {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        events.push("bell", Value::Null);
+        let result = wait.await.unwrap();
+        assert_eq!(result["window_id"], 1);
+        assert_eq!(result["alerts"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            result["alerts"][0]["arrival_id"],
+            first.rows()[0].arrival_id()
+        );
+        assert_eq!(first.unread_count(), 3);
+        assert_eq!(second.unread_count(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_for_alerts_observes_scope_and_read_changes_with_one_deadline() {
+        let registry = Registry::default();
+        let inbox = Inbox::new(|| {});
+        registry.set_inbox(inbox.clone());
+        registry.replace([pane(7)]);
+        let events = crate::events::Events::default();
+        events.connect_inbox(7, "SSH", &inbox);
+        events.push("bell", Value::Null);
+        let wait = |filter: &str| {
+            registry.execute(
+                serde_json::from_value(json!({
+                    "verb":"list-alerts", "window_id":1, "tab_id":99,
+                    "timeout_seconds":10, "filter":filter
+                }))
+                .unwrap(),
+                capture(),
+            )
+        };
+        let moved = wait("is:unread");
+        tokio::pin!(moved);
+        tokio::select! {
+            biased;
+            result = &mut moved => panic!("wrong tab matched {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        registry.replace([Pane {
+            tab_id: 99,
+            ..pane(7)
+        }]);
+        assert_eq!(moved.await.unwrap()["alerts"][0]["tab_id"], 99);
+        let read = wait("is:read");
+        tokio::pin!(read);
+        tokio::select! {
+            biased;
+            result = &mut read => panic!("unread alert matched {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        inbox.mark_all_read();
+        assert_eq!(read.await.unwrap()["alerts"][0]["unread"], false);
+        let start = tokio::time::Instant::now();
+        let unmatched = wait("type:group");
+        tokio::pin!(unmatched);
+        tokio::select! {
+            biased;
+            result = &mut unmatched => panic!("unrelated alert matched {result:?}"),
+            _ = tokio::time::sleep(Duration::from_secs(6)) => {}
+        }
+        events.push("bell", Value::Null);
+        assert!(
+            unmatched
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("timed out")
+        );
+        assert_eq!(start.elapsed().as_secs(), 10);
+        let closed = wait("type:group");
+        tokio::pin!(closed);
+        tokio::select! {
+            biased;
+            result = &mut closed => panic!("unrelated alert matched {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        registry.unregister().unwrap();
+        assert!(
+            closed
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("unknown window")
+        );
+    }
+
+    #[tokio::test]
+    async fn filtered_snapshots_are_exclusive_of_the_cursor_and_keep_text_private() {
+        let registry = Registry::default();
+        let inbox = Inbox::new(|| {});
+        registry.set_inbox(inbox.clone());
+        let events = crate::events::Events::default();
+        events.connect_inbox(7, "Private server", &inbox);
+        events.push("notification", json!({"title":"Build finished"}));
+        let cursor = inbox.rows()[0].arrival_id();
+        events.push("bell", Value::Null);
+        events.push("notification", json!({"title":"Build finished"}));
+        events.push("notification", json!({"title":"Build failed"}));
+        let request = |query: &str| {
+            serde_json::from_value::<Request>(json!({
+                "verb":"list-alerts","window_id":1,"pane":7,"after_arrival":cursor,"filter":query
+            }))
+            .unwrap()
+        };
+        let result = registry
+            .execute(
+                request("type:notification bldfn private !failed"),
+                capture(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["alerts"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            result["alerts"][0]["arrival_id"],
+            inbox.rows()[1].arrival_id()
+        );
+        assert!(!result.to_string().contains("Private"));
+        assert!(!result.to_string().contains("Build"));
+        assert_eq!(inbox.unread_count(), 4);
+        for invalid in [
+            "  ".to_owned(),
+            "a".repeat(crate::search::MAX_QUERY_BYTES + 1),
+        ] {
+            assert!(
+                registry
+                    .execute(request(&invalid), capture())
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(
+            serde_json::from_value::<Request>(
+                json!({"verb":"list-alerts","window_id":1,"typo":true})
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn unread_counts_follow_live_panes_and_preserve_window_only_notices() {
+        let one = Registry::default();
+        let two = one.register_window(2, None).unwrap();
+        let first = Inbox::new(|| {});
+        let second = Inbox::new(|| {});
+        one.set_inbox(first.clone());
+        two.set_inbox(second.clone());
+        one.set_window_details(Some("Ops"), Some("SSH"), 2, None, WindowMode::Normal);
+        two.set_window_details(Some("Work"), Some("Shell"), 1, None, WindowMode::Normal);
+        one.replace([pane(11)]);
+        two.replace([pane(12)]);
+        let events = crate::events::Events::default();
+        events.connect_inbox(11, "private alert source", &first);
+        events.push("bell", Value::Null);
+        events.push("bell", Value::Null);
+        first.group_health_watch_needs_attention(11, 7, "Fleet", "private group alert");
+        let windows = one.list_windows();
+        assert_eq!(windows["windows"][0]["unread_alerts"], 3);
+        assert_eq!(windows["windows"][1]["unread_alerts"], 0);
+        assert_eq!(
+            one.find_window("Ops", None).await.unwrap()["unread_alerts"],
+            3
+        );
+        let sessions = one.execute(Request::List, capture()).await.unwrap();
+        assert_eq!(sessions["sessions"][0]["unread_alerts"], 2);
+        assert_eq!(sessions["sessions"][1]["unread_alerts"], 0);
+        assert!(!windows.to_string().contains("private"));
+        assert!(!sessions.to_string().contains("private"));
+        assert_eq!(first.unread_count(), 3);
+
+        let transfer = one.begin_transfer(&[11]).unwrap();
+        one.replace([]);
+        events.connect_inbox(11, "Shell", &second);
+        two.replace([pane(11), pane(12)]);
+        drop(transfer);
+        let windows = two.list_windows();
+        assert_eq!(windows["windows"][0]["unread_alerts"], 1);
+        assert_eq!(windows["windows"][1]["unread_alerts"], 2);
+        let sessions = one.sessions_with_unread();
+        assert_eq!((sessions[0].0, sessions[0].1.id, sessions[0].2), (2, 11, 2));
+        second.mark_all_read();
+        assert_eq!(one.sessions_with_unread()[0].2, 0);
+        assert_eq!(first.unread_count(), 1);
+    }
+
+    #[tokio::test]
     async fn window_listing_keeps_utility_only_windows_and_removes_closed_windows() {
         let one = Registry::default();
         let two = one.register_window(2, None).unwrap();
         let starting = one.register_window(3, None).unwrap();
         window_control(&one);
         window_control(&two);
-        one.set_window_details(Some("Operations"), Some("Terminal"), 2);
-        two.set_window_details(None, Some("Settings"), 1);
+        one.set_window_details(
+            Some("Operations"),
+            Some("Terminal"),
+            2,
+            Some("Ctrl+Alt+F8".parse().unwrap()),
+            WindowPresentation {
+                mode: WindowMode::DropDown {
+                    height_percent: 37,
+                    auto_hide: true,
+                },
+                focus_mode: true,
+                always_on_top: true,
+            },
+        );
+        two.set_window_details(None, Some("Settings"), 1, None, WindowMode::Normal);
         one.replace([pane(11), pane(12)]);
         two.activate();
 
@@ -825,10 +1573,20 @@ mod tests {
         assert_eq!(
             list,
             json!({"windows":[
-                {"window_id":1,"name":"Operations","active_tab_title":"Terminal","tab_count":2,"pane_count":2,"active":false},
-                {"window_id":2,"name":null,"active_tab_title":"Settings","tab_count":1,"pane_count":0,"active":true},
+                {"window_id":1,"name":"Operations","active_tab_title":"Terminal","summon_shortcut":"Ctrl+Alt+F8","tab_count":2,"pane_count":2,"active":false,"unread_alerts":0,
+                 "mode":"drop_down","height_percent":37,"auto_hide":true,"minimized":false,"focus_mode":true,"always_on_top":true},
+                {"window_id":2,"name":null,"active_tab_title":"Settings","tab_count":1,"pane_count":0,"active":true,"unread_alerts":0,
+                 "mode":"normal","minimized":false,"focus_mode":false,"always_on_top":false},
             ]})
         );
+        one.set_window_details(None, Some("Terminal"), 2, None, WindowMode::Fullscreen);
+        let list = one.execute(Request::ListWindows, capture()).await.unwrap();
+        let entry = &list["windows"][0];
+        assert_eq!(entry["mode"], "fullscreen");
+        assert_eq!(entry["always_on_top"], false);
+        assert_eq!(entry["focus_mode"], false);
+        assert!(entry.get("height_percent").is_none());
+        assert!(entry.get("auto_hide").is_none());
         two.unregister().unwrap();
         let list = starting
             .execute(Request::ListWindows, capture())
@@ -837,6 +1595,25 @@ mod tests {
         assert_eq!(list["windows"].as_array().unwrap().len(), 1);
         assert_eq!(list["windows"][0]["window_id"], 1);
         assert_eq!(list["windows"][0]["active"], true);
+    }
+
+    #[tokio::test]
+    async fn moving_into_an_existing_window_cannot_rename_it() {
+        let registry = Registry::default();
+        registry.set_ui(|_| panic!("invalid move was dispatched"));
+        let request = Request::MoveTab {
+            pane: 1,
+            window_id: Some(WindowTarget::Id(2)),
+            window_name: Some(TabTitle::try_from("New".to_owned()).unwrap()),
+            new_window: false,
+            activate: false,
+        };
+        let error = registry.execute(request, capture()).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("window_name requires a new window")
+        );
     }
 
     #[tokio::test]
@@ -917,12 +1694,26 @@ mod tests {
             UiRequest::SplitPane {
                 pane: 5,
                 profile: "desk".into(),
+                directory: None,
                 axis: crate::pane_layout::Axis::Columns,
                 activate: false,
                 reply,
             },
         );
         let queued_split = source_ui.try_recv().unwrap();
+        let (reply, shell) = oneshot::channel();
+        one.post_pane_request(
+            5,
+            UiRequest::OpenSshShell {
+                pane: 5,
+                connection_generation: 3,
+                directory: Some(crate::control::SshShellDirectory::Current),
+                axis: None,
+                activate: false,
+                reply,
+            },
+        );
+        let queued_shell = source_ui.try_recv().unwrap();
         let (reply, selection) = oneshot::channel();
         one.post_pane_request(
             5,
@@ -941,6 +1732,7 @@ mod tests {
             5,
             UiRequest::MoveTab {
                 pane: 5,
+                window_name: None,
                 window_id: Some(3),
                 activate: false,
                 reply,
@@ -964,6 +1756,7 @@ mod tests {
         assert!(one.for_this_window(queued_resize).is_none());
         assert!(one.for_this_window(queued_close).is_none());
         assert!(one.for_this_window(queued_split).is_none());
+        assert!(one.for_this_window(queued_shell).is_none());
         assert!(one.for_this_window(queued_selection).is_none());
         assert!(one.for_this_window(queued_layout).is_none());
         assert!(one.for_this_window(queued_move_tab).is_none());
@@ -971,6 +1764,7 @@ mod tests {
         assert_eq!(received.await.unwrap().unwrap(), 2);
         assert_eq!(closed.await.unwrap().unwrap(), 2);
         assert_eq!(split.await.unwrap().unwrap(), 2);
+        assert_eq!(shell.await.unwrap().unwrap(), 2);
         assert_eq!(selection.await.unwrap().unwrap(), 2);
         assert_eq!(layout.await.unwrap().unwrap(), 2);
         assert_eq!(moved_tab.await.unwrap().unwrap(), 2);

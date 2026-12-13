@@ -1,5 +1,8 @@
-use super::{ChangeOutcome, ControlAction, LogFollow, LogRange, Target, triage};
-use anyhow::{Context, Result, ensure};
+use super::{
+    ChangeOutcome, ControlAction, LogFollow, LogRange, RecentLogSnapshot, Target, snapshot_tail,
+    triage,
+};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::{collections::HashSet, time::Duration};
 use tokio::sync::oneshot;
@@ -79,7 +82,8 @@ fn inspect_members_command(ids: &[ContainerId], format: &str) -> String {
 pub struct ContainerId(String);
 
 impl ContainerId {
-    pub(super) fn parse(value: String) -> Result<Self> {
+    /// Validate a full Docker container ID before using it in a Docker command.
+    pub fn parse(value: String) -> Result<Self> {
         ensure!(
             value.len() == 64
                 && value
@@ -118,13 +122,21 @@ impl ContainerId {
     }
 
     fn logs_command(&self, follow: bool) -> String {
+        self.logs_with_tail(follow, CONTAINER_LOG_LINES)
+    }
+
+    pub(super) fn new_entries_command(&self) -> String {
+        self.logs_with_tail(true, 0)
+    }
+
+    fn logs_with_tail(&self, follow: bool, lines: usize) -> String {
         let (exec, follow) = if follow {
             ("exec env ", " --follow")
         } else {
             ("", "")
         };
         format!(
-            "{exec}LC_ALL=C docker container logs --timestamps --tail={CONTAINER_LOG_LINES}{follow} -- {}",
+            "{exec}LC_ALL=C docker container logs --timestamps --tail={lines}{follow} -- {}",
             self.full()
         )
     }
@@ -241,15 +253,33 @@ impl Target {
         id: ContainerId,
         cancel: oneshot::Receiver<()>,
     ) -> Result<String> {
-        let bytes = self.read_output(
-            "SSH Docker container logs",
-            id.logs_command(false),
-            DEADLINE,
-            256 * 1024,
-            cancel,
-            true,
-        )?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        Ok(self.container_log_snapshot_blocking(id, cancel)?.text)
+    }
+
+    pub fn container_log_snapshot_blocking(
+        self,
+        id: ContainerId,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Result<RecentLogSnapshot> {
+        let operation = "SSH Docker container logs";
+        let command = id.logs_command(false);
+        crate::ssh::NETWORK.block_on(async move {
+            let mut output = snapshot_tail::Tail::new(snapshot_tail::RETAINED_BYTES, None, false);
+            let read = self.read_on_connection_into(
+                operation,
+                command,
+                DEADLINE,
+                snapshot_tail::WIRE_BYTES,
+                true,
+                &mut output,
+            );
+            tokio::select! {
+                biased;
+                _ = &mut cancel => bail!("{operation} was canceled"),
+                result = read => result?,
+            }
+            Ok(output.finish_docker().0)
+        })
     }
 
     pub fn container_log_range_blocking(

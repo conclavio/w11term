@@ -9,6 +9,7 @@ $preview = 'OpenRouter request preview'
 $draft = 'Draft a Bash command with OpenRouter'
 $providerKey = 'sk-or-v1-w11term-fixture'
 $explain = 'Explain visible pane with OpenRouter'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard-write'
 
 function Click([string]$Name) {
     Invoke-Button (Wait-Until "enabled '$Name' button" {
@@ -52,6 +53,13 @@ function Confirm-NoRequest([int]$Number) {
     }
 }
 
+function Get-ReviewedInput {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $condition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'openrouter-reviewed-input')
+    $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+}
+
 function Review-VisibleSshPane {
     $local = (Sessions | Where-Object label -eq 'Palette PowerShell').id
     $null = Control @('focus-pane','--pane',"$local")
@@ -76,6 +84,24 @@ function Review-VisibleSshPane {
     $null = Wait-Until 'scrolling to the middle shows the earlier SSH text' {
         $range.GetVisibleRanges()[0].GetText(-1).Contains('ssh-visible-issue')
     }
+    $visible = $range.GetVisibleRanges()[0]
+    $start = $visible.FindText('safe-a',$false,$false)
+    $end = $visible.FindText('safe-b',$false,$false)
+    $right = [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End
+    $start.MoveEndpointByRange($right,$end,$right)
+    $start.Select()
+    $null = Wait-Until 'selection spans the concealed SSH output' {
+        $selected = $range.GetSelection()[0].GetText(-1)
+        $selected.StartsWith('safe-a') -and $selected.EndsWith('safe-b')
+    }
+    Run-Palette 'Explain selected text with OpenRouter' -Enter
+    $null = Wait-Until 'selection preview preserves spacing and omits concealed cells' {
+        $field = Find-Element $preview $edit
+        $field -and $field.Current.IsEnabled -and $field.GetCurrentPattern($value).Current.Value -ceq 'safe-a        safe-b'
+    }
+    Confirm-NoRequest 4
+    $null = Control @('focus-pane','--pane',"$ssh")
+    Wait-Focus $ssh
     Run-Palette $explain -Enter
     $seed = Wait-Until 'snapshot of the scrolled SSH pane is available to edit' {
         $field = Find-Element $preview $edit
@@ -84,18 +110,120 @@ function Review-VisibleSshPane {
             if ($text.Contains('ssh-visible-issue redact-this-fixture')) { $text }
         }
     }
-    foreach ($excluded in @('ssh-offscreen-archive','ssh-live-tail','neighbor-private-42')) {
-        if ($seed.Contains($excluded)) { throw "The preview included '$excluded' from outside the focused viewport" }
+    if (!$seed.Contains('safe-a        safe-b')) { throw 'The viewport lost the concealed cell spacing' }
+    foreach ($excluded in @('secret42','ssh-offscreen-archive','ssh-live-tail','neighbor-private-42')) {
+        if ($seed.Contains($excluded)) { throw "The preview included hidden or out-of-view text '$excluded'" }
     }
     Confirm-NoRequest 4
-    $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace('redact-this-fixture', '[redacted]')
-    Set-Field $preview $edited
-    Click 'Review OpenRouter request'
-    $null = Wait-Until 'the edited viewport is ready for Send' { Find-Element 'Send reviewed request' $button }
+    Click ('Redact text' + [char]0x2026)
+    Click 'Mask IP addresses'
+    $masked = $seed.Replace('192.0.2.10','ip-1').Replace('2001:db8::1','ip-2')
+    $null = Wait-Until 'IP aliases preserve repeated endpoints and port numbers' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq $masked
+    }
+    Click 'Undo redaction'
+    $null = Wait-Until 'undo IP masking recovers the original SSH preview' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq $seed
+    }
+    Click 'Mask IP addresses'
+    $null = Wait-Until 'reapplying the same IP aliases remains local' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq $masked
+    }
+    Click 'Done redacting'
+    $seed = $masked
     Confirm-NoRequest 4
-    [IO.File]::WriteAllText((Join-Path $State 'approved-viewport'), $edited.Replace("`r", "`n"))
+    $formatting = 'format=' + [char]0x200b + [char]::ConvertFromUtf32(0xe0061)
+    $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace(
+        'redact-this-fixture', "[redacted] $formatting" + ' literal=\u{200b}')
+    $approved = $edited.Replace("`r", "`n")
+    $expectedSnapshot = $approved.Replace('\', '\\').Replace("`t", '\t').Replace($formatting, 'format=\u{200b}\u{e0061}')
+    $byteCount = [Text.Encoding]::UTF8.GetByteCount($approved)
+    Set-Field $preview $edited
+    Confirm-NoRequest 4
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'the read-only viewport approval exposes invisible formatting and shows the original byte count' {
+        $field = Get-ReviewedInput
+        if ($field) {
+            $actual = $field.Current.Name.Replace("`r`n", "`n").Replace("`r", "`n")
+            $field.Current.ControlType -eq [System.Windows.Automation.ControlType]::Text -and
+                $actual -ceq $expectedSnapshot -and
+                (Find-Element 'Reviewed input') -and (Find-Element "$byteCount bytes of reviewed input") -and
+                (Find-Element 'Send reviewed request' $button)
+        }
+    }
+    Confirm-NoRequest 4
+    [IO.File]::WriteAllText((Join-Path $State 'approved-viewport'), $approved)
     Click 'Send reviewed request'
     $null = Wait-Until 'reviewed viewport response' { Find-Element 'explained the reviewed viewport' }
+}
+
+function Review-CommandOutput {
+    $ssh = (Sessions | Where-Object { $_.label -eq 'palette-ssh' }).id
+    $null = Control @('focus-pane','--pane',"$ssh")
+    Wait-Focus $ssh
+    Run-Palette 'Command history' -Enter
+    Set-Field 'Search command history' 'retry'
+    $entry = 'Selected, private retry ' + [char]0xb7 + ' exit 17'
+    $null = Wait-Until 'the failed SSH command is selected' { Find-Element $entry $button }
+    Click ('Explain output with OpenRouter' + [char]0x2026)
+    $null = Wait-Until 'the draft contains only the selected output and exit status' {
+        $field = Find-Element $preview $edit
+        if ($field -and $field.Current.IsEnabled) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('exit 17') -and $text.Contains('probe failed         end') -and
+                $text -notmatch 'private|secret42|probe ready|palette-ssh|ssh-offscreen-archive'
+        }
+    }
+    Confirm-NoRequest 11
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'the command review is ready' { Find-Element 'Send reviewed request' $button }
+    Confirm-NoRequest 11
+    Click 'Send reviewed request'
+    $null = Wait-Until 'command explanation appears' { Find-Element 'reviewed the completed command' }
+    Click 'Back to command history'
+    $null = Wait-Until 'return restores the selected command and filter' {
+        (Find-Element $entry $button) -and
+            (Find-Element 'Search command history' $edit).GetCurrentPattern($value).Current.Value -ceq 'retry'
+    }
+    Click ('Explain output with OpenRouter' + [char]0x2026)
+    $null = Wait-Until 'next draft has no previous approval' {
+        (Find-Element 'Explain completed command output') -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Back to command history'
+    Set-Field 'Search command history' 'baseline'
+    $null = Wait-Until 'the successful reference command is selected' {
+        Find-Element ('Selected, private baseline ' + [char]0xb7 + ' exit 0') $button
+    }
+    Click 'Use output as reference'
+    Set-Field 'Search command history' 'retry'
+    $null = Wait-Until 'the retry is selected for comparison' { Find-Element $entry $button }
+    Click 'Compare with reference'
+    $review = 'Review command differences with OpenRouter' + [char]0x2026
+    Click $review
+    $null = Wait-Until 'draft keeps only the changed rows with line numbers and statuses' {
+        $field = Find-Element $preview $edit
+        if ($field -and $field.Current.IsEnabled) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('Reference line 1') -and $text.Contains('Selected line 1') -and
+                $text.Contains('probe ready') -and $text.Contains('probe failed') -and
+                $text -notmatch 'private|secret42|shared context|palette-ssh|ssh-offscreen-archive' -and
+                !(Find-Element 'Send reviewed request' $button)
+        }
+    }
+    Confirm-NoRequest 12
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'comparison review is ready' { Find-Element 'Send reviewed request' $button }
+    Confirm-NoRequest 12
+    Click 'Send reviewed request'
+    $null = Wait-Until 'received command comparison explanation' { Find-Element 'reviewed both command results' }
+    Click 'Back to command differences'
+    $null = Wait-Until 'comparison survives review' {
+        (Find-Element 'Command output differences') -and (Find-Element ('Removed line 1 ' + [char]0xb7 + ' probe ready'))
+    }
+    Click $review
+    $null = Wait-Until 'the new comparison draft needs fresh approval' {
+        (Find-Element 'Review command output differences') -and !(Find-Element 'Send reviewed request' $button)
+    }
 }
 
 function Review-SyscallComparison {
@@ -144,7 +272,29 @@ function Review-SyscallComparison {
     Confirm-NoRequest 5
     $edited = $seed.Replace("`r`n", "`r").Replace("`n", "`r").Replace('/tmp/review-data', '[resource hidden]')
     if ($edited -ceq $seed) { throw 'The syscall preview omitted its normalized resource before redaction' }
-    Set-Field $preview $edited
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'the initial syscall draft is approved' { Find-Element 'Send reviewed request' $button }
+    Click ('Redact text' + [char]0x2026)
+    Set-Field 'Text to redact' '/tmp/review-data'
+    $null = Wait-Until 'pending redaction invalidates approval and blocks review' {
+        $review = Find-Element 'Review OpenRouter request' $button
+        $review -and !$review.Current.IsEnabled -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Click 'Replace all'
+    $null = Wait-Until 'redaction uses a local placeholder by default' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq $seed.Replace('/tmp/review-data', '[redacted]')
+    }
+    Click 'Undo redaction'
+    $null = Wait-Until 'undo restores the unapproved evidence' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq $seed -and !(Get-ReviewedInput)
+    }
+    Set-Field 'Text to redact' '/tmp/review-data'
+    Set-Field 'Replace with (default [redacted])' '[resource hidden]'
+    Click 'Replace all'
+    $null = Wait-Until 'all resource occurrences have been replaced' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value -ceq $edited
+    }
+    Confirm-NoRequest 5
     Click 'Review OpenRouter request'
     $null = Wait-Until 'the revised syscall evidence is ready to send' { Find-Element 'Send reviewed request' $button }
     Confirm-NoRequest 5
@@ -450,11 +600,62 @@ try {
     Confirm-NoRequest 0
 
     Click 'Refresh model catalog'
-    $null = Wait-Until 'fixture model catalog loaded' { Find-Element 'Loaded 1 OpenRouter models' }
+    $null = Wait-Until 'fixture model catalog loaded' { Find-Element 'Loaded 3 OpenRouter models' }
+    $catalogName = 'OpenRouter model catalog'
+    $catalogType = [System.Windows.Automation.ControlType]::ComboBox
+    $selection = [System.Windows.Automation.SelectionPattern]::Pattern
+    $modelLabel = 'Nightly Build ' + [char]0xb7 + ' fixture/model'
+    Set-Field 'Filter OpenRouter models' 'nght ^fixture !small'
+    $null = Wait-Until 'name abbreviation and provider filter leave one model' {
+        Find-Element '1 of 3 models'
+    }
+    Select-NativeComboItem $catalogName $modelLabel -Close
+    $null = Wait-Until 'selecting the catalog model fills its exact ID in the manual field' {
+        try {
+            $picker = Find-Element $catalogName $catalogType
+            $field = Find-Element 'OpenRouter model ID' $edit
+            if ($picker -and $field -and $field.GetCurrentPattern($value).Current.Value -ceq 'fixture/model') {
+                $selected = $picker.GetCurrentPattern($selection).Current.GetSelection()
+                $selected.Count -eq 1 -and $selected[0].Current.Name -ceq $modelLabel
+            }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            # Selection can remount native elements before the next view is ready.
+        }
+    }
+    Set-Field 'Filter OpenRouter models' 'no-such-model'
+    $null = Wait-Until 'empty results preserve the explicit model ID' {
+        (Find-Element '0 of 3 models') -and !(Find-Element $catalogName $catalogType).Current.IsEnabled -and
+            (Find-Element 'OpenRouter model ID' $edit).GetCurrentPattern($value).Current.Value -ceq 'fixture/model'
+    }
+    Set-Field 'Filter OpenRouter models' ''
+    $null = Wait-Until 'clearing the search restores the same model at its new index' {
+        $picker = Find-Element $catalogName $catalogType
+        (Find-Element '3 of 3 models') -and $picker -and
+            $picker.GetCurrentPattern($selection).Current.GetSelection()[0].Current.Name -ceq $modelLabel
+    }
+    Set-Field 'OpenRouter model ID' 'fixture/custom'
+    $null = Wait-Until 'a custom model clears the catalog selection' {
+        $picker = Find-Element $catalogName $catalogType
+        $picker -and $picker.GetCurrentPattern($selection).Current.GetSelection().Count -eq 0
+    }
+    Set-Field $preview 'unapproved draft'
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'the request review accepts the custom model' {
+        (Find-Element 'Model fixture/custom') -and (Find-Element 'Send reviewed request' $button)
+    }
+    Confirm-NoRequest 1
+    Set-Field 'Filter OpenRouter models' 'alpha'
+    $null = Wait-Until 'filtering does not change the approved custom model' {
+        (Find-Element '1 of 3 models') -and (Find-Element 'Model fixture/custom') -and
+            (Find-Element 'Send reviewed request' $button)
+    }
+    Confirm-NoRequest 1
     Set-Field 'OpenRouter model ID' 'fixture/model'
+    $null = Wait-Until 'switching models invalidates the custom model review' {
+        !(Get-ReviewedInput) -and !(Find-Element 'Send reviewed request' $button)
+    }
     Click 'Save OpenRouter settings'
     $null = Wait-Until 'the selected model is saved' { Find-Element 'OpenRouter settings saved' }
-    Set-Field $preview 'unapproved draft'
     Click 'Review OpenRouter request'
     $null = Wait-Until 'review shows the exact destination and model' {
         (Find-Element "Destination http://127.0.0.1:$($env:W11TERM_OPENROUTER_FIXTURE_PORT)/api/v1/chat/completions") -and
@@ -462,7 +663,9 @@ try {
     }
     Confirm-NoRequest 1
     Set-Field $preview "approved edit`rwith a second line"
-    $null = Wait-Until 'editing invalidates the active Send action' { !(Find-Element 'Send reviewed request' $button) }
+    $null = Wait-Until 'editing removes the old snapshot and invalidates the active Send action' {
+        !(Get-ReviewedInput) -and !(Find-Element 'Send reviewed request' $button)
+    }
     Confirm-NoRequest 1
 
     Click 'Review OpenRouter request'
@@ -501,6 +704,7 @@ try {
     Review-PacketComparison
     Review-LogComparison
     Review-WatchComparison
+    Review-CommandOutput
     Click 'Remove OpenRouter key'
     $null = Wait-Until 'saved key is removed' { Find-Element 'Saved OpenRouter API key removed' }
     if ((Find-Element 'late fixture reply') -or (Test-Path -LiteralPath $credential)) {

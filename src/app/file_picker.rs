@@ -1,4 +1,6 @@
+use crate::workspace_window::shortcut::WindowOptions;
 use anyhow::{Context, Result, anyhow};
+mod shortcut;
 use std::{
     cell::RefCell,
     ffi::OsString,
@@ -32,6 +34,7 @@ pub(super) enum Purpose {
     ImportEditorCopy,
     SaveEditorCopy(String),
     SaveEditorComparison,
+    SavePaneComparison,
     OpenFolderComparisonReport,
     OpenDeploymentEvidence,
     OpenDeploymentComparison {
@@ -64,7 +67,7 @@ pub(super) enum Purpose {
     WorkspaceFile {
         save: bool,
     },
-    WorkspaceShortcut(String),
+    WindowsShortcut(String, WindowOptions),
     SaveDotfilesBundle {
         current: PathBuf,
         suggestion: String,
@@ -87,27 +90,42 @@ pub(super) enum Purpose {
         certificate: bool,
     },
     Folder,
+    PowerShellFolder,
+    LocalProfileExecutable,
+    LocalProfileFolder,
     SftpStartFolder(SftpStartFolder),
     DownloadFolder,
+    GroupTriageParent(PathBuf),
     DeploymentEvidenceFolder,
     DeploymentSettingsParent,
     Save(String),
     SaveDockerFile(String),
     DockerUsageSnapshot,
+    DockerUsageRecording,
+    DockerUsageRecordingCheck,
+    DockerUsageRecordingComparison,
+    DockerUsageRecordingArchive,
+    DockerUsageRecordingRegression,
     DockerUsageArchive,
     DockerUsageComparisonMarkdown,
     SaveWindowsZip(String),
     SaveSearchResults,
     Scrollback,
+    MatchingLines(String),
+    PaneText,
+    PaneSelection,
+    PaneReference,
     PaneImage,
     CommandOutput(String),
     CommandOutputDiff(String),
+    CommandOutputArchive,
     WindowCommandHistory,
     GroupReport(String),
     SshLoginReport(String),
     SshLogSnapshot,
     SshBookmarkedLogSnapshot(NonZeroUsize),
     SshLogMatches,
+    SshFilteredLog,
     SshLogMatchContext,
     SshLogBookmarkExcerpts,
     SshLogBookmarkFile {
@@ -152,6 +170,7 @@ pub(super) enum Purpose {
     SshHealthHistoryComparisonMarkdown,
     OpenHealthBaseline,
     OpenSshGroupHealth,
+    OpenGroupFileBaseline,
     RestoreSshGroupHealthRollout,
     OpenSshGroupHealthPolicy,
     OpenWatchJournalSource,
@@ -160,6 +179,7 @@ pub(super) enum Purpose {
     OpenProcessStorageBaseline,
     GroupJsonReport(String),
     GroupRunComparison(String),
+    GroupFileComparison,
     FolderComparison,
     SftpTransferHistory,
     GroupOutputExcerpt(String),
@@ -175,10 +195,16 @@ pub(super) enum Purpose {
     },
     OpenLogTimelineSources(PathBuf),
     RelinkLogTimelineSource(PathBuf),
-    LocateSavedLogBookmark(PathBuf),
+    LocateSavedLogBookmark {
+        path: PathBuf,
+        archived: bool,
+    },
     RestoreLogTimelineBundle(PathBuf),
     OpenTriageReport(PathBuf),
     CompareTriageReport(PathBuf),
+    CompareTriageBatch(PathBuf),
+    CheckTriageBatchBudget(PathBuf),
+    SaveTriageBatchBudget(PathBuf),
     SaveTriageReport(PathBuf),
     SaveCpuProfile(PathBuf),
     VerifyRawPerfData(PathBuf),
@@ -279,6 +305,7 @@ fn local_folder(dialog: &IFileDialog, folder: &Path) -> bool {
 
 pub(super) struct Selection {
     pub path: PathBuf,
+    pub shortcut: WindowOptions,
     pub overwrite: bool,
     pub comparison_format: Option<ComparisonFormat>,
     pub include_log_bookmarks: bool,
@@ -316,7 +343,8 @@ fn fixture_picker_folder(dialog: &IFileDialog, variable: &str) -> wincore::Resul
 
 // FOS_OVERWRITEPROMPT lets the shell ask for confirmation. Remember the destination it
 // asked about so a new file appearing after Save can't turn into an implicit overwrite.
-#[implement(IFileDialogEvents)]
+// The callback and its Rc state belong to the file picker's STA.
+#[implement(IFileDialogEvents, Agile = false)]
 struct SaveEvents {
     path: Rc<RefCell<Option<PathBuf>>>,
     bookmark_name: Option<Rc<RefCell<Option<String>>>>,
@@ -401,6 +429,16 @@ fn pick_items(
 }
 
 fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Result<Vec<Selection>> {
+    let trace_enabled = cfg!(feature = "ui-smoke")
+        && matches!(&purpose, Purpose::SshLogMatches)
+        && std::env::var_os("W11TERM_SFTP_LOG_PICKER_TRACE").is_some_and(|flag| flag == "1");
+    let trace = |stage| {
+        if trace_enabled {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr(), "w11term SFTP log match picker: {stage}");
+        }
+    };
+    trace("starting STA setup");
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         struct Apartment;
@@ -432,10 +470,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::OpenDiagnostic { .. }
                 | Purpose::OpenLogTimelineSources(_)
                 | Purpose::RelinkLogTimelineSource(_)
-                | Purpose::LocateSavedLogBookmark(_)
+                | Purpose::LocateSavedLogBookmark { .. }
                 | Purpose::RestoreLogTimelineBundle(_)
                 | Purpose::OpenHealthBaseline
                 | Purpose::OpenSshGroupHealth
+                | Purpose::OpenGroupFileBaseline
                 | Purpose::RestoreSshGroupHealthRollout
                 | Purpose::OpenSshGroupHealthPolicy
                 | Purpose::OpenWatchJournalSource
@@ -445,6 +484,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::OpenTriageReport(_)
                 | Purpose::VerifyRawPerfData(_)
                 | Purpose::CompareTriageReport(_)
+                | Purpose::CompareTriageBatch(_)
+                | Purpose::CheckTriageBatchBudget(_)
                 | Purpose::OpenPacketCapture(_)
                 | Purpose::PacketExcerptFolder { .. }
                 | Purpose::CaptureReport { save: false, .. }
@@ -466,8 +507,12 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::OpenSshGroupDefinition
                 | Purpose::SshIdentity { .. }
                 | Purpose::Folder
+                | Purpose::PowerShellFolder
+                | Purpose::LocalProfileExecutable
+                | Purpose::LocalProfileFolder
                 | Purpose::SftpStartFolder(_)
                 | Purpose::DownloadFolder
+                | Purpose::GroupTriageParent(_)
                 | Purpose::DeploymentEvidenceFolder
                 | Purpose::DeploymentSettingsParent
         ) {
@@ -476,6 +521,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             FileSaveDialog
         };
         let dialog: IFileDialog = CoCreateInstance(&clsid, None, CLSCTX_INPROC_SERVER)?;
+        trace("COM dialog created");
         let mut options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR;
         let confirmed = Rc::new(RefCell::new(None));
         let multiple = matches!(
@@ -490,7 +536,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     ..
                 }
         );
-        let setting_sftp_folder = matches!(purpose, Purpose::SftpStartFolder(_));
+        let require_local_folder = matches!(
+            purpose,
+            Purpose::SftpStartFolder(_) | Purpose::PowerShellFolder
+        );
+        let choosing_group_triage_parent = matches!(purpose, Purpose::GroupTriageParent(_));
         let log_comparison = matches!(purpose, Purpose::SshLogComparison);
         let log_timeline_bundle = matches!(purpose, Purpose::SshLogTimelineBundle);
         let bookmark_line = match &purpose {
@@ -505,16 +555,22 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             );
         #[cfg(feature = "ui-smoke")]
         let fixture_start_folder = match &purpose {
+            Purpose::CompareTriageBatch(_) => Some("W11TERM_TRIAGE_BATCH_PICKER_SMOKE_DIR"),
+            Purpose::CheckTriageBatchBudget(_) | Purpose::SaveTriageBatchBudget(_) => {
+                Some("W11TERM_TRIAGE_FLEET_BUDGET_PICKER_SMOKE_DIR")
+            }
+            Purpose::GroupTriageParent(_) => Some("W11TERM_GROUP_TRIAGE_PICKER_SMOKE_DIR"),
             Purpose::RestoreLogTimelineBundle(_) => Some("W11TERM_TIMELINE_RESTORE_SMOKE_DIR"),
             Purpose::OpenDiagnostic { .. }
             | Purpose::OpenLogTimelineSources(_)
             | Purpose::RelinkLogTimelineSource(_)
-            | Purpose::LocateSavedLogBookmark(_)
+            | Purpose::LocateSavedLogBookmark { .. }
             | Purpose::OpenHealthHistoryBaseline
             | Purpose::OpenProcessMemoryBaseline
             | Purpose::OpenProcessStorageBaseline => Some("W11TERM_HEALTH_PICKER_SMOKE_DIR"),
             _ => None,
         };
+        let mut shortcut_choices = None;
         let cookie = match purpose {
             Purpose::OpenSyscallComparisonSettings(trace_path) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
@@ -574,6 +630,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                                 pszSpec: w!("*.json"),
                             }),
                         ),
+                        Kind::TriageBatch => (
+                            w!("Open Linux triage batch"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("Linux triage batch summaries"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
                         Kind::DeploymentEvidence => (
                             w!("Choose after deployment evidence ZIP"),
                             Some(COMDLG_FILTERSPEC {
@@ -610,9 +673,16 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             }),
                         ),
                         Kind::DockerUsageRecording => (
-                            w!("Choose Docker usage recording"),
+                            w!("Choose after Docker usage recording"),
                             Some(COMDLG_FILTERSPEC {
                                 pszName: w!("Docker usage recordings"),
+                                pszSpec: w!("*.json"),
+                            }),
+                        ),
+                        Kind::DockerUsageRecordingArchive => (
+                            w!("Open Docker recording comparison archive"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("Docker recording comparison archives"),
                                 pszSpec: w!("*.json"),
                             }),
                         ),
@@ -725,6 +795,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                             }),
                         ),
                         Kind::SyscallTrace => (w!("Choose failing syscall trace"), None),
+                        Kind::FileComparison => (
+                            w!("Open file or pane comparison"),
+                            Some(COMDLG_FILTERSPEC {
+                                pszName: w!("File and pane comparisons"),
+                                pszSpec: w!("*.w11diff"),
+                            }),
+                        ),
                         Kind::PacketCapture => (
                             w!("Choose after packet capture"),
                             Some(COMDLG_FILTERSPEC {
@@ -759,6 +836,13 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 None
             }
+            Purpose::GroupTriageParent(folder) => {
+                dialog.SetTitle(w!("Choose a parent folder for Linux triage"))?;
+                dialog.SetOkButtonLabel(w!("Choose folder"))?;
+                options |= FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                local_folder(&dialog, &folder);
+                None
+            }
             Purpose::RestoreLogTimelineBundle(path) => {
                 dialog.SetTitle(w!("Choose a folder for the SSH log timeline"))?;
                 dialog.SetOkButtonLabel(w!("Restore here"))?;
@@ -769,11 +853,15 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 None
             }
             Purpose::RelinkLogTimelineSource(ref path)
-            | Purpose::LocateSavedLogBookmark(ref path) => {
-                dialog.SetTitle(if matches!(purpose, Purpose::LocateSavedLogBookmark(_)) {
-                    w!("Locate matching SSH log snapshot")
-                } else {
-                    w!("Locate SSH log snapshot")
+            | Purpose::LocateSavedLogBookmark { ref path, .. } => {
+                dialog.SetTitle(match purpose {
+                    Purpose::LocateSavedLogBookmark { archived: true, .. } => {
+                        w!("Locate matching SSH log comparison")
+                    }
+                    Purpose::LocateSavedLogBookmark { .. } => {
+                        w!("Locate matching SSH log snapshot")
+                    }
+                    _ => w!("Locate SSH log snapshot"),
                 })?;
                 options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 if let Some(folder) = path.parent() {
@@ -783,6 +871,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             }
             Purpose::OpenHealthBaseline
             | Purpose::OpenSshGroupHealth
+            | Purpose::OpenGroupFileBaseline
             | Purpose::RestoreSshGroupHealthRollout
             | Purpose::OpenSshGroupHealthPolicy
             | Purpose::OpenWatchJournalSource
@@ -791,6 +880,10 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::OpenProcessStorageBaseline => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 let (title, name) = match purpose {
+                    Purpose::OpenGroupFileBaseline => (
+                        w!("Choose a saved SSH group file report"),
+                        w!("SSH group file reports"),
+                    ),
                     Purpose::OpenSshGroupHealth => (
                         w!("Choose baseline SSH group Health report"),
                         w!("SSH group Health reports"),
@@ -1127,6 +1220,45 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 None
             }
+            Purpose::CompareTriageBatch(before) => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(w!("Choose after Linux triage batch"))?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("Linux triage batch summaries"),
+                    pszSpec: w!("*.json"),
+                }])?;
+                dialog.SetDefaultExtension(w!("json"))?;
+                options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                if let Some(folder) = before.parent() {
+                    local_folder(&dialog, folder);
+                }
+                None
+            }
+            Purpose::CheckTriageBatchBudget(ref current)
+            | Purpose::SaveTriageBatchBudget(ref current) => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                options |= FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
+                let description = if matches!(&purpose, Purpose::SaveTriageBatchBudget(_)) {
+                    dialog.SetTitle(w!("Save fleet budget verdict"))?;
+                    dialog.SetFileName(w!("fleet-budget-verdict.json"))?;
+                    options &= !FOS_OVERWRITEPROMPT;
+                    options |= FOS_NOTESTFILECREATE;
+                    w!("Fleet budget verdicts")
+                } else {
+                    dialog.SetTitle(w!("Choose Linux triage budget settings"))?;
+                    options |= FOS_FILEMUSTEXIST;
+                    w!("Linux triage budget settings")
+                };
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: description,
+                    pszSpec: w!("*.json"),
+                }])?;
+                dialog.SetDefaultExtension(w!("json"))?;
+                if let Some(folder) = current.parent() {
+                    local_folder(&dialog, folder);
+                }
+                None
+            }
             Purpose::StartRecording | Purpose::OpenRecording => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 dialog.SetFileTypes(&[
@@ -1236,7 +1368,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 None
             }
-            Purpose::WorkspaceShortcut(suggestion) => {
+            Purpose::WindowsShortcut(suggestion, window) => {
+                shortcut_choices = shortcut::Choices::offer(&dialog, window)?;
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 dialog.SetTitle(w!("Save Windows shortcut"))?;
                 dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
@@ -1268,6 +1401,22 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     pszName: w!("Markdown files"),
                     pszSpec: w!("*.md;*.markdown"),
                 }])?;
+                None
+            }
+            Purpose::LocalProfileExecutable => {
+                use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                dialog.SetTitle(w!("Choose a local executable"))?;
+                dialog.SetFileTypes(&[
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("Windows applications"),
+                        pszSpec: w!("*.exe;*.com"),
+                    },
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("All files"),
+                        pszSpec: w!("*.*"),
+                    },
+                ])?;
+                options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT;
                 None
             }
             Purpose::ToolExecutable(current) => {
@@ -1369,6 +1518,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 None
             }
             Purpose::Folder
+            | Purpose::PowerShellFolder
+            | Purpose::LocalProfileFolder
             | Purpose::SftpStartFolder(_)
             | Purpose::DownloadFolder
             | Purpose::DeploymentEvidenceFolder
@@ -1376,6 +1527,8 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::UploadFolder
             | Purpose::CompareLocalFolder => {
                 dialog.SetTitle(match purpose {
+                    Purpose::PowerShellFolder => w!("Choose a folder for Windows PowerShell"),
+                    Purpose::LocalProfileFolder => w!("Choose a starting directory"),
                     Purpose::SftpStartFolder(SftpStartFolder::Upload) => {
                         w!("Choose the default SFTP upload folder")
                     }
@@ -1424,14 +1577,20 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 options |= FOS_PATHMUSTEXIST | FOS_NOTESTFILECREATE | FOS_DONTADDTORECENT;
                 None
             }
-            purpose @ (Purpose::SaveEditorCopy(_) | Purpose::SaveEditorComparison) => {
+            purpose @ (Purpose::SaveEditorCopy(_)
+            | Purpose::SaveEditorComparison
+            | Purpose::SavePaneComparison) => {
                 if let Purpose::SaveEditorCopy(suggestion) = purpose {
                     dialog.SetTitle(w!("Save local editor copy"))?;
                     let suggested: Vec<u16> = suggestion.encode_utf16().chain(Some(0)).collect();
                     dialog.SetFileName(PCWSTR(suggested.as_ptr()))?;
+                } else if matches!(purpose, Purpose::SavePaneComparison) {
+                    dialog.SetTitle(w!("Save pane comparison as text"))?;
+                    dialog.SetFileName(w!("pane-comparison.txt"))?;
+                    dialog.SetDefaultExtension(w!("txt"))?;
                 } else {
-                    dialog.SetTitle(w!("Save SFTP comparison as text"))?;
-                    dialog.SetFileName(w!("sftp-comparison.txt"))?;
+                    dialog.SetTitle(w!("Save file comparison as text"))?;
+                    dialog.SetFileName(w!("file-comparison.txt"))?;
                     dialog.SetDefaultExtension(w!("txt"))?;
                 }
                 options &= !FOS_OVERWRITEPROMPT;
@@ -1695,15 +1854,21 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             }
             Purpose::SavePrivatePageMarkdown(_)
             | Purpose::Scrollback
+            | Purpose::MatchingLines(_)
+            | Purpose::PaneText
+            | Purpose::PaneSelection
+            | Purpose::PaneReference
             | Purpose::PaneImage
             | Purpose::CommandOutput(_)
             | Purpose::CommandOutputDiff(_)
+            | Purpose::CommandOutputArchive
             | Purpose::WindowCommandHistory
             | Purpose::GroupReport(_)
             | Purpose::SshLoginReport(_)
             | Purpose::SshLogSnapshot
             | Purpose::SshBookmarkedLogSnapshot(_)
             | Purpose::SshLogMatches
+            | Purpose::SshFilteredLog
             | Purpose::SshLogMatchContext
             | Purpose::SshLogComparison
             | Purpose::SshLogComparisonArchive
@@ -1713,6 +1878,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshLogTimelineBundle
             | Purpose::SshOomEvidence
             | Purpose::DockerUsageSnapshot
+            | Purpose::DockerUsageRecording
+            | Purpose::DockerUsageRecordingCheck
+            | Purpose::DockerUsageRecordingComparison
+            | Purpose::DockerUsageRecordingArchive
+            | Purpose::DockerUsageRecordingRegression
             | Purpose::DockerUsageArchive
             | Purpose::DockerUsageComparisonMarkdown
             | Purpose::SshHealthSnapshot
@@ -1747,6 +1917,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::SshHealthHistoryComparisonMarkdown
             | Purpose::GroupJsonReport(_)
             | Purpose::GroupRunComparison(_)
+            | Purpose::GroupFileComparison
             | Purpose::FolderComparison
             | Purpose::SyscallComparison
             | Purpose::SyscallSummaryComparison
@@ -1770,6 +1941,16 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("md"),
                     ),
                     Purpose::PaneImage => (w!("Save pane image"), "terminal.png", w!("png")),
+                    Purpose::PaneText => (w!("Save visible pane text"), "pane.txt", w!("txt")),
+                    Purpose::MatchingLines(suggestion) => {
+                        (w!("Save matching lines"), suggestion.as_str(), w!("txt"))
+                    }
+                    Purpose::PaneSelection => {
+                        (w!("Save selection as text"), "selection.txt", w!("txt"))
+                    }
+                    Purpose::PaneReference => {
+                        (w!("Save pane text reference"), "reference.txt", w!("txt"))
+                    }
                     Purpose::CommandOutput(suggestion) => (
                         w!("Save command output as text"),
                         suggestion.as_str(),
@@ -1779,6 +1960,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         w!("Save command output differences"),
                         suggestion.as_str(),
                         w!("txt"),
+                    ),
+                    Purpose::CommandOutputArchive => (
+                        w!("Save both command outputs"),
+                        "command-output.w11diff",
+                        w!("w11diff"),
                     ),
                     Purpose::WindowCommandHistory => (
                         w!("Save command history results as JSON"),
@@ -1806,6 +1992,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::SshLogMatches => {
                         (w!("Save SSH log matches"), "ssh-log-matches.txt", w!("txt"))
                     }
+                    Purpose::SshFilteredLog => (
+                        w!("Save filtered SSH log lines"),
+                        "ssh-log-filtered.txt",
+                        w!("txt"),
+                    ),
                     Purpose::SshLogMatchContext => (
                         w!("Save SSH log matches with context"),
                         "ssh-log-context.txt",
@@ -1854,6 +2045,31 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     Purpose::DockerUsageSnapshot => (
                         w!("Save Docker usage snapshot"),
                         "docker-usage.json",
+                        w!("json"),
+                    ),
+                    Purpose::DockerUsageRecording => (
+                        w!("Save Docker usage recording"),
+                        "docker-usage-recording.json",
+                        w!("json"),
+                    ),
+                    Purpose::DockerUsageRecordingCheck => (
+                        w!("Save Docker budget report"),
+                        "docker-usage-budget.json",
+                        w!("json"),
+                    ),
+                    Purpose::DockerUsageRecordingComparison => (
+                        w!("Save Docker recording comparison"),
+                        "docker-recording-comparison.json",
+                        w!("json"),
+                    ),
+                    Purpose::DockerUsageRecordingArchive => (
+                        w!("Save reopenable Docker recording comparison"),
+                        "docker-recording-comparison-archive.json",
+                        w!("json"),
+                    ),
+                    Purpose::DockerUsageRecordingRegression => (
+                        w!("Save Docker regression verdict"),
+                        "docker-recording-regression.json",
                         w!("json"),
                     ),
                     Purpose::DockerUsageArchive => (
@@ -2021,6 +2237,11 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                         suggestion.as_str(),
                         w!("json"),
                     ),
+                    Purpose::GroupFileComparison => (
+                        w!("Save SSH group file comparison as JSON"),
+                        "ssh-group-files.json",
+                        w!("json"),
+                    ),
                     Purpose::GroupRunComparison(suggestion) => (
                         w!("Save SSH group run comparison as JSON"),
                         suggestion.as_str(),
@@ -2117,6 +2338,14 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     };
                     dialog.SetFileTypes(&[filter])?;
                     options |= FOS_STRICTFILETYPES;
+                }
+                if matches!(purpose, Purpose::CommandOutputArchive) {
+                    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+                    dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                        pszName: w!("Saved comparisons (*.w11diff)"),
+                        pszSpec: w!("*.w11diff"),
+                    }])?;
+                    options |= FOS_STRICTFILETYPES | FOS_DONTADDTORECENT;
                 }
                 if matches!(purpose, Purpose::SshLogComparisonArchive) {
                     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
@@ -2216,7 +2445,9 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         if let Some(variable) = fixture_start_folder {
             fixture_picker_folder(&dialog, variable)?;
         }
+        trace("calling Show");
         let shown = dialog.Show(Some(HWND(owner as *mut _)));
+        trace("Show returned");
         if let Some(cookie) = cookie {
             dialog.Unadvise(cookie)?;
         }
@@ -2232,6 +2463,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 .map(|index| {
                     Ok(Selection {
                         path: shell_path(&items.GetItemAt(index)?)?,
+                        shortcut: WindowOptions::default(),
                         overwrite: false,
                         comparison_format: None,
                         include_log_bookmarks: false,
@@ -2241,10 +2473,16 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 .collect();
         }
         let path = shell_path(&dialog.GetResult()?)?;
-        if setting_sftp_folder {
+        if require_local_folder {
             anyhow::ensure!(
                 is_local_folder(&path),
                 "Choose a folder on a local Windows drive"
+            );
+        }
+        if choosing_group_triage_parent {
+            anyhow::ensure!(
+                path.is_dir(),
+                "Choose an existing parent folder for Linux triage"
             );
         }
         let overwrite = confirmed.borrow().as_ref() == Some(&path);
@@ -2265,10 +2503,36 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
         };
         Ok(vec![Selection {
             path,
+            shortcut: shortcut_choices
+                .map(shortcut::Choices::selected)
+                .transpose()?
+                .unwrap_or_default(),
             overwrite,
             comparison_format,
             include_log_bookmarks,
             log_bookmark_name: bookmark_name.and_then(|name| name.take()),
         }])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::{Foundation::E_NOINTERFACE, System::Com::IAgileObject};
+
+    #[test]
+    fn save_events_are_apartment_bound() {
+        let events: IFileDialogEvents = SaveEvents {
+            path: Rc::new(RefCell::new(None)),
+            bookmark_name: None,
+        }
+        .into();
+        assert_eq!(
+            events
+                .cast::<IAgileObject>()
+                .err()
+                .map(|error| error.code()),
+            Some(E_NOINTERFACE)
+        );
     }
 }

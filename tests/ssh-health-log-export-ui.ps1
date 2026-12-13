@@ -42,12 +42,15 @@ function Save-To([IntPtr]$Dialog, [string]$Path, [string]$Default = $suggestion)
     $null = Wait-Until 'accept the snapshot destination' { [FixtureDialog]::ClickButton($Dialog, 1) }
     $notice = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'text-export-status')
-    Wait-Until 'the complete UTF-8 snapshot file exists' {
+    $null = Wait-Until 'the app confirms the completed log export to the chosen file' {
         $ui = [System.Windows.Automation.AutomationElement]::FromHandle($window)
         $status = $ui.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $notice)
-        if ($status -and $status.Current.Name -like 'Could not save*') { throw $status.Current.Name }
-        if ([IO.File]::Exists($Path)) { [IO.File]::ReadAllText($Path, $utf8) }
+        if (!$status) { return }
+        $message = $status.Current.Name
+        if ($message -like 'Could not save*') { throw $message }
+        $message -match '^Saved .+? to (.+)$' -and [FixtureDialog]::SameFile($Path, $Matches[1])
     }
+    [IO.File]::ReadAllText($Path, $utf8)
 }
 
 function Set-RangeField([string]$Name, [string]$Text) {
@@ -80,11 +83,14 @@ try {
     $null = Wait-Until 'the canceled dialog closes' { !(Find-OwnedDialog $title) }
     if ([IO.File]::Exists((Join-Path $State $suggestion))) { throw 'Cancel wrote a snapshot' }
 
+    Set-RangeField 'Find in container logs' 'arrived'
+    Click-Log 'Show only matching live lines'
+    $null = Wait-Until 'the filtered view starts empty' { Find-Element 'No matching lines in the live log' }
     $dialog = Open-Save
     [IO.File]::AppendAllText($liveOutput, "arrived after the dialog opened$([char]10)")
     $null = Wait-Until 'the viewer keeps following during save' {
         $view = Read-DisplayedHealthLog $window
-        $view -and $view.Contains('arrived after the dialog opened')
+        $view -and $view.Contains('arrived after the dialog opened') -and !$view.Contains('retained event 68')
     }
     $docker = Save-To $dialog (Join-Path $State 'docker-snapshot.txt')
     foreach ($expected in "SSH $endpoint", 'Docker logs for web', "Container ID $containerId",
@@ -94,6 +100,34 @@ try {
     }
     if ($docker.Contains('arrived after the dialog opened')) { throw 'The saved snapshot changed after opening the dialog' }
 
+    (Wait-CheckBox 'Hide matches' 'Off').Toggle()
+    $null = Wait-Until 'the live report includes more than one page' {
+        (Read-DisplayedHealthLog $window) -like '*retained event 68*' -and
+            (Find-Element "Latest 32 of 69${dot}1 hidden")
+    }
+    Click-Log ('Save filtered lines' + [char]0x2026)
+    $filteredDialog = Wait-OwnedDialog 'Save filtered SSH log lines'
+    [IO.File]::AppendAllText($liveOutput, "next live update$([char]10)")
+    $null = Wait-Until 'the filtered view keeps following during export' {
+        (Read-DisplayedHealthLog $window) -like '*next live update*'
+    }
+    $filtered = Save-To $filteredDialog (Join-Path $State 'filtered.txt') 'ssh-log-filtered.txt'
+    $filterHeader, $filterBody = $filtered -split "\n\n", 2
+    if (!$filterHeader.Contains("Filter${dot}Hide matches") -or $filtered.Contains('arrived') -or
+        !$filterBody.StartsWith("Line`tText`n1`tdocker follow stderr`n2`t2026-07-01T00:06:00") -or
+        !$filterBody.EndsWith("69`tretained event 68`n") -or $filtered.Contains('next live update')) {
+        throw 'Filtered report lost older entries or included hidden or later rows'
+    }
+    Set-RangeField 'Log line number' '999'
+    Click-Log 'Go to line'
+    $null = Wait-Until 'invalid jumps keep filtering and identify the retained range' {
+        (Find-Element 'Enter a line number from 1 to 71.') -and
+            (Find-Element 'Pause follow' $button) -and (Find-Element 'Show all live lines' $button)
+    }
+    (Wait-CheckBox 'Hide matches' 'On').Toggle()
+    $null = Wait-Until 'only the matching row remains before jumping' {
+        (Read-DisplayedHealthLog $window) -like '*arrived after the dialog opened*'
+    }
     Set-RangeField 'Log line number' '3'
     Click-Log 'Go to line'
     $null = Wait-Until 'jumping to an in-memory line returns to the start of the live buffer' {

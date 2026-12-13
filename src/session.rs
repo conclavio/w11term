@@ -3,11 +3,12 @@ use crate::{
     demo,
     events::{RunningCommandTarget, ShellPrompt},
     options::{ColorScheme, Source},
+    recorder::{RawView, WorkspaceRecordingMode},
     ssh,
     terminal::{self, FrameStore, Snapshot, TransportInput},
 };
 use anyhow::Context as _;
-use std::{sync::Arc, thread};
+use std::{path::Path, sync::Arc, thread};
 use termwiz::surface::CursorShape;
 use tokio::sync::mpsc;
 use wezterm_term::{KeyCode, KeyModifiers, MouseEvent, TerminalSize};
@@ -20,7 +21,7 @@ mod group_prompt;
 mod launch;
 #[cfg(test)]
 mod recording_tests;
-pub use clipboard::{ClipboardPaste, ClipboardReply, PendingPaste, history_text_allowed};
+pub use clipboard::{ClipboardPaste, ClipboardReply, PastePreview, PendingPaste};
 pub use folder_comparison::{FolderComparisonSide, compare_remote_folder_sides};
 #[cfg(test)]
 mod pane_search_tests;
@@ -40,6 +41,26 @@ pub use timed_replay::{ReplayAction, ReplayState, ReplayStatus};
 pub struct ClaimedRestart {
     pub(crate) token: u64,
     pub(crate) login_permits: Option<Arc<tokio::sync::Semaphore>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TextView {
+    #[default]
+    Screen,
+    Viewport,
+}
+
+#[derive(Debug)]
+pub struct TextFrame {
+    pub frame: Arc<Snapshot>,
+    pub updates: FrameStore,
+}
+
+#[derive(Clone, Debug)]
+pub enum BookmarkChange {
+    Rename(Option<crate::tabs::TabTitle>),
+    Remove,
 }
 
 #[derive(Debug)]
@@ -86,6 +107,11 @@ pub enum Command {
     },
     Inspect(bool),
     WatchRunningCommand(RunningCommandTarget, bool),
+    WatchFind(crate::events::MatchWatch),
+    WatchOutput(
+        crate::events::OutputWatch,
+        Option<crate::events::OutputTrigger>,
+    ),
     ReadRunningOutput(
         u64,
         tokio::sync::oneshot::Sender<Result<RunningCommandSample, &'static str>>,
@@ -156,12 +182,20 @@ pub enum Command {
     },
     Capture(tokio::sync::oneshot::Sender<(Snapshot, TerminalSize)>),
     /// Capture immutable UTF-8 text on this worker. The caller owns all file I/O.
-    ExportText(tokio::sync::oneshot::Sender<Result<String, &'static str>>),
+    ExportText {
+        generation: Option<std::num::NonZeroU64>,
+        reply: tokio::sync::oneshot::Sender<Result<String, &'static str>>,
+    },
+    TextFrame {
+        view: TextView,
+        reply: tokio::sync::oneshot::Sender<Result<TextFrame, &'static str>>,
+    },
     Resize(TerminalSize),
     Scroll(isize),
     /// Discard only the offscreen rows of the primary buffer on this worker.
     ClearScrollback,
     ScrollTo(isize),
+    RevealMatch(u64, crate::search::MatchLocation),
     RevealCommand {
         connection: u64,
         command: u64,
@@ -169,13 +203,25 @@ pub enum Command {
     },
     ScrollViewport(crate::terminal::ScrollbackTarget),
     ToggleScrollbackBookmark(crate::terminal::BookmarkTarget),
+    ToggleMatchBookmark {
+        target: crate::search::MatchBookmark,
+        query: String,
+        options: crate::search::SearchOptions,
+    },
     ReadScrollbackBookmarks {
         screen: crate::terminal::BookmarkScreen,
         reply: tokio::sync::oneshot::Sender<Option<Vec<crate::terminal::BookmarkEntry>>>,
     },
     RevealScrollbackBookmark {
         screen: crate::terminal::BookmarkScreen,
-        row: isize,
+        key: crate::terminal::BookmarkKey,
+        reply: tokio::sync::oneshot::Sender<bool>,
+    },
+    EditScrollbackBookmark {
+        screen: crate::terminal::BookmarkScreen,
+        key: crate::terminal::BookmarkKey,
+        change: BookmarkChange,
+        reply: tokio::sync::oneshot::Sender<bool>,
     },
     ScrollRange(RangeScrollRequest),
     CopyWord {
@@ -195,22 +241,51 @@ pub enum Command {
         trim_block: bool,
         reply: tokio::sync::oneshot::Sender<Result<String, &'static str>>,
     },
+    CompareSelection(
+        Box<crate::interaction::ComparisonSelection>,
+        tokio::sync::oneshot::Sender<Result<String, &'static str>>,
+    ),
     ScrollEdge(bool),
     Prompt(isize),
     Search {
         query: String,
         sensitive: bool,
         regex: bool,
+        whole_word: bool,
     },
     SearchNavigate(isize),
+    SearchEdge {
+        newest: bool,
+    },
     FindSelection(
         std::sync::Arc<crate::interaction::FindSelection>,
         tokio::sync::oneshot::Sender<Option<String>>,
     ),
     SearchClose,
+    SearchReadLines {
+        target: crate::search::LineTarget,
+        request: crate::search::LineRequest,
+        reply: tokio::sync::oneshot::Sender<Result<String, &'static str>>,
+    },
     SearchPreview {
         query: crate::search::PaneSearchQuery,
         reply: tokio::sync::oneshot::Sender<crate::search::PaneSearchPreview>,
+    },
+    SearchPreviewAt {
+        anchor: crate::search::PaneSearchAnchor,
+        index: usize,
+        reply: tokio::sync::oneshot::Sender<Option<(String, crate::search::PaneSearchAnchor)>>,
+    },
+    SearchPreviewContext {
+        anchor: crate::search::PaneSearchAnchor,
+        radius: u8,
+        reply: tokio::sync::oneshot::Sender<Result<Vec<crate::search::ContextLine>, &'static str>>,
+    },
+    SearchPreviewPage {
+        anchor: crate::search::PaneSearchAnchor,
+        offset: usize,
+        limit: usize,
+        reply: tokio::sync::oneshot::Sender<Option<Vec<(String, crate::search::PaneSearchAnchor)>>>,
     },
     SearchReveal {
         query: String,
@@ -298,6 +373,7 @@ impl Command {
 #[derive(Debug)]
 pub struct PaneDescription {
     pub(crate) frame: Arc<Snapshot>,
+    pub(crate) activity: crate::events::activity::Snapshot,
     pub(crate) connection: crate::events::SshConnectionSnapshot,
     pub(crate) ssh_transport_id: Option<u64>,
 }
@@ -306,10 +382,14 @@ pub struct PaneDescription {
 pub struct PaneInspection {
     pub connection_generation: u64,
     pub modes: terminal::TerminalModes,
+    /// Live parser hint. This can precede the displayed frame and is not a
+    /// verified filesystem location or the running command's starting folder.
+    pub reported_directory: Option<Arc<str>>,
     pub running_command: Option<wezterm_term::RunningCommand>,
     pub ssh: Option<Arc<ssh::VerifiedSshRoute>>,
     pub ssh_transport: Option<Arc<ssh::SshTransport>>,
     pub ssh_connection: Option<crate::events::SshConnectionPhase>,
+    pub ssh_interruption: Option<crate::events::SshInterruption>,
     pub ssh_progress: Option<Arc<ssh::ConnectionProgress>>,
 }
 
@@ -327,23 +407,30 @@ impl PaneInspection {
             .map_or((None, None, None), |(route, transport, watch)| {
                 (Some(route), Some(transport), Some(watch))
             });
-        let ssh_connection = events.ssh_connection_phase();
+        let (ssh_connection, ssh_interruption) = events.ssh_inspection();
         let ssh_progress = match ssh_connection {
             Some(Connecting | Reconnecting { .. } | Failed(_)) => progress.cloned(),
             _ => None,
         };
+        let (reported_directory, running_command) =
+            if events.shell_generation() == Some(connection_generation) {
+                (
+                    terminal.reported_current_dir().cloned(),
+                    terminal.running_command(),
+                )
+            } else {
+                (None, None)
+            };
         (
             Self {
                 connection_generation,
                 modes: terminal::TerminalModes::read(terminal),
-                running_command: if events.shell_generation() == Some(connection_generation) {
-                    terminal.running_command()
-                } else {
-                    None
-                },
+                reported_directory,
+                running_command,
                 ssh: route,
                 ssh_transport,
                 ssh_connection,
+                ssh_interruption,
                 ssh_progress,
             },
             transport_watch,
@@ -364,6 +451,7 @@ pub struct Session {
     ssh_connection: ssh::ShareSlot,
     direct_ssh_shell: bool,
     durable: Option<Arc<ssh::DurableControl>>,
+    shutdown_requested: std::sync::atomic::AtomicBool,
     worker: Option<thread::JoinHandle<()>>,
 }
 
@@ -548,9 +636,15 @@ impl Session {
         preferences: impl Into<PanePreferences>,
         connection: Option<ssh::ConnectionShare>,
     ) -> Self {
+        let initial_grid = match &source {
+            Source::WorkspaceRecording(recording) if !recording.mode().is_timed() => {
+                has_cell_pixels(size).then_some(size)
+            }
+            _ => Some(size),
+        };
         Self::start_worker(
             source,
-            Some(size),
+            initial_grid,
             preferences.into(),
             connection.map(ssh::ConnectionOffer::Prefer),
             None,
@@ -706,7 +800,7 @@ impl Session {
         size: TerminalSize,
         preferences: impl Into<PanePreferences>,
     ) -> Self {
-        options.durable = true;
+        options.enable_discovery();
         Self::start_worker(
             Source::Ssh(options),
             Some(size),
@@ -724,7 +818,7 @@ impl Session {
         size: TerminalSize,
         preferences: impl Into<PanePreferences>,
     ) -> Self {
-        options.durable = true;
+        options.enable_discovery();
         Self::start_worker(
             Source::Ssh(options),
             Some(size),
@@ -780,7 +874,10 @@ impl Session {
         if matches!(source, Source::Ssh(_) | Source::Local(_)) {
             events.track_pane_process();
         }
-        if matches!(source, Source::Ssh(_)) {
+        if let Source::Ssh(ssh) = &source {
+            // Seed once, before the first login. Restarts and profile edits
+            // must not overwrite the live pane's notification choice.
+            events.set_ssh_disconnect_notifications(ssh.player.notify_on_disconnect);
             let phase = if launch_gate.is_some() {
                 crate::events::SshConnectionPhase::Queued
             } else {
@@ -804,10 +901,7 @@ impl Session {
             colors.effective(),
         );
         terminal.set_default_cursor_shape(preferences.default_cursor_shape);
-        let output_viewer = matches!(
-            source,
-            Source::TimedReplay(_) | Source::PausedReplay(_) | Source::ViewRecording(_)
-        );
+        let output_viewer = source.recording_mode().is_some();
         let remote_clipboard = Arc::new(RemoteClipboardAccess::new(if output_viewer {
             RemoteClipboardPolicy::Disabled
         } else {
@@ -909,19 +1003,33 @@ impl Session {
             ssh_connection,
             direct_ssh_shell,
             durable,
+            shutdown_requested: std::sync::atomic::AtomicBool::new(false),
             worker: Some(worker),
         }
     }
-}
 
-impl Drop for Session {
-    fn drop(&mut self) {
+    /// Begin irreversible teardown without joining the worker yet. Signal all
+    /// panes being closed together before dropping the first session.
+    pub fn request_shutdown(&self) {
+        if self
+            .shutdown_requested
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
         self.remote_clipboard
             .set_policy(RemoteClipboardPolicy::Disabled);
         self.events.close_restart();
         self.events.command_stream(None);
         self.events.notification_stream(None);
         let _ = self.input.send(Command::Shutdown);
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.request_shutdown();
+        // Finish recordings and transport cleanup before the owner goes away.
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -957,8 +1065,8 @@ async fn run(
     let (output_tx, mut output) = mpsc::channel(32);
     let is_demo = matches!(source, Source::Demo);
     let is_ssh = matches!(source, Source::Ssh(_));
-    let is_timed_replay = matches!(source, Source::TimedReplay(_) | Source::PausedReplay(_));
-    let start_paused = matches!(source, Source::PausedReplay(_));
+    let is_timed_replay = source.is_timed_replay();
+    let start_paused = source.recording_mode() == Some(WorkspaceRecordingMode::Paused);
     let interactive = is_ssh || matches!(source, Source::Local(_));
     // A durable backend may reconstruct an old screen at any time. Its OSC
     // 133 bytes cannot be used to announce a newly completed command.
@@ -1003,6 +1111,13 @@ async fn run(
     let mut demo_loaded = false;
     let mut replay = None;
     let mut playback = None;
+    let mut prepare_raw = |path: &Path, capture: anyhow::Result<RawView>| match capture {
+        Ok(capture) => {
+            replay = Some(capture);
+            format!("Replay · {}", path.display())
+        }
+        Err(error) => format!("Replay: {error:#}"),
+    };
     let mut transports = tokio::task::JoinSet::new();
     match source {
         Source::Local(_) | Source::Ssh(_) => {
@@ -1010,19 +1125,11 @@ async fn run(
         }
         Source::Replay(ref path) | Source::ViewRecording(ref path) => {
             let capture = if matches!(source, Source::ViewRecording(_)) {
-                crate::recorder::RawView::open(path)
+                RawView::open(path)
             } else {
-                std::fs::read(path)
-                    .map(|bytes| crate::recorder::RawView { bytes, grid: None })
-                    .map_err(Into::into)
+                RawView::open_replay(path)
             };
-            match capture {
-                Ok(capture) => {
-                    replay = Some(capture);
-                    status = format!("Replay · {}", path.display());
-                }
-                Err(error) => status = format!("Replay: {error}"),
-            }
+            status = prepare_raw(path, capture);
             // Keep consuming engine replies; replay has no peer to answer them.
             transports.spawn(async move { while transport_input.recv().await.is_some() {} });
         }
@@ -1030,6 +1137,17 @@ async fn run(
             let reader = timed_replay::Playback::open(path, start_paused);
             status = reader.label();
             playback = Some(reader);
+            transports.spawn(async move { while transport_input.recv().await.is_some() {} });
+        }
+        Source::WorkspaceRecording(recording) => {
+            let path = recording.path();
+            if is_timed_replay {
+                let reader = timed_replay::Playback::open_workspace(path.to_owned(), start_paused);
+                status = reader.label();
+                playback = Some(reader);
+            } else {
+                status = prepare_raw(path, recording.open_raw());
+            }
             transports.spawn(async move { while transport_input.recv().await.is_some() {} });
         }
         Source::Demo => {
@@ -1047,6 +1165,7 @@ async fn run(
     let mut recorder: Option<crate::recorder::Recorder> = None;
     let mut inspecting = false;
     let mut published_running = None;
+    let mut published_prompt = None;
     let mut waiting_for_output = false;
     let mut replay_label = None;
     let clipboard_origin = Arc::new(());
@@ -1122,6 +1241,8 @@ async fn run(
             status = reader.label();
         }
         if playback.as_ref().is_none_or(|reader| !reader.in_group) {
+            let prompt = prompts.current();
+            let prompt_id = prompt.as_ref().map(|p| p.id);
             presentation.publish(
                 &terminal,
                 scroll_offset,
@@ -1129,10 +1250,14 @@ async fn run(
                     status: &status,
                     bytes: total_bytes,
                     search: &search,
-                    prompt: prompts.current(),
+                    prompt,
                     connection: connection_generation,
                 },
             );
+            if prompt_id != published_prompt {
+                published_prompt = prompt_id;
+                events.ssh_prompt_changed();
+            }
             if let Some(reader) = &mut playback {
                 reader.published();
             }
@@ -1173,7 +1298,7 @@ async fn run(
         } else {
             None
         };
-        let notification_expiry = events.next_notification_expiry();
+        let (notification_expiry, watching_output) = events.notification_schedule();
         let animation_deadline = presentation.animation_deadline(&terminal);
         let replay_deadline = animation_deadline
             .into_iter()
@@ -1226,6 +1351,9 @@ async fn run(
                     tokio::time::sleep_until(deadline).await;
                 }
             }, if notification_expiry.is_some() => {
+                if watching_output {
+                    events.check_output_watch(false);
+                }
                 if let Some(response) = events.expire_notifications() {
                     send_notification_reply(&writer, connection_generation, response);
                 }
@@ -1348,7 +1476,7 @@ async fn run(
                 }
                 let mut changes_screen = matches!(&command,Some(Command::Resize(_) | Command::Key {..} | Command::DetailedKey {..} | Command::Paste(_) | Command::Text(_) | Command::Composed(_) | Command::ReloadDemo));
                 let old_offset=scroll_offset;
-                presentation.dirty|=matches!(&command,Some(Command::Scroll(_) | Command::ScrollEdge(_) | Command::Wheel(..) | Command::Prompt(_) | Command::Search{..} | Command::SearchNavigate(_) | Command::SearchClose | Command::ReloadDemo)) || (is_demo && changes_screen);
+                presentation.dirty|=matches!(&command,Some(Command::Scroll(_) | Command::ScrollEdge(_) | Command::Wheel(..) | Command::Prompt(_) | Command::Search{..} | Command::SearchNavigate(_) | Command::SearchEdge { .. } | Command::SearchClose | Command::ReloadDemo)) || (is_demo && changes_screen);
                 let result = match command {
                     Some(Command::MirroredKeyboard(_)) => unreachable!("mirrored input was unwrapped above"),
                     Some(Command::SetGroupPrompt { expected, replacement, reply }) => {
@@ -1567,6 +1695,7 @@ async fn run(
                             .map(|link| link.transport_id());
                         let _ = reply.send(PaneDescription {
                             frame,
+                            activity: events.activity_snapshot(),
                             connection: events.connection_snapshot(),
                             ssh_transport_id,
                         });
@@ -1597,6 +1726,14 @@ async fn run(
                         if !enabled { frames.set_inspection(None); }
                         Ok(())
                     },
+                    Some(Command::WatchOutput(expected, trigger)) => {
+                        events.set_output_watch(expected, trigger);
+                        Ok(())
+                    }
+                    Some(Command::WatchFind(expected)) => {
+                        search.toggle_watch(&mut terminal, &events, expected);
+                        Ok(())
+                    }
                     Some(Command::WatchRunningCommand(target, armed)) => {
                         if terminal.running_command().is_some_and(|command| {
                             target == RunningCommandTarget::new(connection_generation, &command)
@@ -1684,9 +1821,30 @@ async fn run(
                         let _ = reply.send(presentation.capture());
                         Ok(())
                     }
-                    Some(Command::ExportText(reply)) => {
+                    Some(Command::TextFrame { view, reply }) => {
+                        let updates = match view {
+                            TextView::Screen => &live_frames,
+                            TextView::Viewport => &frames,
+                        };
+                        let frame = updates.load();
+                        let result = if prompts.current().is_some() || frame.prompt.is_some() {
+                            Err("Cannot capture text during a credential or trust prompt")
+                        } else if frame.connection_generation != connection_generation {
+                            Err("The pane connection changed before capture")
+                        } else {
+                            Ok(TextFrame { frame, updates: updates.clone() })
+                        };
+                        let _ = reply.send(result);
+                        Ok(())
+                    }
+                    Some(Command::ExportText { generation, reply }) => {
                         if !reply.is_closed() {
-                            let _ = reply.send(terminal::export_text(&terminal));
+                            let result = if generation.is_some_and(|g| g.get() != connection_generation) {
+                                Err("The pane connection changed before capture")
+                            } else {
+                                terminal::export_text(&terminal)
+                            };
+                            let _ = reply.send(result);
                         }
                         Ok(())
                     }
@@ -1781,6 +1939,17 @@ async fn run(
                         }
                         continue;
                     }
+                    Some(Command::CompareSelection(target, reply)) => {
+                        if !reply.is_closed() {
+                            let result = if playback.as_ref().is_some_and(|reader| reader.in_group) {
+                                Err("Terminal output is updating. Try again after the frame finishes.")
+                            } else {
+                                target.read(&terminal, connection_generation)
+                            };
+                            let _ = reply.send(result);
+                        }
+                        continue;
+                    }
                     Some(Command::CopyRange { screen, selection, trim_block, reply }) => {
                         if !reply.is_closed() {
                             let result = if playback.as_ref().is_some_and(|reader| reader.in_group) {
@@ -1825,6 +1994,15 @@ async fn run(
                         }
                         Ok(())
                     }
+                    Some(Command::ToggleMatchBookmark { target, query, options }) => {
+                        if search_dirty && search.open && !terminal.synchronized_output() {
+                            search.refresh(&terminal, scroll_offset);
+                            search_dirty = false;
+                            presentation.dirty = true;
+                        }
+                        presentation.dirty |= target.toggle(&search, &mut terminal, connection_generation, &query, options);
+                        Ok(())
+                    }
                     Some(Command::ToggleScrollbackBookmark(target)) => {
                         presentation.dirty |= target.toggle(&mut terminal, connection_generation);
                         Ok(())
@@ -1835,8 +2013,31 @@ async fn run(
                         }
                         Ok(())
                     }
-                    Some(Command::RevealScrollbackBookmark { screen, row }) => {
-                        if let Some(offset) = screen.offset(&terminal, connection_generation, row) {
+                    Some(Command::EditScrollbackBookmark { screen, key, change, reply }) => {
+                        let valid = screen.offset(&terminal, connection_generation, key).is_some();
+                        if reply.send(valid).is_ok() && valid {
+                            match change {
+                                BookmarkChange::Rename(label) => {
+                                    terminal.screen_mut().set_scrollback_bookmark_label(key.id, label.map(|s| s.as_str().to_owned()));
+                                }
+                                BookmarkChange::Remove => {
+                                    presentation.dirty |= terminal.screen_mut().remove_scrollback_bookmark(key.id);
+                                }
+                            }
+                        }
+                        Ok(())
+                    }
+                    Some(Command::RevealScrollbackBookmark { screen, key, reply }) => {
+                        let offset = screen.offset(&terminal, connection_generation, key);
+                        if reply.send(offset.is_some()).is_ok() && let Some(offset) = offset {
+                            scroll_offset = offset;
+                        }
+                        Ok(())
+                    }
+                    Some(Command::RevealMatch(generation, location)) => {
+                        if generation == connection_generation && matches!(phase, Phase::Running)
+                            && let Some(offset) = location.offset(&terminal, scroll_offset)
+                        {
                             scroll_offset = offset;
                         }
                         Ok(())
@@ -1873,8 +2074,9 @@ async fn run(
                     }
                     Some(Command::ScrollEdge(oldest)) => { if !terminal.is_alt_screen_active() {scroll_offset = if oldest {crate::search::max_offset(&terminal)}else{0};} Ok(()) }
                     Some(Command::Prompt(direction)) => {scroll_offset = crate::search::prompt_offset(&mut terminal,scroll_offset,direction);Ok(())}
-                    Some(Command::Search { query, sensitive, regex }) => {
-                        scroll_offset = search.configure_with_mode(query, sensitive, regex, &terminal, scroll_offset);
+                    Some(Command::Search { query, sensitive, regex, whole_word }) => {
+                        let options = crate::search::SearchOptions { sensitive, regex, whole_word };
+                        scroll_offset = search.configure_with_options(query, options, &terminal, scroll_offset);
                         search_dirty = false;
                         Ok(())
                     }
@@ -1882,10 +2084,36 @@ async fn run(
                         if search_dirty {search.refresh(&terminal,scroll_offset);search_dirty=false;}
                         scroll_offset=search.navigate(direction,&terminal,scroll_offset);Ok(())
                     }
+                    Some(Command::SearchEdge { newest }) => {
+                        if search_dirty {search.refresh(&terminal,scroll_offset);search_dirty=false;}
+                        scroll_offset=search.jump_to_edge(newest,&terminal,scroll_offset);Ok(())
+                    }
                     Some(Command::SearchClose) => {search.open=false;Ok(())}
+                    Some(Command::SearchReadLines { target, request, reply }) => {
+                        if !reply.is_closed() {
+                            let result = search.matching_lines(&terminal, target, request, || reply.is_closed());
+                            let _ = reply.send(result);
+                        }
+                        Ok(())
+                    }
                     Some(Command::SearchPreview { query, reply }) => {
                         let preview = crate::search::PaneSearchPreview::scan(&terminal, &search_origin, query, || reply.is_closed());
                         let _ = reply.send(preview);
+                        Ok(())
+                    }
+                    Some(Command::SearchPreviewAt { anchor, index, reply }) => {
+                        let hit = anchor.preview_at(&terminal, &search_origin, index, || reply.is_closed());
+                        let _ = reply.send(hit);
+                        Ok(())
+                    }
+                    Some(Command::SearchPreviewContext { anchor, radius, reply }) => {
+                        let lines = anchor.context_lines(&terminal, &search_origin, radius, || reply.is_closed());
+                        let _ = reply.send(lines);
+                        Ok(())
+                    }
+                    Some(Command::SearchPreviewPage { anchor, offset, limit, reply }) => {
+                        let hits = anchor.preview_page(&terminal, &search_origin, offset, limit, || reply.is_closed());
+                        let _ = reply.send(hits);
                         Ok(())
                     }
                     Some(Command::SearchReveal { query, anchor, reply }) => {
@@ -1928,6 +2156,7 @@ async fn run(
                     terminal.clear_resize_subscription();
                     let joined = transports.join_next().await;
                     prompts.cancel();
+                    terminal.set_line_observer(None);
                     events.command_stream(None);
                     events.notification_stream(None);
                     let program = if show_progress {
@@ -1970,7 +2199,7 @@ async fn run(
                         ssh::Event::HerdrViewer => {
                             show_progress = false;
                             events.set_terminal_activity(wezterm_term::Progress::None, None);
-                            terminal::enter_herdr_viewer(&mut terminal, &writer, &events);
+                            terminal::configure_output_viewer(&mut terminal, &events);
                         }
                         ssh::Event::Disconnected => {
                             if is_ssh {
@@ -1980,6 +2209,7 @@ async fn run(
                             terminal.clear_color_scheme_subscription();
                             terminal.clear_resize_subscription();
                             if let Phase::Restarting { reset } = &mut phase { *reset = false; }
+                            terminal.set_line_observer(None);
                             events.command_stream(None);
                             events.notification_stream(None);
                             let program = if show_progress {
@@ -2016,6 +2246,9 @@ async fn run(
                             }
                         }
                         ssh::Event::Data(bytes) => {
+                            if watching_output && !bytes.is_empty() {
+                                events.check_output_watch(true);
+                            }
                             if observed.receiver_count() > 0 {
                                 let _ = observed.send(bytes.clone());
                             }
@@ -2073,6 +2306,7 @@ async fn run(
                             presentation.dirty = true;
                             connection_generation = generation;
                             phase = Phase::Running;
+                            terminal.set_line_observer(None);
                             events.command_stream(live_commands.then_some(generation));
                             events.notification_stream(interactive.then_some(generation));
                             events.terminal_connected(generation, is_ssh);
@@ -2243,6 +2477,7 @@ fn can_watch_commands(source: &Source) -> bool {
         | Source::ViewRecording(_)
         | Source::TimedReplay(_)
         | Source::PausedReplay(_)
+        | Source::WorkspaceRecording(_)
         | Source::Demo => false,
     }
 }
@@ -2266,10 +2501,23 @@ fn resize_model(
     size: TerminalSize,
     scroll_offset: &mut usize,
 ) {
-    terminal.resize(size);
+    // Zooming a hidden pane resizes it immediately after a bookmark jump.
+    // A fixed distance from the bottom would move the selected line.
+    let mut top = (*scroll_offset != 0 && !terminal.is_alt_screen_active()).then(|| {
+        terminal
+            .screen()
+            .visible_row_to_stable_row(0)
+            .saturating_sub_unsigned(*scroll_offset)
+    });
+    terminal.resize_with_viewport(size, &mut top);
     terminal.notify_running_shell_output();
     if !terminal.is_alt_screen_active() {
-        *scroll_offset = (*scroll_offset).min(crate::search::max_offset(terminal));
+        let live = terminal.screen().visible_row_to_stable_row(0);
+        *scroll_offset = top
+            .map_or(*scroll_offset, |row| {
+                live.saturating_sub(row).max(0) as usize
+            })
+            .min(crate::search::max_offset(terminal));
     }
 }
 

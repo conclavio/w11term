@@ -6,6 +6,8 @@ use std::{
     rc::{Rc, Weak},
 };
 
+mod summon;
+
 type Activation = Box<dyn Fn(bool)>;
 
 #[derive(Default)]
@@ -13,6 +15,7 @@ struct WindowData {
     input: RefCell<Option<State>>,
     ime: ime::WindowIme,
     hwnd: Cell<Option<HWND>>,
+    summon: Cell<Option<summon::Registration>>,
     active: Cell<bool>,
     visible: Cell<bool>,
     on_activation: RefCell<Option<Activation>>,
@@ -78,6 +81,7 @@ impl WindowScope {
                 }
             });
             if removed {
+                self.release_summon(hwnd);
                 unsafe {
                     let _ = RemoveWindowSubclass(hwnd, Some(window_proc), 1);
                 }
@@ -335,6 +339,30 @@ mod tests {
             let _ = ShowWindow(window.0, SW_HIDE);
         }
         assert!(!visible());
+    }
+
+    #[test]
+    fn window_hotkeys_keep_the_old_binding_on_collision_and_release_on_close() {
+        let a = KeyboardBridge::install(|_| {}).unwrap();
+        let b = KeyboardBridge::install(|_| {}).unwrap();
+        let wa = HiddenWindow::new(a.bootstrap_title(), None);
+        let wb = HiddenWindow::new(b.bootstrap_title(), None);
+        assert_eq!(a.try_bind(), Some(wa.0));
+        assert_eq!(b.try_bind(), Some(wb.0));
+        let first = Some("Ctrl+Alt+Shift+F23".parse().unwrap());
+        let second = Some("Ctrl+Alt+Shift+F24".parse().unwrap());
+        assert_eq!(a.summon_chord(), None);
+        a.set_summon_chord(first).unwrap();
+        b.set_summon_chord(second).unwrap();
+        assert!(a.set_summon_chord(second).is_err());
+        assert_eq!(a.summon_chord(), first);
+        assert!(b.set_summon_chord(first).is_err());
+        drop(wb);
+        assert_eq!(b.summon_chord(), None);
+        a.set_summon_chord(second).unwrap();
+        assert_eq!(a.summon_chord(), second);
+        a.set_summon_chord(None).unwrap();
+        assert_eq!(a.summon_chord(), None);
     }
 
     #[test]

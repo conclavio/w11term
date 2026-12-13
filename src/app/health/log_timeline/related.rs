@@ -296,6 +296,7 @@ impl TerminalApp {
                 {
                     let mut previous = comparison.previous;
                     previous.visit = Arc::new(());
+                    previous.refresh_filter(ctx);
                     self.health.saved = Some(saved::ViewState::LogTimeline(State::Ready(previous)));
                 }
             }
@@ -388,10 +389,12 @@ impl TerminalApp {
             return;
         };
         let entry = Entry {
+            archive: None,
             path: source.path.clone(),
             source: original.file.clone(),
             header: original.header.clone(),
-            number: *line,
+            number: Some(*line),
+            occurrence: None,
         };
         let requested = report.anchor.instant;
         let actual = original.instant;

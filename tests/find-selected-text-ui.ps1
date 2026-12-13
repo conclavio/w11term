@@ -7,7 +7,7 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard-write'
 $profiles = Join-Path $State 'profiles.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"find":"F6","command_palette":"F7","copy_mode":"F9","focus_left":"F4","focus_right":"F10"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"find":"F6","find_all_panes":"F13","command_palette":"F7","copy_mode":"F9","focus_left":"F4","focus_right":"F10"}}')
 $textPattern = [System.Windows.Automation.TextPattern]::Pattern
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
 $togglePattern = [System.Windows.Automation.TogglePattern]::Pattern
@@ -33,6 +33,23 @@ function Find-Status {
 function Show-Find {
     Press-Key 0x75 # Remapped Find (F6), including in keyboard copy mode.
     $null = Wait-Until 'Find edit field' { Field }
+}
+function Check-WideFind([string]$Query, [int]$Count) {
+    Press-Key 0x7c # F13, remapped Find in all panes
+    $field = Wait-PickerEditor 'Find in all panes' 'search for selected terminal text'
+    $null = Wait-Until "literal selection across panes with $Count matches" {
+        $field = Find-Element 'Find in all panes' $edit
+        if (!$field -or $field.GetCurrentPattern($valuePattern).Current.Value -cne $Query) { return }
+        if ((Toggle 'Regular expression in all panes').Current.ToggleState -ne 'Off') { return }
+        $rows = @(Get-PickerRows)
+        if ($Count -eq 0) { return ($rows.Count -eq 0) }
+        $rows.Count -eq 1 -and $rows[0] -like "Pane $remote *$Count match*"
+    }
+    if ((Field) -or (Copy-ModeOpen)) { throw 'Expected only the wider search to be open' }
+    Assert-ClipboardUntouched
+    Press-Key 27
+    $null = Wait-Until 'dismissed wider search' { !(Find-Element 'Find in all panes' $edit) }
+    Wait-Focus $remote
 }
 function Hide-Find {
     Press-Key 27
@@ -115,10 +132,13 @@ try {
     Check-Find $prior $true 2
     Hide-Find
     Select-Span 'hard-line-first' 'hard-line-second'
+    Check-WideFind '' 0
     Show-Find # A range containing a hard break is ineligible.
     Check-Find $prior $true 2
     Hide-Find
     Select-Span $needle -Wrapped
+    Check-WideFind $needle 3 # Literal dots and brackets, including the case variant.
+    if ((Selection-Text) -cne $needle) { Select-Span $needle -Wrapped }
     Press-Key 0x72 # F3 opens the prior search even with an eligible selection.
     Check-Find $prior $true 2
     $next = if ((Find-Status) -ceq '1 / 2') { '2 / 2' } else { '1 / 2' }
@@ -152,6 +172,11 @@ try {
     if (Copy-ModeOpen) { throw 'Find and keyboard copy mode both remained open' }
     Assert-ClipboardUntouched
     Hide-Find
+    Press-Key 0x78
+    $null = Wait-Until 'keyboard copy mode for wider search' { Copy-ModeOpen }
+    foreach ($key in 0x47,0x24,0x56) { Press-Key $key }
+    foreach ($i in 1..6) { Press-Key 0x27 }
+    Check-WideFind 'KEY[42]' 1
     foreach ($c in 'selected-find-shell-ok'.ToCharArray()) { Post-Key 0x102 ([uint32]$c) }
     $null = Control @('wait-for-text','--pane',"$remote",'--timeout','15','selected-find-shell-ok')
     Press-Key 0x79 # F10 focuses the same PowerShell split.

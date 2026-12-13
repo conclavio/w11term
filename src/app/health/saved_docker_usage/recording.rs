@@ -1,8 +1,13 @@
 use super::*;
-use w11term::{
-    diagnostic_text::bytes,
-    ssh::health::saved::docker_usage::{GapReason, Recording, RecordingSample, RecordingSlot},
+use std::path::Path;
+use w11term::ssh::health::saved::docker_usage::{
+    GapReason, Recording, RecordingSample, RecordingSlot,
 };
+
+mod budget;
+pub(super) mod comparison;
+mod sample_tools;
+mod trend;
 
 pub(super) const TITLE: &str = "Saved Docker usage recording";
 const SAVE: &str = "Save selected Docker sample…";
@@ -11,6 +16,8 @@ const PEAKS_PAGE_SIZE: usize = 24;
 pub enum Action {
     Loaded(Arc<()>, Result<Option<(PathBuf, Arc<Recording>)>, String>),
     Edit(Arc<()>, Edit),
+    CompareRecordings(comparison::Action),
+    OpenSampleTool(Arc<()>, sample_tools::Request),
 }
 
 pub enum Edit {
@@ -23,34 +30,70 @@ pub enum Edit {
     Baseline,
     Compare,
     Save,
+    SaveRecording,
+    Budget(budget::DraftEdit),
+    SaveBudget,
+    BackToComparison,
+    Trend(trend::Edit),
 }
 
 pub(in crate::app::health) enum State {
     Loading(Arc<()>),
     Ready(Box<Browser>),
     Failed(String),
+    Comparison(comparison::State),
 }
 
 impl State {
-    pub(super) fn pending(&self) -> Option<Arc<()>> {
+    pub(super) fn has_filter(&self) -> bool {
         match self {
-            Self::Loading(ticket) => Some(ticket.clone()),
+            Self::Ready(browser) => browser.has_filter(),
+            Self::Comparison(comparison::State::Ready(browser)) => browser.has_filter(),
+            _ => false,
+        }
+    }
+
+    pub(super) fn trend_back(
+        &self,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<(&'static str, Callback<()>)> {
+        match self {
+            Self::Ready(browser) => browser.trend_back(ctx),
+            Self::Comparison(comparison::State::Ready(browser)) => browser.trend_back(ctx),
             _ => None,
         }
     }
 
-    pub(super) fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn captured(recording: Arc<Recording>) -> Self {
+        Self::Ready(Box::new(Browser::new(Arc::new(()), None, recording)))
+    }
+
+    pub(super) fn pending(&self) -> Option<Arc<()>> {
+        match self {
+            Self::Loading(ticket) => Some(ticket.clone()),
+            Self::Comparison(state) => state.pending(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn view(
+        &self,
+        app: &TerminalApp,
+        export_idle: bool,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
         match self {
             Self::Loading(_) => caption("Opening Docker usage recording…").into(),
-            Self::Ready(browser) => browser.view(export_idle, ctx),
+            Self::Ready(browser) => browser.view(app, export_idle, ctx),
             Self::Failed(error) => caption(&diagnostics::safe_text(error)).into(),
+            Self::Comparison(state) => state.view(app, export_idle, ctx),
         }
     }
 }
 
 pub(in crate::app::health) struct Browser {
     visit: Arc<()>,
-    path: PathBuf,
+    path: Option<PathBuf>,
     recording: Arc<Recording>,
     labels: Vec<String>,
     selected: usize,
@@ -59,10 +102,14 @@ pub(in crate::app::health) struct Browser {
     sort: Sort,
     show_peaks: bool,
     page: usize,
+    budget: budget::Draft,
+    return_comparison: Option<Box<comparison::Browser>>,
+    sample_return_inventory: Option<Box<inventory::Browser>>,
+    trend: Option<trend::Trend>,
 }
 
 impl Browser {
-    fn new(visit: Arc<()>, path: PathBuf, recording: Arc<Recording>) -> Self {
+    fn new(visit: Arc<()>, path: Option<PathBuf>, recording: Arc<Recording>) -> Self {
         let labels = recording
             .slots()
             .iter()
@@ -85,10 +132,39 @@ impl Browser {
             query: String::new(),
             show_peaks: false,
             page: 0,
+            budget: budget::Draft::default(),
+            return_comparison: None,
+            sample_return_inventory: None,
+            trend: None,
         }
     }
 
-    fn view(&self, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    pub(super) fn captured_visit(&self) -> Option<&Arc<()>> {
+        self.path.is_none().then_some(&self.visit)
+    }
+
+    pub(super) fn comparison_back(
+        &self,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> Option<(&'static str, Callback<()>)> {
+        let comparison = self.return_comparison.as_ref()?;
+        let visit = self.visit.clone();
+        Some((
+            comparison.return_label(),
+            ctx.callback(move |_| edit(&visit, Edit::BackToComparison)),
+        ))
+    }
+
+    fn source_path(&self) -> &Path {
+        self.path
+            .as_deref()
+            .unwrap_or_else(|| Path::new("Docker usage recording"))
+    }
+
+    fn view(&self, app: &TerminalApp, export_idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+        if let Some(trend) = &self.trend {
+            return trend.view(&self.recording, &self.visit, ctx);
+        }
         let endpoint = self.recording.endpoint();
         let scope = self.recording.scope();
         let select = self.visit.clone();
@@ -104,7 +180,10 @@ impl Browser {
                         &endpoint.host,
                         endpoint.port,
                     )),
-                    &diagnostics::safe_text(&self.path.to_string_lossy()),
+                    &self.path.as_ref().map_or_else(
+                        || "Captured in SSH Health".into(),
+                        |path| diagnostics::safe_text(&path.to_string_lossy()),
+                    ),
                 ),
             ),
             KeyedView::new(
@@ -181,6 +260,10 @@ impl Browser {
                     )),
             ),
         ]);
+        fields.push(KeyedView::new(
+            "budget",
+            self.budget.view(self, export_idle, ctx),
+        ));
         if self.show_peaks {
             self.append_peaks(&mut fields, ctx);
         } else if let Some(slot) = self.recording.slots().get(self.selected) {
@@ -190,7 +273,13 @@ impl Browser {
                     caption(&format!("Baseline · +{offset} s")),
                 ));
             }
-            self.append_sample(&mut fields, slot, export_idle, ctx);
+            self.append_sample(
+                &mut fields,
+                slot,
+                self.sample_connection(app),
+                export_idle,
+                ctx,
+            );
         }
         StackPanel::new().spacing(8.0).keyed_children(fields)
     }
@@ -199,6 +288,7 @@ impl Browser {
         &self,
         fields: &mut Vec<KeyedView>,
         slot: &RecordingSlot,
+        source: Option<Connection>,
         export_idle: bool,
         ctx: &ViewContext<TerminalApp>,
     ) {
@@ -248,12 +338,42 @@ impl Browser {
                                 .content("Compare with baseline"),
                         )),
                 ));
+                if source.is_none() && !containers.is_empty() {
+                    fields.push(KeyedView::new(
+                        "sample-tools-unavailable",
+                        caption("Use a matching SSH pane to view logs and events for this sample"),
+                    ));
+                }
                 append_usage_rows(
                     fields,
                     containers,
                     self.recording.sort(),
                     &self.query,
                     self.sort,
+                    |row| {
+                        let [logs, events] = source.map_or_else(
+                            || [View::empty(), View::empty()],
+                            |source| {
+                                self.sample_tool_buttons(
+                                    row,
+                                    slot.offset_seconds,
+                                    source,
+                                    export_idle,
+                                    ctx,
+                                )
+                            },
+                        );
+                        Some(
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(4.0)
+                                .children((
+                                    self.trend_button(&row.id, &row.name, ctx),
+                                    logs,
+                                    events,
+                                )),
+                        )
+                    },
                 );
             }
             RecordingSample::Gap { reason } => fields.push(KeyedView::new(
@@ -278,10 +398,10 @@ impl Browser {
     fn comparison(&self) -> Option<Loaded> {
         let before = self.baseline?;
         let after = self.selected_capture().filter(|offset| *offset != before)?;
-        let name = self
-            .path
+        let path = self.source_path();
+        let name = path
             .file_name()
-            .unwrap_or(self.path.as_os_str())
+            .unwrap_or(path.as_os_str())
             .to_string_lossy();
         let snapshot = |offset| {
             Snapshot::from_report(
@@ -347,10 +467,7 @@ impl Browser {
                     let visit = self.visit.clone();
                     let id = row.id.to_owned();
                     let offset = peak.offset_seconds;
-                    let value = match self.sort {
-                        Sort::Memory => bytes(peak.value),
-                        Sort::Cpu | Sort::MemoryLimit => format_percent(peak.value),
-                    };
+                    let value = trend::format_value(self.sort, peak.value);
                     let jump = Button::new()
                         .style(ButtonStyle::Subtle)
                         .horizontal_alignment(HorizontalAlignment::Left)
@@ -363,19 +480,20 @@ impl Browser {
                 }
                 None => ("Peak unavailable".into(), View::empty()),
             };
+            let body = StackPanel::new().spacing(2.0).children((
+                detail(&name, &label),
+                caption(&format!("ID {}", row.id)).is_text_selection_enabled(true),
+                caption(&format!(
+                    "{} measured · {} present · {} captured samples",
+                    metric.measured_samples,
+                    row.present_samples,
+                    self.recording.captured_samples(),
+                )),
+                jump,
+            ));
             fields.push(KeyedView::new(
                 row.id,
-                StackPanel::new().spacing(2.0).children((
-                    detail(&name, &label),
-                    caption(&format!("ID {}", row.id)).is_text_selection_enabled(true),
-                    caption(&format!(
-                        "{} measured · {} present · {} captured samples",
-                        metric.measured_samples,
-                        row.present_samples,
-                        self.recording.captured_samples(),
-                    )),
-                    jump,
-                )),
+                usage_row_actions(body, self.trend_button(row.id, row.name, ctx)),
             ));
         }
         if pages > 1 {
@@ -461,6 +579,12 @@ impl TerminalApp {
         ctx: &ComponentContext<Self>,
     ) {
         match action {
+            Action::OpenSampleTool(visit, request) => {
+                self.open_docker_recording_sample_tool(&visit, request)
+            }
+            Action::CompareRecordings(action) => {
+                self.docker_recording_comparison_action(action, ctx)
+            }
             Action::Loaded(ticket, result) => {
                 self.diagnostic_control.finish(&ticket, &result);
                 let Some(saved::ViewState::DockerUsage(super::State::Recording(State::Loading(
@@ -475,7 +599,7 @@ impl TerminalApp {
                 let ready = match result {
                     Ok(Some((path, recording))) => {
                         self.remember_diagnostic(Kind::DockerUsageRecording, [path.clone()], ctx);
-                        State::Ready(Box::new(Browser::new(ticket, path, recording)))
+                        State::Ready(Box::new(Browser::new(ticket, Some(path), recording)))
                     }
                     Err(error) => State::Failed(error),
                     Ok(None) => {
@@ -498,6 +622,7 @@ impl TerminalApp {
                     return;
                 }
                 match action {
+                    Edit::Trend(action) => browser.edit_trend(action),
                     Edit::Select(index)
                         if index != browser.selected
                             && index < browser.recording.scheduled_samples() =>
@@ -524,10 +649,7 @@ impl TerminalApp {
                             .iter()
                             .position(|slot| slot.offset_seconds == offset)
                         {
-                            browser.selected = index;
-                            browser.query = id;
-                            browser.page = 0;
-                            browser.show_peaks = false;
+                            browser.jump_to_sample(index, id);
                         }
                     }
                     Edit::Baseline => {
@@ -573,6 +695,40 @@ impl TerminalApp {
                             },
                             ctx,
                         );
+                    }
+                    Edit::SaveRecording if browser.captured_visit().is_some() => {
+                        let recording = browser.recording.clone();
+                        self.save_docker_usage_recording(recording, ctx);
+                    }
+                    Edit::Budget(edit) => browser.budget.update(edit),
+                    Edit::SaveBudget if browser.budget.expanded => {
+                        let Ok(limits) = browser.budget.budgets(budget::Kind::Peak) else {
+                            return;
+                        };
+                        if limits.is_empty() {
+                            return;
+                        }
+                        let recording = browser.recording.clone();
+                        let path = browser.source_path().to_path_buf();
+                        let query = browser.query.clone();
+                        self.begin_text_export(
+                            text_export::Subject::DockerUsageRecordingCheck,
+                            move |file| {
+                                recording
+                                    .check_peaks(&path, &query, &limits)
+                                    .map_err(std::io::Error::other)?
+                                    .write(file)
+                            },
+                            ctx,
+                        );
+                    }
+                    Edit::BackToComparison => {
+                        if let Some(comparison) = browser.return_comparison.take() {
+                            self.health.saved =
+                                Some(saved::ViewState::DockerUsage(super::State::Recording(
+                                    State::Comparison(comparison::State::Ready(comparison)),
+                                )));
+                        }
                     }
                     _ => (),
                 }

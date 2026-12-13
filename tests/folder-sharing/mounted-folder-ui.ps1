@@ -8,7 +8,8 @@ param(
     [Parameter(Mandatory)][int]$Port,
     [Parameter(Mandatory)][string]$Identity,
     [Parameter(Mandatory)][string]$Fingerprint,
-    [switch]$CheckClipboard
+    [switch]$CheckClipboard,
+    [switch]$PunctuatedHome
 )
 $ErrorActionPreference = 'Stop'
 if ($CheckClipboard -and ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted')) {
@@ -24,13 +25,20 @@ $leaf = 'Mounted UI fixture'
 $local = [IO.Directory]::CreateDirectory((Join-Path $State $leaf)).FullName
 $token = [guid]::NewGuid().ToString('N')
 $name = "ui-$token"
+$guestUser = 'w11fixture'
 $expected = "/home/w11fixture/windows/$name"
+$expectedCopy = $expected
+if ($PunctuatedHome) {
+    $guestUser = 'w11fixture-path'
+    $expected = "/home/w11fixture's workspace/windows/$name"
+    $expectedCopy = "'/home/w11fixture'\''s workspace/windows/$name'"
+}
 $witness = "windows-$token.bin"
 $bytes = [byte[]](0,255,27,0,195,169,26,13,10)
 $source = Join-Path $local $witness
 [IO.File]::WriteAllBytes($source, $bytes)
 $profiles = Join-Path $State 'profiles.json'
-$ssh = @{ host = '127.0.0.1'; port = $Port; user = 'w11fixture'; auth = 'identity'; identity = $Identity; host_key = $Fingerprint }
+$ssh = @{ host = '127.0.0.1'; port = $Port; user = $guestUser; auth = 'identity'; identity = $Identity; host_key = $Fingerprint }
 $catalog = @{ profiles = @{ 'guest-ssh' = $ssh } } | ConvertTo-Json -Depth 5
 [IO.File]::WriteAllText($profiles, $catalog, [Text.UTF8Encoding]::new($false))
 $button = [System.Windows.Automation.ControlType]::Button
@@ -52,13 +60,8 @@ try {
     $pane = $session.id
     $cwd = (Control @('sftp','--pane',"$pane",'realpath','.')).sftp.entries[0].filename
     if ($cwd -cne '/tmp') { throw "The guest must start SFTP away from the mount. Reported '$cwd'." }
-    Click 'Tab menu'
-    Invoke-Button (Wait-Until 'enabled shared folders menu item' {
-        $item = Find-Element ('Shared folders' + [char]0x2026) ([System.Windows.Automation.ControlType]::MenuItem)
-        if ($item -and $item.Current.IsEnabled) { $item }
-    })
-    Click ('Add folder' + [char]0x2026)
-    $dialog = Wait-Until 'owned share picker' { Find-OwnedDialog 'Choose a folder to share' }
+    Invoke-TabMenuAction ('Shared folders' + [char]0x2026)
+    $dialog = Open-SharedFolderPicker ('guest-ssh ' + [char]0xb7 + " ${guestUser}@127.0.0.1:$Port")
     Select-DialogItem $dialog $leaf
     $null = Wait-Until 'confirm selected directory' { [FixtureDialog]::ClickButton($dialog, 1) }
     $edit = Wait-Until 'mount name' { Find-Element 'Mount name' ([System.Windows.Automation.ControlType]::Edit) }
@@ -67,7 +70,7 @@ try {
     (Wait-CheckBox 'Allow write access' Off).Toggle()
     $null = Wait-Until 'explicit writable consent' { Find-Element "Remember this folder and mount it read/write at ~/windows/$name" }
     Click 'Save folder'
-    $copy = "Copy Linux path for $name"
+    $copy = "Copy POSIX shell path for $name"
     $open = "Open $name in SFTP drawer"
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     while (!(Find-Element $expected) -or !(Enabled $copy) -or !(Enabled $open)) {
@@ -90,14 +93,16 @@ try {
         . (Join-Path $PSScriptRoot '../support/clipboard.ps1')
         $before = [FixtureClipboard]::GetClipboardSequenceNumber()
         Click $copy
-        $null = Wait-Until 'the exact Linux path on the native clipboard' {
-            [FixtureClipboard]::ContainsNewText($before,$expected)
+        $null = Wait-Until 'the exact POSIX shell path on the native clipboard' {
+            [FixtureClipboard]::ContainsNewText($before,$expectedCopy)
         }
-        $null = Wait-Until 'copy leaves the row in Shared folders' { (Find-Element "Copied the Linux path for $name.") -and (Enabled $open) }
+        $null = Wait-Until 'copy leaves the unquoted mount path in Shared folders' {
+            (Find-Element "Copied the POSIX shell path for $name.") -and (Find-Element $expected) -and (Enabled $open)
+        }
     }
     Click $open
     $null = Wait-Until 'Files drawer lists the Windows-only file at the absolute Linux mount path' {
-        (Find-Element "w11fixture@127.0.0.1:$Port") -and (Find-Element $expected) -and (Enabled $witness)
+        (Find-Element "${guestUser}@127.0.0.1:$Port") -and (Find-Element $expected) -and (Enabled $witness)
     }
     Wait-Focus $pane
     $again = @((Control @('list')).sessions)

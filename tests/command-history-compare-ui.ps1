@@ -39,7 +39,8 @@ try {
     $window = Wait-InputWindow
     $before = ((Control @('list')).sessions | Where-Object label -eq 'History before').id
     $null = Control @('wait-for-text','--pane',"$before",'--timeout','15','capture-ready')
-    $beforeCommand = (Control @('list-commands','--pane',"$before")).commands[0].id
+    $firstHistory = Control @('list-commands','--pane',"$before")
+    $beforeCommand = $firstHistory.commands[0].id
     Run-Palette 'Command history'
     Click 'Use output as reference'
     $referenceHeading = "Reference${dot}History before${dot}Pane $before${dot}Capture $beforeCommand${dot}exit 5${dot}check result"
@@ -48,19 +49,41 @@ try {
     $after = (Control @('open','--profile','History after','--activate')).pane
     Wait-Focus $after
     $null = Control @('wait-for-text','--pane',"$after",'--timeout','15','capture-ready')
-    $afterCommand = (Control @('list-commands','--pane',"$after")).commands[0].id
+    $secondHistory = Control @('list-commands','--pane',"$after")
+    $afterCommand = $secondHistory.commands[0].id
+    $compare = @('compare-command-output','--pane',"$after",'--id',"$afterCommand",
+        '--connection-generation',"$($secondHistory.connection_generation)")
+    $previous = Control ($compare + '--previous')
+    $green = Control ($compare + '--previous-success')
+    if ($previous.before.exit_code -ne 3 -or $green.before.exit_code -ne 0 -or
+        $previous.before.id -ne $secondHistory.commands[2].id -or $green.before.id -ne $secondHistory.commands[3].id) {
+        throw 'Comparison did not resolve the earlier runs of the selected command'
+    }
+    $crossHost = $compare + @('--against-pane',"$before",'--against-id',"$beforeCommand",
+        '--against-connection-generation',"$($firstHistory.connection_generation)",'--require-match')
+    $cliPair = Join-Path $State 'saved command output.w11diff'
+    $reply = & $Cli --pid $app.Id @crossHost --save-comparison $cliPair | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$reply.ok -or $reply.result.matches -or $reply.result.first_difference.line -ne 2 -or
+        $reply.result.before.pane -ne $before -or $reply.result.after.pane -ne $after -or
+        ($reply.result | ConvertTo-Json -Depth 5) -match 'old result|new result|check result|unchanged') {
+        throw 'Expected a content-free mismatch between the two SSH captures'
+    }
+    if ($reply.result.saved_comparison -ne $cliPair -or ![IO.File]::Exists($cliPair)) {
+        throw 'The mismatch did not publish its comparison archive'
+    }
+    Wait-Focus $after
     Run-Palette ('Find command history' + $ellipsis)
     Wait-PickerEditor 'Search commands across panes' 'the window history search'
     $field = Find-Element 'Search commands across panes' $edit
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('RESULT')
-    Press-Key 0x78 # Include retained output so both matches have excerpts
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-    $buttons = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+    Press-Key 0x78 # Include retained output when the output-only filter is cleared
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('out:RESULT')
+    $catalog = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles
+    $beforePeer = $catalog.'History before'
+    $afterPeer = $catalog.'History after'
+    $beforeRow = "Pane ${before}${dot}$($beforePeer.user)@$($beforePeer.host):$($beforePeer.port)${dot}History before${dot}exit 5${dot}unchanged old result${dot}check result"
+    $afterRow = "Pane ${after}${dot}$($afterPeer.user)@$($afterPeer.host):$($afterPeer.port)${dot}History after${dot}exit 0${dot}unchanged new result${dot}check result"
     Wait-ForHistoryText 'output matches from both SSH panes' {
-        $matched = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
-            Where-Object { $_.Current.Name.StartsWith('unchanged old result') -or $_.Current.Name.StartsWith('unchanged new result') })
-        $matched.Count -eq 2
+        (Find-Element $beforeRow $button -Visible) -and (Find-Element $afterRow $button -Visible)
     }
     Click "Save results as JSON$ellipsis"
     $dialog = Wait-Until 'owned history JSON dialog' { Find-OwnedDialog 'Save command history results as JSON' }
@@ -70,7 +93,7 @@ try {
     $raw = [IO.File]::ReadAllText($historyPath)
     $historyReport = $raw | ConvertFrom-Json
     $recent, $earlier = $historyReport.commands
-    if ($historyReport.schema_version -ne 1 -or $historyReport.query -cne 'RESULT' -or !$historyReport.include_output -or
+    if ($historyReport.schema_version -ne 1 -or $historyReport.query -cne 'out:RESULT' -or !$historyReport.include_output -or !$historyReport.output_only -or
         $historyReport.order -cne 'newest' -or $historyReport.commands.Count -ne 2 -or
         $recent.pane.id -ne $after -or $recent.pane.profile -cne 'History after' -or $recent.id -ne $afterCommand -or
         $earlier.pane.id -ne $before -or $earlier.pane.profile -cne 'History before' -or $earlier.id -ne $beforeCommand -or
@@ -78,11 +101,40 @@ try {
         !$recent.output_available -or !$earlier.output_available -or $raw -match 'old result|new result|unchanged') {
         throw "History report changed the captures or included output text: $raw"
     }
+    $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+    Wait-ForHistoryText 'picker sees the reference selected in pane history' {
+        (Find-Element $referenceHeading) -and (Find-Element 'Compare with reference' $button).Current.IsEnabled
+    }
+    Click 'Clear reference'
+    $field = Find-Element 'Search commands across panes' $edit
+    $field.GetCurrentPattern($valuePattern).SetValue('old result')
+    Wait-ForHistoryText 'only the earlier SSH capture matches' {
+        (Find-Element $beforeRow $button) -and !(Find-Element $afterRow $button)
+    }
+    Click 'Use output as reference'
+    Wait-ForHistoryText 'the picker keeps the reference and refuses a self-comparison' {
+        (Find-Element $referenceHeading) -and !(Find-Element 'Compare with reference' $button).Current.IsEnabled
+    }
+    $field.GetCurrentPattern($valuePattern).SetValue('new result')
+    Wait-ForHistoryText 'the second capture remains comparable after filtering out the first' {
+        (Find-Element $afterRow $button) -and !(Find-Element $beforeRow $button) -and
+            (Find-Element 'Compare with reference' $button).Current.IsEnabled
+    }
+    Click 'Compare with reference'
+    Wait-ForHistoryText 'direct search comparison uses the two distinct captures' {
+        (Find-Element 'Command output differences') -and (Find-Element $referenceHeading) -and
+            (Find-Element "Removed line 2${dot}old result") -and (Find-Element "Added line 2${dot}new result")
+    }
+    Click 'Back to search results'
+    $field = Wait-PickerEditor 'Search commands across panes' 'restored command output comparison'
+    Wait-ForHistoryText 'return restores the filter, output matches and reference' {
+        $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'new result' -and
+            (Find-Element $afterRow $button) -and (Find-Element $referenceHeading)
+    }
     Press-Key 0x1b
-    $null = Wait-Until 'Escape closes the history search after saving' { !(Find-Element 'Search commands across panes') }
+    $null = Wait-Until 'Escape closes the restored history picker' { !(Find-Element 'Search commands across panes') }
     Wait-Focus $after
     Run-Palette 'Command history'
-    $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
     (Search-Control).GetCurrentPattern($valuePattern).SetValue('no-such-captured-command')
     Wait-ForHistoryText 'the history model applies the nonmatching query' { Find-Element 'No matching commands' }
     (Search-Control).GetCurrentPattern($valuePattern).SetValue('CHECK result')
@@ -108,14 +160,41 @@ try {
         throw "Unexpected exported differences: $($lines -join ' | ')"
     }
 
+    Click "Save both command outputs$ellipsis"
+    $dialog = Wait-Until 'owned command archive save dialog' { Find-OwnedDialog 'Save both command outputs' }
+    $null = Wait-Until 'save the complete pair of outputs' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $guiPair = Join-Path $State 'command-output.w11diff'
+    $null = Wait-Until 'GUI archive is published' { [IO.File]::Exists($guiPair) }
+    if ([IO.File]::ReadAllText($guiPair) -cne [IO.File]::ReadAllText($cliPair)) {
+        throw 'The GUI and CLI saved different captures'
+    }
     Click 'Back to command history'
     Wait-ForHistoryText 'the same search and selection are restored' {
         $field = Find-Element 'Search command history' $edit
         $field -and $field.GetCurrentPattern($valuePattern).Current.Value -ceq 'CHECK result' -and
             (Find-Element "Selected, check result${dot}exit 0" $button)
     }
+    foreach ($choice in 'Previous run','Previous successful run') {
+        $prior = if ($choice -eq 'Previous run') { 'flaky' } else { 'healthy' }
+        Invoke-NativeMenuAction 'Compare earlier runs' $choice
+        Wait-ForHistoryText "$choice compares the selected capture to $prior" {
+            (Find-Element 'Command output differences') -and (Find-Element $selectedHeading) -and
+                (Find-Element "Removed line 1$dot$prior") -and (Find-Element $added)
+        }
+        Click 'Back to command history'
+        Wait-ForHistoryText 'comparing earlier runs kept the other host pinned' {
+            (Find-Element $referenceHeading) -and (Find-Element "Selected, check result${dot}exit 0" $button)
+        }
+    }
     $null = Control @('close-pane','--pane',"$before")
     $null = Wait-Until 'closing the source invalidates its reference' { Find-Element 'The reference capture is no longer retained.' }
+    $offline = & $Cli check-file-comparison $guiPair | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$offline.ok -or $offline.result.matches -or
+        !$offline.result.exit_codes_compared -or $offline.result.exit_codes_match -or
+        $offline.result.before.exit_code -ne 5 -or $offline.result.after.exit_code -ne 0 -or
+        $offline.result.kind -ne 'pane' -or $offline.result.first_difference.line -ne 2) {
+        throw 'The offline comparison lost the difference after closing the reference pane'
+    }
     $expired = Find-Element 'Compare with reference' $button
     if ($expired.Current.IsEnabled) { throw 'An expired reference was still comparable' }
     Click 'Clear reference'

@@ -50,6 +50,28 @@ pub enum NoticeTarget {
     },
 }
 
+/// The owner of an alert. A group output match can mention a pane but
+/// belongs to the group, even if that pane moves or closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NoticeSource {
+    Pane(u64),
+    Group(u64),
+}
+
+impl NoticeTarget {
+    pub fn source(self) -> NoticeSource {
+        match self {
+            Self::Pane { pane, .. } | Self::SftpTransfer { pane, .. } => NoticeSource::Pane(pane),
+            Self::GroupRun { tab, .. }
+            | Self::GroupCanary { tab, .. }
+            | Self::GroupOutput { tab, .. }
+            | Self::GroupOutputMissing { tab, .. }
+            | Self::GroupLogins { tab, .. }
+            | Self::GroupHealthWatch { tab, .. } => NoticeSource::Group(tab),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SshLoginResult {
     pub pane: u64,
@@ -58,9 +80,29 @@ pub struct SshLoginResult {
     pub outcome: SshAttemptOutcome,
 }
 
+/// Filter by the source event, independently of its display text or language.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoticeCategory {
+    Bell,
+    Notification,
+    Command,
+    Ssh,
+    Sftp,
+    Output,
+    Program,
+    Recording,
+    #[default]
+    Group,
+}
+
 #[derive(Clone, Debug)]
 pub struct Notice {
     arrival: u64,
+    /// Original client event time. Ordering and identity use arrival IDs
+    /// independently of clock changes and equal timestamps.
+    pub received_at: chrono::DateTime<chrono::Utc>,
+    pub category: NoticeCategory,
     effect: Effect,
     eviction: Option<Arc<Notify>>,
     pub target: NoticeTarget,
@@ -68,12 +110,23 @@ pub struct Notice {
     pub message: String,
     pub unread: bool,
     pub command: Option<CommandLink>,
+    pub matched_line: Option<(u64, crate::search::MatchLocation)>,
     pub login_results: Option<Arc<[SshLoginResult]>>,
     pub saved_download: Option<SavedDownload>,
 }
 
+impl Notice {
+    /// Unique to this arrival, even when a later alert reuses its target.
+    pub fn arrival_id(&self) -> u64 {
+        self.arrival
+    }
+}
+
 #[derive(Default)]
 struct NoticeDetails {
+    category: NoticeCategory,
+    received_at: Option<chrono::DateTime<chrono::Utc>>,
+    matched_line: Option<(u64, crate::search::MatchLocation)>,
     command: Option<CommandLink>,
     login_results: Option<Arc<[SshLoginResult]>>,
     saved_download: Option<SavedDownload>,
@@ -89,6 +142,8 @@ enum Effect {
 
 #[derive(Default)]
 pub struct InboxWake {
+    pub watches_changed: bool,
+    pub activity_changed: bool,
     pub flash_taskbar: bool,
     pub bells: Vec<(u64, Instant)>,
 }
@@ -97,12 +152,15 @@ pub struct InboxWake {
 struct State {
     rows: VecDeque<Notice>,
     wake_pending: bool,
+    watches_changed: bool,
+    activity_changed: bool,
 }
 
 /// Window-wide, independently acknowledged view of the pane event journals.
 #[derive(Clone)]
 pub struct Inbox {
     state: Arc<Mutex<State>>,
+    changes: tokio::sync::watch::Sender<()>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -151,40 +209,96 @@ impl Inbox {
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
             state: Default::default(),
+            changes: tokio::sync::watch::channel(()).0,
             wake: Arc::new(wake),
         }
     }
 
+    /// Independent of the coalesced UI wake. A control client can wait for
+    /// rows even while the window is minimized or a prior wake is pending.
+    pub(crate) fn subscribe(&self) -> tokio::sync::watch::Receiver<()> {
+        self.changes.subscribe()
+    }
+
+    pub(crate) fn notify_change(&self) {
+        let _ = self.changes.send(());
+    }
+
     pub(super) fn receive(&self, pane: u64, source: &Arc<str>, event: &Event, live: bool) {
-        let message = match event.kind.as_str() {
-            "bell" => "Bell".to_owned(),
+        let (category, message) = match event.kind.as_str() {
+            "bell" => (NoticeCategory::Bell, "Bell".to_owned()),
+            "ssh-connection" => (
+                NoticeCategory::Ssh,
+                match event.data["alert"].as_str() {
+                    Some("disconnected") => "SSH disconnected",
+                    Some("restored") => "SSH connection restored",
+                    _ => return,
+                }
+                .to_owned(),
+            ),
+            "pane-output" => (NoticeCategory::Output, "New terminal output".to_owned()),
+            "pane-program" => (
+                NoticeCategory::Program,
+                match event.data["status"].as_str().unwrap_or_default() {
+                    "needs-approval" => "Program needs approval",
+                    "needs-answer" => "Program needs an answer",
+                    "needs-sign-in" => "Program needs sign-in",
+                    "waiting" => "Program needs input",
+                    "done" => "Program finished",
+                    "error" => "Program reported an error",
+                    _ => return,
+                }
+                .to_owned(),
+            ),
+            "pane-match" => (NoticeCategory::Output, "Matching terminal line".to_owned()),
+            "pane-quiet" => {
+                let Some(seconds) = event.data["seconds"].as_u64() else {
+                    return;
+                };
+                (
+                    NoticeCategory::Output,
+                    format!("No terminal output for {seconds} seconds"),
+                )
+            }
             "recording-error" => {
                 let Some(error) = event.data["error"].as_str() else {
                     return;
                 };
                 let reason = display_field(error);
-                if reason.is_empty() {
-                    "Recording failed".into()
-                } else {
-                    format!("Recording failed · {reason}")
-                        .chars()
-                        .take(200)
-                        .collect()
-                }
+                (
+                    NoticeCategory::Recording,
+                    if reason.is_empty() {
+                        "Recording failed".into()
+                    } else {
+                        format!("Recording failed · {reason}")
+                            .chars()
+                            .take(200)
+                            .collect()
+                    },
+                )
             }
             "sftp-transfer" if event.data["background"] == true => {
                 let Some(message) = event.data["message"].as_str() else {
                     return;
                 };
-                format!("SFTP transfer · {}", sftp_transfer_text(message))
+                (
+                    NoticeCategory::Sftp,
+                    format!("SFTP transfer · {}", sftp_transfer_text(message)),
+                )
             }
-            "command-finished" => event.data["exit_code"].as_i64().map_or_else(
-                || "Command finished · exit status unavailable".into(),
-                |code| format!("Command finished · exit code {code}"),
+            "command-finished" => (
+                NoticeCategory::Command,
+                event.data["exit_code"].as_i64().map_or_else(
+                    || "Command finished · exit status unavailable".into(),
+                    |code| format!("Command finished · exit code {code}"),
+                ),
             ),
-            "notification" => event.data["summary"]
-                .as_str()
-                .map_or_else(|| notification_text(&event.data), str::to_owned),
+            "notification" => (
+                NoticeCategory::Notification,
+                event.data["summary"]
+                    .as_str()
+                    .map_or_else(|| notification_text(&event.data), str::to_owned),
+            ),
             _ => return,
         };
         let target = if event.kind == "sftp-transfer" {
@@ -203,14 +317,26 @@ impl Inbox {
             source.clone(),
             message,
             NoticeDetails {
+                category,
+                received_at: i64::try_from(event.timestamp_ms)
+                    .ok()
+                    .and_then(chrono::DateTime::from_timestamp_millis),
                 command: event.command,
+                matched_line: event.matched_line,
                 saved_download: event.saved_download.clone(),
                 ..NoticeDetails::default()
             },
             (
                 match (live, event.kind.as_str()) {
-                    (true, "command-finished") => Effect::FlashTaskbar,
+                    (
+                        true,
+                        "command-finished" | "pane-output" | "pane-quiet" | "pane-match"
+                        | "pane-program",
+                    ) => Effect::FlashTaskbar,
                     (true, "notification") if event.data["protocol"] == "kitty" => {
+                        Effect::FlashTaskbar
+                    }
+                    (true, "ssh-connection") if event.data["alert"] == "disconnected" => {
                         Effect::FlashTaskbar
                     }
                     (true, "bell") => Effect::VisualBell(Instant::now()),
@@ -420,6 +546,8 @@ impl Inbox {
             eviction.notify_one();
         }
         state.rows.push_back(Notice {
+            category: details.category,
+            received_at: details.received_at.unwrap_or_else(chrono::Utc::now),
             arrival: {
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -431,9 +559,11 @@ impl Inbox {
             message,
             unread: true,
             command: details.command,
+            matched_line: details.matched_line,
             login_results: details.login_results,
             saved_download: details.saved_download,
         });
+        self.notify_change();
         self.wake_ui(state);
     }
 
@@ -452,6 +582,19 @@ impl Inbox {
         self.wake_ui(self.state.lock().unwrap());
     }
 
+    pub(super) fn watches_changed(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.watches_changed = true;
+        self.wake_ui(state);
+    }
+
+    pub(super) fn activity_changed(&self, watch_fired: bool) {
+        let mut state = self.state.lock().unwrap();
+        state.activity_changed = true;
+        state.watches_changed |= watch_fired;
+        self.wake_ui(state);
+    }
+
     fn wake_ui(&self, mut state: MutexGuard<'_, State>) {
         if !state.wake_pending {
             state.wake_pending = true;
@@ -467,6 +610,8 @@ impl Inbox {
         if !std::mem::take(&mut state.wake_pending) {
             return wake;
         }
+        wake.watches_changed = std::mem::take(&mut state.watches_changed);
+        wake.activity_changed = std::mem::take(&mut state.activity_changed);
         for item in &mut state.rows {
             match (std::mem::take(&mut item.effect), item.target) {
                 (Effect::FlashTaskbar, _) => wake.flash_taskbar |= item.unread,
@@ -486,9 +631,7 @@ impl Inbox {
     pub(super) fn move_pane_to(&self, pane: u64, target: &Self) {
         let mut moved = Vec::new();
         self.state.lock().unwrap().rows.retain(|notice| {
-            if matches!(notice.target, NoticeTarget::Pane { pane: from, .. }
-                | NoticeTarget::SftpTransfer { pane: from, .. } if from == pane)
-            {
+            if notice.target.source() == NoticeSource::Pane(pane) {
                 let mut notice = notice.clone();
                 if matches!(notice.effect, Effect::VisualBell(_)) {
                     notice.effect = Effect::None;
@@ -517,6 +660,8 @@ impl Inbox {
             eviction.notify_one();
         }
         drop(dest);
+        self.notify_change();
+        target.notify_change();
         (self.wake)();
         (target.wake)();
     }
@@ -550,6 +695,22 @@ impl Inbox {
             .iter()
             .filter(|row| row.unread)
             .map(|row| row.target)
+            .collect()
+    }
+
+    /// Capture only identifiers for a pending acknowledgement. The predicate
+    /// runs while locked and newer notices must stay unread.
+    pub fn unread_arrivals_matching(
+        &self,
+        mut includes: impl FnMut(NoticeTarget) -> bool,
+    ) -> std::collections::BTreeSet<u64> {
+        self.state
+            .lock()
+            .unwrap()
+            .rows
+            .iter()
+            .filter(|row| row.unread && includes(row.target))
+            .map(Notice::arrival_id)
             .collect()
     }
 
@@ -588,12 +749,24 @@ impl Inbox {
         let mut state = self.state.lock().unwrap();
         if let Some(index) = state.rows.iter().position(|row| row.target == target) {
             state.rows.remove(index);
+            self.notify_change();
             self.wake_ui(state);
         }
     }
 
     pub fn mark_read(&self, pane: u64, sequence: u64) -> bool {
         self.mark_target_read(NoticeTarget::Pane { pane, sequence })
+    }
+
+    pub fn read_pane_notice(&self, pane: u64, sequence: u64) -> Option<Notice> {
+        let mut state = self.state.lock().unwrap();
+        let row = state
+            .rows
+            .iter_mut()
+            .find(|row| row.target == NoticeTarget::Pane { pane, sequence })?;
+        row.unread = false;
+        self.notify_change();
+        Some(row.clone())
     }
 
     pub fn read_group_output_notice(&self, target: NoticeTarget) -> Option<String> {
@@ -603,13 +776,55 @@ impl Inbox {
         let mut state = self.state.lock().unwrap();
         let row = state.rows.iter_mut().find(|row| row.target == target)?;
         row.unread = false;
+        self.notify_change();
         Some(row.message.clone())
+    }
+
+    /// Return just the retained summary, even if another row now has the same target.
+    pub fn arrival_message(&self, arrival: u64, target: NoticeTarget) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap()
+            .rows
+            .iter()
+            .find(|row| row.arrival == arrival && row.target == target)
+            .map(|row| row.message.clone())
+    }
+
+    /// Set one inbox row's state from the UI without firing its actions or
+    /// replaying any transient effects. Returns false if the row has retired.
+    pub fn set_arrival_unread(&self, arrival: u64, target: NoticeTarget, unread: bool) -> bool {
+        self.change_arrival_unread(arrival, target, |_| unread)
+    }
+
+    pub fn toggle_arrival_unread(&self, arrival: u64, target: NoticeTarget) -> bool {
+        self.change_arrival_unread(arrival, target, |unread| !unread)
+    }
+
+    fn change_arrival_unread(
+        &self,
+        arrival: u64,
+        target: NoticeTarget,
+        change: impl FnOnce(bool) -> bool,
+    ) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let Some(row) = state
+            .rows
+            .iter_mut()
+            .find(|row| row.arrival == arrival && row.target == target)
+        else {
+            return false;
+        };
+        row.unread = change(row.unread);
+        self.notify_change();
+        true
     }
 
     pub fn mark_target_read(&self, target: NoticeTarget) -> bool {
         let mut state = self.state.lock().unwrap();
         if let Some(row) = state.rows.iter_mut().find(|row| row.target == target) {
             row.unread = false;
+            self.notify_change();
             return true;
         }
         false
@@ -623,6 +838,7 @@ impl Inbox {
         let row = state.rows.iter_mut().find(|row| row.target == target)?;
         let location = row.saved_download.clone()?;
         row.unread = false;
+        self.notify_change();
         Some(location)
     }
 
@@ -630,12 +846,54 @@ impl Inbox {
         self.mark_read_matching(|_| true);
     }
 
+    /// Validate and acknowledge an external snapshot in one lock. A moved,
+    /// replaced or evicted notice invalidates the whole acknowledgement.
+    pub(crate) fn mark_arrivals_read(&self, ids: &[u64]) -> anyhow::Result<usize> {
+        anyhow::ensure!(
+            (1..=CAPACITY).contains(&ids.len()),
+            "provide 1 to {CAPACITY} alert IDs"
+        );
+        let wanted: std::collections::BTreeSet<_> = ids.iter().copied().collect();
+        anyhow::ensure!(wanted.len() == ids.len(), "provide each alert ID once");
+        let mut state = self.state.lock().unwrap();
+        let matches: Vec<_> = state
+            .rows
+            .iter_mut()
+            .filter(|row| wanted.contains(&row.arrival_id()))
+            .collect();
+        anyhow::ensure!(
+            matches.len() == wanted.len(),
+            "an alert is no longer in this window. Run list-alerts again"
+        );
+        let mut marked = 0;
+        for row in matches {
+            if std::mem::take(&mut row.unread) {
+                marked += 1;
+            }
+        }
+        if marked > 0 {
+            self.notify_change();
+            self.wake_ui(state);
+        }
+        Ok(marked)
+    }
+
     /// The predicate runs while the inbox is locked.
     pub fn mark_read_matching(&self, mut includes: impl FnMut(NoticeTarget) -> bool) {
+        self.mark_notices_read(|row| includes(row.target));
+    }
+
+    /// The predicate runs while the inbox is locked.
+    pub fn mark_notices_read(&self, mut includes: impl FnMut(&Notice) -> bool) {
+        let mut changed = false;
         for row in &mut self.state.lock().unwrap().rows {
-            if row.unread && includes(row.target) {
+            if row.unread && includes(row) {
                 row.unread = false;
+                changed = true;
             }
+        }
+        if changed {
+            self.notify_change();
         }
     }
 
@@ -644,12 +902,101 @@ impl Inbox {
         for eviction in state.rows.drain(..).filter_map(|notice| notice.eviction) {
             eviction.notify_one();
         }
+        self.notify_change();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copying_and_toggling_follow_an_arrival_through_reused_targets() {
+        let inbox = Inbox::new(|| {});
+        inbox.group_health_watch_needs_attention(9, 7, "Fleet", "First");
+        let first = inbox.rows().pop().unwrap();
+        let id = first.arrival_id();
+        inbox.group_health_watch_needs_attention(9, 7, "Fleet", "Second");
+        assert_eq!(
+            inbox.arrival_message(id, first.target).as_ref(),
+            Some(&first.message)
+        );
+        assert_eq!(inbox.unread_count(), 2);
+        assert!(inbox.toggle_arrival_unread(id, first.target));
+        assert!(inbox.rows()[0].unread && !inbox.rows()[1].unread);
+        assert!(inbox.toggle_arrival_unread(id, first.target));
+        assert_eq!(inbox.unread_count(), 2);
+        inbox.clear();
+        inbox.group_health_watch_needs_attention(9, 7, "Fleet", "Third");
+        assert_eq!(inbox.arrival_message(id, first.target), None);
+        assert!(!inbox.toggle_arrival_unread(id, first.target));
+        assert_eq!(inbox.unread_count(), 1);
+    }
+
+    #[test]
+    fn one_alert_can_be_flagged_again_without_replaying_its_actions() {
+        let inbox = Inbox::new(|| {});
+        inbox.group_health_watch_needs_attention(9, 7, "Fleet", "First");
+        inbox.group_health_watch_needs_attention(9, 7, "Fleet", "Second");
+        assert!(inbox.acknowledge_wake().flash_taskbar);
+        let first = inbox.rows()[1].clone();
+        let id = first.arrival_id();
+        assert!(!inbox.set_arrival_unread(
+            id,
+            NoticeTarget::GroupHealthWatch { tab: 9, watch: 8 },
+            false
+        ));
+        assert_eq!(inbox.unread_count(), 2);
+        assert!(inbox.set_arrival_unread(id, first.target, false));
+        assert!(inbox.rows()[0].unread && !inbox.rows()[1].unread);
+        assert!(inbox.set_arrival_unread(id, first.target, true));
+        assert_eq!(inbox.unread_count(), 2);
+        assert!(!inbox.acknowledge_wake().flash_taskbar);
+        inbox.clear();
+        inbox.group_health_watch_needs_attention(9, 7, "Fleet", "Third");
+        assert!(!inbox.set_arrival_unread(id, first.target, false));
+        assert_eq!(inbox.unread_count(), 1);
+    }
+
+    #[test]
+    fn acknowledging_a_snapshot_preserves_newer_alerts_and_wakes_the_ui_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let sink = wakes.clone();
+        let inbox = Inbox::new(move || {
+            sink.fetch_add(1, Ordering::Relaxed);
+        });
+        inbox.group_health_watch_needs_attention(4, 2, "Fleet", "East");
+        inbox.group_health_watch_needs_attention(4, 2, "Fleet", "West");
+        let ids: Vec<_> = inbox.rows().iter().map(Notice::arrival_id).collect();
+        inbox.group_health_watch_needs_attention(4, 2, "Fleet", "Next");
+        inbox.acknowledge_wake();
+        assert!(inbox.mark_arrivals_read(&[]).is_err());
+        assert!(inbox.mark_arrivals_read(&[ids[0], ids[0]]).is_err());
+        assert!(inbox.mark_arrivals_read(&[ids[0], u64::MAX]).is_err());
+        assert!(inbox.mark_arrivals_read(&[0; CAPACITY + 1]).is_err());
+        assert_eq!(inbox.unread_count(), 3);
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+        assert_eq!(inbox.mark_arrivals_read(&ids).unwrap(), 2);
+        assert_eq!(inbox.unread_count(), 1);
+        assert!(inbox.rows()[0].unread);
+        assert!(!inbox.acknowledge_wake().flash_taskbar);
+        assert_eq!(inbox.mark_arrivals_read(&ids).unwrap(), 0);
+        assert_eq!(wakes.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn marking_filtered_alerts_skips_later_arrivals_for_the_same_target() {
+        let inbox = Inbox::new(|| {});
+        inbox.group_finished(4, 2, "Fleet", 2, 0, 0);
+        inbox.group_health_watch_needs_attention(4, 2, "Fleet", "East");
+        let displayed = inbox.rows()[0].arrival_id();
+        inbox.group_health_watch_needs_attention(4, 2, "Fleet", "West");
+        inbox.mark_notices_read(|row| row.arrival_id() == displayed);
+        let rows = inbox.rows();
+        assert_eq!(rows[0].target, rows[1].target);
+        assert!(rows[0].unread && !rows[1].unread && rows[2].unread);
+    }
 
     #[test]
     fn a_canary_and_full_completion_for_the_same_run_are_read_independently() {
@@ -743,6 +1090,25 @@ mod tests {
         journal.push("command-finished", json!({"exit_code": 0}));
         source.mark_all_read();
         assert!(!source.acknowledge_wake().flash_taskbar);
+    }
+
+    #[test]
+    fn event_time_survives_delayed_inbox_attachment_and_window_moves() {
+        let source = Inbox::new(|| {});
+        let dest = Inbox::new(|| {});
+        let events = Events::default();
+        events.push("bell", Value::Null);
+        let stamp = 1_730_623_800_234;
+        events.state.lock().unwrap().events[0].timestamp_ms = stamp;
+        events.connect_inbox(1, "SSH", &source);
+        let first = source.rows()[0].clone();
+        assert_eq!(first.received_at.timestamp_millis(), stamp as i64);
+        source.mark_all_read();
+        events.connect_inbox(1, "SSH", &dest);
+        let moved = dest.rows()[0].clone();
+        assert_eq!(moved.received_at, first.received_at);
+        assert_eq!(moved.arrival_id(), first.arrival_id());
+        assert!(!moved.unread);
     }
 
     #[test]

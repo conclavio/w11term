@@ -1,16 +1,19 @@
 use super::*;
 use std::{borrow::Cow, collections::BTreeSet};
-use w11term::tabs::TabTitle;
+use w11term::{
+    diagnostic_text::{approval_text_preview, ssh_endpoint},
+    tabs::{Tab, TabTitle},
+};
 
+pub(super) const RENAME_TAB: &str = "Rename tab…";
 pub(super) const RENAME_PANE: &str = "Rename focused pane…";
 pub(super) const RENAME_WINDOW: &str = "Rename window…";
 
 pub enum Action {
-    Show,
     ShowWindow,
     ShowGroup(TabId),
     ShowPane(u64, TabId),
-    SaveProfile(clipboard_paste::Origin),
+    SaveProfile(live_profile::Target),
     Edit(u64, String),
     Finish(u64, ContentDialogResult),
 }
@@ -25,30 +28,53 @@ pub(super) fn show_pane(target: Option<(u64, TabId)>) -> Message {
 enum Target {
     Window,
     Group(TabId),
-    Pane { pane: u64, group: TabId },
-    Profile(clipboard_paste::Origin),
+    Pane {
+        pane: u64,
+        group: TabId,
+    },
+    ListedPane {
+        pane: u64,
+        group: TabId,
+        leaf: TabId,
+    },
+    Profile(live_profile::Target),
 }
 
 impl Target {
-    fn matches_focus(self, actual_pane: u64, actual_group: TabId) -> bool {
+    // A shortcut follows focus and must still match the original session.
+    // A sidebar row identifies a specific leaf even while its tab is inactive.
+    fn entry(self, tabs: &Tabs<AppTab>) -> Option<TabId> {
+        match self {
+            Self::Group(group) => switcher_leaf(&tabs.headers(), group),
+            Self::ListedPane { leaf, .. } => tabs.get(leaf).map(|_| leaf),
+            _ => tabs.active_id(),
+        }
+    }
+
+    fn matches_terminal(self, actual_pane: u64, actual_group: TabId) -> bool {
         match self {
             Self::Window => true,
             Self::Group(group) => group == actual_group,
-            Self::Pane { pane, group } => pane == actual_pane && group == actual_group,
-            Self::Profile(origin) => origin.pane == actual_pane && origin.group == actual_group,
+            Self::Pane { pane, group } | Self::ListedPane { pane, group, .. } => {
+                pane == actual_pane && group == actual_group
+            }
+            Self::Profile(target) => {
+                target.origin.pane == actual_pane && target.origin.group == actual_group
+            }
         }
     }
 
     fn apply(self, tabs: &mut Tabs<AppTab>, title: Option<TabTitle>) {
         match self {
             Self::Group(group) => tabs.set_group_title(group, title),
-            Self::Pane { .. } => {
-                if let (Some(active), Some(group)) = (tabs.active_id(), tabs.active_group_id())
+            Self::Pane { .. } | Self::ListedPane { .. } => {
+                if let Some(leaf) = self.entry(tabs)
+                    && let Some(group) = tabs.group_id(leaf)
                     && let Some(AppTab {
                         page: Page::Terminal(live),
                         ..
-                    }) = tabs.get_mut(active)
-                    && self.matches_focus(live.session.pane_id, group)
+                    }) = tabs.get_mut(leaf)
+                    && self.matches_terminal(live.session.pane_id, group)
                     && live.session.prompts.current().is_none()
                     && live.session.frames.load().prompt.is_none()
                 {
@@ -96,8 +122,9 @@ impl Editor {
                 "Pane name",
                 "Use the default pane name",
             ),
-            Target::Profile(_) => (
-                "Save SSH connection as profile",
+            Target::ListedPane { .. } => ("Rename pane", "Pane name", "Use the default pane name"),
+            Target::Profile(target) => (
+                target.kind.label().trim_end_matches('…'),
                 "Profile name",
                 "Profile name",
             ),
@@ -144,6 +171,28 @@ impl Editor {
     }
 }
 
+fn new_profile_title(draft: &ProfileDraft) -> Option<String> {
+    if !matches!(draft.origin, DraftOrigin::New) {
+        return None;
+    }
+    let name = draft.name.trim();
+    if !name.is_empty() {
+        return Some(format!("New · {}", approval_text_preview(name, 128)));
+    }
+    // Host accepts entire SSH commands for review. Never put that input, key
+    // paths or a pasted URI in a window title.
+    let host = draft.host.trim().trim_matches(['[', ']']);
+    w11term::options::validate_ssh_host(host).ok()?;
+    let label = approval_text_preview(host, 255);
+    Some(match draft.port.trim().parse::<u16>() {
+        Ok(port) if port != 0 && port != 22 && host.contains(':') => {
+            format!("New · [{label}]:{port}")
+        }
+        Ok(port) if port != 0 && port != 22 => format!("New · {label}:{port}"),
+        _ => format!("New · {label}"),
+    })
+}
+
 fn display_label<'a>(
     renamed: Option<&'a TabTitle>,
     pane_name: Option<&'a TabTitle>,
@@ -161,7 +210,7 @@ fn display_label<'a>(
 }
 
 /// A hidden tab still follows its last focused pane. A sibling cannot change
-/// its group's title, and an explicitly named group or pane needs no wake.
+/// its group's title, and explicitly named headers ignore title changes.
 pub(super) fn followed_headers<T>(
     tabs: &Tabs<T>,
     enabled: bool,
@@ -181,7 +230,172 @@ pub(super) fn switcher_leaf<T>(headers: &[&w11term::tabs::Tab<T>], group: TabId)
     Some(headers.iter().find(|tab| tab.group_id() == group)?.id)
 }
 
+/// Show the destination the pane was launched with, even after the profile
+/// changes on disk. Never use the application's title to infer its identity.
+pub(super) fn pane_destination(live: &LiveTab, title: &str, split: bool) -> Option<String> {
+    let endpoint = match &live.source {
+        Source::Ssh(ssh) => ssh_endpoint(&ssh.user, &ssh.host, ssh.port),
+        Source::Local(_) => source_label(&live.source),
+        Source::Demo if split => LAB.into(),
+        _ if split => "Replay".into(),
+        _ => return None,
+    };
+    let profile = live
+        .profile_name
+        .as_deref()
+        .filter(|name| *name != endpoint && (split || *name != title));
+    if !split && endpoint == title && profile.is_none() {
+        return None;
+    }
+    let destination = approval_text_preview(&endpoint, 320);
+    Some(match profile {
+        Some(name) => format!("{} · {destination}", approval_text_preview(name, 64)),
+        None => destination,
+    })
+}
+
+fn folder_preview(pane: &LiveTab) -> Option<String> {
+    let frame = pane.session.frames.load();
+    let report = frame.reported_directory.as_deref()?;
+    let directory = directory_split::Directory::reported(&pane.source, report)?;
+    Some(w11term::diagnostic_text::path_preview(
+        &directory.display(),
+        240,
+    ))
+}
+
+fn append_folder(tooltip: &mut String, pane: &LiveTab) {
+    if let Some(folder) = folder_preview(pane) {
+        tooltip.push_str("\nFolder · ");
+        tooltip.push_str(&folder);
+    }
+}
+
+/// Publish only the validated destination and a fixed label. Free-form commands,
+/// key paths, SSH prompts and errors stay in the editor.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct DraftDestination {
+    pub(super) address: String,
+    pub(super) label: &'static str,
+    pub(super) exact: bool,
+}
+
+impl std::fmt::Display for DraftDestination {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} · {}", self.label, self.address)
+    }
+}
+
+pub(super) fn draft_destination(tab: &AppTab) -> Option<DraftDestination> {
+    let ((host, user, port), label) = match &tab.page {
+        Page::NewProfile(draft) => (
+            parse_ssh_address(&draft.host, &draft.user, &draft.port).ok()?,
+            draft.test.tab_status(),
+        ),
+        Page::QuickConnect(draft) => (draft.address()?, draft.test.tab_status()),
+        _ => return None,
+    };
+    if user.contains(':') {
+        return None;
+    }
+    let endpoint = ssh_endpoint(&user, &host, port);
+    let address = approval_text_preview(&endpoint, 320);
+    // Never match a displayed abbreviation or escaped string to a different
+    // login. The pane picker also checks that its SSH source round-trips.
+    let exact = address == endpoint
+        && SshOptions::from_destination(&endpoint)
+            .is_ok_and(|ssh| ssh.host == host && ssh.user == user && ssh.port == port);
+    Some(DraftDestination {
+        address,
+        label,
+        exact,
+    })
+}
+
+pub(super) fn switcher_detail(tab: &AppTab, title: &str) -> Option<String> {
+    let Page::Terminal(pane) = &tab.page else {
+        return draft_destination(tab).map(|draft| draft.to_string());
+    };
+    let folder = folder_preview(pane).filter(|path| path != title);
+    match (pane_destination(pane, title, false), folder) {
+        (Some(target), Some(path)) => Some(format!("{target} · {path}")),
+        (target, path) => target.or(path),
+    }
+}
+
+pub(super) fn append_connections(
+    tooltip: &mut String,
+    tabs: &Tabs<AppTab>,
+    header: &Tab<AppTab>,
+    title: &str,
+) {
+    use std::fmt::Write as _;
+    use w11term::pane_layout::Layout;
+    const LIMIT: usize = 4;
+    let Page::Terminal(focused) = &header.value.page else {
+        if let Some(detail) = switcher_detail(&header.value, title) {
+            let _ = write!(tooltip, "\n{detail}");
+        }
+        return;
+    };
+    let Some(layout @ Layout::Split { .. }) = tabs.group_layout(header.group_id()) else {
+        if let Some(detail) = pane_destination(focused, title, false) {
+            let _ = write!(tooltip, "\n{detail}");
+        }
+        append_folder(tooltip, focused);
+        return;
+    };
+    // The header holds this tab's last focused leaf, even in a background
+    // or zoomed tab. Keep it visible ahead of the remaining layout order.
+    let leaves = layout.leaves();
+    for id in std::iter::once(header.id)
+        .chain(leaves.iter().copied().filter(|&id| id != header.id))
+        .take(LIMIT)
+    {
+        if let Some(AppTab {
+            page: Page::Terminal(pane),
+            ..
+        }) = tabs.get(id)
+            && let Some(detail) = pane_destination(pane, title, true)
+        {
+            let prefix = if id == header.id {
+                "Focused pane"
+            } else {
+                "Pane"
+            };
+            let _ = write!(tooltip, "\n{prefix} {} · {detail}", pane.session.pane_id);
+            if id == header.id {
+                append_folder(tooltip, pane);
+            }
+        }
+    }
+    if leaves.len() > LIMIT {
+        let rest = leaves.len() - LIMIT;
+        let noun = if rest == 1 { "pane" } else { "panes" };
+        let _ = write!(tooltip, "\n+ {rest} more {noun}");
+    }
+}
+
 impl TerminalApp {
+    pub(super) fn control_rename_window(
+        &mut self,
+        name: Option<TabTitle>,
+    ) -> anyhow::Result<serde_json::Value> {
+        let changed = self.window_name != name;
+        if changed {
+            anyhow::ensure!(
+                self.title_editor
+                    .as_ref()
+                    .is_none_or(|edit| edit.target != Target::Window),
+                "Finish the open window name edit first"
+            );
+            self.rename_window(name);
+        }
+        Ok(serde_json::json!({
+            "window_id": self.registry.window_id(), "name": self.window_name, "changed": changed,
+        }))
+    }
+
     pub(super) fn control_rename_tab(
         &mut self,
         tab_id: TabId,
@@ -240,6 +454,11 @@ impl TerminalApp {
         let Some(tab) = self.tabs.get(entry) else {
             return Cow::Borrowed("Terminal");
         };
+        if let Page::NewProfile(draft) = &tab.page
+            && let Some(title) = new_profile_title(draft)
+        {
+            return Cow::Owned(title);
+        }
         display_label(
             self.tabs.title_for(entry),
             tab.pane_name(),
@@ -258,6 +477,10 @@ impl TerminalApp {
         )
     }
 
+    pub(super) fn rename_listed_pane(&mut self, group: TabId, leaf: TabId, pane: u64) {
+        self.show_title_editor(Target::ListedPane { pane, group, leaf });
+    }
+
     fn show_title_editor(&mut self, target: Target) {
         let blocked = |live: &LiveTab| {
             live.session.frames.load().prompt.is_some()
@@ -265,6 +488,7 @@ impl TerminalApp {
                 || live.files.entry_dialog_open()
         };
         if self.clipboard.is_open()
+            || self.close_review.is_some()
             || self.offline_copies.is_some()
             || matches!(self.tabs.active().map(|tab| &tab.page), Some(Page::Terminal(active)) if blocked(active))
         {
@@ -274,11 +498,7 @@ impl TerminalApp {
             self.present_title_editor(target, self.window_name.clone());
             return;
         }
-        let id = match target {
-            Target::Group(group) => switcher_leaf(&self.tabs.headers(), group),
-            _ => self.tabs.active_id(),
-        };
-        let Some(id) = id else {
+        let Some(id) = target.entry(&self.tabs) else {
             return;
         };
         let Some(AppTab {
@@ -289,14 +509,14 @@ impl TerminalApp {
             return;
         };
         let group = self.tabs.group_id(id).expect("pane has a tab");
-        if !target.matches_focus(live.session.pane_id, group)
-            || matches!(target, Target::Profile(origin) if self.saveable_ssh_origin() != Some(origin))
+        if !target.matches_terminal(live.session.pane_id, group)
+            || matches!(target, Target::Profile(profile) if self.saveable_profile_origin(profile.kind) != Some(profile.origin))
             || blocked(live)
         {
             return;
         }
         let title = match target {
-            Target::Pane { .. } => live.pane_name.as_ref(),
+            Target::Pane { .. } | Target::ListedPane { .. } => live.pane_name.as_ref(),
             Target::Group(_) => self.tabs.title_for(id),
             Target::Window | Target::Profile(_) => None,
         };
@@ -327,14 +547,9 @@ impl TerminalApp {
     pub(super) fn edit_tab_title(&mut self, action: Action, context: &ComponentContext<Self>) {
         match action {
             Action::ShowWindow => self.show_title_editor(Target::Window),
-            Action::Show => {
-                if let Some(group) = self.tabs.active_group_id() {
-                    self.show_title_editor(Target::Group(group));
-                }
-            }
             Action::ShowGroup(group) => self.show_title_editor(Target::Group(group)),
             Action::ShowPane(pane, group) => self.show_title_editor(Target::Pane { pane, group }),
-            Action::SaveProfile(origin) => self.show_title_editor(Target::Profile(origin)),
+            Action::SaveProfile(profile) => self.show_title_editor(Target::Profile(profile)),
             Action::Edit(serial, text) => {
                 if let Some(editor) = &mut self.title_editor
                     && editor.serial == serial
@@ -348,11 +563,14 @@ impl TerminalApp {
                 let Some(mut editor) = self.title_editor.take_if(|e| e.serial == serial) else {
                     return;
                 };
-                if let Target::Profile(origin) = editor.target {
+                if let Target::Profile(profile) = editor.target {
                     if result == ContentDialogResult::Primary {
-                        match self.save_live_ssh_profile(origin, editor.text.trim(), context) {
+                        match self.save_live_profile(profile, editor.text.trim(), context) {
                             Ok(()) => return,
-                            Err(error) if self.saveable_ssh_origin() == Some(origin) => {
+                            Err(error)
+                                if self.saveable_profile_origin(profile.kind)
+                                    == Some(profile.origin) =>
+                            {
                                 self.name_edit_serial = self.name_edit_serial.wrapping_add(1);
                                 editor.serial = self.name_edit_serial;
                                 editor.error = Some(format!("{error:#}"));
@@ -389,6 +607,238 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draft_titles_follow_the_name_or_valid_host_and_never_the_paste_preview() {
+        let mut draft = ProfileDraft::default();
+        assert_eq!(new_profile_title(&draft), None);
+        for text in [
+            "ssh -i C:\\private.key ops@host",
+            "ssh://user@host",
+            "ops@host:2222",
+            "bad\nhost",
+        ] {
+            draft.host = text.into();
+            assert_eq!(new_profile_title(&draft), None);
+        }
+        draft.host = "conclav.dev".into();
+        assert_eq!(new_profile_title(&draft).unwrap(), "New · conclav.dev");
+        draft.port = "2222".into();
+        assert_eq!(new_profile_title(&draft).unwrap(), "New · conclav.dev:2222");
+        draft.host = "[::1]".into();
+        assert_eq!(new_profile_title(&draft).unwrap(), "New · [::1]:2222");
+        draft.name = "  Build farm  ".into();
+        assert_eq!(new_profile_title(&draft).unwrap(), "New · Build farm");
+        draft.name = format!("First\n{}", "x".repeat(256));
+        let label = new_profile_title(&draft).unwrap();
+        assert!(!label.contains('\n'));
+        assert!(label.ends_with('…'));
+    }
+
+    fn fixture_pane(profile: &str, source: Source) -> AppTab {
+        // Attach fixture metadata to an inert demo session without launching
+        // a shell or connecting to any of the displayed addresses.
+        let mut tab =
+            live_tab(profile.into(), Source::Demo, false).with_profile(Some(profile.into()));
+        let Page::Terminal(pane) = &mut tab.page else {
+            unreachable!()
+        };
+        pane.source = source;
+        tab
+    }
+
+    fn ssh_fixture(host: &str) -> Source {
+        Source::Ssh(
+            serde_json::from_value(serde_json::json!({
+                "host":host, "user":"play", "port":6792,
+                "auth":"identity", "identity":"private-key-filename"
+            }))
+            .unwrap(),
+        )
+    }
+
+    fn with_report(mut tab: AppTab, report: &str) -> AppTab {
+        let Page::Terminal(pane) = &mut tab.page else {
+            unreachable!()
+        };
+        let mut snapshot = (*pane.session.frames.load()).clone();
+        snapshot.reported_directory = Some(report.into());
+        pane.session.frames = w11term::terminal::FrameStore::new(snapshot);
+        tab
+    }
+
+    #[test]
+    fn tab_hover_only_shows_a_bounded_folder_from_its_own_host() {
+        let hover = |report: &str| {
+            let mut tabs = Tabs::default();
+            tabs.insert(with_report(
+                fixture_pane("Game", ssh_fixture("conclav.dev")),
+                report,
+            ));
+            let mut label = String::from("Game");
+            append_connections(&mut label, &tabs, tabs.headers()[0], "Game");
+            label
+        };
+        let expected = "Game\nplay@conclav.dev:6792";
+        assert_eq!(hover("file://conclav.io/srv/private"), expected);
+        assert_eq!(hover("file:///wrong%0aFolder"), expected);
+        assert_eq!(
+            hover("file://conclav.dev/log%20files/%E2%80%AE"),
+            format!("{expected}\nFolder · /log files/\\u{{202e}}"),
+        );
+        let long = hover(&format!("file:///{}", "雪".repeat(400)));
+        assert!(long.ends_with('…'));
+        assert_eq!(
+            long.lines()
+                .last()
+                .unwrap()
+                .strip_prefix("Folder · ")
+                .unwrap()
+                .chars()
+                .count(),
+            240
+        );
+    }
+
+    #[test]
+    fn draft_hover_and_switcher_share_only_the_validated_address() {
+        let mut tabs = Tabs::default();
+        let id = tabs.insert(AppTab {
+            label: "New Profile".into(),
+            page: Page::NewProfile(Box::new(ProfileDraft {
+                name: "Build farm".into(),
+                host: "[2001:db8::1]".into(),
+                user: "ops".into(),
+                port: "2222".into(),
+                identity: "private-key-filename".into(),
+                remote_starting_directory: "/private".into(),
+                ..Default::default()
+            })),
+        });
+        let title = "New · Build farm";
+        let detail = "Draft · ops@[2001:db8::1]:2222";
+        let mut text = title.to_owned();
+        append_connections(&mut text, &tabs, tabs.headers()[0], title);
+        assert_eq!(text, format!("{title}\n{detail}"));
+        assert_eq!(
+            switcher_detail(tabs.get(id).unwrap(), title).as_deref(),
+            Some(detail)
+        );
+        assert!(draft_destination(tabs.get(id).unwrap()).unwrap().exact);
+        for user in ["o".repeat(330), "ops\u{202e}name".into()] {
+            tabs.get_mut(id).unwrap().page = Page::NewProfile(Box::new(ProfileDraft {
+                host: "host.test".into(),
+                user,
+                ..Default::default()
+            }));
+            assert!(!draft_destination(tabs.get(id).unwrap()).unwrap().exact);
+        }
+        for (field, value) in [
+            (Field::User, "ops:password"),
+            (Field::Host, "ssh -i key ops@server"),
+            (Field::Port, "65536"),
+        ] {
+            let mut draft = ProfileDraft {
+                host: "host.test".into(),
+                user: "ops".into(),
+                ..Default::default()
+            };
+            draft.edit(field, value.into());
+            tabs.get_mut(id).unwrap().page = Page::NewProfile(Box::new(draft));
+            assert!(draft_destination(tabs.get(id).unwrap()).is_none());
+        }
+    }
+
+    #[test]
+    fn tab_hover_keeps_the_real_destination_under_a_custom_title_and_progress() {
+        let mut tabs = Tabs::default();
+        tabs.insert(fixture_pane("Game", ssh_fixture("2001:db8::1")));
+        let mut text = "20% · Building\n2 unread alerts".to_owned();
+        append_connections(&mut text, &tabs, tabs.headers()[0], "Building");
+        assert_eq!(
+            text,
+            "20% · Building\n2 unread alerts\nGame · play@[2001:db8::1]:6792"
+        );
+        let mut text = String::from("Game");
+        append_connections(&mut text, &tabs, tabs.headers()[0], "Game");
+        assert_eq!(text, "Game\nplay@[2001:db8::1]:6792");
+    }
+
+    #[test]
+    fn tab_hover_follows_focus_in_a_background_zoomed_tab_without_exposing_shell_arguments() {
+        let mut tabs = Tabs::default();
+        let left = tabs.insert(with_report(
+            fixture_pane("Build", ssh_fixture("build.example")),
+            "file:///srv/build",
+        ));
+        let shell = Source::Local(LocalOptions {
+            executable: r"C:\Tools\pwsh.exe".into(),
+            args: vec!["-NoLogo".into(), "sensitive-argument".into()],
+            cwd: None,
+            powershell_integration: false,
+            scrollback_lines: Default::default(),
+            color_scheme: Default::default(),
+            font_size: None,
+            tab_color: Default::default(),
+        });
+        let right = tabs
+            .split(
+                left,
+                with_report(
+                    fixture_pane("PowerShell", shell),
+                    "file:///C:/Local%20files",
+                ),
+                Axis::Columns,
+            )
+            .unwrap();
+        let ssh_id = tabs.get(left).unwrap().pane_id().unwrap();
+        let local_id = tabs.get(right).unwrap().pane_id().unwrap();
+        let summary = |tabs: &Tabs<AppTab>| {
+            let mut text = String::from("Workspace");
+            append_connections(&mut text, tabs, tabs.headers()[0], "Workspace");
+            text
+        };
+        let ssh = format!("{ssh_id} · Build · play@build.example:6792");
+        let local = format!("{local_id} · PowerShell · pwsh.exe");
+        assert_eq!(
+            switcher_detail(tabs.get(right).unwrap(), "Workspace").as_deref(),
+            Some(r"PowerShell · pwsh.exe · C:\Local files")
+        );
+        assert_eq!(
+            switcher_detail(tabs.get(left).unwrap(), "Build").as_deref(),
+            Some("play@build.example:6792 · /srv/build")
+        );
+        assert_eq!(
+            summary(&tabs),
+            format!("Workspace\nFocused pane {local}\nFolder · C:\\Local files\nPane {ssh}")
+        );
+        tabs.select(left);
+        assert!(tabs.toggle_zoom());
+        tabs.insert(fixture_pane("Other", ssh_fixture("other.example")));
+        assert_eq!(
+            summary(&tabs),
+            format!("Workspace\nFocused pane {ssh}\nFolder · /srv/build\nPane {local}")
+        );
+    }
+
+    #[test]
+    fn tab_hover_bounds_a_large_layout_and_escapes_display_controls() {
+        let mut tabs = Tabs::default();
+        let mut last = tabs.insert(fixture_pane("First\nline", ssh_fixture("first.example")));
+        for host in ["second", "third", "fourth", "fifth", "last"] {
+            last = tabs
+                .split(last, fixture_pane(host, ssh_fixture(host)), Axis::Rows)
+                .unwrap();
+        }
+        let mut text = "Operations".to_string();
+        append_connections(&mut text, &tabs, tabs.headers()[0], "Operations");
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 6);
+        assert!(lines[1].ends_with("play@last:6792"));
+        assert!(lines[2].contains("First\\nline"));
+        assert!(lines[4].ends_with("play@third:6792"));
+        assert_eq!(lines[5], "+ 2 more panes");
+    }
 
     #[test]
     fn application_tab_title_obeys_opt_in_and_custom_name_precedence() {
@@ -452,13 +902,13 @@ mod tests {
     #[test]
     fn pane_editor_requires_the_same_session_and_group_and_validates_only_the_name() {
         let target = Target::Pane { pane: 11, group: 7 };
-        assert!(!target.matches_focus(12, 7), "focus moved to a sibling");
-        assert!(!target.matches_focus(11, 8), "the original pane moved");
+        assert!(!target.matches_terminal(12, 7), "focus moved to a sibling");
+        assert!(!target.matches_terminal(11, 8), "the original pane moved");
         assert!(
-            !target.matches_focus(22, 7),
+            !target.matches_terminal(22, 7),
             "a replacement reused a layout position"
         );
-        assert!(target.matches_focus(11, 7));
+        assert!(target.matches_terminal(11, 7));
         let mut editor = Editor {
             target,
             serial: 4,
@@ -474,6 +924,38 @@ mod tests {
         assert!(editor.title().is_err());
         editor.text = "z".repeat(129);
         assert!(editor.title().is_err());
+    }
+
+    #[test]
+    fn listed_pane_rename_keeps_focus_and_rejects_a_moved_or_replaced_session() {
+        let mut tabs = Tabs::default();
+        let shell = || live_tab("shell".into(), Source::Demo, false);
+        let group = tabs.insert(shell());
+        let leaf = tabs.split(group, shell(), Axis::Columns).unwrap();
+        let pane = tabs.get(leaf).unwrap().pane_id().unwrap();
+        let target = Target::ListedPane { pane, group, leaf };
+        tabs.select(group);
+        tabs.set_zoom(group, true);
+        let other = tabs.insert(shell());
+        let name = TabTitle::try_from("Database".to_owned()).unwrap();
+        target.apply(&mut tabs, Some(name.clone()));
+        assert_eq!(tabs.get(leaf).unwrap().pane_name(), Some(&name));
+        assert_eq!(tabs.active_id(), Some(other));
+        assert_eq!(tabs.group_focus(group), Some(group));
+        assert!(tabs.group_zoomed(group));
+        assert!(tabs.get(group).unwrap().pane_name().is_none());
+        assert!(tabs.get(other).unwrap().pane_name().is_none());
+        target.apply(&mut tabs, None);
+        assert!(tabs.get(leaf).unwrap().pane_name().is_none());
+        *tabs.get_mut(leaf).unwrap() = shell();
+        target.apply(&mut tabs, Some(name.clone()));
+        assert!(tabs.get(leaf).unwrap().pane_name().is_none());
+        let pane = tabs.get(leaf).unwrap().pane_id().unwrap();
+        let updated = Target::ListedPane { pane, group, leaf };
+        tabs.select(leaf);
+        assert!(tabs.move_active_to_new_tab());
+        updated.apply(&mut tabs, Some(name));
+        assert!(tabs.get(leaf).unwrap().pane_name().is_none());
     }
 
     #[test]

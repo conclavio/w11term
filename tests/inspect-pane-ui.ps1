@@ -7,6 +7,7 @@ $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
 $peer = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
+$dot = ' ' + [char]0xb7 + ' '
 $button = [System.Windows.Automation.ControlType]::Button
 $esc = [char]27
 $bell = [char]7
@@ -109,7 +110,8 @@ try {
     }
     $null = Wait-Until 'the connected inspector replaces progress with the verified state' {
         $m = Inspect
-        $m.ssh_connection.phase -ceq 'connected' -and !$m.ssh_progress -and (Find-Element 'SSH connection   Connected')
+        $m.ssh_connection.phase -ceq 'connected' -and !$m.ssh_progress -and !$m.ssh_interruption -and
+            (Find-Element 'SSH connection   Connected')
     }
     Set-NativeExpansion 'Verified SSH route' $true
     $null = Wait-Until 'the verified SSH key and destination match the control reply' {
@@ -148,12 +150,18 @@ try {
     if ((Inspect).running_command) { throw 'A shell without a command start reported a running command' }
     $folder = 'file://127.0.0.1/build%20work'
     Set-RemoteModes "$esc]7;$folder$bell"
+    $null = Wait-Until 'an idle shell exposes its latest directory report without starting a command' {
+        $m = Inspect
+        $m.reported_directory -ceq $folder -and !$m.running_command -and
+            (Find-Element "Reported directory   $folder")
+    }
     Report-CommandStart 'compile fixture'
     $running = Wait-Until 'native and CLI inspector show the started command and directory' {
         $r = (Inspect).running_command
         if ($r.id -gt 0 -and $r.start_token -gt 0 -and $r.command -ceq 'compile fixture' -and
             $r.reported_directory -ceq $folder -and $r.started_unix_ms -gt 0 -and $r.elapsed_ms -ge 0 -and
-            (Find-Element 'Running command   compile fixture') -and (Find-Element "Starting directory   $folder")) { $r }
+            (Find-Element 'Running command   compile fixture') -and (Find-Element "Starting directory   $folder") -and
+            !(Find-Element "Reported directory   $folder")) { $r }
     }
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
     $text = [System.Windows.Automation.PropertyCondition]::new(
@@ -164,11 +172,14 @@ try {
             ($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $text) |
                 Where-Object { $_.Current.Name -match '^Elapsed   [1-9][0-9]* s$' } | Select-Object -First 1)
     }
-    Set-RemoteModes "$esc]7;file://127.0.0.1/after$bell$esc[?1049h"
+    $later = 'file://127.0.0.1/after'
+    Set-RemoteModes "$esc]7;$later$bell$esc[?1049h"
     $null = Wait-Until 'alternate screen keeps the outer command and its starting directory' {
         $m = Inspect
         $m.alternate_screen -and $m.running_command.id -eq $running.id -and
-            $m.running_command.reported_directory -ceq $folder -and (Find-Element 'Running command   compile fixture')
+            $m.running_command.reported_directory -ceq $folder -and (Find-Element 'Running command   compile fixture') -and
+            $m.reported_directory -ceq $later -and (Find-Element "Reported directory   $later") -and
+            (Find-Element "Starting directory   $folder")
     }
     $alternate = Read-RunningOutput $running.start_token
     if ($alternate.state -cne 'alternate-screen' -or $alternate.PSObject.Properties['text']) {
@@ -179,6 +190,7 @@ try {
         $m = Inspect
         $list = Control @('list-commands','--pane',"$remote")
         !$m.running_command -and !(Find-Element 'Running command   compile fixture') -and
+            $m.reported_directory -ceq $later -and (Find-Element "Reported directory   $later") -and
             $list.commands[0].id -eq $running.id -and $list.commands[0].exit_code -eq 17 -and
             $list.commands[0].started_unix_ms -eq $running.started_unix_ms
     }
@@ -190,17 +202,19 @@ try {
     Wait-Focus $localPane
     $null = Control @('wait-for-text','--pane',"$localPane",'--timeout','20','PS ')
     $localInspect = Control @('inspect','--pane',"$localPane")
-    if ($localInspect.ssh -or $localInspect.ssh_transport -or $localInspect.ssh_progress -or $localInspect.ssh_connection) {
+    if ($localInspect.ssh -or $localInspect.ssh_transport -or $localInspect.ssh_progress -or $localInspect.ssh_connection -or $localInspect.ssh_interruption) {
         throw 'PowerShell reported SSH diagnostics'
     }
     Type-Line '$inspectPid = $PID; "local-inspect-" + "ready"'
     $null = Control @('wait-for-text','--pane',"$localPane",'--timeout','15','local-inspect-ready')
     $before = (Control @('get-text','--pane',"$remote")).text
     $foreground = [FixtureMessages]::GetForegroundWindow()
-    Set-RemoteModes "$esc[?1000;1002;1003;1016;2004;2048h$esc[>5u"
+    $hiddenFolder = 'file://nested.example/diagnostic'
+    Set-RemoteModes "$esc]7;$hiddenFolder$bell$esc[?1000;1002;1003;1016;2004;2048h$esc[>5u"
     $null = Wait-Until 'hidden SSH parser modes without character output' {
         $m = Inspect
         $m.pane -eq $remote -and $m.connection_generation -eq $initial.connection_generation -and
+            $m.reported_directory -ceq $hiddenFolder -and
             !$m.alternate_screen -and !$m.synchronized_output -and $m.bracketed_paste -and $m.in_band_resize -and
             $m.mouse.click -and $m.mouse.drag -and $m.mouse.motion -and $m.mouse.encoding -ceq 'sgr-pixels' -and
             $m.keyboard.encoding -ceq 'kitty' -and $m.keyboard.flags -eq 5
@@ -338,9 +352,10 @@ try {
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('INTERRUPTED FIXTURE')
     $buttons = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+    $runningCaption = "Pane ${remote}${dot}$($peer.user)@$($peer.host):$($peer.port)${dot}palette-ssh${dot}interrupted fixture"
     $null = Wait-Until 'the running SSH command appears by its reported name' {
         $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons) |
-            Where-Object { $_.Current.Name.StartsWith('interrupted fixture') -and $_.Current.Name.Contains('palette-ssh') } |
+            Where-Object { $_.Current.Name.StartsWith("${runningCaption}    ", [StringComparison]::Ordinal) } |
             Select-Object -First 1
     }
     Press-Key 0x79 # F10 reviews the current capture
@@ -450,8 +465,18 @@ try {
         (Find-Element 'Close terminal inspector' $button) -and
             !(Find-Element 'Verified SSH route') -and !(Find-Element 'Running command   interrupted fixture') -and
             !$m.ssh -and !$m.ssh_transport -and !$m.ssh_progress -and !$m.running_command -and
+            !$m.PSObject.Properties['reported_directory'] -and !(Find-Element "Reported directory   $hiddenFolder") -and
             $m.ssh_connection.phase -ceq 'failed' -and $m.ssh_connection.reason -and
+            $m.ssh_interruption.in_progress -and $m.ssh_interruption.count -eq 1 -and
+            $m.ssh_interruption.connection_generation -eq $initial.connection_generation -and
             (Find-Element 'SSH connection   Failed') -and (Find-Element $m.ssh_connection.reason)
+    }
+    $pattern = "Disconnects   1 $([char]0xb7) Offline for * s"
+    $first = Wait-Until 'inspector starts timing the SSH interruption' {
+        Get-NativeTextLabels | Where-Object { $_ -like $pattern } | Select-Object -First 1
+    }
+    $null = Wait-Until 'the offline clock advances without terminal output' {
+        Get-NativeTextLabels | Where-Object { $_ -like $pattern -and $_ -cne $first }
     }
     Assert-StaleOutput $remote $replacement.start_token
 } catch {

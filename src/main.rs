@@ -15,6 +15,7 @@ fn w11term_data_path() -> anyhow::Result<std::path::PathBuf> {
 }
 
 fn main() -> std::process::ExitCode {
+    startup::install_panic_log();
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {

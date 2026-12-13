@@ -208,6 +208,7 @@ impl Roster {
         }
         fields.extend(visible.on_page(page).iter().map(|(name, replicas)| {
             let service = (*name).to_owned();
+            let label = diagnostics::safe_text(name);
             let visit = visit.clone();
             let attention = if replicas.attention == 1 {
                 "needs"
@@ -222,7 +223,7 @@ impl Roster {
                 format!("compose-service:{name}"),
                 Button::new()
                     .style(ButtonStyle::Subtle)
-                    .automation_name(format!("Open Compose service {name}"))
+                    .automation_name(format!("Open Compose service {label}"))
                     .horizontal_alignment(HorizontalAlignment::Stretch)
                     .horizontal_content_alignment(HorizontalAlignment::Stretch)
                     .padding(Thickness::xy(5.0, 0.0))
@@ -233,7 +234,7 @@ impl Roster {
                             ProjectsAction::Services(Action::Select(service.clone())),
                         ))
                     }))
-                    .content(detail(name, &summary)),
+                    .content(detail(&label, &summary)),
             )
         }));
         fields

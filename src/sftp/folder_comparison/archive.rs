@@ -1,6 +1,9 @@
 use super::*;
-use crate::sftp::text_preview::{PreviewLimit, read_local_bytes};
-use std::{borrow::Cow, io::Write, time::SystemTime};
+use crate::sftp::{
+    deployment_settings::{DeploymentInput, open_referenced},
+    text_preview::{PreviewLimit, read_local_bytes, read_local_handle},
+};
+use std::{borrow::Cow, io::Write, path::PathBuf, time::SystemTime};
 
 const FORMAT: &str = "w11term-folder-reference";
 const VERSION: u32 = 1;
@@ -39,10 +42,27 @@ pub fn open_folder_reference(path: &Path) -> Result<FolderInventory> {
     parse_folder_reference(&read_local_bytes(path, &REFERENCE_LIMIT)?)
 }
 
-pub(crate) fn open_folder_reference_with_digest(path: &Path) -> Result<(FolderInventory, String)> {
+fn open_folder_reference_with_digest(path: &Path) -> Result<(FolderInventory, String)> {
     let bytes = read_local_bytes(path, &REFERENCE_LIMIT)?;
-    let inventory = parse_folder_reference(&bytes)?;
-    Ok((inventory, digest_hex(Sha256::new_with_prefix(&bytes))))
+    reference_with_digest(&bytes)
+}
+
+pub fn open_folder_reference_input(
+    input: &DeploymentInput<PathBuf>,
+) -> Result<(FolderInventory, String)> {
+    match input {
+        DeploymentInput::Selected(path) => open_folder_reference_with_digest(path),
+        DeploymentInput::Referenced(path) => {
+            let file = open_referenced(path)?;
+            let size = file.metadata()?.len();
+            reference_with_digest(&read_local_handle(file, size, &REFERENCE_LIMIT)?)
+        }
+    }
+}
+
+fn reference_with_digest(bytes: &[u8]) -> Result<(FolderInventory, String)> {
+    let inventory = parse_folder_reference(bytes)?;
+    Ok((inventory, digest_hex(Sha256::new_with_prefix(bytes))))
 }
 
 fn parse_folder_reference(bytes: &[u8]) -> Result<FolderInventory> {

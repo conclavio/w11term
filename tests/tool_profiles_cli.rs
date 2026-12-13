@@ -84,6 +84,18 @@ fn rolls_back_a_saved_tool_receipt_after_review_and_preserves_other_fields() {
     reject(&[receipt_name], "applied SSH tool rollout");
     let preview = reply(preview);
     args.extend(["--review", preview["review"].as_str().unwrap()]);
+
+    let key_file = root.join("rollout-receipt-key.dpapi");
+    let before = fs::read(&catalog).unwrap();
+    fs::write(&key_file, b"damaged key file").unwrap();
+    let failed = rollout(root, &args);
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    assert!(
+        String::from_utf8_lossy(&failed.stderr).contains("Unrecognized local rollout receipt key")
+    );
+    assert_eq!(fs::read(&catalog).unwrap(), before);
+    fs::remove_file(key_file).unwrap();
+
     let applied = rollout(root, &args);
     assert!(applied.status.success(), "{applied:?}");
     let mut formatted = b"\xef\xbb\xbf".to_vec();
@@ -91,17 +103,18 @@ fn rolls_back_a_saved_tool_receipt_after_review_and_preserves_other_fields() {
     let rolled_out = fs::read_to_string(&catalog).unwrap();
 
     let mut altered_receipt: Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert!(altered_receipt["result"]["receipt_authentication"].is_string());
     let entry = altered_receipt["result"]["profiles"][0].clone();
     altered_receipt["result"]["profiles"]
         .as_array_mut()
         .unwrap()
         .push(entry);
     fs::write(&receipt, altered_receipt.to_string()).unwrap();
-    reject(&[receipt_name], "appears more than once");
+    reject(&[receipt_name], "Rollout receipt authentication failed.");
     let mut altered_receipt: Value = serde_json::from_slice(&applied.stdout).unwrap();
     altered_receipt["result"]["profiles"][0]["next_pin"] = Value::Null;
     fs::write(&receipt, altered_receipt.to_string()).unwrap();
-    reject(&[receipt_name], "pin policy or candidate pin");
+    reject(&[receipt_name], "Rollout receipt authentication failed.");
     fs::write(&receipt, formatted).unwrap();
 
     let review = reply(undo(&[receipt_name]));

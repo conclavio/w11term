@@ -15,6 +15,12 @@ pub enum Action {
     FocusUp,
     FocusDown,
     FocusPreviousPane,
+    FocusNextUnread,
+    FocusPreviousUnread,
+    FocusNextWaiting,
+    FocusPreviousWaiting,
+    MarkSourceRead,
+    ShowPaneAlerts,
     ResizeLeft,
     ResizeRight,
     ResizeUp,
@@ -28,6 +34,9 @@ pub enum Action {
     SplitRightInCurrentDirectory,
     SplitBelowInCurrentDirectory,
     NewTabInCurrentDirectory,
+    NewTabOnSshConnection,
+    SplitRightOnSshConnection,
+    SplitBelowOnSshConnection,
     CopyCurrentDirectory,
     ZoomPane,
     RotateSplit,
@@ -38,13 +47,50 @@ pub enum Action {
     MovePaneToExistingTab,
     CommandPalette,
     FocusMode,
+    DropDown,
+    DropDownAutoHide,
+    ToggleTabSidebar,
+    ExpandSidebarTabs,
+    CollapseSidebarTabs,
+    NarrowTabSidebar,
+    WidenTabSidebar,
+    FitTabSidebar,
+    ResetTabSidebarWidth,
     AlwaysOnTop,
     PanePicker,
+    FindPaneActivity,
+    FindWaitingPanes,
+    FindUnreadPanes,
+    FindSshConnections,
+    FindOfflineSsh,
+    FindSshPrompts,
+    RenameTab,
+    RenamePane,
+    RenameWindow,
     FindTab,
     FindWindow,
     FindWorkspace,
+    FindUnsavedDrafts,
+    FindAlert,
+    FindRecentAddress,
+    FindMatchingProfiles,
+    FindProfile,
+    QuickConnect,
+    NewProfile,
+    TestConnection,
+    OpenProfileInNewWindow,
+    FindProfileSplitRight,
+    FindProfileSplitBelow,
     FindClosedTab,
+    FindClosedPane,
     FindCommandHistory,
+    ToggleBookmark,
+    PreviousBookmark,
+    NextBookmark,
+    PreviousFailedCommand,
+    NextFailedCommand,
+    FindBookmark,
+    FindWindowBookmarks,
     Find,
     FindNext,
     FindPrevious,
@@ -57,6 +103,7 @@ pub enum Action {
     PreviousTab,
     MoveTabLeft,
     MoveTabRight,
+    MoveTabToPosition,
     NewTab,
     DuplicateTabLayout,
     DuplicateTabLayoutInNewWindow,
@@ -106,6 +153,48 @@ pub const BINDINGS: &[Binding] = &[
         FocusPreviousPane,
         "focus_previous_pane",
         "Focus previous pane",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FocusNextUnread,
+        "focus_next_unread",
+        "Focus next unread source",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FocusPreviousUnread,
+        "focus_previous_unread",
+        "Focus previous unread source",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FocusNextWaiting,
+        "focus_next_waiting",
+        "Focus next waiting pane",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FocusPreviousWaiting,
+        "focus_previous_waiting",
+        "Focus previous waiting pane",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        MarkSourceRead,
+        "mark_source_read",
+        "Mark current source read",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        ShowPaneAlerts,
+        "show_pane_alerts",
+        "Show pane alerts",
         0,
         Mods::NONE,
     ),
@@ -159,6 +248,27 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        NewTabOnSshConnection,
+        "new_tab_on_ssh_connection",
+        "New tab on this SSH connection",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        SplitRightOnSshConnection,
+        "split_right_on_ssh_connection",
+        "Split right on this SSH connection",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        SplitBelowOnSshConnection,
+        "split_below_on_ssh_connection",
+        "Split below on this SSH connection",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         CopyCurrentDirectory,
         "copy_current_directory",
         "Copy current directory",
@@ -198,14 +308,193 @@ pub const BINDINGS: &[Binding] = &[
         CTRL_SHIFT,
     ),
     Binding::new(FocusMode, "focus_mode", "Toggle focus mode", 0, Mods::NONE),
+    Binding::new(
+        DropDownAutoHide,
+        "drop_down_auto_hide",
+        "Toggle drop-down auto-hide",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        DropDown,
+        "drop_down",
+        "Toggle drop-down mode",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        ToggleTabSidebar,
+        "toggle_tab_sidebar",
+        "Toggle tab sidebar",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        ExpandSidebarTabs,
+        "expand_sidebar_tabs",
+        "Expand all split tabs",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        CollapseSidebarTabs,
+        "collapse_sidebar_tabs",
+        "Collapse all split tabs",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        NarrowTabSidebar,
+        "narrow_tab_sidebar",
+        "Narrow tab sidebar",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        WidenTabSidebar,
+        "widen_tab_sidebar",
+        "Widen tab sidebar",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FitTabSidebar,
+        "fit_tab_sidebar",
+        "Fit tab sidebar to titles",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        ResetTabSidebarWidth,
+        "reset_tab_sidebar_width",
+        "Reset tab sidebar width",
+        0,
+        Mods::NONE,
+    ),
     Binding::new(AlwaysOnTop, "always_on_top", "Always on top", 0, Mods::NONE),
     Binding::new(PanePicker, "pane_picker", "Find pane", 0x50, CTRL_SHIFT),
+    Binding::new(
+        FindPaneActivity,
+        "find_pane_activity",
+        "Show pane activity",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FindWaitingPanes,
+        "find_waiting_panes",
+        "Find panes waiting for input",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FindUnreadPanes,
+        "find_unread_panes",
+        "Find panes with unread alerts",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FindSshConnections,
+        "find_ssh_connections",
+        "Show SSH connections",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FindOfflineSsh,
+        "find_offline_ssh",
+        "Find offline SSH panes",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FindSshPrompts,
+        "find_ssh_prompts",
+        "Find SSH prompts",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(RenameTab, "rename_tab", "Rename tab…", 0, Mods::NONE),
+    Binding::new(
+        RenamePane,
+        "rename_pane",
+        "Rename focused pane…",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        RenameWindow,
+        "rename_window",
+        "Rename window…",
+        0,
+        Mods::NONE,
+    ),
     Binding::new(FindTab, "find_tab", "Find tab", 0, Mods::NONE),
     Binding::new(FindWindow, "find_window", "Find window", 0, Mods::NONE),
     Binding::new(
         FindWorkspace,
         "find_workspace",
         "Find workspace…",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FindUnsavedDrafts,
+        "find_unsaved_drafts",
+        "Find unsaved drafts…",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(FindAlert, "find_alert", "Find alert", 0, Mods::NONE),
+    Binding::new(
+        FindRecentAddress,
+        "find_recent_ssh_address",
+        "Find recent SSH address…",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FindMatchingProfiles,
+        "find_matching_ssh_profiles",
+        "Find profiles for this SSH address…",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(FindProfile, "find_profile", "Find profile…", 0, Mods::NONE),
+    Binding::new(
+        QuickConnect,
+        "quick_connect",
+        "Quick connect…",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(NewProfile, "new_profile", "New Profile…", 0, Mods::NONE),
+    Binding::new(
+        TestConnection,
+        "test_connection",
+        "Test connection",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        OpenProfileInNewWindow,
+        "open_profile_in_new_window",
+        "Open profile in new window…",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FindProfileSplitRight,
+        "find_profile_split_right",
+        "Find profile to split right…",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FindProfileSplitBelow,
+        "find_profile_split_below",
+        "Find profile to split below…",
         0,
         Mods::NONE,
     ),
@@ -217,9 +506,65 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        FindClosedPane,
+        "find_closed_pane",
+        "Recently closed panes…",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         FindCommandHistory,
         "find_command_history",
         "Find command history",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        ToggleBookmark,
+        "toggle_scrollback_bookmark",
+        "Toggle scrollback bookmark",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        PreviousBookmark,
+        "previous_bookmark",
+        "Previous bookmark",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        NextBookmark,
+        "next_bookmark",
+        "Next bookmark",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        PreviousFailedCommand,
+        "previous_failed_command",
+        "Previous failed command",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        NextFailedCommand,
+        "next_failed_command",
+        "Next failed command",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FindBookmark,
+        "find_scrollback_bookmark",
+        "Find scrollback bookmark",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        FindWindowBookmarks,
+        "find_window_bookmarks",
+        "Find bookmarks across panes",
         0,
         Mods::NONE,
     ),
@@ -277,6 +622,13 @@ pub const BINDINGS: &[Binding] = &[
         CTRL_SHIFT,
     ),
     Binding::new(MoveTabLeft, "move_tab_left", "Move tab left", 0, Mods::NONE),
+    Binding::new(
+        MoveTabToPosition,
+        "move_tab_to_position",
+        "Move tab to position…",
+        0,
+        Mods::NONE,
+    ),
     Binding::new(
         MoveTabRight,
         "move_tab_right",
@@ -349,10 +701,18 @@ impl Action {
                 | SwapPaneDown
                 | SplitRight
                 | SplitBelow
+                | FindProfileSplitRight
+                | FindProfileSplitBelow
                 | SplitRightInCurrentDirectory
                 | SplitBelowInCurrentDirectory
                 | NewTabInCurrentDirectory
+                | NewTabOnSshConnection
+                | SplitRightOnSshConnection
+                | SplitBelowOnSshConnection
                 | CopyCurrentDirectory
+                | RenameTab
+                | ShowPaneAlerts
+                | RenamePane
                 | ZoomPane
                 | RotateSplit
                 | BalancePanes
@@ -369,6 +729,12 @@ impl Action {
                 | CopyMode
                 | SelectAll
                 | ClearScrollback
+                | ToggleBookmark
+                | PreviousBookmark
+                | NextBookmark
+                | PreviousFailedCommand
+                | NextFailedCommand
+                | FindBookmark
         )
     }
 }
@@ -490,6 +856,22 @@ impl FromStr for Chord {
     }
 }
 impl Chord {
+    /// Apply the same stricter rules to global shortcuts from Settings and launch arguments.
+    pub fn validate_summon(self) -> Result<Self> {
+        ensure!(
+            self.key != 0x7b,
+            "Windows reserves F12 for the debugger. Choose another key."
+        );
+        let modifiers = self.mods & (Mods::CTRL | Mods::ALT | Mods::SHIFT);
+        ensure!(
+            modifiers.bits().count_ones() >= 2
+                || (modifiers.intersects(Mods::CTRL | Mods::ALT)
+                    && (0x70..=0x87).contains(&self.key)),
+            "Use two modifiers or a function key with Ctrl or Alt, such as Ctrl+Alt+F8."
+        );
+        Ok(self)
+    }
+
     // These commands are handled outside the workspace action map.
     fn reserved(self) -> bool {
         let Self { key, mods } = self;
@@ -575,13 +957,20 @@ impl KeyMap {
     }
 
     pub fn resolve(&self, key: u32, mods: Mods, terminal: bool, right_alt: bool) -> Option<Action> {
+        self.lookup(key, mods, right_alt)
+            .filter(|action| *action != TestConnection && (terminal || !action.requires_terminal()))
+    }
+
+    pub fn resolve_in_profile(&self, key: u32, mods: Mods, right_alt: bool) -> Option<Action> {
+        self.lookup(key, mods, right_alt)
+            .filter(|action| !action.requires_terminal())
+    }
+
+    fn lookup(&self, key: u32, mods: Mods, right_alt: bool) -> Option<Action> {
         if right_alt {
             return None;
         }
-        self.0
-            .get(&Chord { key, mods })
-            .copied()
-            .filter(|action| terminal || !action.requires_terminal())
+        self.0.get(&Chord { key, mods }).copied()
     }
 }
 
@@ -592,7 +981,19 @@ mod tests {
     #[test]
     fn window_presentation_actions_have_optional_window_shortcuts() {
         let mut shortcuts = Shortcuts::default();
-        for (action, chord, key) in [(AlwaysOnTop, "F13", 0x7c), (FocusMode, "F14", 0x7d)] {
+        for (action, chord, key) in [
+            (AlwaysOnTop, "F13", 0x7c),
+            (FocusMode, "F14", 0x7d),
+            (DropDown, "F22", 0x85),
+            (DropDownAutoHide, "F23", 0x86),
+            (ToggleTabSidebar, "F15", 0x7e),
+            (ExpandSidebarTabs, "F20", 0x83),
+            (CollapseSidebarTabs, "F21", 0x84),
+            (NarrowTabSidebar, "F16", 0x7f),
+            (WidenTabSidebar, "F17", 0x80),
+            (FitTabSidebar, "F19", 0x82),
+            (ResetTabSidebarWidth, "F18", 0x81),
+        ] {
             assert!(shortcuts.get(action.binding()).is_none());
             shortcuts.set(action, Some(chord.parse().unwrap())).unwrap();
             let keymap = shortcuts.keymap().unwrap();
@@ -643,6 +1044,38 @@ mod tests {
         assert_eq!(map.resolve(0x41, CTRL_SHIFT, true, false), None);
         assert_eq!(map.resolve(0x79, Mods::NONE, true, false), Some(SelectAll));
         assert_eq!(map.resolve(0x79, Mods::NONE, false, false), None);
+    }
+
+    #[test]
+    fn marks_and_failed_command_shortcuts_are_opt_in_and_scoped_to_their_view() {
+        for action in [
+            ToggleBookmark,
+            PreviousBookmark,
+            NextBookmark,
+            PreviousFailedCommand,
+            NextFailedCommand,
+            FindBookmark,
+            FindWindowBookmarks,
+        ] {
+            let mut keys = Shortcuts::default();
+            assert_eq!(keys.get(action.binding()), None);
+            let chord: Chord = "F2".parse().unwrap();
+            keys.set(action, Some(chord)).unwrap();
+            let map = keys.keymap().unwrap();
+            assert_eq!(
+                map.resolve(chord.key, chord.mods, true, false),
+                Some(action)
+            );
+            let outside_terminal = (action == FindWindowBookmarks).then_some(action);
+            assert_eq!(
+                map.resolve(chord.key, chord.mods, false, false),
+                outside_terminal
+            );
+            assert_eq!(
+                map.resolve_in_find(chord.key, chord.mods, false),
+                outside_terminal
+            );
+        }
     }
 
     #[test]
@@ -701,12 +1134,83 @@ mod tests {
     }
 
     #[test]
-    fn previous_pane_and_reopen_closed_tab_can_return_from_a_utility_tab() {
+    fn profile_shortcuts_are_opt_in_and_only_splits_require_a_terminal() {
+        let json = r#"{"find_profile":"F13","find_profile_split_below":"F16","find_profile_split_right":"F15","new_profile":"F18","open_profile_in_new_window":"F14","quick_connect":"F17"}"#;
+        let shortcuts: Shortcuts = serde_json::from_str(json).unwrap();
+        let map = shortcuts.keymap().unwrap();
+        for (action, key, global) in [
+            (FindProfile, 0x7c, true),
+            (OpenProfileInNewWindow, 0x7d, true),
+            (FindProfileSplitRight, 0x7e, false),
+            (FindProfileSplitBelow, 0x7f, false),
+            (QuickConnect, 0x80, true),
+            (NewProfile, 0x81, true),
+        ] {
+            assert_eq!(Shortcuts::default().get(action.binding()), None);
+            assert_eq!(map.resolve(key, Mods::NONE, true, false), Some(action));
+            assert_eq!(
+                map.resolve(key, Mods::NONE, false, false),
+                global.then_some(action)
+            );
+        }
+        assert_eq!(serde_json::to_string(&shortcuts).unwrap(), json);
+    }
+
+    #[test]
+    fn testing_a_connection_only_claims_its_key_in_an_ssh_profile_form() {
+        let mut shortcuts = Shortcuts::default();
+        assert_eq!(shortcuts.get(TestConnection.binding()), None);
+        shortcuts
+            .set(TestConnection, Some("F13".parse().unwrap()))
+            .unwrap();
+        let saved = serde_json::to_string(&shortcuts).unwrap();
+        assert_eq!(saved, r#"{"test_connection":"F13"}"#);
+        let keys = serde_json::from_str::<Shortcuts>(&saved)
+            .unwrap()
+            .keymap()
+            .unwrap();
+        assert_eq!(
+            keys.resolve_in_profile(0x7c, Mods::NONE, false),
+            Some(TestConnection)
+        );
+        assert_eq!(keys.resolve_in_profile(0x7c, Mods::NONE, true), None);
+        assert_eq!(
+            keys.resolve_in_profile(0x09, Mods::CTRL, false),
+            Some(NextTab)
+        );
+        assert_eq!(keys.resolve_in_profile(0x41, CTRL_SHIFT, false), None);
+        assert_eq!(keys.resolve_in_find(0x7c, Mods::NONE, false), None);
+        for terminal in [false, true] {
+            assert_eq!(keys.resolve(0x7c, Mods::NONE, terminal, false), None);
+        }
+    }
+
+    #[test]
+    fn navigation_shortcuts_can_return_from_a_utility_tab() {
         let chord: Chord = "F8".parse().unwrap();
         for (action, expected) in [
             (FocusPreviousPane, r#"{"focus_previous_pane":"F8"}"#),
+            (FocusNextUnread, r#"{"focus_next_unread":"F8"}"#),
+            (FocusPreviousUnread, r#"{"focus_previous_unread":"F8"}"#),
+            (FocusNextWaiting, r#"{"focus_next_waiting":"F8"}"#),
+            (FocusPreviousWaiting, r#"{"focus_previous_waiting":"F8"}"#),
+            (MarkSourceRead, r#"{"mark_source_read":"F8"}"#),
             (ReopenClosedTab, r#"{"reopen_closed_tab":"F8"}"#),
             (FindClosedTab, r#"{"find_closed_tab":"F8"}"#),
+            (FindUnsavedDrafts, r#"{"find_unsaved_drafts":"F8"}"#),
+            (FindAlert, r#"{"find_alert":"F8"}"#),
+            (FindPaneActivity, r#"{"find_pane_activity":"F8"}"#),
+            (FindWaitingPanes, r#"{"find_waiting_panes":"F8"}"#),
+            (FindUnreadPanes, r#"{"find_unread_panes":"F8"}"#),
+            (FindSshConnections, r#"{"find_ssh_connections":"F8"}"#),
+            (FindOfflineSsh, r#"{"find_offline_ssh":"F8"}"#),
+            (FindSshPrompts, r#"{"find_ssh_prompts":"F8"}"#),
+            (FindRecentAddress, r#"{"find_recent_ssh_address":"F8"}"#),
+            (
+                FindMatchingProfiles,
+                r#"{"find_matching_ssh_profiles":"F8"}"#,
+            ),
+            (FindClosedPane, r#"{"find_closed_pane":"F8"}"#),
             (ReopenClosedPane, r#"{"reopen_closed_pane":"F8"}"#),
         ] {
             let mut shortcuts = Shortcuts::default();
@@ -746,7 +1250,7 @@ mod tests {
     }
 
     #[test]
-    fn pane_arrangement_and_directory_splits_are_individually_remappable_and_require_a_terminal() {
+    fn pane_and_ssh_launch_actions_are_individually_remappable_and_require_a_terminal() {
         let actions = [
             SwapPaneLeft,
             SwapPaneRight,
@@ -754,9 +1258,13 @@ mod tests {
             SwapPaneDown,
             RotateSplit,
             BalancePanes,
+            ShowPaneAlerts,
             SplitRightInCurrentDirectory,
             SplitBelowInCurrentDirectory,
             NewTabInCurrentDirectory,
+            NewTabOnSshConnection,
+            SplitRightOnSshConnection,
+            SplitBelowOnSshConnection,
         ];
         let mut shortcuts = Shortcuts::default();
         let chord: Chord = "F8".parse().unwrap();
@@ -774,6 +1282,33 @@ mod tests {
             assert_eq!(map.resolve(chord.key, chord.mods, false, false), None);
             assert_eq!(map.resolve(chord.key, chord.mods, true, true), None);
             shortcuts.restore(action).unwrap();
+        }
+    }
+
+    #[test]
+    fn rename_shortcuts_are_opt_in_and_respect_the_keyboard_target() {
+        let mut shortcuts = Shortcuts::default();
+        for (action, key) in [
+            (RenameTab, "F13"),
+            (RenamePane, "F14"),
+            (RenameWindow, "F15"),
+        ] {
+            assert!(shortcuts.get(action.binding()).is_none());
+            let chord: Chord = key.parse().unwrap();
+            shortcuts.set(action, Some(chord)).unwrap();
+            let saved = serde_json::to_string(&shortcuts).unwrap();
+            let map = serde_json::from_str::<Shortcuts>(&saved)
+                .unwrap()
+                .keymap()
+                .unwrap();
+            assert_eq!(
+                map.resolve(chord.key, chord.mods, true, false),
+                Some(action)
+            );
+            let global = (action == RenameWindow).then_some(action);
+            assert_eq!(map.resolve(chord.key, chord.mods, false, false), global);
+            assert_eq!(map.resolve_in_find(chord.key, chord.mods, false), global);
+            assert_eq!(map.resolve(chord.key, chord.mods, true, true), None);
         }
     }
 

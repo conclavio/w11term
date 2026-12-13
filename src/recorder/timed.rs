@@ -1,4 +1,4 @@
-use super::MAX_BYTES;
+use super::{MAX_BYTES, require_local_recording};
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
@@ -215,6 +215,13 @@ impl Timeline {
         )?)
     }
 
+    fn open_local(path: &Path) -> Result<Self> {
+        Self::from_file(require_local_recording(
+            &path.with_extension("vt.jsonl"),
+            MAX_INDEX_BYTES,
+        )?)
+    }
+
     fn from_file(file: File) -> Result<Self> {
         let mut this = Self {
             reader: BufReader::new(file),
@@ -321,10 +328,24 @@ impl TimedReplay {
         Ok(Timeline::open(path)?.initial)
     }
 
+    pub(super) fn check_local_index(path: &Path) -> Result<()> {
+        Timeline::open_local(path)?;
+        Ok(())
+    }
+
     /// Validate the complete pair before any recorded bytes reach the terminal.
     pub(crate) fn open(path: &Path) -> Result<Self> {
-        let mut raw = open_read(path, MAX_BYTES)?;
-        let mut timeline = Timeline::open(path)?;
+        Self::from_recording(open_read(path, MAX_BYTES)?, Timeline::open(path)?)
+    }
+
+    pub(crate) fn open_local(path: &Path) -> Result<Self> {
+        Self::from_recording(
+            require_local_recording(path, MAX_BYTES)?,
+            Timeline::open_local(path)?,
+        )
+    }
+
+    fn from_recording(mut raw: File, mut timeline: Timeline) -> Result<Self> {
         let (digest, duration) = loop {
             if let Entry::End { at_us, sha256, .. } = timeline.next()? {
                 break (sha256, Duration::from_micros(at_us));

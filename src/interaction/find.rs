@@ -95,6 +95,10 @@ impl FindSelection {
                 if cell.cell_index() + cell.width() <= span.start {
                     continue;
                 }
+                // Do not seed Find with hidden content or a partial selection.
+                if cell.attrs().invisible() {
+                    return None;
+                }
                 let text = cell.str();
                 if text.len() > MAX_QUERY_BYTES - query.len() || text.contains(['\r', '\n']) {
                     return None;
@@ -145,6 +149,18 @@ mod tests {
         });
         selected.active = true;
         selected
+    }
+
+    #[test]
+    fn find_selection_rejects_a_concealed_cell_only_when_it_is_in_the_selection() {
+        let term = terminal(24, "abc\x1b[8mhidden\x1b[28mxyz");
+        let view = frame(&term, 0);
+        for (end, expected) in [(2, Some("abc")), (3, None), (11, None)] {
+            let mut selected = selection(&view, (0, 0), (0, end));
+            selected.observe(&view);
+            let target = selected.find_target(&view).unwrap();
+            assert_eq!(target.read(&term, 0).as_deref(), expected);
+        }
     }
 
     #[test]

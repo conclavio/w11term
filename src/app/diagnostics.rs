@@ -461,7 +461,13 @@ fn artifact_filename(artifact: &Artifact) -> String {
         }
         return format!("{} + {}", display_filename(before), display_filename(after));
     }
-    display_filename(&artifact.paths[0])
+    let path = &artifact.paths[0];
+    if artifact.kind == Kind::TriageBatch
+        && let Some(folder) = path.parent().filter(|folder| folder.file_name().is_some())
+    {
+        return format!("{} · {}", display_filename(folder), display_filename(path));
+    }
+    display_filename(path)
 }
 
 fn display_filename(path: &Path) -> String {
@@ -476,6 +482,8 @@ fn display_filename(path: &Path) -> String {
 fn artifact_kind(artifact: &Artifact) -> &'static str {
     match artifact.kind {
         Kind::TriageReport => "Linux triage report",
+        Kind::FileComparison => "File or pane comparison",
+        Kind::TriageBatch => "Linux triage batch",
         Kind::TriageComparisonBundle => "Linux triage comparison",
         Kind::DeploymentEvidence => "Deployment evidence",
         Kind::DeploymentComparisonBundle => "Deployment comparison bundle",
@@ -484,6 +492,7 @@ fn artifact_kind(artifact: &Artifact) -> &'static str {
         Kind::DockerUsageSnapshot => "Docker usage snapshot",
         Kind::DockerUsageArchive => "Docker usage comparison archive",
         Kind::DockerUsageRecording => "Docker usage recording",
+        Kind::DockerUsageRecordingArchive => "Docker recording comparison archive",
         Kind::GroupHealthReport => "SSH group Health report",
         Kind::GroupHealthRolloutSetup => "SSH group Health rollout setup",
         Kind::GroupHealthCheck => "SSH group Health check report",
@@ -552,38 +561,47 @@ pub(super) fn header_with_action(
     back: Option<(&str, Callback<()>)>,
     ctx: &ViewContext<TerminalApp>,
 ) -> View {
-    let close = Button::new().automation_name(close_name).on_click(close);
-    let actions = if let Some(action) = action {
-        StackPanel::new()
-            .grid_column(2)
-            .orientation(Orientation::Horizontal)
-            .spacing(4.0)
-            .children((action, close.content("Close")))
-    } else {
-        close.grid_column(2).content("Close")
-    };
     let (back_name, back) = back.unwrap_or_else(|| {
         (
             "Return to diagnostics overview",
             ctx.callback(|_| Message::Diagnostics(Action::Open)),
         )
     });
-    Grid::new()
-        .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
-        .column_spacing(8.0)
+    // A long comparison toolbar can consume both Auto columns and leave
+    // the wrapping title with zero width. Its height then starves the report.
+    let nav = |name: &str, glyph: &str, callback: Callback<()>| {
+        title_tools::button(name)
+            .width(32.0)
+            .height(32.0)
+            .on_click(callback)
+            .content(
+                FontIcon::new()
+                    .glyph(glyph)
+                    .tooltip_with(title_tools::below(name)),
+            )
+    };
+    let heading = Grid::new()
+        .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+        .column_spacing(4.0)
         .children((
-            Button::new()
-                .automation_name(back_name)
-                .on_click(back)
-                .content("Back"),
+            nav(back_name, "\u{e72b}", back),
             TextBlock::new()
                 .grid_column(1)
                 .vertical_alignment(VerticalAlignment::Center)
                 .text(title)
                 .font_size(18.0)
-                .text_wrapping(TextWrapping::Wrap),
-            actions,
-        ))
+                .text_wrapping(TextWrapping::Wrap)
+                .max_lines(2)
+                .text_trimming(TextTrimming::CharacterEllipsis)
+                .tooltip_with(title_tools::below(title)),
+            Border::new()
+                .grid_column(2)
+                .content(nav(close_name, "\u{e8bb}", close)),
+        ));
+    match action {
+        Some(action) => StackPanel::new().spacing(4.0).children((heading, action)),
+        None => heading,
+    }
 }
 
 impl TerminalApp {
@@ -598,6 +616,10 @@ impl TerminalApp {
         }
         let kind = launch.kind();
         let comparison = launch.is_comparison();
+        let archive_side = match &launch {
+            DiagnosticLaunch::ArchivedHealthLog { side, .. } => Some(*side),
+            _ => None,
+        };
         let busy = self
             .diagnostic_control
             .0
@@ -615,11 +637,14 @@ impl TerminalApp {
             let _ = reply.send(Err("The diagnostic viewer did not start loading".into()));
             return;
         };
-        let receipt = serde_json::json!({
+        let mut receipt = serde_json::json!({
             "window_id": self.registry.window_id(),
             "kind": kind,
             "comparison": comparison,
         });
+        if let Some(side) = archive_side {
+            receipt["side"] = serde_json::json!(side);
+        }
         self.diagnostic_control.0 = Some(PendingOpen {
             ticket,
             receipt,
@@ -637,6 +662,11 @@ impl TerminalApp {
             DiagnosticLaunch::HealthLogAt { path, location } => {
                 self.open_saved_health_log(path, Some(location), ctx)
             }
+            DiagnosticLaunch::ArchivedHealthLog {
+                path,
+                side,
+                location,
+            } => self.open_archived_health_log(path, side, location, ctx),
             DiagnosticLaunch::Compare { before, after } => {
                 self.compare_saved_diagnostics(&before, &after, ctx)
             }
@@ -686,8 +716,14 @@ impl TerminalApp {
 
     fn diagnostic_ticket(&self, kind: Kind) -> Option<Arc<()>> {
         match kind {
+            Kind::FileComparison => self
+                .saved_file_comparison
+                .as_ref()
+                .map(|panel| panel.ticket()),
             Kind::CpuProfile => self.flame_graph.pending.clone(),
-            Kind::TriageReport | Kind::TriageComparisonBundle => self.triage.pending.clone(),
+            Kind::TriageReport | Kind::TriageBatch | Kind::TriageComparisonBundle => {
+                self.triage.pending.clone()
+            }
             Kind::DeploymentEvidence | Kind::DeploymentComparisonBundle => {
                 self.saved_deployment_open_ticket()
             }
@@ -696,6 +732,7 @@ impl TerminalApp {
             | Kind::DockerUsageSnapshot
             | Kind::DockerUsageArchive
             | Kind::DockerUsageRecording
+            | Kind::DockerUsageRecordingArchive
             | Kind::GroupHealthReport
             | Kind::GroupHealthRolloutSetup
             | Kind::GroupHealthCheck
@@ -838,6 +875,15 @@ impl TerminalApp {
         );
     }
 
+    pub(super) fn remember_diagnostic_capture(
+        &mut self,
+        kind: Kind,
+        path: std::path::PathBuf,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.edit_diagnostics_recent(Edit::RememberCapture(kind, path), ctx);
+    }
+
     pub(super) fn remember_diagnostic_comparison(
         &mut self,
         kind: Kind,
@@ -964,6 +1010,7 @@ impl TerminalApp {
             | Kind::TriageReport
             | Kind::HealthSnapshot
             | Kind::DockerUsageSnapshot
+            | Kind::DockerUsageRecording
             | Kind::GroupHealthReport
             | Kind::GroupHealthCheck
             | Kind::GroupHealthWatch
@@ -978,9 +1025,10 @@ impl TerminalApp {
                 return;
             }
             Kind::DeploymentComparisonBundle
+            | Kind::TriageBatch
             | Kind::TriageComparisonBundle
             | Kind::DockerUsageArchive
-            | Kind::DockerUsageRecording
+            | Kind::DockerUsageRecordingArchive
             | Kind::GroupHealthRolloutSetup
             | Kind::GroupHealthWatchComparison
             | Kind::HealthComparison
@@ -989,7 +1037,8 @@ impl TerminalApp {
             | Kind::HealthProcessMemoryHistoryComparison
             | Kind::HealthProcessStorageComparison
             | Kind::HealthLogComparison
-            | Kind::HealthLogTimeline => {
+            | Kind::HealthLogTimeline
+            | Kind::FileComparison => {
                 return;
             }
         };
@@ -1064,6 +1113,10 @@ impl TerminalApp {
             return;
         }
         match (artifact.kind, artifact.paths.as_slice()) {
+            (Kind::FileComparison, [path]) => {
+                let started = self.open_saved_file_comparison(path.clone(), ctx);
+                self.note_comparison_busy(started);
+            }
             (Kind::DeploymentEvidence, [path]) => {
                 let started = self.open_deployment_bundle_from_path(path.clone(), ctx);
                 self.note_comparison_busy(started);
@@ -1089,6 +1142,9 @@ impl TerminalApp {
             }
             (Kind::DockerUsageRecording, [path]) => {
                 self.open_saved_docker_recording(path.clone(), ctx)
+            }
+            (Kind::DockerUsageRecordingArchive, [path]) => {
+                self.open_archived_docker_recordings(path.clone(), ctx)
             }
             (Kind::GroupHealthReport, [path]) => {
                 self.open_saved_group_health_report(path.clone(), ctx)
@@ -1142,6 +1198,10 @@ impl TerminalApp {
             (Kind::TriageReport, [path]) => {
                 self.set_diagnostics_drawer(Some(Drawer::Triage));
                 self.triage_action(triage::Action::OpenReport(Some(path.clone())), ctx);
+            }
+            (Kind::TriageBatch, [path]) => {
+                self.set_diagnostics_drawer(Some(Drawer::Triage));
+                self.triage_action(triage::Action::OpenBatch(path.clone()), ctx);
             }
             (Kind::TriageComparisonBundle, [path]) => {
                 self.set_diagnostics_drawer(Some(Drawer::Triage));
@@ -1220,6 +1280,9 @@ impl TerminalApp {
             (Kind::DockerUsageSnapshot, [before], [after]) => {
                 self.compare_saved_docker_usage([before.clone(), after.clone()], ctx)
             }
+            (Kind::DockerUsageRecording, [before], [after]) => {
+                self.compare_saved_docker_recordings([before.clone(), after.clone()], ctx)
+            }
             (Kind::GroupHealthReport, [before], [after]) => {
                 self.compare_saved_group_health_reports([before.clone(), after.clone()], ctx)
             }
@@ -1281,11 +1344,14 @@ impl TerminalApp {
     }
 
     pub(super) fn with_diagnostics(&self, content: View, ctx: &ViewContext<Self>) -> View {
-        let width = (self.width * 0.38).clamp(270.0, 460.0);
+        let width = (self.workspace_width() * 0.38).clamp(270.0, 460.0);
         self.diagnostics_layout(content, "diagnostics", self.diagnostics_view(ctx), width)
     }
 
     pub(super) fn diagnostics_title(&self) -> Option<&'static str> {
+        if let Some(panel) = &self.saved_file_comparison {
+            return Some(panel.title());
+        }
         if let Some(title) = self.health.snapshot_title() {
             return Some(title);
         }
@@ -1488,6 +1554,7 @@ impl TerminalApp {
             let comparison = &row.comparison;
             let kind = match comparison.kind {
                 Kind::TriageReport => "Linux triage reports",
+                Kind::TriageBatch => "Linux triage batches",
                 Kind::TriageComparisonBundle => "Linux triage comparisons",
                 Kind::DeploymentEvidence => "Deployment evidence",
                 Kind::DeploymentComparisonBundle => "Deployment comparison bundles",
@@ -1496,6 +1563,7 @@ impl TerminalApp {
                 Kind::DockerUsageSnapshot => "Docker usage snapshots",
                 Kind::DockerUsageArchive => "Docker usage comparison archives",
                 Kind::DockerUsageRecording => "Docker usage recordings",
+                Kind::DockerUsageRecordingArchive => "Docker recording comparison archives",
                 Kind::GroupHealthReport => "SSH group Health reports",
                 Kind::GroupHealthRolloutSetup => "SSH group Health rollout setups",
                 Kind::GroupHealthCheck => "SSH group Health check reports",
@@ -1507,6 +1575,7 @@ impl TerminalApp {
                 Kind::HealthLog => "SSH log snapshots",
                 Kind::HealthLogComparison => "SSH log comparisons",
                 Kind::HealthLogTimeline => "SSH log timelines",
+                Kind::FileComparison => "File and pane comparisons",
                 Kind::HealthHistoryComparison => "SSH Health history comparisons",
                 Kind::HealthProcessHandles => "SSH process handle reports",
                 Kind::HealthProcessMemory => "SSH process memory reports",

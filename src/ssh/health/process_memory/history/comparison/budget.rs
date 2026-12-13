@@ -3,7 +3,7 @@ use super::super::{
     summary::{Endpoint, Point, Process, Series, Summary},
 };
 use super::Comparison;
-use crate::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS, saved::Outcome};
+use crate::ssh::health::{HISTORY_INTERVAL, HISTORY_SLOTS, ProcessRecordingEnd, saved::Outcome};
 use anyhow::{Result, ensure};
 use serde::Serialize;
 use std::io::{self, Write};
@@ -59,6 +59,8 @@ struct Source<'a> {
     process: Process,
     recording_seconds: u64,
     scheduled_buckets: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    termination: Option<ProcessRecordingEnd>,
 }
 
 #[derive(Serialize)]
@@ -113,6 +115,7 @@ impl Comparison {
             process: summaries[side].process,
             recording_seconds: histories[side].recording_seconds(),
             scheduled_buckets: histories[side].buckets().len(),
+            termination: histories[side].termination(),
         });
         let checks: Vec<_> = budgets
             .iter()

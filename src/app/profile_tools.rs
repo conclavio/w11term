@@ -79,6 +79,20 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn differs_from(&self, base: &Self) -> bool {
+        self.local.is_some()
+            || self.starter.is_some()
+            || self.bundle != base.bundle
+            || self.home != base.home
+            || self.fingerprint != base.fingerprint
+            || self.zdotdir != base.zdotdir
+            || self.fish_config_dir != base.fish_config_dir
+            || self.path_shell != base.path_shell
+            || self.follow_manifest != base.follow_manifest
+            || self.approved != base.approved
+            || self.preset != base.preset
+    }
+
     pub(super) fn new(approved: Option<Box<ToolSync>>) -> Self {
         let Some(settings) = approved.as_ref() else {
             return Self::default();
@@ -792,6 +806,17 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protect_unapproved_tool_fields_but_ignore_review_feedback() {
+        let mut draft = ProfileDraft::default();
+        draft.tool_bundle.feedback = Some("review failed".into());
+        assert!(!draft.has_changes());
+        draft.tool_bundle.bundle = "local-manifest.json".into();
+        assert!(draft.has_changes());
+        draft.tool_bundle.bundle.clear();
+        assert!(!draft.has_changes());
+    }
 
     #[test]
     fn saved_bundle_review_requires_the_same_account_and_host_key() {

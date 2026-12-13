@@ -8,6 +8,14 @@ pub(super) struct Editor {
     expanded: bool,
     edit: u64,
     pending: Option<Box<Draft>>,
+    route: Option<Box<Route>>,
+}
+
+#[derive(Clone)]
+struct Route {
+    profile: String,
+    hops: Vec<JumpHost>,
+    append: ElementRef<Button>,
 }
 
 #[derive(Clone, Copy)]
@@ -33,6 +41,7 @@ pub enum Edit {
     Text(Field, String),
     Auth(usize),
     Apply,
+    ApplyRoute(u64),
     Cancel,
 }
 
@@ -58,6 +67,7 @@ impl RowAction {
 #[derive(Clone)]
 struct Draft {
     index: Option<usize>,
+    address: ElementRef<TextBox>,
     host: String,
     user: String,
     port: String,
@@ -84,6 +94,7 @@ impl Draft {
         );
         Self {
             index,
+            address: ElementRef::new(),
             host: existing.map(|hop| hop.host.clone()).unwrap_or_default(),
             user: existing.map(|hop| hop.user.clone()).unwrap_or_default(),
             port: existing.map_or(22, |hop| hop.port).to_string(),
@@ -136,7 +147,10 @@ impl Draft {
             host_key: (!fingerprint.is_empty()).then(|| fingerprint.to_owned()),
             host_key_alias: (!alias.is_empty()).then(|| alias.to_ascii_lowercase()),
             connect_timeout_seconds: parse_ssh_connect_timeout(&self.timeout)?,
-            keepalive: parse_ssh_keepalive(&self.interval, &self.unanswered)?,
+            keepalive: SshKeepalive {
+                interval_seconds: parse_keepalive_interval(&self.interval)?,
+                max_unanswered: parse_keepalive_max(&self.unanswered)?,
+            },
         })
     }
 
@@ -167,9 +181,14 @@ impl Draft {
     ) -> View {
         let text_box =
             |field, label: &str, value: &str, placeholder: &str| {
+                let input = if matches!(field, Field::Host) {
+                    TextBox::new().element_ref(&self.address)
+                } else {
+                    TextBox::new()
+                };
                 StackPanel::new().spacing(4.0).children((
                     TextBlock::new().text(label),
-                    TextBox::new()
+                    input
                         .automation_name(label)
                         .text(value)
                         .placeholder_text(placeholder)
@@ -233,6 +252,7 @@ impl Draft {
         }
         if self.authentication == PRIVATE_KEY_AUTH {
             fields.push(identity_picker::field(
+                TextBox::new(),
                 Target::Jump {
                     tab: id,
                     edit,
@@ -248,6 +268,7 @@ impl Draft {
         }
         if let Some(kind) = Kind::certificate(self.authentication) {
             fields.push(identity_picker::field(
+                TextBox::new(),
                 Target::Jump {
                     tab: id,
                     edit,
@@ -263,6 +284,7 @@ impl Draft {
         }
         if self.authentication == SPECIFIC_AGENT_KEY_AUTH {
             fields.push(agent_key_picker::field(
+                None,
                 "Jump host agent key fingerprint",
                 &self.agent_fingerprint,
                 &self.agent_pipe,
@@ -331,9 +353,75 @@ impl Draft {
     }
 }
 
+impl TerminalApp {
+    pub(super) fn review_jump_profile(&mut self, origin: TabId, name: String) {
+        if self.tabs.active_id() != Some(origin) {
+            return;
+        }
+        let Some(Page::NewProfile(draft)) = self.tabs.get_mut(origin).map(|tab| &mut tab.page)
+        else {
+            return;
+        };
+        if draft.jump_editor.editing() {
+            return;
+        }
+        if let Some(error) = &self.profile_error {
+            draft.error = Some(format!("Could not refresh SSH profiles. {error}"));
+            return;
+        }
+        if let Some(profile) = self.catalog.profiles.get(&name)
+            && let Err(error) = draft
+                .jump_editor
+                .review(draft.proxy_jump.len(), name, profile)
+        {
+            draft.error = Some(error);
+        }
+    }
+}
+
 impl Editor {
     pub(super) fn editing(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.route.is_some()
+    }
+
+    pub(super) fn pending_edit(&self) -> Option<u64> {
+        self.editing().then_some(self.edit)
+    }
+
+    pub(super) fn target(&mut self) -> Option<(&mut bool, profile_form::EditTarget<'_>)> {
+        use profile_form::EditTarget;
+        let target = if let Some(draft) = &self.pending {
+            EditTarget::Field(&draft.address)
+        } else {
+            EditTarget::Review(&self.route.as_ref()?.append)
+        };
+        Some((&mut self.expanded, target))
+    }
+
+    fn review(&mut self, count: usize, name: String, profile: &SshOptions) -> Result<(), String> {
+        let additional = profile.proxy_jump.len() + 1;
+        if count + additional > MAX_JUMPS {
+            return Err(format!(
+                "Adding {name} would give this route {} jump hosts. The limit is {MAX_JUMPS}.",
+                count + additional
+            ));
+        }
+        let mut hops = profile.proxy_jump.clone();
+        hops.push(profile.jump_endpoint());
+        // A copied route must never read or overwrite the source profile's saved passwords.
+        for hop in &mut hops {
+            if let Authentication::WindowsVault { credential_ref } = &mut hop.authentication {
+                *credential_ref = CredentialRef::generate();
+            }
+        }
+        self.edit += 1;
+        self.expanded = true;
+        self.route = Some(Box::new(Route {
+            profile: name,
+            hops,
+            append: ElementRef::new(),
+        }));
+        Ok(())
     }
 
     pub(super) fn identity_fields(
@@ -398,7 +486,16 @@ impl Editor {
                 }
             }
             Edit::Apply => return self.apply(hops),
-            Edit::Cancel => self.pending = None,
+            Edit::ApplyRoute(edit) if self.edit == edit => {
+                if let Some(route) = self.route.take() {
+                    hops.extend(route.hops);
+                    return true;
+                }
+            }
+            Edit::Cancel => {
+                self.pending = None;
+                self.route = None;
+            }
             _ => {}
         }
         false
@@ -471,11 +568,56 @@ impl Editor {
             .collect::<Vec<_>>();
         let actions = if let Some(draft) = &self.pending {
             draft.view(id, self.edit, can_browse, context)
+        } else if let Some(route) = &self.route {
+            let edit = self.edit;
+            let mut note = format!(
+                "Append the route from {} as a separate copy.",
+                route.profile
+            );
+            if route
+                .hops
+                .iter()
+                .any(|hop| matches!(hop.authentication, Authentication::WindowsVault { .. }))
+            {
+                note.push_str(" Enter vault passwords again on the first login.");
+            }
+            StackPanel::new().spacing(8.0).children((
+                TextBlock::new()
+                    .text(note)
+                    .text_wrapping(TextWrapping::Wrap),
+                TextBlock::new()
+                    .text(config_import::jump_summary(&route.hops))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .is_text_selection_enabled(true),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        Button::new()
+                            .element_ref(&route.append)
+                            .on_click(context.callback(move |_| {
+                                Message::ProfileJump(id, Edit::ApplyRoute(edit))
+                            }))
+                            .content("Append jump hosts"),
+                        Button::new()
+                            .on_click(
+                                context.callback(move |_| Message::ProfileJump(id, Edit::Cancel)),
+                            )
+                            .content("Cancel"),
+                    )),
+            ))
         } else if hops.len() < MAX_JUMPS {
-            Button::new()
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .on_click(context.callback(move |_| Message::ProfileJump(id, Edit::Add)))
-                .content("Add jump host")
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .children((
+                    Button::new()
+                        .on_click(context.callback(move |_| Message::ProfileJump(id, Edit::Add)))
+                        .content("Add jump host"),
+                    Button::new()
+                        .on_click(context.callback(move |_| Message::FindJumpProfile(id)))
+                        .content("From profile…"),
+                ))
         } else {
             View::empty()
         };
@@ -593,6 +735,80 @@ mod tests {
                 max_unanswered: std::num::NonZeroU32::new(6).unwrap(),
             },
         }
+    }
+
+    #[test]
+    fn revealing_a_jump_edit_is_bound_to_the_current_pending_hop() {
+        let mut editor = Editor::default();
+        let mut hops = Vec::new();
+        assert_eq!(editor.pending_edit(), None);
+        editor.update(&mut hops, Edit::Add);
+        let first = editor.pending_edit().unwrap();
+        editor.update(&mut hops, Edit::Expand(false));
+        assert_eq!(editor.pending_edit(), Some(first));
+        editor.update(&mut hops, Edit::Cancel);
+        assert_eq!(editor.pending_edit(), None);
+        editor.update(&mut hops, Edit::Add);
+        assert_ne!(editor.pending_edit(), Some(first));
+        assert!(hops.is_empty());
+    }
+
+    #[test]
+    fn profile_route_is_staged_in_order_and_cannot_replace_another_edit() {
+        let outer = sample();
+        let inner = JumpHost {
+            host: "internal.test".into(),
+            ..sample()
+        };
+        let mut profile = SshOptions::from(inner.clone());
+        profile.proxy_jump.push(outer.clone());
+        let mut editor = Editor::default();
+        let mut hops = Vec::new();
+        assert!(
+            editor
+                .review(MAX_JUMPS - 1, "large".into(), &profile)
+                .is_err()
+        );
+        assert!(!editor.editing());
+        editor.review(0, "gateway".into(), &profile).unwrap();
+        assert!(editor.editing());
+        let old = editor.edit;
+        editor.update(&mut hops, Edit::Cancel);
+        assert!(!editor.editing());
+        editor.review(0, "gateway".into(), &profile).unwrap();
+        profile.host = "changed.test".into();
+        assert!(!editor.update(&mut hops, Edit::ApplyRoute(old)));
+        assert!(hops.is_empty());
+        let current = editor.edit;
+        assert!(editor.update(&mut hops, Edit::ApplyRoute(current)));
+        assert!(!editor.update(&mut hops, Edit::ApplyRoute(current)));
+        assert_eq!(hops, [outer, inner]);
+        assert!(!editor.editing());
+    }
+
+    #[test]
+    fn copied_route_never_reuses_a_saved_vault_reference() {
+        let hop = JumpHost {
+            authentication: Authentication::WindowsVault {
+                credential_ref: CredentialRef::generate(),
+            },
+            ..sample()
+        };
+        let mut profile = SshOptions::from(hop.clone());
+        profile.proxy_jump.push(hop.clone());
+        let mut editor = Editor::default();
+        let mut hops = vec![sample()];
+        editor
+            .review(hops.len(), "gateway".into(), &profile)
+            .unwrap();
+        assert!(editor.update(&mut hops, Edit::ApplyRoute(editor.edit)));
+        assert_eq!(hops[0], sample());
+        let original = vault_reference(&hop.authentication).unwrap();
+        let outer = vault_reference(&hops[1].authentication).unwrap();
+        let inner = vault_reference(&hops[2].authentication).unwrap();
+        assert_ne!(outer, original);
+        assert_ne!(inner, original);
+        assert_ne!(inner, outer);
     }
 
     #[test]

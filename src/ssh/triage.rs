@@ -1,19 +1,28 @@
-use super::{ConnectionShare, ShareSlot};
+use super::{ConnectionShare, Endpoint, ShareSlot};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use capture_job::CaptureStop;
 use russh::{Channel, ChannelMsg, client};
 use serde::{Deserialize, Serialize};
-use std::{io::Read, path::Path, time::Duration};
+use std::{fs::File, io::Read, path::Path, time::Duration};
 use tokio::sync::watch;
 
+mod batch;
+mod batch_comparison;
 pub(super) mod capture_job;
 pub(crate) mod capture_settings;
 pub(crate) mod cpu_profile;
 mod findings;
+mod log_streams;
 pub(crate) mod packet_capture;
 pub(super) mod pidstat;
 pub(crate) mod syscall_capture;
+pub(crate) use batch::{BATCH_SUMMARY_NAME, batch_report_name};
+pub use batch::{TriageBatch, TriageBatchOutcome, TriageBatchStatus, TriageBatchTarget};
+pub use batch_comparison::{
+    TriageBatchComparison, TriageBatchComparisonRow, TriageFleetBudgetIssue,
+    TriageFleetBudgetLimit, TriageFleetBudgetReport, TriageFleetBudgetRow,
+};
 pub(crate) use findings::{CpuRows, DiskRows, InterfaceRows, NamedPeaks, PeakReading, Unit};
 pub use findings::{Delta, Finding, Metric, Resource};
 
@@ -261,10 +270,9 @@ pub struct Plan {
 
 impl Plan {
     pub fn same_endpoint(&self, other: &Self) -> bool {
-        self.host.eq_ignore_ascii_case(&other.host)
-            && self.user == other.user
-            && self.port == other.port
-            && self.host_key_fingerprint == other.host_key_fingerprint
+        self.host_key_fingerprint == other.host_key_fingerprint
+            && Endpoint::new(&self.user, &self.host, self.port)
+                == Endpoint::new(&other.user, &other.host, other.port)
     }
 }
 
@@ -296,7 +304,10 @@ impl Report {
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        let file = std::fs::File::open(path)?;
+        Self::read(File::open(path)?)
+    }
+
+    fn read(file: File) -> Result<Self> {
         ensure!(
             file.metadata()?.is_file(),
             "Choose a regular triage report file"
@@ -430,19 +441,18 @@ pub(super) async fn read_diagnostic_streams(
     stop: Option<&CaptureStop>,
     combined: bool,
 ) -> Result<Vec<u8>> {
-    let mut channel = PendingChannel(Some(
-        link.handle()
-            .channel_open_session()
-            .await
-            .with_context(|| format!("Opening SSH channel for {operation}"))?,
-    ));
-    let channel = channel.0.as_mut().expect("opened channel");
+    let mut guard = link
+        .open_session()
+        .await
+        .with_context(|| format!("Opening SSH channel for {operation}"))?;
+    let channel = guard.channel();
     let command = command.into();
     channel.exec(true, command.command).await?;
     if let Some(input) = command.stdin {
         channel.data(input.as_bytes()).await?;
     }
     let mut received = 0;
+    let mut logs = combined.then(|| log_streams::LogStreams::new(operation, stdout_limit));
     let mut stderr = Vec::new();
     let mut result = None;
     let mut eof = false;
@@ -467,32 +477,31 @@ pub(super) async fn read_diagnostic_streams(
         let Some(message) = message else { break };
         match message {
             ChannelMsg::Data { data } => {
-                received += data.len();
-                ensure!(
-                    received <= stdout_limit,
-                    "Remote {operation} output exceeds its byte limit"
-                );
-                stdout.write(&data).await?;
-            }
-            ChannelMsg::ExtendedData { data, .. } if combined => {
-                received += data.len();
-                ensure!(
-                    received <= stdout_limit,
-                    "Remote {operation} output exceeds its byte limit"
-                );
-                stdout.write(&data).await?;
-                // Retain a short diagnostic for failed commands, while successful
-                // Docker logs keep both streams in the order received over SSH.
-                stderr.extend_from_slice(
-                    &data[..data.len().min(STREAM_BYTES.saturating_sub(stderr.len()))],
-                );
+                if let Some(logs) = &mut logs {
+                    logs.write(log_streams::Stream::Stdout, &data, stdout)
+                        .await?;
+                } else {
+                    received += data.len();
+                    ensure!(
+                        received <= stdout_limit,
+                        "Remote {operation} output exceeds its byte limit"
+                    );
+                    stdout.write(&data).await?;
+                }
             }
             ChannelMsg::ExtendedData { data, .. } => {
-                ensure!(
-                    stderr.len() + data.len() <= STREAM_BYTES,
-                    "Remote {operation} diagnostic messages exceed their byte limit"
-                );
-                stderr.extend_from_slice(&data);
+                if let Some(logs) = &mut logs {
+                    // Keep the failed-exit diagnostic independent of the merged log.
+                    stderr.extend_from_slice(&data[..data.len().min(STREAM_BYTES - stderr.len())]);
+                    logs.write(log_streams::Stream::Stderr, &data, stdout)
+                        .await?;
+                } else {
+                    ensure!(
+                        stderr.len() + data.len() <= STREAM_BYTES,
+                        "Remote {operation} diagnostic messages exceed their byte limit"
+                    );
+                    stderr.extend_from_slice(&data);
+                }
             }
             ChannelMsg::Failure => {
                 bail!("The server rejected the SSH exec request for {operation}")
@@ -506,13 +515,37 @@ pub(super) async fn read_diagnostic_streams(
             break;
         }
     }
-    ensure!(
-        result == Some(0),
-        "Remote {operation} failed ({result:?}): {}",
-        crate::events::display_field(&String::from_utf8_lossy(&stderr))
-    );
+    if result != Some(0) {
+        bail!(RemoteDiagnosticExit {
+            operation: operation.into(),
+            status: result,
+            diagnostic: crate::events::display_field(&String::from_utf8_lossy(&stderr)),
+        });
+    }
+    if let Some(logs) = logs {
+        logs.finish(stdout).await?;
+    }
     Ok(stderr)
 }
+
+#[derive(Debug)]
+pub(super) struct RemoteDiagnosticExit {
+    operation: String,
+    pub(super) status: Option<u32>,
+    diagnostic: String,
+}
+
+impl std::fmt::Display for RemoteDiagnosticExit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Remote {} failed ({:?}): {}",
+            self.operation, self.status, self.diagnostic
+        )
+    }
+}
+
+impl std::error::Error for RemoteDiagnosticExit {}
 
 struct ArtifactMessages {
     operation: &'static str,
@@ -584,16 +617,6 @@ impl ArtifactMessages {
             self.operation
         );
         Ok(())
-    }
-}
-
-struct PendingChannel(Option<Channel<client::Msg>>);
-
-impl Drop for PendingChannel {
-    fn drop(&mut self) {
-        if let Some(channel) = self.0.take() {
-            drop(channel.into_stream());
-        }
     }
 }
 
@@ -754,6 +777,38 @@ fn parse(bytes: &[u8]) -> Result<Collection> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_recording_termination_uses_the_remote_status_through_context() {
+        use crate::ssh::health::{ProcessRecordingEnd, ProcessRecordingEndReason::*};
+
+        for (status, expected) in [
+            (Some(81), Some(NoLongerVisible)),
+            (Some(82), Some(PidReused)),
+            (Some(1), None),
+            (None, None),
+        ] {
+            let exit = RemoteDiagnosticExit {
+                operation: "SSH process memory".into(),
+                status,
+                diagnostic: "The selected process is no longer visible.".into(),
+            };
+            assert_eq!(
+                exit.to_string(),
+                format!(
+                    "Remote SSH process memory failed ({status:?}): The selected process is no longer visible."
+                )
+            );
+            let error = anyhow::Error::new(exit).context("Collecting process memory sample 3");
+            assert_eq!(
+                ProcessRecordingEnd::from_error(&error, 2),
+                expected.map(|reason| ProcessRecordingEnd {
+                    sample_index: 2,
+                    reason
+                })
+            );
+        }
+    }
 
     #[tokio::test]
     async fn triage_progress_frames_are_bounded_and_separate_from_the_report() {

@@ -56,6 +56,17 @@ try {
     if ($LASTEXITCODE -ne 1 -or $wrongPane.ok -or $wrongPane.error -notmatch 'does not use SSH') {
         throw 'A PowerShell pane passed the SSH connection wait'
     }
+    $wrongPane = & $Cli --pid $app.Id wait-ssh-disconnected --pane $local --connection-generation 1 --timeout 2 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $wrongPane.ok -or $wrongPane.error -notmatch 'does not use SSH') {
+        throw 'A PowerShell pane passed the SSH disconnect wait'
+    }
+    $stillLive = & $Cli --pid $app.Id wait-ssh-disconnected --pane $remote --connection-generation $generation --timeout 1 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $stillLive.ok -or $stillLive.error -notmatch 'wait-ssh-disconnected timed out') {
+        throw 'The active generation should remain connected through the timeout'
+    }
+    $lossLog = Join-Path $State 'disconnect.json'
+    $lossWaiter = Start-Process -FilePath $Cli -ArgumentList @('--pid',"$($app.Id)",'wait-ssh-disconnected','--pane',"$remote",'--connection-generation',"$generation",'--timeout','30') -WindowStyle Hidden -PassThru -RedirectStandardOutput $lossLog
+    $null = $lossWaiter.Handle
     $marker = 'scoped-after-retry/'
     $oldWaitLog = Join-Path $State 'old-screen-wait.json'
     $oldScreenWaiter = Start-Process -FilePath $Cli -ArgumentList @('--pid',"$($app.Id)",'wait-for-text','--pane',"$remote",'--connection-generation',"$generation",'--timeout','30',$marker) -WindowStyle Hidden -PassThru -RedirectStandardOutput $oldWaitLog
@@ -65,12 +76,22 @@ try {
 
     # Let the short initial waits run normally. The retry controls need time for cross-process UI automation.
     $background = Wait-Retry 3
+    if (!$lossWaiter.WaitForExit(2000)) { throw 'The SSH disconnect wait is still running during retries' }
+    $loss = Get-Content -LiteralPath $lossLog -Raw | ConvertFrom-Json
+    if ($lossWaiter.ExitCode -ne 0 -or !$loss.ok -or $loss.result.pane -ne $remote -or
+        $loss.result.connection_generation -ne $generation -or $null -ne $loss.result.current_connection_generation -or
+        $loss.result.ssh_connection.phase -notin 'disconnected','reconnecting') {
+        throw "Unexpected disconnect reply $($loss | ConvertTo-Json -Compress)"
+    }
     if (!$oldScreenWaiter.WaitForExit(2000)) { throw 'The scoped text wait survived the loss of its SSH generation' }
     $oldScreen = Get-Content -LiteralPath $oldWaitLog -Raw | ConvertFrom-Json
     if ($oldScreenWaiter.ExitCode -ne 1 -or $oldScreen.ok -or $oldScreen.error -notmatch 'connection changed|no longer active') {
         throw "Unexpected result for the disconnected text wait: $($oldScreen | ConvertTo-Json -Compress)"
     }
     $inspection = Control @('inspect','--pane',"$remote")
+    $outage = $inspection.ssh_interruption
+    if ($outage.count -ne 1 -or !$outage.in_progress -or $outage.connection_generation -ne $generation -or
+        $outage.started_unix_ms -le 0 -or $outage.elapsed_ms -lt 1000) { throw 'Retry waits lost the start of the interruption' }
     if ($inspection.ssh_connection.phase -cne 'reconnecting' -or
         $inspection.ssh_connection.attempt -ne 3 -or $inspection.ssh_progress -or $inspection.ssh) {
         throw 'The inspector retained SSH handshake or route details during the retry wait'
@@ -116,6 +137,14 @@ try {
         throw 'The previous SSH generation could still send input'
     }
     $current = $connected.result.connection_generation
+    $recovered = (Control @('inspect','--pane',"$remote")).ssh_interruption
+    if ($recovered.count -ne 1 -or $recovered.in_progress -or $recovered.connection_generation -ne $generation -or
+        $recovered.started_unix_ms -ne $outage.started_unix_ms -or $recovered.elapsed_ms -lt $outage.elapsed_ms) {
+        throw 'Recovery restarted the timer or lost the original generation'
+    }
+    $late = Control @('wait-ssh-disconnected','--pane',"$remote",'--connection-generation',"$generation",'--timeout','2')
+    if ($late.connection_generation -ne $generation -or $late.current_connection_generation -ne $current -or
+        $late.ssh_connection.phase -cne 'connected') { throw 'A late wait missed the replacement SSH connection' }
     $screenBaseline = Control @('get-text','--pane',"$remote")
     if ($screenBaseline.connection_generation -ne $current) { throw 'Screen baseline came from another SSH generation' }
     $written = Control @('send-text','--pane',"$remote",'--no-paste','--connection-generation',"$current",$marker)
@@ -134,6 +163,9 @@ try {
     }
     Reject-Retry $palette.ssh_retry_token
     Wait-RetryAccepted $background.ssh_retry_token
+    if ((Control @('inspect','--pane',"$remote")).ssh_interruption.elapsed_ms -ne $recovered.elapsed_ms) {
+        throw 'The interruption clock kept running after recovery'
+    }
     $output = Join-Path $State 'ssh-history.txt'
     $null = Control @('save-text','--pane',"$remote",$output)
     if (![IO.File]::ReadAllText($output).Contains('before-retry/')) { throw 'Retrying discarded terminal history' }
@@ -141,9 +173,23 @@ try {
     $null = Control @('send-text','--pane',"$local",'--no-paste','--base64','DQ==')
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','local-still-live')
     Wait-Focus $remote
+    $notices = @((Control @('events','--pane',"$remote")).journal.events | Where-Object {
+        $_.kind -ceq 'ssh-connection' -and $_.data.alert
+    })
+    if (($notices.data.alert -join ',') -cne 'disconnected,restored') {
+        throw 'The profile watch did not report a single disconnect and recovery'
+    }
+    Run-Palette 'Notify on SSH disconnect: On'
+    if (!(Get-Content $profiles -Raw | ConvertFrom-Json).profiles.'palette-ssh'.player.notify_on_disconnect) {
+        throw 'Disarming a live watch changed the saved profile'
+    }
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
 } finally {
+    if ($lossWaiter) {
+        if (!$lossWaiter.HasExited) { $lossWaiter.Kill(); $null = $lossWaiter.WaitForExit(5000) }
+        $lossWaiter.Dispose()
+    }
     if ($oldScreenWaiter) {
         if (!$oldScreenWaiter.HasExited) { $oldScreenWaiter.Kill(); $null = $oldScreenWaiter.WaitForExit(5000) }
         $oldScreenWaiter.Dispose()

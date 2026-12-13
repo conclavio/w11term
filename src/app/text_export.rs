@@ -66,11 +66,19 @@ pub struct FolderComparisonTarget {
 pub enum Subject {
     DockerFile,
     DockerUsageSnapshot,
+    DockerUsageRecording,
+    DockerUsageRecordingCheck,
+    DockerUsageRecordingComparison,
+    DockerUsageRecordingArchive,
+    DockerUsageRecordingRegression,
     DockerUsageArchive,
     DockerUsageComparisonMarkdown,
     Scrollback(u64),
+    MatchingLines(clipboard_paste::Origin, u64),
     PaneImage(u64),
     PaneText(u64),
+    PaneSelection(u64),
+    PaneReference,
     CommandOutput {
         pane: u64,
         command: u64,
@@ -81,6 +89,7 @@ pub enum Subject {
         selected_pane: u64,
         selected: u64,
     },
+    CommandOutputArchive,
     WindowCommandHistory,
     HostGroupResults {
         submission: u64,
@@ -88,6 +97,7 @@ pub enum Subject {
         shown: bool,
     },
     HostGroupShownOutput(u64),
+    HostGroupFiles,
     HostGroupDiff {
         submission: u64,
         reference: u64,
@@ -116,6 +126,7 @@ pub enum Subject {
     SshLogSnapshot,
     SshBookmarkedLogSnapshot(NonZeroUsize),
     SshLogMatches,
+    SshFilteredLog,
     SshLogMatchContext,
     SshLogBookmarkExcerpts,
     SshLogBookmarkFile,
@@ -171,13 +182,22 @@ impl Subject {
         match self {
             Self::DockerFile => "Docker container file".into(),
             Self::DockerUsageSnapshot => "Docker usage snapshot".into(),
+            Self::DockerUsageRecording => "Docker usage recording".into(),
+            Self::DockerUsageRecordingCheck => "Docker budget report".into(),
+            Self::DockerUsageRecordingComparison => "Docker recording comparison".into(),
+            Self::DockerUsageRecordingArchive => "Docker recording comparison archive".into(),
+            Self::DockerUsageRecordingRegression => "Docker regression verdict".into(),
             Self::DockerUsageArchive => "Docker usage comparison archive".into(),
             Self::DockerUsageComparisonMarkdown => "Docker usage comparison Markdown".into(),
             Self::Scrollback(pane) => format!("scrollback for pane {pane}"),
+            Self::MatchingLines(origin, _) => format!("matching lines from pane {}", origin.pane),
             Self::PaneImage(pane) => format!("image of pane {pane}"),
             Self::PaneText(pane) => format!("visible text from pane {pane}"),
+            Self::PaneSelection(pane) => format!("selection from pane {pane}"),
+            Self::PaneReference => "pane text reference".into(),
             Self::CommandOutput { pane, .. } => format!("command output from pane {pane}"),
             Self::CommandOutputDiff { .. } => "command output differences".into(),
+            Self::CommandOutputArchive => "command output comparison".into(),
             Self::WindowCommandHistory => "command history results".into(),
             Self::HostGroupResults { format, shown, .. } => {
                 let scope = if shown { "shown " } else { "" };
@@ -192,6 +212,7 @@ impl Subject {
             Self::HostGroupDiff { .. } => "SSH group differences".into(),
             Self::HostGroupRunDiff { .. } => "SSH group run differences".into(),
             Self::HostGroupRunComparison { .. } => "SSH group run comparison".into(),
+            Self::HostGroupFiles => "SSH group file comparison".into(),
             Self::FolderComparison(_) => "folder comparison".into(),
             Self::SyscallComparison => "syscall comparison".into(),
             Self::SyscallSummaryComparison => "syscall summary comparison".into(),
@@ -218,6 +239,7 @@ impl Subject {
                 kind: LogSaveKind::Matches,
                 ..
             } => "SSH log matches".into(),
+            Self::SshFilteredLog => "filtered SSH log lines".into(),
             Self::SshLogMatchContext
             | Self::SftpLog {
                 kind: LogSaveKind::MatchContext,
@@ -287,13 +309,27 @@ impl Subject {
         Some(match self {
             Self::DockerFile => return None,
             Self::DockerUsageSnapshot => file_picker::Purpose::DockerUsageSnapshot,
+            Self::DockerUsageRecording => file_picker::Purpose::DockerUsageRecording,
+            Self::DockerUsageRecordingCheck => file_picker::Purpose::DockerUsageRecordingCheck,
+            Self::DockerUsageRecordingComparison => {
+                file_picker::Purpose::DockerUsageRecordingComparison
+            }
+            Self::DockerUsageRecordingArchive => file_picker::Purpose::DockerUsageRecordingArchive,
+            Self::DockerUsageRecordingRegression => {
+                file_picker::Purpose::DockerUsageRecordingRegression
+            }
             Self::DockerUsageArchive => file_picker::Purpose::DockerUsageArchive,
             Self::DockerUsageComparisonMarkdown => {
                 file_picker::Purpose::DockerUsageComparisonMarkdown
             }
             Self::Scrollback(_) => file_picker::Purpose::Scrollback,
+            Self::MatchingLines(origin, _) => {
+                file_picker::Purpose::MatchingLines(format!("pane-{}-matches.txt", origin.pane))
+            }
             Self::PaneImage(_) => file_picker::Purpose::PaneImage,
-            Self::PaneText(_) => return None,
+            Self::PaneText(_) => file_picker::Purpose::PaneText,
+            Self::PaneSelection(_) => file_picker::Purpose::PaneSelection,
+            Self::PaneReference => file_picker::Purpose::PaneReference,
             Self::CommandOutput { pane, command } => {
                 file_picker::Purpose::CommandOutput(format!("pane-{pane}-command-{command}.txt"))
             }
@@ -305,6 +341,7 @@ impl Subject {
             } => file_picker::Purpose::CommandOutputDiff(format!(
                 "command-diff-{reference_pane}-{reference}-to-{selected_pane}-{selected}.txt"
             )),
+            Self::CommandOutputArchive => file_picker::Purpose::CommandOutputArchive,
             Self::WindowCommandHistory => file_picker::Purpose::WindowCommandHistory,
             Self::HostGroupResults {
                 submission,
@@ -339,6 +376,7 @@ impl Subject {
             } => file_picker::Purpose::GroupOutputDiff(format!(
                 "ssh-group-run-diff-{baseline}-to-{run}-pane-{pane}.txt"
             )),
+            Self::HostGroupFiles => file_picker::Purpose::GroupFileComparison,
             Self::HostGroupRunComparison { baseline, run } => {
                 file_picker::Purpose::GroupRunComparison(format!(
                     "ssh-group-run-comparison-{baseline}-to-{run}.json"
@@ -372,6 +410,7 @@ impl Subject {
                 kind: LogSaveKind::Matches,
                 ..
             } => file_picker::Purpose::SshLogMatches,
+            Self::SshFilteredLog => file_picker::Purpose::SshFilteredLog,
             Self::SshLogMatchContext
             | Self::SftpLog {
                 kind: LogSaveKind::MatchContext,
@@ -464,7 +503,7 @@ pub enum Action {
     CopyPaneText(Option<u64>),
     SaveFolderComparison(FolderComparisonTarget),
     CopiedPane(Subject, Result<bool, String>),
-    Captured(u64, Result<String, String>),
+    Captured(Subject, Result<String, String>),
     Finished(Subject, Result<Option<SavedFile>, String>),
     BundleProgress(Arc<timeline_bundle_job::Worker>, BundleProgress),
     CancelBundle(Arc<timeline_bundle_job::Worker>),
@@ -582,33 +621,32 @@ impl TerminalApp {
                     return;
                 };
                 let (reply, result) = oneshot::channel();
-                if tab.session.input.send(Command::ExportText(reply)).is_err() {
+                if tab
+                    .session
+                    .input
+                    .send(Command::ExportText {
+                        generation: None,
+                        reply,
+                    })
+                    .is_err()
+                {
                     self.export.status = Some(format!(
                         "Pane {pane} has stopped. Its scrollback is unavailable."
                     ));
                     return;
                 }
-                let subject = Subject::Scrollback(pane);
-                self.export.pending = Some(subject);
-                self.export.status = None;
-                context.spawn_background_with_rejection(
-                    move |_| {
-                        let text = result
+                self.capture_text_export(
+                    Subject::Scrollback(pane),
+                    move || {
+                        result
                             .blocking_recv()
                             .map_err(|_| "The terminal stopped during capture".to_owned())
-                            .and_then(|text| text.map_err(str::to_owned));
-                        Message::Export(Action::Captured(pane, text))
+                            .and_then(|text| text.map_err(str::to_owned))
                     },
-                    Message::Export(Action::Finished(
-                        subject,
-                        Err("Scrollback capture is unavailable".into()),
-                    )),
+                    context,
                 );
             }
-            Action::Captured(pane, result)
-                if self.export.pending == Some(Subject::Scrollback(pane)) =>
-            {
-                let subject = Subject::Scrollback(pane);
+            Action::Captured(subject, result) if self.export.pending == Some(subject) => {
                 match result {
                     Ok(text) => self.save_export(
                         subject,
@@ -616,13 +654,18 @@ impl TerminalApp {
                         move |file, _| file.write_all(text.as_bytes()),
                         context,
                     ),
-                    Err(error) => self.export.finish(subject, Err(error)),
+                    Err(error) => {
+                        self.restore_find_after_export(subject, context);
+                        self.export.finish(subject, Err(error));
+                    }
                 }
             }
             Action::Finished(subject, result) if self.export.pending == Some(subject) => {
                 use w11term::diagnostic_history::Kind;
                 let artifact = match subject {
                     Subject::DockerUsageSnapshot => Some(Kind::DockerUsageSnapshot),
+                    Subject::DockerUsageRecording => Some(Kind::DockerUsageRecording),
+                    Subject::DockerUsageRecordingArchive => Some(Kind::DockerUsageRecordingArchive),
                     Subject::DockerUsageArchive => Some(Kind::DockerUsageArchive),
                     Subject::SshHealthSnapshot => Some(Kind::HealthSnapshot),
                     Subject::SshGroupHealth => Some(Kind::GroupHealthReport),
@@ -665,6 +708,7 @@ impl TerminalApp {
                 if let (Some(kind), Ok(Some(saved))) = (artifact, &result) {
                     self.remember_diagnostic(kind, [saved.path.clone()], context);
                 }
+                self.restore_find_after_export(subject, context);
                 self.export.finish(subject, result);
                 if let Subject::SftpLog {
                     pane,
@@ -849,6 +893,37 @@ impl TerminalApp {
                 .map_err(|error| io::Error::other(format!("{error:#}")))
             },
             context,
+        );
+    }
+
+    fn restore_find_after_export(&self, subject: Subject, context: &ComponentContext<Self>) {
+        if let Subject::MatchingLines(origin, epoch) = subject
+            && self.paste_origin() == Some(origin)
+            && let Some(id) = self.tabs.active_id()
+        {
+            context.sender().send(Message::FindFocus(id, epoch, 0));
+        }
+    }
+
+    // Finish reading before opening the Save dialog so changes to the
+    // terminal while choosing a path cannot alter the file.
+    pub(super) fn capture_text_export(
+        &mut self,
+        subject: Subject,
+        capture: impl FnOnce() -> Result<String, String> + Send + 'static,
+        context: &ComponentContext<Self>,
+    ) {
+        if self.export.pending.is_some() {
+            return;
+        }
+        self.export.pending = Some(subject);
+        self.export.status = None;
+        context.spawn_background_with_rejection(
+            move |_| Message::Export(Action::Captured(subject, capture())),
+            Message::Export(Action::Finished(
+                subject,
+                Err("Text capture is unavailable".into()),
+            )),
         );
     }
 

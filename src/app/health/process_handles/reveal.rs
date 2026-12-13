@@ -12,6 +12,26 @@ struct Request {
 }
 
 impl State {
+    pub(super) fn begin(&mut self, number: u32) -> (Arc<()>, oneshot::Receiver<()>) {
+        let ticket = Arc::new(());
+        let (cancel, canceled) = oneshot::channel();
+        self.error = None;
+        self.pending = Some(Request {
+            number,
+            pending: Pending {
+                ticket: ticket.clone(),
+                _cancel: cancel,
+            },
+        });
+        (ticket, canceled)
+    }
+
+    pub(super) fn finish(&mut self, ticket: &Arc<()>) -> Option<u32> {
+        self.pending
+            .take_if(|request| Arc::ptr_eq(&request.pending.ticket, ticket))
+            .map(|request| request.number)
+    }
+
     pub(super) fn is_pending(&self) -> bool {
         self.pending.is_some()
     }
@@ -109,16 +129,7 @@ impl TerminalApp {
                 return;
             }
         };
-        let ticket = Arc::new(());
-        let (cancel, canceled) = oneshot::channel();
-        reveal.error = None;
-        reveal.pending = Some(Request {
-            number,
-            pending: Pending {
-                ticket: ticket.clone(),
-                _cancel: cancel,
-            },
-        });
+        let (ticket, canceled) = reveal.begin(number);
         let rejected = dispatch(Action::PathRead(
             ticket.clone(),
             Err("Process handle path worker unavailable".into()),
@@ -148,11 +159,7 @@ impl TerminalApp {
         let Some(browser) = &mut self.health.handles else {
             return;
         };
-        let Some(request) = browser
-            .reveal
-            .pending
-            .take_if(|request| Arc::ptr_eq(&request.pending.ticket, ticket))
-        else {
+        let Some(number) = browser.reveal.finish(ticket) else {
             return;
         };
         let Some(live) = &browser.live else { return };
@@ -160,10 +167,8 @@ impl TerminalApp {
         let location = match result {
             Ok(location) => location,
             Err(error) => {
-                browser.reveal.error = Some(format!(
-                    "Could not show FD {} in SSH Files · {error}",
-                    request.number
-                ));
+                browser.reveal.error =
+                    Some(format!("Could not show FD {number} in SSH Files · {error}"));
                 return;
             }
         };

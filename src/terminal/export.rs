@@ -1,8 +1,8 @@
-use crate::interaction::{TextShape, plain_text};
+use crate::interaction::{TextShape, TextVisibility, plain_text};
 use crate::terminal::Snapshot;
 use wezterm_term::TerminalState;
 
-const MAX_TEXT: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_TEXT: usize = 32 * 1024 * 1024;
 const TOO_LARGE: &str = "Scrollback exceeds the 32 MiB text export limit";
 
 pub(crate) fn retained_text_rows(
@@ -43,6 +43,7 @@ fn capture(terminal: &TerminalState, limit: usize) -> Result<String, &'static st
         rows.map(|line| (line, 0..cols)),
         cols,
         TextShape::Linear,
+        TextVisibility::All,
         limit,
         TOO_LARGE,
     )
@@ -54,11 +55,48 @@ pub(crate) fn export_text(terminal: &TerminalState) -> Result<String, &'static s
 
 /// Copy the committed viewport using the same text rules as a linear selection.
 pub fn viewport_text(frame: &Snapshot) -> Result<String, &'static str> {
+    viewport(
+        frame,
+        TextVisibility::All,
+        crate::clipboard::MAX_TEXT,
+        "Visible text exceeds the clipboard size limit",
+    )
+}
+
+/// Text for a pane comparison can become part of a saved archive. Leave gaps for
+/// concealed cells and never include their contents in the snapshot.
+pub fn comparison_viewport(frame: &Snapshot) -> Result<String, &'static str> {
+    viewport(
+        frame,
+        TextVisibility::Visible,
+        crate::sftp::TEXT_PREVIEW_MAX_BYTES,
+        "Visible pane text exceeds the 256 KiB comparison limit",
+    )
+}
+
+/// Freeze just the displayed rows for a plain-text file. Concealed cells
+/// occupy their displayed columns but their contents never reach disk.
+pub fn export_viewport(frame: &Snapshot) -> Result<String, &'static str> {
+    viewport(
+        frame,
+        TextVisibility::Visible,
+        MAX_TEXT,
+        "Visible text exceeds the 32 MiB text export limit",
+    )
+}
+
+fn viewport(
+    frame: &Snapshot,
+    visibility: TextVisibility,
+    limit: usize,
+    error: &'static str,
+) -> Result<String, &'static str> {
     let cols = frame.cols;
     let Some(last) = frame.rows.iter().rposition(|line| {
         let row_cols = (cols / wezterm_term::line_width_scale(line)).max(cols.min(1));
         line.visible_cells()
             .take_while(|cell| cell.cell_index() < row_cols)
+            .filter(|cell| visibility == TextVisibility::All || !cell.attrs().invisible())
             .any(|cell| !cell.str().trim_end().is_empty())
     }) else {
         return Ok(String::new());
@@ -69,8 +107,9 @@ pub fn viewport_text(frame: &Snapshot) -> Result<String, &'static str> {
             .map(|line| (line.as_ref(), 0..cols)),
         cols,
         TextShape::Linear,
-        crate::clipboard::MAX_TEXT,
-        "Visible text exceeds the clipboard size limit",
+        visibility,
+        limit,
+        error,
     )
 }
 
@@ -135,6 +174,33 @@ mod tests {
         t.advance_bytes("\x1b[?1049h\x1b[2J\x1b[H");
         let empty = Snapshot::capture(&t, None, 3, 0, String::new(), 0);
         assert_eq!(viewport_text(&empty), Ok(String::new()));
+    }
+
+    #[test]
+    fn comparison_retains_columns_and_wraps_without_disclosing_hidden_text() {
+        let mut t = engine(8, 6);
+        t.advance_bytes("a\x1b[8msecret\x1b[28mbc\r\n界\r\n\x1b[8mhidden");
+        let frame = Snapshot::capture(&t, None, 1, 0, String::new(), 0);
+        let expected = "a      bc\r\n界";
+        assert_eq!(comparison_viewport(&frame).as_deref(), Ok(expected));
+        assert_eq!(export_viewport(&frame).as_deref(), Ok(expected));
+        assert_eq!(
+            viewport(
+                &frame,
+                TextVisibility::Visible,
+                expected.len() - 1,
+                "too big"
+            ),
+            Err("too big")
+        );
+        assert_eq!(
+            viewport(&frame, TextVisibility::Visible, expected.len(), "too big").as_deref(),
+            Ok(expected)
+        );
+        t.advance_bytes("\x1b[2J\x1b[Hhidden");
+        let empty = Snapshot::capture(&t, None, 2, 0, String::new(), 0);
+        assert_eq!(comparison_viewport(&empty).unwrap(), "");
+        assert_eq!(export_viewport(&empty).unwrap(), "");
     }
 
     #[test]
@@ -204,12 +270,22 @@ mod tests {
         pane.input.send(Command::SetReadOnly(true)).unwrap();
         pane.input.send(Command::ScrollEdge(true)).unwrap();
         let (tx, reply) = oneshot::channel();
-        pane.input.send(Command::ExportText(tx)).unwrap();
+        pane.input
+            .send(Command::ExportText {
+                generation: None,
+                reply: tx,
+            })
+            .unwrap();
         assert_eq!(reply.await.unwrap().unwrap(), text);
         let before = pane.frames.load();
         assert!(before.scroll_offset > 0);
         let (tx, reply) = oneshot::channel();
-        pane.input.send(Command::ExportText(tx)).unwrap();
+        pane.input
+            .send(Command::ExportText {
+                generation: None,
+                reply: tx,
+            })
+            .unwrap();
         assert_eq!(reply.await.unwrap().unwrap(), text);
         let after = pane.frames.load();
         assert_eq!(after.generation, before.generation);

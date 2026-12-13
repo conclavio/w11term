@@ -13,7 +13,7 @@ use crate::{
         ToolBundleSyncReport, ToolBundleSyncStatus,
     },
     options::{AgentFingerprint, AgentPipe, Authentication, SshOptions},
-    prompts::{Answer, Challenge, Prompts, Question},
+    prompts::{Answer, AuthenticationEndpoint, Challenge, Prompts, Question},
     terminal::{ScopedInput, TransportInput},
 };
 use anyhow::{Context, Result, ensure};
@@ -34,6 +34,16 @@ use tokio::time::Instant;
 use wezterm_term::TerminalSize;
 use zeroize::Zeroizing;
 
+mod auth_deadline;
+pub(super) use auth_deadline::AuthBudget;
+#[cfg(test)]
+use auth_deadline::AuthTimeout;
+#[cfg(test)]
+mod agent_deadline_tests;
+#[cfg(test)]
+mod auth_deadline_tests;
+
+mod credential_io;
 mod handshake_deadline;
 
 const WORKSPACE_COMMAND_INTERRUPTED: &str =
@@ -346,13 +356,10 @@ async fn identity_key(
     prompts: Option<&Prompts>,
     cached: &mut Option<UnlockedIdentity>,
 ) -> Result<(Arc<PrivateKey>, Option<[u8; 32]>)> {
-    let (key, encrypted_digest) = crate::keys::read_identity(identity).map_err(|error| {
-        *cached = None;
-        stop(format!(
-            "loading identity {}: {error:#}",
-            identity.display()
-        ))
-    })?;
+    let (key, encrypted_digest) =
+        credential_io::load(identity, "loading identity", crate::keys::read_identity)
+            .await
+            .inspect_err(|_| *cached = None)?;
     let Some(encrypted_digest) = encrypted_digest else {
         *cached = None;
         return Ok((Arc::new(key), None));
@@ -364,8 +371,8 @@ async fn identity_key(
         return Ok((saved.key.clone(), None));
     }
     *cached = None;
-    // Each pane owns its runtime and joins its worker on close. Keep local
-    // decryption work bounded, including when a key file's KDF is malformed.
+    // Bound the cost of local unlock even if the key file specifies its own
+    // bcrypt work factor.
     ensure!(
         matches!(
             key.kdf(),
@@ -409,16 +416,8 @@ async fn identity_key(
     ))
 }
 
-fn authentication_title(options: &SshOptions, additional: bool) -> String {
-    let action = if additional {
-        "Verify sign-in as"
-    } else {
-        "Sign in as"
-    };
-    format!(
-        "{action} {}@{}:{}",
-        options.user, options.host, options.port
-    )
+fn authentication_endpoint(options: &SshOptions, additional: bool) -> AuthenticationEndpoint {
+    AuthenticationEndpoint::new(&options.host, options.port, &options.user, additional)
 }
 
 enum PasswordSource<'a> {
@@ -443,6 +442,7 @@ async fn password_authentication(
     options: &SshOptions,
     prompts: Option<&Prompts>,
     mut source: PasswordSource<'_>,
+    budget: &mut AuthBudget,
 ) -> Result<client::AuthResult> {
     let additional = matches!(source, PasswordSource::Factor);
     let (mut first, initial_instruction, no_prompt) = match &mut source {
@@ -483,14 +483,14 @@ async fn password_authentication(
                 "Password rejected. Try again."
             };
             let answer = prompts
-                .ask(Question::Authentication {
-                    name: authentication_title(options, additional),
-                    instructions: instructions.into(),
-                    challenges: vec![Challenge {
+                .ask(Question::authentication(
+                    authentication_endpoint(options, additional),
+                    instructions.into(),
+                    vec![Challenge {
                         label: "Password".into(),
                         echo: false,
                     }],
-                })
+                ))
                 .await
                 .map_err(|e| stop(e.to_string()))?;
             let Answer::Authentication(mut values) = answer else {
@@ -503,8 +503,11 @@ async fn password_authentication(
             values.remove(0)
         };
 
-        let reply = session
-            .authenticate_password(&options.user, candidate.as_str())
+        let reply = budget
+            .wait(
+                "waiting for a password response",
+                session.authenticate_password(&options.user, candidate.as_str()),
+            )
             .await;
         let closed = session.is_closed();
         match &mut source {
@@ -549,10 +552,14 @@ async fn keyboard_interactive_authentication(
     options: &SshOptions,
     prompts: &Prompts,
     additional: bool,
+    budget: &mut AuthBudget,
 ) -> Result<client::AuthResult> {
     use client::KeyboardInteractiveAuthResponse as Response;
-    let mut result = session
-        .authenticate_keyboard_interactive_start(&options.user, None)
+    let mut result = budget
+        .wait(
+            "requesting keyboard-interactive challenges",
+            session.authenticate_keyboard_interactive_start(&options.user, None),
+        )
         .await?;
     let mut rounds = 0;
     loop {
@@ -606,19 +613,17 @@ async fn keyboard_interactive_authentication(
                             (true, true) => "Remote server requested authentication.".into(),
                         };
                     prompts
-                        .ask(Question::Authentication {
-                            // Keep the dialog title strictly local so remote server
-                            // text cannot spoof or reorder the verified endpoint.
-                            name: authentication_title(options, additional),
-                            instructions: attributed_instructions,
-                            challenges: questions
+                        .ask(Question::authentication(
+                            authentication_endpoint(options, additional),
+                            attributed_instructions,
+                            questions
                                 .into_iter()
                                 .map(|p| Challenge {
                                     label: crate::prompts::sanitize_single_line(&p.prompt, 256),
                                     echo: p.echo,
                                 })
                                 .collect(),
-                        })
+                        ))
                         .await
                         .map_err(|e| stop(e.to_string()))?
                 };
@@ -629,9 +634,12 @@ async fn keyboard_interactive_authentication(
                     values.len() == count,
                     Permanent("incorrect challenge answer count".into())
                 );
-                result = session
-                    .authenticate_keyboard_interactive_respond(
-                        values.iter().map(|v| v.to_string()).collect(),
+                result = budget
+                    .wait(
+                        "waiting for a keyboard-interactive response",
+                        session.authenticate_keyboard_interactive_respond(
+                            values.iter().map(|v| v.to_string()).collect(),
+                        ),
                     )
                     .await?;
             }
@@ -645,6 +653,7 @@ async fn finish_public_key_authentication(
     prompts: Option<&Prompts>,
     result: client::AuthResult,
     rejection: &'static str,
+    budget: &mut AuthBudget,
 ) -> Result<Vec<AdditionalSshAuthentication>> {
     use client::AuthResult;
     use russh::MethodKind::{KeyboardInteractive, Password};
@@ -680,14 +689,21 @@ async fn finish_public_key_authentication(
         attempted.push(method);
         let (result, completed_method, method_rejection) = if method == KeyboardInteractive {
             (
-                keyboard_interactive_authentication(session, options, prompts, true).await?,
+                keyboard_interactive_authentication(session, options, prompts, true, budget)
+                    .await?,
                 AdditionalSshAuthentication::KeyboardInteractive,
                 "additional keyboard-interactive authentication rejected",
             )
         } else {
             (
-                password_authentication(session, options, Some(prompts), PasswordSource::Factor)
-                    .await?,
+                password_authentication(
+                    session,
+                    options,
+                    Some(prompts),
+                    PasswordSource::Factor,
+                    budget,
+                )
+                .await?,
                 AdditionalSshAuthentication::Password,
                 "additional password authentication rejected",
             )
@@ -711,28 +727,42 @@ async fn finish_public_key_authentication(
     }
 }
 
-fn load_user_certificate(path: &Path) -> Result<Certificate> {
-    let mut cert = russh::keys::load_openssh_certificate(path).map_err(|error| {
-        stop(format!(
-            "reading SSH user certificate {}: {error}",
-            path.display()
-        ))
-    })?;
-    ensure!(
-        cert.cert_type() == CertType::User,
-        Permanent("the SSH certificate must be a user certificate".into())
-    );
-    // The text comment is absent from a certificate advertised by an agent.
-    cert.set_comment("");
-    Ok(cert)
+async fn load_user_certificate(path: &Path) -> Result<Certificate> {
+    credential_io::load(path, "reading SSH user certificate", |path| {
+        let bytes = crate::keys::credential_files::read(path)?;
+        let text = std::str::from_utf8(&bytes).context("the SSH certificate is not valid text")?;
+        let mut cert = Certificate::from_openssh(text)?;
+        ensure!(
+            cert.cert_type() == CertType::User,
+            "the SSH certificate must be a user certificate"
+        );
+        // The text comment is absent from a certificate advertised by an agent.
+        cert.set_comment("");
+        Ok(cert)
+    })
+    .await
 }
 
-async fn open_authentication_agent(agent_pipe: Option<&AgentPipe>) -> Result<agent::WindowsAgent> {
-    agent::connect(agent_pipe).await.map_err(|error| {
-        stop(format!(
-            "{error:#}. Choose a device key or password if the agent is unavailable."
-        ))
-    })
+async fn authentication_agent(
+    agent_pipe: Option<&AgentPipe>,
+    budget: &mut AuthBudget,
+) -> Result<(agent::WindowsAgent, Vec<russh::keys::agent::AgentIdentity>)> {
+    let mut agent = budget
+        .wait("opening the Windows SSH agent", async {
+            agent::connect(agent_pipe).await.map_err(|error| {
+                stop(format!(
+                    "{error:#}. Choose a device key or password if the agent is unavailable."
+                ))
+            })
+        })
+        .await?;
+    let identities = budget
+        .wait(
+            "reading Windows SSH agent identities",
+            agent.request_identities(),
+        )
+        .await?;
+    Ok((agent, identities))
 }
 
 pub(super) async fn authenticate(
@@ -742,12 +772,19 @@ pub(super) async fn authenticate(
     prompts: Option<&Prompts>,
     credentials: &mut EndpointCredentials,
     output: Option<&mpsc::Sender<Event>>,
+    budget: &mut AuthBudget,
 ) -> Result<VerifiedSshAuthentication> {
     use VerifiedSshAuthentication as Verified;
     let authentication = match &options.authentication {
         Authentication::None => {
             ensure!(
-                session.authenticate_none(&options.user).await?.success(),
+                budget
+                    .wait(
+                        "waiting for a none authentication response",
+                        session.authenticate_none(&options.user)
+                    )
+                    .await?
+                    .success(),
                 Permanent("server rejected SSH none authentication".into())
             );
             Verified::None
@@ -760,35 +797,48 @@ pub(super) async fn authenticate(
                 identity_key(identity, prompts, &mut credentials.unlocked_identity).await?;
             let (result, certificate_authority_fingerprint, rejection) =
                 if let Some(path) = certificate {
-                    let cert = load_user_certificate(path)?;
+                    let cert = load_user_certificate(path).await?;
                     ensure!(
                         cert.public_key() == key.public_key().key_data(),
                         Permanent("the SSH user certificate does not match the private key".into())
                     );
                     let authority = Verified::certificate_authority(&cert);
                     (
-                        session
-                            .authenticate_openssh_cert(&options.user, key.clone(), cert)
+                        budget
+                            .wait(
+                                "waiting for a user certificate response",
+                                session.authenticate_openssh_cert(&options.user, key.clone(), cert),
+                            )
                             .await?,
                         Some(authority),
                         "SSH user certificate authentication rejected",
                     )
                 } else {
-                    let hash = session.best_supported_rsa_hash().await?.flatten();
+                    let hash = budget
+                        .wait(
+                            "checking supported RSA algorithms",
+                            session.best_supported_rsa_hash(),
+                        )
+                        .await?
+                        .flatten();
                     (
-                        session
-                            .authenticate_publickey(
-                                &options.user,
-                                PrivateKeyWithHashAlg::new(key.clone(), hash),
+                        budget
+                            .wait(
+                                "waiting for a public-key response",
+                                session.authenticate_publickey(
+                                    &options.user,
+                                    PrivateKeyWithHashAlg::new(key.clone(), hash),
+                                ),
                             )
                             .await?,
                         None,
                         "public-key authentication rejected",
                     )
                 };
-            let additional_methods =
-                finish_public_key_authentication(session, options, prompts, result, rejection)
-                    .await?;
+            let additional_methods = finish_public_key_authentication(
+                session, options, prompts, result, rejection, budget,
+            )
+            .await?;
             let key_fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
             if let Some(encrypted_digest) = remember {
                 credentials.unlocked_identity = Some(UnlockedIdentity {
@@ -808,7 +858,7 @@ pub(super) async fn authenticate(
             certificate,
             agent_fingerprint,
         } => {
-            let certificate = load_user_certificate(certificate)?;
+            let certificate = load_user_certificate(certificate).await?;
             let public = PublicKey::new(certificate.public_key().clone(), "");
             let actual_fingerprint = AgentFingerprint::for_key(&public);
             let authority = Verified::certificate_authority(&certificate);
@@ -818,9 +868,15 @@ pub(super) async fn authenticate(
                     .is_none_or(|pinned| *pinned == actual_fingerprint),
                 Permanent("the SSH user certificate does not match the selected agent key".into())
             );
-            let hash = session.best_supported_rsa_hash().await?.flatten();
-            let mut agent = open_authentication_agent(options.agent_pipe.as_ref()).await?;
-            let identities = agent.request_identities().await?;
+            let hash = budget
+                .wait(
+                    "checking supported RSA algorithms",
+                    session.best_supported_rsa_hash(),
+                )
+                .await?
+                .flatten();
+            let (mut agent, identities) =
+                authentication_agent(options.agent_pipe.as_ref(), budget).await?;
             let mut signer = agent::CertificateSigner::matching(
                 &mut agent,
                 &identities,
@@ -832,21 +888,30 @@ pub(super) async fn authenticate(
                     actual_fingerprint.as_str()
                 ))
             })?;
-            let result = session
-                .authenticate_certificate_with(&options.user, certificate, hash, &mut signer)
-                .await
-                .map_err(|error| match error {
-                    AgentAuthError::Key(_) => stop(format!(
-                        "Windows SSH agent could not sign for the SSH user certificate: {error}"
-                    )),
-                    _ => error.into(),
-                })?;
+            let request = async {
+                session
+                    .authenticate_certificate_with(&options.user, certificate, hash, &mut signer)
+                    .await
+                    .map_err(|error| match error {
+                        AgentAuthError::Key(_) => stop(format!(
+                            "Windows SSH agent could not sign for the SSH user certificate: {error}"
+                        )),
+                        _ => error.into(),
+                    })
+            };
+            let result = budget
+                .wait(
+                    "authenticating with a Windows SSH agent certificate",
+                    request,
+                )
+                .await?;
             let additional_methods = finish_public_key_authentication(
                 session,
                 options,
                 prompts,
                 result,
                 "the server rejected the SSH user certificate",
+                budget,
             )
             .await?;
             Verified::PublicKey {
@@ -859,9 +924,15 @@ pub(super) async fn authenticate(
         Authentication::Agent | Authentication::AgentKey { .. } => {
             use russh::keys::agent::AgentIdentity;
 
-            let hash = session.best_supported_rsa_hash().await?.flatten();
-            let mut agent = open_authentication_agent(options.agent_pipe.as_ref()).await?;
-            let identities = agent.request_identities().await?;
+            let hash = budget
+                .wait(
+                    "checking supported RSA algorithms",
+                    session.best_supported_rsa_hash(),
+                )
+                .await?
+                .flatten();
+            let (mut agent, identities) =
+                authentication_agent(options.agent_pipe.as_ref(), budget).await?;
             if let Authentication::AgentKey { agent_fingerprint } = &options.authentication {
                 let Some(key) = identities.into_iter().find_map(|identity| match identity {
                     AgentIdentity::PublicKey { key, .. }
@@ -876,8 +947,11 @@ pub(super) async fn authenticate(
                         agent_fingerprint.as_str()
                     )));
                 };
-                let result = session
-                    .authenticate_publickey_with(&options.user, key, hash, &mut agent)
+                let result = budget
+                    .wait(
+                        "authenticating with a Windows SSH agent key",
+                        session.authenticate_publickey_with(&options.user, key, hash, &mut agent),
+                    )
                     .await?;
                 let additional_methods = finish_public_key_authentication(
                     session,
@@ -885,6 +959,7 @@ pub(super) async fn authenticate(
                     prompts,
                     result,
                     "the server rejected the selected SSH agent key",
+                    budget,
                 )
                 .await?;
                 return Ok(Verified::PublicKey {
@@ -895,12 +970,15 @@ pub(super) async fn authenticate(
                 });
             }
             for identity in identities {
-                let result = session
-                    .authenticate_publickey_with(
-                        &options.user,
-                        identity.public_key().into_owned(),
-                        hash,
-                        &mut agent,
+                let result = budget
+                    .wait(
+                        "authenticating with a Windows SSH agent key",
+                        session.authenticate_publickey_with(
+                            &options.user,
+                            identity.public_key().into_owned(),
+                            hash,
+                            &mut agent,
+                        ),
                     )
                     .await?;
                 if session.is_closed()
@@ -918,6 +996,7 @@ pub(super) async fn authenticate(
                         prompts,
                         result,
                         "SSH agent supplied no accepted identity",
+                        budget,
                     )
                     .await?;
                     return Ok(Verified::PublicKey {
@@ -939,7 +1018,8 @@ pub(super) async fn authenticate(
                     session,
                     options,
                     prompts,
-                    PasswordSource::Memory(&mut credentials.password)
+                    PasswordSource::Memory(&mut credentials.password),
+                    budget,
                 )
                 .await?
                 .success(),
@@ -963,7 +1043,8 @@ pub(super) async fn authenticate(
                     PasswordSource::Vault {
                         credential: &credential,
                         output,
-                    }
+                    },
+                    budget,
                 )
                 .await?
                 .success(),
@@ -975,7 +1056,7 @@ pub(super) async fn authenticate(
             let prompts = prompts
                 .ok_or_else(|| stop("keyboard-interactive authentication requires the GUI"))?;
             ensure!(
-                keyboard_interactive_authentication(session, options, prompts, false)
+                keyboard_interactive_authentication(session, options, prompts, false, budget)
                     .await?
                     .success(),
                 Permanent("keyboard-interactive authentication rejected".into())
@@ -985,6 +1066,47 @@ pub(super) async fn authenticate(
     };
     Ok(authentication)
 }
+
+/// Verify a draft route and authenticate each hop, without opening a session
+/// channel, requesting a shell, or starting profile automation.
+pub async fn test_connection(options: SshOptions, prompts: Prompts) -> Result<()> {
+    test_connection_with_progress(options, prompts, None).await
+}
+
+/// As in [`test_connection`], optionally reporting each route step on the same
+/// bounded event channel used by live connections. Drain it while awaiting login.
+pub async fn test_connection_with_progress(
+    options: SshOptions,
+    prompts: Prompts,
+    output: Option<&mpsc::Sender<Event>>,
+) -> Result<()> {
+    test_connection_route(options, prompts, output)
+        .await
+        .map(drop)
+}
+
+/// Snapshot the verified peers of a successful login test. The snapshot owns
+/// no SSH channels, credential material or connection handles.
+pub async fn test_connection_route(
+    mut options: SshOptions,
+    prompts: Prompts,
+    output: Option<&mpsc::Sender<Event>>,
+) -> Result<Arc<super::VerifiedSshRoute>> {
+    options.validate_route()?;
+    // A draft vault reference may never be saved. Ask for the password as
+    // usual, but don't create an orphaned Windows credential on a test run.
+    for auth in options.authentications_mut() {
+        if matches!(auth, Authentication::WindowsVault { .. }) {
+            *auth = Authentication::Password;
+        }
+    }
+    let mut credentials: Vec<_> = (0..=options.proxy_jump.len())
+        .map(|_| EndpointCredentials::default())
+        .collect();
+    let link = connect(&options, Some(&prompts), &mut credentials, None, output).await?;
+    Ok(link.verified_route())
+}
+
 async fn connect(
     options: &SshOptions,
     prompts: Option<&Prompts>,
@@ -1068,6 +1190,7 @@ async fn connect(
             prompts,
             credentials,
             output,
+            &mut AuthBudget::default(),
         )
         .await
         .with_context(|| format!("SSH authentication for {address}"))?;
@@ -1092,6 +1215,7 @@ async fn report_connection_step(
     if let Some(output) = output {
         output
             .send(Event::ConnectionProgress(Arc::new(ConnectionProgress {
+                started_at: std::time::Instant::now(),
                 step,
                 host: endpoint.host.clone(),
                 port: endpoint.port,
@@ -1132,10 +1256,8 @@ pub(super) async fn key_exchange(
         }
     };
     let (name, port) = host_key_target(options);
-    let trust_host_ca = super::known_hosts::has_authority(&known_hosts, name, port)
-        .map_err(|error| stop(format!("reading host certificate authorities: {error:#}")))?;
-    let recorded = super::known_hosts::recorded_algorithms(&known_hosts, name, port)
-        .map_err(|error| stop(format!("reading recorded host keys: {error:#}")))?;
+    let (trust_host_ca, recorded) = super::known_hosts::preferences(&known_hosts, name, port)
+        .map_err(|error| stop(format!("reading known_hosts: {error:#}")))?;
     let config = Arc::new(client::Config {
         preferred: super::negotiation::preferred(trust_host_ca, &recorded),
         nodelay: true,
@@ -1757,7 +1879,7 @@ async fn run_channel(
                     "The profile's dotfiles approval does not match the verified SSH account"
                 );
                 let _guard = shell.link.lock_dotfiles_sync().await;
-                crate::sftp::sync_login_dotfiles(&shell.link.handle(), &settings).await
+                crate::sftp::sync_login_dotfiles(shell.link.session_opener(), &settings).await
             });
             let Some(result) = wait_login_sync(sync, input, size, options).await else {
                 return Ok(());
@@ -1799,7 +1921,7 @@ async fn run_channel(
             );
             // Serialize startup-file edits with dotfiles sync on this connection.
             let _guard = shell.link.lock_dotfiles_sync().await;
-            crate::sftp::sync_login_tools(&shell.link.handle(), &settings).await
+            crate::sftp::sync_login_tools(shell.link.session_opener(), &settings).await
         });
         let Some(result) = wait_login_sync(sync, input, size, options).await else {
             return Ok(());
@@ -1859,7 +1981,7 @@ async fn run_channel(
         })
         .cloned();
     children.spawn(crate::sftp::run(
-        shell.link.handle(),
+        shell.link.session_opener().clone(),
         generation,
         approved_tool_path,
         sftp_rx,
@@ -1867,6 +1989,13 @@ async fn run_channel(
     ));
     let setup_deadline = tokio::time::Instant::now() + SESSION_SETUP_TIMEOUT;
     const SETUP_TIMEOUT: &str = "SSH PTY or shell setup timed out";
+    // An explicit workspace, directory split or tool launch owns its startup.
+    // A profile directory still gets the normal pre-shell setup above.
+    let profile_startup = if !managed && sharing.startup.is_none() {
+        options.profile_startup()?
+    } else {
+        None
+    };
     if !managed {
         tokio::time::timeout_at(setup_deadline, async {
             request_terminal(channel, options, *size).await?;
@@ -1875,7 +2004,7 @@ async fn run_channel(
                     .set_env(false, game_resume::ENVIRONMENT, probe.marker())
                     .await?;
             }
-            if let Some(startup) = &sharing.startup {
+            if let Some(startup) = sharing.startup.as_ref().or(profile_startup.as_ref()) {
                 *command_dispatched = !startup.command.is_empty();
                 channel.exec(true, startup.exec_request()).await?;
             } else {
@@ -2015,7 +2144,8 @@ async fn run_channel(
                     Some(message @ (TransportInput::Raw(..) | TransportInput::Scoped { .. })) if discard_input => {
                         message.reject_input("RustMUSH resume is pending; input was not queued or sent");
                     }
-                    Some(TransportInput::Data(bytes) | TransportInput::Automatic(bytes)) => channel.data(bytes.as_slice()).await?,
+                    Some(TransportInput::Data(bytes)) => channel.data(bytes.as_slice()).await?,
+                    Some(TransportInput::Automatic(reply)) => channel.data(reply.as_slice()).await?,
                     Some(TransportInput::Scoped { connection, reply, kind, .. }) if connection != generation || pending != 0 => {
                         kind.reject(reply, kind.stale_error());
                     }
@@ -2066,7 +2196,7 @@ async fn run_channel(
                         output.send(Event::Status(status)).await?;
                     }
                 },
-                Some(russh::ChannelMsg::Failure)=>return Err(stop(format!("remote server rejected a PTY or {} request ({pending} outstanding)", if sharing.startup.is_some() {"workspace exec"} else {"shell"}))),
+                Some(russh::ChannelMsg::Failure)=>return Err(stop(format!("remote server rejected a PTY or {} request ({pending} outstanding)", if sharing.startup.is_some() {"workspace exec"} else if profile_startup.is_some() {"starting directory exec"} else {"shell"}))),
                 // Exit status is advisory until EOF/close; the peer can still
                 // deliver final terminal bytes after reporting it.
                 Some(russh::ChannelMsg::ExitStatus{exit_status})=>{process_exited=true;output.send(Event::Status(format!("Remote process exited ({exit_status})"))).await?;if output_eof{return Ok(());}},
@@ -2127,7 +2257,7 @@ async fn run_herdr_channel(
     let (cleanup_tx, cleanup_rx) = mpsc::unbounded_channel();
     let mut jobs = tokio::task::JoinSet::new();
     jobs.spawn(crate::sftp::run(
-        link.handle(),
+        link.session_opener().clone(),
         generation,
         None,
         sftp_rx,
@@ -2137,7 +2267,7 @@ async fn run_herdr_channel(
         tokio::select! {
             message=driver.input.recv()=>match message {
                 Some(TransportInput::Data(data))=>viewer.input(&data).await?,
-                Some(TransportInput::Automatic(data))=>viewer.automatic_input(&data).await?,
+                Some(TransportInput::Automatic(reply))=>viewer.automatic_input(reply.as_slice()).await?,
                 Some(TransportInput::Scoped {connection,reply,kind,..}) if connection != generation => {
                     kind.reject(reply, kind.stale_error());
                 }

@@ -61,6 +61,26 @@ function Verify-LaunchedReport([string]$Path) {
     $null = Wait-Until 'confirm the CPU profile report' { [FixtureDialog]::ClickButton($dialog, 1) }
 }
 
+function Verify-LaunchedRaw([string]$Path) {
+    Click-LaunchButton ('Verify raw perf recording' + [char]0x2026)
+    $dialog = Wait-OwnedDialog 'Choose raw perf recording'
+    $null = Wait-Until 'choose the raw perf recording' {
+        [FixtureDialog]::SetFilename($dialog, $Path, '') -or
+            [FixtureDialog]::SetCommonDialogFilename($dialog, $Path)
+    }
+    $null = Wait-Until 'confirm the raw perf recording' { [FixtureDialog]::ClickButton($dialog, 1) }
+}
+
+function Find-VerifiedRaw([string]$Path) {
+    $prefix = "Verified raw recording$dot"
+    foreach ($label in Get-NativeTextLabels) {
+        if ($label.StartsWith($prefix, [StringComparison]::Ordinal) -and
+            (!$Path -or [FixtureDialog]::SameFile($Path, $label.Substring($prefix.Length)))) {
+            return $true
+        }
+    }
+}
+
 function Save-LaunchedReport([string]$Path) {
     Click-LaunchButton ('Save capture report' + [char]0x2026)
     $dialog = Wait-OwnedDialog 'Save CPU profile report'
@@ -308,6 +328,7 @@ try {
     }
     Open-LaunchedProfile
     $null = Control @('close-pane','--pane',"$remote")
+    $verifyReport = 'Verify capture report' + [char]0x2026
     $verifyRaw = 'Verify raw perf recording' + [char]0x2026
     $rawTitle = 'Choose raw perf recording'
     Verify-LaunchedReport $reportPath
@@ -383,6 +404,11 @@ try {
     }
     Click-LaunchButton 'Return to diagnostics overview'
     Choose-DiagnosticFileAction 'launched workload.folded' 'Use as baseline'
+    # The flyout captures whether Compare is enabled when it opens.
+    # Wait for the baseline to be committed before opening the next flyout.
+    $null = Wait-Until 'the launched profile is the CPU comparison baseline' {
+        Find-Element "Baseline${dot}launched workload.folded"
+    }
     Choose-DiagnosticFileAction 'repeated workload.folded' 'Compare with baseline'
     $null = Wait-Until 'a history comparison restores the two verified frequencies' { Find-SamplingComparison }
 
@@ -409,27 +435,82 @@ try {
     $changedRaw = Join-Path $State 'changed raw.data'
     $actual[0] = 0
     [IO.File]::WriteAllBytes($changedRaw, $actual)
-    Click-LaunchButton $verifyRaw
-    $dialog = Wait-OwnedDialog $rawTitle
-    $null = Wait-Until 'choose the changed raw recording' {
-        [FixtureDialog]::SetFilename($dialog, $changedRaw, '')
-    }
-    $null = Wait-Until 'confirm the changed raw recording' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Verify-LaunchedRaw $changedRaw
     $null = Wait-Until 'same-size raw changes fail verification' {
         Find-Element 'Raw perf recording SHA-256 differs from the CPU profile report'
     }
 
     $renamedRaw = Join-Path $State 'renamed raw.data'
     [IO.File]::Move($raw, $renamedRaw)
-    Click-LaunchButton $verifyRaw
-    $dialog = Wait-OwnedDialog $rawTitle
-    $null = Wait-Until 'choose the renamed raw recording' {
-        [FixtureDialog]::SetFilename($dialog, $renamedRaw, '')
+    Verify-LaunchedRaw $renamedRaw
+    try {
+        $null = Wait-Until 'a raw file with matching contents is verified' {
+            (Find-Element 'Raw perf recording matches report') -and
+                (Find-VerifiedRaw $renamedRaw) -and
+                (Find-Element 'Executable /tmp/work space/cpu worker')
+        }
+    } catch {
+        $failure = $_
+        $labels = try {
+            Get-NativeTextLabels | Where-Object { $_ -match 'raw|perf|profile|report|executable' } |
+                Select-Object -Last 24
+        } catch { 'Unavailable' }
+        $rawHash = try {
+            (Get-FileHash -LiteralPath $renamedRaw -Algorithm SHA256 -ErrorAction Stop).Hash
+        } catch { 'Unavailable' }
+        $reportHash = try {
+            ([IO.File]::ReadAllText($reportPath) | ConvertFrom-Json).raw_perf_data.sha256
+        } catch { 'Unavailable' }
+        throw "$failure. Selected raw file: $renamedRaw. SHA-256: $rawHash. Report SHA-256: $reportHash. Profile controls: $($labels -join ' | ')"
     }
-    $null = Wait-Until 'confirm the renamed raw recording' { [FixtureDialog]::ClickButton($dialog, 1) }
-    $null = Wait-Until 'a raw file with matching contents is verified' {
-        (Find-Element 'Raw perf recording matches report') -and
-            (Find-Element 'Executable /tmp/work space/cpu worker')
+
+    foreach ($choice in @(@{ Button = $verifyReport; Title = 'Open CPU profile report' },
+                         @{ Button = $verifyRaw; Title = $rawTitle })) {
+        Click-LaunchButton $choice.Button
+        $dialog = Wait-OwnedDialog $choice.Title
+        $null = Wait-Until "cancel $($choice.Title)" { [FixtureDialog]::ClickButton($dialog, 2) }
+        $null = Wait-Until "canceling $($choice.Title) keeps the existing CPU evidence" {
+            $ready = Find-Element $verifyReport $button
+            $ready -and $ready.Current.IsEnabled -and
+                (Find-Element 'CPU profile capture report') -and (Find-VerifiedRaw $renamedRaw)
+        }
+    }
+    Verify-LaunchedRaw $changedRaw
+    $null = Wait-Until 'a failed raw replacement keeps the previously verified raw recording' {
+        (Find-Element 'Raw perf recording SHA-256 differs from the CPU profile report') -and
+            (Find-VerifiedRaw $renamedRaw)
+    }
+
+    $badReport = Join-Path $State 'unmatched CPU report.json'
+    $unmatched = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+    $unmatched.folded.sha256 = '0' * 64
+    [IO.File]::WriteAllText($badReport, ($unmatched | ConvertTo-Json -Depth 10))
+    Verify-LaunchedReport $badReport
+    $null = Wait-Until 'a failed report replacement keeps the report and verified raw recording' {
+        (Find-Element 'Folded profile SHA-256 differs from the CPU profile report') -and
+            (Find-Element 'CPU profile capture report') -and (Find-VerifiedRaw $renamedRaw)
+    }
+    $null = Wait-Until 'failed report verification keeps the saved association' {
+        Find-RememberedReport $folded $reportPath
+    }
+
+    $nextReport = Join-Path $State 'alternate CPU report.json'
+    $next = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+    $next.raw_perf_data.sha256 = '0' * 64
+    [IO.File]::WriteAllText($nextReport, ($next | ConvertTo-Json -Depth 10))
+    Verify-LaunchedReport $nextReport
+    $null = Wait-Until 'a valid new report replaces the association and clears the old raw verification' {
+        (Find-Element $foldedVerified) -and (Find-Element 'CPU profile capture report') -and
+            (Find-Element $verifyRaw $button) -and !(Find-VerifiedRaw) -and
+            (Find-RememberedReport $folded $nextReport)
+    }
+    Verify-LaunchedReport $reportPath
+    $null = Wait-Until 'restore the original report association for the stale-graph check' {
+        Find-RememberedReport $folded $reportPath
+    }
+    Verify-LaunchedRaw $renamedRaw
+    $null = Wait-Until 'verify the original raw recording against the restored report' {
+        (Find-Element 'Raw perf recording matches report') -and (Find-VerifiedRaw $renamedRaw)
     }
 
     [IO.File]::WriteAllText($folded, ('replacement;child 1' + [char]10 + 'replacement;main 1' + [char]10))
@@ -445,8 +526,9 @@ try {
     Verify-LaunchedReport $replacementReport
     $null = Wait-Until 'matching changed disk bytes cannot verify a stale graph' {
         (Find-Element 'The folded profile changed after it was opened. Reopen it before verifying the report.') -and
-            !(Find-Element 'CPU profile capture report') -and
-            !(Find-Element $verifyRaw $button)
+            (Find-Element 'CPU profile capture report') -and
+            (Find-VerifiedRaw $renamedRaw) -and
+            (Find-RememberedReport $folded $reportPath)
     }
 } finally {
     Close-FixtureApp $app

@@ -20,6 +20,8 @@ pub(crate) use folder_permissions::{FolderEpoch, FolderGrantGate, FolderMutation
 mod group_file;
 pub use group_file::{decode_group_file, encode_group_file, read_group_file, remap_group_profiles};
 mod receipt;
+mod sftp_file_pins;
+pub use sftp_file_pins::{SftpFilePin, SftpPinList};
 mod sftp_searches;
 pub use sftp_searches::SavedSftpSearch;
 mod tools;
@@ -29,6 +31,9 @@ pub use tools::{
     ToolRollbackProfile, ToolRollbackReport, ToolRolloutBuildPolicy, ToolRolloutBuildReport,
     ToolRolloutProfile, ToolRolloutReport, rollback_tool_rollout,
 };
+
+mod vault_passwords;
+pub use vault_passwords::SavedVaultPassword;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProfileSnapshot {
@@ -643,11 +648,40 @@ impl ProfileStore {
     }
 
     pub fn set_profile_pin(&self, name: &str, pinned: bool) -> Result<Profiles> {
+        self.update_profile_pin(name, pinned, None)
+    }
+
+    /// Check the offered profile and pin under the same lock as the write.
+    /// Changes to other profiles do not invalidate the user's selection.
+    pub fn set_profile_pin_if_current(
+        &self,
+        name: &str,
+        pinned: bool,
+        expected: &Profiles,
+    ) -> Result<Profiles> {
+        self.update_profile_pin(name, pinned, Some(expected))
+    }
+
+    fn update_profile_pin(
+        &self,
+        name: &str,
+        pinned: bool,
+        expected: Option<&Profiles>,
+    ) -> Result<Profiles> {
         self.modify(|_, catalog| {
             ensure!(
                 catalog.profiles.contains_key(name) || catalog.local.contains_key(name),
                 "Profile {name} is no longer available"
             );
+            if let Some(expected) = expected {
+                ensure!(
+                    catalog.profiles.get(name) == expected.profiles.get(name)
+                        && catalog.local.get(name) == expected.local.get(name)
+                        && catalog.pinned_profiles.contains(name)
+                            == expected.pinned_profiles.contains(name),
+                    "Profile {name} or its New Tab pin changed"
+                );
+            }
             let mut pins = catalog.pinned_profiles.clone();
             if pinned {
                 pins.insert(name.into());
@@ -791,7 +825,15 @@ impl ProfileStore {
         name: &str,
         shell: &crate::options::LocalOptions,
     ) -> Result<()> {
-        self.write_local(original, name, shell, false)
+        self.write_local(original, name, shell, false).map(|_| ())
+    }
+
+    pub fn add_local_to_catalog(
+        &self,
+        name: &str,
+        shell: &crate::options::LocalOptions,
+    ) -> Result<Profiles> {
+        self.write_local(None, name, shell, false)
     }
 
     pub fn duplicate_local(
@@ -801,6 +843,7 @@ impl ProfileStore {
         shell: &crate::options::LocalOptions,
     ) -> Result<()> {
         self.write_local(Some(source), name, shell, true)
+            .map(|_| ())
     }
 
     pub fn remove_local(&self, base: &LocalProfileSnapshot) -> Result<Profiles> {
@@ -830,7 +873,7 @@ impl ProfileStore {
         name: &str,
         shell: &crate::options::LocalOptions,
         copy: bool,
-    ) -> Result<()> {
+    ) -> Result<Profiles> {
         ensure!(
             !name.is_empty() && name == name.trim() && !name.chars().any(char::is_control),
             "Enter a local profile name"
@@ -907,7 +950,6 @@ impl ProfileStore {
                 Some(name),
             ))
         })
-        .map(|_| ())
     }
 
     /// Both the editor and the conflict check use the same read of profiles.json.
@@ -1083,6 +1125,8 @@ impl ProfileStore {
             if copy.is_some() {
                 // A different profile starts with its own remote places.
                 object.remove(bookmarks::FIELD);
+                object.remove(sftp_file_pins::FIELD);
+                object.remove(sftp_file_pins::LOG_FIELD);
                 object.remove(sftp_searches::FIELD);
             }
             if original != Some(name)
@@ -1157,6 +1201,9 @@ impl ProfileStore {
             }
             if options.group_prompt.is_none() {
                 object.remove("group_prompt");
+            }
+            if options.remote_starting_directory.is_empty() {
+                object.remove("remote_starting_directory");
             }
             if options.dotfiles.is_none() {
                 object.remove("dotfiles");
@@ -1626,6 +1673,7 @@ mod tests {
             dotfiles: None,
             tool_bundle: None,
             group_prompt: None,
+            remote_starting_directory: String::new(),
             player: Default::default(),
         };
         store.add("new", &options).unwrap();
@@ -1639,6 +1687,63 @@ mod tests {
         );
         assert!(store.add("new", &options).is_err());
         assert_eq!(std::fs::read(path).unwrap(), saved);
+    }
+
+    #[test]
+    fn remote_starting_directory_is_validated_copied_and_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        let original =
+            r#"{"profiles":{"Build":{"host":"rack.test","user":"ops","auth":"none","custom":42}}}"#;
+        std::fs::write(&path, original).unwrap();
+        let store = ProfileStore::new(path.clone()).unwrap();
+        let (_, previous) = store.inspect("Build").unwrap();
+        let mut next = previous.options.clone();
+        for (directory, durable, game) in [
+            ("relative", false, false),
+            ("/srv/\nwork", false, false),
+            ("/work", true, false),
+            ("/work", false, true),
+        ] {
+            next.remote_starting_directory = directory.into();
+            next.durable = durable;
+            next.player.rustmush = game;
+            let error = store
+                .edit("Build", "Build", &next, &previous.options)
+                .unwrap_err();
+            assert!(
+                format!("{error:#}").contains("Connection settings"),
+                "{error:#}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        }
+        next.player.rustmush = false;
+        let literal = "/srv/Team's $literal work ";
+        next.remote_starting_directory = literal.into();
+        store
+            .edit("Build", "Build", &next, &previous.options)
+            .unwrap();
+        let (_, saved) = store.inspect("Build").unwrap();
+        assert_eq!(saved.options.remote_starting_directory, literal);
+        store.duplicate(&saved, "Copy", &saved.options).unwrap();
+        let mut discovery = saved.options.clone();
+        discovery.enable_discovery();
+        assert!(discovery.durable);
+        assert!(discovery.profile_startup().unwrap().is_none());
+        next.remote_starting_directory.clear();
+        store.edit("Build", "Build", &next, &saved.options).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(
+            json["profiles"]["Build"]
+                .get("remote_starting_directory")
+                .is_none()
+        );
+        assert_eq!(json["profiles"]["Build"]["custom"], 42);
+        assert_eq!(
+            json["profiles"]["Copy"]["remote_starting_directory"],
+            literal
+        );
     }
 
     #[test]
@@ -2005,6 +2110,39 @@ mod order_tests {
     }
 
     #[test]
+    fn picker_pin_checks_only_the_offered_profile_and_pin_before_writing() {
+        let (_dir, store) = fixture();
+        let original = store.catalog().unwrap();
+        store.set_profile_pin("Zulu", true).unwrap();
+        let saved = store
+            .set_profile_pin_if_current("Alpha", true, &original)
+            .unwrap();
+        assert!(saved.pinned_profiles.contains("Alpha"));
+        assert!(saved.pinned_profiles.contains("Zulu"));
+        assert!(
+            store
+                .set_profile_pin_if_current("Alpha", false, &original)
+                .is_err()
+        );
+
+        let mut changed = disk(&store);
+        changed["profiles"]["Alpha"]["auth"] = json!("password");
+        changed["profiles"]["Lima"]["args"] = json!(["/d"]);
+        std::fs::write(store.path(), serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert!(
+            store
+                .set_profile_pin_if_current("Alpha", false, &saved)
+                .is_err()
+        );
+        assert!(
+            store
+                .set_profile_pin_if_current("Lima", true, &saved)
+                .is_err()
+        );
+        assert_eq!(disk(&store), changed);
+    }
+
+    #[test]
     fn profile_pins_follow_renames_and_clear_when_removed() {
         let (_dir, store) = fixture();
         let original = store.catalog().unwrap();
@@ -2346,6 +2484,29 @@ mod order_tests {
         assert!(
             disk(&store)["profiles"]["Alpha"]
                 .get("connect_timeout_seconds")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn ssh_disconnect_notifications_are_opt_in_and_independent_of_automatic_retries() {
+        let (_dir, store) = fixture();
+        let initial = store.inspect("Alpha").unwrap().1.options;
+        assert!(!initial.player.notify_on_disconnect);
+        let mut changed = initial.clone();
+        changed.player.reconnect = false;
+        changed.player.notify_on_disconnect = true;
+        store.edit("Alpha", "Alpha", &changed, &initial).unwrap();
+        let saved = store.inspect("Alpha").unwrap().1.options;
+        assert_eq!(saved.player, changed.player);
+        assert_eq!(
+            disk(&store)["profiles"]["Alpha"]["player"]["notify_on_disconnect"],
+            true
+        );
+        store.edit("Alpha", "Alpha", &initial, &saved).unwrap();
+        assert!(
+            disk(&store)["profiles"]["Alpha"]["player"]
+                .get("notify_on_disconnect")
                 .is_none()
         );
     }

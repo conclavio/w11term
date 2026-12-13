@@ -4,6 +4,24 @@
 
 use super::super::*;
 
+pub(super) fn menu_kind(
+    target: NodeKind,
+    button_context: bool,
+) -> Result<OwnedMenuKind, PumpError> {
+    match (target, button_context) {
+        (NodeKind::Native(MountedKind::Button), true) => Ok(OwnedMenuKind::ButtonContext),
+        (NodeKind::Native(MountedKind::Button), false) => Ok(OwnedMenuKind::ButtonFlyout),
+        (NodeKind::Native(MountedKind::DropDownButton), false) => {
+            Ok(OwnedMenuKind::DropDownButtonFlyout)
+        }
+        (NodeKind::Native(MountedKind::MenuBarItem), false) => Ok(OwnedMenuKind::MenuBarItem),
+        (NodeKind::Native(MountedKind::TabViewItem), false) => {
+            Ok(OwnedMenuKind::TabViewItemContext)
+        }
+        _ => Err(PumpError::StructureUnsupported),
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum NativeAttachment {
     ChildList {
@@ -525,16 +543,8 @@ impl<R: NativeRuntime> Pump<R> {
         let target = Self::native_root(tree, *target)?;
         let revision = tree.owned_revision(owner);
         match tree.kind(owner) {
-            NodeKind::Menu(_) => {
-                let kind = match tree.kind(target) {
-                    NodeKind::Native(MountedKind::Button) => OwnedMenuKind::ButtonFlyout,
-                    NodeKind::Native(MountedKind::DropDownButton) => {
-                        OwnedMenuKind::DropDownButtonFlyout
-                    }
-                    NodeKind::Native(MountedKind::MenuBarItem) => OwnedMenuKind::MenuBarItem,
-                    NodeKind::Native(MountedKind::TabViewItem) => OwnedMenuKind::TabViewItemContext,
-                    _ => return Err(PumpError::StructureUnsupported),
-                };
+            NodeKind::Menu(previous) => {
+                let kind = menu_kind(tree.kind(target), previous == OwnedMenuKind::ButtonContext)?;
                 tree.set_kind(owner, NodeKind::Menu(kind));
                 plan.push(Command::SetOwnedMenu {
                     owner,

@@ -2,6 +2,13 @@ name: Windows release package
 
 on:
   workflow_call:
+    outputs:
+      artifact_id:
+        description: ID of the artifact containing the smoke-tested ZIP
+        value: ${{ jobs.build.outputs.artifact_id }}
+      archive_sha256:
+        description: SHA-256 of the smoke-tested ZIP before artifact upload
+        value: ${{ jobs.build.outputs.archive_sha256 }}
 
 permissions:
   contents: read
@@ -11,6 +18,9 @@ jobs:
     name: Build and launch the release ZIP
     runs-on: windows-2025
     timeout-minutes: 60
+    outputs:
+      artifact_id: ${{ steps.upload_package.outputs.artifact-id }}
+      archive_sha256: ${{ steps.checksum.outputs.sha256 }}
     env:
       RUSTUP_TOOLCHAIN: 1.98.0-x86_64-pc-windows-msvc
       CARGO_INCREMENTAL: '0'
@@ -28,11 +38,14 @@ jobs:
       - name: Start the extracted app and drive it with the shipped CLI
         run: ./scripts/test-release-package.ps1 -ArchivePath "$env:RUNNER_TEMP/$env:ARCHIVE" -ExpectedCommit $env:GITHUB_SHA
       - name: Checksum the verified ZIP
+        id: checksum
         working-directory: ${{ runner.temp }}
         run: |
           $digest = (Get-FileHash -LiteralPath $env:ARCHIVE -Algorithm SHA256).Hash.ToLowerInvariant()
           [IO.File]::WriteAllText("$env:RUNNER_TEMP/$env:ARCHIVE.sha256", "$digest  $env:ARCHIVE`n", [Text.Encoding]::ASCII)
+          "sha256=$digest" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        id: upload_package
         with:
           name: w11term-windows-x64
           path: |

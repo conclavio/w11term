@@ -34,7 +34,11 @@ async fn native_move_background_tab_from_context_menu() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "finds and activates a background tab in a minimized sibling HWND"]
 async fn native_find_tab_across_windows() {
-    run("Search", b"ssh-probe/searched-window/").await;
+    run(
+        "Search",
+        b"ssh-probe/\x1b]7;file:///srv/Window%20Search\x07folder-ready/searched-window/",
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -42,7 +46,7 @@ async fn native_find_tab_across_windows() {
 async fn native_find_pane_across_windows() {
     run(
         "PaneSearch",
-        b"ssh-probe/preview-before-live/\r\nfocused-remote/",
+        b"ssh-probe/preview-before-live/refresh/\x1b]9;4;4;17\x07\x1b]9;4;0\x07\x1b]99;i=test1;Ping\x1b\\\x1b]99;i=test2;Ping\x1b\\\r\nfocused-remote/",
     )
     .await;
 }
@@ -85,7 +89,10 @@ async fn native_find_window_preserves_the_current_tab_and_drops_closed_windows()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens fresh SSH and PowerShell profiles in new native windows on the same pipe"]
 async fn native_open_profiles_in_new_windows_preserves_the_original_sessions() {
-    run("ProfileWindow", b"fresh-window/source-window/").await;
+    run(
+        "ProfileWindow",
+        b"fresh-window/\x1b]7;file:///srv/Build%20Logs\x07origin-folder/\r\n\x1b]7;file://127.0.0.1/srv/Build%20Logs/\x07peer-folder/\r\nsource-window/",
+    ).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

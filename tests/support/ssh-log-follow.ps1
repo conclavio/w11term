@@ -1,3 +1,32 @@
+function Open-LongestLogGap([string]$Duration, [string]$End, [int]$Line) {
+    Set-NativeExpansion 'Longest gaps between matches' $true
+    $scroll = @{ scroll = $null }
+    Invoke-Button (Wait-Until "open $End of longest gap at line $Line" {
+        $link = Find-Element "Open $End of gap 1 at line $Line" ([System.Windows.Automation.ControlType]::Hyperlink)
+        if (!$link -or !$link.Current.IsEnabled -or !(Find-Element $Duration)) { return }
+        if ($link.Current.IsOffscreen) { Move-NativeControlIntoView $link $scroll; return }
+        $link
+    })
+}
+
+function Submit-LogField([string]$Label) {
+    $scroll = @{ scroll = $null }
+    $null = Wait-Until "keyboard focus in '$Label'" {
+        $field = Find-Element $Label ([System.Windows.Automation.ControlType]::Edit)
+        if (!$field -or !$field.Current.IsEnabled) { return }
+        if ($field.Current.IsOffscreen) { Move-NativeControlIntoView $field $scroll; return }
+        if (!$field.Current.HasKeyboardFocus) { $field.SetFocus(); return }
+        $true
+    }
+    $null = Press-FocusedKey 13
+}
+
+function Search-LogBookmarks([string]$Query) {
+    Run-PaletteAfterDialog ('Find saved log bookmark' + [char]0x2026)
+    $field = Wait-PickerEditor 'Search saved log bookmarks' 'open the saved log bookmark picker'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
+}
+
 function Read-LiveLogTrace([string]$Trace) {
     $stream = [IO.File]::Open($Trace, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
     $reader = [IO.StreamReader]::new($stream)

@@ -98,7 +98,7 @@ impl TerminalApp {
             return;
         };
         let (reference, selected) = (panel.reference.clone(), panel.selected.clone());
-        let command = submission.content.label().to_owned();
+        let command = submission.content.display_label();
         self.begin_text_export(
             text_export::Subject::HostGroupDiff {
                 submission: submission_id,

@@ -1,4 +1,4 @@
-use super::{CommandOffer, Duration, Instant};
+use super::{CommandOffer, Duration, Instant, approval_multiline_text};
 use serde::Serialize;
 
 #[derive(Clone, Serialize)]
@@ -88,6 +88,7 @@ impl Policy {
 }
 
 pub(super) fn report_heading(label: &str, policy: Option<&Policy>) -> String {
+    let label = approval_multiline_text(label);
     let mut heading = format!("Submitted · {label}\r\n");
     if let Some(policy) = policy {
         heading.push_str(&policy.caption());

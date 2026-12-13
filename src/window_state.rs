@@ -1,4 +1,6 @@
-//! Native window placement, borderless fullscreen and topmost state.
+//! Native window placement, temporary layouts and topmost state.
+mod auto_hide;
+mod presentation;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io::Write};
@@ -47,6 +49,7 @@ pub fn valid_client_extent((width, height): (f64, f64)) -> bool {
 pub fn corrected_client_extent(
     current: (f64, f64),
     client: (f64, f64),
+    scale: f32,
     delta: (f64, f64),
     first: bool,
 ) -> Option<(f64, f64)> {
@@ -54,7 +57,13 @@ pub fn corrected_client_extent(
         return None;
     }
     let estimate = (client.0 + delta.0, client.1 + delta.1);
-    let corrected = if first && estimate != current {
+    // WinUI rounds each ResizeClient dimension to a device pixel. Fractional
+    // DPI can produce a different DIP estimate that repeats the last native
+    // request. In that case no new viewport measurement would arrive.
+    let pixels = |v: f64| (v * f64::from(scale)).round();
+    let same_request =
+        pixels(estimate.0) == pixels(current.0) && pixels(estimate.1) == pixels(current.1);
+    let corrected = if first && !same_request {
         estimate
     } else {
         (current.0 + delta.0, current.1 + delta.1)
@@ -89,8 +98,29 @@ impl RequestedGrid {
     pub fn pane(&self) -> Option<w11term::tabs::TabId> {
         self.pane.get()
     }
+    pub fn prepare_activation(&self, active: Option<w11term::tabs::TabId>, switched_tabs: bool) {
+        // A completed control resize keeps its owner to guard against a late
+        // startup restore. Drop that guard when leaving the pane. An unowned
+        // launch or profile correction belongs to the previous tab as well.
+        let stale = match self.pane() {
+            Some(owner) => Some(owner) != active,
+            None => switched_tabs && self.get().is_some(),
+        };
+        if stale {
+            self.set(None);
+        }
+    }
     pub fn expire(&self, epoch: u64) -> bool {
         self.epoch() == epoch && self.target.take().is_some()
+    }
+    /// A saved placement can already match the first ResizeClient request
+    /// (including custom title bar padding). With no size change WinUI need
+    /// not measure again. Allow one fresh paint to use the second correction.
+    pub fn retry_unchanged_viewport(&self, epoch: u64) -> bool {
+        self.epoch() == epoch
+            && self.get().is_some()
+            && self.attempts.get() == 1
+            && self.last_measurement.take().is_some()
     }
     pub fn correction(&self, measured: (usize, usize), pixels: (u32, u32, u32)) -> GridCorrection {
         let Some((cols, rows)) = self.get() else {
@@ -149,13 +179,10 @@ pub struct Windows {
     pub profiles: BTreeMap<String, Placement>,
     saved_profiles: BTreeMap<String, Placement>,
     pub grid: Option<(usize, usize)>,
-    fullscreen: Option<NormalWindow>,
+    temporary: Option<presentation::Temporary>,
+    drop_down_height: w11term::options::DropDownHeight,
+    pub auto_hide: auto_hide::AutoHide,
     focus_mode: bool,
-}
-struct NormalWindow {
-    placement: WINDOWPLACEMENT,
-    style: isize,
-    grid: Option<(usize, usize)>,
 }
 
 fn is_topmost(hwnd: HWND) -> bool {
@@ -172,13 +199,12 @@ impl Windows {
             scope: crate::input::WindowScope::current(),
             saved_profiles: profiles.clone(),
             profiles,
-            fullscreen: None,
+            temporary: None,
+            drop_down_height: Default::default(),
+            auto_hide: Default::default(),
             focus_mode: false,
             grid: None,
         }
-    }
-    pub fn fullscreen(&self) -> bool {
-        self.fullscreen.is_some()
     }
     pub fn focus_mode(&self) -> bool {
         self.focus_mode
@@ -189,19 +215,33 @@ impl Windows {
     }
     pub fn observe_grid(&mut self, grid: Option<(usize, usize)>) {
         // A compact viewport is larger than the one used by the next launch.
-        if !self.focus_mode {
+        if !self.focus_mode && !self.fixed_layout() {
             self.grid = grid;
         }
+    }
+    pub fn restore_grid(&mut self, name: &str) -> Option<(usize, usize)> {
+        let placement = self.profiles.get(name)?;
+        let (cols, rows) = placement.cols.zip(placement.rows)?;
+        if self.focus_mode || !(1..=1000).contains(&cols) || !(1..=500).contains(&rows) {
+            return None;
+        }
+        // Switching again before the first paint must save this profile's
+        // requested cells, not the grid of the previously visible pane.
+        self.grid = Some((cols, rows));
+        self.grid
     }
     pub fn always_on_top(&self) -> Option<bool> {
         self.scope.hwnd().map(is_topmost)
     }
     pub fn toggle_always_on_top(&self) -> Result<()> {
+        self.set_always_on_top(!self.always_on_top().context("Window is not ready")?)
+    }
+    pub fn set_always_on_top(&self, enabled: bool) -> Result<()> {
         let hwnd = self.scope.hwnd().context("Window is not ready")?;
-        let order = if is_topmost(hwnd) {
-            HWND_NOTOPMOST
-        } else {
+        let order = if enabled {
             HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
         };
         unsafe {
             SetWindowPos(
@@ -217,12 +257,17 @@ impl Windows {
         Ok(())
     }
     pub fn remember(&mut self, name: &str) -> Result<()> {
+        // Entering drop-down mode saves the outgoing profile. Tabs visited
+        // while docked must retain their own normal placement and grid.
+        if self.using_drop_down() {
+            return Ok(());
+        }
         let hwnd = self.scope.hwnd().context("window is not ready")?;
         let grid = self
-            .fullscreen
+            .temporary
             .as_ref()
             .map_or(self.grid, |saved| saved.grid);
-        let placement = if let Some(saved) = &self.fullscreen {
+        let placement = if let Some(saved) = &self.temporary {
             saved.placement
         } else {
             let mut placement = WINDOWPLACEMENT {
@@ -292,7 +337,7 @@ impl Windows {
     }
     /// Apply the profile's saved placement; `false` means the window was left alone.
     pub fn restore(&self, name: &str) -> Result<bool> {
-        if self.fullscreen() {
+        if self.fixed_layout() {
             return Ok(false);
         }
         let Some(p) = self.profiles.get(name) else {
@@ -300,8 +345,9 @@ impl Windows {
         };
         let hwnd = self.scope.hwnd().context("window is not ready")?;
         unsafe {
-            // A maximized window keeps its state when another profile's tab is selected.
-            if IsZoomed(hwnd).as_bool() {
+            // A delayed startup restore can arrive after the user minimizes the
+            // window. SW_SHOWNOACTIVATE would bring it back onto the desktop.
+            if IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool() {
                 return Ok(false);
             }
             let desired = RECT {
@@ -335,60 +381,6 @@ impl Windows {
         }
         Ok(true)
     }
-    pub fn toggle(&mut self) -> Result<()> {
-        let hwnd = self.scope.hwnd().context("window is not ready")?;
-        unsafe {
-            if let Some(NormalWindow {
-                placement,
-                style,
-                grid,
-            }) = self.fullscreen.take()
-            {
-                self.grid = grid;
-                SetWindowLongPtrW(hwnd, GWL_STYLE, style);
-                SetWindowPlacement(hwnd, &placement)?;
-                SetWindowPos(
-                    hwnd,
-                    None,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                )?;
-            } else {
-                let mut placement = WINDOWPLACEMENT {
-                    length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
-                    ..Default::default()
-                };
-                GetWindowPlacement(hwnd, &mut placement)?;
-                let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-                let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                let mut info = MONITORINFO {
-                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                    ..Default::default()
-                };
-                GetMonitorInfoW(monitor, &mut info).ok()?;
-                let r = info.rcMonitor;
-                SetWindowLongPtrW(hwnd, GWL_STYLE, style & !(WS_OVERLAPPEDWINDOW.0 as isize));
-                SetWindowPos(
-                    hwnd,
-                    None,
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                )?;
-                self.fullscreen = Some(NormalWindow {
-                    placement,
-                    style,
-                    grid: self.grid,
-                });
-            }
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -416,26 +408,41 @@ mod tests {
         let current = (1100.0, 780.0);
         let delta = (20.0, -30.0);
         assert_eq!(
-            corrected_client_extent(current, (0.0, 0.0), delta, true),
+            corrected_client_extent(current, (0.0, 0.0), 1.0, delta, true),
             None
         );
         assert_eq!(
-            corrected_client_extent(current, (1090.0, 29.0), delta, true),
+            corrected_client_extent(current, (1090.0, 29.0), 1.0, delta, true),
             None
         );
         assert_eq!(
-            corrected_client_extent(current, (f64::NAN, 700.0), delta, false),
+            corrected_client_extent(current, (f64::NAN, 700.0), 1.0, delta, false),
             None
         );
         assert_eq!(
-            corrected_client_extent(current, (1090.0, 800.0), delta, true),
+            corrected_client_extent(current, (1090.0, 800.0), 1.0, delta, true),
             Some((1110.0, 770.0))
         );
         assert_eq!(
-            corrected_client_extent(current, (1090.0, 800.0), delta, false),
+            corrected_client_extent(current, (1090.0, 800.0), 1.0, delta, false),
             Some((1120.0, 750.0))
         );
     }
+    #[test]
+    fn repeated_native_size_corrects_the_caption_offset_at_fractional_dpi() {
+        let current = (918.75, 537.25);
+        let client = (918.8, 567.33);
+        let delta = (0.0, -30.0);
+        assert_eq!(
+            corrected_client_extent(current, client, 1.5, delta, true),
+            Some((918.75, 507.25))
+        );
+        assert_eq!(
+            corrected_client_extent(current, (919.6, 567.25), 1.5, delta, true),
+            Some((919.6, 537.25))
+        );
+    }
+
     #[test]
     fn saving_after_a_sibling_preserves_its_placements_and_profile_renames() {
         let dir = tempfile::tempdir().unwrap();
@@ -522,6 +529,104 @@ mod tests {
             request.correction((90, 25), (900, 500, 96)),
             GridCorrection::Publish
         );
+    }
+
+    #[test]
+    fn tab_switch_retires_old_grid_work_but_preserves_an_explicit_open() {
+        let grid = RequestedGrid::new(Some((79, 21)));
+        grid.prepare_activation(Some(1), false);
+        assert_eq!(grid.get(), Some((79, 21)));
+        let launch = grid.epoch();
+        grid.prepare_activation(Some(2), true);
+        assert_eq!(grid.get(), None);
+        assert_ne!(grid.epoch(), launch);
+
+        let resize = grid.set_for_pane(2, (86, 22));
+        assert_eq!(
+            grid.correction((86, 22), (860, 440, 96)),
+            GridCorrection::Publish
+        );
+        grid.prepare_activation(Some(2), false);
+        assert_eq!(grid.pane(), Some(2));
+        grid.prepare_activation(Some(1), true);
+        assert_eq!(grid.pane(), None);
+        assert_ne!(grid.epoch(), resize);
+
+        let explicit = grid.set_for_pane(3, (92, 24));
+        grid.prepare_activation(Some(3), true);
+        assert_eq!(grid.get(), Some((92, 24)));
+        assert_eq!(grid.epoch(), explicit);
+        assert!(!grid.expire(resize));
+        grid.prepare_activation(Some(4), false);
+        assert_eq!(grid.get(), None);
+        assert_eq!(grid.pane(), None);
+    }
+
+    #[test]
+    fn a_rapid_switch_before_first_paint_never_borrows_the_previous_profile_grid() {
+        let mut windows = Windows::default();
+        windows.profiles.insert(
+            "ssh".into(),
+            Placement {
+                x: 30,
+                y: 40,
+                width: 905,
+                height: 534,
+                maximized: false,
+                cols: Some(86),
+                rows: Some(22),
+            },
+        );
+        windows.observe_grid(Some((92, 24)));
+        assert_eq!(windows.restore_grid("ssh"), Some((86, 22)));
+        assert_eq!(windows.grid, Some((86, 22)));
+        windows.toggle_focus_mode();
+        assert_eq!(windows.restore_grid("ssh"), None);
+        assert_eq!(windows.grid, None);
+        windows.toggle_focus_mode();
+        windows.profiles.get_mut("ssh").unwrap().rows = Some(0);
+        assert_eq!(windows.restore_grid("ssh"), None);
+        assert_eq!(windows.grid, None);
+    }
+
+    #[test]
+    fn a_restored_window_stuck_at_the_caption_offset_gets_one_bounded_remeasurement() {
+        let request = RequestedGrid::new(Some((89, 23)));
+        let epoch = request.epoch();
+        let measured = (89, 25);
+        let viewport = (919, 519, 96);
+        assert!(matches!(
+            request.correction(measured, viewport),
+            GridCorrection::Resize { first: true, .. }
+        ));
+        assert_eq!(request.correction(measured, viewport), GridCorrection::Wait);
+        assert!(request.retry_unchanged_viewport(epoch));
+        assert!(!request.retry_unchanged_viewport(epoch));
+        assert_eq!(
+            request.correction(measured, viewport),
+            GridCorrection::Resize {
+                cols: 89,
+                rows: 23,
+                first: false
+            }
+        );
+        assert!(!request.retry_unchanged_viewport(epoch));
+        assert_eq!(
+            request.correction((89, 23), (919, 489, 96)),
+            GridCorrection::Publish
+        );
+        assert!(!request.retry_unchanged_viewport(epoch));
+
+        let replacement = request.set_for_pane(5, (86, 22));
+        assert!(matches!(
+            request.correction(measured, viewport),
+            GridCorrection::Resize { first: true, .. }
+        ));
+        assert!(!request.retry_unchanged_viewport(epoch));
+        assert_eq!(request.correction(measured, viewport), GridCorrection::Wait);
+        assert!(request.retry_unchanged_viewport(replacement));
+        assert!(request.expire(replacement));
+        assert!(!request.retry_unchanged_viewport(replacement));
     }
 
     #[test]

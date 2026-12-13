@@ -279,7 +279,7 @@ impl State {
         let hosts = submission.output_hosts();
         let snapshot = self.snapshot(submission, &hosts);
         format_excerpt(
-            submission.content.label(),
+            &submission.content.display_label(),
             snapshot.omitted,
             self.shown(&snapshot, &hosts),
             self.timeline.show_elapsed,
@@ -728,7 +728,7 @@ impl TerminalApp {
                     page.submissions
                         .iter()
                         .rev()
-                        .map(|run| format!("Run {} · {}", run.id, run.content.label())),
+                        .map(|run| format!("Run {} · {}", run.id, run.content.display_label())),
                 )
                 .selected_index(runs.iter().position(|&run| run == submission_id))
                 .on_selection_changed(ctx.callback(move |index: Option<usize>| {
@@ -739,7 +739,10 @@ impl TerminalApp {
                 .into()
         } else {
             TextBlock::new()
-                .text(format!("Submitted · {}", submission.content.label()))
+                .text(format!(
+                    "Submitted · {}",
+                    submission.content.display_label()
+                ))
                 .into()
         };
         let search = Grid::new()

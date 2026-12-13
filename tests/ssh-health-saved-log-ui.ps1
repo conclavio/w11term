@@ -47,12 +47,6 @@ function Check-LastPage {
     }
 }
 
-function Search-LogBookmarks([string]$Query) {
-    Run-PaletteAfterDialog ('Find saved log bookmark' + [char]0x2026)
-    $field = Wait-PickerEditor 'Search saved log bookmarks' 'open the saved log bookmark picker'
-    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
-}
-
 function Click-BookmarkFileAction([string]$Name) {
     $scroll = @{ scroll = $null }
     Invoke-Button (Get-NativeMenuAction 'Bookmark files' $Name -Reveal {
@@ -102,6 +96,13 @@ try {
     }
     Set-NativeExpansion 'Log bookmarks' $false
     Click-Snapshot 'Last log page'
+    Check-LastPage
+    Click-Snapshot 'Back in log'
+    $null = Wait-Until 'history restores the CLI launch location from disk' {
+        (Read-DisplayedHealthLog $window) -like '*14350  Startup diagnostic line marker.*' -and
+            (Find-Element 'Copy log entry' $button)
+    }
+    Click-Snapshot 'Forward in log'
     Check-LastPage
     Set-NativeExpansion 'Log bookmarks' $true
     Click-Snapshot ('Save bookmarked excerpts' + [char]0x2026)
@@ -177,10 +178,24 @@ try {
     }
     $field = Wait-Until 'saved log search field' { Find-Element 'Find in ssh log snapshot' }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('archived event')
-    Click-Snapshot 'Find'
+    Submit-LogField 'Find in ssh log snapshot'
     $null = Wait-Until 'search reaches both ends of the capture' { Find-Element "Match 1 of 2${dot}line 1" }
-    Click-Snapshot 'Next match'
+    $null = Press-FocusedKey 13
     $null = Wait-Until 'search jumps from the first page to the last match' {
+        (Find-Element "Match 2 of 2${dot}line 20001") -and (Read-DisplayedHealthLog $window) -like '*last archived event*'
+    }
+    $null = Press-FocusedKey 13
+    $null = Wait-Until 'Enter wraps from the final match to the first page' {
+        (Find-Element "Match 1 of 2${dot}line 1") -and (Read-DisplayedHealthLog $window) -like '*first archived event*'
+    }
+    Click-Snapshot 'Next match'
+    $null = Wait-Until 'the match button shares the keyboard selection' { Find-Element "Match 2 of 2${dot}line 20001" }
+    Click-Snapshot 'Back in log'
+    $null = Wait-Until 'back restores the first match and its disk page' {
+        (Find-Element "Match 1 of 2${dot}line 1") -and (Read-DisplayedHealthLog $window) -like '*first archived event*'
+    }
+    Click-Snapshot 'Forward in log'
+    $null = Wait-Until 'forward restores the last match and its disk page' {
         (Find-Element "Match 2 of 2${dot}line 20001") -and (Read-DisplayedHealthLog $window) -like '*last archived event*'
     }
     Click-Snapshot 'Show matches'
@@ -188,7 +203,7 @@ try {
         (Find-Element "Matches 1${dash}2 of 2") -and (Find-Element 'Open matching line 1' $button) -and
             (Find-Element 'Open matching line 20001' $button)
     }
-    Click-Snapshot 'Open matching line 1'
+    Open-LongestLogGap '4 min 59 s' 'start' 1
     $null = Wait-Until 'opening a result restores its original log context' {
         (Find-Element "Match 1 of 2${dot}line 1") -and (Find-Element "Lines 1${dash}32 of 20001") -and
             (Read-DisplayedHealthLog $window) -like '*INFO first archived event*'
@@ -402,7 +417,7 @@ try {
     }
     $line = Wait-Until 'the retained log line field' { Find-Element 'Log line number' }
     $line.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('1042')
-    Click-Snapshot 'Go to line'
+    Submit-LogField 'Log line number'
     $null = Wait-Until 'the jump accounts for the 1,000 earlier lines' {
         (Find-Element 'Showing line 1042') -and
             (Read-DisplayedHealthLog $window) -like '*1042  retained record 1042*'
@@ -457,7 +472,7 @@ try {
     }
     $value = [System.Windows.Automation.ValuePattern]::Pattern
     (Find-Element 'Log timestamp').GetCurrentPattern($value).SetValue('2026-11-01 01:30:00 -08:00')
-    Click-Snapshot 'Go to time'
+    Submit-LogField 'Log timestamp'
     $null = Wait-Until 'the viewer jumps to the second occurrence of the local hour' {
         (Find-Element 'Showing line 2001') -and (Read-DisplayedHealthLog $window) -like '*2001  *second occurrence*'
     }

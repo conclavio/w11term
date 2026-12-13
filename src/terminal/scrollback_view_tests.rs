@@ -98,26 +98,91 @@ fn bookmark_search_reads_retained_rows_and_masks_concealed_cells() {
     let scope = frame(&term, 0).bookmark_screen().unwrap();
     let rows = scope.list(&term, 0).unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!((rows[0].row, rows[0].excerpt.as_str()), (0, "A Ω"));
-    assert_eq!(scope.offset(&term, 0, 0), Some(2));
-    assert_eq!(scope.offset(&term, 0, 1), None);
+    let key = rows[0].key;
+    assert_eq!((key.row, rows[0].excerpt.as_str()), (0, "A Ω"));
+    assert_eq!(scope.offset(&term, 0, key), Some(2));
+    assert_eq!(scope.offset(&term, 0, BookmarkKey { row: 1, ..key }), None);
     assert!(scope.list(&term, 1).is_none());
     term.advance_bytes("\x1b[?2026h");
     assert!(scope.list(&term, 0).is_none());
-    assert_eq!(scope.offset(&term, 0, 0), None);
+    assert_eq!(scope.offset(&term, 0, key), None);
     term.advance_bytes("\x1b[?2026l");
     let target = frame(&term, 2).bookmark_target().unwrap();
     assert!(target.toggle(&mut term, 0));
-    assert_eq!(scope.offset(&term, 0, 0), None);
+    assert_eq!(scope.offset(&term, 0, key), None);
     assert!(target.toggle(&mut term, 0));
+    assert_eq!(scope.offset(&term, 0, key), None);
+    assert!(
+        !term
+            .screen_mut()
+            .set_scrollback_bookmark_label(key.id, Some("stale".into()))
+    );
+    assert!(scope.list(&term, 0).unwrap()[0].label.is_none());
     term.resize(TerminalSize { cols: 8, ..size() });
     assert!(scope.list(&term, 0).is_none());
-    assert_eq!(scope.offset(&term, 0, 0), None);
+    assert_eq!(scope.offset(&term, 0, key), None);
     let fresh = frame(&term, 0).bookmark_screen().unwrap();
     // The visible suffix wraps to the next physical row at eight columns.
-    assert_eq!(fresh.list(&term, 0).unwrap()[0].excerpt, "A");
+    let entry = fresh.list(&term, 0).unwrap().pop().unwrap();
+    assert_eq!(entry.excerpt, "A");
     term.advance_bytes("\x1b[3J");
-    assert_eq!(fresh.offset(&term, 0, 0), None);
+    assert_eq!(fresh.offset(&term, 0, entry.key), None);
+}
+
+#[test]
+fn named_bookmarks_survive_joining_and_splitting_a_wrapped_line() {
+    let mut term = terminal(8);
+    term.resize(TerminalSize { cols: 8, ..size() });
+    term.advance_bytes("abc");
+    frame(&term, 0)
+        .bookmark_target()
+        .unwrap()
+        .toggle(&mut term, 0);
+    term.advance_bytes("defghijkl");
+    frame(&term, 0)
+        .bookmark_target()
+        .unwrap()
+        .toggle(&mut term, 0);
+    let entries = |term: &Terminal| {
+        frame(term, 0)
+            .bookmark_screen()
+            .unwrap()
+            .list(term, 0)
+            .unwrap()
+    };
+    let original = entries(&term);
+    assert_eq!(original.len(), 2);
+    for (entry, name) in original.iter().zip(["first", "second"]) {
+        assert!(
+            term.screen_mut()
+                .set_scrollback_bookmark_label(entry.key.id, Some(name.into()))
+        );
+    }
+    for (cols, rows) in [(16, [0, 0]), (8, [0, 1])] {
+        term.resize(TerminalSize { cols, ..size() });
+        let marks = entries(&term);
+        assert_eq!(marks.len(), 2);
+        for i in 0..2 {
+            assert_eq!(marks[i].key.row, rows[i]);
+            assert_eq!(marks[i].key.id, original[i].key.id);
+            assert_eq!(marks[i].label.as_deref(), Some(["first", "second"][i]));
+        }
+    }
+    term.resize(size());
+    assert!(
+        term.screen_mut()
+            .remove_scrollback_bookmark(original[0].key.id)
+    );
+    assert!(
+        !term
+            .screen_mut()
+            .remove_scrollback_bookmark(original[0].key.id)
+    );
+    term.resize(TerminalSize { cols: 8, ..size() });
+    let remaining = entries(&term);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].key, original[1].key);
+    assert_eq!(remaining[0].label.as_deref(), Some("second"));
 }
 
 #[test]
@@ -291,6 +356,60 @@ async fn worker_publishes_pointer_and_accessibility_scrolls_and_rejects_a_cleare
         true
     ));
     assert_eq!(session.frames.load().first_stable_row, current.oldest);
+}
+
+#[tokio::test]
+async fn cancelled_and_stale_picker_removals_leave_the_current_mark_in_place() {
+    let session = Session::start_configured(Source::Demo, size(), false);
+    let (tx, rx) = oneshot::channel();
+    session.input.send(Command::Capture(tx)).unwrap();
+    rx.await.unwrap();
+    let frame = session.frames.load();
+    let screen = frame.bookmark_screen().unwrap();
+    let mark = frame.bookmark_target().unwrap();
+    let toggle = || {
+        session
+            .input
+            .send(Command::ToggleScrollbackBookmark(mark))
+            .unwrap()
+    };
+    let list = async || {
+        let (reply, rx) = oneshot::channel();
+        session
+            .input
+            .send(Command::ReadScrollbackBookmarks { screen, reply })
+            .unwrap();
+        rx.await.unwrap().unwrap()
+    };
+    let remove = |key, reply| {
+        session
+            .input
+            .send(Command::EditScrollbackBookmark {
+                screen,
+                key,
+                change: crate::session::BookmarkChange::Remove,
+                reply,
+            })
+            .unwrap();
+    };
+    toggle();
+    let old = list().await[0].key;
+    let (tx, rx) = oneshot::channel();
+    drop(rx);
+    remove(old, tx);
+    assert_eq!(list().await[0].key, old);
+    toggle();
+    toggle();
+    let current = list().await[0].key;
+    assert_ne!(old, current);
+    let (tx, rx) = oneshot::channel();
+    remove(old, tx);
+    assert!(!rx.await.unwrap());
+    assert_eq!(list().await[0].key, current);
+    let (tx, rx) = oneshot::channel();
+    remove(current, tx);
+    assert!(rx.await.unwrap());
+    assert!(list().await.is_empty());
 }
 
 #[tokio::test]
