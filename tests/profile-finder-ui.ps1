@@ -110,10 +110,13 @@ try {
 
     $field = Open-ProfileFinder
     $null = Wait-Until 'the initial profile list is paged' { Find-Element 'Next profiles' $button }
-    $field.GetCurrentPattern($value).SetValue('type:ssh auth:none !has:jump ^fleet 01$')
+    # Keep the name in one term. A separate 01$ also matches a port ending in 01.
+    $fleetOne = 'type:ssh auth:none !has:jump ^fleet\ 01$'
+    $field.GetCurrentPattern($value).SetValue($fleetOne)
     $null = Wait-Until 'a keyless destination matches the profile type and the name together' {
         (Find-Element "Fleet 01${dot}ops@fleet-01.invalid:22    Keyless" $button -Visible) -and
-            !(Find-Element $north $button)
+            !(Find-Element "Fleet 03${dot}ops@fleet-03.invalid:50001    Keyless" $button) -and
+            !(Find-Element "$north    Keyless" $button)
     }
     $field.GetCurrentPattern($value).SetValue('user:^ops$ host:fleet-02 port:22 via:BASTION')
     $null = Wait-Until 'the result identifies the matching second jump host' {
@@ -421,8 +424,14 @@ try {
             !(Find-Element 'Edit profile Fleet North' $button)
     }
     $filter.GetCurrentPattern($value).SetValue('type:ssh auth:none !has:jump ^fleet 01$')
+    $null = Wait-Until 'separate terms can match the profile name and the port suffix' {
+        (Find-Element 'Edit profile Fleet 01' $button) -and (Find-Element 'Edit profile Fleet 03' $button)
+    }
+    $filter.GetCurrentPattern($value).SetValue($fleetOne)
     $null = Wait-Until 'Settings uses the same SSH constraints as the picker' {
-        (Find-Element 'Edit profile Fleet 01' $button) -and !(Find-Element 'Edit profile Fleet North' $button)
+        (Find-Element 'Edit profile Fleet 01' $button) -and
+            !(Find-Element 'Edit profile Fleet 03' $button) -and
+            !(Find-Element 'Edit profile Fleet North' $button)
     }
     $filter.GetCurrentPattern($value).SetValue('host:invalid$ user:ops port:22 via:^bastion.invalid$')
     $null = Wait-Until 'Settings uses the same SSH route filters as the picker' {

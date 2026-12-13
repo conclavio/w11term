@@ -3164,6 +3164,9 @@ async fn native_profile_finder_matches_address_and_opens_ssh_and_powershell() {
         {"host":"entry.invalid", "user":"hop", "auth":"none"},
         {"host":"bastion.invalid", "user":"relay", "auth":"none"}
     ]);
+    // A port can end in 01 even when the profile name doesn't. Include one
+    // deterministically instead of relying on the loopback port assignment.
+    profiles.get_mut("Fleet 03").unwrap()["port"] = json!(50001);
     profiles.insert("Fleet North".into(), serde_json::to_value(ssh).unwrap());
     profiles.insert(
         "Palette PowerShell".into(),
