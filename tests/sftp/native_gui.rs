@@ -2775,7 +2775,7 @@ async fn native_command_finish_is_one_shot_and_returns_to_the_same_ssh_pane() {
     fs::write(
         remote.path().join("copy-history.vt"),
         format!(
-            "\x1b]133;A\x07$ \x1b]133;B\x07build\r\n\x1b]133;C;cmdline_url={reported}\x07command-started\r\n"
+            "\x1b]7;file://127.0.0.1/srv/Project%20One\x07\x1b]133;A\x07$ \x1b]133;B\x07build\r\n\x1b]133;C;cmdline_url={reported}\x07command-started\r\n"
         ),
     )
     .unwrap();
@@ -2785,6 +2785,12 @@ async fn native_command_finish_is_one_shot_and_returns_to_the_same_ssh_pane() {
     let mut packets = serde_json::Map::new();
     let mut expected = Vec::new();
     for (witness, prefix, completion) in [
+        ("changed-folder", "\x1b]7;file:///srv/later\x07", ""),
+        (
+            "restored-folder",
+            "\x1b]7;file:///srv/Project%20One/\x07",
+            "",
+        ),
         ("preview-update", "", ""),
         ("first-complete", "", "\x1b]133;D;17\x07"),
         ("not-rearmed", start, "\x1b]133;D;0\x07"),

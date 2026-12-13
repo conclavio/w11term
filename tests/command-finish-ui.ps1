@@ -61,6 +61,36 @@ try {
     $running = (Control @('inspect','--pane',"$remote")).running_command
     if ($running.command -cne $buildCommand) { throw 'The original running command was changed' }
     $since = (Control @('events','--pane',"$remote",'--since','0','--timeout','0')).journal.next
+    Run-Palette ('Find running commands' + [char]0x2026)
+    Wait-PickerEditor 'Search running commands' 'the active SSH command picker'
+    $field = Find-Element 'Search running commands' ([System.Windows.Automation.ControlType]::Edit)
+    $query = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $query.SetValue('cwd:here ssh:here build')
+    $null = Wait-Until 'the running command started in this folder on this SSH login' {
+        Find-Element 'Show recent command output'
+    }
+    Send-PeerOutput 'changed-folder'
+    $null = Wait-Until 'changing folder hides the running command and its actions' {
+        (Find-Element 'No matching running commands started in the current folder') -and
+            !(Find-Element 'Notify when selected command finishes')
+    }
+    $query.SetValue('ssh:here build')
+    $null = Wait-Until 'the command still belongs to this login' { Find-Element 'Show recent command output' }
+    $query.SetValue('ssh:here cwd:here bld ^test@')
+    Press-Key 0x75
+    $null = Wait-CheckBox 'Fuzzy running command search' On
+    $null = Wait-Until 'fuzzy terms still require the start folder' {
+        Find-Element 'No matching running commands started in the current folder'
+    }
+    Send-PeerOutput 'restored-folder'
+    $null = Wait-Until 'restoring the folder restores the fuzzy match' {
+        Find-Element 'Show recent command output'
+    }
+    Press-Key 0x75
+    $null = Wait-CheckBox 'Fuzzy running command search' Off
+    Press-Key 0x1b
+    $null = Wait-Until 'close the scoped running command picker' { !(Find-Element 'Search running commands') }
+    Wait-Focus $remote
     Run-Palette "New tab with Palette PowerShell $dot Local"
     $local = Wait-Until 'new PowerShell pane' { ((Control @('list')).sessions | Where-Object label -eq 'Palette PowerShell').id }
     Wait-Focus $local
@@ -73,6 +103,10 @@ try {
     $query = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
     $fuzzy = 'Fuzzy running command search'
     $null = Wait-CheckBox $fuzzy Off
+    $query.SetValue('ssh:here build')
+    $null = Wait-Until 'a local pane cannot match a different SSH login' {
+        Find-Element 'No matching running commands on the current SSH connection'
+    }
     $query.SetValue('bld ^palette-ssh$ ^test@ !archive')
     $null = Wait-Until 'an abbreviation without fuzzy search has no match' { Find-Element 'No matching running commands' }
     Press-Key 0x70 # F1 shows the running command search syntax.
@@ -103,7 +137,9 @@ try {
     try {
         $null = Wait-Until 'recent SSH command output appears from the background pane' {
             $text = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $preview)
-            $text -and ($text.Current.Name -split '\r?\n') -ccontains 'command-started'
+            # The live preview is a bounded tail. Earlier lines, including the
+            # initial build marker, can scroll out as the grid size changes.
+            $text -and ($text.Current.Name -split '\r?\n') -ccontains 'restored-folder'
         }
     } catch {
         $visible = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
@@ -111,12 +147,17 @@ try {
         throw "$_ Controls: $($visible -join ', ')"
     }
     Send-PeerOutput 'preview-update'
-    $null = Wait-Until 'new output appears in the same preview without changing panes' {
-        $text = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $preview)
-        if ($text) {
-            $lines = $text.Current.Name -split '\r?\n'
-            $lines -ccontains 'command-started' -and $lines[-1] -ceq 'preview-update'
+    try {
+        $null = Wait-Until 'new output appears in the same preview without changing panes' {
+            $text = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $preview)
+            if ($text) {
+                $lines = $text.Current.Name -split '\r?\n'
+                $lines -ccontains 'restored-folder' -and $lines[-1] -ceq 'preview-update'
+            }
         }
+    } catch {
+        $text = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $preview)
+        throw "$_ Current preview: $($text.Current.Name)"
     }
     Wait-Focus $local
     Invoke-Button (Wait-Until 'hide the running output preview' { Find-Element 'Hide recent command output' })

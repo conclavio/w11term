@@ -224,13 +224,10 @@ impl TerminalApp {
         let Some(picker) = &self.picker else {
             return false;
         };
-        let (scope, _) = Here::history(&picker.query, picker.window_history.options.fuzzy);
+        let (scope, _) = Here::command_query(&picker.query, picker.window_history.options.fuzzy);
         let Some(filter) = scope.filter(self) else {
             return false;
         };
-        if !filter.includes_login(pane) {
-            return false;
-        }
         let Some(Page::Terminal(live)) = self
             .tab_for_pane(pane)
             .and_then(|id| self.tabs.get(id))
@@ -242,10 +239,7 @@ impl TerminalApp {
         let Some(command) = frame.command_for_link(link) else {
             return false;
         };
-        !scope.folder
-            || directory_split::DirectorySource::from_source(&live.source).is_some_and(|source| {
-                filter.includes_directory(&source, command.reported_directory.as_deref())
-            })
+        filter.includes_command(pane, &live.source, command.reported_directory.as_deref())
     }
 
     pub(in crate::app) fn window_history_return(
@@ -404,7 +398,7 @@ impl TerminalApp {
         };
         let use_worker = picker.uses_history_worker();
         let options = picker.window_history.options;
-        let (scope, terms) = Here::history(&picker.query, options.fuzzy);
+        let (scope, terms) = Here::command_query(&picker.query, options.fuzzy);
         let query = terms.to_owned();
         let filter = scope.filter(self);
         let candidates = filter

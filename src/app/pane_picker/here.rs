@@ -25,7 +25,7 @@ impl Here {
         }
     }
 
-    pub(in crate::app) fn history(text: &str, fuzzy: bool) -> (Self, &str) {
+    pub(in crate::app) fn command_query(text: &str, fuzzy: bool) -> (Self, &str) {
         let (scope, terms) = Self::prefix(text.trim());
         // The fuzzy parser already understands apostrophes. In literal
         // mode only quote the two reserved words, preserving shell syntax.
@@ -148,6 +148,20 @@ impl PaneFilter {
         self.folder
             .as_ref()
             .is_none_or(|folder| report.is_some_and(|report| folder.matches(source, report)))
+    }
+
+    // A command can change its shell's directory while it runs. Both live
+    // and retained results use the report captured at command start.
+    pub(super) fn includes_command(
+        &self,
+        pane: u64,
+        source: &Source,
+        report: Option<&str>,
+    ) -> bool {
+        self.includes_login(pane)
+            && (self.folder.is_none()
+                || DirectorySource::from_source(source)
+                    .is_some_and(|source| self.includes_directory(&source, report)))
     }
 
     pub(in crate::app) fn includes(&self, entry: &SearchPane) -> bool {
@@ -333,16 +347,16 @@ mod tests {
 
     #[test]
     fn history_matches_command_start_reports_and_preserves_literal_operators() {
-        let (scope, terms) = Here::history("  SSH:here cwd:here  cargo | rg log ", false);
+        let (scope, terms) = Here::command_query("  SSH:here cwd:here  cargo | rg log ", false);
         assert!(scope.folder && scope.login);
         assert_eq!(terms, "cargo | rg log");
         assert_eq!(
-            Here::history("'cwd:here git", false),
+            Here::command_query("'cwd:here git", false),
             (Here::default(), "cwd:here git")
         );
-        assert_eq!(Here::history("'cwd:here", true).1, "'cwd:here");
-        assert_eq!(Here::history("'echo hi'", false).1, "'echo hi'");
-        assert_eq!(Here::history("git cwd:here", false).1, "git cwd:here");
+        assert_eq!(Here::command_query("'cwd:here", true).1, "'cwd:here");
+        assert_eq!(Here::command_query("'echo hi'", false).1, "'echo hi'");
+        assert_eq!(Here::command_query("git cwd:here", false).1, "git cwd:here");
         let source = DirectorySource::Wsl("Ubuntu".into());
         let filter = PaneFilter {
             folder: Some(folder(
@@ -360,6 +374,34 @@ mod tests {
         assert!(!filter.includes_directory(&source, Some("file:///srv/repo/build")));
         assert!(!filter.includes_directory(&source, None));
         assert!(PaneFilter::default().includes_directory(&source, None));
+    }
+
+    #[test]
+    fn command_search_requires_both_the_login_and_the_original_folder() {
+        let source = Source::Ssh(
+            serde_json::from_value(serde_json::json!({
+                "host": "build.test", "port": 2290, "user": "dev", "auth": "none"
+            }))
+            .unwrap(),
+        );
+        let mut filter = PaneFilter {
+            folder: Some(folder(
+                DirectorySource::from_source(&source).unwrap(),
+                "file:///src/a%20b",
+            )),
+            login: Some(Arc::new(w11term::ssh::SshTransport {
+                id: 7,
+                pane_ids: [2, 4].into(),
+            })),
+        };
+        let start = Some("file://build.test/src/a%20b/");
+        assert!(filter.includes_command(4, &source, start));
+        assert!(!filter.includes_command(3, &source, start));
+        assert!(!filter.includes_command(4, &source, Some("file://build.test/src/other")));
+        assert!(!filter.includes_command(4, &source, Some("file://other.test/src/a%20b")));
+        assert!(!filter.includes_command(4, &source, None));
+        filter.folder = None;
+        assert!(filter.includes_command(4, &source, None));
     }
 
     #[test]

@@ -209,15 +209,21 @@ impl Search {
             Self::CommandHistory if query.trim().is_empty() => {
                 "No retained commands in this window"
             }
-            Self::CommandHistory if pane_picker::Here::history(query, false).0.folder => {
+            Self::CommandHistory if pane_picker::Here::command_query(query, false).0.folder => {
                 "No matching commands started in the current folder"
             }
-            Self::CommandHistory if pane_picker::Here::history(query, false).0.login => {
+            Self::CommandHistory if pane_picker::Here::command_query(query, false).0.login => {
                 "No matching commands on the current SSH connection"
             }
             Self::CommandHistory => "No matching commands in this window",
             Self::RunningCommands if query.trim().is_empty() => {
                 "No running shell commands in this window"
+            }
+            Self::RunningCommands if pane_picker::Here::command_query(query, false).0.folder => {
+                "No matching running commands started in the current folder"
+            }
+            Self::RunningCommands if pane_picker::Here::command_query(query, false).0.login => {
+                "No matching running commands on the current SSH connection"
             }
             Self::RunningCommands => "No matching running commands",
             Self::Profiles(_) => "No matching profiles",
@@ -2374,8 +2380,8 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::RunningCommands => (
             "Running command search syntax",
             [
-                "Press F6 or check Fuzzy search to use search operators.",
-                "gst matches git status by letters in order. 'status' matches a whole word.",
+                "Start with cwd:here for this folder or ssh:here for this login. Combine them in either order.",
+                "F6 enables fuzzy search. gst matches git status and 'status' matches a whole word.",
                 "^git matches a command prefix. :2290$ matches the end of an SSH address.",
                 "!debug excludes a term. build | test matches either term.",
                 r"Use \ to escape a space or operator, as in ^pane\ 2$.",
