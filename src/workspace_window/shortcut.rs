@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use std::{ffi::OsStr, fs::File, io, os::windows::ffi::OsStrExt, path::Path};
 use w11term::{
+    profiles::ProfileStore,
     transcript, windows_args,
     workspace::{WorkspaceIdentity, WorkspaceStore},
 };
@@ -32,15 +33,32 @@ pub fn filename(name: &str) -> String {
 
 pub fn save(destination: &Path, profiles: &Path, identity: &WorkspaceIdentity) -> Result<()> {
     WorkspaceStore::open()?.name_for_identity(identity)?;
-    write_link(destination, &std::env::current_exe()?, profiles, identity)
+    write_link(
+        destination,
+        &std::env::current_exe()?,
+        &arguments(profiles, identity),
+    )
 }
 
-fn write_link(
-    destination: &Path,
-    exe: &Path,
-    profiles: &Path,
-    identity: &WorkspaceIdentity,
-) -> Result<()> {
+pub fn save_profile(destination: &Path, profiles: &Path, name: &str, key: &str) -> Result<()> {
+    let store = ProfileStore::new(profiles.to_owned())?;
+    store
+        .catalog()?
+        .source(name)
+        .context("The selected profile is no longer available")?
+        .check_profile_shortcut(name, key)?;
+    let arguments = quoted(&[
+        OsStr::new("--expected-profile-key"),
+        OsStr::new(key),
+        OsStr::new("--profiles"),
+        store.path().as_os_str(),
+        OsStr::new("--profile"),
+        OsStr::new(name),
+    ]);
+    write_link(destination, &std::env::current_exe()?, &arguments)
+}
+
+fn write_link(destination: &Path, exe: &Path, arguments: &[u16]) -> Result<()> {
     ensure!(
         destination
             .extension()
@@ -51,16 +69,19 @@ fn write_link(
         .parent()
         .context("Choose a folder for the Windows shortcut")?;
     let staging = tempfile::tempdir_in(parent).context("Creating a temporary shortcut folder")?;
-    let staged = staging.path().join("workspace.lnk");
+    let staged = staging.path().join("shortcut.lnk");
     let _apartment = Apartment::new()?;
     let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }?;
     let directory = exe
         .parent()
         .context("The w11term executable has no parent folder")?;
-    let arguments = arguments(profiles, identity);
+    ensure!(
+        !arguments[..arguments.len() - 1].contains(&0),
+        "Invalid character in shortcut arguments"
+    );
     ensure!(
         arguments.len() + exe.as_os_str().encode_wide().count() + 3 <= 32_767,
-        "The workspace shortcut command line is too long"
+        "The Windows shortcut command line is too long"
     );
     unsafe {
         link.SetPath(PCWSTR(terminated(exe.as_os_str()).as_ptr()))?;
@@ -77,14 +98,17 @@ fn write_link(
 
 fn arguments(profiles: &Path, identity: &WorkspaceIdentity) -> Vec<u16> {
     let id = identity.shortcut_argument();
-    let args = [
+    quoted(&[
         OsStr::new("--profiles"),
         profiles.as_os_str(),
         OsStr::new("--switch-workspace-id"),
         OsStr::new(id.as_ref()),
-    ];
+    ])
+}
+
+fn quoted(args: &[&OsStr]) -> Vec<u16> {
     let mut line = Vec::new();
-    for (index, arg) in args.into_iter().enumerate() {
+    for (index, arg) in args.iter().enumerate() {
         if index != 0 {
             line.push(u16::from(b' '));
         }
@@ -130,12 +154,49 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let profiles = dir.path().join("Ops configs").join("夜間 profiles.json");
         let identity = WorkspaceIdentity::Legacy(r#"Night shift "Ops"\"#.into());
-        write_link(&destination, &exe, &profiles, &identity).unwrap();
+        let args = arguments(&profiles, &identity);
+        write_link(&destination, &exe, &args).unwrap();
         let bytes = std::fs::read(&destination).unwrap();
-        assert!(write_link(&destination, &exe, &profiles, &identity).is_err());
+        assert!(write_link(&destination, &exe, &args).is_err());
         assert_eq!(std::fs::read(&destination).unwrap(), bytes);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 
+        let options = read_link(&destination, &exe);
+        assert!(options.switch_workspace);
+        assert_eq!(options.workspace_shortcut, Some(identity));
+        assert_eq!(options.profiles_path, profiles);
+    }
+
+    #[test]
+    fn profile_links_recheck_the_saved_target_before_writing_and_preserve_name_and_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let profiles = dir.path().join("Lab 雪.json");
+        let name = r#"An "Ops" profile"#;
+        let destination = dir.path().join(filename(name));
+        let write = |host: &str| {
+            let data =
+                serde_json::json!({"profiles":{(name):{"user":"dev","host":host,"auth":"none"}}});
+            std::fs::write(&profiles, data.to_string()).unwrap();
+        };
+        write("one.example");
+        let source = ProfileStore::new(profiles.clone())
+            .unwrap()
+            .catalog()
+            .unwrap()
+            .source(name)
+            .unwrap();
+        let key = source.profile_shortcut_key(name).unwrap();
+        write("two.example");
+        assert!(save_profile(&destination, &profiles, name, &key).is_err());
+        assert!(!destination.exists());
+        write("one.example");
+        save_profile(&destination, &profiles, name, &key).unwrap();
+        let options = read_link(&destination, &std::env::current_exe().unwrap());
+        assert_eq!(options.initial_profile.as_deref(), Some(name));
+        assert_eq!(options.profiles_path, profiles);
+    }
+
+    fn read_link(destination: &Path, exe: &Path) -> w11term::options::Options {
         let _apartment = Apartment::new().unwrap();
         let link: IShellLinkW =
             unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }.unwrap();
@@ -173,11 +234,8 @@ mod tests {
             LocalFree(Some(HLOCAL(argv.cast())));
             parsed.unwrap()
         };
-        let options = w11term::options::Options::parse_from(args)
+        w11term::options::Options::parse_from(args)
             .unwrap()
-            .unwrap();
-        assert!(options.switch_workspace);
-        assert_eq!(options.workspace_shortcut, Some(identity));
-        assert_eq!(options.profiles_path, profiles);
+            .unwrap()
     }
 }

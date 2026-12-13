@@ -251,6 +251,8 @@ Click the **2 open** count beside a profile or press **F4** to find its existing
 
 Click the pencil beside a result or press **Ctrl+Enter** on the highlighted profile to edit it without opening a session. The finder returns to any unsaved SSH or local profile draft already open in this window. If the SSH address changed on disk while the finder was open, review the refreshed result and choose again.
 
+Choose **Save Windows shortcut for profile…** in the command palette. Search by profile name or SSH address, press **Enter** and choose a new `.lnk` on your desktop or in another folder. Saving a shortcut leaves the current session alone. Double-click it to open just that profile in a new window. The shortcut references this copy of w11term, the profiles file and profile name. Credentials and shell arguments stay out of the link. After renaming a profile, changing the SSH route or replacing the local shell, review the profile and save a new shortcut.
+
 Hover over the copy icon beside the profile search field to check the selected SSH address. Click it or press **Ctrl+Shift+C** to copy `user@host:port` and keep searching. If the address changed on disk, the finder refreshes the result and leaves the clipboard alone. **Ctrl+C** still copies selected text in the search field.
 
 In **Settings → Keyboard**, assign shortcuts to **Quick connect…**, **Find recent SSH address…**, **New Profile…**, **Find profile…**, **Open profile in new window…**, **Find profile to split right…** or **Find profile to split below…**. These start unassigned. The split shortcuts work from a terminal pane. The others also work from Settings and other utility tabs. Quick connect and New Profile open an editor without connecting or saving.

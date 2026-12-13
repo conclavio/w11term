@@ -65,7 +65,7 @@ pub(super) enum Purpose {
     WorkspaceFile {
         save: bool,
     },
-    WorkspaceShortcut(String),
+    WindowsShortcut(String),
     SaveDotfilesBundle {
         current: PathBuf,
         suggestion: String,
@@ -1353,7 +1353,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 }
                 None
             }
-            Purpose::WorkspaceShortcut(suggestion) => {
+            Purpose::WindowsShortcut(suggestion) => {
                 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
                 dialog.SetTitle(w!("Save Windows shortcut"))?;
                 dialog.SetFileTypes(&[COMDLG_FILTERSPEC {

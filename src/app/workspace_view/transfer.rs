@@ -250,7 +250,7 @@ impl TerminalApp {
                     "Choosing a workspace destination…",
                 ),
                 Transfer::Shortcut { filename, .. } => (
-                    file_picker::Purpose::WorkspaceShortcut(filename.clone()),
+                    file_picker::Purpose::WindowsShortcut(filename.clone()),
                     "Choosing where to save the Windows shortcut…",
                 ),
             };

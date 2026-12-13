@@ -76,6 +76,7 @@ mod profile_dotfiles;
 mod profile_form;
 mod profile_forwards;
 mod profile_jumps;
+mod profile_shortcut;
 mod profile_test;
 mod profile_tools;
 mod saved_commands;
@@ -1596,6 +1597,7 @@ pub struct TerminalApp {
     store: ProfileStore,
     profile_error: Option<String>,
     profile_action_error: Option<String>,
+    saving_profile_shortcut: bool,
     profile_filter: String,
     profile_search_help: bool,
     settings_filter: String,
@@ -1793,6 +1795,7 @@ pub enum Message {
     FocusWindowResult(u64, tab_windows::SearchTarget),
     WindowFocusFailed(&'static str),
     DismissWindowError,
+    ProfileShortcutFinished(Result<(), String>),
     TransferRequest(u64, u64),
     TransferReady(u64),
     TransferClaim(u64),
@@ -6167,6 +6170,7 @@ impl Component for TerminalApp {
             store,
             profile_error,
             profile_action_error: None,
+            saving_profile_shortcut: false,
             profile_filter: String::new(),
             profile_search_help: false,
             settings_filter: String::new(),
@@ -6550,6 +6554,13 @@ impl Component for TerminalApp {
                 }
             }
             Message::DismissWindowError => self.window_error = None,
+            Message::ProfileShortcutFinished(result) => {
+                self.saving_profile_shortcut = false;
+                if let Err(error) = result {
+                    self.window_error =
+                        Some(format!("Couldn’t save the Windows shortcut. {error}"));
+                }
+            }
             Message::MoveTabToWindow => self.move_tab_window(None, context),
             Message::MovePaneToNewWindow(pane) => {
                 if pane.is_some()

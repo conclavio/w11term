@@ -16,6 +16,7 @@ use std::{
 mod group_prompt;
 mod launch_directory;
 mod local;
+mod profile_shortcut;
 mod profile_text_size;
 mod ssh_command;
 mod ssh_destination;
@@ -1583,6 +1584,7 @@ impl Options {
         let mut log_time = None;
         let mut log_side = None;
         let mut profile = None;
+        let mut expected_profile_key = None;
         let mut directory = None;
         let mut primary_sources = 0;
         let mut workspace_name = None;
@@ -1731,6 +1733,10 @@ impl Options {
                     *report = Some(launch_file_path(&mut args, &arg)?);
                 }
                 "--profile" => profile = Some(value(&mut args, &arg)?),
+                "--expected-profile-key" => {
+                    ensure!(expected_profile_key.is_none(), "Specify {arg} only once");
+                    expected_profile_key = Some(value(&mut args, &arg)?);
+                }
                 "--directory" => {
                     ensure!(directory.is_none(), "Specify --directory only once");
                     directory = Some(value(&mut args, &arg)?);
@@ -1867,6 +1873,16 @@ impl Options {
             "Choose a saved workspace or a workspace file to review"
         );
         let workspace_requested = workspace_launch || workspace_import.is_some();
+        ensure!(
+            expected_profile_key.is_none()
+                || (profile.is_some()
+                    && primary_sources == 1
+                    && !list_profiles
+                    && !benchmark
+                    && extra_profiles.is_empty()
+                    && directory.is_none()),
+            "A Windows profile shortcut requires exactly one --profile"
+        );
         let explicit_source =
             primary_sources != 0 || !extra_profiles.is_empty() || directory.is_some();
         ensure!(
@@ -1951,6 +1967,13 @@ impl Options {
             source = load_profiles(&profiles_path)?
                 .source(&name)
                 .with_context(|| format!("unknown profile {name}; use --list-profiles"))?;
+            if let Some(key) = expected_profile_key {
+                ensure!(
+                    !ssh_override,
+                    "A Windows profile shortcut cannot override SSH settings"
+                );
+                source.check_profile_shortcut(&name, &key)?;
+            }
         } else if directory.is_some() && primary_sources == 0 {
             // An Explorer or command-line folder launch must never inherit an
             // SSH startup profile or a similarly named user-defined profile.

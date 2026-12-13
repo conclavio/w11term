@@ -37,6 +37,7 @@ pub(super) const MANUAL_SEPARATOR: &str = " · ";
 pub enum ProfileDestination {
     Tab,
     Window,
+    WindowsShortcut,
     Split { axis: Axis, origin: TabId },
     Jump { origin: TabId },
 }
@@ -137,6 +138,9 @@ impl Search {
             Self::RunningCommands => "Search running commands",
             Self::Profiles(ProfileDestination::Tab) => "Search profiles",
             Self::Profiles(ProfileDestination::Window) => "Search profiles for a new window",
+            Self::Profiles(ProfileDestination::WindowsShortcut) => {
+                "Search profiles for a Windows shortcut"
+            }
             Self::Profiles(ProfileDestination::Jump { .. }) => {
                 "Search SSH profiles for a jump host"
             }
@@ -292,6 +296,7 @@ pub enum CommandId {
     OpenDeploymentEvidence,
     CompareDeploymentEvidence,
     OpenDeploymentComparisonBundle,
+    FindProfileForShortcut,
     FindSavedSftpSearch(Option<clipboard_paste::Origin>),
     RunSavedSftpSearch(clipboard_paste::Origin, file_drawer::find::saved::Choice),
     Menu(String),
@@ -1404,6 +1409,12 @@ impl TerminalApp {
             chord: String::new(),
             enabled: self.can_open_window_dialog(),
         });
+        rows.push(Row {
+            id: CommandId::FindProfileForShortcut,
+            label: "Save Windows shortcut for profile…".into(),
+            chord: String::new(),
+            enabled: self.can_save_profile_shortcut() && !self.catalog.profile_order.is_empty(),
+        });
         let saved_search_origin = self.sftp_saved_search_origin();
         rows.push(Row {
             id: CommandId::FindSavedSftpSearch(saved_search_origin),
@@ -2137,6 +2148,9 @@ impl TerminalApp {
             CommandId::OpenDeploymentComparisonBundle => Message::SavedFolderComparison(
                 file_drawer::folder_report::saved::Action::OpenComparisonBundle,
             ),
+            CommandId::FindProfileForShortcut => {
+                return self.start_profile_search(ProfileDestination::WindowsShortcut, ctx);
+            }
             CommandId::FindSavedSftpSearch(Some(origin)) => {
                 return self.open_saved_sftp_search_picker(origin, ctx);
             }
@@ -2171,6 +2185,7 @@ impl TerminalApp {
                             self.open(name.clone(), source, Some(name), ctx);
                         }
                     }
+                    ProfileDestination::WindowsShortcut => self.save_profile_shortcut(name, ctx),
                     ProfileDestination::Window => {
                         if let Some(source) = self.catalog.source(&name)
                             && let Err(error) = self.open_child_window(
