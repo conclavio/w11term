@@ -86,7 +86,7 @@ pub struct Screen {
     pub(crate) command_start: Option<(StableRowIndex, usize)>,
     // One anchor per retained completed command whose output can be located.
     command_outputs: Vec<CommandOutput>,
-    scrollback_bookmarks: Vec<(StableRowIndex, usize)>,
+    scrollback_bookmarks: Vec<ScrollbackBookmark>,
 
     /// config so we can access Maximum number of lines of scrollback
     config: Arc<dyn TerminalConfiguration>,
@@ -117,11 +117,30 @@ struct CommandOutput {
     end: Option<CommandPosition>,
 }
 
+#[derive(Debug, Clone)]
+struct ScrollbackBookmark {
+    row: StableRowIndex,
+    col: usize,
+    id: u64,
+    label: Option<String>,
+}
+
+impl ScrollbackBookmark {
+    fn remap(&mut self, row: StableRowIndex, col: usize) -> Self {
+        Self {
+            row,
+            col,
+            id: self.id,
+            label: self.label.take(),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ReflowAnchor {
     Start(usize),
     End(usize),
-    Bookmark,
+    Bookmark(usize),
     Viewport,
     Cursor,
 }
@@ -274,7 +293,7 @@ impl Screen {
         let start = self.phys_to_stable_row_index(rows.start);
         let end = self.phys_to_stable_row_index(rows.end);
         self.scrollback_bookmarks
-            .retain(|&(row, _)| !(start..end).contains(&row));
+            .retain(|mark| !(start..end).contains(&mark.row));
         self.command_outputs.retain_mut(|command| {
             if command.start.0 < end && command.end.is_some_and(|p| (start, 0) < p) {
                 command.end = None;
@@ -287,7 +306,7 @@ impl Screen {
         let row = self.phys_to_stable_row_index(row);
         let max_col = self.physical_cols - 1;
         self.scrollback_bookmarks
-            .retain(|&(mark, col)| mark != row || !cols.contains(&col.min(max_col)));
+            .retain(|mark| mark.row != row || !cols.contains(&mark.col.min(max_col)));
         self.command_outputs.retain_mut(|command| {
             if cols.start < cols.end
                 && (row, cols.end) > command.start
@@ -312,13 +331,33 @@ impl Screen {
         let start = self.phys_to_stable_row_index(0);
         let end = self.phys_to_stable_row_index(self.lines.len());
         self.scrollback_bookmarks
-            .retain(|&(row, _)| (start..end).contains(&row));
+            .retain(|mark| (start..end).contains(&mark.row));
     }
 
     pub fn scrollback_bookmark_rows(&self) -> impl Iterator<Item = StableRowIndex> + '_ {
+        self.scrollback_bookmarks().map(|(row, _, _)| row)
+    }
+
+    pub fn scrollback_bookmarks(
+        &self,
+    ) -> impl Iterator<Item = (StableRowIndex, u64, Option<&str>)> + '_ {
         self.scrollback_bookmarks
             .iter()
-            .filter_map(move |&(row, _)| self.stable_row_to_phys(row).map(|_| row))
+            .filter(move |mark| self.stable_row_to_phys(mark.row).is_some())
+            .map(|mark| (mark.row, mark.id, mark.label.as_deref()))
+    }
+
+    pub fn set_scrollback_bookmark_label(&mut self, id: u64, label: Option<String>) -> bool {
+        self.retain_bookmark_rows();
+        let Some(mark) = self
+            .scrollback_bookmarks
+            .iter_mut()
+            .find(|mark| mark.id == id)
+        else {
+            return false;
+        };
+        mark.label = label;
+        true
     }
 
     pub fn toggle_scrollback_bookmark(&mut self, row: StableRowIndex, col: usize) -> bool {
@@ -329,15 +368,25 @@ impl Screen {
         self.retain_bookmark_rows();
         let first = self
             .scrollback_bookmarks
-            .partition_point(|&(mark, _)| mark < row);
+            .partition_point(|mark| mark.row < row);
         let last = self
             .scrollback_bookmarks
-            .partition_point(|&(mark, _)| mark <= row);
+            .partition_point(|mark| mark.row <= row);
         if first != last {
             self.scrollback_bookmarks.drain(first..last);
         } else {
-            self.scrollback_bookmarks
-                .insert(first, (row, col.min(self.physical_cols - 1)));
+            // A delayed picker action must not affect a new mark on the same row.
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT_BOOKMARK_ID: AtomicU64 = AtomicU64::new(1);
+            self.scrollback_bookmarks.insert(
+                first,
+                ScrollbackBookmark {
+                    row,
+                    col: col.min(self.physical_cols - 1),
+                    id: NEXT_BOOKMARK_ID.fetch_add(1, Ordering::Relaxed),
+                    label: None,
+                },
+            );
             if self.scrollback_bookmarks.len() > MAX_BOOKMARKS {
                 self.scrollback_bookmarks.remove(0);
             }
@@ -466,14 +515,15 @@ impl Screen {
                 let col = self
                     .scrollback_bookmarks
                     .iter()
-                    .find(|&&(row, _)| row == stable)
-                    .map_or(0, |&(_, col)| col);
+                    .find(|mark| mark.row == stable)
+                    .map_or(0, |mark| mark.col);
                 outputs.push((phys, ReflowAnchor::Viewport, col));
             }
         }
-        for (row, col) in std::mem::take(&mut self.scrollback_bookmarks) {
-            if let Some(row) = self.stable_row_to_phys(row) {
-                outputs.push((row, ReflowAnchor::Bookmark, col));
+        let mut bookmarks = std::mem::take(&mut self.scrollback_bookmarks);
+        for (index, mark) in bookmarks.iter().enumerate() {
+            if let Some(row) = self.stable_row_to_phys(mark.row) {
+                outputs.push((row, ReflowAnchor::Bookmark(index), mark.col));
             }
         }
         outputs.sort_unstable_by_key(|&(row, _, _)| row);
@@ -527,9 +577,9 @@ impl Screen {
                         Some(ReflowAnchor::Start(index)) => remapped[index].0 = Some((stable, col)),
                         Some(ReflowAnchor::End(index)) => remapped[index].1 = Some((stable, col)),
                         Some(ReflowAnchor::Viewport) => *viewport = Some(stable),
-                        Some(ReflowAnchor::Bookmark) => {
-                            self.scrollback_bookmarks.push((stable, col))
-                        }
+                        Some(ReflowAnchor::Bookmark(index)) => self
+                            .scrollback_bookmarks
+                            .push(bookmarks[index].remap(stable, col)),
                         Some(ReflowAnchor::Cursor) => {
                             adjusted_cursor = (col.min(physical_cols - 1), row)
                         }
@@ -650,9 +700,9 @@ impl Screen {
                             }
                             Some(ReflowAnchor::End(index)) => remapped[index].1 = Some((row, col)),
                             Some(ReflowAnchor::Viewport) => *viewport = Some(row),
-                            Some(ReflowAnchor::Bookmark) => {
-                                self.scrollback_bookmarks.push((row, col))
-                            }
+                            Some(ReflowAnchor::Bookmark(index)) => self
+                                .scrollback_bookmarks
+                                .push(bookmarks[index].remap(row, col)),
                             Some(ReflowAnchor::Cursor) => unreachable!(),
                             None => self.command_start = Some((row, col)),
                         }
@@ -684,7 +734,8 @@ impl Screen {
         drop(lines);
         self.lines = rewrapped;
         self.stable_row_index_offset += discarded;
-        self.scrollback_bookmarks.sort_unstable();
+        self.scrollback_bookmarks
+            .sort_unstable_by_key(|mark| (mark.row, mark.col, mark.id));
         self.command_outputs = commands
             .into_iter()
             .zip(remapped)
@@ -1460,9 +1511,9 @@ impl Screen {
             .command_start
             .and_then(|(row, col)| Some((surviving_row(row)?, col)));
         self.scrollback_bookmarks
-            .retain_mut(|(row, _)| match surviving_row(*row) {
+            .retain_mut(|mark| match surviving_row(mark.row) {
                 Some(survivor) => {
-                    *row = survivor;
+                    mark.row = survivor;
                     true
                 }
                 None => false,

@@ -6,7 +6,7 @@ use tab_windows::{PaneDestination, SearchScope, SearchTarget};
 use w11term::events::{OutputTrigger, PaneWatches};
 use w11term::terminal::{FrameStore, Snapshot};
 mod bookmarks;
-pub use bookmarks::{BookmarkReport, Reveal};
+pub use bookmarks::{BookmarkLabel, BookmarkReport, Reveal};
 mod compare;
 pub use compare::Pair;
 mod here;
@@ -967,6 +967,9 @@ impl Picker {
     }
 
     pub(super) fn view(&self, app: &TerminalApp, ctx: &ViewContext<TerminalApp>) -> View {
+        if let Some(editor) = self.bookmark_name_view(app.width, ctx) {
+            return editor;
+        }
         if self.mode == Mode::Text {
             return self.text_view(app, ctx);
         }
@@ -2682,6 +2685,7 @@ impl TerminalApp {
         self.sync_picker_preview(ctx);
         self.keyboard.set_picker(Some(match mode {
             Mode::Commands(command_palette::Search::Window) => PickerStage::Palette,
+            Mode::Commands(Search::Bookmarks(_)) => PickerStage::Bookmarks,
             Mode::Commands(Search::SftpFolders(_, SftpFolderScope::RecentFiles)) => {
                 PickerStage::RecentSftpFiles
             }
@@ -2736,7 +2740,11 @@ impl TerminalApp {
 
     pub(super) fn filter_picker(&mut self, query: String, ctx: &ComponentContext<Self>) {
         let Some(picker) = &self.picker else { return };
-        if picker.placement().is_some() || picker.query == query || picker.mode == Mode::Text {
+        if picker.editing_bookmark()
+            || picker.placement().is_some()
+            || picker.query == query
+            || picker.mode == Mode::Text
+        {
             return;
         }
         if picker.mode == Mode::Commands(command_palette::Search::CommandHistory) {
@@ -2855,6 +2863,9 @@ impl TerminalApp {
     }
 
     pub(super) fn accept_picker(&mut self, action: CommandAction, ctx: &ComponentContext<Self>) {
+        if self.picker.as_ref().is_some_and(Picker::editing_bookmark) {
+            return;
+        }
         if self
             .picker
             .as_ref()

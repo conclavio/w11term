@@ -1780,6 +1780,7 @@ pub enum Message {
     PickerFrame(u64, u64),
     BookmarksRead(Arc<()>, Option<pane_picker::BookmarkReport>),
     BookmarkRevealed(pane_picker::Reveal, bool),
+    BookmarkLabel(pane_picker::BookmarkLabel),
     SavedManualsRead(
         Arc<()>,
         Result<command_reference::SavedManualLookup, String>,
@@ -6575,6 +6576,7 @@ impl Component for TerminalApp {
                 | Message::PaneActivityChanged
                 | Message::BookmarksRead(..)
                 | Message::BookmarkRevealed(..)
+                | Message::BookmarkLabel(..)
                 | Message::SavedManualsRead(..)
                 | Message::SavedLogBookmarksRead(..)
                 | Message::WorkspaceSearch(..)
@@ -6899,6 +6901,7 @@ impl Component for TerminalApp {
             Message::PickerHover(pane) => self.hover_picker(pane, context),
             Message::PickerFrame(pane, generation) => self.picker_frame(pane, generation, context),
             Message::BookmarksRead(launch, entries) => self.bookmarks_received(&launch, entries),
+            Message::BookmarkLabel(action) => self.bookmark_label(action, context),
             Message::BookmarkRevealed(target, accepted) => {
                 self.bookmark_revealed(target, accepted, context)
             }
@@ -8315,6 +8318,9 @@ impl Component for TerminalApp {
                 Shortcut::CopyKey(key) => self.copy_key(key, context),
                 Shortcut::KeyboardHints => self.open_hints(),
                 Shortcut::HintKey(key) => self.hint_key(key, context),
+                Shortcut::PickerNameBookmark => self.begin_bookmark_name(None, context),
+                Shortcut::PickerSaveBookmarkName => self.save_bookmark_name(context),
+                Shortcut::PickerCancelBookmarkName => self.cancel_bookmark_name(context),
                 Shortcut::PickerAccept => {
                     self.accept_picker(pane_picker::CommandAction::Run, context)
                 }

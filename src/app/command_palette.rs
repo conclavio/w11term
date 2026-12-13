@@ -5,7 +5,7 @@ use file_drawer::folder_picker::{FolderSource, Scope as SftpFolderScope};
 use host_groups::WindowRunScope;
 use w11term::diagnostic_text::approval_multiline_text;
 use w11term::shortcuts::BINDINGS;
-use w11term::terminal::BookmarkScreen;
+use w11term::terminal::{BookmarkKey, BookmarkScreen};
 
 pub(super) mod drop_down;
 mod highlight;
@@ -357,7 +357,7 @@ pub enum CommandId {
     ClearScrollback(Option<u64>),
     ScrollMark(Option<clipboard_paste::Origin>, MarkAction),
     FindScrollbackBookmark(BookmarkScope),
-    OpenScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen, isize),
+    OpenScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen, BookmarkKey),
     FindSavedManuals,
     // Original history spelling and, when unambiguous, its Quick Connect endpoint.
     ReviewRecentAddress(String, Option<String>),
@@ -2022,8 +2022,8 @@ impl TerminalApp {
             CommandId::OpenSavedManual(_) => self.take_saved_manual_lookup(),
             _ => None,
         };
-        if let CommandId::OpenScrollbackBookmark(origin, screen, row) = id {
-            return self.reveal_bookmark(origin, screen, row, ctx);
+        if let CommandId::OpenScrollbackBookmark(origin, screen, key) = id {
+            return self.reveal_bookmark(origin, screen, key, ctx);
         }
         let history_search = match &id {
             CommandId::OpenWindowCommand(pane, link, hit) => {
@@ -3151,36 +3151,50 @@ pub(super) fn view(
     } else {
         View::empty()
     };
-    let selection_info = if mode.is_profiles() {
-        let label = if details.is_some() {
-            "Hide profile details"
+    let selection_info =
+        if mode.is_profiles() {
+            let label = if details.is_some() {
+                "Hide profile details"
+            } else {
+                "Show profile details"
+            };
+            title_tools::button(label)
+                .grid_column(3)
+                .height(32.0)
+                .width(32.0)
+                .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerProfileDetails)))
+                .content(FontIcon::new().glyph("\u{e946}"))
+                .tooltip_with(title_tools::below(format!("{label} · F2")))
+        } else if let Some(CommandId::OpenScrollbackBookmark(_, _, key)) =
+            rows.get(selected).map(|row| &row.id)
+        {
+            let key = *key;
+            title_tools::button("Name scrollback bookmark")
+                .grid_column(3)
+                .height(32.0)
+                .width(32.0)
+                .on_click(ctx.callback(move |_| {
+                    Message::BookmarkLabel(pane_picker::BookmarkLabel::Begin(key))
+                }))
+                .content(FontIcon::new().glyph("\u{e70f}"))
+                .tooltip_with(title_tools::below("Name scrollback bookmark · F2"))
+        } else if let Some((id, action)) = commands.match_offer(selected) {
+            let id = id.clone();
+            let label = if mode == Search::Windows {
+                "Focus matching tab"
+            } else {
+                "Focus matching pane"
+            };
+            title_tools::button(label)
+                .grid_column(3)
+                .height(32.0)
+                .width(32.0)
+                .on_click(ctx.callback(move |_| Message::PaletteChoose(id.clone(), action)))
+                .content(FontIcon::new().glyph("\u{e72a}"))
+                .tooltip_with(title_tools::below(format!("{label} · Ctrl+Enter")))
         } else {
-            "Show profile details"
+            View::empty()
         };
-        title_tools::button(label)
-            .grid_column(3)
-            .height(32.0)
-            .width(32.0)
-            .on_click(ctx.callback(|_| Message::Shortcut(Shortcut::PickerProfileDetails)))
-            .content(FontIcon::new().glyph("\u{e946}"))
-            .tooltip_with(title_tools::below(format!("{label} · F2")))
-    } else if let Some((id, action)) = commands.match_offer(selected) {
-        let id = id.clone();
-        let label = if mode == Search::Windows {
-            "Focus matching tab"
-        } else {
-            "Focus matching pane"
-        };
-        title_tools::button(label)
-            .grid_column(3)
-            .height(32.0)
-            .width(32.0)
-            .on_click(ctx.callback(move |_| Message::PaletteChoose(id.clone(), action)))
-            .content(FontIcon::new().glyph("\u{e72a}"))
-            .tooltip_with(title_tools::below(format!("{label} · Ctrl+Enter")))
-    } else {
-        View::empty()
-    };
     let scoped_window = app
         .picker
         .as_ref()

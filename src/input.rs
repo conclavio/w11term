@@ -43,6 +43,8 @@ pub enum PickerStage {
     WindowsOrTabs,
     Alerts,
     SearchSyntax,
+    Bookmarks,
+    BookmarkName,
     SftpFolders,
     RecentSftpFiles,
     RecentSftpLogs,
@@ -355,6 +357,9 @@ pub enum Shortcut {
     PickerPage(isize),
     PickerAccept,
     PickerAcceptMatch,
+    PickerNameBookmark,
+    PickerSaveBookmarkName,
+    PickerCancelBookmarkName,
     PickerEditProfile,
     PickerBrowse,
     PickerProfileDetails,
@@ -2028,6 +2033,12 @@ impl State {
             if matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
                 let repeat = message.lParam.0 & (1 << 30) != 0;
                 let action = match (stage, vk) {
+                    (PickerStage::Bookmarks, 0x71) if modifiers().is_empty() => {
+                        Shortcut::PickerNameBookmark
+                    }
+                    (PickerStage::BookmarkName, 0x0d) => Shortcut::PickerSaveBookmarkName,
+                    (PickerStage::BookmarkName, 0x1b) => Shortcut::PickerCancelBookmarkName,
+                    (PickerStage::BookmarkName, _) => return false,
                     (_, 0x1b) => Shortcut::PickerCancel,
                     (PickerStage::Alerts, 0x75) if modifiers().is_empty() => {
                         Shortcut::PickerToggleAlertRead
@@ -2043,6 +2054,7 @@ impl State {
                         | PickerStage::WindowsOrTabs
                         | PickerStage::Alerts
                         | PickerStage::SearchSyntax
+                        | PickerStage::Bookmarks
                         | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs
@@ -2157,6 +2169,7 @@ impl State {
                         | PickerStage::WindowsOrTabs
                         | PickerStage::Alerts
                         | PickerStage::SearchSyntax
+                        | PickerStage::Bookmarks
                         | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs
@@ -2180,6 +2193,7 @@ impl State {
                         | PickerStage::WindowsOrTabs
                         | PickerStage::Alerts
                         | PickerStage::SearchSyntax
+                        | PickerStage::Bookmarks
                         | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs
@@ -2199,6 +2213,7 @@ impl State {
                         | PickerStage::WindowsOrTabs
                         | PickerStage::Alerts
                         | PickerStage::SearchSyntax
+                        | PickerStage::Bookmarks
                         | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs
@@ -2218,6 +2233,7 @@ impl State {
                         | PickerStage::WindowsOrTabs
                         | PickerStage::Alerts
                         | PickerStage::SearchSyntax
+                        | PickerStage::Bookmarks
                         | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs
@@ -2539,10 +2555,12 @@ impl State {
                             | Shortcut::FindSshPrompts => PickerStage::PaneSearch,
                             Shortcut::MovePaneToExistingTab => PickerStage::PaneDestination,
                             Shortcut::FindTab | Shortcut::FindWindow => PickerStage::WindowsOrTabs,
-                            Shortcut::FindWorkspace
-                            | Shortcut::FindUnsavedDrafts
-                            | Shortcut::FindBookmark
-                            | Shortcut::FindWindowBookmarks => PickerStage::SearchSyntax,
+                            Shortcut::FindWorkspace | Shortcut::FindUnsavedDrafts => {
+                                PickerStage::SearchSyntax
+                            }
+                            Shortcut::FindBookmark | Shortcut::FindWindowBookmarks => {
+                                PickerStage::Bookmarks
+                            }
                             Shortcut::FindAlert => PickerStage::Alerts,
                             _ => PickerStage::TextSearch,
                         });

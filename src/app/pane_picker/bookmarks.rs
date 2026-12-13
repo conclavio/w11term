@@ -2,7 +2,10 @@ use super::*;
 use clipboard_paste::Origin;
 use command_palette::{BookmarkScope, CommandId, Row};
 use tokio::sync::{mpsc, oneshot};
-use w11term::terminal::{BookmarkEntry, BookmarkScreen};
+use w11term::terminal::{BookmarkEntry, BookmarkKey, BookmarkScreen};
+
+mod labels;
+pub use labels::BookmarkLabel;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const PARALLEL_PANES: usize = 4;
@@ -13,9 +16,10 @@ pub(super) struct State {
     stop: Option<oneshot::Sender<()>>,
     status: Option<&'static str>,
     pub(super) revealing: bool,
+    editor: Option<labels::Editor>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Target {
     origin: Origin,
     screen: BookmarkScreen,
@@ -36,7 +40,7 @@ pub struct BookmarkReport {
 pub struct Reveal {
     launch: Arc<()>,
     target: Target,
-    row: isize,
+    key: BookmarkKey,
 }
 
 // Ask the terminal workers for the same bounded, concealed-text-safe
@@ -90,9 +94,9 @@ impl Picker {
     pub(in crate::app) fn bookmark_results_expired(&self, pane: u64, frame: &Snapshot) -> bool {
         matches!(self.mode, Mode::Commands(Search::Bookmarks(..)))
             && self.commands.rows.iter().any(|choice| {
-                matches!(choice.id, CommandId::OpenScrollbackBookmark(origin, screen, row)
+                matches!(choice.id, CommandId::OpenScrollbackBookmark(origin, screen, key)
                     if pane == origin.pane && (frame.bookmark_screen() != Some(screen)
-                        || frame.scrollback_bookmarks.binary_search(&row).is_err()))
+                        || frame.scrollback_bookmarks.binary_search(&key.row).is_err()))
             })
     }
 
@@ -230,10 +234,14 @@ impl TerminalApp {
         &mut self,
         origin: Origin,
         screen: BookmarkScreen,
-        row: isize,
+        key: BookmarkKey,
         ctx: &ComponentContext<Self>,
     ) {
-        let Some(picker) = self.picker.as_ref().filter(|p| !p.bookmarks.revealing) else {
+        let Some(picker) = self
+            .picker
+            .as_ref()
+            .filter(|p| !p.bookmarks.revealing && p.bookmarks.editor.is_none())
+        else {
             return;
         };
         let Mode::Commands(Search::Bookmarks(scope)) = picker.mode else {
@@ -243,13 +251,13 @@ impl TerminalApp {
         let Some((_, live, frame)) = self.bookmark_frame(scope, target) else {
             return;
         };
-        if frame.scrollback_bookmarks.binary_search(&row).is_err() {
+        if frame.scrollback_bookmarks.binary_search(&key.row).is_err() {
             return;
         }
         let reveal = Reveal {
             launch: picker.launch.clone(),
             target,
-            row,
+            key,
         };
         let (reply, receiver) = oneshot::channel();
         let rejected = Message::BookmarkRevealed(reveal.clone(), false);
@@ -268,7 +276,7 @@ impl TerminalApp {
             let _ =
                 live.session
                     .input
-                    .send(Command::RevealScrollbackBookmark { screen, row, reply });
+                    .send(Command::RevealScrollbackBookmark { screen, key, reply });
         }
         self.picker.as_mut().unwrap().bookmarks.revealing = true;
     }
@@ -294,7 +302,7 @@ impl TerminalApp {
             && let Some((id, _, frame)) = self.bookmark_frame(scope, reveal.target)
             && frame
                 .scrollback_bookmarks
-                .binary_search(&reveal.row)
+                .binary_search(&reveal.key.row)
                 .is_ok()
         {
             self.focus_picker_leaf(id, ctx);
@@ -333,7 +341,7 @@ impl TerminalApp {
             for entry in entries.iter().rev() {
                 if frame
                     .scrollback_bookmarks
-                    .binary_search(&entry.row)
+                    .binary_search(&entry.key.row)
                     .is_err()
                 {
                     continue;
@@ -343,22 +351,25 @@ impl TerminalApp {
                 } else {
                     &entry.excerpt
                 };
-                let position = if entry.row < live_row {
-                    format!("{} lines back", live_row.abs_diff(entry.row))
+                let position = if entry.key.row < live_row {
+                    format!("{} lines back", live_row.abs_diff(entry.key.row))
                 } else {
-                    format!("Screen row {}", live_row.abs_diff(entry.row) + 1)
+                    format!("Screen row {}", live_row.abs_diff(entry.key.row) + 1)
                 };
                 let fields = [(label, true), (position.as_str(), false)];
-                let rank = pattern.rank_text_fields(fields.into_iter().chain(
-                    source.iter().flat_map(|source| {
-                        [
-                            (source.as_str(), false),
-                            (name, true),
-                            (profile, true),
-                            (title, true),
-                        ]
-                    }),
-                ));
+                let rank = pattern.rank_text_fields(
+                    fields
+                        .into_iter()
+                        .chain(entry.label.as_deref().map(|name| (name, true)))
+                        .chain(source.iter().flat_map(|source| {
+                            [
+                                (source.as_str(), false),
+                                (name, true),
+                                (profile, true),
+                                (title, true),
+                            ]
+                        })),
+                );
                 let Some(rank) = rank else { continue };
                 let chord = match &source {
                     Some(source) => format!("{source} · {position}"),
@@ -370,9 +381,12 @@ impl TerminalApp {
                         id: CommandId::OpenScrollbackBookmark(
                             target.origin,
                             target.screen,
-                            entry.row,
+                            entry.key,
                         ),
-                        label: label.to_owned(),
+                        label: entry
+                            .label
+                            .as_deref()
+                            .map_or_else(|| label.to_owned(), |name| format!("{name} · {label}")),
                         chord,
                         enabled: true,
                     },
@@ -426,7 +440,8 @@ mod tests {
         };
         reply
             .send(Some(vec![BookmarkEntry {
-                row: 92,
+                key: BookmarkKey { row: 92, id: 1 },
+                label: None,
                 excerpt: "ready".into(),
             }]))
             .unwrap();
@@ -434,7 +449,7 @@ mod tests {
         assert!(report.incomplete);
         assert_eq!(report.panes.len(), 1);
         assert_eq!(report.panes[0].0.origin.pane, 4);
-        assert_eq!(report.panes[0].1[0].row, 92);
+        assert_eq!(report.panes[0].1[0].key.row, 92);
         assert!(late.is_closed());
     }
 

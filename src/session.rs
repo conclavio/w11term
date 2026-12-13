@@ -203,7 +203,13 @@ pub enum Command {
     },
     RevealScrollbackBookmark {
         screen: crate::terminal::BookmarkScreen,
-        row: isize,
+        key: crate::terminal::BookmarkKey,
+        reply: tokio::sync::oneshot::Sender<bool>,
+    },
+    RenameScrollbackBookmark {
+        screen: crate::terminal::BookmarkScreen,
+        key: crate::terminal::BookmarkKey,
+        label: Option<crate::tabs::TabTitle>,
         reply: tokio::sync::oneshot::Sender<bool>,
     },
     ScrollRange(RangeScrollRequest),
@@ -1974,8 +1980,15 @@ async fn run(
                         }
                         Ok(())
                     }
-                    Some(Command::RevealScrollbackBookmark { screen, row, reply }) => {
-                        let offset = screen.offset(&terminal, connection_generation, row);
+                    Some(Command::RenameScrollbackBookmark { screen, key, label, reply }) => {
+                        let valid = screen.offset(&terminal, connection_generation, key).is_some();
+                        if reply.send(valid).is_ok() && valid {
+                            terminal.screen_mut().set_scrollback_bookmark_label(key.id, label.map(|s| s.as_str().to_owned()));
+                        }
+                        Ok(())
+                    }
+                    Some(Command::RevealScrollbackBookmark { screen, key, reply }) => {
+                        let offset = screen.offset(&terminal, connection_generation, key);
                         if reply.send(offset.is_some()).is_ok() && let Some(offset) = offset {
                             scroll_offset = offset;
                         }

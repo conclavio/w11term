@@ -81,9 +81,16 @@ pub struct BookmarkScreen {
     connection: u64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BookmarkKey {
+    pub row: isize,
+    pub id: u64,
+}
+
 #[derive(Debug)]
 pub struct BookmarkEntry {
-    pub row: isize,
+    pub key: BookmarkKey,
+    pub label: Option<String>,
     pub excerpt: String,
 }
 
@@ -102,21 +109,15 @@ impl BookmarkScreen {
         }
         let screen = term.screen();
         let mut entries = Vec::new();
-        for row in screen.scrollback_bookmark_rows() {
-            // Two marks on different physical rows can land on the same row
-            // when reflow rejoins them.
-            if entries
-                .last()
-                .is_some_and(|entry: &BookmarkEntry| entry.row == row)
-            {
-                continue;
-            }
+        // Reflow can join two marked lines. Each mark keeps its own name.
+        for (row, id, label) in screen.scrollback_bookmarks() {
             if let Some(line) = screen
                 .stable_row_to_phys(row)
                 .and_then(|phys| screen.physical_lines().nth(phys))
             {
                 entries.push(BookmarkEntry {
-                    row,
+                    key: BookmarkKey { row, id },
+                    label: label.map(str::to_owned),
                     excerpt: bookmark_excerpt(line),
                 });
             }
@@ -124,15 +125,22 @@ impl BookmarkScreen {
         Some(entries)
     }
 
-    pub(crate) fn offset(self, term: &Terminal, connection: u64, row: isize) -> Option<usize> {
+    pub(crate) fn offset(
+        self,
+        term: &Terminal,
+        connection: u64,
+        key: BookmarkKey,
+    ) -> Option<usize> {
         let screen = term.screen();
         if !self.matches(term, connection)
-            || !screen.scrollback_bookmark_rows().any(|mark| mark == row)
+            || !screen
+                .scrollback_bookmarks()
+                .any(|(row, id, _)| row == key.row && id == key.id)
         {
             return None;
         }
         let live = screen.visible_row_to_stable_row(0);
-        Some(live.saturating_sub(row).max(0) as usize)
+        Some(live.saturating_sub(key.row).max(0) as usize)
     }
 }
 

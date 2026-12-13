@@ -161,6 +161,23 @@ try {
     $null = Wait-Until 'the remote bookmark can be reached from PowerShell' {
         (Bookmark-Button 'Deploy Omega checkpoint') -and !(Bookmark-Button 'Deploy Alpha checkpoint')
     }
+    Press-Key 0x71 # F2 edits the result even when F2 toggles a mark outside search.
+    $name = Wait-PickerEditor 'Bookmark name' 'name the selected SSH line'
+    $name.GetCurrentPattern($value).SetValue('Rollout gate')
+    Press-Key 13
+    $field = Wait-PickerEditor $windowPicker 'saved name returns to the window query'
+    $null = Wait-Until 'the original line still matches alongside its new name' {
+        ($field.GetCurrentPattern($value).Current.Value -ceq '^deploy omega palette-ssh') -and
+            ((Bookmark-Button 'Rollout gate') -like '*Deploy Omega checkpoint*')
+    }
+    Invoke-Button (Find-Element 'Name scrollback bookmark')
+    $name = Wait-PickerEditor 'Bookmark name' 'edit an existing bookmark'
+    if ($name.GetCurrentPattern($value).Current.Value -cne 'Rollout gate') { throw 'Missing saved name' }
+    $name.GetCurrentPattern($value).SetValue('Discard me')
+    Press-Key 27
+    $field = Wait-PickerEditor $windowPicker 'Escape cancels just the edit'
+    $null = Wait-Until 'cancelling keeps the label' { Bookmark-Button 'Rollout gate' }
+    Wait-Focus $local
     Press-Key 13
     Wait-Focus $pane
     $null = Wait-Until 'the original SSH viewport begins at the chosen mark' {
@@ -177,6 +194,10 @@ try {
     }
     Press-Key 0x75
     $field = Wait-PickerEditor $windowPicker 'search the hidden SSH split'
+    $field.GetCurrentPattern($value).SetValue('^rollout palette-ssh')
+    $null = Wait-Until 'the name survives the new split and zoom' {
+        ((Bookmark-Button 'Rollout gate') -like '*Deploy Omega checkpoint*') -and !(Bookmark-Button 'Deploy Alpha')
+    }
     $field.GetCurrentPattern($value).SetValue('^deploy dplalph')
     $null = Wait-Until 'the hidden SSH split has its own matching mark' {
         Bookmark-Button 'Deploy Alpha checkpoint'
@@ -199,6 +220,16 @@ try {
 
     Run-BoundAction $find 'F4'
     $field = Wait-PickerEditor $picker 'Find scrollback bookmark'
+    $field.GetCurrentPattern($value).SetValue('^rollout')
+    $null = Wait-Until 'a local lookup also finds the saved name' { Bookmark-Button 'Rollout gate' }
+    Press-Key 0x71
+    $name = Wait-PickerEditor 'Bookmark name' 'remove only the name'
+    $name.GetCurrentPattern($value).SetValue('')
+    Invoke-Button (Find-Element 'Save bookmark name')
+    $field = Wait-PickerEditor $picker 'cleared name returns to focused search'
+    $null = Wait-Until 'the cleared name stops matching' { Find-Element 'No matching scrollback bookmarks' }
+    $field.GetCurrentPattern($value).SetValue('^deploy omega')
+    $null = Wait-Until 'the underlying bookmark survives' { Bookmark-Button 'Deploy Omega checkpoint' }
     $field.GetCurrentPattern($value).SetValue('^deploy dplalph !omega')
     $null = Wait-Until 'filtered Alpha bookmark' {
         (Bookmark-Button 'Deploy Alpha checkpoint') -and !(Bookmark-Button 'Deploy Omega checkpoint')
