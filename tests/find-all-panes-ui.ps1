@@ -103,18 +103,21 @@ function Wait-SshMatches([int]$First, [int]$Total) {
             !(($rows | Where-Object { $_ -notlike "Pane $remote *" }))) { $rows.Count }
     }
 }
-function Copy-PreviewMatch([string]$Expected, [string]$Pattern, [int]$ExpectedPane = $local) {
-    Invoke-Button (Wait-Until 'the complete occurrence is copyable' {
-        $button = Find-Element 'Copy pane search match' $buttonType -Visible
-        if ($button -and $button.Current.IsEnabled) { $button }
-    })
+function Wait-CopyNotice([string]$Notice) {
     $status = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'pane-search-status')
     $null = Wait-Until 'copy confirmation after the clipboard write completes' {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
         $node = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $status)
-        $node -and $node.Current.Name -like 'Match copied*'
+        $node -and $node.Current.Name -like "$Notice*"
     }
+}
+function Copy-PreviewMatch([string]$Expected, [string]$Pattern, [int]$ExpectedPane = $local) {
+    Invoke-Button (Wait-Until 'the complete occurrence is copyable' {
+        $button = Find-Element 'Copy pane search match' $buttonType -Visible
+        if ($button -and $button.Current.IsEnabled) { $button }
+    })
+    Wait-CopyNotice 'Match copied'
     if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $Expected) {
         throw "Expected only the original spelling of '$Expected' on the clipboard"
     }
@@ -196,6 +199,15 @@ try {
     Copy-PreviewMatch 'FLEET.TARGET' $query
     Press-Key 0x73 # F4 previews just the highlighted session
     Wait-ContextLines '*SSH history row 103*ssh-second FLEET.TARGET south*SSH history row 107*'
+    Invoke-Button (Find-Element 'Copy surrounding lines' $buttonType -Visible)
+    $excerpt = @('SSH history row 103','SSH history row 104','ssh-second FLEET.TARGET south',
+        'SSH history row 106','SSH history row 107') -join ([string][char]13 + [char]10)
+    Wait-CopyNotice 'Surrounding lines copied'
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $excerpt) {
+        throw 'Expected five logical lines without display numbers'
+    }
+    Wait-Focus $local
+    Copy-PreviewMatch 'FLEET.TARGET' $query
     Press-Key 40
     Wait-ContextLines '*local-only Fleet.Target east*local old 1*'
     Press-Key 38

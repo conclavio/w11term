@@ -160,6 +160,7 @@ pub enum Action {
     Invalid(u64, String),
     Choose(u64, u64, usize),
     Copy(u64, u64, usize),
+    CopyContext(u64, u64, usize, String),
     Revealed(u64, u64, ScreenId, bool),
     RemoteFinished(u64, u64, bool),
     Unavailable(u64),
@@ -796,7 +797,7 @@ impl Picker {
             if let Some(row) = selected
                 && self.text.task.is_none()
             {
-                results.push(self.surrounding_lines(app, row));
+                results.push(self.surrounding_lines(app, row, ctx));
             }
         } else if total > page || rows.len() < total {
             results.push(KeyedView::new(
@@ -830,7 +831,11 @@ impl Picker {
         }
         let list = StackPanel::new().spacing(4.0).keyed_children(results);
         let mut message = self.text.status();
-        if previewing && selected.is_some() && !self.text.revealing {
+        if previewing
+            && selected.is_some()
+            && !self.text.revealing
+            && self.text.copy_notice.is_none()
+        {
             message = format!("Surrounding lines · Esc to return · {message}");
         }
         let status = TextBlock::new()
@@ -1136,6 +1141,7 @@ impl TerminalApp {
             | Action::Choose(e, ..)
             | Action::ToggleList(e, ..)
             | Action::Copy(e, ..)
+            | Action::CopyContext(e, ..)
             | Action::Revealed(e, ..)
             | Action::RemoteFinished(e, ..) => *e == epoch,
         };
@@ -1409,6 +1415,24 @@ impl TerminalApp {
                 }
             }
             Action::Copy(_, pane, index) => self.copy_text_match(Some((pane, index)), ctx),
+            Action::CopyContext(_, pane, index, text) => {
+                if !picker.text.show_context
+                    || picker.text.task.is_some()
+                    || picker.text.revealing
+                    || !picker
+                        .text_selection()
+                        .is_some_and(|row| row.pane == pane && row.anchor.index() == index)
+                {
+                    return;
+                }
+                picker.text.copy_notice = Some(if w11term::clipboard::write(&text).is_ok() {
+                    "Surrounding lines copied"
+                } else {
+                    "Could not copy surrounding lines"
+                });
+                self.announce_text_selection();
+                self.focus_picker_input(0, ctx);
+            }
             Action::Choose(_, pane, index) => {
                 if picker.text.task.is_some() {
                     return;

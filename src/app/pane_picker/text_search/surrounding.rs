@@ -8,6 +8,9 @@ const UNAVAILABLE: &str = "Surrounding lines unavailable. Press F5 to refresh.";
 
 #[derive(Clone)]
 struct Input {
+    app: LocalSender<Message>,
+    epoch: u64,
+    pane: u64,
     sender: mpsc::UnboundedSender<Command>,
     anchor: PaneSearchAnchor,
     matched_text: Option<String>,
@@ -22,7 +25,15 @@ impl PartialEq for Input {
     }
 }
 
-type Lines = Result<Vec<ContextLine>, &'static str>;
+type Lines = Result<Arc<[ContextLine]>, &'static str>;
+
+fn clipboard_text(lines: &[ContextLine]) -> String {
+    lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\r\n")
+}
 
 struct Preview {
     request: u64,
@@ -57,7 +68,8 @@ impl Component for Preview {
                     Some(cancelled),
                 )
                 .flatten()
-                .unwrap_or(Err(UNAVAILABLE));
+                .unwrap_or(Err(UNAVAILABLE))
+                .map(Arc::from);
                 (request, lines)
             },
             (request, Err(UNAVAILABLE)),
@@ -108,7 +120,7 @@ impl Component for Preview {
                 log_text::preview(line.text.as_str().into(), focus),
             )
         });
-        ScrollViewer::new()
+        let content = ScrollViewer::new()
             .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
             .content(log_text::numbered_view(
@@ -116,12 +128,42 @@ impl Component for Preview {
                 "pane-search-context",
                 rows,
                 selected,
-            ))
+            ));
+        // Capture exactly the masked snapshot behind the preview. The pane
+        // may have produced more output by the time the button is pressed.
+        let snapshot = Arc::clone(lines);
+        let (epoch, pane, index) = (input.epoch, input.pane, input.anchor.index());
+        let copy = title_tools::button("Copy surrounding lines")
+            .grid_column(1)
+            .vertical_alignment(VerticalAlignment::Top)
+            .width(32.0)
+            .height(32.0)
+            .on_click(input.app.callback(move |_| {
+                Message::PaneText(Action::CopyContext(
+                    epoch,
+                    pane,
+                    index,
+                    clipboard_text(&snapshot),
+                ))
+            }))
+            .content(FontIcon::new().glyph("\u{e8c8}"))
+            .tooltip_with(title_tools::below(
+                "Copy full surrounding lines without line numbers",
+            ));
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(4.0)
+            .children((content, copy))
     }
 }
 
 impl Picker {
-    pub(super) fn surrounding_lines(&self, app: &TerminalApp, row: &Row) -> KeyedView {
+    pub(super) fn surrounding_lines(
+        &self,
+        app: &TerminalApp,
+        row: &Row,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> KeyedView {
         let key = format!(
             "context-{}-{}-{}",
             self.text.epoch,
@@ -148,6 +190,9 @@ impl Picker {
                 .corner_radius(5.0)
                 .background(Color::rgb(25, 27, 32))
                 .content(View::component::<Preview>(Input {
+                    app: ctx.sender(),
+                    epoch: self.text.epoch,
+                    pane: row.pane,
                     sender,
                     anchor: row.anchor.clone(),
                     matched_text: row.matched_text().map(str::to_owned),
@@ -181,9 +226,31 @@ impl TerminalApp {
             && !picker.text.revealing
         {
             picker.text.show_context = false;
+            picker.text.copy_notice = None;
             self.focus_picker_input(0, ctx);
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_keeps_blank_and_full_lines_without_preview_gutters() {
+        let long = "λ".repeat(log_text::DISPLAY_COLUMNS + 20);
+        let lines = [" first ", "", long.as_str(), ""]
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| ContextLine {
+                row: i as isize + 40,
+                last_row: i as isize + 40,
+                text: text.to_owned(),
+                occurrences: vec![i + 1],
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(clipboard_text(&lines), format!(" first \r\n\r\n{long}\r\n"));
     }
 }
