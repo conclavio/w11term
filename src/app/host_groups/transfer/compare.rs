@@ -1,4 +1,6 @@
 use super::*;
+mod results_filter;
+use results_filter::Show;
 use std::collections::BTreeMap;
 use tokio::{sync::mpsc, task::JoinSet};
 use w11term::{
@@ -29,6 +31,7 @@ pub enum Action {
     Select { side: usize, row: usize },
     Inspect([usize; 2]),
     InspectChange(usize),
+    Show(Show),
     Back,
     Cancel,
     Finished(Result<Report, String>),
@@ -55,6 +58,7 @@ pub struct Report {
     rows: Vec<Result<usize, String>>,
     pair: Option<[usize; 2]>,
     history: Option<History>,
+    show: Show,
 }
 
 type Baseline = Arc<[Option<Arc<str>>]>;
@@ -111,6 +115,7 @@ impl Report {
             rows,
             pair,
             history: None,
+            show: Show::All,
         }
     }
 
@@ -270,11 +275,14 @@ impl PageState {
         let report = self.report.as_ref().filter(|_| !reading);
         let review = !reading && report.is_none();
         let description = match report {
-            _ if reading => format!("Reading from {count} hosts…"),
-            None if !path.is_empty() && !valid_path(&path) =>
-                "Enter an absolute path with a filename, such as /etc/hosts.".into(),
-            None => "Read one UTF-8 file up to 256 KiB per host over SFTP. Line endings count. No files are saved.".into(),
-            Some(report) => report.summary(),
+            _ if reading => context_label(format!("Reading from {count} hosts…")),
+            None if !path.is_empty() && !valid_path(&path) => {
+                context_label("Enter an absolute path with a filename, such as /etc/hosts.")
+            }
+            None => context_label(
+                "Read one UTF-8 file up to 256 KiB per host over SFTP. Line endings count. No files are saved.",
+            ),
+            Some(report) => report.summary_view(id, revision, ctx),
         };
         let editor: View = if review {
             TextBox::new()
@@ -289,44 +297,49 @@ impl PageState {
         let selectors = report.map_or_else(View::empty, |report| {
             report.selectors(&self.hosts, send, ctx)
         });
-        let rows = self.hosts.iter().enumerate().map(|(index, host)| {
-            let name = &host.name;
-            let mut label = match report {
-                Some(report) => match &report.rows[index] {
-                    Ok(version) => format!(
-                        "Version {} · {name} · {} bytes",
-                        version + 1,
-                        report.versions[*version].len()
-                    ),
-                    Err(error) => format!("Unavailable · {name} · {error}"),
-                },
-                _ if host.generation.is_none() => format!("{name} · Unavailable"),
-                _ => name.clone(),
-            };
-            let change = report
-                .and_then(|report| report.history.as_ref())
-                .map(|history| history.changes[index]);
-            if let Some(change) = change {
-                label.push_str(change.caption());
-            }
-            let row = if change == Some(Change::Changed) {
-                Grid::new()
-                    .columns([GridLength::STAR, GridLength::Auto])
-                    .column_spacing(8.0)
-                    .children((
-                        context_label(label),
-                        Button::new()
-                            .grid_column(1)
-                            .style(ButtonStyle::Subtle)
-                            .automation_name(format!("View change on {name}"))
-                            .on_click(ctx.callback(move |_| send(Action::InspectChange(index))))
-                            .content("View change"),
-                    ))
-            } else {
-                context_label(label)
-            };
-            KeyedView::new(host.pane.to_string(), row)
-        });
+        let rows = self
+            .hosts
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| report.is_none_or(|report| report.visible(*index)))
+            .map(|(index, host)| {
+                let name = &host.name;
+                let mut label = match report {
+                    Some(report) => match &report.rows[index] {
+                        Ok(version) => format!(
+                            "Version {} · {name} · {} bytes",
+                            version + 1,
+                            report.versions[*version].len()
+                        ),
+                        Err(error) => format!("Unavailable · {name} · {error}"),
+                    },
+                    _ if host.generation.is_none() => format!("{name} · Unavailable"),
+                    _ => name.clone(),
+                };
+                let change = report
+                    .and_then(|report| report.history.as_ref())
+                    .map(|history| history.changes[index]);
+                if let Some(change) = change {
+                    label.push_str(change.caption());
+                }
+                let row = if change == Some(Change::Changed) {
+                    Grid::new()
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .column_spacing(8.0)
+                        .children((
+                            context_label(label),
+                            Button::new()
+                                .grid_column(1)
+                                .style(ButtonStyle::Subtle)
+                                .automation_name(format!("View change on {name}"))
+                                .on_click(ctx.callback(move |_| send(Action::InspectChange(index))))
+                                .content("View change"),
+                        ))
+                } else {
+                    context_label(label)
+                };
+                KeyedView::new(host.pane.to_string(), row)
+            });
         Grid::new()
             .margin(16.0)
             .row_spacing(8.0)
@@ -337,7 +350,7 @@ impl PageState {
                         .font_size(24.0)
                         .text("Compare file across SSH hosts"),
                     editor,
-                    context_label(description),
+                    description,
                     self.notice.as_ref().map_or_else(View::empty, context_label),
                     selectors,
                     StackPanel::new()
@@ -366,9 +379,15 @@ impl PageState {
                                 .content("Back to host group"),
                         )),
                 )),
-                ScrollViewer::new()
-                    .grid_row(1)
-                    .content(StackPanel::new().spacing(8.0).keyed_children(rows)),
+                ScrollViewer::new().grid_row(1).content(
+                    if report
+                        .is_some_and(|report| !(0..self.hosts.len()).any(|row| report.visible(row)))
+                    {
+                        context_label("No hosts match this filter.")
+                    } else {
+                        StackPanel::new().spacing(8.0).keyed_children(rows)
+                    },
+                ),
             ))
     }
 }
@@ -427,8 +446,20 @@ impl TerminalApp {
             Action::Finished(result) if view.reading.is_some() => {
                 view.reading = None;
                 match result {
-                    Ok(report) => view.report = Some(report),
+                    Ok(mut report) => {
+                        if let Some(previous) = &view.report {
+                            report.restore_selection(previous);
+                        }
+                        view.report = Some(report);
+                    }
                     Err(error) => view.notice = Some(error),
+                }
+            }
+            Action::Show(show) if view.reading.is_none() => {
+                if let Some(report) = &mut view.report
+                    && show.available(report)
+                {
+                    report.show = show;
                 }
             }
             Action::Select { side, row } if view.reading.is_none() => {

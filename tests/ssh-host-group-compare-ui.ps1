@@ -97,6 +97,13 @@ try {
         (Find-Element "Version 1$dot$($targets['Audit North'])$($dot)12 bytes") -and
         (Find-Element "Unavailable$dot$($targets['Audit Stale'])$($dot)SSH connection changed")
     }
+    Invoke-NativeMenuAction 'Show comparison results' 'Different from reference (1)'
+    $null = Wait-Until 'show only readable hosts that differ from the reference' {
+        !(Find-Element "Version 1$dot$($targets['Audit East'])$($dot)12 bytes") -and
+        !(Find-Element "Unavailable$dot$($targets['Audit Stale'])$($dot)SSH connection changed") -and
+        (Find-Element "Version 2$dot$($targets['Audit West'])$($dot)11 bytes") -and
+        (Find-Element "2 versions across 3 files$($dot)2 unavailable")
+    }
     [IO.File]::Copy((Remote-Path 'Audit East'), (Remote-Path 'Audit West'), $true)
     [IO.File]::Copy((Remote-Path 'Audit East'), (Remote-Path 'Audit Missing'))
     Click 'View differences'
@@ -110,6 +117,10 @@ try {
     Click 'Close comparison'
     $null = Wait-Until 'resume the group comparison' { !(Find-Element 'Close comparison' $button) }
     Select-NativeComboItem 'Reference host' "V2$dot$($targets['Audit West'])" -Close
+    $null = Wait-Until 'report follows the new reference host' {
+        (Find-Element "Version 1$dot$($targets['Audit North'])$($dot)12 bytes") -and
+        !(Find-Element "Version 2$dot$($targets['Audit West'])$($dot)11 bytes")
+    }
     Select-NativeComboItem 'Compare with' "V1$dot$($targets['Audit North'])" -Close
     Click 'View differences'
     $null = Wait-Until 'different pair using captured versions' {
@@ -126,13 +137,30 @@ try {
     }
     Click 'Close comparison'
     $null = Wait-Until 'return to the report' { !(Find-Element 'Close comparison' $button) }
+    Invoke-NativeMenuAction 'Show comparison results' 'Unavailable (2)'
+    $null = Wait-Until 'unavailable hosts only' {
+        (Find-Element "Unavailable$dot$($targets['Audit Stale'])$($dot)SSH connection changed") -and
+        !(Find-Element "Version 1$dot$($targets['Audit North'])$($dot)12 bytes")
+    }
     Click 'Compare again'
+    $null = Wait-Until 'refresh includes hidden hosts and retains the results filter' {
+        (Find-Element "4 readable files match$($dot)1 unavailable") -and
+        (Find-Element "Unavailable$dot$($targets['Audit Stale'])$($dot)SSH connection changed") -and
+        !(Find-Element "Version 1$dot$($targets['Audit East'])$($dot)12 bytes$($dot)Unchanged")
+    }
+    Invoke-NativeMenuAction 'Show comparison results' 'All hosts (5)'
     $null = Wait-Until 'fresh read stays on reviewed connections' {
         (Find-Element "4 readable files match$($dot)1 unavailable") -and
         (Find-Element "Version 1$dot$($targets['Audit West'])$($dot)12 bytes$($dot)Changed since first check") -and
         (Find-Element "Version 1$dot$($targets['Audit East'])$($dot)12 bytes$($dot)Unchanged") -and
         (Find-Element "Version 1$dot$($targets['Audit Missing'])$($dot)12 bytes$($dot)Now readable") -and
         !(Find-Element 'View differences' $button)
+    }
+    Invoke-NativeMenuAction 'Show comparison results' 'Changed since first check (2)'
+    $null = Wait-Until 'the changed and newly readable files remain visible' {
+        !(Find-Element "Version 1$dot$($targets['Audit East'])$($dot)12 bytes$($dot)Unchanged") -and
+        (Find-Element "Version 1$dot$($targets['Audit Missing'])$($dot)12 bytes$($dot)Now readable") -and
+        (Find-Element "View change on $($targets['Audit West'])" $button)
     }
     Click "View change on $($targets['Audit West'])"
     $null = Wait-Until 'same host before and after a rollout' {
@@ -181,7 +209,9 @@ try {
     Click 'Back to host group'
     $null = Wait-CheckBox $targets['Audit East'] On
 } catch {
-    throw ($_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace)
+    $message = $_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace
+    try { $message += [Environment]::NewLine + ((Get-NativeTextLabels) -join ' | ') } catch {}
+    throw $message
 } finally {
     Close-FixtureApp $app
 }
