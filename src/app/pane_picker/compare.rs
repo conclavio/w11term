@@ -17,6 +17,95 @@ struct Offered {
     selected: Arc<Snapshot>,
 }
 
+impl Offered {
+    fn reader(
+        self,
+        before: String,
+        after: String,
+    ) -> impl FnOnce() -> anyhow::Result<ComparisonArchive> + Send + 'static {
+        move || {
+            let read = |frame: &Snapshot, name: &str| {
+                let text = terminal::comparison_viewport(frame).map_err(anyhow::Error::msg)?;
+                anyhow::ensure!(!text.is_empty(), "{name} has no visible text.");
+                Ok::<_, anyhow::Error>(text)
+            };
+            ComparisonArchive::pane_text(
+                (
+                    format!("Reference · {before}"),
+                    read(&self.active, &before)?,
+                ),
+                (format!("Current · {after}"), read(&self.selected, &after)?),
+            )
+        }
+    }
+}
+
+impl Pair {
+    // Resolve the original owners at refresh time. Keeping FrameStores in the
+    // dialog would retain closed sessions and could silently return old text.
+    pub(in crate::app) fn recapture(
+        self,
+        app: &TerminalApp,
+    ) -> Option<impl FnOnce() -> anyhow::Result<ComparisonArchive> + Send + 'static> {
+        if app.paste_origin()? != self.active {
+            return None;
+        }
+        let local = |origin: Origin| {
+            let id = app.tab_for_pane(origin.pane)?;
+            let tab = app.tabs.get(id)?;
+            let Page::Terminal(live) = &tab.page else {
+                return None;
+            };
+            if app.tabs.group_id(id)? != origin.group || !live.find_available() {
+                return None;
+            }
+            let name = tab
+                .pane_name()
+                .map_or(tab.label.as_str(), |name| name.as_str());
+            Some((
+                live.session.frames.load(),
+                pane_text::pane_label(origin.pane, name),
+            ))
+        };
+        let (active, before) = local(self.active)?;
+        let (selected, after) = if let Some(window) = self.window {
+            let owner = app
+                .sibling_pane_search_entries()
+                .into_iter()
+                .find(|entry| entry.window == window)?;
+            let target = owner.entries.iter().find(|entry| {
+                entry.pane() == self.target.pane && entry.choice.group == self.target.group
+            })?;
+            if target.source.blocked || target.source.prompts.current().is_some() {
+                return None;
+            }
+            let row = &target.choice;
+            let name = row.pane_name.as_deref().unwrap_or(&row.label);
+            (
+                target.source.frames.load(),
+                pane_text::pane_label(row.pane, name),
+            )
+        } else {
+            local(self.target)?
+        };
+        if active.connection_generation != self.active.connection
+            || selected.connection_generation != self.target.connection
+            || active.prompt.is_some()
+            || selected.prompt.is_some()
+        {
+            return None;
+        }
+        Some(
+            Offered {
+                pair: self,
+                active,
+                selected,
+            }
+            .reader(before, after),
+        )
+    }
+}
+
 impl Picker {
     fn comparison(&self, app: &TerminalApp) -> Option<Offered> {
         if self.mode != Mode::Focus || app.export.pending.is_some() || !app.can_open_window_dialog()
@@ -127,22 +216,6 @@ impl TerminalApp {
         let before = pane_text::pane_label(offer.pair.active.pane, name);
         let after = pane_text::pane_label(row.pane, row.pane_name.as_deref().unwrap_or(&row.label));
         self.close_picker(ctx);
-        self.inspect_pane_text(
-            move || {
-                let read = |frame: &Snapshot, name: &str| {
-                    let text = terminal::comparison_viewport(frame).map_err(anyhow::Error::msg)?;
-                    anyhow::ensure!(!text.is_empty(), "{name} has no visible text.");
-                    Ok::<_, anyhow::Error>(text)
-                };
-                ComparisonArchive::pane_text(
-                    (
-                        format!("Reference · {before}"),
-                        read(&offer.active, &before)?,
-                    ),
-                    (format!("Current · {after}"), read(&offer.selected, &after)?),
-                )
-            },
-            ctx,
-        );
+        self.inspect_pane_text(Some(offer.pair), offer.reader(before, after), ctx);
     }
 }

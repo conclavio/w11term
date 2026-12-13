@@ -3085,7 +3085,7 @@ async fn native_find_in_all_panes_preserves_views_and_reveals_the_chosen_ssh_mat
 async fn native_compare_pane_text_captures_only_the_chosen_snapshots() {
     run_palette_fixture(
         "pane-text-comparison-ui.ps1",
-        b"\x1b[2J\x1b[Hchanged-after-capture",
+        b"\x1b[2J\x1b[Hchanged-after-capture\x1b[2J\x1b[Hupdated-peer\x1b[2J\x1b[H",
         Some("build=ssh-before\r\n\x1b[8mhidden-field\x1b[28m\r\nend-of-ssh"),
     )
     .await;

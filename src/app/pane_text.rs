@@ -361,6 +361,7 @@ impl TerminalApp {
                     return;
                 };
                 self.inspect_pane_text(
+                    None,
                     move || {
                         let current = input.capture(label).map_err(anyhow::Error::msg)?;
                         ComparisonArchive::pane_text(

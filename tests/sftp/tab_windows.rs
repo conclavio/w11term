@@ -46,7 +46,7 @@ async fn native_find_tab_across_windows() {
 async fn native_find_pane_across_windows() {
     run(
         "PaneSearch",
-        b"ssh-probe/preview-before-live/\x1b]9;4;4;17\x07\x1b]9;4;0\x07\r\nfocused-remote/",
+        b"ssh-probe/preview-before-live/refresh/\x1b]9;4;4;17\x07\x1b]9;4;0\x07\r\nfocused-remote/",
     )
     .await;
 }

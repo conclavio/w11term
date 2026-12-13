@@ -2975,6 +2975,16 @@ try {
             $item = Find-Here $origin 'Text differences'
             $item -and $item.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains('preview-before-live/')
         }
+        $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','refresh/')
+        Expect-Text $ssh.id 'preview-before-live/refresh/'
+        Invoke-Button (Wait-Until 'refresh without restoring the sibling window' {
+            $entry = Find-Here $origin 'Refresh both panes' $button
+            if ($entry -and $entry.Current.IsEnabled) { $entry }
+        })
+        $null = Wait-Until 'the sibling comparison now includes newer output' {
+            $item = Find-Here $origin 'Text differences'
+            $item -and $item.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains('preview-before-live/refresh/')
+        }
         if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Comparing restored the target window' }
         if ((Read-ClipboardFixture) -cne $address) { throw 'Comparing changed the copied address' }
         Invoke-Button (Wait-Until 'close the pane comparison' { Find-Here $origin 'Close comparison' $button })

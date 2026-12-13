@@ -50,6 +50,11 @@ function Send-Bytes([int]$Pane,[string]$Text) {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Text))
     $null = Control @('send-text','--pane',"$Pane",'--no-paste','--base64',$encoded)
 }
+function Read-Differences {
+    $item = Find-Element 'Text differences'
+    if (!$item) { return '' }
+    $item.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+}
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','palette-ssh','--cols','110','--rows','32') -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
@@ -89,10 +94,31 @@ try {
             $text.Contains('changed-after-capture') -and $text.Contains('build=local-after') -and
             !$text.Contains('build=ssh-before')
     }
+    $clear = [string][char]27 + '[2J' + [char]27 + '[H'
+    Send-Bytes $ssh ($clear + 'updated-peer')
+    $null = Control @('wait-for-text','--pane',"$ssh",'--timeout','15','updated-peer')
+    if (!(Read-Differences).Contains('changed-after-capture')) { throw 'Comparison changed without refresh' }
+    Click 'Refresh both panes'
+    $null = Wait-Until 'refresh captures new SSH output and the original PowerShell pane' {
+        $text = Read-Differences
+        $text.Contains('updated-peer') -and $text.Contains('build=local-after') -and
+            !$text.Contains('changed-after-capture')
+    }
+    Send-Bytes $ssh $clear
+    $null = Wait-Until 'empty SSH pane' {
+        [string]::IsNullOrWhiteSpace((Control @('get-text','--pane',"$ssh")).text)
+    }
+    Click 'Refresh both panes'
+    $null = Wait-Until 'an empty pane keeps the last good comparison available to save' {
+        $save = Find-Element "Save reopenable comparison$ellipsis" $button
+        $save -and $save.Current.IsEnabled -and (Read-Differences).Contains('updated-peer') -and
+            ((Get-NativeTextLabels) -join ' | ').Contains('Kept the previous comparison.')
+    }
     Click 'Close comparison'
     Wait-Focus $local
     Run-PaletteAfterDialog $compare
     Wait-Differences
+    if (Find-Element 'Refresh both panes' $button) { throw 'A pinned snapshot cannot refresh both panes' }
     Click "Save reopenable comparison$ellipsis"
     Save-Comparison 'Save reopenable file comparison' $archive
     $original = [IO.File]::ReadAllBytes($archive)
@@ -110,6 +136,7 @@ try {
     Enter-OpenDialogPath $dialog $archive
     $null = Wait-Until 'open saved pane comparison' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-Differences
+    if (Find-Element 'Refresh both panes' $button) { throw 'An archived comparison cannot refresh' }
     $report = Join-Path $State 'pane report.txt'
     Click "Save full differences$ellipsis"
     Save-Comparison 'Save pane comparison as text' $report
