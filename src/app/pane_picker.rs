@@ -2213,9 +2213,7 @@ impl TerminalApp {
         let Some(picker) = &self.picker else { return };
         if picker.uses_history_worker() {
             if let command_palette::CommandId::OpenWindowCommand(pane, link, _) = &id
-                && self
-                    .history_frame(*pane)
-                    .is_some_and(|frame| frame.has_command(*link))
+                && self.history_result_available(*pane, *link)
             {
                 self.run_palette_command(id, action, ctx);
             } else {
@@ -2600,9 +2598,7 @@ impl TerminalApp {
         if picker.placement().is_some() || picker.query == query || picker.mode == Mode::Text {
             return;
         }
-        if picker.mode == Mode::Commands(command_palette::Search::CommandHistory)
-            && picker.window_history.options.include_output
-        {
+        if picker.mode == Mode::Commands(command_palette::Search::CommandHistory) {
             self.picker.as_mut().unwrap().query = query;
             self.search_window_history(None, ctx);
             return;

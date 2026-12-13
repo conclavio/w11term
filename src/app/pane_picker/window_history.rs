@@ -220,6 +220,34 @@ impl Picker {
 }
 
 impl TerminalApp {
+    pub(super) fn history_result_available(&self, pane: u64, link: CommandLink) -> bool {
+        let Some(picker) = &self.picker else {
+            return false;
+        };
+        let (scope, _) = Here::history(&picker.query, picker.window_history.options.fuzzy);
+        let Some(filter) = scope.filter(self) else {
+            return false;
+        };
+        if !filter.includes_login(pane) {
+            return false;
+        }
+        let Some(Page::Terminal(live)) = self
+            .tab_for_pane(pane)
+            .and_then(|id| self.tabs.get(id))
+            .map(|tab| &tab.page)
+        else {
+            return false;
+        };
+        let frame = live.session.frames.load();
+        let Some(command) = frame.command_for_link(link) else {
+            return false;
+        };
+        !scope.folder
+            || directory_split::DirectorySource::from_source(&live.source).is_some_and(|source| {
+                filter.includes_directory(&source, command.reported_directory.as_deref())
+            })
+    }
+
     pub(in crate::app) fn window_history_return(
         &self,
         selection: Selection,
@@ -318,6 +346,10 @@ impl TerminalApp {
                 if selection != target {
                     return;
                 }
+                if !self.history_result_available(pane, link) {
+                    self.search_window_history(None, ctx);
+                    return;
+                }
                 let Some(lookup) = self.captured_reference_query(pane, link) else {
                     return;
                 };
@@ -370,15 +402,26 @@ impl TerminalApp {
         let Some(picker) = self.picker.as_ref() else {
             return;
         };
-        let query = picker.query.trim().to_owned();
         let use_worker = picker.uses_history_worker();
         let options = picker.window_history.options;
-        let candidates = self.window_command_captures();
+        let (scope, terms) = Here::history(&picker.query, options.fuzzy);
+        let query = terms.to_owned();
+        let filter = scope.filter(self);
+        let candidates = filter
+            .as_ref()
+            .map(|filter| self.window_command_captures(filter));
         let picker = self.picker.as_mut().unwrap();
         picker.window_history.cancel();
         picker.selected = 0;
+        let (Some(filter), Some(candidates)) = (filter, candidates) else {
+            picker.commands = CommandResults::default();
+            return;
+        };
         if !use_worker {
-            let rows = command_history::window_history_rows(candidates, &query, options, || false);
+            let rows =
+                command_history::window_history_rows(candidates, &query, options, &filter, || {
+                    false
+                });
             picker.set_window_history_rows(rows, selection);
             return;
         }
@@ -393,10 +436,13 @@ impl TerminalApp {
         });
         picker.window_history.task = Some(ctx.spawn_background_with_rejection(
             move |cancel| {
-                let rows =
-                    command_history::window_history_rows(candidates, &query, options, || {
-                        cancel.is_cancelled()
-                    });
+                let rows = command_history::window_history_rows(
+                    candidates,
+                    &query,
+                    options,
+                    &filter,
+                    || cancel.is_cancelled(),
+                );
                 Message::WindowHistory(Action::Ready(request, Some(Report { rows, selection })))
             },
             rejected,

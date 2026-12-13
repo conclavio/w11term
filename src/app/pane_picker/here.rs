@@ -1,4 +1,4 @@
-//! Leading filters shared by Find pane, Move pane and Find tab.
+//! Leading filters shared by pane, tab and command searches.
 use super::*;
 use directory_split::{Directory, DirectorySource};
 use w11term::events::Events;
@@ -14,24 +14,43 @@ impl Here {
         Self::parse(Mode::Commands(Search::Tabs), text).0
     }
 
-    pub(super) fn parse(mode: Mode, mut text: &str) -> (Self, &str) {
-        let mut scope = Self::default();
+    pub(super) fn parse(mode: Mode, text: &str) -> (Self, &str) {
         if matches!(
             mode,
             Mode::Focus | Mode::Destination { .. } | Mode::Commands(Search::Tabs)
         ) {
-            loop {
-                let start = text.trim_start();
-                let (first, rest) = start.split_once(char::is_whitespace).unwrap_or((start, ""));
-                if !scope.login && first.eq_ignore_ascii_case("ssh:here") {
-                    scope.login = true;
-                } else if !scope.folder && first.eq_ignore_ascii_case("cwd:here") {
-                    scope.folder = true;
-                } else {
-                    break;
-                }
-                text = rest.trim_start();
+            Self::prefix(text)
+        } else {
+            (Self::default(), text)
+        }
+    }
+
+    pub(in crate::app) fn history(text: &str, fuzzy: bool) -> (Self, &str) {
+        let (scope, terms) = Self::prefix(text.trim());
+        // The fuzzy parser already understands apostrophes. In literal
+        // mode only quote the two reserved words, preserving shell syntax.
+        if !fuzzy
+            && let Some(literal) = terms.strip_prefix('\'')
+            && Self::prefix(literal).0.active()
+        {
+            return (scope, literal);
+        }
+        (scope, terms)
+    }
+
+    fn prefix(mut text: &str) -> (Self, &str) {
+        let mut scope = Self::default();
+        loop {
+            let start = text.trim_start();
+            let (first, rest) = start.split_once(char::is_whitespace).unwrap_or((start, ""));
+            if !scope.login && first.eq_ignore_ascii_case("ssh:here") {
+                scope.login = true;
+            } else if !scope.folder && first.eq_ignore_ascii_case("cwd:here") {
+                scope.folder = true;
+            } else {
+                break;
             }
+            text = rest.trim_start();
         }
         (scope, text)
     }
@@ -40,7 +59,7 @@ impl Here {
         self.login || self.folder
     }
 
-    pub(super) fn filter(self, app: &TerminalApp) -> Option<PaneFilter> {
+    pub(in crate::app) fn filter(self, app: &TerminalApp) -> Option<PaneFilter> {
         let mut filter = PaneFilter::default();
         if self.active() {
             let Page::Terminal(live) = &app.tabs.active()?.page else {
@@ -115,12 +134,24 @@ impl PaneFilter {
         self.login.is_some() || self.folder.is_some()
     }
 
-    pub(in crate::app) fn includes(&self, entry: &SearchPane) -> bool {
-        if self
-            .login
+    pub(in crate::app) fn includes_login(&self, pane: u64) -> bool {
+        self.login
             .as_ref()
-            .is_some_and(|login| !login.pane_ids.contains(&entry.pane()))
-        {
+            .is_none_or(|login| login.pane_ids.contains(&pane))
+    }
+
+    pub(in crate::app) fn includes_directory(
+        &self,
+        source: &DirectorySource,
+        report: Option<&str>,
+    ) -> bool {
+        self.folder
+            .as_ref()
+            .is_none_or(|folder| report.is_some_and(|report| folder.matches(source, report)))
+    }
+
+    pub(in crate::app) fn includes(&self, entry: &SearchPane) -> bool {
+        if !self.includes_login(entry.pane()) {
             return false;
         }
         self.folder.as_ref().is_none_or(|folder| {
@@ -298,6 +329,37 @@ mod tests {
     fn folder(source: DirectorySource, report: &str) -> Folder {
         let path = source.decode(report).unwrap();
         Folder { source, path }
+    }
+
+    #[test]
+    fn history_matches_command_start_reports_and_preserves_literal_operators() {
+        let (scope, terms) = Here::history("  SSH:here cwd:here  cargo | rg log ", false);
+        assert!(scope.folder && scope.login);
+        assert_eq!(terms, "cargo | rg log");
+        assert_eq!(
+            Here::history("'cwd:here git", false),
+            (Here::default(), "cwd:here git")
+        );
+        assert_eq!(Here::history("'cwd:here", true).1, "'cwd:here");
+        assert_eq!(Here::history("'echo hi'", false).1, "'echo hi'");
+        assert_eq!(Here::history("git cwd:here", false).1, "git cwd:here");
+        let source = DirectorySource::Wsl("Ubuntu".into());
+        let filter = PaneFilter {
+            folder: Some(folder(
+                DirectorySource::Wsl("Ubuntu".into()),
+                "file:///srv/repo/",
+            )),
+            login: Some(Arc::new(w11term::ssh::SshTransport {
+                id: 9,
+                pane_ids: [1, 4].into(),
+            })),
+        };
+        assert!(filter.includes_login(4));
+        assert!(!filter.includes_login(3));
+        assert!(filter.includes_directory(&source, Some("file:///srv/repo")));
+        assert!(!filter.includes_directory(&source, Some("file:///srv/repo/build")));
+        assert!(!filter.includes_directory(&source, None));
+        assert!(PaneFilter::default().includes_directory(&source, None));
     }
 
     #[test]

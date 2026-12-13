@@ -115,12 +115,16 @@ async fn native_window_history_opens_the_selected_capture_and_manual() {
         "window-history-reference-ui.ps1",
         b"",
         Some(concat!(
+            "\x1b]7;file://127.0.0.1/srv/Build%20Logs\x07",
             "\x1b]133;A\x07$ \x1b]133;B\x07git log -5\r\n",
             "\x1b]133;C\x07earlier output audit-token v\u{34f}isible literal=\\u{34f}\r\n\x1b]133;D;5\x07",
+            "\x1b]7;file:///srv/Build%20Logs/other\x07",
             "\x1b]133;A\x07$ \x1b]133;B\x07git status --short\r\n",
             "\x1b]133;C\x07latest output audit-token\r\n\x1b]133;D;2\x07",
+            "\x1b]7;file://foreign.invalid/srv/Build%20Logs\x07",
             "\x1b]133;A\x07$ \x1b]133;B\x07git diff\r\n",
             "\x1b]133;C\x07successful output audit-token\r\n\x1b]133;D;0\x07",
+            "\x1b]7;file:///srv/Build%20Logs/\x07",
             "window-history-reference-ready\r\n",
         )),
     )

@@ -264,7 +264,7 @@ fn output_matcher(query: &str) -> Option<Regex> {
 
 pub(super) struct WindowCapture {
     pane: u64,
-    source: Source,
+    source: directory_split::DirectorySource,
     label: String,
     profile: Option<String>,
     address: Option<String>,
@@ -314,6 +314,7 @@ pub(super) fn window_history_rows(
     captures: Vec<WindowCapture>,
     query: &str,
     options: WindowHistoryOptions,
+    filter: &pane_picker::PaneFilter,
     cancelled: impl Fn() -> bool,
 ) -> Vec<command_palette::Row> {
     let query = query.trim();
@@ -342,6 +343,16 @@ pub(super) fn window_history_rows(
         if cancelled() {
             return Vec::new();
         }
+        // Use the shell report captured at command start even if this
+        // pane has since moved elsewhere. Filter before inspecting output.
+        if !filter.includes_directory(&capture.source, command.reported_directory.as_deref()) {
+            continue;
+        }
+        let directory = || {
+            capture
+                .source
+                .decode(command.reported_directory.as_deref()?)
+        };
         let output_match = matcher.as_ref().and_then(|matcher| {
             let output = command.output.as_deref().ok()?;
             Some((output, matcher.find(output)?.range()))
@@ -350,11 +361,11 @@ pub(super) fn window_history_rows(
             || fuzzy.as_ref().map_or_else(
                 || {
                     command_text_matches(command, &needle)
-                        || command_directory(&capture.source, command)
+                        || directory()
                             .is_some_and(|path| path.display().to_lowercase().contains(&needle))
                 },
                 |pattern| {
-                    let directory = command_directory(&capture.source, command);
+                    let directory = directory();
                     let directory = directory.as_ref().map(directory_split::Directory::display);
                     pattern
                         .rank_text_fields(
@@ -624,16 +635,35 @@ impl TerminalApp {
         query: &str,
         options: WindowHistoryOptions,
     ) -> Vec<command_palette::Row> {
-        window_history_rows(self.window_command_captures(), query, options, || false)
+        let (scope, terms) = pane_picker::Here::history(query, options.fuzzy);
+        let Some(filter) = scope.filter(self) else {
+            return Vec::new();
+        };
+        window_history_rows(
+            self.window_command_captures(&filter),
+            terms,
+            options,
+            &filter,
+            || false,
+        )
     }
 
-    pub(super) fn window_command_captures(&self) -> Vec<WindowCapture> {
+    pub(super) fn window_command_captures(
+        &self,
+        filter: &pane_picker::PaneFilter,
+    ) -> Vec<WindowCapture> {
         let mut captures = Vec::new();
         for tab in self.tabs.entries().iter().map(|entry| &entry.value) {
             let Page::Terminal(live) = &tab.page else {
                 continue;
             };
             let pane = live.session.pane_id;
+            if !filter.includes_login(pane) {
+                continue;
+            }
+            let Some(source) = directory_split::DirectorySource::from_source(&live.source) else {
+                continue;
+            };
             let label = tab
                 .pane_name()
                 .map_or(tab.label.as_str(), |name| name.as_str());
@@ -653,7 +683,7 @@ impl TerminalApp {
             };
             captures.push(WindowCapture {
                 pane,
-                source: live.source.clone(),
+                source,
                 label: label.to_owned(),
                 profile: tab.profile_name().map(str::to_owned),
                 address,
@@ -1729,7 +1759,7 @@ mod tests {
             window_history_rows(
                 vec![WindowCapture {
                     pane: 4,
-                    source: source.clone(),
+                    source: directory_split::DirectorySource::from_source(&source).unwrap(),
                     label: "Customer logs".into(),
                     profile: Some("Fleet production".into()),
                     address: Some("ops@fleet.example.test:2290".into()),
@@ -1745,6 +1775,7 @@ mod tests {
                     include_output: true,
                     ..Default::default()
                 },
+                &pane_picker::PaneFilter::default(),
                 || false,
             )
         };

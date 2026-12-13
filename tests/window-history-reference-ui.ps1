@@ -35,6 +35,52 @@ try {
     $window = Wait-InputWindow
     $remote = (Sessions | Where-Object label -ceq 'palette-ssh').id
     Wait-Text $remote 'window-history-reference-ready'
+    $ssh = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
+    $source = "Pane $remote${dot}$($ssh.user)@$($ssh.host):$($ssh.port)${dot}palette-ssh"
+    $newer = "${source}${dot}exit 2${dot}latest output audit-token${dot}git status --short"
+    $older = "${source}${dot}exit 5${dot}${olderExcerpt}${dot}git log -5"
+    $success = "${source}${dot}exit 0${dot}successful output audit-token${dot}git diff"
+    Press-Key 0x76
+    $palette = Wait-Until 'command palette from the SSH source' { Find-Element 'Search commands' $edit }
+    $palette.GetCurrentPattern($value).SetValue($find)
+    Click $find
+    $field = Wait-PickerEditor 'Search commands across panes' 'SSH command history'
+    $field.GetCurrentPattern($value).SetValue('cwd:here git')
+    $null = Wait-Until 'only commands started in the current folder match' {
+        (Find-Element "${source}${dot}exit 5${dot}git log -5" $button -Visible) -and
+            !(Find-Element "${source}${dot}exit 2${dot}git status --short" $button) -and
+            !(Find-Element "${source}${dot}exit 0${dot}git diff" $button)
+    }
+    (Wait-CheckBox 'Include retained command output' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
+    (Picker-Search).GetCurrentPattern($value).SetValue("ssh:here $query")
+    $null = Wait-Until 'the same login includes captures in other folders' {
+        (Find-Element $older $button) -and (Find-Element $newer $button) -and (Find-Element $success $button)
+    }
+    $scoped = "ssh:here cwd:here $query"
+    (Picker-Search).GetCurrentPattern($value).SetValue($scoped)
+    $null = Wait-Until 'combined scopes filter the retained output worker' {
+        (Find-Element $older $button -Visible) -and !(Find-Element $newer $button) -and !(Find-Element $success $button)
+    }
+    (Picker-Search).SetFocus()
+    Press-Key 13
+    $null = Wait-Until 'open the scoped command' { Find-Element "Selected, git log -5${dot}exit 5" $button }
+    Click 'Back to search results'
+    $field = Wait-PickerEditor 'Search commands across panes' 'restored folder search'
+    $null = Wait-Until 'the scoped query and selection survive preview' {
+        $field.GetCurrentPattern($value).Current.Value -ceq $scoped -and
+            (Find-Element $older $button) -and !(Find-Element $newer $button)
+    }
+    Press-Key 0x75
+    $null = Wait-CheckBox 'Fuzzy command history search' ([System.Windows.Automation.ToggleState]::On)
+    $field.GetCurrentPattern($value).SetValue('cwd:here ssh:here ^git')
+    $null = Wait-Until 'fuzzy search also checks the recorded folder before matching' {
+        (Find-Element "${source}${dot}exit 5${dot}git log -5" $button -Visible) -and
+            !(Find-Element "${source}${dot}exit 2${dot}git status --short" $button) -and
+            !(Find-Element "${source}${dot}exit 0${dot}git diff" $button)
+    }
+    Press-Key 27
+    $null = Wait-Until 'close scoped history' { !(Picker-Search) }
+    Wait-Focus $remote
     $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
     Wait-Focus $local
     Wait-Text $local 'PS '
@@ -44,6 +90,10 @@ try {
     $palette.GetCurrentPattern($value).SetValue($find)
     Click $find
     $field = Wait-Until 'window command history search' { Picker-Search }
+    $field.GetCurrentPattern($value).SetValue('ssh:here')
+    $null = Wait-Until 'PowerShell cannot fall back to unrelated SSH commands' {
+        Find-Element 'No matching commands on the current SSH connection'
+    }
     $field.GetCurrentPattern($value).SetValue('missing-retained-command')
     $null = Wait-Until 'no selection offers a manual with no matching history' {
         $lookup = Find-Element $manual $button
@@ -53,11 +103,6 @@ try {
     (Wait-CheckBox 'Include retained command output' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
     Select-NativeComboItem 'Window command status' 'Failed'
     (Picker-Search).GetCurrentPattern($value).SetValue($query)
-    $ssh = ([IO.File]::ReadAllText($profiles) | ConvertFrom-Json).profiles.'palette-ssh'
-    $source = "Pane $remote${dot}$($ssh.user)@$($ssh.host):$($ssh.port)${dot}palette-ssh"
-    $newer = "${source}${dot}exit 2${dot}latest output audit-token${dot}git status --short"
-    $older = "${source}${dot}exit 5${dot}${olderExcerpt}${dot}git log -5"
-    $success = "${source}${dot}exit 0${dot}successful output audit-token${dot}git diff"
     $null = Wait-Until 'both output matches show the pane and endpoint before the escaped excerpt' {
         $first = Find-Element $newer $button -Visible
         $second = Find-Element $older $button -Visible
