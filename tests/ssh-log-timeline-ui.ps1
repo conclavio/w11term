@@ -366,14 +366,24 @@ try {
     $expander.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Locate-TimelineSource 2 $wrong
     $null = Wait-Until 'a different message at the same timestamp is rejected' {
-        @(Get-NativeTextLabels) -like '*The chosen snapshot does not match the saved entry at line 2*'
+        try {
+            @(Get-NativeTextLabels) -like '*The chosen snapshot does not match the saved entry at line 2*'
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
     }
     Write-TimelineField $filter '^relocated-original-app'
     $null = Wait-Until 'the new filename does not match before relinking' { Find-Element 'No matching timeline entries' }
     Locate-TimelineSource 2 $relocated
     $null = Wait-Until 'the active filter sees the relinked snapshot name' {
-        (Find-Element 'Inspect timeline entry 13' $button) -and
-            (@(Get-NativeTextLabels) -like '*SSH log snapshot linked*relocated-original-app')
+        # The picker can close while WinUI replaces the filtered list. Read
+        # both assertions again on the next poll without reopening the picker.
+        try {
+            (Find-Element 'Inspect timeline entry 13' $button) -and
+                (@(Get-NativeTextLabels) -like '*SSH log snapshot linked*relocated-original-app')
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
     }
     Click-Timeline 'Inspect timeline entry 13'
     Click-Timeline 'Open original log line'
