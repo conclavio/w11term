@@ -452,6 +452,18 @@ impl TerminalApp {
         let directory = match directory {
             None => None,
             Some(SshShellDirectory::Path(path)) => Some(path),
+            Some(SshShellDirectory::Command(id)) => {
+                let link = w11term::events::CommandLink {
+                    generation: target.generation,
+                    id: id.get(),
+                };
+                let Some(Directory::Ssh(path)) = tab.command_shell_directory(link) else {
+                    anyhow::bail!(
+                        "Command {id} is no longer retained or has no valid directory for this SSH host."
+                    );
+                };
+                Some(path)
+            }
             Some(SshShellDirectory::Current) => {
                 let frame = tab.session.frames.load();
                 anyhow::ensure!(
@@ -485,6 +497,10 @@ impl TerminalApp {
         let id = self
             .tab_for_pane(pane)
             .with_context(|| format!("unknown terminal pane {pane}"))?;
+        let command = match &directory {
+            Some(SshShellDirectory::Command(id)) => Some(*id),
+            _ => None,
+        };
         let child = self.shared_ssh_child(id, SharedSshOrigin { pane, generation }, directory)?;
         let directory = match &child.page {
             Page::Terminal(tab) => tab
@@ -512,6 +528,9 @@ impl TerminalApp {
         });
         if let Some(directory) = directory {
             result["directory"] = directory.into();
+        }
+        if let Some(id) = command {
+            result["source_command_id"] = id.get().into();
         }
         Ok(result)
     }

@@ -4037,6 +4037,15 @@ impl server::Handler for Peer {
                     }
                 }
                 let report: Option<&[u8]> = match data {
+                    b"report-history" => Some(concat!(
+                        "\x1b]133;A\x07$ \x1b]133;B\x07no-folder\r\n\x1b]133;C\x07\x1b]133;D;0\x07",
+                        "\x1b]7;file://127.0.0.1/srv/Build%27s%20Folder%3B%23\x07",
+                        "\x1b]133;A\x07$ \x1b]133;B\x07build-release\r\n\x1b]133;C\x07result\r\n",
+                        "\x1b]7;file:///srv/later\x07\x1b]133;D;1\x07",
+                        "\x1b]7;file://other.invalid/srv/invalid\x07",
+                        "\x1b]133;A\x07$ \x1b]133;B\x07other-host\r\n\x1b]133;C\x07result\r\n\x1b]133;D;0\x07",
+                        "history-reported\r\n"
+                    ).as_bytes()),
                     b"report-foreign" => Some(b"\x1b]7;file://unrelated.invalid/srv/foreign\x1b\\\r\nforeign-reported\r\n"),
                     b"report-current" => Some(b"\x1b]7;file://127.0.0.1/srv/Pilot%27s%20Work\x1b\\\r\ncurrent-reported\r\n"),
                     b"report-current-again" => Some(b"\x1b]7;file://127.0.0.1/srv/Pilot%27s%20Work\x1b\\\r\ncurrent-confirmed\r\n"),

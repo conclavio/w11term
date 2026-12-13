@@ -5249,7 +5249,7 @@ async fn native_folder_search_finds_only_the_reporting_pane() {
 async fn native_control_ssh_shell_directories_require_the_same_login() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), remote, channels, server) =
-        fixture_counting_accepts(false, 3, accepted.clone()).await
+        fixture_counting_accepts(false, 4, accepted.clone()).await
     else {
         unreachable!()
     };
@@ -5267,17 +5267,21 @@ async fn native_control_ssh_shell_directories_require_the_same_login() {
     assert_eq!(accepted.load(Ordering::Relaxed), 1, "no fallback login");
     assert_eq!(
         channels.load(Ordering::Relaxed),
-        4,
-        "source, two shells and refusal"
+        5,
+        "source, three shells and refusal"
     );
-    let expected: String = ["/srv/Pilot's $project #雪", "/srv/Pilot's Work"]
-        .into_iter()
-        .map(|dir| {
-            w11term::workspace::SshStartup::new(&ssh, dir.into(), String::new())
-                .unwrap()
-                .exec_request()
-        })
-        .collect();
+    let expected: String = [
+        "/srv/Pilot's $project #雪",
+        "/srv/Pilot's Work",
+        "/srv/Build's Folder;#",
+    ]
+    .into_iter()
+    .map(|dir| {
+        w11term::workspace::SshStartup::new(&ssh, dir.into(), String::new())
+            .unwrap()
+            .exec_request()
+    })
+    .collect();
     assert_eq!(fs::read_to_string(trace).unwrap(), expected);
     server.abort();
 }

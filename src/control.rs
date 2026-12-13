@@ -178,15 +178,25 @@ pub struct WatchJournalComparison {
     pub output_file: PathBuf,
 }
 
-/// A literal remote path or the selected pane's last valid directory report.
+/// A literal remote path or a directory reported by the selected shell.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum SshShellDirectory {
     Current,
+    Command(std::num::NonZeroU64),
     Path(String),
 }
 
 impl SshShellDirectory {
+    pub fn command(id: &str) -> anyhow::Result<Self> {
+        let id = id
+            .parse::<std::num::NonZeroU64>()
+            .ok()
+            .filter(|_| id.bytes().all(|byte| byte.is_ascii_digit()))
+            .ok_or_else(|| anyhow::anyhow!("Expected a positive command ID"))?;
+        Ok(Self::Command(id))
+    }
+
     pub fn absolute(path: String) -> anyhow::Result<Self> {
         anyhow::ensure!(
             path.starts_with('/'),
@@ -206,6 +216,8 @@ impl TryFrom<String> for SshShellDirectory {
     fn try_from(value: String) -> Result<Self, Self::Error> {
         if value == "current" {
             Ok(Self::Current)
+        } else if let Some(id) = value.strip_prefix("command:") {
+            Self::command(id)
         } else {
             Self::absolute(value)
         }
@@ -216,6 +228,7 @@ impl From<SshShellDirectory> for String {
     fn from(value: SshShellDirectory) -> Self {
         match value {
             SshShellDirectory::Current => "current".into(),
+            SshShellDirectory::Command(id) => format!("command:{id}"),
             SshShellDirectory::Path(path) => path,
         }
     }

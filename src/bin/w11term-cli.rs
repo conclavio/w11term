@@ -1966,6 +1966,8 @@ mod tests {
         for (args, expected) in [
             (vec!["--directory", path, "--axis", "rows"], path),
             (vec!["--current-directory"], "current"),
+            (vec!["--command-directory", "42"], "command:42"),
+            (vec!["--directory", "/command:42"], "/command:42"),
         ] {
             let request = parse_opts(&args).unwrap().1;
             let json = serde_json::to_value(request).unwrap();
@@ -1982,6 +1984,11 @@ mod tests {
             vec!["--current-directory", "--current-directory"],
             vec!["--current-directory", "--directory", "/tmp"],
             vec!["--directory", "/", "--current-directory"],
+            vec!["--command-directory"],
+            vec!["--directory", "command:1"],
+            vec!["--command-directory", "3", "--directory", "/tmp"],
+            vec!["--current-directory", "--command-directory", "3"],
+            vec!["--command-directory", "3", "--command-directory", "4"],
         ] {
             assert!(parse_opts(&args).is_err(), "{args:?}");
         }
@@ -1989,6 +1996,12 @@ mod tests {
             let raw = serde_json::json!({"verb":"open-ssh-shell", "pane":8,
                 "connection_generation":7, "directory":value});
             assert!(serde_json::from_value::<Request>(raw).is_err(), "{value:?}");
+        }
+        for id in ["", "0", "-1", "+2", " 3", "1:2", "18446744073709551616"] {
+            assert!(parse_opts(&["--command-directory", id]).is_err(), "{id:?}");
+            let raw = serde_json::json!({"verb":"open-ssh-shell", "pane":8,
+                "connection_generation":7, "directory":format!("command:{id}")});
+            assert!(serde_json::from_value::<Request>(raw).is_err(), "{id:?}");
         }
         assert!(
             parse(["open", "--profile", "a", "--current-directory"].map(str::to_owned)).is_err()

@@ -173,7 +173,7 @@ By default the current selection and zoom stay in place. With `--activate`, the 
 
 Direct pipe clients can send `{"verb":"split-pane","pane":42,"profile":"Windows PowerShell","axis":"columns"}`.
 
-`open-ssh-shell --pane ID --connection-generation N [--current-directory | --directory PATH] [--axis columns|rows] [--activate]` opens another shell on the specified pane's authenticated SSH connection. Omit `--axis` for a new tab in the same window. Use `columns` for a split to the right or `rows` for a split below. Selection and zoom stay in place unless you pass `--activate`, which selects the new shell within its window.
+`open-ssh-shell --pane ID --connection-generation N [--current-directory | --command-directory ID | --directory PATH] [--axis columns|rows] [--activate]` opens another shell on the specified pane's authenticated SSH connection. Omit `--axis` for a new tab in the same window. Use `columns` for a split to the right or `rows` for a split below. Selection and zoom stay in place unless you pass `--activate`, which selects the new shell within its window.
 
 Use a connected direct SSH shell with no pending prompts. Take the generation from `list` or `wait-ssh-connected` for that pane. A stale generation fails before creating a pane. Each new shell has its own input, output and scrollback. Closing the source pane leaves the other shells running.
 
@@ -181,8 +181,9 @@ By default the new shell starts in the account's login directory. Choose one of 
 
 - `--directory "/srv/Team Projects"` accepts a literal absolute remote path. Spaces, quotes and Unicode characters are preserved. Relative paths and control characters are rejected.
 - `--current-directory` uses the source pane's latest committed directory report when the GUI handles the request. A missing report, a foreign host or a stale login fails before a new pane opens. The report comes from the remote shell. Use an explicit path when a script needs a specific folder.
+- `--command-directory ID` uses the folder recorded when a retained command started, even if that command later changed directories or failed. Take the ID and connection generation from the same `list-commands` reply. The command never runs again. A missing command, missing directory or foreign host fails before opening a pane. The reply includes `source_command_id`.
 
-Both directory options require a POSIX shell and SSH exec support. The reply includes the resolved `directory` when requested. A remote failure to enter the directory appears in the child pane.
+All three directory options require a POSIX shell and SSH exec support. The reply includes the resolved `directory` when requested. A remote failure to enter the directory appears in the child pane.
 
 ```powershell
 $login = & $ctl --pid 12345 wait-ssh-connected --pane 42 | ConvertFrom-Json
@@ -194,7 +195,7 @@ if (!$child.ok) { throw $child.error }
 
 The reply confirms pane creation. It contains `source_pane`, `source_connection_generation`, the new `pane`, `tab_id`, `window_id`, `axis` (null for a tab) and `active`. Wait for the new pane to connect before sending input. If the server refuses the channel or the connection drops, the pane reports the failure without trying another login.
 
-Direct pipe clients can send `{"verb":"open-ssh-shell","pane":42,"connection_generation":7,"axis":"rows","directory":"current"}`. Set `directory` to an absolute path for an explicit location or omit it for the login directory.
+Direct pipe clients can send `{"verb":"open-ssh-shell","pane":42,"connection_generation":7,"axis":"rows","directory":"current"}`. Set `directory` to `"command:12"` for command 12 on this pane and generation, an absolute path for an explicit location, or omit it for the login directory.
 
 `move-pane --pane ID --target-pane ID --direction left|right|up|down [--activate]` moves an existing session beside a pane in another tab of the same process. The tab can be in either window. The response includes `pane`, `target_pane`, the destination `window_id` and `tab_id`, `direction`, and `active`. Pane IDs, connections, and scrollback survive the move.
 
@@ -671,6 +672,16 @@ visible text between the B and C markers.
 Both `list-commands` and `get-command` include `reported_directory`. This is the
 shell’s file URI from the start of that command, or JSON `null` if unavailable.
 The value is the original shell report, including its authority and escapes.
+To inspect the most recent command's folder on a direct SSH connection, let
+the GUI check and decode that report by command ID.
+
+```powershell
+$listing = & $ctl --pid 12345 list-commands --pane 42 | ConvertFrom-Json
+if (!$listing.ok) { throw $listing.error }
+$entry = $listing.result.commands[0]
+if (!$entry) { throw 'No retained commands' }
+& $ctl --pid 12345 open-ssh-shell --pane 42 --connection-generation $listing.result.connection_generation --command-directory $entry.id
+```
 
 Both commands also include `started_unix_ms`, `finished_unix_ms`, and
 `duration_ms`. The timestamps use the Windows client's clock. Duration uses
