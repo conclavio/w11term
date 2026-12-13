@@ -2508,7 +2508,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "F2 shows details. F4 finds open panes. F5 tests SSH sign-in. F6 toggles a New Tab pin. Ctrl+Shift+C copies the SSH address. Ctrl+Enter edits.",
                 "Try is:open, is:multiple, is:pinned, is:startup, type:ssh, type:local, has:jump or color:blue.",
                 "Try auth:key, auth:agent, auth:certificate, auth:password, auth:vault, auth:interactive or auth:none.",
-                "^fleet :2222$ !staging matches Fleet names on port 2222 and excludes staging.",
+                "Try host:example.org user:ops port:22 via:gateway. Use host:^example.org$ for an exact hostname.",
                 "north | west matches either term. 'is:pinned searches for those literal words.",
             ],
         ),

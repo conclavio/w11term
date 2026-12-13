@@ -261,6 +261,8 @@ Choose **+ → Find profile…** to search launchable profiles by name or SSH ad
 
 In **Find profile** and **Settings → Profiles**, use `type:ssh`, `type:local`, `is:pinned`, `is:startup`, `has:jump` or `color:blue` to narrow the list. For example, `type:ssh !has:jump color:none` finds direct SSH profiles without a tab color.
 
+Use `host:conclav.io`, `user:play` or `port:6792` to search only the destination field. Ports match exactly. Usernames and hostnames match part of the text, ignoring case. Anchor either end with `^` or `$`, as in `host:^conclav.io$` or `host:^[2001:db8::1]$`. Use `via:bastion` to find profiles that pass through a matching jump hostname. The result shows the matching hop. Combine filters to narrow a route, such as `host:prod user:ops !via:staging`. A leading single quote searches for literal text such as `'host:prod`.
+
 Filter the destination’s saved login method with `auth:key` (key file), `auth:agent`, `auth:certificate`, `auth:password`, `auth:vault`, `auth:interactive` or `auth:none`. Certificates also match their key file or agent. Try `auth:agent | auth:key has:jump` to find logins through a jump host. Prefix a filter with a single quote to search for its literal text.
 
 Type an abbreviation such as `fltnrth` for **Fleet North**, or combine it with an address term such as `fltnrth 6792`. Literal matches appear first. The same search works when opening a profile in a new window or split.

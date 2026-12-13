@@ -68,6 +68,7 @@ enum MatchMode {
     Tab(tab::Filter),
     Alert(alert::Filter),
     Profile(profile::Filter),
+    ProfileAddress(profile::AddressFilter),
 }
 
 #[derive(Clone, Copy)]
@@ -381,6 +382,15 @@ impl Term {
             && !token.iter().any(|(_, escaped)| *escaped)
         {
             let text = token.iter().map(|&(c, _)| c).collect::<String>();
+            if syntax == Syntax::Profiles
+                && let Some((filter, value)) = profile::AddressFilter::parse(&text)
+            {
+                return Self {
+                    text: value.to_owned(),
+                    mode: MatchMode::ProfileAddress(filter),
+                    excluded,
+                };
+            }
             let mode = match syntax {
                 Syntax::Tabs => tab::Filter::parse(&text).map(MatchMode::Tab),
                 Syntax::Alerts => alert::Filter::parse(&text).map(MatchMode::Alert),
@@ -449,6 +459,17 @@ impl Term {
                 != self.excluded)
                 .then_some(Match::Constraint);
         }
+        if let MatchMode::ProfileAddress(filter) = self.mode {
+            let Subject::Profile(profile) = subject? else {
+                return None;
+            };
+            let matched = filter.find(profile, fields.get(1)?.folded, &self.text);
+            return if self.excluded {
+                matched.is_none().then_some(Match::Constraint)
+            } else {
+                matched
+            };
+        }
         if let MatchMode::Alert(filter) = self.mode {
             return (matches!(subject,Some(Subject::Alert(row)) if filter.matches(row))
                 != self.excluded)
@@ -486,7 +507,11 @@ impl MatchMode {
             Self::Prefix => field.starts_with(text).then_some(0),
             Self::Suffix => field.strip_suffix(text).map(str::len),
             Self::Whole => (field == text).then_some(0),
-            Self::RunId(_) | Self::Tab(_) | Self::Alert(_) | Self::Profile(_) => None,
+            Self::RunId(_)
+            | Self::Tab(_)
+            | Self::Alert(_)
+            | Self::Profile(_)
+            | Self::ProfileAddress(_) => None,
             Self::Word => field.match_indices(text).find_map(|(start, matched)| {
                 let end = start + matched.len();
                 let word = |c: char| c.is_alphanumeric() || c == '_';

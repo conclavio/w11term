@@ -3160,6 +3160,10 @@ async fn native_profile_finder_matches_address_and_opens_ssh_and_powershell() {
             json!({"host":format!("fleet-{number:02}.invalid"),"user":"ops","auth":"none"}),
         );
     }
+    profiles.get_mut("Fleet 02").unwrap()["proxy_jump"] = json!([
+        {"host":"entry.invalid", "user":"hop", "auth":"none"},
+        {"host":"bastion.invalid", "user":"relay", "auth":"none"}
+    ]);
     profiles.insert("Fleet North".into(), serde_json::to_value(ssh).unwrap());
     profiles.insert(
         "Palette PowerShell".into(),

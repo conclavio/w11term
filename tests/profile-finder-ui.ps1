@@ -115,6 +115,11 @@ try {
         (Find-Element "Fleet 01${dot}ops@fleet-01.invalid:22    Keyless" $button -Visible) -and
             !(Find-Element $north $button)
     }
+    $field.GetCurrentPattern($value).SetValue('user:^ops$ host:fleet-02 port:22 via:BASTION')
+    $null = Wait-Until 'the result identifies the matching second jump host' {
+        (Find-Element "Fleet 02${dot}ops@fleet-02.invalid:22    Via bastion.invalid" $button -Visible) -and
+            !(Find-Element 'Next profiles' $button)
+    }
     $field.GetCurrentPattern($value).SetValue('type:local auth:none')
     $null = Wait-Until 'local profiles cannot be matched as keyless SSH logins' {
         Find-Element 'No matching profiles'
@@ -390,6 +395,10 @@ try {
     $filter.GetCurrentPattern($value).SetValue('type:ssh auth:none !has:jump ^fleet 01$')
     $null = Wait-Until 'Settings uses the same SSH constraints as the picker' {
         (Find-Element 'Edit profile Fleet 01' $button) -and !(Find-Element 'Edit profile Fleet North' $button)
+    }
+    $filter.GetCurrentPattern($value).SetValue('host:invalid$ user:ops port:22 via:^bastion.invalid$')
+    $null = Wait-Until 'Settings uses the same SSH route filters as the picker' {
+        (Find-Element 'Edit profile Fleet 02' $button) -and !(Find-Element 'Edit profile Fleet 01' $button)
     }
     $filter.GetCurrentPattern($value).SetValue('type:ssh is:multiple')
     $null = Wait-Until 'Settings includes the SSH pane count beside the matching profile' {

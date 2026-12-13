@@ -1,6 +1,7 @@
 //! Profile metadata is matched separately from the display name and endpoint.
-use super::{Highlights, MatchMode, Query, Rank, Subject, Syntax, fuzzy, tokenize};
-use crate::options::{Authentication, Profiles, TabColor};
+use super::{Highlights, Match, MatchMode, Query, Rank, Subject, Syntax, fuzzy, tokenize};
+use crate::diagnostic_text::approval_text_preview;
+use crate::options::{Authentication, JumpHost, Profiles, TabColor};
 
 #[derive(Clone, Copy)]
 pub struct ProfileState<'a> {
@@ -8,7 +9,7 @@ pub struct ProfileState<'a> {
     pinned: bool,
     startup: bool,
     color: TabColor,
-    jump: bool,
+    jumps: &'a [JumpHost],
     auth: Option<&'a Authentication>,
 }
 
@@ -23,10 +24,116 @@ impl<'a> ProfileState<'a> {
                 .map(|s| s.tab_color)
                 .or_else(|| catalog.local.get(name).map(|local| local.tab_color))
                 .unwrap_or_default(),
-            jump: ssh.is_some_and(|s| !s.proxy_jump.is_empty()),
+            jumps: ssh.map_or(&[], |s| s.proxy_jump.as_slice()),
             auth: ssh.map(|s| &s.authentication),
         }
     }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum AddressPart {
+    User,
+    Host,
+    Port,
+    Via,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) struct AddressFilter {
+    part: AddressPart,
+    prefix: bool,
+    suffix: bool,
+}
+
+impl AddressFilter {
+    pub(super) fn parse(term: &str) -> Option<(Self, &str)> {
+        let (field, raw) = term.split_once(':')?;
+        let part = match field {
+            "user" => AddressPart::User,
+            "host" => AddressPart::Host,
+            "port" => AddressPart::Port,
+            "via" => AddressPart::Via,
+            _ => return None,
+        };
+        let prefix = raw.starts_with('^');
+        let suffix = raw.ends_with('$');
+        let value = raw.strip_prefix('^').unwrap_or(raw);
+        let mut value = value.strip_suffix('$').unwrap_or(value);
+        if matches!(part, AddressPart::Host | AddressPart::Via) {
+            value = unbracket(value);
+        }
+        if value.is_empty()
+            || part == AddressPart::Port && !value.bytes().all(|c| c.is_ascii_digit())
+        {
+            return None;
+        }
+        Some((
+            Self {
+                part,
+                prefix,
+                suffix,
+            },
+            value,
+        ))
+    }
+
+    fn position(self, field: &str, text: &str) -> Option<usize> {
+        let mode = match (self.prefix, self.suffix) {
+            _ if self.part == AddressPart::Port => MatchMode::Whole,
+            (true, true) => MatchMode::Whole,
+            (true, false) => MatchMode::Prefix,
+            (false, true) => MatchMode::Suffix,
+            (false, false) => MatchMode::Contains,
+        };
+        mode.literal(field, text)
+    }
+
+    // Search only the hop hostname. Its username, key paths and aliases are
+    // deliberately absent from both the index and the result label.
+    fn matching_jump<'a>(self, profile: ProfileState<'a>, text: &str) -> Option<&'a str> {
+        if self.part != AddressPart::Via {
+            return None;
+        }
+        profile
+            .jumps
+            .iter()
+            .map(|hop| unbracket(&hop.host))
+            .find(|host| self.position(&host.to_lowercase(), text).is_some())
+    }
+
+    pub(super) fn find(
+        self,
+        profile: ProfileState<'_>,
+        address: &str,
+        text: &str,
+    ) -> Option<Match> {
+        profile.auth?;
+        if self.part == AddressPart::Via {
+            return self.matching_jump(profile, text).map(|_| Match::Constraint);
+        }
+        // Use offsets in the folded display address for the same Unicode
+        // highlight mapping as unqualified terms. A login can itself contain @.
+        let (login, port) = address.rsplit_once(':')?;
+        let (user, host) = login.rsplit_once('@')?;
+        let (field, offset) = match self.part {
+            AddressPart::User if !user.contains(':') => (user, 0),
+            AddressPart::Host => (
+                unbracket(host),
+                user.len() + 1 + usize::from(host.starts_with('[')),
+            ),
+            AddressPart::Port => (port, login.len() + 1),
+            _ => return None,
+        };
+        let start = offset + self.position(field, text)?;
+        Some(Match::Literal { column: 1, start })
+    }
+}
+
+fn unbracket(value: &str) -> &str {
+    value
+        .strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'))
+        .unwrap_or(value)
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -85,7 +192,7 @@ impl Filter {
             Self::Color(color) => color == profile.color,
             Self::Ssh => profile.auth.is_some(),
             Self::Local => profile.auth.is_none(),
-            Self::Jump => profile.jump,
+            Self::Jump => !profile.jumps.is_empty(),
             Self::Key => matches!(profile.auth, Some(Authentication::Identity { .. })),
             Self::Certificate => matches!(
                 profile.auth,
@@ -169,17 +276,27 @@ impl Query {
         )
     }
 
-    pub fn profile_labels(&self, profile: ProfileState<'_>) -> Vec<&'static str> {
+    pub fn profile_labels(&self, profile: ProfileState<'_>) -> Vec<String> {
         let mut labels = Vec::new();
         for term in self.groups.iter().flatten() {
+            if term.excluded {
+                continue;
+            }
             if let MatchMode::Profile(filter) = term.mode
-                && !term.excluded
                 && filter.matches(profile)
                 // The adjacent pane count already shows these matches.
                 && !matches!(filter, Filter::Local | Filter::Ssh | Filter::Open | Filter::Multiple)
-                && !labels.contains(&filter.label())
+                && !labels.iter().any(|label| label == filter.label())
             {
-                labels.push(filter.label());
+                labels.push(filter.label().to_owned());
+            }
+            if let MatchMode::ProfileAddress(filter) = term.mode
+                && let Some(host) = filter.matching_jump(profile, &term.text)
+            {
+                let via = format!("Via {}", approval_text_preview(host, 120));
+                if !labels.contains(&via) {
+                    labels.push(via);
+                }
             }
         }
         labels
@@ -236,6 +353,93 @@ mod tests {
         let [label, endpoint] = query.profile_highlights(profile, name, "ops@service:22");
         assert_eq!(label, [0..1, 1..2]);
         assert_eq!(endpoint, [11..12, 12..13, 13..14]);
+    }
+
+    #[test]
+    fn profile_address_filters_keep_names_users_hosts_and_ports_separate() {
+        let mut catalog = Profiles::default();
+        let name = "host:conclav.dev";
+        let ssh: SshOptions = serde_json::from_value(serde_json::json!({
+            "user":"ops@east", "host":"prod.conclav.io", "port":2222, "auth":"none",
+            "proxy_jump":[
+                {"user":"hidden-user","host":"entry", "auth":"none"},
+                {"user":"ops","host":"Bastion.DEV","auth":"identity","identity":"sensitive-key"}
+            ]
+        }))
+        .unwrap();
+        catalog.profiles.insert(name.into(), ssh);
+        let state = ProfileState::new(&catalog, name);
+        let address = "ops@east@prod.conclav.io:2222";
+        let found = |input: &str| {
+            let q = Query::profiles(input);
+            q.rank_profile(state, name, address)
+                .map(|_| q.profile_labels(state))
+        };
+        assert_eq!(
+            found("user:^ops@east$ host:conclav.IO$ port:2222 via:^bastion via:dev").unwrap(),
+            ["Via Bastion.DEV"]
+        );
+        assert_eq!(
+            found("via:ENTRY via:dev").unwrap(),
+            ["Via entry", "Via Bastion.DEV"]
+        );
+        assert!(found("host:^prod !via:other port:22 | port:2222").is_some());
+        assert!(found("'host:conclav.dev").is_some());
+        assert!(found("^host:conclav.dev$").is_some());
+        for term in [
+            "host:conclav.dev",
+            "user:prod",
+            "port:22",
+            "host:2222",
+            "host:^conclav.io$",
+            "host:bastion",
+            "via:prod",
+            "via:hidden-user",
+            "via:sensitive-key",
+            "!via:dev$",
+            "via:ops",
+        ] {
+            assert!(found(term).is_none(), "{term}");
+        }
+        assert!(
+            Query::profiles("!via:entry")
+                .rank_profile(ProfileState::new(&catalog, "Local"), "Local", "Local")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn scoped_address_highlights_use_the_right_field_with_ipv6_and_unicode() {
+        let mut catalog = Profiles::default();
+        let ssh: SshOptions = serde_json::from_value(serde_json::json!({
+            "user":"Écho@22", "host":"2001:db8::22", "port":22, "auth":"none",
+            "proxy_jump":[{"user":"hop","host":"2001:db8::1","auth":"none"}]
+        }))
+        .unwrap();
+        catalog.profiles.insert("22".into(), ssh);
+        let state = ProfileState::new(&catalog, "22");
+        let address = "Écho@22@[2001:db8::22]:22";
+        let q = Query::profiles("user:^é host:22$ port:22 via:^[2001:DB8::1]$");
+        assert!(q.rank_profile(state, "22", address).is_some());
+        let [name, ranges] = q.profile_highlights(state, "22", address);
+        assert!(name.is_empty());
+        let host = address.find("22]").unwrap();
+        let port = address.len() - 2;
+        assert_eq!(
+            ranges,
+            [
+                0..2,
+                host..host + 1,
+                host + 1..host + 2,
+                port..port + 1,
+                port + 1..port + 2
+            ]
+        );
+        assert!(
+            Query::profiles("host:^[2001:db8::22]$")
+                .rank_profile(state, "22", address)
+                .is_some()
+        );
     }
 
     #[test]

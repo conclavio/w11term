@@ -3335,7 +3335,7 @@ impl TerminalApp {
             }
             for tag in query.profile_labels(state) {
                 label.push_str(" · ");
-                label.push_str(tag);
+                label.push_str(&tag);
             }
             rows.push(KeyedView::new(
                 name.clone(),
