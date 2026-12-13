@@ -1,6 +1,7 @@
 param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $command = 'Duplicate profile in current folder' + [char]0x2026
 $edit = [System.Windows.Automation.ControlType]::Edit
 $catalog = [IO.File]::ReadAllText($profiles) | ConvertFrom-Json
@@ -60,7 +61,16 @@ foreach ($name in 'palette-ssh','Palette PowerShell') {
             Invoke-Button (Find-Element 'Save profile changes' $button)
             $null = Wait-Until 'SSH copy saved' { Find-Element 'Changes saved.' -Visible }
         } else {
-            Wait-Field 'Starting directory' $env:W11TERM_TEST_PROJECT
+            # The runner's TEMP may contain an 8.3 alias that PowerShell expands
+            # when reporting its current directory. Compare the actual folders.
+            $expected = [FixtureDialog]::DirectoryPath($env:W11TERM_TEST_PROJECT)
+            $null = Wait-Until 'the copied profile to start in the current project' {
+                $field = Find-Element 'Starting directory' $edit
+                if (!$field) { return }
+                $path = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+                [IO.Path]::IsPathRooted($path) -and [IO.Directory]::Exists($path) -and
+                    [FixtureDialog]::DirectoryPath($path) -ieq $expected
+            }
             Invoke-Button (Find-Element 'Save copy' $button)
             $null = Wait-Until 'local copy saved' { Find-Element "Edit local profile $copy" $button }
         }
