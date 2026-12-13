@@ -663,6 +663,7 @@ pub struct Snapshot {
     application_title: Option<Arc<ApplicationTitle>>,
     pub command_history: Arc<std::collections::VecDeque<Arc<wezterm_term::CompletedCommand>>>,
     pub latest_command_id: u64,
+    command_output_rows: Arc<[(u64, isize)]>,
     pub failed_command_rows: Arc<[isize]>,
     pub scrollback_bookmarks: Arc<[isize]>,
     pub command_context: Option<CommandContext>,
@@ -923,6 +924,7 @@ impl Snapshot {
             });
         }
         let cursor = terminal.cursor_pos();
+        let command_rows = scrollback_view::command_rows(terminal, previous);
         Self {
             generation,
             rows,
@@ -952,7 +954,8 @@ impl Snapshot {
             }),
             command_history: terminal.command_history().clone(),
             latest_command_id: terminal.latest_command_id(),
-            failed_command_rows: scrollback_view::failed_command_rows(terminal, previous),
+            command_output_rows: command_rows.starts,
+            failed_command_rows: command_rows.failed,
             scrollback_bookmarks: scrollback_view::bookmark_rows(screen, previous),
             command_context: scrollback_view::command_context(
                 terminal,
@@ -1058,6 +1061,7 @@ impl Snapshot {
             && self.application_title() == old.application_title()
             && self.latest_command_id == old.latest_command_id
             && Arc::ptr_eq(&self.command_history, &old.command_history)
+            && self.command_output_rows == old.command_output_rows
             && self.failed_command_rows == old.failed_command_rows
             && self.scrollback_bookmarks == old.scrollback_bookmarks
             && self.command_context == old.command_context

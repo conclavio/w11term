@@ -87,6 +87,8 @@ pub enum Action {
     ToggleBookmark,
     PreviousBookmark,
     NextBookmark,
+    PreviousCommandOutput,
+    NextCommandOutput,
     PreviousFailedCommand,
     NextFailedCommand,
     FindBookmark,
@@ -541,6 +543,20 @@ pub const BINDINGS: &[Binding] = &[
         Mods::NONE,
     ),
     Binding::new(
+        PreviousCommandOutput,
+        "previous_command_output",
+        "Previous command output",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
+        NextCommandOutput,
+        "next_command_output",
+        "Next command output",
+        0,
+        Mods::NONE,
+    ),
+    Binding::new(
         PreviousFailedCommand,
         "previous_failed_command",
         "Previous failed command",
@@ -732,6 +748,8 @@ impl Action {
                 | ToggleBookmark
                 | PreviousBookmark
                 | NextBookmark
+                | PreviousCommandOutput
+                | NextCommandOutput
                 | PreviousFailedCommand
                 | NextFailedCommand
                 | FindBookmark
@@ -1052,6 +1070,8 @@ mod tests {
             ToggleBookmark,
             PreviousBookmark,
             NextBookmark,
+            PreviousCommandOutput,
+            NextCommandOutput,
             PreviousFailedCommand,
             NextFailedCommand,
             FindBookmark,

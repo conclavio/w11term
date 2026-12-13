@@ -105,6 +105,12 @@ impl Row {
             CommandId::ScrollMark(_, MarkAction::Bookmark(false)) => {
                 KeyAction::NextBookmark.binding().id
             }
+            CommandId::ScrollMark(_, MarkAction::CommandOutput(true)) => {
+                KeyAction::PreviousCommandOutput.binding().id
+            }
+            CommandId::ScrollMark(_, MarkAction::CommandOutput(false)) => {
+                KeyAction::NextCommandOutput.binding().id
+            }
             CommandId::ScrollMark(_, MarkAction::Failed(true)) => {
                 KeyAction::PreviousFailedCommand.binding().id
             }

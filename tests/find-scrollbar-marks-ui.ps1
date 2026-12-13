@@ -9,7 +9,7 @@ $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_UI_SMOKE = '1'
 $env:W11TERM_SCROLLBAR_SMOKE = $State
 $profiles = Join-Path $State 'profiles.json'
-[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_left":"F4","focus_right":"F10","find":"F6","next_failed_command":"F9","previous_failed_command":"F8"}}')
+[IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"command_palette":"F7","focus_left":"F4","focus_right":"F10","find":"F6","next_failed_command":"F9","previous_failed_command":"F8","previous_command_output":"F1","next_command_output":"F2"}}')
 $edit = [System.Windows.Automation.ControlType]::Edit
 $statusId = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty,'find-status')
 
@@ -137,6 +137,18 @@ try {
     Press-Key 0x73 # F4 focuses SSH.
     Wait-Focus $ssh
     $null = Wait-Until 'clicked marker aligns the old failure' { (Top-Of-Ssh) -ceq 'line 040 failed' }
+    $field = Open-Palette 'Next command output'
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Next command output')
+    Invoke-PaletteResult 'Next command output    F2'
+    $null = Wait-Until 'the palette finds successful output without a prompt' { (Top-Of-Ssh) -ceq 'line 060 succeeded' }
+    Press-Key 0x71
+    $null = Wait-Until 'the next output includes failures' { (Top-Of-Ssh) -ceq 'line 135 failed' }
+    Press-Key 0x71
+    $null = Wait-Until 'a missing exit code still counts as output' { (Top-Of-Ssh) -ceq 'line 155 unknown' }
+    foreach ($row in 'line 135 failed','line 060 succeeded','line 040 failed') {
+        Press-Key 0x70
+        $null = Wait-Until "the previous output starts at $row" { (Top-Of-Ssh) -ceq $row }
+    }
     $field = Open-Palette 'Next failed command'
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Next failed command')
     Invoke-PaletteResult 'Next failed command    F9'

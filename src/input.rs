@@ -232,6 +232,7 @@ pub enum TabSidebarWidth {
 pub enum MarkAction {
     Toggle,
     Bookmark(bool),
+    CommandOutput(bool),
     Failed(bool),
 }
 
@@ -242,6 +243,9 @@ impl MarkAction {
                 .bookmark_target()
                 .map(Command::ToggleScrollbackBookmark),
             Self::Bookmark(older) => frame.adjacent_bookmark(older).map(Command::ScrollViewport),
+            Self::CommandOutput(older) => frame
+                .adjacent_command_output(older)
+                .map(Command::ScrollViewport),
             Self::Failed(older) => frame
                 .adjacent_failed_command(older)
                 .map(|(view, row)| view.scroll_to(Some(row))),
@@ -3010,6 +3014,8 @@ impl From<Action> for Shortcut {
             Action::ToggleBookmark => Self::ScrollMark(MarkAction::Toggle),
             Action::PreviousBookmark => Self::ScrollMark(MarkAction::Bookmark(true)),
             Action::NextBookmark => Self::ScrollMark(MarkAction::Bookmark(false)),
+            Action::PreviousCommandOutput => Self::ScrollMark(MarkAction::CommandOutput(true)),
+            Action::NextCommandOutput => Self::ScrollMark(MarkAction::CommandOutput(false)),
             Action::PreviousFailedCommand => Self::ScrollMark(MarkAction::Failed(true)),
             Action::NextFailedCommand => Self::ScrollMark(MarkAction::Failed(false)),
             Action::FindBookmark => Self::FindBookmark,

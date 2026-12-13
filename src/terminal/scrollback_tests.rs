@@ -431,6 +431,69 @@ fn erasing_output_invalidates_command_context_and_preserves_the_earlier_jump() {
 }
 
 #[test]
+fn command_output_jumps_cover_every_status_without_prompts_or_duplicate_stops() {
+    let mut term = terminal(20, 3, 36);
+    term.advance_bytes(concat!(
+        "header\r\n",
+        "\x1b]133;C\x07first\x1b]133;D;0\x07\r\n",
+        "\x1b]133;C\x07a\x1b]133;D;1\x07\x1b]133;C\x07b\x1b]133;D;0\x07\r\n",
+        "\x1b]133;C\x07unknown\x1b]133;D\x07\r\n",
+        "intervening\r\ntext\r\n",
+        "\x1b]133;C\x07new\x1b]133;D;0\x07\r\n"
+    ));
+    let live = Snapshot::capture(&term, None, 0, 0, String::new(), 0);
+    let top = live.first_stable_row;
+    let at =
+        |row: isize| Snapshot::capture(&term, Some(&live), 0, top.abs_diff(row), String::new(), 0);
+    let jump = |frame: &Snapshot, older| frame.adjacent_command_output(older)?.offset(&term, 0);
+    assert_eq!(jump(&live, true), Some(top.abs_diff(3)));
+    assert_eq!(jump(&live, false), None);
+    assert_eq!(jump(&at(3), false), Some(0));
+    assert_eq!(jump(&at(3), true), Some(top.abs_diff(2)));
+    assert_eq!(jump(&at(2), true), Some(top.abs_diff(1)));
+    assert_eq!(jump(&at(2), false), Some(top.abs_diff(3)));
+    assert_eq!(jump(&at(1), true), None);
+    assert_eq!(jump(&at(1), false), Some(top.abs_diff(2)));
+    assert!(Arc::ptr_eq(
+        &at(1).command_output_rows,
+        &live.command_output_rows
+    ));
+    let target = live.adjacent_command_output(true).unwrap();
+    assert_eq!(target.offset(&term, 1), None);
+    resize(&mut term, 8, 3);
+    assert_eq!(target.offset(&term, 0), None);
+    let resized = Snapshot::capture(&term, Some(&live), 0, 0, String::new(), 0);
+    let row = term.command_output_row(4).unwrap();
+    assert_eq!(
+        resized
+            .adjacent_command_output(true)
+            .unwrap()
+            .offset(&term, 0),
+        Some(resized.first_stable_row.abs_diff(row))
+    );
+    term.advance_bytes(b"\x1b[?1049h");
+    let alt = Snapshot::capture(&term, Some(&resized), 0, 0, String::new(), 0);
+    assert!(alt.adjacent_command_output(true).is_none());
+    assert!(alt.adjacent_command_output(false).is_none());
+}
+
+#[test]
+fn output_jump_rejects_a_retired_command_even_when_the_row_is_retained() {
+    let mut term = terminal(20, 3, 36);
+    term.advance_bytes(b"\x1b]133;C\x07old\x1b]133;D;0\x07\r\na\r\nb\r\nc");
+    let live = Snapshot::capture(&term, None, 0, 0, String::new(), 0);
+    let target = live.adjacent_command_output(true).unwrap();
+    assert!(target.offset(&term, 0).is_some());
+    for _ in 0..64 {
+        term.advance_bytes(b"\x1b]133;C\x07\x1b]133;D;0\x07");
+    }
+    assert!(term.screen().stable_row_to_phys(0).is_some());
+    assert_eq!(target.offset(&term, 0), None);
+    let now = Snapshot::capture(&term, Some(&live), 0, 0, String::new(), 0);
+    assert!(now.adjacent_command_output(true).is_none());
+}
+
+#[test]
 fn failed_command_marks_follow_retained_output_only() {
     let mut term = terminal(16, 3, 36);
     let capture = |term: &Terminal, previous: Option<&Snapshot>, offset| {
