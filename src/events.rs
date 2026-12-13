@@ -33,7 +33,7 @@ pub use group_transcript::{
     GroupTranscriptStream, GroupWriteReceipt,
 };
 pub(crate) use inbox::display_field;
-pub use inbox::{Inbox, InboxWake, NoticeTarget, SshLoginResult};
+pub use inbox::{Inbox, InboxWake, NoticeSource, NoticeTarget, SshLoginResult};
 pub use kitty_notification::{NotificationChoice, NotificationResponse};
 pub use output_watch::MatchWatch;
 pub use output_watch::{OutputTrigger, OutputWatch, PaneWatches};

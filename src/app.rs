@@ -6163,6 +6163,7 @@ impl Component for TerminalApp {
             // If full, a control message will already wake the UI to read the latest count.
             let _ = wake.try_send(UiWork::AttentionChanged);
         });
+        registry.set_inbox(inbox.clone());
         registry.set_ui(move |request| {
             if let Err(
                 std::sync::mpsc::TrySendError::Full(UiWork::Control(request))

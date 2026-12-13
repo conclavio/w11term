@@ -1,4 +1,5 @@
 use super::*;
+use crate::events::{Inbox, NoticeSource};
 use std::collections::BTreeSet;
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
 use windows::core::w;
@@ -40,6 +41,7 @@ impl From<WindowMode> for WindowPresentation {
 #[derive(Default)]
 struct Window {
     workspace: Option<String>,
+    inbox: Option<Inbox>,
     hwnd: usize,
     ui: Option<UiHandler>,
     capture: Option<CapturePng>,
@@ -55,10 +57,12 @@ struct WindowDetails {
 }
 
 #[derive(Serialize)]
-struct WindowListing<'a> {
+struct WindowListing {
     window_id: WindowId,
-    name: Option<&'a str>,
-    active_tab_title: Option<&'a str>,
+    name: Option<String>,
+    active_tab_title: Option<String>,
+    #[serde(skip)]
+    inbox: Option<Inbox>,
     #[serde(skip_serializing_if = "Option::is_none")]
     summon_shortcut: Option<crate::shortcuts::Chord>,
     #[serde(flatten)]
@@ -69,13 +73,23 @@ struct WindowListing<'a> {
     active: bool,
 }
 
+impl WindowListing {
+    // Read the inbox only after releasing the registry lock.
+    fn into_json(self) -> Value {
+        let mut row = json!(self);
+        row["unread_alerts"] = self.inbox.as_ref().map_or(0, Inbox::unread_count).into();
+        row
+    }
+}
+
 impl Window {
-    fn listing(&self, id: WindowId, pane_count: usize, active: bool) -> Option<WindowListing<'_>> {
+    fn listing(&self, id: WindowId, pane_count: usize, active: bool) -> Option<WindowListing> {
         let details = self.details.as_ref()?;
         Some(WindowListing {
             window_id: id,
-            name: details.name.as_deref(),
-            active_tab_title: details.active_tab_title.as_deref(),
+            name: details.name.clone(),
+            active_tab_title: details.active_tab_title.clone(),
+            inbox: self.inbox.clone(),
             summon_shortcut: details.summon_shortcut,
             presentation: details.presentation,
             // The shell can minimize a window without changing the tab snapshot.
@@ -101,6 +115,18 @@ struct State {
 }
 
 impl State {
+    fn listing(&self) -> Vec<(WindowId, Pane)> {
+        let active = self.recent.last();
+        self.panes
+            .values()
+            .cloned()
+            .map(|(id, mut pane)| {
+                pane.active &= active == Some(&id);
+                (id, pane)
+            })
+            .collect()
+    }
+
     fn named_window(&self, name: &str) -> Result<Option<WindowId>> {
         let mut matches = self.windows.iter().filter_map(|(&id, window)| {
             (window.details.as_ref()?.name.as_deref() == Some(name)).then_some(id)
@@ -329,6 +355,12 @@ impl Registry {
         }
     }
 
+    pub fn set_inbox(&self, inbox: Inbox) {
+        if let Some(window) = self.state.lock().unwrap().windows.get_mut(&self.id) {
+            window.inbox = Some(inbox);
+        }
+    }
+
     pub fn set_window_details(
         &self,
         name: Option<&str>,
@@ -551,15 +583,34 @@ impl Registry {
     }
 
     pub(super) fn listing(&self) -> Vec<(WindowId, Pane)> {
-        let state = self.state.lock().unwrap();
-        let active = state.recent.last();
-        state
-            .panes
-            .values()
-            .cloned()
-            .map(|(id, mut pane)| {
-                pane.active &= active == Some(&id);
-                (id, pane)
+        self.state.lock().unwrap().listing()
+    }
+
+    pub(super) fn sessions_with_unread(&self) -> Vec<(WindowId, Pane, usize)> {
+        let (sessions, inboxes) = {
+            let state = self.state.lock().unwrap();
+            let inboxes = state
+                .windows
+                .iter()
+                .filter_map(|(&id, window)| Some((id, window.inbox.clone()?)))
+                .collect::<Vec<_>>();
+            (state.listing(), inboxes)
+        };
+        // Read each bounded inbox once. Counts belong to the current owner,
+        // even when the same pane has just moved to a sibling window.
+        let mut counts = BTreeMap::new();
+        for (window, inbox) in inboxes {
+            for target in inbox.unread_targets() {
+                if let NoticeSource::Pane(pane) = target.source() {
+                    *counts.entry((window, pane)).or_insert(0) += 1;
+                }
+            }
+        }
+        sessions
+            .into_iter()
+            .map(|(id, pane)| {
+                let unread = counts.get(&(id, pane.id)).copied().unwrap_or_default();
+                (id, pane, unread)
             })
             .collect()
     }
@@ -582,6 +633,8 @@ impl Registry {
                 )
             })
             .collect();
+        drop(state);
+        let windows: Vec<_> = windows.into_iter().map(WindowListing::into_json).collect();
         json!({ "windows": windows })
     }
 
@@ -611,7 +664,8 @@ impl Registry {
                     let listing = state.windows[&id]
                         .listing(id, count, state.recent.last() == Some(&id))
                         .context("window is not published")?;
-                    return Ok(json!(listing));
+                    drop(state);
+                    return Ok(listing.into_json());
                 }
                 let deadline = deadline.with_context(|| format!("no window named {name:?}"))?;
                 ensure!(!state.windows.is_empty(), "GUI is closed");
@@ -1152,6 +1206,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unread_counts_follow_live_panes_and_preserve_window_only_notices() {
+        let one = Registry::default();
+        let two = one.register_window(2, None).unwrap();
+        let first = Inbox::new(|| {});
+        let second = Inbox::new(|| {});
+        one.set_inbox(first.clone());
+        two.set_inbox(second.clone());
+        one.set_window_details(Some("Ops"), Some("SSH"), 2, None, WindowMode::Normal);
+        two.set_window_details(Some("Work"), Some("Shell"), 1, None, WindowMode::Normal);
+        one.replace([pane(11)]);
+        two.replace([pane(12)]);
+        let events = crate::events::Events::default();
+        events.connect_inbox(11, "private alert source", &first);
+        events.push("bell", Value::Null);
+        events.push("bell", Value::Null);
+        first.group_health_watch_needs_attention(11, 7, "Fleet", "private group alert");
+        let windows = one.list_windows();
+        assert_eq!(windows["windows"][0]["unread_alerts"], 3);
+        assert_eq!(windows["windows"][1]["unread_alerts"], 0);
+        assert_eq!(
+            one.find_window("Ops", None).await.unwrap()["unread_alerts"],
+            3
+        );
+        let sessions = one.execute(Request::List, capture()).await.unwrap();
+        assert_eq!(sessions["sessions"][0]["unread_alerts"], 2);
+        assert_eq!(sessions["sessions"][1]["unread_alerts"], 0);
+        assert!(!windows.to_string().contains("private"));
+        assert!(!sessions.to_string().contains("private"));
+        assert_eq!(first.unread_count(), 3);
+
+        let transfer = one.begin_transfer(&[11]).unwrap();
+        one.replace([]);
+        events.connect_inbox(11, "Shell", &second);
+        two.replace([pane(11), pane(12)]);
+        drop(transfer);
+        let windows = two.list_windows();
+        assert_eq!(windows["windows"][0]["unread_alerts"], 1);
+        assert_eq!(windows["windows"][1]["unread_alerts"], 2);
+        let sessions = one.sessions_with_unread();
+        assert_eq!((sessions[0].0, sessions[0].1.id, sessions[0].2), (2, 11, 2));
+        second.mark_all_read();
+        assert_eq!(one.sessions_with_unread()[0].2, 0);
+        assert_eq!(first.unread_count(), 1);
+    }
+
+    #[tokio::test]
     async fn window_listing_keeps_utility_only_windows_and_removes_closed_windows() {
         let one = Registry::default();
         let two = one.register_window(2, None).unwrap();
@@ -1180,9 +1280,9 @@ mod tests {
         assert_eq!(
             list,
             json!({"windows":[
-                {"window_id":1,"name":"Operations","active_tab_title":"Terminal","summon_shortcut":"Ctrl+Alt+F8","tab_count":2,"pane_count":2,"active":false,
+                {"window_id":1,"name":"Operations","active_tab_title":"Terminal","summon_shortcut":"Ctrl+Alt+F8","tab_count":2,"pane_count":2,"active":false,"unread_alerts":0,
                  "mode":"drop_down","height_percent":37,"auto_hide":true,"minimized":false,"focus_mode":true,"always_on_top":true},
-                {"window_id":2,"name":null,"active_tab_title":"Settings","tab_count":1,"pane_count":0,"active":true,
+                {"window_id":2,"name":null,"active_tab_title":"Settings","tab_count":1,"pane_count":0,"active":true,"unread_alerts":0,
                  "mode":"normal","minimized":false,"focus_mode":false,"always_on_top":false},
             ]})
         );

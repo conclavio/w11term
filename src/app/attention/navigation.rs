@@ -3,24 +3,10 @@ use super::*;
 use std::collections::BTreeSet;
 use w11term::events::Inbox;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum SourceId {
-    Pane(u64),
-    Group(TabId),
-}
+pub(super) use w11term::events::NoticeSource as SourceId;
 
 pub(super) fn source(target: NoticeTarget) -> SourceId {
-    match target {
-        NoticeTarget::Pane { pane, .. } | NoticeTarget::SftpTransfer { pane, .. } => {
-            SourceId::Pane(pane)
-        }
-        NoticeTarget::GroupRun { tab, .. }
-        | NoticeTarget::GroupCanary { tab, .. }
-        | NoticeTarget::GroupOutput { tab, .. }
-        | NoticeTarget::GroupOutputMissing { tab, .. }
-        | NoticeTarget::GroupLogins { tab, .. }
-        | NoticeTarget::GroupHealthWatch { tab, .. } => SourceId::Group(tab),
-    }
+    target.source()
 }
 
 fn source_for(tabs: &Tabs<AppTab>, id: TabId) -> Option<SourceId> {

@@ -1073,6 +1073,7 @@ impl TerminalApp {
     }
 
     fn control_list_tabs(&self) -> serde_json::Value {
+        let unread = self.unread_counts();
         let follow_titles = self
             .appearance
             .read()
@@ -1100,6 +1101,7 @@ impl TerminalApp {
                 serde_json::json!({
                     "tab_id": tab_id,
                     "position": index + 1,
+                    "unread_alerts": unread.tabs.get(&tab_id).copied().unwrap_or_default(),
                     "title": self.tab_label(header.id, follow_titles),
                     "selected": active_group == Some(tab_id),
                     "pinned": self.tabs.group_is_pinned(tab_id),

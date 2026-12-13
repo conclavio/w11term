@@ -50,6 +50,28 @@ pub enum NoticeTarget {
     },
 }
 
+/// The owner of an alert. A group output match can mention a pane but
+/// belongs to the group, even if that pane moves or closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NoticeSource {
+    Pane(u64),
+    Group(u64),
+}
+
+impl NoticeTarget {
+    pub fn source(self) -> NoticeSource {
+        match self {
+            Self::Pane { pane, .. } | Self::SftpTransfer { pane, .. } => NoticeSource::Pane(pane),
+            Self::GroupRun { tab, .. }
+            | Self::GroupCanary { tab, .. }
+            | Self::GroupOutput { tab, .. }
+            | Self::GroupOutputMissing { tab, .. }
+            | Self::GroupLogins { tab, .. }
+            | Self::GroupHealthWatch { tab, .. } => NoticeSource::Group(tab),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SshLoginResult {
     pub pane: u64,
@@ -547,9 +569,7 @@ impl Inbox {
     pub(super) fn move_pane_to(&self, pane: u64, target: &Self) {
         let mut moved = Vec::new();
         self.state.lock().unwrap().rows.retain(|notice| {
-            if matches!(notice.target, NoticeTarget::Pane { pane: from, .. }
-                | NoticeTarget::SftpTransfer { pane: from, .. } if from == pane)
-            {
+            if notice.target.source() == NoticeSource::Pane(pane) {
                 let mut notice = notice.clone();
                 if matches!(notice.effect, Effect::VisualBell(_)) {
                     notice.effect = Effect::None;

@@ -3163,6 +3163,8 @@ try {
                 $hits = @(Get-PickerRows)
                 $hits.Count -eq 1 -and $hits[0].Contains("$n unread alert") -and $hits[0].Contains("Window $newOwner")
             }
+            $peer = (Control @('list-windows')).windows | Where-Object window_id -eq $newOwner
+            if ($peer.unread_alerts -ne $n) { throw "Window $newOwner should report $n unread alerts" }
         }
         $current = Control @('get-text','--pane',"$($ssh.id)")
         if ($current.cols -ne $grid.cols -or $current.rows -ne $grid.rows -or

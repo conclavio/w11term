@@ -34,6 +34,14 @@ $listing.result.sessions |
 
 Each pane also has an `activity_id`, even when idle. Use it with [wait-for-activity](#waiting-for-pane-activity) to follow changes without polling or switching tabs.
 
+Every pane in `list`, tab in `list-tabs` and window in `list-windows` or `find-window` includes an integer `unread_alerts`, including zero. The counts follow the Attention inbox. Group alerts count toward their group tab and window only. A window can also retain alerts from closed sources. These commands leave alerts unread and omit their text.
+
+```powershell
+(& $ctl --pid 12345 list | ConvertFrom-Json).result.sessions |
+    Where-Object unread_alerts -gt 0 |
+    Select-Object id, window_id, tab_id, unread_alerts
+```
+
 `list-windows` returns the registered windows ordered by `window_id`, including windows with only utility tabs. Each entry has `name` and `active_tab_title` (nullable), `tab_count` including utility tabs, terminal `pane_count`, and `active` for the most recently active window in the process. Windows with a global shortcut also include `summon_shortcut` (for example, `"Ctrl+Alt+F8"`). Clearing the shortcut removes the field. `mode` is `normal`, `fullscreen`, or `drop_down`. Only `drop_down` includes `height_percent` and `auto_hide`. The `focus_mode` and `always_on_top` booleans are independent of `mode`. For example, a fullscreen window can also hide its tab strip and remain on top. `minimized` reflects the native window at query time. This listing is read-only and never activates a window.
 
 `find-window --name "Build logs" [--timeout SECONDS]` returns one `list-windows` entry directly as `result`, without activating or restoring the window. It matches the exact, case-sensitive window name, ignoring tab titles. An absent name fails immediately unless you specify a timeout of 1 to 3600 seconds to wait for a window to open or be renamed in the running instance. Duplicate names always fail immediately. Use `list-windows` and a numeric ID to disambiguate. A missing GUI still fails immediately. Direct clients can send `{"verb":"find-window","name":"Build logs","timeout_seconds":3}`.

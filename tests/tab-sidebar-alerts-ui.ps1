@@ -17,6 +17,18 @@ function Send-Notices([int]$Pane, [string]$Text) {
     $bytes = [Text.Encoding]::UTF8.GetBytes("notification-fixture:$Text")
     $null = Control @('send-text','--pane',"$Pane",'--no-paste','--base64',[Convert]::ToBase64String($bytes))
 }
+function Assert-UnreadCounts([int]$LeftCount, [int]$RightCount, [int]$FirstTab, [int]$SecondTab) {
+    $sessions = @(Sessions)
+    $win = (Control @('list-windows')).windows[0]
+    $tabs = (Control @('list-tabs','--window',"$($win.window_id)")).tabs
+    if ($win.unread_alerts -ne ($FirstTab + $SecondTab) -or
+        $tabs[0].unread_alerts -ne $FirstTab -or $tabs[1].unread_alerts -ne $SecondTab -or
+        ($sessions | Where-Object id -eq $left).unread_alerts -ne $LeftCount -or
+        ($sessions | Where-Object id -eq $right).unread_alerts -ne $RightCount -or
+        ($sessions | Where-Object id -eq $localPane).unread_alerts -ne 0) {
+        throw "Unexpected alert counts for panes $left, $right and $localPane in window $($win.window_id)"
+    }
+}
 function Wait-Badge([int]$Pane, [string]$Status) {
     $name = "Sidebar pane $Pane" + $dot + 'palette-ssh'
     Wait-Until "$name with status '$Status'" {
@@ -61,6 +73,7 @@ try {
         !(Find-Element 'Search tabs') -and (Find-Element 'Attention inbox, 3 unread' $button)
     }
     Wait-Focus $localPane
+    Assert-UnreadCounts 2 1 3 0
     Press-Key 0x80 # F17 opens the unread pane search.
     $search = Wait-PickerEditor 'Find pane' 'shortcut opens unread panes'
     $field = $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
@@ -111,6 +124,7 @@ try {
     Expand-Panes 2
     Invoke-Button (Wait-Badge $left '2 unread alerts')
     Wait-Focus $left
+    Assert-UnreadCounts 2 1 1 2
     Run-Palette 'Show pane alerts    F15' -Enter
     $null = Wait-Until 'the palette follows the moved pane' {
         (Find-Element $alpha $button) -and (Find-Element $beta $button) -and !(Find-Element $gamma $button)
@@ -126,6 +140,7 @@ try {
     $null = Wait-Until 'the other pane still has an unread alert' {
         Find-Element 'Attention inbox, 1 unread' $button
     }
+    Assert-UnreadCounts 0 1 1 0
     Invoke-Button (Wait-Badge $left 'Last focused')
     Wait-Focus $left
     Run-Palette 'Find panes with unread alerts    F17' -Enter

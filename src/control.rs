@@ -3396,7 +3396,7 @@ impl Registry {
             }
             Request::List => {
                 let mut sessions = Vec::new();
-                for (window_id, pane) in self.listing() {
+                for (window_id, pane, unread) in self.sessions_with_unread() {
                     let mut session = match Self::describe_pane(&pane).await {
                         Ok(PaneDescription {
                             frame,
@@ -3448,6 +3448,7 @@ impl Registry {
                     session["active"] = pane.active.into();
                     session["read_only"] = pane.read_only.into();
                     session["visible"] = pane.visible.into();
+                    session["unread_alerts"] = unread.into();
                     sessions.push(session);
                 }
                 Ok(json!({"pid":std::process::id(),"sessions":sessions}))
