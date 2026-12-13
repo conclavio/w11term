@@ -1,0 +1,427 @@
+use super::*;
+use openrouter::webui::{self as api, Chat, Server, Title};
+
+mod view;
+pub(super) use view::entry;
+
+#[derive(Default)]
+pub(super) struct Panel {
+    server: Option<Server>,
+    edit: Option<Draft>,
+    confirm: bool,
+    query: String,
+    list: Option<List>,
+    reader: Option<Reader>,
+}
+
+#[derive(Default)]
+struct Draft {
+    name: String,
+    address: String,
+    token: Zeroizing<String>,
+}
+
+pub struct List {
+    rows: Vec<Title>,
+    query: String,
+    page: usize,
+    ticket: Arc<()>,
+}
+
+struct Reader {
+    page: usize,
+    title: String,
+    messages: Vec<Quoted>,
+    omitted: bool,
+    ticket: Arc<()>,
+}
+
+struct Quoted {
+    user: bool,
+    text: String,
+    include: bool,
+    rendered: std::cell::OnceCell<View>,
+}
+
+impl Reader {
+    const PER_PAGE: usize = 12;
+
+    fn visible(&self) -> std::ops::Range<usize> {
+        let end = self.messages.len() - self.page * Self::PER_PAGE;
+        end.saturating_sub(Self::PER_PAGE)..end
+    }
+
+    fn new(title: String, chat: Chat) -> Self {
+        let mut messages: Vec<_> = chat
+            .messages
+            .into_iter()
+            .map(|item| Quoted {
+                user: item.user,
+                text: display_safe(&item.text)
+                    .replace("\r\n", "\n")
+                    .replace('\r', "\n"),
+                include: false,
+                rendered: Default::default(),
+            })
+            .collect();
+        let mut remaining = openrouter::MAX_INPUT;
+        for message in messages.iter_mut().rev().take(2) {
+            if message.size() > remaining {
+                break;
+            }
+            remaining -= message.size();
+            message.include = true;
+        }
+        Self {
+            page: 0,
+            title,
+            messages,
+            omitted: chat.omitted,
+            ticket: Arc::new(()),
+        }
+    }
+
+    fn selection(&self) -> (usize, usize) {
+        self.messages
+            .iter()
+            .filter(|m| m.include)
+            .fold((0, 0), |(n, size), m| (n + 1, size + m.size()))
+    }
+
+    fn quoted(&self) -> Option<String> {
+        if !(1..=openrouter::MAX_INPUT).contains(&self.selection().1) {
+            return None;
+        }
+        let mut text = String::new();
+        for m in self.messages.iter().filter(|m| m.include) {
+            let _ = write!(text, "{}\n{}\n\n", m.role(), m.text);
+        }
+        Some(text)
+    }
+}
+
+impl Quoted {
+    fn role(&self) -> &'static str {
+        if self.user { "User" } else { "Assistant" }
+    }
+
+    fn size(&self) -> usize {
+        self.role().len() + self.text.len() + 3
+    }
+}
+
+pub enum Action {
+    Start,
+    Close,
+    Stop,
+    Edit,
+    Name(String),
+    Address(String),
+    Key(Zeroizing<String>),
+    Save,
+    Forget,
+    Confirm,
+    Back,
+    Query(String),
+    Search,
+    Page(Arc<()>, usize),
+    Read(Arc<()>, usize),
+    Include(Arc<()>, usize, bool),
+    BrowseMessages(Arc<()>, usize),
+    Import(Arc<()>),
+}
+
+pub enum Change {
+    Connection(Option<Server>),
+    Titles(List),
+    Chat(String, Chat),
+}
+
+fn event(id: TabId, action: Action) -> Message {
+    message(super::Action::WebUi(id, action))
+}
+
+impl PageState {
+    fn web_job(
+        &mut self,
+        id: TabId,
+        ctx: &ComponentContext<TerminalApp>,
+        status: &str,
+        network: bool,
+        job: impl FnOnce(&dyn Fn() -> bool) -> anyhow::Result<Change> + Send + 'static,
+    ) {
+        let (ticket, cancel) = self.begin(status, network);
+        run(ctx, id, ticket, move |stopped| {
+            job(&|| stopped() || cancel.as_ref().is_some_and(|c| c.load(Ordering::Acquire)))
+                .map(Outcome::WebUi)
+        });
+    }
+
+    pub(super) fn finish_web(&mut self, change: Change) {
+        let Some(web) = self.web.as_deref_mut() else {
+            return;
+        };
+        match change {
+            Change::Connection(server) => {
+                *web = Panel {
+                    edit: server.is_none().then(Draft::default),
+                    server,
+                    ..Default::default()
+                };
+            }
+            Change::Titles(list) => {
+                web.query = list.query.clone();
+                web.list = Some(list);
+            }
+            Change::Chat(title, chat) => web.reader = Some(Reader::new(title, chat)),
+        }
+    }
+
+    pub(super) fn web_action(
+        &mut self,
+        id: TabId,
+        action: Action,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        if let Some(pending) = &self.pending {
+            if matches!(action, Action::Stop)
+                && self.web.is_some()
+                && let Some(cancel) = &pending.cancel
+            {
+                cancel.store(true, Ordering::Release);
+                self.pending = None;
+                self.status = Some("Stopped waiting for Open WebUI.".into());
+            }
+            return;
+        }
+        if matches!(action, Action::Start) && self.web.is_none() && self.loaded {
+            self.review = None;
+            self.web = Some(Box::default());
+            self.web_job(id, ctx, "Reading Open WebUI settings…", false, |_| {
+                Ok(Change::Connection(api::configured()?))
+            });
+            return;
+        }
+        let Some(web) = self.web.as_deref_mut() else {
+            return;
+        };
+        match action {
+            Action::Close => {
+                self.web = None;
+                self.status = None;
+            }
+            Action::Back => {
+                if web.reader.is_some() {
+                    web.reader = None;
+                } else if web.confirm {
+                    web.confirm = false;
+                } else if web.server.is_some() {
+                    web.edit = None;
+                }
+                self.status = None;
+            }
+            Action::Name(value) => {
+                if let Some(draft) = &mut web.edit {
+                    draft.name = value;
+                }
+            }
+            Action::Address(value) => {
+                if let Some(draft) = &mut web.edit
+                    && draft.address != value
+                {
+                    draft.token = Zeroizing::default();
+                    draft.address = value;
+                }
+            }
+            Action::Key(value) => {
+                if let Some(draft) = &mut web.edit {
+                    draft.token = value;
+                }
+            }
+            Action::Save => {
+                let Some(draft) = &web.edit else { return };
+                let (name, address, token) = (
+                    draft.name.clone(),
+                    draft.address.clone(),
+                    draft.token.clone(),
+                );
+                let expected = web.server.clone();
+                self.web_job(
+                    id,
+                    ctx,
+                    "Protecting the Open WebUI connection…",
+                    false,
+                    move |_| {
+                        Ok(Change::Connection(Some(api::save(
+                            expected.as_ref(),
+                            &name,
+                            &address,
+                            &token,
+                        )?)))
+                    },
+                );
+            }
+            Action::BrowseMessages(ticket, page) => {
+                if let Some(reader) = &mut web.reader
+                    && Arc::ptr_eq(&ticket, &reader.ticket)
+                    && page < reader.messages.len().div_ceil(Reader::PER_PAGE)
+                {
+                    let visible = reader.visible();
+                    for m in &mut reader.messages[visible] {
+                        m.rendered.take();
+                    }
+                    reader.page = page;
+                }
+            }
+            Action::Include(ticket, index, include) => {
+                if let Some(reader) = &mut web.reader
+                    && Arc::ptr_eq(&ticket, &reader.ticket)
+                    && reader.visible().contains(&index)
+                    && let Some(m) = reader.messages.get_mut(index)
+                {
+                    m.include = include;
+                }
+            }
+            Action::Import(ticket) => {
+                let Some(text) = web
+                    .reader
+                    .as_ref()
+                    .filter(|r| Arc::ptr_eq(&ticket, &r.ticket))
+                    .and_then(Reader::quoted)
+                else {
+                    return;
+                };
+                self.web = None;
+                self.library = library::Panel::Closed;
+                self.archive();
+                self.show_history = false;
+                self.show_settings = !self.saved_key;
+                self.pane = None;
+                self.source_tab = None;
+                self.task = Some(Task::WebChat);
+                self.question.clear();
+                self.set_evidence(Ok(text));
+                self.status = Some("Draft only. Check the quoted text and add your question before sending to OpenRouter.".into());
+            }
+            _ if web.reader.is_some() || web.edit.is_some() => (),
+            Action::Confirm if web.confirm => {
+                let Some(server) = web.server.clone() else {
+                    return;
+                };
+                self.web_job(
+                    id,
+                    ctx,
+                    "Forgetting the Open WebUI connection…",
+                    false,
+                    move |_| {
+                        api::forget(&server)?;
+                        Ok(Change::Connection(None))
+                    },
+                );
+            }
+            _ if web.confirm => (),
+            Action::Forget => {
+                web.confirm = true;
+                self.status = None;
+            }
+            Action::Edit => {
+                let Some(server) = &web.server else { return };
+                web.edit = Some(Draft {
+                    name: server.name.clone(),
+                    address: server.address.clone(),
+                    token: Zeroizing::default(),
+                });
+                self.status = None;
+            }
+            Action::Query(value) => web.query = value,
+            Action::Read(ticket, index) => {
+                let Some(row) = web
+                    .list
+                    .as_ref()
+                    .filter(|list| Arc::ptr_eq(&ticket, &list.ticket))
+                    .and_then(|list| list.rows.get(index))
+                else {
+                    return;
+                };
+                let Some(server) = web.server.clone() else {
+                    return;
+                };
+                let (key, title) = (row.id.clone(), row.title.clone());
+                self.web_job(
+                    id,
+                    ctx,
+                    "Fetching selected conversation…",
+                    true,
+                    move |stop| Ok(Change::Chat(title, api::open(&server, &key, stop)?)),
+                );
+            }
+            Action::Search | Action::Page(..) => {
+                let Some(server) = web.server.clone() else {
+                    return;
+                };
+                let (query, page) = if let Action::Page(ticket, page) = action {
+                    let Some(list) = web
+                        .list
+                        .as_ref()
+                        .filter(|l| Arc::ptr_eq(&ticket, &l.ticket))
+                    else {
+                        return;
+                    };
+                    (list.query.clone(), page)
+                } else {
+                    (web.query.trim().to_owned(), 1)
+                };
+                self.web_job(id, ctx, "Fetching chat titles…", true, move |stop| {
+                    let rows = api::titles(&server, &query, page, stop)?;
+                    Ok(Change::Titles(List {
+                        rows,
+                        query,
+                        page,
+                        ticket: Arc::new(()),
+                    }))
+                });
+            }
+            _ => (),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selections_across_pages_are_quoted_in_order_with_a_byte_limit() {
+        let messages = (0..14)
+            .map(|i| api::Message {
+                user: i % 2 == 0,
+                text: format!("entry-{i}"),
+            })
+            .collect();
+        let mut reader = Reader::new(
+            "private".into(),
+            Chat {
+                messages,
+                omitted: false,
+            },
+        );
+        assert_eq!(reader.visible(), 2..14);
+        assert_eq!(reader.selection().0, 2);
+        reader.page = 1;
+        assert_eq!(reader.visible(), 0..2);
+        reader.messages[0].include = true;
+        let quoted = reader.quoted().unwrap();
+        assert_eq!(
+            quoted,
+            "User\nentry-0\n\nUser\nentry-12\n\nAssistant\nentry-13\n\n"
+        );
+        assert_eq!(reader.selection(), (3, quoted.len()));
+        reader.messages[1].text = "α".repeat(openrouter::MAX_INPUT / 2);
+        reader.messages[1].include = true;
+        assert!(reader.quoted().is_none());
+        for item in &mut reader.messages {
+            item.include = false;
+        }
+        assert!(reader.quoted().is_none());
+    }
+}

@@ -300,6 +300,7 @@ impl PageState {
                         )),
                 ));
                 let query = Query::names_and_details(filter);
+                fields.push(KeyedView::new("webui", webui::entry(id, idle, ctx)));
                 let mut rows: Vec<_> = entries
                     .iter()
                     .filter_map(|item| {

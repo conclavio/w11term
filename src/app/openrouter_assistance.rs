@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 
 mod library;
 mod redaction;
+mod webui;
 
 pub(super) const LABEL: &str = "OpenRouter assistance";
 pub(super) const SAVED: &str = "Saved OpenRouter analyses";
@@ -34,6 +35,7 @@ pub enum Section {
 pub enum Action {
     OpenSaved,
     Library(TabId, library::Action),
+    WebUi(TabId, webui::Action),
     Show(Task),
     ExplainViewport(clipboard_paste::Origin),
     ExplainLast(CommandTarget),
@@ -69,6 +71,7 @@ pub enum Action {
 }
 
 pub enum Outcome {
+    WebUi(webui::Change),
     Library(library::Change),
     Prepared {
         preferences: Option<Result<Preferences, String>>,
@@ -276,6 +279,7 @@ struct Analysis {
 
 #[derive(Default)]
 pub(super) struct PageState {
+    web: Option<Box<webui::Panel>>,
     expanded: std::collections::BTreeSet<Section>,
     library: library::Panel,
     pane: Option<(u64, u64)>,
@@ -474,6 +478,7 @@ impl TerminalApp {
         else {
             return;
         };
+        page.web = None;
         if matches!(evidence, Evidence::Saved) {
             if page.loaded {
                 page.open_library(id, ctx);
@@ -599,6 +604,7 @@ impl TerminalApp {
                 let Some(page) = self.openrouter_page(*id).filter(|p| {
                     p.pending.is_none()
                         && matches!(p.library, library::Panel::Closed)
+                        && p.web.is_none()
                         && !p.turns.is_empty()
                         && p.attachment.is_none()
                         && p.pane == Some((*pane, *generation))
@@ -679,6 +685,7 @@ impl TerminalApp {
             }
             Action::Ready(id, ..)
             | Action::Library(id, _)
+            | Action::WebUi(id, _)
             | Action::Question(id, _)
             | Action::InsertCommand(id)
             | Action::Detach(id)
@@ -710,6 +717,7 @@ impl TerminalApp {
             action,
             Action::Send(_)
                 | Action::Library(..)
+                | Action::WebUi(..)
                 | Action::CopyCode(..)
                 | Action::Copy(_)
                 | Action::Branch(..)
@@ -731,6 +739,8 @@ impl TerminalApp {
                     }
                 }
             }
+            Action::WebUi(_, action) => page.web_action(id, action, ctx),
+            _ if page.web.is_some() => (),
             Action::Library(_, change) if page.pending.is_none() => {
                 page.library_action(id, change, ctx)
             }
@@ -883,6 +893,7 @@ impl PageState {
         self.status = None;
         match result {
             Ok(Outcome::Library(change)) => self.finish_library(change),
+            Ok(Outcome::WebUi(change)) => self.finish_web(change),
             Ok(Outcome::Prepared {
                 preferences,
                 saved_key,
@@ -1190,6 +1201,7 @@ impl PageState {
         let button = panel_button(id, ctx);
         if self.show_settings || !self.loaded {
             fields.extend([
+                KeyedView::new("webui", webui::entry(id, idle, ctx)),
                 line(
                     "key-state",
                     if self.saved_key {
@@ -1369,6 +1381,9 @@ impl PageState {
                     match task {
                         Task::Viewport => "Explain visible terminal output",
                         Task::Explain => "Explain terminal output",
+                        Task::WebChat => {
+                            "Review quoted conversation text before sharing with OpenRouter"
+                        }
                         Task::CommandOutput => "Explain completed command output",
                         Task::CommandComparison => "Review command output differences",
                         Task::Draft => "Describe the Bash task",
@@ -1723,6 +1738,9 @@ impl PageState {
     }
 
     pub(super) fn view(&self, id: TabId, ctx: &ViewContext<TerminalApp>) -> View {
+        if let Some(web) = &self.web {
+            return web.view(id, self, ctx);
+        }
         if !matches!(self.library, library::Panel::Closed) {
             return self.library_view(id, ctx);
         }

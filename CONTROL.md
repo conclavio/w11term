@@ -4553,6 +4553,16 @@ Open **More → OpenRouter → Saved OpenRouter analyses**, or choose **Saved an
 
 w11term encrypts the names and transcripts together using Windows user protection (DPAPI). The file defaults to `%LOCALAPPDATA%\w11term\openrouter-analyses.dpapi`. Keep up to 32 copies within 8 MiB of serialized data. The trash button asks before deleting a saved copy. Deletion leaves open conversations and recent analyses in memory.
 
+### Read Open WebUI chats
+
+In **Model settings** or **Saved analyses**, choose **Open WebUI history…**. Give the connection a name, enter the base server URL, then enter an Open WebUI API key that can read chats. Include any installation path before `/api/v1`. Use HTTPS, or an explicit loopback URL such as `http://127.0.0.1:3000` on this PC. A server redirect requires changing the URL and entering a fresh key.
+
+**Save Open WebUI connection** protects one connection in `%LOCALAPPDATA%\w11term\open-webui.dpapi` for the current Windows user. It makes no network request. **Browse chats** fetches titles. **Search chats** sends your search text to that server only when you click it. Choose a title to fetch the chat. The reader follows the active branch and displays user and assistant text. It skips other branches, tools, files and embedded media.
+
+Check which messages to quote. **Draft with selected messages** starts an editable OpenRouter draft with the selected text in chronological order. This replaces an unsent draft. The last two messages are checked initially if they fit the 16 KiB limit. Selections persist across pages. Review the plain text carefully, including any Markdown destinations. Redact it as needed and add your question. Only **Send reviewed request** sends the new analysis to OpenRouter. It has no link to a terminal pane. Browsing or continuing here makes no changes to the server chat.
+
+**Forget connection…** removes the local Open WebUI connection after confirmation. It leaves your OpenRouter key, saved local analyses and server chats intact.
+
 ### Capture a Linux CPU profile
 
 In the Windows app, select a connected Linux SSH pane and open **More → Diagnostics → CPU flame graph → Capture from SSH**. Enter a PID, duration, frequency, and unwind mode. You can also choose a process under **Busy processes during triage** in the CPU findings. The list ranks processes by their peak reported `pidstat` interval CPU usage. When no positive interval rows are available, it ranks the observed `top` snapshot rows and labels their source. Choosing a process fills in its PID for review on the same SSH connection. [pidstat manual](https://github.com/sysstat/sysstat/blob/master/man/pidstat.in) · [Procps top manual](https://man7.org/linux/man-pages/man1/top.1.html)

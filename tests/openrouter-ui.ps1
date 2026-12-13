@@ -11,41 +11,7 @@ $providerKey = 'sk-or-v1-w11term-fixture'
 $explain = 'Explain visible pane with OpenRouter'
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'clipboard-write'
 
-function Click([string]$Name) {
-    Invoke-Button (Wait-Until "enabled '$Name' button" {
-        $element = Find-Element $Name $button
-        if ($element -and $element.Current.IsEnabled) { $element }
-    })
-}
-
-function Set-Field([string]$Name, [string]$Text) {
-    $field = Wait-Until "enabled '$Name' field" {
-        $element = Find-Element $Name $edit
-        if ($element -and $element.Current.IsEnabled) { $element }
-    }
-    $field.GetCurrentPattern($value).SetValue($Text)
-    $null = Wait-Until "'$Name' contains edited text" {
-        $element = Find-Element $Name $edit
-        $element -and $element.GetCurrentPattern($value).Current.Value -ceq $Text
-    }
-}
-
-function Set-MaskedKey {
-    $field = Wait-Until 'masked OpenRouter key field' {
-        $element = Find-Element 'OpenRouter API key' $edit
-        if ($element -and $element.Current.IsPassword -and $element.Current.IsEnabled) { $element }
-    }
-    $field.SetFocus()
-    $target = Wait-Until 'focused key field and its native input window' {
-        $focused = [FixtureMessages]::FocusedWindow($window, $app.Id)
-        if ($field.Current.HasKeyboardFocus -and $focused -ne [IntPtr]::Zero) { $focused }
-    }
-    foreach ($character in $providerKey.ToCharArray()) {
-        if (![FixtureMessages]::PostKey($target, 0x102, [uint32]$character)) {
-            throw 'Could not enter the fixture key'
-        }
-    }
-}
+. (Join-Path $PSScriptRoot 'support/analysis.ps1')
 
 function Confirm-NoRequest([int]$Number) {
     if (Test-Path -LiteralPath (Join-Path $State "openrouter-request-$Number")) {
@@ -676,21 +642,6 @@ function Review-WatchComparison {
     $null = Wait-Until 'the reply leaves the filtered rollout comparison visible' {
         (Find-Element 'reviewed the SSH rollout comparison') -and (Find-Element 'Showing 1 of 3 hosts')
     }
-}
-
-function Wait-AnalysisWindow {
-    $window = Wait-InputWindow
-    if ([FixtureMessages]::GetForegroundWindow() -ne $window -and
-        ![FixtureMessages]::SetForegroundWindow($window)) {
-        # Restore the fixture on its GUI thread if Windows declines background activation.
-        $null = [FixtureMessages]::ShowWindowAsync($window, 7)
-        $null = Wait-Until 'OpenRouter fixture window to minimize' { [FixtureMessages]::IsIconic($window) }
-        $null = [FixtureMessages]::ShowWindowAsync($window, 9)
-    }
-    $null = Wait-Until 'OpenRouter fixture window to receive keyboard input' {
-        [FixtureMessages]::GetForegroundWindow() -eq $window -and ![FixtureMessages]::IsIconic($window)
-    }
-    return $window
 }
 
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', '"Palette PowerShell"', '--cols', '120', '--rows', '24') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
