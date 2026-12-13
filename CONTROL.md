@@ -454,6 +454,15 @@ A completed check exits 0 unless you add `--require-match`,
 which returns 2 on a difference. Invalid input or an unsuccessful save
 returns 1 and writes the JSON error to stderr.
 
+## File Explorer menu
+
+`w11term-cli explorer-menu [status|install|remove]` works without a running GUI. The default action, `status`, is read-only. The reply includes the expected path to `w11term.exe`, the paths registered for `folder`, `background` and `drive` (null when absent), whether all three point to this build (`installed`), and whether the action changed anything (`changed`).
+
+- Run `install` beside `w11term.exe` to register **Open w11term here**. This also repairs missing entries and updates paths left by a previous installation. Keep the application folder free of percent signs, which Explorer uses in command templates.
+- Run `remove` before deleting the portable installation. It removes the three w11term entries, including entries pointing at an older copy. Both operations check the existing entries first and refuse to change a customized command.
+
+The [static Explorer verbs](https://learn.microsoft.com/en-us/windows/win32/shell/context) live under `HKEY_CURRENT_USER\Software\Classes` in the `Directory`, `Directory\Background` and `Drive` branches, each under `shell\w11term.OpenHere`. Explorer launches the GUI directly with a quoted `--directory` argument. The integration runs no installer at startup and needs no elevation.
+
 ## Offline command reference
 
 `command-reference QUERY` reads the bundled or cached catalog and private pages without connecting to a w11term instance. Exact lookup prefers the selected platform and falls back to Common. The default platform is Windows. Pass `--search` to match partial command names or task descriptions.

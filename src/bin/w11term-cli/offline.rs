@@ -18,6 +18,13 @@ type OfflineCommand = fn(&[String], &mut dyn Write) -> Result<()>;
 
 pub(super) fn run(args: &[String]) -> Option<ExitCode> {
     let (verb, args) = args.split_first()?;
+    if verb == "explorer-menu" {
+        return Some(run_command(
+            args,
+            super::explorer_menu::HELP,
+            super::explorer_menu::run,
+        ));
+    }
     if verb == text_files::COMPARE_VERB {
         return Some(run_command(
             args,

@@ -22,6 +22,8 @@ mod diagnostics;
 mod dotfile_profiles;
 #[path = "w11term-cli/dotfiles.rs"]
 mod dotfiles;
+#[path = "w11term-cli/explorer_menu.rs"]
+mod explorer_menu;
 #[path = "w11term-cli/group_files.rs"]
 mod group_files;
 #[path = "w11term-cli/health.rs"]
@@ -576,6 +578,7 @@ async fn main() -> ExitCode {
             tool_bundles::HELP
         );
         println!("\n{}", local_forwards::HELP);
+        println!("\n{}", explorer_menu::HELP);
         println!(
             "\nw11term-cli [--pid PID] preview-linux-triage --pane ID\nw11term-cli [--pid PID] linux-triage --pane ID --connection-generation N --output-file PATH"
         );

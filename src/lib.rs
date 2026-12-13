@@ -13,6 +13,7 @@ pub mod diagnostic_text;
 pub mod durable;
 pub mod enroll;
 pub mod events;
+pub mod explorer_menu;
 pub mod folder_grants;
 pub mod hints;
 pub mod https;
