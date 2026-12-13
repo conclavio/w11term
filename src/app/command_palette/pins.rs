@@ -103,7 +103,10 @@ impl Row {
             CommandId::ToggleScrollbackBookmark(_) => "toggle_scrollback_bookmark",
             CommandId::ScrollToBookmark(_, true) => "previous_bookmark",
             CommandId::ScrollToBookmark(_, false) => "next_bookmark",
-            CommandId::FindScrollbackBookmark(..) => "find_scrollback_bookmark",
+            CommandId::FindScrollbackBookmark(BookmarkScope::Window) => "find_window_bookmarks",
+            CommandId::FindScrollbackBookmark(BookmarkScope::Pane(..)) => {
+                "find_scrollback_bookmark"
+            }
             CommandId::FindSftpFolder(scope, _) => match scope {
                 SftpFolderScope::Bookmarks => "find_sftp_bookmark",
                 SftpFolderScope::Visited => "find_visited_sftp_folder",

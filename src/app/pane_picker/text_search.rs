@@ -328,7 +328,7 @@ async fn scan(targets: Vec<Target>, query: PaneSearchQuery, range: SearchRange) 
     report
 }
 
-fn wait_for_query<T>(
+pub(super) fn wait_for_query<T>(
     work: impl Future<Output = T>,
     stop: Option<oneshot::Receiver<()>>,
 ) -> Option<T> {
@@ -349,7 +349,10 @@ fn wait_for_query<T>(
         })
 }
 
-async fn reveal_confirmed(mut receiver: oneshot::Receiver<bool>, timeout: Duration) -> bool {
+pub(super) async fn reveal_confirmed(
+    mut receiver: oneshot::Receiver<bool>,
+    timeout: Duration,
+) -> bool {
     match tokio::time::timeout(timeout, &mut receiver).await {
         Ok(reply) => reply.unwrap_or(false),
         Err(_) => {
@@ -1497,7 +1500,7 @@ impl TerminalApp {
             .then_some((id, live))
     }
 
-    fn search_target(&self, pane: u64) -> Option<(TabId, &LiveTab)> {
+    pub(super) fn search_target(&self, pane: u64) -> Option<(TabId, &LiveTab)> {
         let id = self.tab_for_pane(pane)?;
         let Page::Terminal(live) = &self.tabs.get(id)?.page else {
             return None;

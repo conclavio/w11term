@@ -112,6 +112,70 @@ try {
         !(Find-Element $picker) -and (Visible) -ceq $before
     }
 
+    $local = (Control @('open','--profile','Palette PowerShell','--activate')).pane
+    Wait-Focus $local
+    $null = Control @('wait-for-text','--pane',"$local",'--timeout','20','PS ')
+    $null = Control @('send-text','--pane',"$local",'--no-paste','#markZebra')
+    $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','markZebra')
+    Run-Palette 'Toggle scrollback bookmark'
+    $windowFind = 'Find bookmarks across panes' + [char]0x2026
+    $windowPicker = 'Search bookmarks across panes'
+    Run-Palette $windowFind
+    $field = Wait-PickerEditor $windowPicker 'window bookmark search'
+    $null = Wait-Until 'marked lines identify both source panes' {
+        $rows = Buttons
+        ($rows -like "Deploy Alpha checkpoint*Pane $pane *palette-ssh*") -and
+            ($rows -like "*markZebra*Pane $local *Palette PowerShell*")
+    }
+    $field.GetCurrentPattern($value).SetValue('^deploy omega palette-ssh')
+    $null = Wait-Until 'window search combines the line with the original profile name' {
+        (Bookmark-Button 'Deploy Omega checkpoint') -and !(Bookmark-Button 'Deploy Alpha checkpoint')
+    }
+    Press-Key 27
+    $null = Wait-Until 'Escape leaves the local tab focused' { !(Find-Element $windowPicker) }
+    Wait-Focus $local
+    Run-Palette $windowFind
+    $field = Wait-PickerEditor $windowPicker 'reopen window bookmark search'
+    $field.GetCurrentPattern($value).SetValue('^deploy omega palette-ssh')
+    $null = Wait-Until 'the remote bookmark can be reached from PowerShell' {
+        (Bookmark-Button 'Deploy Omega checkpoint') -and !(Bookmark-Button 'Deploy Alpha checkpoint')
+    }
+    Press-Key 13
+    Wait-Focus $pane
+    $null = Wait-Until 'the original SSH viewport begins at the chosen mark' {
+        !(Find-Element $windowPicker) -and (Visible) -like 'Deploy Omega checkpoint*'
+    }
+
+    $split = (Control @('split-pane','--pane',"$pane",'--profile','Palette PowerShell','--axis','columns','--activate')).pane
+    $null = Control @('wait-for-text','--pane',"$split",'--timeout','20','PS ')
+    $null = Control @('zoom-pane','--pane',"$split",'--on')
+    $null = Wait-Until 'the SSH pane is hidden behind the zoomed PowerShell split' {
+        $states = (Control @('list')).sessions
+        ($states | Where-Object { $_.id -eq $split -and $_.active }) -and
+            ($states | Where-Object { $_.id -eq $pane -and !$_.visible })
+    }
+    Run-Palette $windowFind
+    $field = Wait-PickerEditor $windowPicker 'search the hidden SSH split'
+    $field.GetCurrentPattern($value).SetValue('^deploy dplalph')
+    $null = Wait-Until 'the hidden SSH split has its own matching mark' {
+        Bookmark-Button 'Deploy Alpha checkpoint'
+    }
+    Press-Key 13
+    Wait-Focus $pane
+    try {
+        $null = Wait-Until 'zoom follows the chosen SSH bookmark' {
+            $states = (Control @('list')).sessions
+            ($states | Where-Object { $_.id -eq $split -and !$_.visible }) -and
+                (Visible) -like 'Deploy Alpha checkpoint*'
+        }
+    } catch {
+        $states = (Control @('list')).sessions | Select-Object id,active,visible,cols,rows,label
+        $top = [string](Visible)
+        throw "$_ panes $($states | ConvertTo-Json -Compress), visible $($top.Substring(0,[Math]::Min(110,$top.Length)))"
+    }
+    Scroll-Viewport 'return to live output before focused search' { param($scroll) $scroll.SetScrollPercent(-1, 100) }
+    $null = Wait-Until 'live after the zoomed jump' { (Visible) -like '*deploy-stream-ready*' }
+
     Run-Palette $find
     $field = Wait-PickerEditor $picker 'Find scrollback bookmark'
     $field.GetCurrentPattern($value).SetValue('^deploy dplalph !omega')

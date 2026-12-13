@@ -1780,7 +1780,8 @@ pub enum Message {
     ),
     PickerHover(u64),
     PickerFrame(u64, u64),
-    BookmarksRead(Arc<()>, Option<Vec<w11term::terminal::BookmarkEntry>>),
+    BookmarksRead(Arc<()>, Option<pane_picker::BookmarkReport>),
+    BookmarkRevealed(pane_picker::Reveal, bool),
     SavedManualsRead(
         Arc<()>,
         Result<command_reference::SavedManualLookup, String>,
@@ -6575,6 +6576,7 @@ impl Component for TerminalApp {
                 | Message::WindowSearchChanged
                 | Message::PaneActivityChanged
                 | Message::BookmarksRead(..)
+                | Message::BookmarkRevealed(..)
                 | Message::SavedManualsRead(..)
                 | Message::SavedLogBookmarksRead(..)
                 | Message::WorkspaceSearch(..)
@@ -6927,6 +6929,9 @@ impl Component for TerminalApp {
             Message::PickerHover(pane) => self.hover_picker(pane, context),
             Message::PickerFrame(pane, generation) => self.picker_frame(pane, generation, context),
             Message::BookmarksRead(launch, entries) => self.bookmarks_received(&launch, entries),
+            Message::BookmarkRevealed(target, accepted) => {
+                self.bookmark_revealed(target, accepted, context)
+            }
             Message::SavedManualsRead(launch, result) => self.saved_manuals_read(&launch, result),
             Message::SavedLogBookmarksRead(launch, result) => {
                 self.saved_log_bookmarks_read(&launch, result)
@@ -7941,12 +7946,9 @@ impl Component for TerminalApp {
                             tab.bookmark_actions = bookmarks;
                             pane_actions_changed |= active;
                         }
-                        if active
-                            && self
-                                .picker
-                                .as_ref()
-                                .is_some_and(|picker| picker.bookmark_results_expired(&frame))
-                        {
+                        if self.picker.as_ref().is_some_and(|picker| {
+                            picker.bookmark_results_expired(tab.session.pane_id, &frame)
+                        }) {
                             pane_actions_changed = true;
                         }
                         let can_clear = !frame.alternate

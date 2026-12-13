@@ -204,6 +204,7 @@ pub enum Command {
     RevealScrollbackBookmark {
         screen: crate::terminal::BookmarkScreen,
         row: isize,
+        reply: tokio::sync::oneshot::Sender<bool>,
     },
     ScrollRange(RangeScrollRequest),
     CopyWord {
@@ -1973,8 +1974,9 @@ async fn run(
                         }
                         Ok(())
                     }
-                    Some(Command::RevealScrollbackBookmark { screen, row }) => {
-                        if let Some(offset) = screen.offset(&terminal, connection_generation, row) {
+                    Some(Command::RevealScrollbackBookmark { screen, row, reply }) => {
+                        let offset = screen.offset(&terminal, connection_generation, row);
+                        if reply.send(offset.is_some()).is_ok() && let Some(offset) = offset {
                             scroll_offset = offset;
                         }
                         Ok(())

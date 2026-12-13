@@ -24,6 +24,7 @@ pub(super) const FIND_CLOSED_TAB_LABEL: &str = "Recently closed tabs…";
 pub(super) const FIND_COMMAND_HISTORY_LABEL: &str = "Find command history…";
 pub(super) const FIND_RUNNING_COMMANDS_LABEL: &str = "Find running commands…";
 pub(super) const FIND_BOOKMARK_LABEL: &str = "Find scrollback bookmark…";
+pub(super) const FIND_WINDOW_BOOKMARKS_LABEL: &str = "Find bookmarks across panes…";
 const RUN_SAVED_SFTP_SEARCH_LABEL: &str = "Run saved SFTP search…";
 pub(super) const FIND_SAVED_MANUAL_LABEL: &str = "Find saved manual…";
 const FIND_SAVED_DIAGNOSTIC_LABEL: &str = "Find saved diagnostic…";
@@ -52,6 +53,12 @@ pub enum SavedCommandTarget {
     Group(TabId),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BookmarkScope {
+    Pane(clipboard_paste::Origin, BookmarkScreen),
+    Window,
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Search {
     Window,
@@ -73,7 +80,7 @@ pub(super) enum Search {
     GroupRecent(TabId),
     GroupRuns(TabId),
     WindowGroupRuns(WindowRunScope),
-    Bookmarks(clipboard_paste::Origin, BookmarkScreen),
+    Bookmarks(BookmarkScope),
     SftpFolders(clipboard_paste::Origin, SftpFolderScope),
     SavedSftpSearches(clipboard_paste::Origin),
     SavedManuals,
@@ -164,7 +171,8 @@ impl Search {
             Self::Profiles(ProfileDestination::Split {
                 axis: Axis::Rows, ..
             }) => "Search profiles to split below",
-            Self::Bookmarks(..) => "Search scrollback bookmarks",
+            Self::Bookmarks(BookmarkScope::Window) => "Search bookmarks across panes",
+            Self::Bookmarks(BookmarkScope::Pane(..)) => "Search scrollback bookmarks",
             Self::SftpFolders(_, SftpFolderScope::Bookmarks) => "Search SFTP bookmarks",
             Self::SftpFolders(_, SftpFolderScope::Visited) => "Search visited SFTP folders",
             Self::SftpFolders(_, SftpFolderScope::RecentFiles) => "Search recent SFTP files",
@@ -350,7 +358,7 @@ pub enum CommandId {
     ScrollFailedCommand(Option<clipboard_paste::Origin>, bool),
     ToggleScrollbackBookmark(Option<clipboard_paste::Origin>),
     ScrollToBookmark(Option<clipboard_paste::Origin>, bool),
-    FindScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen),
+    FindScrollbackBookmark(BookmarkScope),
     OpenScrollbackBookmark(clipboard_paste::Origin, BookmarkScreen, isize),
     FindSavedManuals,
     // Original history spelling and, when unambiguous, its Quick Connect endpoint.
@@ -1219,6 +1227,12 @@ impl TerminalApp {
                 enabled: true,
             },
             Row {
+                id: CommandId::FindScrollbackBookmark(BookmarkScope::Window),
+                label: FIND_WINDOW_BOOKMARKS_LABEL.into(),
+                chord: String::new(),
+                enabled: true,
+            },
+            Row {
                 id: CommandId::FindSavedLogBookmarks,
                 label: FIND_SAVED_LOG_BOOKMARK_LABEL.into(),
                 chord: String::new(),
@@ -1597,7 +1611,7 @@ impl TerminalApp {
             && let Some(screen) = frame.bookmark_screen()
         {
             rows.push(Row {
-                id: CommandId::FindScrollbackBookmark(origin, screen),
+                id: CommandId::FindScrollbackBookmark(BookmarkScope::Pane(origin, screen)),
                 label: FIND_BOOKMARK_LABEL.into(),
                 chord: String::new(),
                 enabled: !frame.scrollback_bookmarks.is_empty(),
@@ -2026,6 +2040,9 @@ impl TerminalApp {
             CommandId::OpenSavedManual(_) => self.take_saved_manual_lookup(),
             _ => None,
         };
+        if let CommandId::OpenScrollbackBookmark(origin, screen, row) = id {
+            return self.reveal_bookmark(origin, screen, row, ctx);
+        }
         let history_search = match &id {
             CommandId::OpenWindowCommand(pane, link, hit) => {
                 self.window_history_return((*pane, *link), hit.as_deref())
@@ -2271,8 +2288,8 @@ impl TerminalApp {
                 Message::ToggleScrollbackBookmark(origin)
             }
             CommandId::ScrollToBookmark(origin, older) => Message::ScrollToBookmark(origin, older),
-            CommandId::FindScrollbackBookmark(origin, screen) => {
-                return self.open_bookmark_search(origin, screen, ctx);
+            CommandId::FindScrollbackBookmark(scope) => {
+                return self.open_bookmark_search(scope, ctx);
             }
             CommandId::FindSftpFolder(scope, Some(origin)) => {
                 return self.open_sftp_folder_search(origin, scope, ctx);
@@ -2362,9 +2379,7 @@ impl TerminalApp {
                 ))
             }
             CommandId::FindSavedSftpSearch(None) | CommandId::RunSavedSftpSearch(..) => return,
-            CommandId::OpenScrollbackBookmark(origin, screen, row) => {
-                return self.reveal_bookmark(origin, screen, row);
-            }
+            CommandId::OpenScrollbackBookmark(..) => unreachable!(),
             CommandId::SelectAll(origin) => Message::SelectAll(origin),
             CommandId::PaneFind(origin, shortcut) => Message::PaneFind(origin, shortcut),
             CommandId::CopySelection(origin) => Message::CopySelection(origin),
@@ -2687,7 +2702,17 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 ],
             )
         }
-        Search::Bookmarks(..) => (
+        Search::Bookmarks(BookmarkScope::Window) => (
+            "Window bookmark search syntax",
+            [
+                "Search marked lines across the tabs and split panes in this window.",
+                "Combine a marked phrase with a pane name, profile or SSH address.",
+                "^deploy alpha finds lines starting with Deploy and matching alpha.",
+                "!omega excludes a term. alpha | omega matches either term.",
+                "Enter jumps to the marked line. Esc leaves every pane in place.",
+            ],
+        ),
+        Search::Bookmarks(BookmarkScope::Pane(..)) => (
             "Scrollback bookmark search syntax",
             [
                 "dplalph matches Deploy Alpha by letters in order.",
@@ -3008,6 +3033,7 @@ pub(super) fn view(
     let split_details = matches!(
         mode,
         Search::Windows
+            | Search::Bookmarks(BookmarkScope::Window)
             | Search::Alerts
             | Search::Workspaces
             | Search::SavedManuals
@@ -3312,6 +3338,14 @@ pub(super) fn view(
     }
     .filter(|query| !query.is_empty());
     let mut results = Vec::new();
+    if !rows.is_empty()
+        && let Some(message) = app.picker.as_ref().and_then(|p| p.bookmark_status(app))
+    {
+        results.push(KeyedView::new(
+            "bookmark-status",
+            TextBlock::new().text(message),
+        ));
+    }
     if let Some(baseline) = diagnostic_baseline {
         results.push(KeyedView::new(
             "diagnostic-comparison-baseline",

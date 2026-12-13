@@ -4,7 +4,9 @@ use file_drawer::find::saved::PickerEntries as SftpSearchEntries;
 use file_drawer::folder_picker::{Folders as SftpFolders, Scope as SftpFolderScope};
 use tab_windows::{PaneDestination, SearchScope, SearchTarget};
 use w11term::events::{OutputTrigger, PaneWatches};
-use w11term::terminal::{BookmarkEntry, BookmarkScreen, FrameStore, Snapshot};
+use w11term::terminal::{FrameStore, Snapshot};
+mod bookmarks;
+pub use bookmarks::{BookmarkReport, Reveal};
 mod compare;
 pub use compare::Pair;
 mod here;
@@ -678,7 +680,7 @@ pub(super) struct Picker {
     pub(super) palette_search_help: bool,
     pub(super) profile_details: ProfileDetails,
     pub(super) profile_action_status: Option<String>,
-    bookmarks: Option<Result<Vec<BookmarkEntry>, &'static str>>,
+    bookmarks: bookmarks::State,
     sftp_folders: Option<Result<SftpFolders, String>>,
     saved_sftp_searches: Option<Result<SftpSearchEntries, String>>,
     saved_manuals: Option<Result<command_reference::SavedManualLookup, String>>,
@@ -788,35 +790,6 @@ impl Picker {
                 Some(ClosedItem::Pane(*id))
             }
             _ => None,
-        }
-    }
-
-    pub(super) fn bookmark_results_expired(&self, frame: &Snapshot) -> bool {
-        let Mode::Commands(command_palette::Search::Bookmarks(_, screen)) = self.mode else {
-            return false;
-        };
-        !self.commands.rows.is_empty()
-            && (frame.bookmark_screen() != Some(screen)
-                || self.commands.rows.iter().any(|choice| {
-                    matches!(
-                        choice.id,
-                        command_palette::CommandId::OpenScrollbackBookmark(_, _, row)
-                        if frame.scrollback_bookmarks.binary_search(&row).is_err()
-                    )
-                }))
-    }
-
-    pub(super) fn bookmark_status(&self, app: &TerminalApp) -> Option<&'static str> {
-        let Mode::Commands(command_palette::Search::Bookmarks(origin, screen)) = self.mode else {
-            return None;
-        };
-        if app.bookmark_frame(origin, screen).is_none() {
-            return Some("The pane changed. Reopen bookmark search.");
-        }
-        match &self.bookmarks {
-            None => Some("Loading scrollback bookmarks…"),
-            Some(Err(message)) => Some(message),
-            Some(Ok(_)) => None,
         }
     }
 
@@ -1692,39 +1665,6 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn open_bookmark_search(
-        &mut self,
-        origin: clipboard_paste::Origin,
-        screen: BookmarkScreen,
-        ctx: &ComponentContext<Self>,
-    ) {
-        if self.picker.is_some() || self.bookmark_frame(origin, screen).is_none() {
-            return;
-        }
-        let Some(Page::Terminal(tab)) = self.tabs.active().map(|tab| &tab.page) else {
-            return;
-        };
-        let sender = tab.session.input.clone();
-        self.start_picker(
-            Mode::Commands(command_palette::Search::Bookmarks(origin, screen)),
-            ctx,
-        );
-        let launch = self.picker.as_ref().unwrap().launch.clone();
-        let (reply, receiver) = tokio::sync::oneshot::channel();
-        if sender
-            .send(Command::ReadScrollbackBookmarks { screen, reply })
-            .is_err()
-        {
-            self.bookmarks_received(&launch, None);
-            return;
-        }
-        let rejected = Message::BookmarksRead(launch.clone(), None);
-        ctx.spawn_background_with_rejection(
-            move |_| Message::BookmarksRead(launch, receiver.blocking_recv().ok().flatten()),
-            rejected,
-        );
-    }
-
     pub(super) fn open_saved_manual_search(&mut self, ctx: &ComponentContext<Self>) {
         if self.picker.is_some() || self.command_reference.has_work() {
             return;
@@ -1879,113 +1819,6 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn bookmarks_received(
-        &mut self,
-        launch: &Arc<()>,
-        entries: Option<Vec<BookmarkEntry>>,
-    ) {
-        let Some(picker) = self
-            .picker
-            .as_mut()
-            .filter(|picker| Arc::ptr_eq(&picker.launch, launch))
-        else {
-            return;
-        };
-        picker.bookmarks =
-            Some(entries.ok_or("The bookmarks are unavailable. Reopen bookmark search."));
-        self.refresh_open_commands();
-    }
-
-    fn bookmark_frame(
-        &self,
-        origin: clipboard_paste::Origin,
-        screen: BookmarkScreen,
-    ) -> Option<Arc<Snapshot>> {
-        let Page::Terminal(tab) = &self.tabs.active()?.page else {
-            return None;
-        };
-        let frame = tab.session.frames.load();
-        (tab.session.pane_id == origin.pane
-            && self.tabs.active_group_id() == Some(origin.group)
-            && frame.connection_generation == origin.connection
-            && frame.bookmark_screen() == Some(screen))
-        .then_some(frame)
-    }
-
-    pub(super) fn reveal_bookmark(
-        &self,
-        origin: clipboard_paste::Origin,
-        screen: BookmarkScreen,
-        row: isize,
-    ) {
-        if self
-            .bookmark_frame(origin, screen)
-            .is_some_and(|frame| frame.scrollback_bookmarks.binary_search(&row).is_ok())
-            && let Some(Page::Terminal(tab)) = self.tabs.active().map(|tab| &tab.page)
-        {
-            let _ = tab
-                .session
-                .input
-                .send(Command::RevealScrollbackBookmark { screen, row });
-        }
-    }
-
-    fn bookmark_rows(
-        &self,
-        origin: clipboard_paste::Origin,
-        screen: BookmarkScreen,
-        query: &str,
-    ) -> Vec<command_palette::Row> {
-        let Some(frame) = self.bookmark_frame(origin, screen) else {
-            return Vec::new();
-        };
-        let Some(Ok(entries)) = self
-            .picker
-            .as_ref()
-            .and_then(|picker| picker.bookmarks.as_ref())
-        else {
-            return Vec::new();
-        };
-        let pattern = command_palette::query::Query::names_and_details(query);
-        let live = frame
-            .first_stable_row
-            .saturating_add_unsigned(frame.scroll_offset);
-        let mut matches: Vec<_> = entries
-            .iter()
-            .rev()
-            .filter(|entry| frame.scrollback_bookmarks.binary_search(&entry.row).is_ok())
-            .filter_map(|entry| {
-                let label = if entry.excerpt.is_empty() {
-                    "Blank line"
-                } else {
-                    &entry.excerpt
-                };
-                let chord = if entry.row < live {
-                    format!("{} lines back", live.abs_diff(entry.row))
-                } else {
-                    format!("Screen row {}", live.abs_diff(entry.row) + 1)
-                };
-                let rank = pattern.rank_fields([
-                    (label, &label.to_lowercase(), true),
-                    (&chord, &chord.to_lowercase(), false),
-                ])?;
-                Some((
-                    rank,
-                    command_palette::Row {
-                        id: command_palette::CommandId::OpenScrollbackBookmark(
-                            origin, screen, entry.row,
-                        ),
-                        label: label.to_owned(),
-                        chord,
-                        enabled: true,
-                    },
-                ))
-            })
-            .collect();
-        matches.sort_by_key(|(rank, _)| *rank);
-        matches.into_iter().map(|(_, row)| row).collect()
-    }
-
     pub(super) fn open_group_recent_commands(
         &mut self,
         group: TabId,
@@ -2106,8 +1939,8 @@ impl TerminalApp {
                     );
                 }
             }
-            Mode::Commands(command_palette::Search::Bookmarks(origin, screen)) => {
-                self.bookmark_rows(origin, screen, query)
+            Mode::Commands(command_palette::Search::Bookmarks(scope)) => {
+                self.bookmark_rows(scope, query)
             }
             Mode::Commands(Search::SftpFolders(origin, scope)) => self
                 .picker
@@ -2823,7 +2656,7 @@ impl TerminalApp {
             palette_search_help: false,
             profile_details: ProfileDetails::Hidden,
             profile_action_status: None,
-            bookmarks: None,
+            bookmarks: bookmarks::State::default(),
             sftp_folders: None,
             saved_sftp_searches: None,
             saved_manuals: None,
@@ -3302,7 +3135,11 @@ impl TerminalApp {
 
     pub(super) fn close_picker(&mut self, ctx: &ComponentContext<Self>) {
         // Once Enter commits a reveal, its acknowledgement owns the next focus change.
-        if self.picker.as_ref().is_some_and(|p| !p.text.revealing) {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| !p.text.revealing && !p.bookmarks.revealing)
+        {
             // Searching and moving the highlight never changed the active tab or pane.
             self.activate(ctx);
         }
