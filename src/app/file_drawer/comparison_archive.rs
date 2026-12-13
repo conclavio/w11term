@@ -7,7 +7,7 @@ pub enum Action {
     Open,
     Loaded(Arc<()>, Result<Option<Arc<Review>>, String>),
     Inspect(Arc<()>, comparison_view::Action),
-    Export(Arc<()>),
+    Export(Arc<()>, comparison_export::Format),
     Exported(Arc<()>, Result<Option<PathBuf>, String>),
     Close(Arc<()>),
 }
@@ -86,22 +86,37 @@ impl Review {
     fn view(&self, panel: &Panel, context: &ViewContext<TerminalApp>) -> View {
         let ticket = panel.ticket.clone();
         let view_ticket = ticket.clone();
+        let export = |label: &'static str, format| {
+            let ticket = ticket.clone();
+            Button::new()
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .is_enabled(!panel.saving)
+                .on_click(context.callback(move |_| {
+                    Message::SavedFileComparison(Action::Export(ticket.clone(), format))
+                }))
+                .content(label)
+        };
         StackPanel::new().spacing(6.0).children((
             self.contents(
-                "The saved file snapshots are identical.",
+                "The captured files are identical.",
                 &panel.state,
                 move |action| {
                     Message::SavedFileComparison(Action::Inspect(view_ticket.clone(), action))
                 },
                 context,
             ),
-            Button::new()
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .is_enabled(!panel.saving)
-                .on_click(context.callback(move |_| {
-                    Message::SavedFileComparison(Action::Export(ticket.clone()))
-                }))
-                .content("Save full differences…"),
+            export(
+                "Save full differences…",
+                comparison_export::Format::TextReport,
+            ),
+            if matches!(panel.source, SourceKind::HostGroup) {
+                export(
+                    "Save reopenable comparison…",
+                    comparison_export::Format::Archive,
+                )
+            } else {
+                View::empty()
+            },
             panel.status.as_ref().map_or_else(View::empty, |status| {
                 TextBlock::new()
                     .text(status)
@@ -112,7 +127,13 @@ impl Review {
     }
 }
 
+enum SourceKind {
+    Archive,
+    HostGroup,
+}
+
 pub(in crate::app) struct Panel {
+    source: SourceKind,
     ticket: Arc<()>,
     review: Option<Result<Arc<Review>, String>>,
     state: comparison_view::State,
@@ -133,14 +154,17 @@ impl Panel {
         let body = match self.review.as_ref()? {
             Ok(review) => review.view(self, context),
             Err(error) => TextBlock::new()
-                .text(format!("Could not open the saved file comparison. {error}"))
+                .text(format!("Could not open the file comparison. {error}"))
                 .text_wrapping(TextWrapping::Wrap)
                 .into(),
         };
         let ticket = self.ticket.clone();
         Some(
             ContentDialog::new()
-                .title("Saved file comparison")
+                .title(match self.source {
+                    SourceKind::Archive => "Saved file comparison",
+                    SourceKind::HostGroup => "SSH file comparison",
+                })
                 .close_button_text("Close comparison")
                 .is_open(true)
                 .on_closed(
@@ -188,41 +212,70 @@ impl TerminalApp {
         }
     }
 
+    pub(in crate::app) fn inspect_group_snapshots(
+        &mut self,
+        [(left, before), (right, after)]: [(String, Arc<str>); 2],
+        context: &ComponentContext<Self>,
+    ) {
+        self.start_file_comparison(
+            SourceKind::HostGroup,
+            move || {
+                let archive =
+                    ComparisonArchive::new((left, before.to_string()), (right, after.to_string()))?;
+                Ok(Some(Review::new(archive)))
+            },
+            context,
+        );
+    }
+
+    fn start_file_comparison(
+        &mut self,
+        source: SourceKind,
+        load: impl FnOnce() -> Result<Option<Arc<Review>>> + Send + 'static,
+        context: &ComponentContext<Self>,
+    ) {
+        if !self.can_open_window_dialog() {
+            return;
+        }
+        let ticket = Arc::new(());
+        self.saved_file_comparison = Some(Panel {
+            source,
+            ticket: ticket.clone(),
+            review: None,
+            state: comparison_view::State::default(),
+            saving: false,
+            status: None,
+        });
+        self.keyboard.set_modal(true);
+        let ready =
+            move |result| Message::SavedFileComparison(Action::Loaded(ticket.clone(), result));
+        let rejected = ready(Err("The comparison reader is unavailable.".into()));
+        context.spawn_background_with_rejection(
+            move |_| ready(load().map_err(|error| format!("{error:#}"))),
+            rejected,
+        );
+    }
+
     pub(in crate::app) fn saved_file_comparison_action(
         &mut self,
         action: Action,
         context: &ComponentContext<Self>,
     ) {
         match action {
-            Action::Open if self.can_open_window_dialog() => {
-                let ticket = Arc::new(());
-                self.saved_file_comparison = Some(Panel {
-                    ticket: ticket.clone(),
-                    review: None,
-                    state: comparison_view::State::default(),
-                    saving: false,
-                    status: None,
-                });
-                self.keyboard.set_modal(true);
+            Action::Open => {
                 let owner = crate::input::window().map(|window| window.0 as usize);
-                let ready = move |result| {
-                    Message::SavedFileComparison(Action::Loaded(ticket.clone(), result))
-                };
-                let rejected = ready(Err("The comparison reader is unavailable.".into()));
-                context.spawn_background_with_rejection(
-                    move |_| {
-                        let result = (|| {
-                            let owner = owner.context("The window is unavailable")?;
-                            file_picker::pick(
-                                owner,
-                                file_picker::Purpose::FileComparisonArchive { save: false },
-                            )?
-                            .map(|file| Review::open(&file.path))
-                            .transpose()
-                        })();
-                        ready(result.map_err(|error: anyhow::Error| format!("{error:#}")))
+                self.start_file_comparison(
+                    SourceKind::Archive,
+                    move || {
+                        let owner = owner.context("The window is unavailable")?;
+                        file_picker::pick(
+                            owner,
+                            file_picker::Purpose::FileComparisonArchive { save: false },
+                        )?
+                        .map(|file| Review::open(&file.path))
+                        .transpose()
                     },
-                    rejected,
+                    context,
                 );
             }
             Action::Loaded(ticket, result) => {
@@ -245,7 +298,7 @@ impl TerminalApp {
                     review.inspect(&mut panel.state, action);
                 }
             }
-            Action::Export(ticket) => {
+            Action::Export(ticket, format) => {
                 let Some(panel) = self
                     .saved_file_comparison
                     .as_mut()
@@ -268,13 +321,12 @@ impl TerminalApp {
                         let result = owner
                             .context("The window is unavailable")
                             .and_then(|owner| {
-                                comparison_export::save(owner, |output| {
-                                    comparison_export::write_preview_report(
-                                        output,
-                                        review.archive.before(),
-                                        review.archive.after(),
-                                    )
-                                })
+                                comparison_export::save_snapshots(
+                                    owner,
+                                    format,
+                                    review.archive.before(),
+                                    review.archive.after(),
+                                )
                             });
                         ready(result.map_err(|error| format!("{error:#}")))
                     },

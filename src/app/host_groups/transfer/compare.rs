@@ -25,6 +25,8 @@ fn valid_path(path: &str) -> bool {
 pub enum Action {
     Path(String),
     Read(String),
+    Select { side: usize, row: usize },
+    Inspect([usize; 2]),
     Back,
     Cancel,
     Finished(Result<Report, String>),
@@ -53,6 +55,7 @@ impl Drop for InFlight {
 pub struct Report {
     versions: Vec<Arc<str>>,
     rows: Vec<Result<usize, String>>,
+    pair: Option<[usize; 2]>,
 }
 
 impl Report {
@@ -60,7 +63,7 @@ impl Report {
         // Use the reviewed order, even when the last host answers first.
         let mut indices = BTreeMap::new();
         let mut versions = Vec::new();
-        let rows = reads
+        let rows: Vec<_> = reads
             .into_iter()
             .map(|read| {
                 read.map(|text| {
@@ -71,7 +74,85 @@ impl Report {
                 })
             })
             .collect();
-        Self { versions, rows }
+        let pair = rows.iter().position(Result::is_ok).and_then(|first| {
+            rows.iter()
+                .position(|row| row.is_ok() && *row != rows[first])
+                .map(|other| [first, other])
+        });
+        Self {
+            versions,
+            rows,
+            pair,
+        }
+    }
+
+    fn select(&mut self, side: usize, row: usize) {
+        if side >= 2 || !self.rows.get(row).is_some_and(Result::is_ok) {
+            return;
+        }
+        if let Some(pair) = &mut self.pair {
+            if row == pair[1 - side] {
+                pair.swap(0, 1);
+            } else {
+                pair[side] = row;
+            }
+        }
+    }
+
+    fn selectors(
+        &self,
+        hosts: &[Offer],
+        send: impl Fn(Action) -> Message + Copy + 'static,
+        ctx: &ViewContext<TerminalApp>,
+    ) -> View {
+        let Some(pair) = self.pair else {
+            return View::empty();
+        };
+        let selector = |side: usize, label: &'static str| {
+            let choices = self
+                .rows
+                .iter()
+                .enumerate()
+                .filter_map(|(row, version)| {
+                    Some((
+                        row,
+                        format!("V{} · {}", version.as_ref().ok()? + 1, hosts[row].name),
+                    ))
+                })
+                .collect::<Vec<_>>();
+            let selected = choices.iter().position(|(row, _)| *row == pair[side]);
+            StackPanel::new()
+                .grid_column(side as i32)
+                .spacing(4.0)
+                .children((
+                    TextBlock::new().text(label),
+                    ComboBox::new()
+                        .min_width(0.0)
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .automation_name(label)
+                        .items_source(choices.iter().map(|(_, label)| label.as_str()))
+                        .selected_index(selected)
+                        .on_selection_changed(ctx.callback(move |index: Option<usize>| {
+                            index
+                                .and_then(|index| choices.get(index))
+                                .map_or(Message::ControlIdle, |&(row, _)| {
+                                    send(Action::Select { side, row })
+                                })
+                        })),
+                ))
+        };
+        Grid::new()
+            .column_spacing(8.0)
+            .columns([GridLength::STAR, GridLength::STAR, GridLength::Auto])
+            .children((
+                selector(0, "Reference host"),
+                selector(1, "Compare with"),
+                Button::new()
+                    .grid_column(2)
+                    .vertical_alignment(VerticalAlignment::Bottom)
+                    .on_click(ctx.callback(move |_| send(Action::Inspect(pair))))
+                    .content("View differences"),
+            ))
     }
 
     fn summary(&self) -> String {
@@ -129,6 +210,10 @@ impl PageState {
         } else {
             context_label(approval_text(&path))
         };
+        let selectors = match &self.phase {
+            Phase::Finished(Ok(report)) => report.selectors(&self.hosts, send, ctx),
+            _ => View::empty(),
+        };
         let rows = self.hosts.iter().enumerate().map(|(index, host)| {
             let name = &host.name;
             let label = match &self.phase {
@@ -156,6 +241,7 @@ impl PageState {
                         .text("Compare file across SSH hosts"),
                     editor,
                     context_label(description),
+                    selectors,
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
                         .spacing(8.0)
@@ -237,6 +323,31 @@ impl TerminalApp {
             }
             Action::Finished(result) if matches!(view.phase, Phase::Reading { .. }) => {
                 view.phase = Phase::Finished(result);
+            }
+            Action::Select { side, row } => {
+                if let Phase::Finished(Ok(report)) = &mut view.phase {
+                    report.select(side, row);
+                }
+            }
+            Action::Inspect(pair) => {
+                if let Phase::Finished(Ok(report)) = &view.phase
+                    && report.pair == Some(pair)
+                {
+                    let snapshots = pair.map(|row| {
+                        let name = &view.hosts[row].name;
+                        let version = *report.rows[row]
+                            .as_ref()
+                            .expect("only readable hosts are selectable");
+                        let label = format!(
+                            "Version {} · {} · {}",
+                            version + 1,
+                            approval_text(name),
+                            approval_text(&view.path)
+                        );
+                        (label, Arc::clone(&report.versions[version]))
+                    });
+                    self.inspect_group_snapshots(snapshots, ctx);
+                }
             }
             Action::Read(path)
                 if !matches!(view.phase, Phase::Reading { .. })
@@ -378,6 +489,27 @@ mod tests {
         );
         assert_eq!(result.rows, [0, 1, 0, 2, 3, 4, 1].map(Ok));
         assert_eq!(result.summary(), "5 versions across 7 files");
+    }
+
+    #[test]
+    fn comparison_defaults_to_distinct_files_and_can_reverse_direction() {
+        let mut result = Report::from_reads(vec![
+            Err("missing".into()),
+            Ok("a".into()),
+            Ok("a".into()),
+            Ok("b".into()),
+        ]);
+        assert_eq!(result.pair, Some([1, 3]));
+        result.select(0, 3);
+        assert_eq!(result.pair, Some([3, 1]));
+        result.select(1, 2);
+        result.select(0, 0);
+        result.select(1, 4);
+        assert_eq!(result.pair, Some([3, 2]));
+        assert_eq!(
+            Report::from_reads(vec![Ok("x".into()), Ok("x".into())]).pair,
+            None
+        );
     }
 
     #[test]

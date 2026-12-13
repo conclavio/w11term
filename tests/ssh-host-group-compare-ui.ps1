@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $profiles = Join-Path $State 'profiles.json'
@@ -26,6 +27,25 @@ function Set-Field([string]$Name, [string]$Text) {
                 [System.Windows.Automation.ValuePattern]::Pattern, [ref]$provider)) { $provider }
     }
     $value.SetValue($Text)
+}
+
+function Text-In([string]$Name, [string]$Text) {
+    $item = Find-Element $Name
+    if ($item) {
+        $item.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains($Text)
+    }
+}
+function Save-Comparison([string]$Title, [string]$Path) {
+    $dialog = Wait-OwnedDialog $Title
+    Enter-OpenDialogPath $dialog $Path
+    $null = Wait-Until 'confirm the comparison export' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until "comparison saved to $Path" {
+        $prefix = 'Saved comparison to '
+        foreach ($label in Get-NativeTextLabels) {
+            if ($label.StartsWith($prefix, [StringComparison]::Ordinal) -and
+                [FixtureDialog]::SameFile($Path, $label.Substring($prefix.Length))) { return $true }
+        }
+    }
 }
 
 function Remote-Path([string]$HostName) {
@@ -79,6 +99,33 @@ try {
     }
     [IO.File]::Copy((Remote-Path 'Audit East'), (Remote-Path 'Audit West'), $true)
     [IO.File]::Copy((Remote-Path 'Audit East'), (Remote-Path 'Audit Missing'))
+    Click 'View differences'
+    $null = Wait-Until 'inspect the captured text after the file changes' {
+        (Find-Element "Version 1$dot$($targets['Audit East'])$($dot)/server.conf") -and
+        (Find-Element "Version 2$dot$($targets['Audit West'])$($dot)/server.conf") -and
+        (Text-In 'Text differences' 'mode=stable') -and (Text-In 'Text differences' 'mode=debug')
+    }
+    Set-Field 'Filter changed lines' 'debug'
+    $null = Wait-Until 'narrow the captured diff' { Find-Element '1 of 2 changed lines match' }
+    Click 'Close comparison'
+    $null = Wait-Until 'resume the group comparison' { !(Find-Element 'Close comparison' $button) }
+    Select-NativeComboItem 'Reference host' "V2$dot$($targets['Audit West'])" -Close
+    Select-NativeComboItem 'Compare with' "V1$dot$($targets['Audit North'])" -Close
+    Click 'View differences'
+    $null = Wait-Until 'different pair using captured versions' {
+        (Find-Element "Version 1$dot$($targets['Audit North'])$($dot)/server.conf") -and
+        (Text-In 'Text differences' 'mode=debug')
+    }
+    $archive = Join-Path $State 'group.w11diff'
+    Click "Save reopenable comparison$ellipsis"
+    Save-Comparison 'Save reopenable file comparison' $archive
+    $captured = [IO.File]::ReadAllText($archive) | ConvertFrom-Json
+    if ($captured.before.text -cne "mode=debug`n" -or $captured.before.label -notlike '*Audit West*' -or
+        $captured.after.text -cne "mode=stable`n" -or $captured.after.label -notlike '*Audit North*') {
+        throw 'The exported snapshots did not preserve the selected captures'
+    }
+    Click 'Close comparison'
+    $null = Wait-Until 'return to the report' { !(Find-Element 'Close comparison' $button) }
     Click 'Compare again'
     $null = Wait-Until 'fresh read stays on reviewed connections' {
         Find-Element "4 readable files match$($dot)1 unavailable"
