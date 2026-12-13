@@ -78,6 +78,21 @@ function Preview-SecondSshMatch {
     }
     Wait-Focus $local
 }
+function Open-MatchList {
+    Invoke-Button (Wait-Until 'list matches in the highlighted pane' {
+        $button = Find-Element 'List matches in this pane' $buttonType -Visible
+        if ($button -and $button.Current.IsEnabled) { $button }
+    })
+    $null = Wait-Until 'back button for the expanded result' { Find-Element 'Back to matching panes' $buttonType -Visible }
+    $null = Find-Edit 'Find in all panes'
+}
+function Wait-SshMatches([int]$First, [int]$Total) {
+    Wait-Until "page starting at occurrence $First in the background SSH pane" {
+        $rows = @(Get-PickerRows '^Pane [0-9]+ ')
+        if ($rows.Count -and $rows[0] -like "Pane $remote *$First of $Total matches*" -and
+            !(($rows | Where-Object { $_ -notlike "Pane $remote *" }))) { $rows.Count }
+    }
+}
 function Copy-PreviewMatch([string]$Expected, [string]$Pattern) {
     Invoke-Button (Wait-Until 'the complete occurrence is copyable' {
         $button = Find-Element 'Copy pane search match' $buttonType -Visible
@@ -145,12 +160,36 @@ try {
     }
     $all.GetCurrentPattern($valuePattern).SetValue('no-such-global-result')
     $null = Wait-Until 'empty search result' { Find-Element 'No matching panes' }
+    $all.GetCurrentPattern($valuePattern).SetValue('SSH history row')
+    $null = Wait-Until 'many offscreen SSH matches in a single pane' {
+        $rows = @(Get-PickerRows '^Pane [0-9]+ ')
+        $rows.Count -eq 1 -and $rows[0] -like "Pane $remote *1 of 277 matches*"
+    }
+    Open-MatchList
+    $pageSize = Wait-SshMatches 1 277
+    Press-Key 0x22 # Page Down
+    $null = Wait-SshMatches ($pageSize + 1) 277
+    Press-Key 0x21 # Page Up
+    $null = Wait-SshMatches 1 277
+    Wait-Focus $local
+    Press-Key 27
+    $null = Wait-Until 'Escape returns to pane results' { Find-Element '1 matching pane' }
+    $all = Find-Edit 'Find in all panes'
+    $all.GetCurrentPattern($valuePattern).SetValue('no-such-global-result')
+    $null = Wait-Until 'empty search result after paging' { Find-Element 'No matching panes' }
     Post-Key 0x102 ([uint32][char]'z')
     Press-Key 13
     $all = Find-Edit 'Find in all panes'
     $all.GetCurrentPattern($valuePattern).SetValue($query)
     $null = Wait-Results
     Preview-SecondSshMatch
+    Copy-PreviewMatch 'FLEET.TARGET' $query
+    Open-MatchList
+    $null = Wait-SshMatches 1 2
+    Press-Key 38
+    Copy-PreviewMatch 'Fleet.Target' $query
+    Press-Key 27
+    $null = Wait-Until 'the original preview survives Back' { Find-Element '2 matching panes' }
     Copy-PreviewMatch 'FLEET.TARGET' $query
     Press-Key 0x72 # wrap to the first occurrence
     $null = Wait-Results
@@ -230,7 +269,9 @@ try {
     $regex = 'Fleet[.]Target (north|south|east)'
     $all.GetCurrentPattern($valuePattern).SetValue($regex)
     $null = Wait-Results
-    Preview-SecondSshMatch
+    Open-MatchList
+    $null = Wait-SshMatches 1 2
+    Press-Key 40
     Copy-PreviewMatch 'FLEET.TARGET south' $regex
     Press-Key 13
     Wait-Focus $remote

@@ -356,6 +356,7 @@ pub enum Shortcut {
     PickerCopyAlert,
     PickerToggleAlertRead,
     PickerTextStep { previous: bool },
+    PickerTextList,
     PickerSaveHistory,
     PickerToggleFuzzy,
     PaletteToggleAvailable,
@@ -2051,6 +2052,9 @@ impl State {
                     (PickerStage::PaneSearch, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerComparePane
                     }
+                    (PickerStage::TextSearch, 0x0d) if modifiers() == KeyModifiers::CTRL => {
+                        Shortcut::PickerTextList
+                    }
                     (
                         PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
@@ -3540,6 +3544,11 @@ mod tests {
             VK_SHIFT.0,
             Shortcut::PickerAccept,
         );
+    }
+
+    #[test]
+    fn text_picker_ctrl_enter_lists_matches_once_and_enter_still_reveals() {
+        assert_picker_ctrl_enter(PickerStage::TextSearch, Shortcut::PickerTextList);
     }
 
     #[test]

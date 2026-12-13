@@ -8381,6 +8381,7 @@ impl Component for TerminalApp {
                     self.accept_picker(pane_picker::CommandAction::ToggleAlertRead, context)
                 }
                 Shortcut::PickerTextStep { previous } => self.step_text_search(previous, context),
+                Shortcut::PickerTextList => self.toggle_match_list(None, context),
                 Shortcut::PickerSaveHistory => self.save_window_history(context),
                 Shortcut::PickerToggleFuzzy => self.toggle_picker_fuzzy(context),
                 Shortcut::PaletteToggleAvailable => {
@@ -8395,6 +8396,9 @@ impl Component for TerminalApp {
                     self.confirm_selected_running_interrupt(context)
                 }
                 Shortcut::PickerMove(amount) | Shortcut::PickerPage(amount) => {
+                    if self.move_match_list(shortcut, context) {
+                        return;
+                    }
                     let delta = match shortcut {
                         Shortcut::PickerPage(_) => self
                             .picker

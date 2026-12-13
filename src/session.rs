@@ -250,6 +250,12 @@ pub enum Command {
         index: usize,
         reply: tokio::sync::oneshot::Sender<Option<(String, crate::search::PaneSearchAnchor)>>,
     },
+    SearchPreviewPage {
+        anchor: crate::search::PaneSearchAnchor,
+        offset: usize,
+        limit: usize,
+        reply: tokio::sync::oneshot::Sender<Option<Vec<(String, crate::search::PaneSearchAnchor)>>>,
+    },
     SearchReveal {
         query: String,
         anchor: crate::search::PaneSearchAnchor,
@@ -2032,6 +2038,11 @@ async fn run(
                     Some(Command::SearchPreviewAt { anchor, index, reply }) => {
                         let hit = anchor.preview_at(&terminal, &search_origin, index, || reply.is_closed());
                         let _ = reply.send(hit);
+                        Ok(())
+                    }
+                    Some(Command::SearchPreviewPage { anchor, offset, limit, reply }) => {
+                        let hits = anchor.preview_page(&terminal, &search_origin, offset, limit, || reply.is_closed());
+                        let _ = reply.send(hits);
                         Ok(())
                     }
                     Some(Command::SearchReveal { query, anchor, reply }) => {

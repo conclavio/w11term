@@ -136,21 +136,53 @@ impl PaneSearchAnchor {
         index: usize,
         cancelled: impl Fn() -> bool,
     ) -> Option<(String, Self)> {
-        if index >= LIMIT || index == self.index || cancelled() || !self.current(terminal, origin) {
+        if index == self.index {
+            return None;
+        }
+        self.preview_page(terminal, origin, index, 1, cancelled)?
+            .pop()
+    }
+
+    pub(crate) fn preview_page(
+        self,
+        terminal: &Terminal,
+        origin: &Arc<()>,
+        offset: usize,
+        limit: usize,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Vec<(String, Self)>> {
+        let page = super::match_page(offset, limit).ok()?;
+        if cancelled() || !self.current(terminal, origin) {
             return None;
         }
         // If earlier history rolled off, the same ordinal may now mean a
         // different line. Verify the starting hit as well as the requested hit.
         let mut hits = PreviewHits {
-            wanted: index,
+            wanted: offset,
+            extra_range: offset + 1..page.end,
             verify: Some((self.index, self.matched)),
             ..Default::default()
         };
         hits.collect(terminal, &self.query, &cancelled);
-        if cancelled() || hits.verify.is_some() {
+        if cancelled() || hits.verify.is_some() || hits.total < page.end {
             return None;
         }
-        hits.excerpt(terminal, origin, self.query)
+        let extra = std::mem::take(&mut hits.extra);
+        let mut entries = Vec::with_capacity(page.len());
+        entries.push(hits.excerpt(terminal, origin, self.query.clone())?);
+        for (index, hit) in extra {
+            if cancelled() {
+                return None;
+            }
+            entries.push(PreviewHits::render(
+                terminal,
+                origin,
+                self.query.clone(),
+                index,
+                hit,
+            )?);
+        }
+        (entries.len() == page.len()).then_some(entries)
     }
 
     pub(crate) fn prepare_reveal(
@@ -270,7 +302,7 @@ impl PreviewHits {
         let stop_after = self
             .verify
             .as_ref()
-            .map(|(index, _)| self.wanted.max(*index) + 1);
+            .map(|(index, _)| (self.wanted.max(*index) + 1).max(self.extra_range.end));
         if let Some(pattern) = &query.pattern {
             scan_regex(terminal, pattern, &cancelled, |cells| {
                 self.add(cells.iter(), stop_after)
@@ -298,19 +330,26 @@ impl PreviewHits {
         if self.total == LIMIT {
             return false;
         }
-        if self.total == self.wanted {
-            self.matched = Match::from_cells(cells);
-        } else if self.extra_range.contains(&self.total) {
-            if let Some(hit) = Match::from_cells(cells) {
+        let verify = self
+            .verify
+            .as_ref()
+            .is_some_and(|(index, _)| *index == self.total);
+        if verify || self.total == self.wanted || self.extra_range.contains(&self.total) {
+            let hit = Match::from_cells(cells);
+            // The anchor itself may be anywhere inside the requested page.
+            if verify {
+                if self.verify.as_ref().map(|(_, expected)| expected) != hit.as_ref() {
+                    return false;
+                }
+                self.verify = None;
+            }
+            if self.total == self.wanted {
+                self.matched = hit;
+            } else if self.extra_range.contains(&self.total)
+                && let Some(hit) = hit
+            {
                 self.extra.push((self.total, hit));
             }
-        } else if let Some((index, expected)) = &self.verify
-            && *index == self.total
-        {
-            if Match::from_cells(cells).as_ref() != Some(expected) {
-                return false;
-            }
-            self.verify = None;
         }
         self.total += 1;
         Some(self.total) != stop_after
@@ -465,6 +504,33 @@ mod tests {
         let mut term = screen(30, 6, "earlier hit\r\ncurrent hit\r\nlater hit");
         let (_, first) = scan(&term, &id, "hit").first.unwrap();
         let (_, middle) = first.clone().preview_at(&term, &id, 1, || false).unwrap();
+        for anchor in [first.clone(), middle.clone()] {
+            let page = anchor
+                .clone()
+                .preview_page(&term, &id, 0, 3, || false)
+                .unwrap();
+            assert_eq!(
+                page.iter().map(|(_, hit)| hit.index()).collect::<Vec<_>>(),
+                [0, 1, 2]
+            );
+            assert!(
+                anchor
+                    .clone()
+                    .preview_page(&term, &id, 1, 3, || false)
+                    .is_none()
+            );
+            assert!(
+                anchor
+                    .clone()
+                    .preview_page(&term, &id, 0, 2, || true)
+                    .is_none()
+            );
+            assert!(
+                anchor
+                    .preview_page(&term, &Arc::new(()), 0, 2, || false)
+                    .is_none()
+            );
+        }
         assert!(first.clone().preview_at(&term, &id, 3, || false).is_none());
         assert!(first.clone().preview_at(&term, &id, 1, || true).is_none());
         assert!(
@@ -476,6 +542,12 @@ mod tests {
         term.advance_bytes("\x1b[1;1H\x1b[2K");
         // The second row itself is untouched, but no longer the second hit.
         assert!(middle.current(&term, &id));
+        assert!(
+            middle
+                .clone()
+                .preview_page(&term, &id, 0, 2, || false)
+                .is_none()
+        );
         assert!(middle.preview_at(&term, &id, 0, || false).is_none());
         assert!(first.preview_at(&term, &id, 1, || false).is_none());
     }

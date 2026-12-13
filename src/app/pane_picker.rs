@@ -3032,7 +3032,7 @@ impl TerminalApp {
         if let Some(picker) = &self.picker
             && picker.mode == Mode::Text
         {
-            if let Some(action) = picker.text_choice(picker.selected) {
+            if let Some(action) = picker.text_choice() {
                 self.pane_text_action(action, ctx);
             }
             return;
@@ -3283,7 +3283,8 @@ impl TerminalApp {
         }
         if self.cancel_running_interrupt_review() {
             self.focus_picker_input(0, ctx);
-        } else if !self.return_from_pane_search(ctx)
+        } else if !self.return_from_match_list(ctx)
+            && !self.return_from_pane_search(ctx)
             && !self.return_from_tab_search(ctx)
             && !self.return_from_recent_profiles(ctx)
         {
