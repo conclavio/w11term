@@ -33,6 +33,7 @@ use windows::Win32::{
 };
 mod command_history;
 mod find;
+mod find_command_output;
 pub use find::FindResults;
 mod group_files;
 mod local_forwards;
@@ -52,6 +53,7 @@ pub use crate::ssh::triage::cpu_profile::{
 pub use crate::ssh::triage::packet_capture::PacketCaptureOptions;
 pub use crate::ssh::triage::syscall_capture::{SyscallFilter, SyscallOptions};
 pub use command_history::{CommandOutputFile, CommandStatus};
+pub use find_command_output::FindCommandOutput;
 pub use group_files::GroupFileCapture;
 pub use local_forwards::{LocalForwardOperation, LocalForwardReply, LocalForwardTarget};
 pub use registry::{
@@ -1142,6 +1144,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "CommandStatus::is_all")]
         status: CommandStatus,
     },
+    FindCommandOutput(FindCommandOutput),
     GetCommand {
         pane: u64,
         id: u64,
@@ -3588,6 +3591,7 @@ impl Registry {
                     .await
             }
             Request::ListCommands { pane, status } => self.list_commands(pane, status).await,
+            Request::FindCommandOutput(query) => self.find_command_output(query).await,
             Request::GetRunningOutput { pane, start_token } => {
                 let (reply, response) = oneshot::channel();
                 self.pane(pane)?

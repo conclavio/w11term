@@ -164,6 +164,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "get-tab-layout"
             | "resize-split"
             | "list-commands"
+            | "find-command-output"
             | "get-command"
             | "get-running-output"
             | "wait-running-output"

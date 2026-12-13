@@ -783,6 +783,36 @@ Use `--status failed` for nonzero exit codes, `--status succeeded` for zero, or
 `--status unknown` when the shell omitted the exit code. The default is `all`.
 Filtered listings keep the original IDs, generation, latest ID, and newest-first order.
 
+Use `find-command-output` to search the retained output of completed commands,
+including captures whose original text has since left scrollback. To find the
+first ten lines containing an error or timeout from failed commands, run
+
+```powershell
+$report = & $ctl --pid 12345 find-command-output --pane 42 --status failed --regex --limit 10 'error|timed out' | ConvertFrom-Json
+if (!$report.ok) { throw $report.error }
+$report.result.matches | Format-Table id, exit_code, line, text
+```
+
+The default search is case-insensitive literal text. Add `--match-case` for
+case sensitivity or `--regex` for a regular expression. A pattern can contain
+up to 4,096 UTF-8 bytes. Place `--` before a pattern that begins with dashes.
+Matching runs separately on each logical output line. A line appears once
+even if several words match. The reply orders commands newest first and
+lines within each command from the start, with one-based line numbers.
+Blank lines count. Command names and directories are excluded from the search.
+
+The reply includes `pane`, `connection_generation`, `latest_id`, the counts
+`searched_commands`, `matched_commands` and `total` matching lines, plus
+`unavailable_ids` for commands whose output could not be captured. The same
+`--status` filters apply. Pass `--connection-generation N` to reject a changed
+login. Add `--id ID` with that generation to search just one retained command.
+
+`--limit` accepts 1–64 matching lines and defaults to 32. Each page contains
+up to 256 KiB of line text. If one line alone exceeds that limit, use
+`get-command --output-file` for the indicated ID. To continue, pass
+`next_offset` as `--offset` until it is null. Each page reads a fresh snapshot.
+Keep the same generation and restart at offset zero if `latest_id` changes.
+
 To get the latest command’s output, pass its ID and the generation from the same
 listing. A generation of zero is valid.
 
@@ -863,6 +893,7 @@ Direct pipe clients use these JSON requests.
 ```json
 {"verb":"list-commands","pane":2}
 {"verb":"list-commands","pane":2,"status":"failed"}
+{"verb":"find-command-output","pane":2,"status":"failed","pattern":"timeout","limit":10}
 {"verb":"get-command","pane":2,"id":5,"connection_generation":1}
 {"verb":"wait-command","pane":2,"after_id":5,"connection_generation":1,"timeout_seconds":60}
 {"verb":"wait-command","pane":2,"after_id":5,"connection_generation":1,"command":"make test"}

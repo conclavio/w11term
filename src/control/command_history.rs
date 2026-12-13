@@ -211,7 +211,7 @@ impl Registry {
     }
 }
 
-fn check_generation(frame: &Snapshot, pane: u64, expected: u64) -> Result<()> {
+pub(super) fn check_generation(frame: &Snapshot, pane: u64, expected: u64) -> Result<()> {
     ensure!(
         frame.connection_generation == expected,
         "pane {pane} connection generation changed (requested {expected}, current {})",
@@ -328,6 +328,76 @@ mod tests {
                 Arc::new(|_, _, _| unreachable!()),
             )
             .await
+    }
+
+    #[tokio::test]
+    async fn output_search_pages_logical_lines_and_does_not_move_the_pane() {
+        let (registry, _session) = pane(concat!(
+            "\x1b]133;C\x07WARN.x WARN.X\n\n  warn.X older\x1b]133;D;7\x07\n",
+            "\x1b]633;C\x07WARNax\n雪 warn.x in the middle of a wrapped line\x1b]633;D;0\x07\n",
+            "\x1b]133;C\x07\x1b[8mwarn.x\x1b[28m ok\x1b]133;D;0\x07\n",
+            "\x1b]133;D;8\x07",
+        ));
+        let target = registry.pane(23).unwrap();
+        let before = Registry::capture(&target).await.unwrap().0;
+        let mut query =
+            json!({"verb":"find-command-output","pane":23,"pattern":"warn.x","limit":2});
+        let first = execute(&registry, query.clone()).await.unwrap();
+        assert_eq!(first["searched_commands"], 3);
+        assert_eq!(first["matched_commands"], 2);
+        assert_eq!(first["unavailable_ids"], json!([4]));
+        assert_eq!(first["total"], 3);
+        assert_eq!(
+            first["matches"],
+            json!([
+                {"id":2,"line":2,"exit_code":0,"text":"雪 warn.x in the middle of a wrapped line"},
+                {"id":1,"line":1,"exit_code":7,"text":"WARN.x WARN.X"},
+            ])
+        );
+        assert_eq!(first["next_offset"], 2);
+        query["offset"] = first["next_offset"].clone();
+        let last = execute(&registry, query.clone()).await.unwrap();
+        assert_eq!(
+            last["matches"],
+            json!([{"id":1,"line":3,"exit_code":7,"text":"  warn.X older"}])
+        );
+        assert!(last["next_offset"].is_null());
+        query["offset"] = json!(0);
+        query["pattern"] = json!("^WARN.");
+        query["regex"] = json!(true);
+        query["match_case"] = json!(true);
+        query["status"] = json!("failed");
+        let failed = execute(&registry, query.clone()).await.unwrap();
+        assert_eq!(failed["total"], 1);
+        assert_eq!(failed["matches"][0]["id"], 1);
+        query["id"] = json!(1);
+        assert!(execute(&registry, query.clone()).await.is_err());
+        query["connection_generation"] = json!(before.connection_generation);
+        assert_eq!(
+            execute(&registry, query.clone()).await.unwrap()["matches"],
+            failed["matches"]
+        );
+        query["id"] = json!(750);
+        assert!(execute(&registry, query).await.is_err());
+        for fields in [
+            json!({"pattern":""}),
+            json!({"pattern":"a\nb"}),
+            json!({"pattern":"[","regex":true}),
+            json!({"limit":0}),
+            json!({"limit":65}),
+            json!({"connection_generation":before.connection_generation + 1}),
+            json!({"typo":true}),
+        ] {
+            let mut bad = json!({"verb":"find-command-output","pane":23,"pattern":"warn"});
+            bad.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            assert!(execute(&registry, bad).await.is_err(), "{fields}");
+        }
+        let after = Registry::capture(&target).await.unwrap().0;
+        assert_eq!(before.scroll_offset, after.scroll_offset);
+        assert_eq!(before.latest_command_id, after.latest_command_id);
+        assert!(after.search.is_none());
     }
 
     #[tokio::test]
