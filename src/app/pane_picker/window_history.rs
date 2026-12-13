@@ -1,8 +1,8 @@
 use super::*;
-use command_history::OutputHit;
 use command_history::{
     HistoryOrder, ORDER_OPTIONS, OutputCapture, STATUS_OPTIONS, WindowHistoryOptions,
 };
+use command_history::{HistoryTerms, OutputHit};
 use w11term::control::CommandStatus;
 use w11term::events::CommandLink;
 mod export;
@@ -21,7 +21,7 @@ pub(in crate::app) struct WindowHistoryReturn {
 impl WindowHistoryReturn {
     pub(in crate::app) fn output_terms(&self, pane: u64, link: CommandLink) -> Option<&str> {
         (self.selection.0 == (pane, link) && self.selection.1.is_some())
-            .then(|| Here::command_query(&self.query, false).1.trim())
+            .then(|| HistoryTerms::window(&self.query, false).text)
     }
 
     pub(in crate::app) fn remember_hit(&mut self, pane: u64, link: CommandLink, hit: &OutputHit) {
@@ -114,9 +114,15 @@ impl Picker {
         self.commands = rows.into();
     }
 
+    fn history_output_only(&self) -> bool {
+        HistoryTerms::window(&self.query, self.window_history.options.fuzzy).output_only
+    }
+
     pub(super) fn uses_history_worker(&self) -> bool {
         self.mode == Mode::Commands(command_palette::Search::CommandHistory)
-            && (self.window_history.options.fuzzy || self.window_history.options.searches_output())
+            && (self.window_history.options.fuzzy
+                || self.window_history.options.searches_output()
+                || self.history_output_only())
             && !self.query.trim().is_empty()
     }
 
@@ -131,6 +137,7 @@ impl Picker {
     ) -> View {
         let launch = self.launch.clone();
         let options = self.window_history.options;
+        let output_only = self.history_output_only();
         let message = move |edit| Message::WindowHistory(Action::Edit(launch.clone(), edit));
         let order = message.clone();
         let status = message.clone();
@@ -148,14 +155,20 @@ impl Picker {
             .grid_column(i32::from(!narrow))
             .grid_column_span(if narrow { 2 } else { 1 })
             .min_width(0.0)
-            .is_enabled(!options.fuzzy)
+            .is_enabled(!options.fuzzy && !output_only)
             .automation_name("Include retained command output")
-            .is_checked(options.include_output)
+            .is_checked(options.include_output || output_only)
             .on_is_checked_changed(
                 ctx.callback(move |checked| message(Edit::IncludeOutput(checked))),
             )
-            .content("Include command output")
-            .tooltip_with(title_tools::below(if options.fuzzy {
+            .content(if output_only {
+                "Output only"
+            } else {
+                "Include command output"
+            })
+            .tooltip_with(title_tools::below(if output_only {
+                "Remove out: to search command lines again"
+            } else if options.fuzzy {
                 "Switch to literal search to include command output"
             } else {
                 "Include command output · F9"
@@ -380,11 +393,12 @@ impl TerminalApp {
                     && picker.mode == Mode::Commands(command_palette::Search::CommandHistory) =>
             {
                 let previous = picker.window_history.options;
+                let output_only = picker.history_output_only();
                 let options = &mut picker.window_history.options;
                 match edit {
                     Edit::Status(status) => options.status = status,
                     Edit::Order(order) => options.order = order,
-                    Edit::IncludeOutput(include) if !options.fuzzy => {
+                    Edit::IncludeOutput(include) if !options.fuzzy && !output_only => {
                         options.include_output = include;
                     }
                     Edit::IncludeOutput(_) => {}

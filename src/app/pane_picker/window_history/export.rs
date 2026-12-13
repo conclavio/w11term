@@ -13,6 +13,7 @@ struct HistoryExport {
     order: &'static str,
     search_mode: &'static str,
     include_output: bool,
+    output_only: bool,
     expired_results: usize,
     commands: Vec<Capture>,
 }
@@ -59,7 +60,8 @@ impl HistoryExport {
                 HistoryOrder::Slowest => "slowest",
             },
             search_mode: if options.fuzzy { "fuzzy" } else { "literal" },
-            include_output: options.searches_output(),
+            include_output: options.searches_output() || picker.history_output_only(),
+            output_only: picker.history_output_only(),
             expired_results: 0,
             commands: Vec::with_capacity(picker.commands.rows.len()),
         };

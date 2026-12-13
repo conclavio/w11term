@@ -232,6 +232,48 @@ pub(super) const ORDER_OPTIONS: [(HistoryOrder, &str); 2] = [
     (HistoryOrder::Slowest, "Slowest first"),
 ];
 
+/// Literal history searches can restrict matching to the command's output.
+/// Strip the operator only at the start, after any window scope filters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct HistoryTerms<'a> {
+    pub(super) text: &'a str,
+    pub(super) output_only: bool,
+}
+
+impl<'a> HistoryTerms<'a> {
+    fn parse(text: &'a str, fuzzy: bool) -> Self {
+        let prefixed = |s: &str| s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("out:"));
+        if !fuzzy && prefixed(text) {
+            return Self {
+                text: text[4..].trim_start(),
+                output_only: true,
+            };
+        }
+        let text = if !fuzzy && let Some(literal) = text.strip_prefix('\'').filter(|s| prefixed(s))
+        {
+            literal
+        } else {
+            text
+        };
+        Self {
+            text,
+            output_only: false,
+        }
+    }
+
+    pub(super) fn window(query: &'a str, fuzzy: bool) -> Self {
+        Self::parse(
+            pane_picker::Here::command_query(query, fuzzy).1.trim(),
+            fuzzy,
+        )
+    }
+
+    fn accepts_output(self, entry: &CompletedCommand, matched: bool) -> bool {
+        matched
+            || (self.text.is_empty() && entry.output.as_ref().is_ok_and(|text| !text.is_empty()))
+    }
+}
+
 #[derive(Default)]
 struct HistorySearch {
     query: String,
@@ -261,14 +303,22 @@ struct HistoryMatches {
 }
 
 impl HistorySearch {
+    fn terms(&self) -> HistoryTerms<'_> {
+        HistoryTerms::parse(&self.query, self.fuzzy)
+    }
+
     fn update_matcher(&mut self) {
-        self.needle = self.query.to_lowercase();
+        let terms = HistoryTerms::parse(&self.query, self.fuzzy);
+        self.needle = terms.text.to_lowercase();
         self.matcher = if self.fuzzy && !self.query.trim().is_empty() {
             Some(HistoryMatcher::Command(
                 command_palette::query::Query::names_and_details(&self.query),
             ))
-        } else if self.include_output && !self.fuzzy && !self.query.is_empty() {
-            output_matcher(&self.query).map(HistoryMatcher::Output)
+        } else if (self.include_output || terms.output_only)
+            && !self.fuzzy
+            && !terms.text.is_empty()
+        {
+            output_matcher(terms.text).map(HistoryMatcher::Output)
         } else {
             None
         };
@@ -312,9 +362,12 @@ impl HistorySearch {
     }
 
     fn includes(&self, frame: &Snapshot, entry: &CompletedCommand, status: CommandStatus) -> bool {
+        let terms = self.terms();
         status.matches(entry.exit_code)
             && if self.fuzzy {
                 self.matcher.is_none() || self.cached_match(frame, entry.id).is_some()
+            } else if terms.output_only {
+                terms.accepts_output(entry, self.output_match(frame, entry.id).is_some())
             } else {
                 command_text_matches(entry, &self.needle)
                     || self.output_match(frame, entry.id).is_some()
@@ -384,16 +437,18 @@ pub(super) fn window_history_rows(
     filter: &pane_picker::PaneFilter,
     cancelled: impl Fn() -> bool,
 ) -> Vec<command_palette::Row> {
-    let query = query.trim();
+    let terms = HistoryTerms::parse(query.trim(), options.fuzzy);
+    let query = terms.text;
     let needle = query.to_lowercase();
     let fuzzy = (options.fuzzy && !query.is_empty())
         .then(|| command_palette::query::Query::names_and_details(query));
-    let matcher = (options.searches_output() && !query.is_empty())
+    let matcher = ((options.searches_output() || terms.output_only) && !query.is_empty())
         .then(|| output_matcher(query))
         .flatten();
     let mut rows = Vec::new();
     let commands = captures.iter().flat_map(|capture| {
-        let source_matches = fuzzy.is_none()
+        let source_matches = !terms.output_only
+            && fuzzy.is_none()
             && (capture.summary.to_lowercase().contains(&needle)
                 || capture
                     .profile
@@ -424,7 +479,11 @@ pub(super) fn window_history_rows(
             let output = command.output.as_deref().ok()?;
             Some((output, matcher.find(output)?.range()))
         });
-        let fields_match = source_matches
+        if terms.output_only && !terms.accepts_output(command, output_match.is_some()) {
+            continue;
+        }
+        let fields_match = terms.output_only
+            || source_matches
             || fuzzy.as_ref().map_or_else(
                 || {
                     command_text_matches(command, &needle)
@@ -1064,7 +1123,7 @@ impl TerminalApp {
         if matches!(&action, HistoryAction::Status(status) if *status == page.status)
             || matches!(&action, HistoryAction::Order(order) if *order == page.order)
             || matches!(&action, HistoryAction::Fuzzy(enabled) if *enabled == page.search.fuzzy)
-            || matches!(&action, HistoryAction::IncludeOutput(include) if page.search.fuzzy || *include == page.search.include_output)
+            || matches!(&action, HistoryAction::IncludeOutput(include) if page.search.fuzzy || page.search.terms().output_only || *include == page.search.include_output)
             || matches!(&action, HistoryAction::Search(query) if *query == page.search.query)
         {
             return;
@@ -1639,7 +1698,7 @@ impl TerminalApp {
                             116.0,
                             "Pane command history search syntax",
                             [
-                                "Check Fuzzy search to enable operators.",
+                                "out:error searches only output. Check Fuzzy search for command operators.",
                                 "gst matches git status by letters in order.",
                                 "^git matches a prefix. 'status' matches a whole word.",
                                 "!debug excludes a term. git | cargo accepts either term.",
@@ -1651,15 +1710,17 @@ impl TerminalApp {
                     },
                     CheckBox::new()
                         .automation_name("Include command output")
-                        .is_checked(page.search.include_output)
-                        .is_enabled(!page.search.fuzzy)
+                        .is_checked(page.search.include_output || page.search.terms().output_only)
+                        .is_enabled(!page.search.fuzzy && !page.search.terms().output_only)
                         .on_is_checked_changed(
                             ctx.callback(move |checked| {
                                 action(HistoryAction::IncludeOutput(checked))
                             }),
                         )
-                        .content("Include command output")
-                        .tooltip_with(title_tools::below(if page.search.fuzzy {
+                        .content(if page.search.terms().output_only { "Output only" } else { "Include command output" })
+                        .tooltip_with(title_tools::below(if page.search.terms().output_only {
+                            "Remove out: to search command lines again"
+                        } else if page.search.fuzzy {
                             "Turn off Fuzzy search to include command output"
                         } else {
                             "Search retained command output"
@@ -1804,6 +1865,35 @@ mod tests {
     }
 
     #[test]
+    fn output_only_is_a_literal_history_operator_after_scope_filters() {
+        let terms = HistoryTerms::window("ssh:here cwd:here Out: retry failed", false);
+        assert!(terms.output_only);
+        assert_eq!(terms.text, "retry failed");
+        assert_eq!(HistoryTerms::parse("out:a ", false).text, "a ");
+        assert_eq!(
+            HistoryTerms::window("ssh:here 'out:ready", false),
+            HistoryTerms {
+                text: "out:ready",
+                output_only: false
+            }
+        );
+        for (input, fuzzy) in [
+            ("git out:log", false),
+            ("'unrelated", false),
+            ("out:log", true),
+            ("雪a", false),
+        ] {
+            assert_eq!(
+                HistoryTerms::parse(input, fuzzy),
+                HistoryTerms {
+                    text: input,
+                    output_only: false
+                }
+            );
+        }
+    }
+
+    #[test]
     fn output_search_uses_literal_unicode_text_and_keeps_the_status_filter() {
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();
         let terminal = w11term::terminal::create(TerminalSize::default(), tx);
@@ -1857,6 +1947,18 @@ mod tests {
         assert_eq!(&long[hit.clone()], "[Ångström.*]");
         assert!(!output_preview(&long, None).contains(message));
         assert!(output_preview(&long, Some(hit)).contains(message));
+
+        search.include_output = false;
+        search.query = "out:".into();
+        search.update_matcher();
+        assert!(search.includes(&frame, &frame.command_history[0], CommandStatus::All));
+        assert!(!search.includes(&frame, &frame.command_history[2], CommandStatus::All));
+        search.query = "out:run".into();
+        search.update_matcher();
+        assert!(!search.includes(&frame, &frame.command_history[1], CommandStatus::All));
+        search.query = "out:[ångström.*]".into();
+        search.update_matcher();
+        assert!(search.output_match(&frame, 1).is_some());
 
         // A new snapshot may reuse numeric IDs after a connection change.
         let old_history = Arc::downgrade(&frame.command_history);
@@ -2012,6 +2114,12 @@ mod tests {
         };
         let all = CommandStatus::All;
         assert_eq!(results("log | head", false, all), [(1, false)]);
+        assert_eq!(results("out:logs", false, all), [(1, true)]);
+        assert_eq!(results("OUT: pipeline |!", false, all), [(2, true)]);
+        assert!(results("out:git", false, all).is_empty());
+        assert!(results("out:/srv", false, all).is_empty());
+        assert!(results("out:fleet", false, all).is_empty());
+        assert!(results("out:logs", false, CommandStatus::Succeeded).is_empty());
         assert_eq!(results("pipeline |!", false, all), [(2, true)]);
         let matches = rows("pipeline |!", false, all);
         let [row] = matches.as_slice() else {

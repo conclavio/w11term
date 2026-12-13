@@ -218,7 +218,7 @@ impl TerminalApp {
             };
             terms.to_owned()
         } else {
-            page.search.query.clone()
+            page.search.terms().text.to_owned()
         };
         let request = Arc::new(());
         let token = request.clone();

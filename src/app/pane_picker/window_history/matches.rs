@@ -43,8 +43,7 @@ impl TerminalApp {
             self.search_window_history(None, ctx);
             return;
         };
-        let (_, terms) = Here::command_query(&picker.query, false);
-        let query = terms.trim().to_owned();
+        let query = HistoryTerms::window(&picker.query, false).text.to_owned();
         let state = &mut self.picker.as_mut().unwrap().window_history;
         let request = Arc::new(());
         let rejected = Message::WindowHistory(Action::Stepped(request.clone(), target, None));

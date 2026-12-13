@@ -206,6 +206,19 @@ try {
             !(Find-Element 'Copy output' $button).Current.IsEnabled -and !(Find-Element $saveOutput $button).Current.IsEnabled
     }
     $includeOutput = 'Include command output'
+    Search 'out:check-status'
+    $null = Wait-Until 'the command line is excluded in output-only mode' {
+        (Find-Element 'No matching commands') -and !(Find-Element $includeOutput).Current.IsEnabled
+    }
+    Search 'out:progress details'
+    $null = Wait-Until 'the prefix searches capture text with output previously off' {
+        (Find-Element "Selected, $recent" $button) -and (Find-Element 'Next output match' $button)
+    }
+    Click 'Next output match'
+    $null = Wait-Until 'stepping searches the output term alone' {
+        (Get-NativeTextLabels) -like 'Output match 2 of 150 *'
+    }
+    Search $word
     (Wait-CheckBox $includeOutput Off).Toggle()
     $null = Wait-Until 'output-only match in the selected status' {
         (Find-Element "Selected, $recent" $button) -and !(Find-Element $old $button)

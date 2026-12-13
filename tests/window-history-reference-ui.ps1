@@ -51,8 +51,12 @@ try {
             !(Find-Element "${source}${dot}exit 2${dot}git status --short" $button) -and
             !(Find-Element "${source}${dot}exit 0${dot}git diff" $button)
     }
-    (Wait-CheckBox 'Include retained command output' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
-    (Picker-Search).GetCurrentPattern($value).SetValue('ssh:here trace-key')
+    (Picker-Search).GetCurrentPattern($value).SetValue('out:git')
+    $null = Wait-Until 'git occurs only in commands, not in their output' {
+        (Find-Element 'No matching commands in this window') -and
+            !(Find-Element 'Include retained command output').Current.IsEnabled
+    }
+    (Picker-Search).GetCurrentPattern($value).SetValue('ssh:here out:trace-key')
     $null = Wait-Until 'output navigation is available for the selected SSH capture' {
         Find-Element 'Next output match' $button -Visible
     }
@@ -93,12 +97,13 @@ try {
     Click 'Back to search results'
     $field = Wait-PickerEditor 'Search commands across panes' 'restore the selected output occurrence'
     $null = Wait-Until 'return keeps the specific match and scoped search' {
-        $field.GetCurrentPattern($value).Current.Value -ceq 'ssh:here trace-key' -and
+        $field.GetCurrentPattern($value).Current.Value -ceq 'ssh:here out:trace-key' -and
             !(Find-Element $later $button) -and (Find-Element 'Previous output match' $button).Current.IsEnabled
     }
     Click 'Previous output match'
     $null = Wait-Until 'the restored first match wraps back to the second' { Find-Element $later $button }
     (Picker-Search).GetCurrentPattern($value).SetValue("ssh:here $query")
+    (Wait-CheckBox 'Include retained command output' ([System.Windows.Automation.ToggleState]::Off)).Toggle()
     $null = Wait-Until 'the same login includes captures in other folders' {
         (Find-Element $older $button) -and (Find-Element $newer $button) -and (Find-Element $success $button)
     }

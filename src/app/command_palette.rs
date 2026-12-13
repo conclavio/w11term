@@ -2590,7 +2590,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "F6 enables fuzzy search. gst matches git status and 'status' matches a whole word.",
                 "^git matches the start of a command. :2290$ matches the end of an SSH address.",
                 "!debug excludes a term. build | test matches either term.",
-                r"Use \ to escape a space or operator. Switch off Fuzzy search to match retained output.",
+                "With Fuzzy search off, use out:error to search only command output.",
             ],
         ),
         Search::RunningCommands => (
