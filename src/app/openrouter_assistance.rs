@@ -219,6 +219,19 @@ impl TerminalApp {
         self.show_openrouter(Task::CommandOutput, Evidence::FromTab { source, text }, ctx);
     }
 
+    pub(super) fn review_command_comparison(
+        &mut self,
+        source: TabId,
+        text: String,
+        ctx: &ComponentContext<Self>,
+    ) {
+        self.show_openrouter(
+            Task::CommandComparison,
+            Evidence::FromTab { source, text },
+            ctx,
+        );
+    }
+
     pub(super) fn review_syscall_comparison_with_openrouter(
         &mut self,
         source: TabId,
@@ -772,6 +785,7 @@ impl PageState {
                 match self.task.unwrap_or(Task::Draft) {
                     Task::Explain => "Explain terminal output",
                     Task::CommandOutput => "Explain completed command output",
+                    Task::CommandComparison => "Review command output differences",
                     Task::Draft => "Describe the Bash task",
                     Task::Triage => "Review Linux performance evidence",
                     Task::TriageComparison => "Review Linux performance changes",
@@ -824,6 +838,7 @@ impl PageState {
         if self.source_tab.is_some() {
             let label = match self.task {
                 Some(Task::SyscallComparison) => "Back to syscall viewer",
+                Some(Task::CommandComparison) => "Back to command differences",
                 _ => "Back to command history",
             };
             fields.insert(

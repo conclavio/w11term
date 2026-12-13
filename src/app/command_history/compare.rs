@@ -15,6 +15,7 @@ pub enum Request {
         selected: OutputCapture,
     },
     Back(Arc<()>),
+    Review(Arc<()>),
     Save(Arc<()>),
 }
 
@@ -131,6 +132,32 @@ impl TerminalApp {
                 if let Some(history) = self.current_history_comparison(page, &request) {
                     history.comparison = None;
                 }
+            }
+            Request::Review(request) => {
+                let Some(panel) = history
+                    .comparison
+                    .as_ref()
+                    .filter(|panel| Arc::ptr_eq(&panel.request, &request))
+                else {
+                    return;
+                };
+                let (Some(Ok(diff)), Some(before), Some(after)) = (
+                    panel.result.as_ref(),
+                    self.capture_output(panel.reference),
+                    self.capture_output(panel.selected),
+                ) else {
+                    return;
+                };
+                let (Ok(left), Ok(right)) = (&before.output, &after.output) else {
+                    return;
+                };
+                let text = assistance::comparison(
+                    diff,
+                    &command_status(&before),
+                    &command_status(&after),
+                    [left, right],
+                );
+                self.review_command_comparison(page, text, ctx);
             }
             Request::Save(request) => self.save_history_comparison(page, &request, ctx),
             _ => {}
@@ -302,10 +329,12 @@ impl TerminalApp {
     ) -> View {
         let request = Arc::clone(&panel.request);
         let save_request = Arc::clone(&panel.request);
+        let review_request = Arc::clone(&panel.request);
+        let review_label = "Review command differences with OpenRouter…";
         let retained = self.capture_output(panel.reference).is_some()
             && self.capture_output(panel.selected).is_some();
-        let can_save =
-            retained && self.export.pending.is_none() && matches!(panel.result, Some(Ok(_)));
+        let can_review = retained && matches!(panel.result, Some(Ok(_)));
+        let can_save = can_review && self.export.pending.is_none();
         Grid::new()
             .margin(16.0)
             .row_spacing(8.0)
@@ -344,6 +373,18 @@ impl TerminalApp {
                                     ))
                                 }))
                                 .content("Save full differences…"),
+                            title_tools::button(review_label)
+                                .is_enabled(can_review)
+                                .on_click(ctx.callback(move |_| {
+                                    Message::History(Action::InPane(
+                                        pane,
+                                        HistoryAction::Compare(Request::Review(Arc::clone(
+                                            &review_request,
+                                        ))),
+                                    ))
+                                }))
+                                .content(FontIcon::new().glyph("\u{e897}"))
+                                .tooltip_with(title_tools::below(review_label)),
                         )),
                 )),
                 ScrollViewer::new()

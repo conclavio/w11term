@@ -2312,6 +2312,8 @@ Choose **Save output as text…** to write the selected command’s captured out
 
 To compare two captures in the same window, select the first and choose **Use output as reference**. Select a second capture in any pane’s history and choose **Compare with reference**. The view shows both exit statuses and the changed lines with their original line numbers. Choose **Save full differences…** to export all changed lines while both captures are retained.
 
+**Review command differences with OpenRouter…** prepares the two exit statuses and changed lines for local review. Each side has its own space in the preview, with original line numbers and notices for shortened or omitted content. The draft leaves out unchanged lines and identifying headers. When sections are too large to align, it skips lines present on both sides, including moved lines and changes in repeat counts. Review the text before sending. Choose **Back to command differences** to inspect the same comparison again.
+
 Choose **Show output in pane** to return to the source pane and scroll to where the selected command’s output began. The location follows the text when the pane is resized. If its start has left scrollback, history stays open and you can still copy or save the captured output.
 
 When the shell reports a working directory, history shows the path captured at the command’s start. **Open command directory** opens an SSH path in the original pane’s file drawer while its connection is available, or opens a supported local path in File Explorer. A later directory change leaves the saved path intact.

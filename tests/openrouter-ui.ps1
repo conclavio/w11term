@@ -189,6 +189,41 @@ function Review-CommandOutput {
     $null = Wait-Until 'next draft has no previous approval' {
         (Find-Element 'Explain completed command output') -and !(Find-Element 'Send reviewed request' $button)
     }
+    Click 'Back to command history'
+    Set-Field 'Search command history' 'baseline'
+    $null = Wait-Until 'the successful reference command is selected' {
+        Find-Element ('Selected, private baseline ' + [char]0xb7 + ' exit 0') $button
+    }
+    Click 'Use output as reference'
+    Set-Field 'Search command history' 'retry'
+    $null = Wait-Until 'the retry is selected for comparison' { Find-Element $entry $button }
+    Click 'Compare with reference'
+    $review = 'Review command differences with OpenRouter' + [char]0x2026
+    Click $review
+    $null = Wait-Until 'draft keeps only the changed rows with line numbers and statuses' {
+        $field = Find-Element $preview $edit
+        if ($field -and $field.Current.IsEnabled) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('Reference line 1') -and $text.Contains('Selected line 1') -and
+                $text.Contains('probe ready') -and $text.Contains('probe failed') -and
+                $text -notmatch 'private|secret42|shared context|palette-ssh|ssh-offscreen-archive' -and
+                !(Find-Element 'Send reviewed request' $button)
+        }
+    }
+    Confirm-NoRequest 12
+    Click 'Review OpenRouter request'
+    $null = Wait-Until 'comparison review is ready' { Find-Element 'Send reviewed request' $button }
+    Confirm-NoRequest 12
+    Click 'Send reviewed request'
+    $null = Wait-Until 'received command comparison explanation' { Find-Element 'reviewed both command results' }
+    Click 'Back to command differences'
+    $null = Wait-Until 'comparison survives review' {
+        (Find-Element 'Command output differences') -and (Find-Element ('Removed line 1 ' + [char]0xb7 + ' probe ready'))
+    }
+    Click $review
+    $null = Wait-Until 'the new comparison draft needs fresh approval' {
+        (Find-Element 'Review command output differences') -and !(Find-Element 'Send reviewed request' $button)
+    }
 }
 
 function Review-SyscallComparison {
