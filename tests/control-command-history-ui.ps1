@@ -117,7 +117,11 @@ try {
         $hits.matches[0].text -cne ($outputText -split '\r\n')[0] -or $hits.unavailable_ids[0] -ne $rows[0].id) {
         throw "Unexpected archived search result: $($hits | ConvertTo-Json -Compress)"
     }
-    $last = Control @('find-command-output','--pane',"$remote",'--connection-generation',"$v1",'--id',"$firstId",'--offset','1','--regex','OUT|^end$')
+    $last = Control @('find-command-output','--pane',"$remote",'--connection-generation',"$v1",'--id',"$firstId",'--offset','1','--regex','OUT|^end$','--context','1')
+    if ($last.context.Count -ne 2 -or $last.context[0].line -ne 2 -or $last.context[0].text -cne '' -or
+        $last.context[0].selected -or !$last.context[1].selected -or $last.context[1].text -cne 'end' -or $last.context[1].id -ne $firstId) {
+        throw 'Search context crossed a capture boundary or dropped a blank line'
+    }
     if ($last.matches[0].line -ne 3 -or $last.matches[0].text -cne 'end' -or $null -ne $last.next_offset) {
         throw 'The second page lost the blank line in the original command output'
     }

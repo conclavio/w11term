@@ -2348,7 +2348,7 @@ Command history shows the selected capture’s timestamps in the Windows time zo
 
 Choose **Insert command** to paste the selected one-line command into its source pane for editing. Press Enter in the shell when you are ready to submit it. The action requires a live, writable shell on the same connection. You can still copy commands that contain line breaks or tabs.
 
-Scripts can read the same OSC 133 history with `w11term-cli list-commands` and retrieve one command’s output with `get-command`. Use `w11term-cli find-command-output --pane 2 --status failed --regex 'error|timeout'` to get matching lines with their command IDs and line numbers, even after the output leaves scrollback. [Command history in the control reference](CONTROL.md#completed-shell-commands)
+Scripts can read the same OSC 133 history with `w11term-cli list-commands` and retrieve one command’s output with `get-command`. Use `w11term-cli find-command-output --pane 2 --status failed --regex 'error|timeout'` to get matching lines with their command IDs and line numbers, even after the output leaves scrollback. Add `--context 2` to include two lines on each side within the same command. [Command history in the control reference](CONTROL.md#completed-shell-commands)
 
 Choose **Panes → Save scrollback as text…** to keep the output of a completed build or SSH session. The Save dialog writes a snapshot of the originating pane, including text that has scrolled out of view. The UTF-8 file joins soft wraps and preserves hard line breaks. On the alternate screen it contains the current application grid. Scripts can save the same text with `w11term-cli save-text --pane ID PATH`. [Control reference](CONTROL.md)
 

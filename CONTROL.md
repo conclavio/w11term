@@ -813,6 +813,19 @@ up to 256 KiB of line text. If one line alone exceeds that limit, use
 `next_offset` as `--offset` until it is null. Each page reads a fresh snapshot.
 Keep the same generation and restart at offset zero if `latest_id` changes.
 
+Add `--context N` (0–50 lines on each side) for a `context` array in
+the same reply. Each row carries its command `id`, one-based `line`, full
+`text` and a `selected` flag. Only matches on this page are selected.
+The result joins overlapping ranges, keeps blank lines and stops at each
+command boundary. Paging still counts matching lines. The 256 KiB text
+budget covers both arrays. Reduce the page size or context on a size error.
+
+```powershell
+$report = & $ctl --pid 12345 find-command-output --pane 42 --context 2 'timed out' | ConvertFrom-Json
+if (!$report.ok) { throw $report.error }
+$report.result.context | Format-Table id, line, selected, text
+```
+
 To get the latest command’s output, pass its ID and the generation from the same
 listing. A generation of zero is valid.
 
@@ -893,7 +906,7 @@ Direct pipe clients use these JSON requests.
 ```json
 {"verb":"list-commands","pane":2}
 {"verb":"list-commands","pane":2,"status":"failed"}
-{"verb":"find-command-output","pane":2,"status":"failed","pattern":"timeout","limit":10}
+{"verb":"find-command-output","pane":2,"status":"failed","pattern":"timeout","limit":10,"context":2}
 {"verb":"get-command","pane":2,"id":5,"connection_generation":1}
 {"verb":"wait-command","pane":2,"after_id":5,"connection_generation":1,"timeout_seconds":60}
 {"verb":"wait-command","pane":2,"after_id":5,"connection_generation":1,"command":"make test"}

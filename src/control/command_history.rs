@@ -355,6 +355,22 @@ mod tests {
             ])
         );
         assert_eq!(first["next_offset"], 2);
+        assert!(first.get("context").is_none());
+        query["context"] = json!(50);
+        let expanded = execute(&registry, query.clone()).await.unwrap();
+        assert_eq!(expanded["matches"], first["matches"]);
+        assert_eq!(expanded["next_offset"], first["next_offset"]);
+        assert_eq!(
+            expanded["context"],
+            json!([
+                {"id":2,"line":1,"text":"WARNax","selected":false},
+                {"id":2,"line":2,"text":"雪 warn.x in the middle of a wrapped line","selected":true},
+                {"id":1,"line":1,"text":"WARN.x WARN.X","selected":true},
+                {"id":1,"line":2,"text":"","selected":false},
+                {"id":1,"line":3,"text":"  warn.X older","selected":false},
+            ])
+        );
+        query["context"] = json!(0);
         query["offset"] = first["next_offset"].clone();
         let last = execute(&registry, query.clone()).await.unwrap();
         assert_eq!(
@@ -362,6 +378,10 @@ mod tests {
             json!([{"id":1,"line":3,"exit_code":7,"text":"  warn.X older"}])
         );
         assert!(last["next_offset"].is_null());
+        assert_eq!(
+            last["context"],
+            json!([{"id":1,"line":3,"text":"  warn.X older","selected":true}])
+        );
         query["offset"] = json!(0);
         query["pattern"] = json!("^WARN.");
         query["regex"] = json!(true);
