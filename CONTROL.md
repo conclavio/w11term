@@ -4543,7 +4543,13 @@ Use **Ask a follow-up** and **Review follow-up** to continue. Each reviewed requ
 
 To share a new result, run your check in the original terminal, return to the analysis tab and choose **Attach latest command output**. This reads the latest completed OSC 133 block from the same pane and connection. Check the exit status and output before sending, especially if you have run several commands. The command line is excluded unless you add it. Edit or redact the new capture separately. IP aliases are local to each capture. **Remove attached output** drops that draft and cancels its approval. The model has no shell access. A normal follow-up reads no new terminal text.
 
-**Recent analyses** keeps the eight most recent completed conversations in this tab’s memory. Opening one replaces the current draft and lets you continue using the current model and privacy settings. **Clear recent analyses** removes the saved list. Closing the tab discards the current conversation and that list. No transcript is saved to disk by w11term.
+**Recent analyses** keeps the eight most recent completed conversations in this tab’s memory. **Clear recent analyses** clears that list. Closing the tab discards the current conversation and the list.
+
+**Save analysis…** creates a named copy that survives closing the tab and restarting w11term. The copy contains the reviewed input, questions, approved attachments and replies, including any command lines you chose to send. It excludes unsent drafts, redaction undo data, connection identifiers, API credentials and send approvals. Treat visible text as sensitive even after masking. Saving is optional and never automatic.
+
+Open **More → OpenRouter → Saved OpenRouter analyses**, or choose **Saved analyses** in the tab. Filter by title, question or model using command palette syntax. Opening a copy replaces the current draft. You can read it offline. Continuing uses your current model and privacy settings and requires a fresh review. Saved copies have no live terminal attached. Save under a new name to keep later replies.
+
+w11term encrypts the names and transcripts together using Windows user protection (DPAPI). The file defaults to `%LOCALAPPDATA%\w11term\openrouter-analyses.dpapi`. Keep up to 32 copies within 8 MiB of serialized data. The trash button asks before deleting a saved copy. Deletion leaves open conversations and recent analyses in memory.
 
 ### Capture a Linux CPU profile
 

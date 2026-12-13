@@ -1330,6 +1330,9 @@ fn tab_menu_message(label: String) -> Message {
         flame_graph::LABEL => Message::FlameGraph(flame_graph::Action::Open),
         packet_capture::LABEL => Message::PacketCapture(packet_capture::Action::Open),
         syscall_view::LABEL => Message::SyscallView(syscall_view::Action::Show),
+        openrouter_assistance::SAVED => {
+            Message::OpenRouter(openrouter_assistance::Action::OpenSaved)
+        }
         openrouter_assistance::DRAFT => Message::OpenRouter(openrouter_assistance::Action::Show(
             w11term::openrouter::Task::Draft,
         )),
@@ -5671,6 +5674,7 @@ impl TerminalApp {
                         self.active_selection(),
                     ),
                     MenuItem::item("openrouter-draft", openrouter_assistance::DRAFT),
+                    MenuItem::item("openrouter-saved", openrouter_assistance::SAVED),
                 ],
             ),
             diagnostics::menu(),

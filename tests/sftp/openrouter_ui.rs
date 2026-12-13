@@ -194,7 +194,7 @@ fn serve(listener: TcpListener, directory: &Path) {
     listener.set_nonblocking(true).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(90);
     let answer = "## Result\n\n**Exit status**\n\n| PID | RSS |\n|---|---|\n| 22 | 3 MiB |\n\n~~~text\nprobe failed\n~~~";
-    for index in 0..16 {
+    for index in 0..17 {
         let mut client = loop {
             match listener.accept() {
                 Ok((client, _)) => break client,
@@ -369,8 +369,27 @@ fn serve(listener: TcpListener, directory: &Path) {
                     json!({"role":"user","content":"Why did this retry fail?"})
                 );
                 if index >= 14 {
-                    assert_eq!(messages.len(), if index == 15 { 8 } else { 5 });
-                    if index == 15 {
+                    assert_eq!(
+                        messages.len(),
+                        match index {
+                            16 => 10,
+                            15 => 8,
+                            _ => 5,
+                        }
+                    );
+                    if index == 16 {
+                        assert_eq!(
+                            messages[8],
+                            json!({"role":"assistant","content":"attachment reviewed"})
+                        );
+                        assert_eq!(
+                            messages[9],
+                            json!({"role":"user","content":"Summarize the saved results"})
+                        );
+                        assert!(!request.to_string().contains("unsent-sentinel"));
+                        assert!(!request.to_string().contains("Retry investigation"));
+                    }
+                    if index >= 15 {
                         assert_eq!(
                             messages[5],
                             json!({"role":"assistant","content":"follow-up answered"})
@@ -472,6 +491,10 @@ fn serve(listener: TcpListener, directory: &Path) {
             13 => (
                 "200 OK",
                 json!({"choices":[{"message":{"content":answer}}]}),
+            ),
+            16 => (
+                "200 OK",
+                json!({"choices":[{"message":{"content":"saved results summarized"}}]}),
             ),
             15 => (
                 "200 OK",

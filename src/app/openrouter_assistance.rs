@@ -12,9 +12,11 @@ use w11term::{
 };
 use zeroize::Zeroizing;
 
+mod library;
 mod redaction;
 
 pub(super) const LABEL: &str = "OpenRouter assistance";
+pub(super) const SAVED: &str = "Saved OpenRouter analyses";
 pub(super) const EXPLAIN: &str = "Explain selected text with OpenRouter";
 pub(super) const EXPLAIN_VIEWPORT: &str = "Explain visible pane with OpenRouter";
 pub(super) const EXPLAIN_LAST: &str = "Explain last command output with OpenRouter";
@@ -22,6 +24,8 @@ pub type CommandTarget = (clipboard_paste::Origin, u64);
 pub(super) const DRAFT: &str = "Draft a Bash command with OpenRouter";
 
 pub enum Action {
+    OpenSaved,
+    Library(TabId, library::Action),
     Show(Task),
     ExplainViewport(clipboard_paste::Origin),
     ExplainLast(CommandTarget),
@@ -54,6 +58,7 @@ pub enum Action {
 }
 
 pub enum Outcome {
+    Library(library::Change),
     Prepared {
         preferences: Option<Result<Preferences, String>>,
         saved_key: Option<Result<bool, String>>,
@@ -138,6 +143,7 @@ impl ModelPicker {
 }
 
 enum Evidence {
+    Saved,
     Text(String),
     Command {
         pane: (u64, u64),
@@ -157,6 +163,7 @@ enum Evidence {
 impl Evidence {
     fn read(self) -> Result<String, &'static str> {
         match self {
+            Self::Saved => Ok(String::new()),
             Self::Text(text) | Self::Command { text, .. } | Self::FromTab { text, .. } => Ok(text),
             Self::MissingSelection => {
                 Err("Select terminal text or paste an excerpt into the preview.")
@@ -233,6 +240,7 @@ struct Analysis {
 
 #[derive(Default)]
 pub(super) struct PageState {
+    library: library::Panel,
     pane: Option<(u64, u64)>,
     attachment: Option<String>,
     loaded: bool,
@@ -429,6 +437,15 @@ impl TerminalApp {
         else {
             return;
         };
+        if matches!(evidence, Evidence::Saved) {
+            if page.loaded {
+                page.open_library(id, ctx);
+                return;
+            }
+            page.library = library::Panel::Opening;
+        } else {
+            page.library = library::Panel::Closed;
+        }
         page.review = None;
         page.archive();
         page.pane = pane;
@@ -512,6 +529,10 @@ impl TerminalApp {
 
     pub(super) fn openrouter_action(&mut self, action: Action, ctx: &ComponentContext<Self>) {
         let id = match &action {
+            Action::OpenSaved => {
+                self.show_openrouter(Task::Draft, Evidence::Saved, ctx);
+                return;
+            }
             Action::Show(task) => {
                 let evidence = if *task == Task::Explain {
                     self.paste_origin()
@@ -540,6 +561,7 @@ impl TerminalApp {
                 });
                 let Some(page) = self.openrouter_page(*id).filter(|p| {
                     p.pending.is_none()
+                        && matches!(p.library, library::Panel::Closed)
                         && !p.turns.is_empty()
                         && p.attachment.is_none()
                         && p.pane == Some((*pane, *generation))
@@ -619,6 +641,7 @@ impl TerminalApp {
                 return;
             }
             Action::Ready(id, ..)
+            | Action::Library(id, _)
             | Action::Question(id, _)
             | Action::InsertCommand(id)
             | Action::Detach(id)
@@ -643,14 +666,29 @@ impl TerminalApp {
             | Action::Cancel(id)
             | Action::Copy(id) => *id,
         };
-        if matches!(action, Action::Send(_)) && self.tabs.active_id() != Some(id) {
+        if matches!(action, Action::Send(_) | Action::Library(..))
+            && self.tabs.active_id() != Some(id)
+        {
             return;
         }
         let Some(page) = self.openrouter_page(id) else {
             return;
         };
         match action {
-            Action::Ready(_, ticket, result) => page.finish(ticket, result),
+            Action::Ready(_, ticket, result) => {
+                page.finish(ticket, result);
+                if page.pending.is_none() && matches!(page.library, library::Panel::Opening) {
+                    if page.loaded {
+                        page.open_library(id, ctx);
+                    } else {
+                        page.library = library::Panel::Closed;
+                    }
+                }
+            }
+            Action::Library(_, change) if page.pending.is_none() => {
+                page.library_action(id, change, ctx)
+            }
+            _ if !matches!(page.library, library::Panel::Closed) => (),
             Action::Cancel(_) => {
                 if let Some(cancel) = page
                     .pending
@@ -748,6 +786,7 @@ impl PageState {
         }
         self.status = None;
         match result {
+            Ok(Outcome::Library(change)) => self.finish_library(change),
             Ok(Outcome::Prepared {
                 preferences,
                 saved_key,
@@ -1387,6 +1426,9 @@ impl PageState {
                     .spacing(8.0)
                     .children((
                         button("Copy response", idle, Action::Copy),
+                        button("Save analysis…", idle, |id| {
+                            Action::Library(id, library::Action::Name)
+                        }),
                         button("Edit evidence and start over", idle, Action::Restart),
                     )),
             ));
@@ -1551,6 +1593,9 @@ impl PageState {
     }
 
     pub(super) fn view(&self, id: TabId, ctx: &ViewContext<TerminalApp>) -> View {
+        if !matches!(self.library, library::Panel::Closed) {
+            return self.library_view(id, ctx);
+        }
         let idle = self.pending.is_none() && self.loaded;
         let button = panel_button(id, ctx);
         let mut fields = vec![
@@ -1579,6 +1624,9 @@ impl PageState {
                             idle && !self.recent.is_empty(),
                             Action::History,
                         ),
+                        button("Saved analyses", idle, |id| {
+                            Action::Library(id, library::Action::Browse)
+                        }),
                     )),
             ),
         ];

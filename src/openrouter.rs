@@ -11,6 +11,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+pub mod saved;
+
 const CHAT: &str = "https://openrouter.ai/api/v1/chat/completions";
 const CATALOG: &str = "https://openrouter.ai/api/v1/models";
 const KEY_MAGIC: &[u8] = b"W11TERM-OPENROUTER-DPAPI-V1\n";
@@ -18,7 +20,7 @@ pub const MAX_INPUT: usize = 16 * 1024;
 const MAX_KEY: usize = 512;
 const MAX_CATALOG_MODELS: usize = 512;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Task {
     Explain,
     Viewport,
@@ -483,13 +485,14 @@ impl Review {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Usage {
     pub prompt_tokens: Option<u64>,
     pub completion_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Reply {
     pub truncated: bool,
     pub text: String,

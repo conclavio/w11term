@@ -1,0 +1,457 @@
+use super::*;
+use w11term::openrouter::saved::{self, Entry, Exchange, Transcript};
+
+#[derive(Default)]
+pub(super) enum Panel {
+    #[default]
+    Closed,
+    Opening,
+    List {
+        entries: Vec<Entry>,
+        filter: String,
+        deleting: Option<u64>,
+    },
+    Name(String),
+}
+
+pub enum Action {
+    Browse,
+    Name,
+    Title(String),
+    Save,
+    Filter(String),
+    Open(u64),
+    Delete(u64),
+    Confirm(u64),
+    Cancel,
+}
+
+pub enum Change {
+    Saved,
+    Loaded(Vec<Entry>),
+    Deleted(Vec<Entry>),
+}
+
+fn event(id: TabId, action: Action) -> Message {
+    message(super::Action::Library(id, action))
+}
+
+impl PageState {
+    fn completed(&self) -> Option<Transcript> {
+        // Deliberately project only completed exchanges. The current question,
+        // pending evidence, command, review and redaction undo buffer stay local.
+        if self.turns.is_empty() {
+            return None;
+        }
+        Some(Transcript {
+            task: self.task?,
+            evidence: self.evidence.replace("\r\n", "\n").replace('\r', "\n"),
+            turns: self
+                .turns
+                .iter()
+                .map(|turn| Exchange {
+                    question: turn.question.clone(),
+                    attachment: turn.attachment.clone(),
+                    reply: turn.reply.clone(),
+                })
+                .collect(),
+        })
+    }
+
+    fn restore(&mut self, entry: Entry) {
+        self.archive();
+        self.library = Panel::Closed;
+        self.show_history = false;
+        self.show_settings = false;
+        self.source_tab = None;
+        self.pane = None;
+        self.question.clear();
+        let transcript = entry.transcript;
+        self.task = Some(transcript.task);
+        self.evidence = transcript.evidence.replace('\n', "\r");
+        self.turns = transcript
+            .turns
+            .into_iter()
+            .map(|exchange| Turn {
+                attachment: exchange.attachment,
+                question: exchange.question,
+                reply: exchange.reply,
+                formatted: Default::default(),
+            })
+            .collect();
+        self.status = Some(format!(
+            "Opened {} · Local copy",
+            approval_text_preview(&entry.title, 96)
+        ));
+    }
+
+    pub(super) fn open_library(&mut self, id: TabId, ctx: &ComponentContext<TerminalApp>) {
+        self.review = None;
+        self.library = Panel::List {
+            entries: vec![],
+            filter: String::new(),
+            deleting: None,
+        };
+        let (ticket, _) = self.begin("Reading saved analyses…", false);
+        run(ctx, id, ticket, move |_| {
+            Ok(Outcome::Library(Change::Loaded(saved::list()?)))
+        });
+    }
+
+    pub(super) fn finish_library(&mut self, change: Change) {
+        match change {
+            Change::Saved => {
+                self.library = Panel::Closed;
+                self.status = Some("Analysis saved for this Windows user".into());
+            }
+            Change::Loaded(entries) => {
+                self.library = Panel::List {
+                    entries,
+                    filter: String::new(),
+                    deleting: None,
+                }
+            }
+            Change::Deleted(items) => {
+                if let Panel::List {
+                    entries, deleting, ..
+                } = &mut self.library
+                {
+                    *entries = items;
+                    *deleting = None;
+                }
+                self.status = Some("Saved copy deleted".into());
+            }
+        }
+    }
+
+    pub(super) fn library_action(
+        &mut self,
+        id: TabId,
+        action: Action,
+        ctx: &ComponentContext<TerminalApp>,
+    ) {
+        match (&mut self.library, action) {
+            (Panel::Closed, Action::Browse) => self.open_library(id, ctx),
+            (Panel::Closed, Action::Name) if !self.turns.is_empty() => {
+                self.review = None;
+                self.status = None;
+                self.library = Panel::Name(String::new());
+            }
+            (Panel::Name(name), Action::Title(value)) if *name != value => {
+                *name = value;
+                self.status = None;
+            }
+            (Panel::Name(name), Action::Save) if !name.trim().is_empty() => {
+                let title = name.clone();
+                let Some(data) = self.completed() else { return };
+                let (ticket, _) = self.begin("Saving analysis…", false);
+                run(ctx, id, ticket, move |_| {
+                    saved::save(title, data)?;
+                    Ok(Outcome::Library(Change::Saved))
+                });
+            }
+            (
+                Panel::List {
+                    filter,
+                    deleting: None,
+                    ..
+                },
+                Action::Filter(value),
+            ) => *filter = value,
+            (
+                Panel::List {
+                    entries,
+                    deleting: None,
+                    ..
+                },
+                Action::Open(key),
+            ) => {
+                if let Some(index) = entries.iter().position(|e| e.id == key) {
+                    let item = entries.remove(index);
+                    self.restore(item);
+                }
+            }
+            (
+                Panel::List {
+                    entries, deleting, ..
+                },
+                Action::Delete(key),
+            ) if entries.iter().any(|e| e.id == key) => {
+                *deleting = Some(key);
+                self.status = None;
+            }
+            (
+                Panel::List {
+                    deleting: Some(key),
+                    ..
+                },
+                Action::Confirm(selected),
+            ) if *key == selected => {
+                let (ticket, _) = self.begin("Deleting saved copy…", false);
+                run(ctx, id, ticket, move |_| {
+                    Ok(Outcome::Library(Change::Deleted(saved::remove(selected)?)))
+                });
+            }
+            (Panel::List { deleting, .. }, Action::Cancel) if deleting.is_some() => {
+                *deleting = None;
+                self.status = None;
+            }
+            (_, Action::Cancel) => {
+                self.library = Panel::Closed;
+                self.status = None;
+            }
+            _ => (),
+        }
+    }
+
+    pub(super) fn library_view(&self, id: TabId, ctx: &ViewContext<TerminalApp>) -> View {
+        let idle = self.pending.is_none();
+        let button = |label: &str, enabled: bool, action: fn() -> Action| {
+            Button::new()
+                .is_enabled(idle && enabled)
+                .on_click(ctx.callback(move |_| event(id, action())))
+                .content(label)
+        };
+        let heading = if matches!(self.library, Panel::Name(_)) {
+            "Save analysis"
+        } else {
+            SAVED
+        };
+        let mut fields = vec![KeyedView::new(
+            "header",
+            TextBlock::new().text(heading).font_size(22.0),
+        )];
+        if let Some(status) = &self.status {
+            fields.push(line("status", status));
+        }
+        match &self.library {
+            Panel::Name(title) => {
+                fields.push(line("details","Save a Windows-protected copy of the reviewed input, questions, attachments and replies on this PC. Unsent edits stay out of the copy."));
+                fields.push(KeyedView::new(
+                    "title",
+                    TextBox::new()
+                        .automation_name("Analysis name")
+                        .placeholder_text("Analysis name")
+                        .text(title)
+                        .is_enabled(idle)
+                        .on_text_changed(ctx.callback(move |text| event(id, Action::Title(text)))),
+                ));
+                fields.push(KeyedView::new(
+                    "actions",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .children((
+                            button("Save protected copy", !title.trim().is_empty(), || {
+                                Action::Save
+                            }),
+                            button("Cancel", true, || Action::Cancel),
+                        )),
+                ));
+            }
+            Panel::List {
+                entries,
+                deleting: Some(key),
+                ..
+            } => {
+                let key = *key;
+                if let Some(item) = entries.iter().find(|item| item.id == key) {
+                    fields.push(line("confirm",format!("Delete the saved copy of “{}” from this PC? Open conversations and recent analyses stay in memory.",approval_text_preview(&item.title,96))));
+                    fields.push(KeyedView::new(
+                        "actions",
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(8.0)
+                            .children((
+                                Button::new()
+                                    .is_enabled(idle)
+                                    .on_click(
+                                        ctx.callback(move |_| event(id, Action::Confirm(key))),
+                                    )
+                                    .content("Delete saved copy"),
+                                button("Cancel", true, || Action::Cancel),
+                            )),
+                    ));
+                }
+            }
+            Panel::List {
+                entries, filter, ..
+            } => {
+                fields.push(line("details","Local copies for this Windows user. Opening a copy replaces the current draft and never contacts the provider."));
+                fields.push(KeyedView::new(
+                    "tools",
+                    Grid::new()
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .column_spacing(8.0)
+                        .children((
+                            TextBox::new()
+                                .automation_name("Search saved analyses")
+                                .text(filter)
+                                .placeholder_text("Search names, questions or models")
+                                .is_enabled(idle)
+                                .on_text_changed(
+                                    ctx.callback(move |value| event(id, Action::Filter(value))),
+                                ),
+                            Button::new()
+                                .grid_column(1)
+                                .is_enabled(idle)
+                                .on_click(ctx.callback(move |_| event(id, Action::Cancel)))
+                                .content("Back to analysis"),
+                        )),
+                ));
+                let query = Query::names_and_details(filter);
+                let mut rows: Vec<_> = entries
+                    .iter()
+                    .filter_map(|item| {
+                        let fields = std::iter::once((item.title.as_str(), true)).chain(
+                            item.transcript.turns.iter().flat_map(|turn| {
+                                [
+                                    (turn.question.as_str(), false),
+                                    (turn.reply.model.as_deref().unwrap_or_default(), true),
+                                ]
+                            }),
+                        );
+                        query.rank_text_fields(fields).map(|rank| (rank, item))
+                    })
+                    .collect();
+                rows.sort_by_key(|(rank, _)| *rank);
+                if rows.is_empty() && idle && self.status.is_none() {
+                    fields.push(line(
+                        "empty",
+                        if entries.is_empty() {
+                            "No saved analyses yet"
+                        } else {
+                            "No matching saved analyses"
+                        },
+                    ));
+                }
+                for (_, item) in rows {
+                    fields.push(KeyedView::new(
+                        format!("analysis-{}", item.id),
+                        row(item, id, idle, ctx),
+                    ));
+                }
+            }
+            _ => (),
+        }
+        ScrollViewer::new().content(
+            StackPanel::new()
+                .spacing(10.0)
+                .max_width(760.0)
+                .margin(16.0)
+                .keyed_children(fields),
+        )
+    }
+}
+
+fn row(item: &Entry, id: TabId, idle: bool, ctx: &ViewContext<TerminalApp>) -> View {
+    let key = item.id;
+    let title = approval_text_preview(&item.title, 96);
+    let time = chrono::DateTime::from_timestamp(item.saved_at, 0)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M %:z")
+                .to_string()
+        })
+        .unwrap_or_default();
+    let task = item
+        .transcript
+        .task
+        .purpose()
+        .split(" · ")
+        .next()
+        .unwrap_or("Analysis");
+    let count = item.transcript.turns.len();
+    let summary = format!(
+        "{task} · {count} {} · {time}",
+        if count == 1 { "reply" } else { "replies" }
+    );
+    let remove = format!("Delete saved analysis {title}");
+    Grid::new()
+        .columns([GridLength::STAR, GridLength::Auto])
+        .column_spacing(8.0)
+        .children((
+            Button::new()
+                .style(ButtonStyle::Subtle)
+                .is_enabled(idle)
+                .automation_name(format!("Open saved analysis {title}"))
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .horizontal_content_alignment(HorizontalAlignment::Left)
+                .on_click(ctx.callback(move |_| event(id, Action::Open(key))))
+                .content(
+                    StackPanel::new().spacing(3.0).children((
+                        TextBlock::new()
+                            .text(title)
+                            .font_weight(FontWeight::SEMI_BOLD)
+                            .text_wrapping(TextWrapping::Wrap),
+                        TextBlock::new()
+                            .text(summary)
+                            .font_size(12.0)
+                            .foreground(Color::rgb(188, 192, 198))
+                            .text_wrapping(TextWrapping::Wrap),
+                    )),
+                ),
+            title_tools::button(&remove)
+                .grid_column(1)
+                .is_enabled(idle)
+                .on_click(ctx.callback(move |_| event(id, Action::Delete(key))))
+                .content(
+                    FontIcon::new()
+                        .glyph("\u{e74d}")
+                        .tooltip_with(title_tools::below(remove)),
+                ),
+        ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_copy_only_carries_completed_exchanges_and_opens_detached() {
+        let mut page = PageState::default();
+        page.key.push_str("secret-key");
+        page.task = Some(Task::Viewport);
+        page.pane = Some((70123, 87456));
+        page.command = Some(Zeroizing::new("private-command".into()));
+        page.attachment = Some("pending-output".into());
+        page.question = "unsent-question".into();
+        page.evidence = "approved\rtext".into();
+        assert!(page.completed().is_none());
+        page.turns.push(Turn {
+            question: "What changed?".into(),
+            attachment: Some("reviewed-output".into()),
+            reply: Reply {
+                text: "answer".into(),
+                model: None,
+                truncated: false,
+                usage: None,
+            },
+            formatted: Default::default(),
+        });
+        let transcript = page.completed().unwrap();
+        assert_eq!(transcript.evidence, "approved\ntext");
+        let encoded = serde_json::to_string(&transcript).unwrap();
+        for private in [
+            "secret-key",
+            "70123",
+            "87456",
+            "private-command",
+            "pending-output",
+            "unsent-question",
+        ] {
+            assert!(!encoded.contains(private));
+        }
+        page.restore(Entry {
+            id: 1,
+            title: "Local copy".into(),
+            saved_at: 0,
+            transcript,
+        });
+        assert_eq!(page.evidence, "approved\rtext");
+        assert_eq!(page.turns[0].attachment.as_deref(), Some("reviewed-output"));
+        assert!(page.question.is_empty() && page.attachment.is_none());
+        assert!(page.command.is_none() && page.review.is_none());
+        assert!(page.pane.is_none() && page.source_tab.is_none());
+    }
+}

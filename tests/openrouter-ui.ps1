@@ -661,8 +661,7 @@ function Review-WatchComparison {
     }
 }
 
-$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', '"Palette PowerShell"', '--cols', '120', '--rows', '24') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
-try {
+function Wait-AnalysisWindow {
     $window = Wait-InputWindow
     if ([FixtureMessages]::GetForegroundWindow() -ne $window -and
         ![FixtureMessages]::SetForegroundWindow($window)) {
@@ -674,6 +673,12 @@ try {
     $null = Wait-Until 'OpenRouter fixture window to receive keyboard input' {
         [FixtureMessages]::GetForegroundWindow() -eq $window -and ![FixtureMessages]::IsIconic($window)
     }
+    return $window
+}
+
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', '"Palette PowerShell"', '--cols', '120', '--rows', '24') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+try {
+    $window = Wait-AnalysisWindow
     # The startup review uses UI Automation for selection. Keyboard entry is
     # exercised after the request form and the SSH viewport are open.
     Invoke-NativeMenuAction 'Tab menu' ('Command palette' + [char]0x2026 + '    F7')
@@ -798,6 +803,58 @@ try {
     Review-WatchComparison
     Review-CommandOutput
     Review-LastCommand
+    $library = Join-Path $env:W11TERM_DATA_DIR 'openrouter-analyses.dpapi'
+    if (Test-Path -LiteralPath $library) { throw 'The app saved conversations without a user action' }
+    Set-Field 'Ask a follow-up' 'unsent-sentinel'
+    Click ('Save analysis' + [char]0x2026)
+    Set-Field 'Analysis name' 'Retry investigation'
+    Click 'Save protected copy'
+    $null = Wait-Until 'Windows protected the saved conversation' {
+        (Find-Element 'Analysis saved for this Windows user') -and (Test-Path -LiteralPath $library)
+    }
+    $bytesOnDisk = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($library))
+    foreach ($text in 'Retry investigation','Why did this retry fail?','private retry','attachment reviewed',$providerKey) {
+        if ($bytesOnDisk.Contains($text)) { throw 'The saved analysis contains plaintext' }
+    }
+    Confirm-NoRequest 16
+} finally {
+    Close-FixtureApp $app
+}
+
+# Use the palette in a fresh process without the SSH pane. Startup title
+# changes can dismiss the window menu before UI Automation opens its submenu.
+$app = Start-Process -FilePath $Gui -ArgumentList @('--profiles', ('"' + $profiles + '"'), '--profile', '"Palette PowerShell"', '--cols', '120', '--rows', '24') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'reopen.log')
+try {
+    $window = Wait-AnalysisWindow
+    Press-Key 0x76 # F7 opens the palette. Use UI Automation like the first launch.
+    Set-Field 'Search commands' 'Saved OpenRouter analyses'
+    Invoke-PaletteResult 'Saved OpenRouter analyses'
+    Set-Field 'Search saved analyses' 'nomatches-9087'
+    $null = Wait-Until 'unmatched analyses are hidden' { Find-Element 'No matching saved analyses' }
+    Set-Field 'Search saved analyses' '^retry invst'
+    Click 'Open saved analysis Retry investigation'
+    $null = Wait-Until 'the conversation reopened with no draft, approval, SSH binding or execution' {
+        $question = Find-Element 'Ask a follow-up' $edit
+        $question -and !$question.GetCurrentPattern($value).Current.Value -and
+            (Find-Element 'attachment reviewed') -and (Find-Element 'Attached command output') -and
+            !(Find-Element 'Send reviewed request' $button) -and !(Find-Element 'Attach latest command output' $button)
+    }
+    Confirm-NoRequest 16
+    Set-Field 'Ask a follow-up' 'Summarize the saved results'
+    Click 'Review follow-up'
+    Confirm-NoRequest 16
+    Click 'Send reviewed request'
+    $null = Wait-Until 'continued the same analysis after restarting' { Find-Element 'saved results summarized' }
+    Click 'Saved analyses'
+    Click 'Delete saved analysis Retry investigation'
+    Click 'Cancel'
+    Click 'Delete saved analysis Retry investigation'
+    Click 'Delete saved copy'
+    $null = Wait-Until 'delete removed just the stored copy' {
+        (Find-Element 'Saved copy deleted') -and !(Find-Element 'Open saved analysis Retry investigation' $button)
+    }
+    Click 'Back to analysis'
+    $null = Wait-Until 'the open conversation survived deletion' { Find-Element 'saved results summarized' }
     Click 'Model settings'
     Click 'Remove OpenRouter key'
     $null = Wait-Until 'saved key is removed' { Find-Element 'Saved OpenRouter API key removed' }

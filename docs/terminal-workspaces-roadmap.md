@@ -369,7 +369,7 @@ Add optional Windows-side OpenRouter settings. Store the user’s API key with W
 
 ### Analysis conversations
 
-The native analysis tab accepts a selection, a visible pane, the latest completed OSC 133 block, a chosen command from history, or a diagnostic report. Review the evidence and optionally add the command and a question. Continue with the same snapshot or reopen a recent analysis. The [review workflow](../CONTROL.md#review-terminal-text-with-openrouter) keeps the last eight completed conversations in tab memory.
+The native analysis tab accepts a selection, a visible pane, the latest completed OSC 133 block, a chosen command from history, or a diagnostic report. Review the evidence and optionally add the command and a question. Continue with the same snapshot or reopen a recent analysis. The [review workflow](../CONTROL.md#review-terminal-text-with-openrouter) keeps the last eight completed conversations in tab memory. **Save analysis…** also keeps named, Windows-protected copies across restarts. The local library supports search, resuming under the current model settings and deleting a saved copy.
 
 For a follow-on Open WebUI integration, keep the native reader, question box and review step. Add a separate connection under **Model settings** with a server URL and its own Windows-protected credential. Choose **This tab** or a named server as the history source. Selecting a server should list titles first and fetch only a conversation the user opens. Show the server and retention choice on every send. A local conversation should stay local unless the user explicitly saves a reviewed copy to that server.
 
