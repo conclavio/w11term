@@ -2,6 +2,8 @@ use super::*;
 use settings_search::Query;
 use w11term::shortcuts::{Action, BINDINGS, Chord, Shortcuts};
 
+pub(super) const SUMMON_SETUP: &str = "Set global shortcut to summon this window…";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Shortcut(Action),
@@ -37,6 +39,14 @@ impl Target {
     fn caption(self, shortcuts: &Shortcuts, summon: Option<Chord>) -> String {
         self.chord(shortcuts, summon)
             .map_or_else(|| "Unassigned".to_owned(), String::from)
+    }
+
+    fn matches(self, query: &Query, caption: &str) -> bool {
+        let keywords = match self {
+            Self::Summon => "global hotkey system-wide minimize restore",
+            Self::Shortcut(_) => "",
+        };
+        query.shortcut(self.label(), caption, keywords)
     }
 }
 
@@ -79,6 +89,26 @@ pub enum Edit {
 }
 
 impl TerminalApp {
+    pub(super) fn can_edit_summon(&self) -> bool {
+        self.tabs.entries().iter().all(|tab| match &tab.value.page {
+            Page::Settings(Some(SettingsEditor::Keyboard(page))) => page
+                .draft
+                .as_ref()
+                .is_none_or(|(target, _)| *target == Target::Summon),
+            Page::Settings(Some(_)) => false,
+            _ => true,
+        })
+    }
+
+    pub(super) fn edit_summon(&mut self, context: &ComponentContext<Self>) {
+        if !self.can_edit_summon() {
+            return;
+        }
+        self.refresh_profiles();
+        self.show_settings(context);
+        self.edit_keyboard(Edit::Select(Target::Summon));
+    }
+
     pub(super) fn apply_launch_shortcut(&mut self) {
         let Some(chord) = self.window_launch.summon_key.take() else {
             return;
@@ -108,6 +138,11 @@ impl TerminalApp {
             return;
         };
         match edit {
+            // Direct palette entry must not carry an unrelated Settings
+            // search into a newly opened keyboard list.
+            Edit::Select(Target::Summon) if page.is_none() => {
+                *page = Some(SettingsEditor::Keyboard(KeyboardPage::default()));
+            }
             Edit::Show if page.is_none() => {
                 let query = Query::new(&self.settings_filter);
                 let filter = if query.opens_unfiltered_keyboard() {
@@ -140,6 +175,11 @@ impl TerminalApp {
         let mut appearance = self.appearance.read().unwrap().clone();
         let action = match edit {
             Edit::Select(action) => {
+                // Reopening the editor from the palette resumes the existing
+                // draft, including an invalid key and its validation message.
+                if page.draft.is_some() {
+                    return;
+                }
                 page.draft = Some((
                     action,
                     action
@@ -210,7 +250,7 @@ impl TerminalApp {
 }
 
 pub(super) fn matches_any(query: &Query, shortcuts: &Shortcuts, summon: Option<Chord>) -> bool {
-    Target::all().any(|target| query.shortcut(target.label(), &target.caption(shortcuts, summon)))
+    Target::all().any(|target| target.matches(query, &target.caption(shortcuts, summon)))
 }
 
 pub(super) fn keyboard_view(
@@ -313,7 +353,7 @@ pub(super) fn keyboard_view(
         let first_result = rows.len();
         for action in Target::all() {
             let current = action.caption(shortcuts, summon);
-            if !query.shortcut(action.label(), &current) {
+            if !action.matches(&query, &current) {
                 continue;
             }
             rows.push(KeyedView::new(
@@ -373,6 +413,27 @@ mod tests {
         assert!(matches("^keyboard$ cmdplt ^f7$ !close", &shortcuts));
         assert!(!matches("^keyboard$ cmdplt ^f70$", &shortcuts));
         assert!(!matches("Ctrl+Shift+K", &shortcuts));
+    }
+
+    #[test]
+    fn global_hotkey_keywords_find_only_the_summon_editor() {
+        let shortcuts = Shortcuts::default();
+        for input in [
+            "global shortcut",
+            "hotkey",
+            "keyboard system-wide",
+            "restore minimize",
+        ] {
+            let query = Query::new(input);
+            assert!(matches_any(&query, &shortcuts, None));
+            assert_eq!(
+                Target::all()
+                    .filter(|target| target.matches(&query, "Unassigned"))
+                    .count(),
+                1
+            );
+        }
+        assert!(!Target::Summon.matches(&Query::new("shortcut !global"), "Unassigned"));
     }
 
     #[test]

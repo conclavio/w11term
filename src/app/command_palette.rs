@@ -1068,7 +1068,20 @@ impl TerminalApp {
     }
 
     pub(super) fn command_rows(&self, query: &str) -> CommandResults {
+        let can_edit_summon = self.can_edit_summon();
         let mut rows = vec![
+            Row {
+                id: CommandId::Menu(keyboard_settings::SUMMON_SETUP.into()),
+                label: keyboard_settings::SUMMON_SETUP.into(),
+                chord: if can_edit_summon {
+                    self.keyboard
+                        .summon_chord()
+                        .map_or_else(String::new, String::from)
+                } else {
+                    "Finish the open Settings edit first".into()
+                },
+                enabled: can_edit_summon,
+            },
             Row {
                 id: CommandId::FindSavedManuals,
                 label: FIND_SAVED_MANUAL_LABEL.into(),

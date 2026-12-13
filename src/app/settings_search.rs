@@ -27,10 +27,10 @@ impl Query {
         self.keyboard_section() && !self.0.has_exclusions()
     }
 
-    pub(super) fn shortcut(&self, label: &str, caption: &str) -> bool {
+    pub(super) fn shortcut(&self, label: &str, caption: &str, keywords: &str) -> bool {
         self.0
             .rank_text_fields(
-                [(label, true), (caption, false)]
+                [(label, true), (caption, false), (keywords, false)]
                     .into_iter()
                     .chain(KEYBOARD_FIELDS),
             )
@@ -660,7 +660,7 @@ mod tests {
         assert!(Query::new("^keyboard$").opens_unfiltered_keyboard());
         let query = Query::new("^keyboard$ !close");
         assert!(!query.opens_unfiltered_keyboard());
-        assert!(query.shortcut("Command palette", "F7"));
-        assert!(!query.shortcut("Close pane", "Ctrl+W"));
+        assert!(query.shortcut("Command palette", "F7", ""));
+        assert!(!query.shortcut("Close pane", "Ctrl+W", ""));
     }
 }

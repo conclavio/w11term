@@ -1379,6 +1379,7 @@ fn tab_menu_message(label: String) -> Message {
         "Enroll this device (at game prompt)" => Message::DeviceAction(false),
         "Forget this device (revoke game key)" => Message::DeviceAction(true),
         "Settings" => Message::SettingsMenu,
+        keyboard_settings::SUMMON_SETUP => Message::EditSummon,
         "Workspaces…" => Message::Workspace(workspace_view::WorkspaceAction::Show),
         "Command palette…" => Message::Shortcut(Shortcut::CommandPalette),
         title_tools::FIND_SCROLLBACK => Message::Shortcut(Shortcut::Find),
@@ -1874,6 +1875,7 @@ pub enum Message {
     ClearStartupWorkspace,
     WindowActivation(bool),
     SettingsMenu,
+    EditSummon,
     Keyboard(keyboard_settings::Edit),
     Patterns(pattern_settings::Edit),
     SavedCommands(saved_commands::Edit),
@@ -8588,6 +8590,7 @@ impl Component for TerminalApp {
                 self.refresh_profiles();
                 self.show_settings(context);
             }
+            Message::EditSummon => self.edit_summon(context),
             Message::LocalProfile(action) => self.local_profile_action(action, context),
             Message::Workspace(action) => self.workspace_action(action, context),
             Message::ImportConfig(action) => self.import_action(action, context),
