@@ -1540,11 +1540,11 @@ The capture pins the pane senders and SSH connection generations together, witho
 
 Without `--output-file`, `result.snapshot` contains the same SHA-256 report as **Save full report as JSON**. With a new file path the reply identifies `result.snapshot_path`. A successful capture can contain differing versions and unavailable hosts. Use `check-ssh-group-files` for a pass or fail decision. The report includes host identities, the remote path and digests. Keep it private.
 
-Direct pipe clients send `{"verb":"ssh-group-file-snapshot","window_id":1,"tab_id":9,"path":"/opt/app"}`. Optional fields are `timeout_seconds` and an absolute local `output_file`.
+Direct pipe clients send `{"verb":"ssh-group-file-snapshot","window_id":1,"tab_id":9,"path":"/opt/app"}`. Optional fields are `timeout_seconds`, an absolute local `output_file`, and `expected_addresses`. Supply the last field as an array of unique `user@host:port` strings to require an exact roster match before SFTP starts.
 
 ### Check a live file across an SSH group
 
-`check-live-ssh-group-files` collects the snapshot through the control pipe and checks it in memory. Provide `--local-file PATH` to hash a Windows build once before capture, or `--expected-sha256 HEX` to supply its digest. With neither flag, every selected host must have the same file.
+`check-live-ssh-group-files` collects the snapshot through the control pipe and checks it in memory. Provide `--local-file PATH` to hash a Windows build once before capture, or `--expected-sha256 HEX` to supply its digest. Without an explicit expectation or baseline, every selected host must have the same file.
 
 ```powershell
 w11term-cli --pid 12345 check-live-ssh-group-files --window 1 --tab 9 --path /opt/app --local-file .\build\app --require-address ops@east:22 --require-address ops@west:22
@@ -1553,6 +1553,20 @@ w11term-cli --pid 12345 check-live-ssh-group-files --window 1 --tab 9 --path /op
 `--require-address` checks coverage after capture. Each specified address must be present. The check includes all checked, shown hosts, including additional hosts. The timeout and transfer limits match `ssh-group-file-snapshot`.
 
 The CLI writes a JSON verdict to stdout or a new `--output-file PATH`. A successful check exits 0. A confirmed difference exits 2 even if coverage is incomplete. Incomplete evidence without a confirmed difference exits 1, as do invalid options and capture errors. Check `complete`, `missing_addresses` and the per-host results before treating a failed rollout as fully inventoried. A saved verdict is separate from a snapshot that can be checked again.
+
+### Check files against a per-host baseline
+
+Use `--baseline` with a trusted snapshot when hosts have different configurations. For example, capture a known-good configuration, then check it against the running group or another snapshot.
+
+```powershell
+w11term-cli --pid 12345 ssh-group-file-snapshot --window 1 --tab 9 --path /etc/app.conf --output-file .\before.json
+w11term-cli --pid 12345 check-live-ssh-group-files --window 1 --tab 9 --path /etc/app.conf --baseline .\before.json
+w11term-cli check-ssh-group-files .\after.json --baseline .\before.json
+```
+
+The baseline must be a full report for the same remote path with exactly one entry per address and the same addresses on both sides. Both checks pair by address, ignoring pane IDs and order. The live check validates the saved file and path locally and the checked, shown group before SFTP reads. It checks the addresses again when the snapshot arrives.
+
+The baseline replaces the single expected digest and host agreement criteria. It uses the latest recorded size and SHA-256 for each host. The verdict includes `baseline_completed_at` and each host’s `baseline_bytes`, `baseline_sha256` and `change_since_baseline`. The possible changes are `unchanged`, `changed`, `lost`, `recovered` and `unavailable`. An unreadable file on either side makes coverage incomplete. The usual exit codes apply, including exit 2 for a confirmed difference even when another pair is incomplete.
 
 ### Check a saved SFTP folder comparison
 

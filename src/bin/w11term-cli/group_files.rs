@@ -6,15 +6,15 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, io::Write, path, process::ExitCode};
 use w11term::sftp::{
     TransferCancel,
-    group_file_report::{MAX_HOSTS, Report},
+    group_file_report::{FileChange, MAX_HOSTS, Report},
     local_sha256, normalize_sha256, validate_group_upload_path,
 };
 
 pub(super) const VERB: &str = "check-ssh-group-files";
 pub(super) const HELP: &str = concat!(
-    "w11term-cli check-ssh-group-files REPORT [--expected-sha256 DIGEST | --local-file PATH] ",
+    "w11term-cli check-ssh-group-files REPORT [--expected-sha256 DIGEST | --local-file PATH | --baseline REPORT] ",
     "[--require-address USER@HOST:PORT]... [--require-path PATH] [--require-unchanged] [--output-file PATH]\n",
-    "Check every captured host offline. Use the supplied or recorded digest, or require all files to agree.\n",
+    "Check each host against its saved file, one digest or the other hosts. Reads local files only.\n",
     "Exit 0 for a complete match, 2 for a difference, 1 for invalid or incomplete evidence."
 );
 
@@ -23,6 +23,7 @@ struct Options<'a> {
     output: Option<&'a str>,
     digest: Option<String>,
     local: Option<&'a str>,
+    baseline: Option<&'a str>,
     remote: Option<&'a str>,
     required: BTreeSet<&'a str>,
     unchanged: bool,
@@ -46,6 +47,7 @@ impl<'a> Options<'a> {
                     options.digest = Some(normalize_sha256(value)?)
                 }
                 "--local-file" if options.local.is_none() => options.local = Some(value),
+                "--baseline" if options.baseline.is_none() => options.baseline = Some(value),
                 "--require-path" if options.remote.is_none() => {
                     ensure!(
                         value.starts_with('/'),
@@ -68,8 +70,12 @@ impl<'a> Options<'a> {
             }
         }
         ensure!(
-            options.digest.is_none() || options.local.is_none(),
-            "Choose either --expected-sha256 or --local-file"
+            [options.digest.as_deref(), options.local, options.baseline]
+                .into_iter()
+                .flatten()
+                .count()
+                <= 1,
+            "Choose only one of --expected-sha256, --local-file or --baseline"
         );
         Ok(options)
     }
@@ -83,33 +89,48 @@ pub(super) fn check(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode>
     write_verdict(report, options, expectation, stdout)
 }
 
-fn expectation(
-    options: &Options<'_>,
-    recorded: Option<&str>,
-) -> Result<(Option<String>, &'static str)> {
-    Ok(if let Some(file) = options.local {
-        (
-            Some(local_sha256(
-                &path::absolute(file)?,
-                &TransferCancel::default(),
-            )?),
+enum Expectation {
+    Agreement,
+    Digest(String, &'static str),
+    Baseline(Box<Report>),
+}
+
+fn expectation(options: &Options<'_>, recorded: Option<&str>) -> Result<Expectation> {
+    Ok(if let Some(file) = options.baseline {
+        Expectation::Baseline(Box::new(Report::open(&path::absolute(file)?)?))
+    } else if let Some(file) = options.local {
+        Expectation::Digest(
+            local_sha256(&path::absolute(file)?, &TransferCancel::default())?,
             "local_file",
         )
     } else if let Some(digest) = &options.digest {
-        (Some(digest.clone()), "argument")
+        Expectation::Digest(digest.clone(), "argument")
     } else if let Some(digest) = recorded {
-        (Some(digest.to_owned()), "report")
+        Expectation::Digest(digest.to_owned(), "report")
     } else {
-        (None, "host_agreement")
+        Expectation::Agreement
     })
 }
 
 fn write_verdict(
     report: Report,
     options: Options<'_>,
-    (expected, source): (Option<String>, &'static str),
+    expectation: Expectation,
     stdout: &mut dyn Write,
 ) -> Result<ExitCode> {
+    let (expected, source, baseline) = match expectation {
+        Expectation::Digest(digest, source) => (Some(digest), source, None),
+        Expectation::Agreement => (None, "host_agreement", None),
+        Expectation::Baseline(saved) => {
+            let addresses = report
+                .hosts
+                .iter()
+                .map(|host| host.address.clone())
+                .collect::<Vec<_>>();
+            let previous = saved.into_baseline(&report.remote_path, &addresses)?;
+            (None, "baseline", Some(previous))
+        }
+    };
     let present: BTreeSet<_> = report
         .hosts
         .iter()
@@ -125,30 +146,54 @@ fn write_verdict(
     let hosts: Vec<Value> = report
         .hosts
         .iter()
-        .map(|host| {
+        .enumerate()
+        .map(|(index, host)| {
             let current = host.current.as_ref();
             if let Some(file) = current {
                 versions.insert(file);
             }
-            let matches = current
-                .zip(expected.as_ref())
-                .map(|(file, digest)| file.sha256 == *digest);
+            let prior = baseline
+                .as_ref()
+                .and_then(|saved| saved.files[index].as_ref());
+            let change = baseline.as_ref().map(|_| {
+                FileChange::between(
+                    prior,
+                    current.map(|file| (file.bytes, file.sha256.as_str())),
+                )
+            });
+            let matches = match change {
+                Some(FileChange::Same) => Some(true),
+                Some(FileChange::Changed) => Some(false),
+                Some(_) => {
+                    incomplete = true;
+                    None
+                }
+                None => current
+                    .zip(expected.as_ref())
+                    .map(|(file, digest)| file.sha256 == *digest),
+            };
             let unchanged = current
                 .zip(host.first.as_ref())
                 .map(|(after, before)| before == after);
             incomplete |= current.is_none() || (options.unchanged && unchanged.is_none());
             failed |= matches == Some(false) || (options.unchanged && unchanged == Some(false));
-            json!({
+            let mut row = json!({
                 "pane_id": host.pane_id,
                 "address": host.address,
                 "sha256": current.map(|file| &file.sha256),
                 "bytes": current.map(|file| file.bytes),
                 "matches_expected": matches,
                 "unchanged": unchanged,
-            })
+            });
+            if let Some(change) = change {
+                row["baseline_sha256"] = json!(prior.map(|file| &file.sha256));
+                row["baseline_bytes"] = json!(prior.map(|file| file.bytes));
+                row["change_since_baseline"] = json!(change.name());
+            }
+            row
         })
         .collect();
-    failed |= versions.len() > 1;
+    failed |= baseline.is_none() && versions.len() > 1;
     let (status, code) = if !path_matches {
         ("inconclusive", ExitCode::FAILURE)
     } else if failed {
@@ -158,7 +203,7 @@ fn write_verdict(
     } else {
         ("passed", ExitCode::SUCCESS)
     };
-    let result = json!({
+    let mut result = json!({
         "schema_version": 1,
         "status": status,
         "complete": !incomplete,
@@ -174,6 +219,9 @@ fn write_verdict(
         "versions": versions.len(),
         "hosts": hosts,
     });
+    if let Some(saved) = baseline {
+        result["baseline_completed_at"] = json!(saved.completed_at);
+    }
     write_report(stdout, options.output, |output| {
         serde_json::to_writer_pretty(&mut *output, &result)?;
         writeln!(output)

@@ -197,6 +197,66 @@ fn rejects_inconsistent_evidence_and_conflicting_options_before_writing() {
 }
 
 #[test]
+fn baseline_checks_allow_distinct_versions_and_require_each_pair_to_be_readable() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let save = |value: &Value| {
+        fs::write(dir.join("before.json"), serde_json::to_vec(value).unwrap()).unwrap()
+    };
+    let mut before = fixture();
+    before["hosts"][1]["current"]["sha256"] = json!(OTHER);
+    before["hosts"][1]["version"] = json!(2);
+    before["hosts"][1]["matches_expected"] = json!(false);
+    before["hosts"][1]["change"] = json!("changed");
+    before["counts"]["versions"] = json!(2);
+    save(&before);
+    let mut after = before.clone();
+    after["hosts"].as_array_mut().unwrap().reverse();
+    for row in 0..2 {
+        after["hosts"][row]["version"] = json!(row + 1);
+        after["hosts"][row]["pane_id"] = json!(row + 31);
+    }
+    let args = ["--baseline", "before.json"];
+    let verdict = run(dir, &after, &args, 0);
+    assert_eq!(verdict["versions"], 2);
+    assert_eq!(verdict["expectation_source"], "baseline");
+    assert_eq!(verdict["baseline_completed_at"], before["completed_at"]);
+    assert_eq!(verdict["hosts"][0]["baseline_sha256"], OTHER);
+    assert_eq!(verdict["hosts"][0]["change_since_baseline"], "unchanged");
+    assert_eq!(
+        run(dir, &fixture(), &args, 2)["hosts"][1]["change_since_baseline"],
+        "changed"
+    );
+    let mut gap = before.clone();
+    gap["hosts"][1]["current"] = Value::Null;
+    gap["hosts"][1]["status"] = json!("unavailable");
+    gap["hosts"][1]["matches_expected"] = Value::Null;
+    gap["hosts"][1]["version"] = Value::Null;
+    gap["hosts"][1]["change"] = json!("lost");
+    gap["counts"] = json!({"hosts":2,"versions":1,"unavailable":1,"readable":1});
+    assert_eq!(
+        run(dir, &gap, &args, 1)["hosts"][1]["change_since_baseline"],
+        "lost"
+    );
+    save(&gap);
+    let recovered = run(dir, &after, &args, 1);
+    assert_eq!(recovered["hosts"][0]["change_since_baseline"], "recovered");
+    assert!(recovered["hosts"][0]["matches_expected"].is_null());
+    assert_eq!(recovered["complete"], false);
+    assert!(
+        run(
+            dir,
+            &after,
+            &["--baseline", "before.json", "--expected-sha256", ABC],
+            1
+        )
+        .is_null()
+    );
+    after["hosts"][0]["address"] = json!("dev@other:22");
+    assert!(run(dir, &after, &args, 1).is_null());
+}
+
+#[test]
 fn live_file_checks_validate_criteria_and_local_inputs_before_connecting() {
     let temp = tempfile::tempdir().unwrap();
     fs::write(temp.path().join("taken"), "retained").unwrap();

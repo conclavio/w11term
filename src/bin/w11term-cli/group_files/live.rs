@@ -8,9 +8,9 @@ pub(crate) const SNAPSHOT: &str = "ssh-group-file-snapshot";
 pub(crate) const CHECK: &str = "check-live-ssh-group-files";
 pub(crate) const CHECK_HELP: &str = concat!(
     "w11term-cli [--pid PID] check-live-ssh-group-files --window ID --tab ID --path /absolute/file ",
-    "[--timeout SECONDS] [--expected-sha256 DIGEST | --local-file PATH] ",
+    "[--timeout SECONDS] [--expected-sha256 DIGEST | --local-file PATH | --baseline REPORT] ",
     "[--require-address USER@HOST:PORT]... [--output-file PATH]\n",
-    "Check every shown, checked host over SFTP. Without a digest or local file, require agreement.\n",
+    "Check all shown, checked hosts. A baseline requires the exact saved roster before SFTP reads.\n",
     "Exit 0 for a complete match, 2 for a difference, 1 for invalid or incomplete evidence."
 );
 pub(crate) const HELP: &str = concat!(
@@ -58,6 +58,7 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Request> {
         window_id: window.context("Specify --window")?,
         tab_id: tab.context("Specify --tab")?,
         path: remote.context("Specify --path")?,
+        expected_addresses: None,
         timeout_seconds: timeout.unwrap_or(DEFAULT_TIMEOUT),
         output_file: output,
     })
@@ -105,9 +106,8 @@ async fn check_live(pid: Option<&str>, flags: &[String]) -> Result<ExitCode> {
     for pair in flags.chunks(2) {
         let group = match pair[0].as_str() {
             "--window" | "--tab" | "--path" | "--timeout" => &mut capture,
-            "--expected-sha256" | "--local-file" | "--require-address" | "--output-file" => {
-                &mut criteria
-            }
+            "--expected-sha256" | "--local-file" | "--baseline" | "--require-address"
+            | "--output-file" => &mut criteria,
             _ => bail!("Unknown live check option {}. {CHECK_HELP}", pair[0]),
         };
         ensure!(
@@ -117,14 +117,36 @@ async fn check_live(pid: Option<&str>, flags: &[String]) -> Result<ExitCode> {
         );
         group.extend_from_slice(pair);
     }
-    let request = parse(capture.into_iter())?;
+    let mut request = parse(capture.into_iter())?;
     let mut options = Options::parse(&criteria)?;
-    if let Request::SshGroupFileSnapshot { path, .. } = &request {
-        options.remote = Some(path);
-    }
     // Capture the local expectation before starting any remote work. The local
     // build path, digest and verdict destination never go through the pipe.
     let expected = expectation(&options, None)?;
+    if let Request::SshGroupFileSnapshot {
+        path,
+        expected_addresses,
+        ..
+    } = &mut request
+        && let Expectation::Baseline(saved) = &expected
+    {
+        ensure!(
+            saved.remote_path == *path,
+            "The saved report is for a different remote file"
+        );
+        let addresses = saved
+            .hosts
+            .iter()
+            .map(|host| host.address.clone())
+            .collect::<BTreeSet<_>>();
+        ensure!(
+            addresses.len() == saved.hosts.len(),
+            "The saved report repeats an SSH address"
+        );
+        *expected_addresses = Some(addresses.into_iter().collect());
+    }
+    if let Request::SshGroupFileSnapshot { path, .. } = &request {
+        options.remote = Some(path);
+    }
     if let Some(path) = options.output {
         ensure!(
             !path::Path::new(path).try_exists()?,

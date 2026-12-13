@@ -667,6 +667,8 @@ pub enum Request {
         window_id: NonZeroU64,
         tab_id: NonZeroU64,
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_addresses: Option<Vec<String>>,
         #[serde(default = "sftp_default_timeout")]
         timeout_seconds: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2696,6 +2698,7 @@ impl Registry {
                 window_id,
                 tab_id,
                 path,
+                expected_addresses,
                 timeout_seconds,
                 output_file,
             } => {
@@ -2703,6 +2706,7 @@ impl Registry {
                     window_id.get(),
                     tab_id.get(),
                     path,
+                    expected_addresses,
                     timeout_seconds,
                     output_file,
                 )

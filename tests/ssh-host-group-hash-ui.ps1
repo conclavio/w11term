@@ -213,6 +213,13 @@ try {
     foreach ($target in $targets.Values) { $null = Wait-CheckBox $target On }
     $full = (Control $capture).snapshot
     $check = @('check-live-ssh-group-files') + $scope + @('--path', '/build.bin', '--timeout', '15')
+    $drift = & $Cli --pid $app.Id @check --baseline $baseline | ConvertFrom-Json
+    $changed = @($drift.hosts | Where-Object change_since_baseline -eq 'changed')
+    if ($LASTEXITCODE -ne 2 -or $drift.status -ne 'failed' -or $drift.complete -or
+        $changed.Count -ne 1 -or $changed[0].baseline_sha256 -cne $other -or
+        $changed[0].address -ne "test@127.0.0.1:$($config.West.port)") {
+        throw 'The live baseline missed the changed file or hid unavailable hosts'
+    }
     $partial = & $Cli --pid $app.Id @check | ConvertFrom-Json
     if ($LASTEXITCODE -ne 1 -or $partial.status -ne 'inconclusive' -or $partial.complete -ne $false -or
         $partial.hosts.Count -ne 5 -or $partial.versions -ne 1) {
@@ -232,6 +239,12 @@ try {
     $north = ($sessions | Where-Object label -eq 'North').id
     $null = Control @('focus-pane', '--pane', "$north")
     $before = ((Control @('list-windows')).windows | Where-Object window_id -eq $owner.window_id).active_tab_title
+    $errorPath = Join-Path $State 'rejected.txt'
+    $arguments = @('--pid', "$($app.Id)") + $check + @('--baseline', ('"' + $baseline + '"'))
+    $rejected = Start-Process -FilePath $Cli -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru -RedirectStandardError $errorPath
+    if ($rejected.ExitCode -ne 1 -or ![IO.File]::ReadAllText($errorPath).Contains('match the saved SSH addresses')) {
+        throw 'A changed roster should stop before any reads'
+    }
     $destination = Join-Path $State 'live comparison.json'
     $save = $capture + @('--output-file', $destination)
     $receipt = Control $save
@@ -246,6 +259,11 @@ try {
     $duplicate = & $Cli --pid $app.Id @save | ConvertFrom-Json
     if ($LASTEXITCODE -ne 1 -or $duplicate.ok -or [IO.File]::ReadAllText($destination) -cne $raw) {
         throw 'The capture must reject existing output before reading remote files'
+    }
+    $paired = & $Cli --pid $app.Id @check --baseline $destination | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$paired.complete -or $paired.status -ne 'passed' -or
+        $paired.expectation_source -ne 'baseline' -or $paired.hosts[0].change_since_baseline -ne 'unchanged') {
+        throw 'The pinned two-host baseline should pass'
     }
     $match = & $Cli --pid $app.Id @check --local-file $east --require-address "test@127.0.0.1:$($config.West.port)" | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $match.status -ne 'passed' -or !$match.complete -or

@@ -513,13 +513,17 @@ impl TerminalApp {
                 (host, reader.ok_or("Unavailable at review"))
             })
             .unzip();
-        Ok(w11term::control::GroupFileCapture::new(async move {
-            let guard = InFlight(TransferCancel::default());
-            let mode = Mode::Sha256;
-            let report =
-                capture::collect_group(readers, path.clone(), mode, guard.0.clone()).await?;
-            Ok(export::Export::capture(&hosts, path, mode, &report).document())
-        }))
+        let addresses = hosts.iter().map(|host| host.address.clone()).collect();
+        Ok(w11term::control::GroupFileCapture::new(
+            addresses,
+            async move {
+                let guard = InFlight(TransferCancel::default());
+                let mode = Mode::Sha256;
+                let report =
+                    capture::collect_group(readers, path.clone(), mode, guard.0.clone()).await?;
+                Ok(export::Export::capture(&hosts, path, mode, &report).document())
+            },
+        ))
     }
 
     pub(super) fn review_group_file(&mut self, id: TabId, checked: BTreeSet<u64>) {
