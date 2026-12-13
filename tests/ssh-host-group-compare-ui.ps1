@@ -6,6 +6,8 @@ $ErrorActionPreference = 'Stop'
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
+$env:W11TERM_SFTP_PICKER_SMOKE_DIR = $State
 $profiles = Join-Path $State 'profiles.json'
 $config = (Get-Content -LiteralPath $profiles -Raw | ConvertFrom-Json).profiles
 $dot = ' ' + [char]0xb7 + ' '
@@ -50,6 +52,12 @@ function Save-Comparison([string]$Title, [string]$Path) {
 
 function Remote-Path([string]$HostName) {
     Join-Path ([IO.File]::ReadAllText((Join-Path $State $HostName))) 'server.conf'
+}
+function Compare-LocalText([string]$Path) {
+    Invoke-NativeMenuAction 'Show comparison results' "Compare with local text file$ellipsis"
+    $dialog = Wait-OwnedDialog 'Choose a local file to compare'
+    $null = Wait-Until 'choose reference file' { [FixtureDialog]::SetFilename($dialog, $Path, '') }
+    $null = Wait-Until 'accept reference file' { [FixtureDialog]::ClickButton($dialog, 1) }
 }
 
 $launch = @('--profiles',('"' + $profiles + '"'),'--profile','"Audit East"','--tab','"Audit West"',
@@ -138,6 +146,55 @@ try {
     }
     Click 'Close comparison'
     $null = Wait-Until 'return to the report' { !(Find-Element 'Close comparison' $button) }
+    $local = Join-Path $State 'approved config.txt'
+    [IO.File]::WriteAllText($local, "mode=stable`n")
+    Compare-LocalText $local
+    $null = Wait-Until 'local reference checks the original snapshots' {
+        (Find-Element "Local reference$($dot)approved config.txt") -and
+        (Find-Element "2 match local file$($dot)1 different$($dot)2 unavailable")
+    }
+    Invoke-NativeMenuAction 'Show comparison results' 'Different from local file (1)'
+    $null = Wait-Until 'only West differs from the reference' {
+        $labels = (Get-NativeTextLabels) -join ' | '
+        $labels.Contains("$($targets['Audit West'])$($dot)11 bytes$($dot)Differs from local file") -and
+        !$labels.Contains('Matches local file') -and (Find-Element 'Select only this host' $button)
+    }
+    [IO.File]::WriteAllText($local, "mode=canary`n")
+    Click 'View differences'
+    $null = Wait-Until 'the selected file and remote content are frozen' {
+        (Find-Element "Local reference$($dot)approved config.txt") -and
+        (Find-Element "$($targets['Audit West'])$($dot)/server.conf") -and
+        (Text-In 'Text differences' 'mode=stable') -and (Text-In 'Text differences' 'mode=debug') -and
+        !(Text-In 'Text differences' 'mode=canary')
+    }
+    Click 'Close comparison'
+    $null = Wait-Until 'return to the local check' { !(Find-Element 'Close comparison' $button) }
+    $binary = Join-Path $State 'not text.bin'
+    [IO.File]::WriteAllBytes($binary, [byte[]]@(65,0,66))
+    Compare-LocalText $binary
+    $null = Wait-Until 'binary input leaves the previous reference intact' {
+        ((Get-NativeTextLabels) -join ' | ').Contains('NUL bytes') -and
+        (Find-Element "2 match local file$($dot)1 different$($dot)2 unavailable")
+    }
+    Invoke-NativeMenuAction 'Show comparison results' "Save full report as JSON$ellipsis"
+    $dialog = Wait-OwnedDialog 'Save SSH group file comparison as JSON'
+    $null = Wait-Until 'save text metadata' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $json = Join-Path $State 'ssh-group-files.json'
+    $null = Wait-Until 'saved text comparison' { [IO.File]::Exists($json) }
+    $raw = [IO.File]::ReadAllText($json)
+    $report = $raw | ConvertFrom-Json
+    if ($report.mode -ne 'text' -or $report.expected_sha256 -cne $report.hosts[0].current.sha256 -or
+        $report.hosts[1].matches_expected -ne $false -or $report.hosts.Count -ne 5 -or
+        $raw.Contains('approved config') -or $raw.Contains('mode=')) {
+        throw 'Expected a digest-only report for all hosts'
+    }
+    $checked = & $Cli check-ssh-group-files $json | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or $checked.expectation_source -ne 'report' -or
+        $checked.hosts[1].matches_expected -ne $false) { throw 'Offline text verification disagrees' }
+    Invoke-NativeMenuAction 'Show comparison results' 'Clear local reference'
+    $null = Wait-Until 'clearing restores the SSH pair' {
+        Find-Element "2 versions across 3 files$($dot)2 unavailable"
+    }
     Invoke-NativeMenuAction 'Show comparison results' 'Unavailable (2)'
     $null = Wait-Until 'unavailable hosts only' {
         (Find-Element "Unavailable$dot$($targets['Audit Stale'])$($dot)SSH connection changed") -and
@@ -161,6 +218,20 @@ try {
         (Find-Element "Version 1$dot$($targets['Audit Missing'])$($dot)12 bytes$($dot)Now readable") -and
         !(Find-Element 'View differences' $button)
     }
+    Compare-LocalText $local
+    $null = Wait-Until 'matching servers can all differ from the local file' {
+        (Find-Element "0 match local file$($dot)4 different$($dot)1 unavailable") -and
+        (Find-Element 'View differences' $button)
+    }
+    Select-NativeComboItem 'Compare with' "V1$dot$($targets['Audit North'])" -Close
+    Click 'View differences'
+    $null = Wait-Until 'inspect local comparison for any mismatched host' {
+        (Find-Element "$($targets['Audit North'])$($dot)/server.conf") -and
+        (Text-In 'Text differences' 'mode=canary') -and (Text-In 'Text differences' 'mode=stable')
+    }
+    Click 'Close comparison'
+    $null = Wait-Until 'return to matching hosts' { !(Find-Element 'Close comparison' $button) }
+    Invoke-NativeMenuAction 'Show comparison results' 'Clear local reference'
     Invoke-NativeMenuAction 'Show comparison results' 'Changed since first check (2)'
     $null = Wait-Until 'the changed and newly readable files remain visible' {
         !(Find-Element "Version 1$dot$($targets['Audit East'])$($dot)12 bytes$($dot)Unchanged") -and

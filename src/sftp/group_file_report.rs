@@ -176,7 +176,7 @@ impl Report {
         }
         if let Some(expected) = &self.expected_sha256 {
             ensure!(
-                self.mode == Mode::Sha256 && normalize_sha256(expected)? == *expected,
+                normalize_sha256(expected)? == *expected,
                 "Invalid expected digest"
             );
         }

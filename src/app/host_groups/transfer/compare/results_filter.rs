@@ -4,6 +4,8 @@ use w11term::sftp::group_file_report::FileChange;
 const SAVE_JSON: &str = "Save full report as JSON…";
 const OPEN_BASELINE: &str = "Compare with saved report…";
 const CLEAR_BASELINE: &str = "Clear saved baseline";
+const LOCAL_TEXT: &str = "Compare with local text file…";
+const CLEAR_TEXT: &str = "Clear local reference";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Show {
@@ -21,7 +23,7 @@ impl Show {
     pub(super) fn available(self, report: &Report) -> bool {
         match self {
             Self::All | Self::Unavailable => true,
-            Self::Different => report.pair.is_some(),
+            Self::Different => report.pair.is_some() && report.verify.local_text.is_none(),
             Self::Matched | Self::Mismatch => report.verify.expected().is_some(),
             Self::Changes => report.history.is_some(),
             Self::SavedChanges | Self::Unverified => report.verify.saved.is_some(),
@@ -114,7 +116,12 @@ impl Report {
             let count = (0..self.rows.len())
                 .filter(|row| show.includes(self, *row))
                 .count();
-            (show, format!("{} ({count})", show.label()))
+            let title = match (mode, show) {
+                (Mode::Text, Show::Matched) => "Matches local file",
+                (Mode::Text, Show::Mismatch) => "Different from local file",
+                _ => show.label(),
+            };
+            (show, format!("{title} ({count})"))
         })
         .collect();
         let menu = View::component::<ResultsMenu>(MenuInput {
@@ -122,6 +129,7 @@ impl Report {
             revision,
             choices,
             current: self.show,
+            local_text: self.verify.local_text.is_some(),
             baseline: (mode == Mode::Sha256).then_some(self.verify.saved.is_some()),
             can_export: !self.verify.pending(),
             sender: ctx.sender(),
@@ -146,6 +154,7 @@ struct MenuInput {
     revision: u64,
     choices: Vec<(Show, String)>,
     current: Show,
+    local_text: bool,
     baseline: Option<bool>,
     can_export: bool,
     sender: LocalSender<Message>,
@@ -156,6 +165,7 @@ impl PartialEq for MenuInput {
         self.id == other.id
             && self.revision == other.revision
             && self.current == other.current
+            && self.local_text == other.local_text
             && self.baseline == other.baseline
             && self.can_export == other.can_export
             && self.choices == other.choices
@@ -188,6 +198,17 @@ impl Component for ResultsMenu {
             .chain(
                 input
                     .baseline
+                    .is_none()
+                    .then(|| command_menu_item("local-text", LOCAL_TEXT, input.can_export)),
+            )
+            .chain(
+                input
+                    .local_text
+                    .then(|| command_menu_item("clear-text", CLEAR_TEXT, input.can_export)),
+            )
+            .chain(
+                input
+                    .baseline
                     .map(|_| command_menu_item("compare-saved", OPEN_BASELINE, input.can_export)),
             )
             .chain(
@@ -201,6 +222,20 @@ impl Component for ResultsMenu {
             .menu(Menu::new(
                 items,
                 input.sender.callback(move |label: String| {
+                    if label == LOCAL_TEXT {
+                        return message(
+                            id,
+                            revision,
+                            Action::Verify(verification::Action::PickText),
+                        );
+                    }
+                    if label == CLEAR_TEXT {
+                        return message(
+                            id,
+                            revision,
+                            Action::Verify(verification::Action::ClearText),
+                        );
+                    }
                     if label == OPEN_BASELINE {
                         return message(
                             id,

@@ -1,4 +1,5 @@
 use super::*;
+use sha2::{Digest, Sha256};
 use tokio::{sync::mpsc, task::JoinSet};
 use w11term::sftp::{DEFAULT_TIMEOUT, Job, Operation, normalize_sha256};
 
@@ -38,7 +39,7 @@ impl Mode {
     fn parse(self, mut reply: serde_json::Value) -> Result<Snapshot, String> {
         match self {
             Self::Text => match reply.get_mut("text").map(serde_json::Value::take) {
-                Some(serde_json::Value::String(text)) => Ok(Snapshot::Text(text.into())),
+                Some(serde_json::Value::String(text)) => Ok(Snapshot::from_text(text.into())),
                 _ => Err("No text returned".into()),
             },
             Self::Sha256 => {
@@ -61,28 +62,51 @@ impl Mode {
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Snapshot {
-    Text(Arc<str>),
+    Text { text: Arc<str>, digest: Arc<str> },
     Hash { digest: Arc<str>, bytes: u64 },
 }
 
+pub(super) fn text_digest(text: &str) -> String {
+    format!(
+        "{:x}",
+        bytes::Bytes::copy_from_slice(&Sha256::digest(text.as_bytes()))
+    )
+}
+
 impl Snapshot {
+    pub(super) fn from_text(text: Arc<str>) -> Self {
+        // Hash the exact captured bytes once, on the reader thread. Refreshes and
+        // exports can then reuse the digest without hashing text during redraws.
+        let digest = text_digest(&text);
+        Self::Text {
+            text,
+            digest: digest.into(),
+        }
+    }
+
+    pub(super) fn sha256(&self) -> &str {
+        match self {
+            Self::Text { digest, .. } | Self::Hash { digest, .. } => digest,
+        }
+    }
+
     pub(super) fn bytes(&self) -> u64 {
         match self {
-            Self::Text(text) => text.len() as u64,
+            Self::Text { text, .. } => text.len() as u64,
             Self::Hash { bytes, .. } => *bytes,
         }
     }
 
     pub(super) fn text(&self) -> Option<Arc<str>> {
         match self {
-            Self::Text(text) => Some(text.clone()),
+            Self::Text { text, .. } => Some(text.clone()),
             Self::Hash { .. } => None,
         }
     }
 
-    pub(super) fn digest(&self) -> Option<&str> {
+    pub(super) fn hash_only(&self) -> Option<&str> {
         match self {
-            Self::Text(_) => None,
+            Self::Text { .. } => None,
             Self::Hash { digest, .. } => Some(digest),
         }
     }
@@ -91,7 +115,7 @@ impl Snapshot {
 #[cfg(test)]
 impl From<&str> for Snapshot {
     fn from(value: &str) -> Self {
-        Self::Text(value.into())
+        Self::from_text(value.into())
     }
 }
 
@@ -205,7 +229,7 @@ mod tests {
         assert!(Mode::Sha256.parse(json!({"sha256": digest})).is_err());
         let snapshot = read(HASH_LIMIT).unwrap();
         assert_eq!(snapshot.bytes(), HASH_LIMIT);
-        assert_eq!(snapshot.digest(), Some(digest.to_lowercase().as_str()));
+        assert_eq!(snapshot.hash_only(), Some(digest.to_lowercase().as_str()));
         assert!(snapshot.text().is_none());
         let report = Report::from_reads(vec![read(0), read(0), read(1), read(1)]);
         assert_eq!(report.summary(), "2 versions across 4 files");

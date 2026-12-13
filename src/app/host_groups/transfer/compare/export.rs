@@ -1,10 +1,9 @@
 use super::*;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::io::{self, Write};
 
-// Copy the captured inputs at invocation. Hashing text and serialization run
-// in the export worker. Never serialize the UI, raw snapshots or error strings.
+// Copy the captured inputs at invocation. Never serialize the UI, local
+// reference path, raw snapshots or error strings.
 pub(super) struct Export {
     path: String,
     mode: Mode,
@@ -67,14 +66,7 @@ impl Export {
 }
 
 fn fingerprint(file: &Snapshot) -> Value {
-    let digest = match file {
-        Snapshot::Text(text) => format!(
-            "{:x}",
-            bytes::Bytes::copy_from_slice(&Sha256::digest(text.as_bytes()))
-        ),
-        Snapshot::Hash { digest, .. } => digest.to_string(),
-    };
-    json!({ "bytes": file.bytes(), "sha256": digest })
+    json!({ "bytes": file.bytes(), "sha256": file.sha256() })
 }
 
 impl Export {

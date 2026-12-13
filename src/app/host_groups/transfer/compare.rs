@@ -35,6 +35,7 @@ pub enum Action {
     Read(String, Mode),
     Select { side: usize, row: usize },
     Inspect([usize; 2]),
+    InspectLocal(usize),
     InspectChange(usize),
     Show(Show),
     UseHosts(BTreeSet<u64>),
@@ -208,22 +209,23 @@ impl Report {
         send: impl Fn(Action) -> Message + Copy + 'static,
         ctx: &ViewContext<TerminalApp>,
     ) -> View {
-        let Some(pair) = self.pair else {
-            return View::empty();
-        };
-        let selector = |side: usize, label: &'static str| {
+        let local = self.verify.local_label();
+        let selector = |side: usize, label: &'static str, selected_row: usize| {
             let choices = self
                 .rows
                 .iter()
                 .enumerate()
                 .filter_map(|(row, version)| {
+                    if local.is_some() && self.matches_expected(row) != Some(false) {
+                        return None;
+                    }
                     Some((
                         row,
                         format!("V{} · {}", version.as_ref().ok()? + 1, hosts[row].name),
                     ))
                 })
                 .collect::<Vec<_>>();
-            let selected = choices.iter().position(|(row, _)| *row == pair[side]);
+            let selected = choices.iter().position(|(row, _)| *row == selected_row);
             StackPanel::new()
                 .grid_column(side as i32)
                 .spacing(4.0)
@@ -244,19 +246,37 @@ impl Report {
                         })),
                 ))
         };
-        if self.snapshot(pair[0]).and_then(Snapshot::digest).is_some() {
-            return selector(0, "Reference host");
-        }
+        let (reference, other, host_pair) = if let Some(label) = &local {
+            let Some(row) = self.local_target() else {
+                return context_label(label);
+            };
+            (context_label(label), row, None)
+        } else if let Some(pair) = self.pair {
+            let reference = selector(0, "Reference host", pair[0]);
+            if self
+                .snapshot(pair[0])
+                .and_then(Snapshot::hash_only)
+                .is_some()
+            {
+                return reference;
+            }
+            (reference, pair[1], Some(pair))
+        } else {
+            return View::empty();
+        };
         Grid::new()
             .column_spacing(8.0)
             .columns([GridLength::STAR, GridLength::STAR, GridLength::Auto])
             .children((
-                selector(0, "Reference host"),
-                selector(1, "Compare with"),
+                reference,
+                selector(1, "Compare with", other),
                 Button::new()
                     .grid_column(2)
                     .vertical_alignment(VerticalAlignment::Bottom)
-                    .on_click(ctx.callback(move |_| send(Action::Inspect(pair))))
+                    .is_enabled(!self.verify.pending())
+                    .on_click(ctx.callback(move |_| {
+                        send(host_pair.map_or(Action::InspectLocal(other), Action::Inspect))
+                    }))
                     .content("View differences"),
             ))
     }
@@ -303,9 +323,7 @@ impl PageState {
         let reading = self.reading.is_some();
         let report = self.report.as_ref().filter(|_| !reading);
         let review = !reading && report.is_none();
-        let verify = report
-            .filter(|_| mode == Mode::Sha256)
-            .map(|report| &report.verify);
+        let verify = report.map(|report| &report.verify);
         let picking = verify.is_some_and(|state| state.pending());
         let description = match report {
             _ if reading => context_label(format!("Reading from {count} hosts…")),
@@ -368,8 +386,17 @@ impl PageState {
                 if let Some(report) = report {
                     report.describe_saved(index, &mut label);
                 }
+                if let Some(report) = report
+                    && report.verify.local_text.is_some()
+                {
+                    match report.matches_expected(index) {
+                        Some(true) => label.push_str(" · Matches local file"),
+                        Some(false) => label.push_str(" · Differs from local file"),
+                        None => {}
+                    }
+                }
                 let row = if let Some(report) = report
-                    && let Some(digest) = report.snapshot(index).and_then(Snapshot::digest)
+                    && let Some(digest) = report.snapshot(index).and_then(Snapshot::hash_only)
                 {
                     match report.matches_expected(index) {
                         Some(true) => label.push_str(" · Matches expected"),
@@ -382,7 +409,7 @@ impl PageState {
                             .history
                             .as_ref()
                             .and_then(|history| history.first.files[index].as_ref())
-                        && let Some(before) = first.digest()
+                        && let Some(before) = first.hash_only()
                     {
                         details.push_str(&format!("\nFirst check  {before}"));
                     }
@@ -425,7 +452,7 @@ impl PageState {
                         .font_size(24.0)
                         .text("Compare file across SSH hosts"),
                     editor,
-                    verify.map_or_else(View::empty, |state| state.view(send, ctx)),
+                    verify.map_or_else(View::empty, |state| state.view(mode, send, ctx)),
                     description,
                     report
                         .and_then(Report::saved_summary)
@@ -611,7 +638,16 @@ impl TerminalApp {
                     Err(error) => view.notice = Some(error),
                 }
             }
-            Action::Verify(event) if view.reading.is_none() && view.mode == Mode::Sha256 => {
+            Action::Verify(event) if view.reading.is_none() => {
+                use verification::Action as Verify;
+                let allowed = match &event {
+                    Verify::PickText | Verify::ClearText => view.mode == Mode::Text,
+                    Verify::Cancel | Verify::Loaded(..) => true,
+                    _ => view.mode == Mode::Sha256,
+                };
+                if !allowed {
+                    return;
+                }
                 if let Some(report) = &mut view.report {
                     report.verify_action(
                         id,
@@ -636,7 +672,29 @@ impl TerminalApp {
             }
             Action::Select { side, row } if view.reading.is_none() => {
                 if let Some(report) = &mut view.report {
-                    report.select(side, row);
+                    if report.verify.local_text.is_some() {
+                        if side == 1 && report.matches_expected(row) == Some(false) {
+                            report.verify.local_row = Some(row);
+                        }
+                    } else {
+                        report.select(side, row);
+                    }
+                }
+            }
+            Action::InspectLocal(row) if view.reading.is_none() => {
+                if let Some(report) = &view.report
+                    && !report.verify.pending()
+                    && report.local_target() == Some(row)
+                    && let Some(label) = report.verify.local_label()
+                    && let Some(text) = report.verify.local_text.clone()
+                    && let Some(remote) = report.snapshot(row).and_then(Snapshot::text)
+                {
+                    let target = format!(
+                        "{} · {}",
+                        approval_text(&view.hosts[row].name),
+                        approval_text(&view.path)
+                    );
+                    self.inspect_group_snapshots([(label, text), (target, remote)], ctx);
                 }
             }
             Action::InspectChange(row) if view.reading.is_none() => {
@@ -656,6 +714,7 @@ impl TerminalApp {
             }
             Action::Inspect(pair) if view.reading.is_none() => {
                 if let Some(report) = &view.report
+                    && report.verify.local_text.is_none()
                     && report.pair == Some(pair)
                 {
                     let snapshots = pair.map(|row| {
