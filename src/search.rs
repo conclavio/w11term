@@ -6,6 +6,8 @@ use wezterm_term::{SemanticType, Terminal};
 
 mod bookmark;
 pub use bookmark::MatchBookmark;
+mod context;
+pub use context::ContextLine;
 mod copy_match;
 pub use copy_match::MatchText;
 mod copy_lines;

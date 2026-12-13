@@ -102,6 +102,7 @@ async fn scrollback_search_reports_every_window_and_distinguishes_an_unavailable
         pane,
         all_panes,
         newest_first: false,
+        context: None,
         occurrence: None,
         offset: None,
         limit: None,
@@ -192,6 +193,7 @@ async fn scrollback_regex_is_case_configurable_and_reports_incomplete_results() 
                 pane: Some(1),
                 all_panes: false,
                 newest_first: false,
+                context: None,
                 pattern: pattern.into(),
                 occurrence: None,
                 offset: None,
@@ -209,12 +211,14 @@ async fn scrollback_regex_is_case_configurable_and_reports_incomplete_results() 
     assert!(insensitive["panes"][0].get("occurrence").is_none());
     assert!(insensitive["panes"][0].get("matches").is_none());
     assert!(insensitive["panes"][0].get("next_offset").is_none());
+    assert!(insensitive["panes"][0].get("context").is_none());
     let page = |offset, limit, newest_first| {
         registry.execute(
             Request::FindText {
                 pane: Some(1),
                 all_panes: false,
                 newest_first,
+                context: Some(1),
                 pattern: r"App-\d+".into(),
                 occurrence: None,
                 offset: Some(offset),
@@ -241,6 +245,7 @@ async fn scrollback_regex_is_case_configurable_and_reports_incomplete_results() 
     assert!(row.get("next_offset").unwrap().is_null());
     let past = page(2, 2, false).await.unwrap();
     assert_eq!(past["panes"][0]["matches"], serde_json::json!([]));
+    assert_eq!(past["panes"][0]["context"], serde_json::json!([]));
     assert!(past["panes"][0]["next_offset"].is_null());
     assert!(page(0, 65, false).await.is_err());
     assert!(page(usize::MAX, 1, false).await.is_err());
@@ -249,6 +254,10 @@ async fn scrollback_regex_is_case_configurable_and_reports_incomplete_results() 
     assert_eq!(row["newest_first"], true);
     assert_eq!(row["incomplete"], true);
     assert_eq!(row["first"]["excerpt"], "app-79");
+    assert_eq!(row["context"][0]["text"], "App-78");
+    assert_eq!(row["context"][1]["text"], "app-79");
+    assert_eq!(row["context"][1]["occurrences"], serde_json::json!([1]));
+    assert_eq!(row["context"][2]["text"], "user=       done");
     assert_eq!(row["matches"][0]["match"], "app-79");
     assert_eq!(row["next_offset"], 1);
     let older = page(1, 1, true).await.unwrap();
@@ -268,6 +277,7 @@ async fn scrollback_regex_is_case_configurable_and_reports_incomplete_results() 
                     pane: Some(1),
                     all_panes: false,
                     newest_first: false,
+                    context: Some(0),
                     pattern: r"App-\d+".into(),
                     occurrence: Some(number),
                     offset: None,

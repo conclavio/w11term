@@ -16,6 +16,8 @@ pub struct PaneSearchPreview {
     pub occurrence: Option<(String, PaneSearchAnchor)>,
     /// A bounded window of occurrences from this same count pass.
     pub matches: Vec<(String, PaneSearchAnchor)>,
+    /// Requested logical lines collected in the same worker turn as the hits.
+    pub context: Option<Result<Vec<super::ContextLine>, &'static str>>,
 }
 
 #[derive(Clone, Debug)]
@@ -25,6 +27,7 @@ pub struct PaneSearchQuery {
     pattern: Option<Regex>,
     single: bool,
     newest_first: bool,
+    context: Option<usize>,
     page: Range<usize>,
 }
 
@@ -48,6 +51,7 @@ impl PaneSearchQuery {
             pattern,
             single: false,
             newest_first: false,
+            context: None,
             page: 0..0,
         })
     }
@@ -58,6 +62,11 @@ impl PaneSearchQuery {
 
     pub fn with_newest_first(mut self, enabled: bool) -> Self {
         self.newest_first = enabled;
+        self
+    }
+
+    pub(crate) fn with_context(mut self, lines: Option<usize>) -> Self {
+        self.context = lines;
         self
     }
 
@@ -83,6 +92,7 @@ impl From<String> for PaneSearchQuery {
             pattern: None,
             single: false,
             newest_first: false,
+            context: None,
             page: 0..0,
         }
     }
@@ -242,6 +252,34 @@ pub(super) fn hit_rows<'a>(
 
 impl PaneSearchPreview {
     pub(crate) fn scan(
+        terminal: &Terminal,
+        origin: &Arc<()>,
+        query: PaneSearchQuery,
+        cancelled: impl Fn() -> bool,
+    ) -> Self {
+        let context = query.context;
+        let single = query.single;
+        let summary = query.page.is_empty();
+        let mut result = Self::scan_hits(terminal, origin, query, &cancelled);
+        if let Some(radius) = context
+            && !cancelled()
+            && !result.updating
+        {
+            let entries = if single {
+                result.occurrence.as_slice()
+            } else if summary {
+                result.first.as_slice()
+            } else {
+                result.matches.as_slice()
+            };
+            result.context = Some(super::context::collect(
+                terminal, entries, radius, cancelled,
+            ));
+        }
+        result
+    }
+
+    fn scan_hits(
         terminal: &Terminal,
         origin: &Arc<()>,
         query: PaneSearchQuery,

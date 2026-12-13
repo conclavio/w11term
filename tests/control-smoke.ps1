@@ -163,6 +163,12 @@ try {
         $reverse.occurrence.match -cne 'task-71' -or $reverse.occurrence.number -ne 2) {
         throw 'Newest-first occurrence did not start at the last SSH match'
     }
+    $nearby = (Invoke-Control @('find-text','--pane','1','--regex','--newest-first','--context','1','task-[0-9]+')).panes[0]
+    if ($nearby.context.Count -ne 3 -or $nearby.context[0].text -cne 'first task-71' -or
+        $nearby.context[1].text -cne 'second TASK-84' -or $nearby.context[1].row -ne $second.row -or
+        $nearby.context[1].occurrences[0] -ne 1 -or $nearby.context[2].text -cne 'filler') {
+        throw 'Expected adjacent SSH log lines from the same offscreen search result'
+    }
     $partial = Invoke-Control @('find-text','--pane','1','--whole-word','task-')
     $exact = Invoke-Control @('find-text','--pane','1','--match-case','--whole-word','TASK-84')
     if ($partial.panes[0].count -ne 0 -or $exact.panes[0].count -ne 1) {

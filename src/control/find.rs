@@ -18,7 +18,12 @@ impl FindResults {
         occurrence: Option<usize>,
         offset: Option<usize>,
         limit: Option<usize>,
+        context: Option<usize>,
     ) -> Result<Self> {
+        if let Some(lines) = context {
+            ensure!(!all_panes, "--context requires a single --pane");
+            ensure!(lines <= 50, "--context must be between 0 and 50");
+        }
         if let Some(limit) = limit {
             // A page may contain many 16 KiB excerpts. Bound the whole reply,
             // regardless of the number of live panes.
@@ -45,15 +50,12 @@ impl Registry {
         &self,
         pattern: String,
         pane: Option<u64>,
-        all_panes: bool,
         options: SearchOptions,
         results: FindResults,
         newest_first: bool,
+        context: Option<usize>,
     ) -> Result<Value> {
-        ensure!(
-            all_panes != pane.is_some(),
-            "select either one pane or all panes"
-        );
+        let all_panes = pane.is_none();
         ensure!(!pattern.is_empty(), "search text is empty");
         ensure!(
             pattern.len() <= crate::search::MAX_QUERY_BYTES,
@@ -62,7 +64,8 @@ impl Registry {
         );
         let query = PaneSearchQuery::with_options(pattern, options)
             .map_err(|error| anyhow::anyhow!("invalid regular expression: {error}"))?
-            .with_newest_first(newest_first);
+            .with_newest_first(newest_first)
+            .with_context(context);
         let query = match results {
             FindResults::Summary => query,
             FindResults::Occurrence(number) => {
@@ -116,7 +119,15 @@ impl Registry {
             }
             rows.insert(target.id, row);
         }
-        Ok(json!({"panes": rows.into_values().collect::<Vec<_>>()}))
+        let result = json!({"panes": rows.into_values().collect::<Vec<_>>()});
+        if context.is_some() {
+            // Include JSON escaping, repeated matches and the reply envelope.
+            ensure!(
+                serde_json::to_vec(&result)?.len() + 128 <= MAX_LINE,
+                "Search response exceeds 2 MiB. Reduce --context or --limit."
+            );
+        }
+        Ok(result)
     }
 }
 
@@ -149,6 +160,9 @@ async fn search_pane(
         json!({"count": preview.total, "truncated": preview.truncated, "first": first});
     if regex {
         result["incomplete"] = preview.incomplete.into();
+    }
+    if let Some(context) = preview.context {
+        result["context"] = serde_json::to_value(context.map_err(anyhow::Error::msg)?)?;
     }
     let describe = |(excerpt, anchor): (String, crate::search::PaneSearchAnchor)| {
         let start = anchor.start();

@@ -63,22 +63,11 @@ impl Search {
             if ranges.last().is_some_and(|last| at < last.end) {
                 return true;
             }
-            let before = screen
-                .physical_lines()
-                .take(at)
-                .rev()
-                .take_while(|line| line.last_cell_was_wrapped())
-                .count();
-            let after = screen
-                .physical_lines()
-                .skip(at)
-                .take_while(|line| line.last_cell_was_wrapped())
-                .count();
-            let end = (at + after + 1).min(screen.scrollback_rows());
-            if let Some(last) = ranges.last_mut().filter(|last| last.end == at - before) {
-                last.end = end;
+            let range = super::context::logical_line(term, at);
+            if let Some(last) = ranges.last_mut().filter(|last| last.end == range.start) {
+                last.end = range.end;
             } else {
-                ranges.push(at - before..end);
+                ranges.push(range);
             }
             true
         };

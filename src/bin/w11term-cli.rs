@@ -3746,6 +3746,27 @@ mod tests {
             parse_args(&["find-text", "--pane", "7", "--newest-first", "--limit", "2", "--", "--newest-first"]).unwrap().1,
             Request::FindText { pattern, newest_first: true, limit: Some(2), .. } if pattern == "--newest-first"
         ));
+        assert!(matches!(
+            parse_args(&["find-text", "--pane", "7", "--context", "0", "--", "--context"]).unwrap().1,
+            Request::FindText { pattern, context: Some(0), .. } if pattern == "--context"
+        ));
+        for args in [
+            &["find-text", "--all-panes", "--context", "1", "err"][..],
+            &["find-text", "--pane", "7", "--context", "51", "err"],
+            &["find-text", "--pane", "7", "--context", "-1", "err"],
+            &[
+                "find-text",
+                "--pane",
+                "7",
+                "--context",
+                "1",
+                "--context",
+                "1",
+                "err",
+            ],
+        ] {
+            assert!(parse_args(args).is_err());
+        }
         let (pid, request) = parse_args(&[
             "--pid",
             "42",
@@ -3762,7 +3783,7 @@ mod tests {
             serde_json::json!({"verb":"find-text","pane":7,"all_panes":false,"pattern":"--Some Text"})
         );
         assert!(
-            matches!(request, Request::FindText { pattern, pane: Some(7), all_panes: false, newest_first: false, regex: false, match_case: false, whole_word: false, occurrence: None, offset: None, limit: None } if pattern == "--Some Text")
+            matches!(request, Request::FindText { pattern, pane: Some(7), all_panes: false, newest_first: false, context: None, regex: false, match_case: false, whole_word: false, occurrence: None, offset: None, limit: None } if pattern == "--Some Text")
         );
         let (_, words) = parse_args(&[
             "find-text",

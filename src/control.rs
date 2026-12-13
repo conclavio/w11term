@@ -1180,6 +1180,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         newest_first: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         occurrence: Option<usize>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         offset: Option<usize>,
@@ -3563,6 +3565,7 @@ impl Registry {
                 pane,
                 all_panes,
                 newest_first,
+                context,
                 occurrence,
                 offset,
                 limit,
@@ -3575,8 +3578,13 @@ impl Registry {
                     regex,
                     whole_word,
                 };
-                let results = FindResults::from_flags(all_panes, occurrence, offset, limit)?;
-                self.find_text(pattern, pane, all_panes, options, results, newest_first)
+                ensure!(
+                    all_panes != pane.is_some(),
+                    "select either one pane or all panes"
+                );
+                let results =
+                    FindResults::from_flags(all_panes, occurrence, offset, limit, context)?;
+                self.find_text(pattern, pane, options, results, newest_first, context)
                     .await
             }
             Request::ListCommands { pane, status } => self.list_commands(pane, status).await,

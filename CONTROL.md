@@ -338,6 +338,8 @@ if ($screen.result.text -notmatch 'fps=') { throw 'HUD missing' }
 & $ctl --pid 12345 find-text --pane $pane 'connection reset'
 & $ctl --pid 12345 find-text --pane $pane --whole-word 'error'
 & $ctl --pid 12345 find-text --pane $pane --newest-first --limit 5 --regex 'error|timeout'
+$latest = & $ctl --pid 12345 find-text --pane $pane --newest-first --context 3 'error' | ConvertFrom-Json
+$latest.panes[0].context | Format-Table row, last_row, occurrences, text
 $found = & $ctl --pid 12345 find-text --all-panes 'connection reset' | ConvertFrom-Json
 $found.result.panes | Where-Object { !$_.error -and $_.count -gt 0 }
 & $ctl --pid 12345 find-text --all-panes --regex --match-case 'ERROR\s+[0-9]+'
@@ -1314,6 +1316,10 @@ Use `--newest-first` (JSON `newest_first: true`) to count backwards from the bot
 For a list of matches from one pane, use `--limit N` (1 through 64) and optionally `--offset M` (0 through 9,999, default 0). The corresponding JSON fields are `limit` and `offset`. The offset skips that many matches. Each entry in `matches` has the same fields as `occurrence` and keeps its one-based number in the full search. The original `first` and `count` still describe the whole search.
 
 Use `next_offset` for the next request. It is null at the end of the retained results, including at the 10,000-match cap. Check `truncated` and, for regexes, `incomplete` to see whether any results were omitted. A page and its count come from one scan. New output, resizing or lost history can change numbering between requests. Paging requires `--pane` and cannot be combined with `--occurrence`.
+
+For one pane, add `--context N` (JSON `context`, 0 through 50) to include up to N complete logical lines before and after the first hit, the requested occurrence, or each hit on the requested page. Zero returns only the matching lines. The worker reads this text from the same buffer as the search. Without this option, replies omit `context`.
+
+The pane’s `context` array follows screen order even with `--newest-first`. Overlapping ranges share lines. Each item contains the stable physical `row` and `last_row` (inclusive), plain `text` with soft wraps joined and concealed text masked, and `occurrences` listing the requested one-based hits that start on this line. A neighboring line can have an empty list. A missing occurrence or empty page returns an empty array. Context text is limited to 256 KiB across the request. If it or the encoded 2 MiB reply limit is exceeded, reduce `--context` or `--limit`.
 
 Successful regex rows also include `incomplete`. It is true when the scan skipped a logical line larger than 64 KiB. An invalid pattern fails the entire request before any panes are searched.
 
