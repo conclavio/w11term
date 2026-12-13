@@ -48,6 +48,10 @@ impl Request {
     }
 }
 
+pub(super) fn pane_label(pane: u64, name: &str) -> String {
+    format!("Pane {pane} · {}", approval_text_preview(name, 120))
+}
+
 pub struct Capture {
     label: String,
     text: String,
@@ -306,11 +310,7 @@ impl TerminalApp {
         let name = app_tab
             .pane_name()
             .map_or(app_tab.label.as_str(), |name| name.as_str());
-        let label = format!(
-            "Pane {} · {}",
-            origin.pane,
-            approval_text_preview(name, 120)
-        );
+        let label = pane_label(origin.pane, name);
         let (label, input) = if matches!(
             request.operation,
             Operation::UseSelection | Operation::CompareSelection

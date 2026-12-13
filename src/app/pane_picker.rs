@@ -5,6 +5,8 @@ use file_drawer::folder_picker::{Folders as SftpFolders, Scope as SftpFolderScop
 use tab_windows::{PaneDestination, SearchScope, SearchTarget};
 use w11term::events::{OutputTrigger, PaneWatches};
 use w11term::terminal::{BookmarkEntry, BookmarkScreen, FrameStore, Snapshot};
+mod compare;
+pub use compare::Pair;
 mod open_panes;
 mod open_tabs;
 mod recent_addresses;
@@ -318,6 +320,8 @@ impl Choice {
 pub(super) struct PreviewSource {
     frames: FrameStore,
     font_size: Option<f32>,
+    blocked: bool,
+    prompts: w11term::prompts::Prompts,
 }
 
 impl PreviewSource {
@@ -325,6 +329,8 @@ impl PreviewSource {
         Self {
             frames: live.session.frames.clone(),
             font_size: live.font_size_override(),
+            blocked: live.device_busy || live.browsing_sessions(),
+            prompts: live.session.prompts.clone(),
         }
     }
 }
@@ -343,6 +349,7 @@ impl PartialEq for SearchPane {
         // A pane ID identifies one frame store for the lifetime of that pane.
         self.choice == other.choice
             && self.source.font_size == other.source.font_size
+            && self.source.blocked == other.source.blocked
             && self.directory_source == other.directory_source
     }
 }
@@ -1091,6 +1098,7 @@ impl Picker {
                 GridLength::Auto,
                 GridLength::Auto,
                 GridLength::Auto,
+                GridLength::Auto,
             ])
             .children((
                 TextBox::new()
@@ -1115,8 +1123,9 @@ impl Picker {
                     .on_text_changed(ctx.callback(Message::PickerQuery)),
                 help_button,
                 copy,
+                self.compare_button(app, ctx),
                 Button::new()
-                    .grid_column(3)
+                    .grid_column(4)
                     .style(ButtonStyle::Subtle)
                     .automation_name(
                         scope.map_or("Close pane picker", open_panes::Scope::back_label),
@@ -2615,7 +2624,8 @@ impl TerminalApp {
             Mode::Commands(Search::SftpFolders(_, SftpFolderScope::RecentLogs)) => {
                 PickerStage::RecentSftpLogs
             }
-            Mode::Focus | Mode::Destination { .. } | Mode::HostRoster(_) => PickerStage::PaneSearch,
+            Mode::Focus => PickerStage::PaneSearch,
+            Mode::Destination { .. } | Mode::HostRoster(_) => PickerStage::PaneDestination,
             Mode::Commands(Search::ClosedTabs | Search::ClosedPanes) => PickerStage::ClosedHistory,
             Mode::Commands(Search::Profiles(_) | Search::RecentAddresses) => PickerStage::Profiles,
             Mode::Commands(Search::Windows | Search::Tabs) => PickerStage::WindowsOrTabs,
@@ -2725,11 +2735,14 @@ impl TerminalApp {
         });
         if selected
             .as_ref()
-            .map(|(pane, source)| (*pane, source.font_size))
-            == picker
-                .preview
-                .as_ref()
-                .map(|preview| (preview.pane, preview.source.font_size))
+            .map(|(pane, source)| (*pane, source.font_size, source.blocked))
+            == picker.preview.as_ref().map(|preview| {
+                (
+                    preview.pane,
+                    preview.source.font_size,
+                    preview.source.blocked,
+                )
+            })
         {
             return;
         }

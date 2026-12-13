@@ -37,6 +37,7 @@ enum LocalMode {
 pub enum PickerStage {
     TextSearch,
     PaneSearch,
+    PaneDestination,
     Palette,
     Profiles,
     WindowsOrTabs,
@@ -324,6 +325,7 @@ pub enum Shortcut {
     PickerCopyProfileAddress,
     PickerCopyTabAddress,
     PickerCopyPaneAddress,
+    PickerComparePane,
     PickerSearchHelp,
     PickerPinAction,
     PickerFollowLog,
@@ -1934,6 +1936,7 @@ impl State {
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs
                         | PickerStage::PaneSearch
+                        | PickerStage::PaneDestination
                         | PickerStage::ClosedHistory
                         | PickerStage::CommandHistory
                         | PickerStage::RunningCommands
@@ -1955,6 +1958,9 @@ impl State {
                     (PickerStage::WindowsOrTabs, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerAcceptMatch
                     }
+                    (PickerStage::PaneSearch, 0x0d) if modifiers() == KeyModifiers::CTRL => {
+                        Shortcut::PickerComparePane
+                    }
                     (PickerStage::Profiles | PickerStage::WindowsOrTabs, 0x73)
                         if modifiers().is_empty() =>
                     {
@@ -1973,9 +1979,12 @@ impl State {
                     {
                         Shortcut::PickerCopyTabAddress
                     }
-                    (PickerStage::Profiles | PickerStage::PaneSearch, 0x43)
-                        if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
-                    {
+                    (
+                        PickerStage::Profiles
+                        | PickerStage::PaneSearch
+                        | PickerStage::PaneDestination,
+                        0x43,
+                    ) if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) => {
                         if stage == PickerStage::Profiles {
                             Shortcut::PickerCopyProfileAddress
                         } else {
@@ -2014,6 +2023,7 @@ impl State {
                     (
                         PickerStage::TextSearch
                         | PickerStage::PaneSearch
+                        | PickerStage::PaneDestination
                         | PickerStage::Palette
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
@@ -2030,6 +2040,7 @@ impl State {
                     (
                         PickerStage::TextSearch
                         | PickerStage::PaneSearch
+                        | PickerStage::PaneDestination
                         | PickerStage::Palette
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
@@ -2046,6 +2057,7 @@ impl State {
                     (
                         PickerStage::TextSearch
                         | PickerStage::PaneSearch
+                        | PickerStage::PaneDestination
                         | PickerStage::Palette
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
@@ -2335,8 +2347,8 @@ impl State {
                             | Shortcut::FindWaitingPanes
                             | Shortcut::FindSshConnections
                             | Shortcut::FindOfflineSsh
-                            | Shortcut::FindSshPrompts
-                            | Shortcut::MovePaneToExistingTab => PickerStage::PaneSearch,
+                            | Shortcut::FindSshPrompts => PickerStage::PaneSearch,
+                            Shortcut::MovePaneToExistingTab => PickerStage::PaneDestination,
                             Shortcut::FindTab | Shortcut::FindWindow => PickerStage::WindowsOrTabs,
                             Shortcut::FindWorkspace | Shortcut::FindUnsavedDrafts => {
                                 PickerStage::SearchSyntax
@@ -3254,6 +3266,12 @@ mod tests {
                 Shortcut::PickerCopyMatch
             ]
         );
+    }
+
+    #[test]
+    fn only_find_pane_compares_once_with_ctrl_enter() {
+        assert_picker_ctrl_enter(PickerStage::PaneSearch, Shortcut::PickerComparePane);
+        assert_picker_ctrl_enter(PickerStage::PaneDestination, Shortcut::PickerAccept);
     }
 
     #[test]

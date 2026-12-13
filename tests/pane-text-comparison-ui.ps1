@@ -71,7 +71,27 @@ try {
     $null = Control @('wait-for-text','--pane',"$local",'--timeout','15','PS ')
     Send-Bytes $local ('function global:prompt { "PS fixture> " }; "build=local-" + "after"' + [char]13)
     $null = Control @('wait-for-text','--pane',"$local",'--regex','--timeout','15','build=local-after *\r?\nPS fixture>')
-    Run-Palette $compare -Enter
+    # Compare the current pair directly, without replacing the earlier SSH reference.
+    $pair = 'Compare selected pane with active pane'
+    Picker-Query 'Palette PowerShell'
+    $null = Wait-Until 'cannot compare a pane with itself' {
+        $item = Find-Element $pair $button
+        $item -and !$item.Current.IsEnabled
+    }
+    (Find-Element 'Find pane').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('palette-ssh')
+    Click $pair
+    $null = Wait-Until 'the active PowerShell pane compared with the updated SSH pane' {
+        $item = Find-Element 'Text differences'
+        if (!$item) { return }
+        $text = $item.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+        (Find-Element "Reference$($dot)Pane $local$($dot)Palette PowerShell") -and
+            (Find-Element "Current$($dot)Pane $ssh$($dot)palette-ssh") -and
+            $text.Contains('changed-after-capture') -and $text.Contains('build=local-after') -and
+            !$text.Contains('build=ssh-before')
+    }
+    Click 'Close comparison'
+    Wait-Focus $local
+    Run-PaletteAfterDialog $compare
     Wait-Differences
     Click "Save reopenable comparison$ellipsis"
     Save-Comparison 'Save reopenable file comparison' $archive

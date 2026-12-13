@@ -192,11 +192,15 @@ function Set-FixtureWindowName([IntPtr]$Hwnd, [string]$Name) {
     })
 }
 
-function Open-CrossWindowPaneSearch([IntPtr]$Hwnd, [string]$Query, [string]$Match) {
+function Open-CrossWindowPaneSearch([IntPtr]$Hwnd, [string]$Query, [string]$Match, [switch]$AfterDialog) {
     Use-Window $Hwnd
     $window = $Hwnd
-    Press-Key 0x75 # F6, fixture Find pane shortcut
-    $field = Wait-PickerEditor 'Find pane' "F6 for '$Query'"
+    if ($AfterDialog) {
+        $field = Open-PickerAfterDialog 'Find pane' 0x75
+    } else {
+        Press-Key 0x75 # F6, fixture Find pane shortcut
+        $field = Wait-PickerEditor 'Find pane' "F6 for '$Query'"
+    }
     $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
     $null = Wait-Until "one pane matching '$Match'" {
         $rows = @(Get-PickerRows)
@@ -2963,6 +2967,20 @@ try {
         Expect-Focus $origin $anchor.id 'Preview leaves focus on the original PowerShell pane'
         $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','-live/')
         Wait-RemotePreview $origin 'preview-before-live/' $newOwner
+        Invoke-Button (Wait-Until 'compare with the minimized SSH window' {
+            $entry = Find-Here $origin 'Compare selected pane with active pane' $button
+            if ($entry -and $entry.Current.IsEnabled) { $entry }
+        })
+        $null = Wait-Until 'the sibling preview appears in the original window comparison' {
+            $item = Find-Here $origin 'Text differences'
+            $item -and $item.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).Contains('preview-before-live/')
+        }
+        if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Comparing restored the target window' }
+        if ((Read-ClipboardFixture) -cne $address) { throw 'Comparing changed the copied address' }
+        Invoke-Button (Wait-Until 'close the pane comparison' { Find-Here $origin 'Close comparison' $button })
+        $null = Wait-Until 'return from the pane comparison' { !(Find-Here $origin 'Close comparison') }
+        Expect-Focus $origin $anchor.id 'Comparing kept focus on the source PowerShell pane'
+        Open-CrossWindowPaneSearch $origin $sshQuery "Window $newOwner" -AfterDialog
         $filter = (Wait-PickerEditor 'Find pane' 'progress search in sibling window').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
         $filter.SetValue("is:paused Window $newOwner")
         $null = Wait-Until 'no progress yet in the minimized sibling' {
