@@ -1,0 +1,48 @@
+param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
+      [Parameter(Mandatory)][string]$State)
+. (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
+$settings = [IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH)
+$dot = ' ' + [char]0xb7 + ' '
+foreach ($conflict in $true,$false) {
+    $name = 'Build console'
+    $key = if ($conflict) { 'Ctrl+Alt+Up' } else { 'Ctrl+Alt+Shift+F19' }
+    $profile = if ($conflict) { '"Palette PowerShell"' } else { 'palette-ssh' }
+    $arguments = @('--profiles',('"' + $profiles + '"'),'--profile',$profile,
+        '--window-name',('"' + $name + '"'),'--summon-key',$key)
+    $app = Start-Process -FilePath $Gui -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
+    try {
+        $window = Wait-InputWindow
+        $null = Wait-Until 'caption with the requested name' {
+            $app.Refresh()
+            $app.MainWindowTitle.StartsWith("w11term$dot$name$dot")
+        }
+        $null = Wait-Until 'control pipe' { Test-Path -LiteralPath (Get-ControlManifestPath $app.Id) }
+        $owner = Wait-Until 'named window in list-windows' {
+            (Control @('list-windows')).windows | Where-Object name -ceq $name
+        }
+        $pane = (Wait-Until 'original pane' { Sessions | Where-Object window_id -eq $owner.window_id }).id
+        if ($conflict) {
+            Wait-Text $pane 'PS '
+            if ($owner.summon_shortcut) { throw 'A conflicting key was claimed' }
+            $warning = "Window shortcut unavailable. Ctrl+Alt+Up is already assigned to Focus above. Clear or change that shortcut first. $dot Dismiss"
+            Invoke-Button (Wait-Until 'a visible, dismissible conflict warning' { Find-Element $warning $button -Visible })
+            $null = Wait-Until 'dismissed warning' { !(Find-Element $warning $button) }
+        } else {
+            Wait-Text $pane 'ready'
+            if ($owner.summon_shortcut -cne $key) { throw 'The first published window did not have its requested shortcut' }
+            $child = Control @('open','--profile','Palette PowerShell','--new-window')
+            Wait-Text $child.pane 'PS '
+            $windows = (Control @('list-windows')).windows
+            $next = $windows | Where-Object window_id -ne $owner.window_id
+            $original = $windows | Where-Object window_id -eq $owner.window_id
+            if ($windows.Count -ne 2 -or !$next -or $next.name -or $next.summon_shortcut -or
+                $original.name -cne $name -or $original.summon_shortcut -cne $key) {
+                throw 'Opening a sibling copied or changed the initial window identity'
+            }
+            Wait-Text $pane 'ready'
+        }
+        if ([IO.File]::ReadAllText($env:W11TERM_SETTINGS_PATH) -cne $settings) { throw 'Launch options changed the saved shortcuts' }
+    } finally {
+        Close-FixtureApp $app
+    }
+}

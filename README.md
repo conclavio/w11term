@@ -39,6 +39,7 @@ cargo run -- --profile play-6789
 cargo run -- --profile play-6792
 cargo run -- --profile root --tab play-6789 --tab play-6792
 cargo run -- --workspace "Admin console"
+cargo run -- --workspace "Admin console" --window-name "Operations" --summon-key Ctrl+Alt+F8
 cargo run -- --profile "Windows PowerShell"
 cargo run -- --directory .
 cargo run -- --profile "PowerShell 7" --directory "C:\src\Team project"
@@ -48,6 +49,10 @@ cargo run -- ssh user@example.com --identity C:\path\to\id_ed25519
 cargo run -- ssh user@example.com --port 2222 --host-key SHA256:verified-fingerprint
 cargo run -- ssh play@conclav.io --port 6789 --auth none
 ```
+
+To give a Windows shortcut a repeatable window name and system-wide key, add `--window-name "Operations" --summon-key Ctrl+Alt+F8` to its target. Either option works on its own. They apply only when the command creates its initial window. Child windows start with their own defaults, and switching to an existing workspace leaves its name and key alone.
+
+Use **Find window** to search for the name or shortcut. A malformed key fails argument validation. If the key is already assigned, the shell opens with a warning and you can pick a different shortcut in **Settings → Keyboard → Summon this window**. These options leave saved profiles, workspaces and keyboard settings unchanged.
 
 Use `w11term.exe --directory .` to start the system Windows PowerShell in the caller’s folder, even when a remote profile or workspace normally opens at startup. Choose `--profile NAME` for another shell. A Windows path can be absolute or relative to the caller. The folder applies only to the first shell. Additional `--tab` profiles and the saved catalog keep their settings.
 
@@ -1291,7 +1296,7 @@ The More menu displays **On**/**Off** for fullscreen, mute, game mode, alternate
 
 Use **More → Always on top** or the command palette to keep the current window above ordinary windows. The action shows its current state, works from any tab, and lasts until you turn it off or close that window. Assign a shortcut under **Settings → Keyboard**. [Windows window positioning](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos)
 
-In **Settings → Keyboard → Summon this window**, assign a system-wide shortcut such as **Ctrl+Alt+F8** to bring a particular window forward from another app. Press it again while that window has focus to minimize it. Each window starts unassigned. **Clear shortcut** or close the window to release it. Pick two modifiers or a function key with Ctrl or Alt. [Windows reserves F12](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey). If another app or window already uses the new shortcut, the previous one stays active.
+In **Settings → Keyboard → Summon this window**, assign a system-wide shortcut such as **Ctrl+Alt+F8** to bring a particular window forward from another app. Press it again while that window has focus to minimize it. Windows start unassigned unless launched with `--summon-key`. **Clear shortcut** or close the window to release it. Pick two modifiers or a function key with Ctrl or Alt. [Windows reserves F12](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey). If another app or window already uses the new shortcut, the previous one stays active.
 
 Choose **More → Enter focus mode** or look up the action in the command palette to hide the current window's tab strip and toolbar. The compact title bar keeps **Exit focus mode** and the Windows caption controls. Tab and pane shortcuts still work, and **F11** can toggle fullscreen independently. Focus mode resets when the window closes. Assign a shortcut under **Settings → Keyboard → Toggle focus mode**.
 

@@ -585,6 +585,7 @@ impl TerminalApp {
             match self.registry.set_hwnd(hwnd.0 as usize) {
                 Ok(()) => {
                     self.native_bound = true;
+                    self.apply_launch_shortcut();
                     self.refresh_remote_clipboard_focus();
                     let tabs = self.tab_search_entries(
                         self.appearance

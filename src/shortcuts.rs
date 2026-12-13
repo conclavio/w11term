@@ -760,6 +760,22 @@ impl FromStr for Chord {
     }
 }
 impl Chord {
+    /// Apply the same stricter rules to global shortcuts from Settings and launch arguments.
+    pub fn validate_summon(self) -> Result<Self> {
+        ensure!(
+            self.key != 0x7b,
+            "Windows reserves F12 for the debugger. Choose another key."
+        );
+        let modifiers = self.mods & (Mods::CTRL | Mods::ALT | Mods::SHIFT);
+        ensure!(
+            modifiers.bits().count_ones() >= 2
+                || (modifiers.intersects(Mods::CTRL | Mods::ALT)
+                    && (0x70..=0x87).contains(&self.key)),
+            "Use two modifiers or a function key with Ctrl or Alt, such as Ctrl+Alt+F8."
+        );
+        Ok(self)
+    }
+
     // These commands are handled outside the workspace action map.
     fn reserved(self) -> bool {
         let Self { key, mods } = self;

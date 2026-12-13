@@ -1564,6 +1564,8 @@ pub struct Options {
     pub profiles_path: PathBuf,
     pub initial_profile: Option<String>,
     pub extra_profiles: Vec<String>,
+    pub window_name: Option<crate::tabs::TabTitle>,
+    pub summon_key: Option<crate::shortcuts::Chord>,
     pub cols: Option<usize>,
     pub rows: Option<usize>,
 }
@@ -1604,6 +1606,8 @@ impl Options {
         let mut benchmark = false;
         let mut smoke_seconds = None;
         let mut extra_profiles = Vec::new();
+        let mut window_name = None;
+        let mut summon_key = None;
         let mut cols = None;
         let mut rows = None;
         while let Some(arg) = args.next() {
@@ -1678,7 +1682,7 @@ impl Options {
             match arg.as_str() {
                 "--help" | "-h" => {
                     println!(
-                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --directory PATH   (Windows PowerShell)\n  w11term --profile NAME --directory PATH [--tab NAME]\n  w11term ssh user@host --directory /absolute/path\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-triage-comparison PATH\n  w11term --open-health-snapshot PATH [--compare-with PATH]\n  w11term --open-group-health-report PATH [--compare-with PATH]\n  w11term --open-group-health-rollout-setup PATH\n  w11term --open-group-health-check PATH [--compare-with PATH]\n  w11term --open-group-health-watch PATH [--compare-with PATH]\n  w11term --open-group-health-watch-comparison PATH\n  w11term --open-health-comparison PATH\n  w11term --open-health-history PATH [--compare-with PATH]\n  w11term --open-health-history-comparison PATH\n  w11term --open-health-oom-evidence PATH [--compare-with PATH]\n  w11term --open-health-handles PATH [--compare-with PATH]\n  w11term --open-health-process-memory PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history-comparison PATH\n  w11term --open-health-process-memory-comparison PATH\n  w11term --open-health-process-storage-history PATH [--compare-with PATH]\n  w11term --open-health-process-storage-comparison PATH\n  w11term --open-health-log PATH [--compare-with PATH | --line N | --at-time TIME]\n  w11term --open-health-log-comparison PATH [--side before|after [--line N | --at-time TIME]]\n  w11term --open-health-log-timeline PATH\n  w11term --open-file-comparison PATH\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
+                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --directory PATH   (Windows PowerShell)\n  w11term --profile NAME --directory PATH [--tab NAME]\n  w11term ssh user@host --directory /absolute/path\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --profile NAME [--window-name TITLE] [--summon-key Ctrl+Alt+F8]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-triage-comparison PATH\n  w11term --open-health-snapshot PATH [--compare-with PATH]\n  w11term --open-group-health-report PATH [--compare-with PATH]\n  w11term --open-group-health-rollout-setup PATH\n  w11term --open-group-health-check PATH [--compare-with PATH]\n  w11term --open-group-health-watch PATH [--compare-with PATH]\n  w11term --open-group-health-watch-comparison PATH\n  w11term --open-health-comparison PATH\n  w11term --open-health-history PATH [--compare-with PATH]\n  w11term --open-health-history-comparison PATH\n  w11term --open-health-oom-evidence PATH [--compare-with PATH]\n  w11term --open-health-handles PATH [--compare-with PATH]\n  w11term --open-health-process-memory PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history-comparison PATH\n  w11term --open-health-process-memory-comparison PATH\n  w11term --open-health-process-storage-history PATH [--compare-with PATH]\n  w11term --open-health-process-storage-comparison PATH\n  w11term --open-health-log PATH [--compare-with PATH | --line N | --at-time TIME]\n  w11term --open-health-log-comparison PATH [--side before|after [--line N | --at-time TIME]]\n  w11term --open-health-log-timeline PATH\n  w11term --open-file-comparison PATH\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
                     );
                     return Ok(None);
                 }
@@ -1768,6 +1772,24 @@ impl Options {
                     expected_workspace_key = Some(value(&mut args, &arg)?);
                 }
                 "--tab" => extra_profiles.push(value(&mut args, &arg)?),
+                "--window-name" => {
+                    ensure!(window_name.is_none(), "Specify --window-name only once");
+                    let name = value(&mut args, &arg)?;
+                    ensure!(!name.starts_with("--"), "--window-name requires a name");
+                    window_name = Some(
+                        crate::tabs::TabTitle::try_from(name)
+                            .map_err(|error| anyhow::anyhow!("--window-name: {error}"))?,
+                    );
+                }
+                "--summon-key" => {
+                    ensure!(summon_key.is_none(), "Specify --summon-key only once");
+                    summon_key = Some(
+                        value(&mut args, &arg)?
+                            .parse::<crate::shortcuts::Chord>()
+                            .and_then(crate::shortcuts::Chord::validate_summon)
+                            .context("Invalid --summon-key")?,
+                    );
+                }
                 "--cols" => cols = Some(value(&mut args, &arg)?.parse::<usize>()?),
                 "--rows" => rows = Some(value(&mut args, &arg)?.parse::<usize>()?),
                 "--profiles" => profiles_path = Some(value(&mut args, &arg)?.into()),
@@ -1868,6 +1890,10 @@ impl Options {
             .transpose()?
             .or_else(|| packet_excerpt_folder.map(DiagnosticLaunch::PacketExcerptFolder));
         let workspace_launch = workspace_name.is_some() || workspace_shortcut.is_some();
+        ensure!(
+            (window_name.is_none() && summon_key.is_none()) || !(benchmark || list_profiles),
+            "--window-name and --summon-key require a GUI window"
+        );
         ensure!(
             !workspace_launch || workspace_import.is_none(),
             "Choose a saved workspace or a workspace file to review"
@@ -2098,6 +2124,8 @@ impl Options {
             profiles_path,
             initial_profile,
             extra_profiles,
+            window_name,
+            summon_key,
             cols,
             rows,
         }))
@@ -2118,6 +2146,44 @@ fn value(args: &mut impl Iterator<Item = String>, option: &str) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_launch_options_preserve_the_source_and_require_valid_explicit_values() {
+        let parse = |args: &[&str]| Options::parse_from(args.iter().copied().map(String::from));
+        let ordinary = parse(&["--demo"]).unwrap().unwrap();
+        assert!(ordinary.window_name.is_none() && ordinary.summon_key.is_none());
+        let named = parse(&[
+            "--window-name",
+            "Build console",
+            "--demo",
+            "--summon-key",
+            "alt+ctrl+f8",
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(ordinary.source, named.source);
+        assert_eq!(named.window_name.unwrap().as_str(), "Build console");
+        assert_eq!(named.summon_key.unwrap().to_string(), "Ctrl+Alt+F8");
+        let workspace = parse(&["--workspace", "Dev", "--window-name", "Pilot"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(workspace.workspace.as_deref(), Some("Dev"));
+        assert!(workspace.summon_key.is_none());
+        for args in [
+            &["--window-name"][..],
+            &["--window-name", "--demo"],
+            &["--window-name", "bad\nname"],
+            &["--window-name", "one", "--window-name", "two"],
+            &["--summon-key"],
+            &["--summon-key", "Ctrl+T"],
+            &["--summon-key", "Ctrl+Alt+F12"],
+            &["--summon-key", "Ctrl+F7", "--summon-key", "Ctrl+F8"],
+            &["--benchmark", "--summon-key", "Ctrl+F8"],
+            &["--list-profiles", "--window-name", "One"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+    }
 
     #[test]
     fn host_key_alias_is_one_literal_identity_on_the_destination_or_each_hop() {

@@ -1,6 +1,6 @@
 //! One opt-in global shortcut per live top-level window. Never persisted.
 use super::*;
-use anyhow::{Context, ensure};
+use anyhow::Context;
 use w11term::shortcuts::Chord;
 
 const FIRST: i32 = 0x57a0;
@@ -15,10 +15,7 @@ pub(super) struct Registration {
 
 impl Registration {
     fn new(id: i32, chord: Chord) -> anyhow::Result<Self> {
-        ensure!(
-            chord.key != VK_F12.0 as u32,
-            "Windows reserves F12 for the debugger. Choose another key."
-        );
+        chord.validate_summon()?;
         let mut modifiers = HOT_KEY_MODIFIERS(0);
         for (flag, native) in [
             (KeyModifiers::CTRL, MOD_CONTROL),
@@ -29,14 +26,6 @@ impl Registration {
                 modifiers |= native;
             }
         }
-        ensure!(
-            modifiers.0.count_ones() >= 2
-                || (chord
-                    .mods
-                    .intersects(KeyModifiers::CTRL | KeyModifiers::ALT)
-                    && (0x70..=0x87).contains(&chord.key)),
-            "Use two modifiers or a function key with Ctrl or Alt, such as Ctrl+Alt+F8."
-        );
         Ok(Self {
             id,
             chord,

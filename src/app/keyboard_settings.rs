@@ -79,6 +79,26 @@ pub enum Edit {
 }
 
 impl TerminalApp {
+    pub(super) fn apply_launch_shortcut(&mut self) {
+        let Some(chord) = self.window_launch.summon_key.take() else {
+            return;
+        };
+        let result = check_conflict(
+            &self.appearance.read().unwrap().shortcuts,
+            Some(chord),
+            Target::Summon,
+        )
+        .and_then(|()| self.keyboard.set_summon_chord(Some(chord)));
+        if let Err(error) = result {
+            // An unavailable key should never prevent the shell from opening.
+            let warning = format!("Window shortcut unavailable. {error}");
+            self.window_error = Some(match self.window_error.take() {
+                Some(previous) => format!("{previous} · {warning}"),
+                None => warning,
+            });
+        }
+    }
+
     pub(super) fn edit_keyboard(&mut self, edit: Edit) {
         let Some(AppTab {
             page: Page::Settings(page),

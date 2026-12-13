@@ -5884,6 +5884,13 @@ impl Component for TerminalApp {
             _ => (&options.source, None),
         };
         let child_window = moving || child.is_some();
+        // Child launches and live transfers clone the original launch options.
+        // A window identity and its system-wide key belong to the initial HWND.
+        let mut window_launch = options.clone();
+        let window_name = window_launch.window_name.take().filter(|_| !child_window);
+        if child_window {
+            window_launch.summon_key = None;
+        }
         let workspace_import = options.workspace_import.as_ref().filter(|_| !child_window);
         let sender = context.sender();
         let clipboard = clipboard_paste::State::default();
@@ -6145,11 +6152,11 @@ impl Component for TerminalApp {
             windows: Rc::new(RefCell::new(crate::window_state::Windows::load())),
             window_profile: None,
             window_restored: child_window || options.cols.is_some() || options.rows.is_some(),
-            window_name: None,
+            window_name,
             keyboard,
             broadcast_typing: None,
             _control: control,
-            window_launch: options.clone(),
+            window_launch,
             opening: opening.clone(),
             child_open_reply: None,
             child_activation: child
