@@ -842,6 +842,49 @@ if ($history.commands.Count -gt 0) {
 }
 ```
 
+### Compare retained command output
+
+`compare-command-output` compares completed captures without running a command.
+Choose the pane, ID and connection generation from one `list-commands` reply.
+Generation zero is valid. Pick one reference from the following options.
+
+| Reference | Selection |
+| --- | --- |
+| `--previous` | Previous run of the exact same command in the same reported directory on this connection |
+| `--previous-success` | Most recent earlier run matching those conditions with exit code zero |
+| `--against-id ID` | Specific retained capture on the same pane and connection |
+| `--against-id ID --against-pane P --against-connection-generation N` | Specific retained capture from a separate listing, including a different host |
+
+For automatic selection, two missing directory reports match each other.
+The full command must be present, including its original case and whitespace.
+Both captures must have retained output. An empty capture is valid.
+
+```powershell
+$history = & $ctl --pid 12345 list-commands --pane 42 | ConvertFrom-Json
+if (!$history.ok) { throw $history.error }
+$latest = $history.result.commands[0]
+if (!$latest) { throw 'No retained commands' }
+& $ctl --pid 12345 compare-command-output --pane 42 --id $latest.id --connection-generation $history.result.connection_generation --previous-success --require-match
+```
+
+The JSON reply identifies `before` and `after` by pane, generation and command ID,
+with exit status, timing, line count and byte count. It excludes command lines
+and output text. `first_difference` is null or the first differing line number
+and reason. Use `--ignore-line-endings` to ignore line ending differences.
+`matches` requires both `output_matches` and `exit_codes_match`. Two missing
+exit codes compare equal and provide no evidence of success.
+
+With `--require-match`, a completed comparison exits 0 for a match or 2 for a
+difference. Without the flag, both results exit 0. An unavailable capture,
+changed generation or other error exits 1.
+
+```json
+{"verb":"compare-command-output","pane":42,"connection_generation":2,"id":11,"against":{"kind":"previous-success"}}
+{"verb":"compare-command-output","pane":42,"connection_generation":2,"id":11,"against":{"kind":"capture","pane":7,"connection_generation":3,"id":5}}
+```
+
+### Wait for a completed command
+
 To wait for a new completion, read the cursor before triggering the command.
 `wait-command` returns the first completed capture after that cursor in the
 same generation, with the same fields as `get-command`. A command that has

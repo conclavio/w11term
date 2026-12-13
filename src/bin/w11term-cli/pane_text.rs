@@ -110,7 +110,7 @@ pub(super) fn parse(
     });
     let mut invocation = Invocation::new(pid, request);
     invocation.success_check =
-        (require_match || wait_seconds.is_some()).then_some(SuccessCheck::PaneText);
+        (require_match || wait_seconds.is_some()).then_some(SuccessCheck::TextMatch);
     Ok(invocation)
 }
 
@@ -143,7 +143,7 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(call.pid, Some(32));
-        assert_eq!(call.success_check, Some(SuccessCheck::PaneText));
+        assert_eq!(call.success_check, Some(SuccessCheck::TextMatch));
         let wire = serde_json::to_value(call.request).unwrap();
         assert_eq!(
             wire,
@@ -235,7 +235,7 @@ mod tests {
     #[test]
     fn wait_requires_a_match_and_a_bounded_timeout() {
         let call = invoke(&["--wait", "30", "--against-pane", "3"]).unwrap();
-        assert_eq!(call.success_check, Some(SuccessCheck::PaneText));
+        assert_eq!(call.success_check, Some(SuccessCheck::TextMatch));
         assert_eq!(
             serde_json::to_value(call.request).unwrap()["wait_seconds"],
             30
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn a_difference_is_distinct_from_an_unavailable_comparison() {
-        let gate = Some(SuccessCheck::PaneText);
+        let gate = Some(SuccessCheck::TextMatch);
         let mismatch = Reply::from_result(Ok(json!({"matches":false})));
         assert_eq!(cli_exit_code(&mismatch, None), ExitCode::SUCCESS);
         assert_eq!(cli_exit_code(&mismatch, gate), ExitCode::from(2));

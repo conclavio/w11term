@@ -12,6 +12,8 @@ use w11term::control::{self, Reply, Request};
 mod automation;
 #[path = "w11term-cli/command_reference.rs"]
 mod command_reference;
+#[path = "w11term-cli/compare_command_output.rs"]
+mod compare_command_output;
 #[path = "w11term-cli/cpu_profile.rs"]
 mod cpu_profile;
 #[path = "w11term-cli/deployment_evidence.rs"]
@@ -74,7 +76,7 @@ struct Invocation {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum SuccessCheck {
     Command,
-    PaneText,
+    TextMatch,
     SshGroup,
     OomEvidence,
     DockerUsageRepeat,
@@ -211,6 +213,17 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                     "invalid options before automation command"
                 );
                 return automation::parse(&arg, args, pid, pane);
+            }
+            compare_command_output::VERB if verb.is_none() => {
+                ensure!(
+                    !repeated_pid
+                        && payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "{arg} accepts only --pid and --pane before the command"
+                );
+                return compare_command_output::parse(pid, pane, args);
             }
             pane_text::VERB if verb.is_none() => {
                 ensure!(
@@ -590,6 +603,7 @@ async fn main() -> ExitCode {
         );
         println!("{}", triage::MANY_HELP);
         println!("{}", pane_text::HELP);
+        println!("{}", compare_command_output::HELP);
         println!("{}", text_files::COMPARE_HELP);
         println!("{}", text_files::CHECK_HELP);
         println!(
@@ -940,7 +954,7 @@ fn cli_exit_code(reply: &Reply, success_check: Option<SuccessCheck>) -> ExitCode
     let Some(result) = reply.result.as_ref() else {
         return ExitCode::FAILURE;
     };
-    if success_check == SuccessCheck::PaneText {
+    if success_check == SuccessCheck::TextMatch {
         return match result["matches"].as_bool() {
             Some(true) => ExitCode::SUCCESS,
             Some(false) => ExitCode::from(2),

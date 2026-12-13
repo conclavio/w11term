@@ -331,6 +331,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn compares_frozen_commands_with_separate_exit_and_text_checks() {
+        let (registry, _session) = pane(concat!(
+            "\x1b]133;C;cmdline_url=build\x07same\x1b]133;D;0\x07\r\n",
+            "\x1b]133;C;cmdline_url=build\x07different\x1b]133;D;7\x07\r\n",
+            "\x1b]133;C;cmdline_url=other\x07same\x1b]133;D;7\x07\r\n",
+            "\x1b]133;C;cmdline_url=build\x07same\x1b]133;D;7\x07\r\n",
+            "\x1b]133;D;1\x07",
+        ));
+        let list = execute(&registry, json!({"verb":"list-commands","pane":23}))
+            .await
+            .unwrap();
+        let generation = &list["connection_generation"];
+        let mut request = json!({"verb":"compare-command-output","pane":23,"id":4,
+            "connection_generation":generation,"against":{"kind":"previous"}});
+        let result = execute(&registry, request.clone()).await.unwrap();
+        assert_eq!(result["before"]["id"], 2);
+        assert_eq!(result["exit_codes_match"], true);
+        assert_eq!(result["output_matches"], false);
+        assert_eq!(
+            result["first_difference"],
+            json!({"line":1,"reason":"content"})
+        );
+        assert_eq!(result["matches"], false);
+        for private in ["build", "same", "different"] {
+            assert!(!result.to_string().contains(private));
+        }
+        request["against"] = json!({"kind":"previous-success"});
+        let result = execute(&registry, request.clone()).await.unwrap();
+        assert_eq!(result["before"]["id"], 1);
+        assert_eq!(result["output_matches"], true);
+        assert_eq!(result["exit_codes_match"], false);
+        assert_eq!(result["matches"], false);
+        assert!(result["first_difference"].is_null());
+        request["against"] =
+            json!({"kind":"capture","pane":23,"connection_generation":generation,"id":3});
+        assert_eq!(
+            execute(&registry, request.clone()).await.unwrap()["matches"],
+            true
+        );
+        for id in [4, 5, 99] {
+            request["against"]["id"] = json!(id);
+            assert!(execute(&registry, request.clone()).await.is_err());
+        }
+        request["against"]["id"] = json!(1);
+        request["against"]["connection_generation"] = json!(generation.as_u64().unwrap() + 1);
+        assert!(execute(&registry, request.clone()).await.is_err());
+        request["id"] = json!(1);
+        request["against"] = json!({"kind":"previous"});
+        assert!(execute(&registry, request).await.is_err());
+    }
+
+    #[tokio::test]
     async fn output_search_pages_logical_lines_and_does_not_move_the_pane() {
         let (registry, _session) = pane(concat!(
             "\x1b]133;C\x07WARN.x WARN.X\n\n  warn.X older\x1b]133;D;7\x07\n",

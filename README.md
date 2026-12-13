@@ -2340,6 +2340,8 @@ To compare two captures in the same window, select the first and choose **Use ou
 
 **Review command differences with OpenRouter…** prepares the two exit statuses and changed lines for local review. Each side has its own space in the preview, with original line numbers and notices for shortened or omitted content. The draft leaves out unchanged lines and identifying headers. When sections are too large to align, it skips lines present on both sides, including moved lines and changes in repeat counts. Review the text before sending. Choose **Back to command differences** to inspect the same comparison again.
 
+Scripts can use [`compare-command-output`](CONTROL.md#compare-retained-command-output) to compare with the previous run, the last successful run, or a specific capture from another pane. Add `--require-match` to exit with code 2 if the output or exit code differs. The reply omits command lines and output text.
+
 Choose **Show output in pane** to return to the source pane and scroll to where the selected command’s output began. The location follows the text when the pane is resized. If its start has left scrollback, history stays open and you can still copy or save the captured output.
 
 When the shell reports a working directory, history shows the path captured at the command’s start. **Open command directory** opens an SSH path in the original pane’s file drawer while its connection is available, or opens a supported local path in File Explorer. A later directory change leaves the saved path intact.

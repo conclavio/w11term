@@ -39,7 +39,8 @@ try {
     $window = Wait-InputWindow
     $before = ((Control @('list')).sessions | Where-Object label -eq 'History before').id
     $null = Control @('wait-for-text','--pane',"$before",'--timeout','15','capture-ready')
-    $beforeCommand = (Control @('list-commands','--pane',"$before")).commands[0].id
+    $firstHistory = Control @('list-commands','--pane',"$before")
+    $beforeCommand = $firstHistory.commands[0].id
     Run-Palette 'Command history'
     Click 'Use output as reference'
     $referenceHeading = "Reference${dot}History before${dot}Pane $before${dot}Capture $beforeCommand${dot}exit 5${dot}check result"
@@ -48,7 +49,25 @@ try {
     $after = (Control @('open','--profile','History after','--activate')).pane
     Wait-Focus $after
     $null = Control @('wait-for-text','--pane',"$after",'--timeout','15','capture-ready')
-    $afterCommand = (Control @('list-commands','--pane',"$after")).commands[0].id
+    $secondHistory = Control @('list-commands','--pane',"$after")
+    $afterCommand = $secondHistory.commands[0].id
+    $compare = @('compare-command-output','--pane',"$after",'--id',"$afterCommand",
+        '--connection-generation',"$($secondHistory.connection_generation)")
+    $previous = Control ($compare + '--previous')
+    $green = Control ($compare + '--previous-success')
+    if ($previous.before.exit_code -ne 3 -or $green.before.exit_code -ne 0 -or
+        $previous.before.id -ne $secondHistory.commands[2].id -or $green.before.id -ne $secondHistory.commands[3].id) {
+        throw 'Comparison did not resolve the earlier runs of the selected command'
+    }
+    $crossHost = $compare + @('--against-pane',"$before",'--against-id',"$beforeCommand",
+        '--against-connection-generation',"$($firstHistory.connection_generation)",'--require-match')
+    $reply = & $Cli --pid $app.Id @crossHost | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$reply.ok -or $reply.result.matches -or $reply.result.first_difference.line -ne 2 -or
+        $reply.result.before.pane -ne $before -or $reply.result.after.pane -ne $after -or
+        ($reply.result | ConvertTo-Json -Depth 5) -match 'old result|new result|check result|unchanged') {
+        throw 'Expected a content-free mismatch between the two SSH captures'
+    }
+    Wait-Focus $after
     Run-Palette ('Find command history' + $ellipsis)
     Wait-PickerEditor 'Search commands across panes' 'the window history search'
     $field = Find-Element 'Search commands across panes' $edit
