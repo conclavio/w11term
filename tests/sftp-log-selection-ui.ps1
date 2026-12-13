@@ -104,6 +104,15 @@ try {
     Run-Palette $recent -Enter
     $null = Wait-PickerEditor 'Search recent SFTP logs' 'log in a new SSH session'
     $null = Wait-Until 'pinned log without session history' { Find-Element 'Unpin log' $button }
+    Invoke-Button (Wait-Until 'reveal pinned log' { Find-Element 'Show in Files' $button -Visible })
+    $null = Wait-Until 'select the pinned log without starting the viewer' {
+        (Find-Element 'trace.rs' $button) -and (Find-Element 'Selected entry actions' $button).Current.IsEnabled -and
+            !(Find-Element 'Log lines') -and !(Find-Element 'Close log' $button)
+    }
+    Invoke-Button (Find-Element 'Close files' $button)
+    $null = Wait-Until 'close revealed folder' { !(Find-Element 'Close files' $button) }
+    Run-Palette $recent -Enter
+    $null = Wait-PickerEditor 'Search recent SFTP logs' 'pinned log after reveal'
     Invoke-Button (Wait-Until 'start following the selected pinned log' { Find-Element 'Open and follow log' $button })
     $null = Wait-Until 'the pin opens the live log viewer at the newest page' {
         $doc = Find-Element 'Log lines'

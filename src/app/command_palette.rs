@@ -2129,10 +2129,12 @@ impl TerminalApp {
                     origin.connection,
                     source,
                     path,
-                    if action == pane_picker::CommandAction::FollowLog {
-                        file_drawer::LogStart::Follow
-                    } else {
-                        file_drawer::LogStart::Page(None)
+                    match action {
+                        pane_picker::CommandAction::Browse => file_drawer::PickerOpen::Reveal,
+                        pane_picker::CommandAction::FollowLog => {
+                            file_drawer::PickerOpen::Preview(file_drawer::LogStart::Follow)
+                        }
+                        _ => file_drawer::PickerOpen::Preview(file_drawer::LogStart::Page(None)),
                     },
                 ))
             }
@@ -2491,7 +2493,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "mnrs matches main.rs by letters in the filename.",
                 "^/srv/ limits the folder. .png$ matches a filename ending in .png.",
                 "!archive excludes a term. conf | cfg matches either term.",
-                "Enter reads the live file. Ctrl+Enter pins or unpins a location on a saved profile.",
+                "Enter reads the file. F4 shows it in Files. Ctrl+Enter toggles a pin on a saved profile.",
             ],
         ),
         Search::SftpFolders(_, SftpFolderScope::RecentLogs) => (
@@ -2501,7 +2503,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                 "srvlg matches server.log by letters in the filename.",
                 "^/var/log/ limits the folder. .log$ matches a filename ending in .log.",
                 "!archive excludes a term. error | access matches either term.",
-                "Enter opens the newest page. Shift+Enter follows it. Ctrl+Enter toggles a pin.",
+                "Enter opens the newest page. Shift+Enter follows it. F4 shows it in Files. Ctrl+Enter toggles a pin.",
             ],
         ),
         Search::SftpFolders(_, scope @ (SftpFolderScope::Bookmarks | SftpFolderScope::Visited)) => {
@@ -3528,18 +3530,32 @@ pub(super) fn view(
                         .tooltip_with(title_tools::below("Split below (Alt+Down)")),
                     pin,
                 ))
-        } else if source.scope() == SftpFolderScope::RecentLogs {
+        } else if matches!(
+            source.scope(),
+            SftpFolderScope::RecentFiles | SftpFolderScope::RecentLogs
+        ) {
             let id = row.id.clone();
-            let follow = Button::new()
-                .automation_name("Open and follow log")
+            let reveal = title_tools::button("Show in Files")
                 .on_click(ctx.callback(move |_| {
-                    Message::PaletteChoose(id.clone(), pane_picker::CommandAction::FollowLog)
+                    Message::PaletteChoose(id.clone(), pane_picker::CommandAction::Browse)
                 }))
-                .content("Follow  Shift+Enter");
+                .content(FontIcon::new().glyph("\u{e8b7}"))
+                .tooltip_with(title_tools::below("Show in Files (F4)"));
+            let follow = if source.scope() == SftpFolderScope::RecentLogs {
+                let id = row.id.clone();
+                Button::new()
+                    .automation_name("Open and follow log")
+                    .on_click(ctx.callback(move |_| {
+                        Message::PaletteChoose(id.clone(), pane_picker::CommandAction::FollowLog)
+                    }))
+                    .content("Follow  Shift+Enter")
+            } else {
+                View::empty()
+            };
             StackPanel::new()
                 .orientation(Orientation::Horizontal)
                 .spacing(6.0)
-                .children((follow, pin))
+                .children((reveal, follow, pin))
         } else {
             pin
         }

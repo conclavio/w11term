@@ -463,7 +463,14 @@ impl Mode {
             CommandAction::Browse => matches!(
                 self,
                 Self::Commands(
-                    Search::Windows | Search::Tabs | Search::Profiles(_) | Search::RecentAddresses
+                    Search::Windows
+                        | Search::Tabs
+                        | Search::Profiles(_)
+                        | Search::RecentAddresses
+                        | Search::SftpFolders(
+                            _,
+                            SftpFolderScope::RecentFiles | SftpFolderScope::RecentLogs
+                        )
                 )
             ),
             CommandAction::FocusMatch(_) => self == Self::Commands(Search::Tabs),
@@ -2279,6 +2286,17 @@ impl TerminalApp {
                 return;
             }
             if action == CommandAction::Browse {
+                if matches!(id, command_palette::CommandId::OpenSftpFolder(..)) {
+                    if picker
+                        .commands
+                        .rows
+                        .get(picker.selected)
+                        .is_some_and(|selected| selected.id == id)
+                    {
+                        self.run_palette_command(id, action, ctx);
+                    }
+                    return;
+                }
                 if let command_palette::CommandId::FocusWindow(window) = id {
                     self.show_window_tabs(window, ctx);
                 } else {

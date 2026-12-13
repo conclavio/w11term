@@ -1974,11 +1974,13 @@ impl State {
                     (PickerStage::PaneSearch, 0x0d) if modifiers() == KeyModifiers::CTRL => {
                         Shortcut::PickerComparePane
                     }
-                    (PickerStage::Profiles | PickerStage::WindowsOrTabs, 0x73)
-                        if modifiers().is_empty() =>
-                    {
-                        Shortcut::PickerBrowse
-                    }
+                    (
+                        PickerStage::Profiles
+                        | PickerStage::WindowsOrTabs
+                        | PickerStage::RecentSftpFiles
+                        | PickerStage::RecentSftpLogs,
+                        0x73,
+                    ) if modifiers().is_empty() => Shortcut::PickerBrowse,
                     (PickerStage::Profiles, 0x72) if modifiers().is_empty() => {
                         Shortcut::PickerMatchingProfiles
                     }
@@ -3213,7 +3215,7 @@ mod tests {
     }
 
     #[test]
-    fn browsing_windows_tabs_and_profiles_keeps_f4_repeats_and_release_local() {
+    fn browsing_windows_tabs_profiles_and_sftp_paths_keeps_f4_repeats_and_release_local() {
         let _keys = preserve_keyboard_state();
         unsafe { SetKeyboardState(&[0; 256]).unwrap() };
         let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
@@ -3224,6 +3226,8 @@ mod tests {
             (PickerStage::WindowsOrTabs, PickerStage::WindowsOrTabs),
             (PickerStage::WindowsOrTabs, PickerStage::PaneSearch),
             (PickerStage::Profiles, PickerStage::PaneSearch),
+            (PickerStage::RecentSftpFiles, PickerStage::RecentSftpFiles),
+            (PickerStage::RecentSftpLogs, PickerStage::RecentSftpLogs),
         ] {
             state.picker = Some(stage);
             assert!(state.handle(&f4(WM_KEYDOWN, false)));

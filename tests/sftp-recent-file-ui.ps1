@@ -44,6 +44,15 @@ try {
     $null = Wait-Until 'filter excludes the file' { Find-Element 'No matching recent SFTP files' }
     $recent.GetCurrentPattern($value).SetValue('^/shell tstfl')
     $null = Wait-Until 'file under its full path' { Find-Element '/shell directory/src/test file.txt' $button }
+    Press-Key 115 # F4
+    $null = Wait-Until 'select the file without reading a preview' {
+        (Find-Element 'test file.txt' $button) -and (Find-Element 'Selected entry actions' $button).Current.IsEnabled -and
+            !(Find-Element 'Close preview' $button)
+    }
+    Click 'Close files'
+    $null = Wait-Until 'close revealed file listing' { !(Find-Element 'Close files' $button) }
+    Run-Palette ('Find recent SFTP file' + [char]0x2026) -Enter
+    $null = Wait-PickerEditor 'Search recent SFTP files' 'return to preview after reveal'
     Press-Key 13
     $null = Wait-Until 'fresh remote bytes and the previous line, without replaying the query' {
         (Find-Element 'Source line 3') -and

@@ -8742,8 +8742,8 @@ async fn native_sftp_log_selection_reviews_the_path_and_line_before_reading() {
         .filter_map(|line| line.strip_prefix("OPENDIR "))
         .collect();
     assert_eq!(
-        dirs, ["/shell directory/src"; 3],
-        "only the confirmed preview, log and pinned log should open a folder"
+        dirs, ["/shell directory/src"; 4],
+        "the confirmed preview, log, listing-only reveal and pinned log should each open the folder"
     );
     assert!(
         fs::read(input).unwrap().is_empty(),

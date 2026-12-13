@@ -764,6 +764,8 @@ Choose **Copy location** beside the selected line to copy the remote path and li
 
 **Find recent SFTP file…** searches the last 32 successful text and image previews in the current SSH pane. Filter by filename or folder, then press **Enter** to read the current remote file and return to the last selected line when available. Closing Files keeps the recent list in memory. Reconnecting or closing the pane clears the history.
 
+In either recent file or recent log search, press **F4** or choose **Show in Files** to list the containing directory and select the entry. This works for pinned paths too. It reads the directory listing without downloading the file or starting a log viewer.
+
 On a saved SSH profile, choose **Pin file to profile** or press **Ctrl+Enter** in that picker. Pins appear first and keep the line selected when you pinned the file. Opening a pin reads the current remote file. **Unpin file** or **Ctrl+Enter** removes a pin even if the file has disappeared. Each profile can store up to 64 pins per verified SSH destination. Pins store the remote path, preview type and optional line number in `profiles.json`. File contents and searches stay out of the pin. A different host key, account, port or host-key alias has its own list.
 
 Markdown files add **Source** and **Preview**. Both use the same captured file, and **Edit** opens the source text. Preview formats headings, lists, tables, and fenced code. Click the displayed HTTP or HTTPS address to follow a link. Image alt text and embedded HTML are displayed as text.
@@ -915,6 +917,8 @@ You can also paste a location such as `/srv/app/main.rs:42` or `src/trace.rs:11:
 Select a path such as `src/trace.rs:11:1` in the terminal before running either command to prefill the path and line. Selected relative paths use the shell’s reported directory. For paths you type, the open drawer’s folder takes precedence. The dialog shows the host and base directory. You can edit both fields or cancel before w11term reads anything. **Preview file** or **Open log** lists the parent directory over SFTP and opens the exact regular file. Spaces and shell metacharacters are literal. You need permission to list the folder and read the file.
 
 Choose **Find recent SFTP log…** to search pinned logs and the last 32 distinct log paths opened successfully in this SSH pane. Search by filename or folder and press **Enter** to read the current file from the server and show the newest page. To start watching for new entries immediately, press **Shift+Enter** or choose **Follow**. **Pause follow** stops the automatic updates. Closing the drawer keeps the history in memory. Reconnecting or closing the pane clears the history.
+
+To select the log in its folder without opening it, press **F4** or choose **Show in Files**.
 
 In the picker, choose **Pin log to profile** or press **Ctrl+Enter** to remember a live log across connections. Choose **Unpin log** or press **Ctrl+Enter** again to remove it. The saved profile keeps up to 64 log paths per verified SSH destination, separately from file preview pins. Opening a pinned log always reads the newest page at that path, even after rotation. Use a saved log bookmark to keep a particular snapshot and line.
 

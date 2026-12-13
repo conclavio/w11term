@@ -180,7 +180,7 @@ pub enum FileAction {
     ShowTransfer(u64),
     ShowSavedDownload(u64, SavedDownload),
     Bookmarks(u64, u64, bookmarks::Action),
-    OpenSftpFolder(u64, u64, FolderSource, String, LogStart),
+    OpenSftpFolder(u64, u64, FolderSource, String, PickerOpen),
     OpenFilePath(u64, u64, DocumentView),
     CompareFolderPath(u64, u64, u64),
     OpenSavedSftpCopies(u64, u64),
@@ -532,9 +532,18 @@ enum DocumentRequest {
     Compare(Weak<WindowReference>),
 }
 
-impl From<PreviewKind> for DocumentRequest {
-    fn from(kind: PreviewKind) -> Self {
-        Self::Preview(kind)
+#[derive(Clone, Copy)]
+pub enum PickerOpen {
+    Preview(LogStart),
+    Reveal,
+}
+
+impl PickerOpen {
+    fn request(self, kind: impl FnOnce(LogStart) -> PreviewKind) -> Option<DocumentRequest> {
+        match self {
+            Self::Preview(start) => Some(DocumentRequest::Preview(kind(start))),
+            Self::Reveal => None,
+        }
     }
 }
 
@@ -3455,10 +3464,9 @@ impl FileDrawer {
         pane: u64,
         session: &Session,
         path: &str,
-        request: impl Into<DocumentRequest>,
+        request: Option<DocumentRequest>,
         context: &ComponentContext<TerminalApp>,
     ) -> Result<()> {
-        let request = request.into();
         let (parent, name) = path.rsplit_once('/').context("Missing remote folder")?;
         let folder = if parent.is_empty() { "/" } else { parent };
         self.browse_named(
@@ -3466,17 +3474,21 @@ impl FileDrawer {
             session,
             folder.into(),
             match request {
-                DocumentRequest::Preview(PreviewKind::Log(_)) => format!("log {path}"),
-                DocumentRequest::Preview(PreviewKind::Text(_) | PreviewKind::Image) => {
+                None => format!("folder containing {path}"),
+                Some(DocumentRequest::Preview(PreviewKind::Log(_))) => format!("log {path}"),
+                Some(DocumentRequest::Preview(PreviewKind::Text(_) | PreviewKind::Image)) => {
                     format!("preview {path}")
                 }
-                DocumentRequest::Compare(_) => format!("comparison file {path}"),
+                Some(DocumentRequest::Compare(_)) => format!("comparison file {path}"),
                 _ => bail!("Choose a text file, image or log to preview"),
             },
             None,
             context,
         )?;
-        self.reveal = Some(RevealTarget::Preview(name.to_owned(), request));
+        self.reveal = Some(match request {
+            Some(request) => RevealTarget::Preview(name.to_owned(), request),
+            None => RevealTarget::Existing(name.to_owned()),
+        });
         Ok(())
     }
 
@@ -4438,7 +4450,7 @@ impl TerminalApp {
                     )?;
                 }
                 Bookmarks(..) => {}
-                OpenSftpFolder(_, generation, source, path, start)
+                OpenSftpFolder(_, generation, source, path, opening)
                     if may_open_dialog
                         && generation == files.generation
                         && files.can_reveal_path() =>
@@ -4456,21 +4468,27 @@ impl TerminalApp {
                                 pins.get(&path) == Some(&expected),
                                 "The pinned location changed. Reopen the file picker."
                             );
-                            let kind = match expected {
+                            let request = opening.request(|start| match expected {
                                 w11term::profiles::SftpFilePin::Log => PreviewKind::Log(start),
                                 w11term::profiles::SftpFilePin::Image => PreviewKind::Image,
                                 w11term::profiles::SftpFilePin::Text { line } => {
                                     PreviewKind::Text(line)
                                 }
-                            };
-                            return files.browse_document(pane, session, &path, kind, context);
+                            });
+                            return files.browse_document(pane, session, &path, request, context);
                         }
                         FolderSource::RecentFile(_) => {
                             let kind = files
                                 .history
                                 .recent_preview(&path)
                                 .context("The file is no longer in this connection's history")?;
-                            return files.browse_document(pane, session, &path, kind, context);
+                            return files.browse_document(
+                                pane,
+                                session,
+                                &path,
+                                opening.request(|_| kind),
+                                context,
+                            );
                         }
                         FolderSource::RecentLog(_) => {
                             ensure!(
@@ -4481,7 +4499,7 @@ impl TerminalApp {
                                 pane,
                                 session,
                                 &path,
-                                PreviewKind::Log(start),
+                                opening.request(PreviewKind::Log),
                                 context,
                             );
                         }
@@ -5123,9 +5141,10 @@ impl TerminalApp {
                         Reveal(_, _, directory, name) => {
                             (directory, name.map(RevealTarget::Existing))
                         }
-                        RevealPreview(_, _, directory, name, kind) if may_open_dialog => {
-                            (directory, Some(RevealTarget::Preview(name, kind.into())))
-                        }
+                        RevealPreview(_, _, directory, name, kind) if may_open_dialog => (
+                            directory,
+                            Some(RevealTarget::Preview(name, DocumentRequest::Preview(kind))),
+                        ),
                         _ => return Ok(()),
                     };
                     if !files.busy() {
@@ -5484,8 +5503,13 @@ impl TerminalApp {
                                 files.open = true;
                                 self.initial_grid.set(None);
                                 crate::input::clear_grid();
-                                return files
-                                    .browse_document(pane, session, &path, request, context);
+                                return files.browse_document(
+                                    pane,
+                                    session,
+                                    &path,
+                                    Some(request),
+                                    context,
+                                );
                             }
                             EditAction::CompareFolder { expected, .. } => {
                                 ensure!(
@@ -6623,6 +6647,19 @@ mod tests {
         assert!(drawer.selected_path(&entry).is_err());
         drawer.set_page(1);
         assert!(!drawer.has_entry(&entry));
+    }
+
+    #[test]
+    fn picker_reveal_never_requests_a_document_and_follow_preserves_its_mode() {
+        assert!(
+            PickerOpen::Reveal
+                .request(|_| panic!("unexpected preview"))
+                .is_none()
+        );
+        assert!(matches!(
+            PickerOpen::Preview(LogStart::Follow).request(PreviewKind::Log),
+            Some(DocumentRequest::Preview(PreviewKind::Log(LogStart::Follow)))
+        ));
     }
 
     #[test]
