@@ -7,6 +7,7 @@ $env:W11TERM_COMMAND_LATER = Join-Path $State 'Later'
 $null = [IO.Directory]::CreateDirectory($env:W11TERM_COMMAND_WORK)
 $null = [IO.Directory]::CreateDirectory($env:W11TERM_COMMAND_LATER)
 [IO.File]::WriteAllText((Join-Path $env:W11TERM_COMMAND_WORK 'capture-proof'), 'original')
+[IO.File]::WriteAllText((Join-Path $env:W11TERM_COMMAND_LATER 'parent-proof'), 'parent-unchanged')
 $catalog = [IO.File]::ReadAllText($profiles) | ConvertFrom-Json
 $shell = $catalog.profiles.'Palette PowerShell'
 $shell | Add-Member NoteProperty cwd $State
@@ -64,9 +65,26 @@ try {
         Wait-Focus $split.id
         $null = Control @('close-pane','--pane',"$($split.id)")
         Wait-Focus $pane
+        # Closing a split restores selection before the full terminal grid
+        # reaches ConPTY. Don't send the next line during the resize.
+        $null = Wait-Until "PowerShell grid restored after closing the $axis split" {
+            $parent = Sessions | Where-Object id -eq $pane
+            $parent.active -and $parent.visible -and $parent.connection_generation -eq $local.connection_generation -and
+                $parent.cols -eq $local.cols -and $parent.rows -eq $local.rows
+        }
     }
-    Send-ShellLine $pane 'if ($PWD.Path -eq $env:W11TERM_COMMAND_LATER) { "parent-" + "unchanged" }'
-    Wait-Text $pane 'parent-unchanged'
+    # Check the completed command on the original shell even if ConPTY
+    # repaints the visible rows at the end of the split transition.
+    $cursor = Control @('list-commands','--pane',"$pane")
+    # Read a file that only exists in Later. A runner's short TEMP path can
+    # have a different spelling from the provider's expanded location.
+    $probe = '[IO.File]::ReadAllText([IO.Path]::Combine($PWD.ProviderPath,''parent-proof''))'
+    Send-ShellLine $pane $probe
+    $result = Control @('wait-command','--pane',"$pane",'--after-id',"$($cursor.latest_id)",
+        '--connection-generation',"$($local.connection_generation)",'--timeout','15','--command',$probe)
+    if ($result.output_error -or ($result.output -split '\r?\n') -cnotcontains 'parent-unchanged') {
+        throw "Original PowerShell directory was not preserved: $($result | ConvertTo-Json -Compress)"
+    }
     Wait-Focus $pane
 } catch {
     throw "$_ at $($_.ScriptStackTrace)"
