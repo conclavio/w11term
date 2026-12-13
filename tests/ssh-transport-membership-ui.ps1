@@ -236,7 +236,10 @@ try {
     Wait-TextHits ($all -join ',')
     Select-NativeComboItem 'Pane search scope' 'This tab' -Close
     Wait-TextHits "$sibling,$current"
-    Press-Key 0x76 # F7 cycles from This tab to This SSH login.
+    Press-Key 0x76 # F7 narrows This tab to the focused split first.
+    Wait-TextHits "$current"
+    Wait-Focus $current
+    Press-Key 0x76 # This SSH login includes the sibling and the other shared tab.
     Wait-TextHits "$child,$sibling,$current"
     Press-Key 0x76 # This profile also includes the two separate logins.
     Wait-TextHits ($all -join ',')
