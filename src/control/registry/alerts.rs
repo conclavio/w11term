@@ -67,6 +67,12 @@ impl Registry {
             }
             let mut row = route(notice.target);
             row["arrival_id"] = notice.arrival_id().into();
+            row["timestamp_ms"] = notice.received_at.timestamp_millis().into();
+            row["received_at"] = notice
+                .received_at
+                .with_timezone(&chrono::Local)
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, false)
+                .into();
             row["unread"] = notice.unread.into();
             row["pane"] = owner_pane.into();
             row["tab_id"] = owner_tab.into();

@@ -83,6 +83,9 @@ pub struct SshLoginResult {
 #[derive(Clone, Debug)]
 pub struct Notice {
     arrival: u64,
+    /// Original client event time. Ordering and identity use arrival IDs
+    /// independently of clock changes and equal timestamps.
+    pub received_at: chrono::DateTime<chrono::Utc>,
     effect: Effect,
     eviction: Option<Arc<Notify>>,
     pub target: NoticeTarget,
@@ -104,6 +107,7 @@ impl Notice {
 
 #[derive(Default)]
 struct NoticeDetails {
+    received_at: Option<chrono::DateTime<chrono::Utc>>,
     matched_line: Option<(u64, crate::search::MatchLocation)>,
     command: Option<CommandLink>,
     login_results: Option<Arc<[SshLoginResult]>>,
@@ -262,6 +266,9 @@ impl Inbox {
             source.clone(),
             message,
             NoticeDetails {
+                received_at: i64::try_from(event.timestamp_ms)
+                    .ok()
+                    .and_then(chrono::DateTime::from_timestamp_millis),
                 command: event.command,
                 matched_line: event.matched_line,
                 saved_download: event.saved_download.clone(),
@@ -487,6 +494,7 @@ impl Inbox {
             eviction.notify_one();
         }
         state.rows.push_back(Notice {
+            received_at: details.received_at.unwrap_or_else(chrono::Utc::now),
             arrival: {
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -966,6 +974,25 @@ mod tests {
         journal.push("command-finished", json!({"exit_code": 0}));
         source.mark_all_read();
         assert!(!source.acknowledge_wake().flash_taskbar);
+    }
+
+    #[test]
+    fn event_time_survives_delayed_inbox_attachment_and_window_moves() {
+        let source = Inbox::new(|| {});
+        let dest = Inbox::new(|| {});
+        let events = Events::default();
+        events.push("bell", Value::Null);
+        let stamp = 1_730_623_800_234;
+        events.state.lock().unwrap().events[0].timestamp_ms = stamp;
+        events.connect_inbox(1, "SSH", &source);
+        let first = source.rows()[0].clone();
+        assert_eq!(first.received_at.timestamp_millis(), stamp as i64);
+        source.mark_all_read();
+        events.connect_inbox(1, "SSH", &dest);
+        let moved = dest.rows()[0].clone();
+        assert_eq!(moved.received_at, first.received_at);
+        assert_eq!(moved.arrival_id(), first.arrival_id());
+        assert!(!moved.unread);
     }
 
     #[test]

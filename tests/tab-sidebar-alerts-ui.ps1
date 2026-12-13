@@ -119,6 +119,10 @@ try {
     $null = Wait-Until 'all three alerts are visible again' {
         (Find-Element $gamma $button) -and (Find-Element $alpha $button) -and (Find-Element $beta $button)
     }
+    $stamp = [DateTimeOffset]::FromUnixTimeMilliseconds([long]$alerts[0].timestamp_ms).ToLocalTime()
+    $localStamp = $stamp.ToString('yyyy-MM-dd HH:mm:ss.fff zzz', [Globalization.CultureInfo]::InvariantCulture)
+    $help = (Find-Element $beta $button).Current.HelpText
+    if ($help -cne "Received $localStamp") { throw "Expected local time $localStamp, got '$help'" }
     Invoke-Button (Wait-Badge $left '2 unread alerts')
     Wait-Focus $left
     $null = Wait-Badge $left 'Selected, zoomed, 2 unread alerts'
@@ -136,6 +140,7 @@ try {
     $moved = (Control @('list-alerts','--window',"$owner",'--tab',"$movedTab",'--unread','--include-text')).alerts
     if ($moved.Count -ne 2 -or $alerts[0].tab_id -eq $movedTab -or
         $moved[0].arrival_id -ne $alerts[0].arrival_id -or $moved[1].arrival_id -ne $alerts[1].arrival_id -or
+        $moved[0].timestamp_ms -ne $alerts[0].timestamp_ms -or $moved[1].timestamp_ms -ne $alerts[1].timestamp_ms -or
         $moved[0].message -cne 'Beta' -or $moved[1].message -cne 'Alpha') {
         throw 'Moving a pane should preserve the identities and order of its notices'
     }

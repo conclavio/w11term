@@ -1269,6 +1269,12 @@ mod tests {
                 .all(|row| row.get("source").is_none() && row.get("message").is_none())
         );
         assert_eq!(rows[0]["arrival_id"], inbox.rows()[0].arrival_id());
+        for row in rows {
+            let local =
+                chrono::DateTime::parse_from_rfc3339(row["received_at"].as_str().unwrap()).unwrap();
+            assert_eq!(row["timestamp_ms"], local.timestamp_millis());
+            assert_eq!(local.offset(), local.with_timezone(&chrono::Local).offset());
+        }
         assert_eq!(rows[0]["tab_id"], 11);
         assert_eq!(rows[1]["kind"], "group-health-watch");
         assert_eq!(rows[1]["watch_id"], 7);

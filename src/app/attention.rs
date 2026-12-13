@@ -6,6 +6,7 @@ mod filter;
 mod group_output;
 mod navigation;
 pub(super) mod output;
+mod timestamp;
 pub(super) use navigation::{FocusTarget, ReadTarget};
 
 pub(super) const LONG_COMMANDS: &str = "Notify for long commands";
@@ -622,6 +623,7 @@ impl TerminalApp {
                 })
                 .into()
         } else {
+            let today = chrono::Local::now().date_naive();
             ScrollViewer::new().content(StackPanel::new().spacing(4.0).keyed_children(
                 rows.iter().map(|row| {
                     let status = if row.unread { "Unread" } else { "Read" };
@@ -667,17 +669,12 @@ impl TerminalApp {
                             let source = self.alert_source(target, &row.source);
                             let label = format!("{status} · {source}{detail} · {}", row.message);
                             let visit = Button::new()
-                                    .automation_name(label.clone())
                                     .is_enabled(enabled)
                                     .on_click(ctx.callback(move |_| {
                                         Message::Attention(Action::VisitGroup(target, Some(arrival)))
-                                    }))
-                                    .content(
-                                        TextBlock::new()
-                                            .text(label)
-                                            .text_wrapping(TextWrapping::Wrap),
-                                    )
-                                    .button_context_menu(menu);
+                                    }));
+                            let visit = timestamp::message(visit, label, row.received_at, today)
+                                .button_context_menu(menu);
                             let details = match target {
                                 NoticeTarget::GroupLogins { sequence, .. } => Some((
                                     format!("View SSH login results for {source}, notice {sequence}"),
@@ -722,7 +719,6 @@ impl TerminalApp {
                     });
                     let kitty = buttons.is_some();
                     let visit = Button::new()
-                        .automation_name(label.clone())
                         .is_enabled(tab.is_some())
                         .on_click(ctx.callback(move |_| {
                             Message::Attention(if transfer {
@@ -732,12 +728,8 @@ impl TerminalApp {
                             } else {
                                 Action::Visit { pane, sequence }
                             })
-                        }))
-                        .content(
-                            TextBlock::new()
-                                .text(label)
-                                .text_wrapping(TextWrapping::Wrap),
-                        )
+                        }));
+                    let visit = timestamp::message(visit, label, row.received_at, today)
                         .button_context_menu(menu);
                     let command = row.command.filter(|&link| {
                         self.history_frame(pane)
