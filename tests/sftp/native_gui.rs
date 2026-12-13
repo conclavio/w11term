@@ -8267,6 +8267,25 @@ async fn native_sftp_opens_a_shell_in_the_bookmarked_directory_on_the_original_t
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "launches PowerShell and SSH in a one-off folder while preserving the extra tab and saved profiles"]
+async fn native_launch_directory_applies_only_to_the_first_shell() {
+    let (Source::Ssh(ssh), remote, opens, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    let exec = remote.path().join("workspace-exec.bin");
+    fs::write(&exec, []).unwrap();
+    drive_mixed_gui("launch-directory-ui.ps1", &ssh, state.path());
+    let expected =
+        w11term::workspace::SshStartup::new(&ssh, "/srv/Team's Work;#".into(), String::new())
+            .unwrap()
+            .exec_request();
+    assert_eq!(fs::read_to_string(exec).unwrap(), expected);
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens local PowerShell tabs and splits from real directory reports beside a live SSH shell"]
 async fn native_powershell_directory_actions_inherit_cwd_and_preserve_the_mixed_window() {
     run_palette_fixture(

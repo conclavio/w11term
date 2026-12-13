@@ -1,19 +1,14 @@
 use super::LocalOptions;
 use std::{
     collections::BTreeMap,
-    ffi::OsString,
-    os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
 };
 use windows::{
     Win32::{
         Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS},
-        System::{
-            Registry::{
-                HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW,
-                RegGetValueW, RegOpenKeyExW,
-            },
-            SystemInformation::GetSystemDirectoryW,
+        System::Registry::{
+            HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW,
+            RegGetValueW, RegOpenKeyExW,
         },
     },
     core::{PCWSTR, PWSTR, w},
@@ -64,14 +59,7 @@ impl Drop for RegistryKey {
 }
 
 fn launcher() -> Option<PathBuf> {
-    let capacity = unsafe { GetSystemDirectoryW(None) };
-    if capacity == 0 {
-        return None;
-    }
-    let mut directory = vec![0; capacity as usize];
-    let written = unsafe { GetSystemDirectoryW(Some(&mut directory)) };
-    (written > 0 && written < capacity)
-        .then(|| PathBuf::from(OsString::from_wide(&directory[..written as usize])).join("wsl.exe"))
+    Some(super::system_directory()?.join("wsl.exe"))
 }
 
 fn distribution_name(root: HKEY, subkey: PCWSTR) -> Option<String> {

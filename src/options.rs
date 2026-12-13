@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 mod group_prompt;
+mod launch_directory;
 mod local;
 mod profile_text_size;
 mod ssh_command;
@@ -1581,12 +1582,13 @@ impl Options {
         let mut log_time = None;
         let mut log_side = None;
         let mut profile = None;
+        let mut directory = None;
+        let mut primary_sources = 0;
         let mut workspace_name = None;
         let mut workspace_import = None;
         let mut switch_workspace = false;
         let mut workspace_shortcut = None;
         let mut expected_workspace_key = None;
-        let mut explicit_source = false;
         let mut profiles_path: Option<PathBuf> = None;
         let mut list_profiles = false;
         let mut paused = false;
@@ -1664,14 +1666,16 @@ impl Options {
                 artifact.paths.push(launch_file_path(&mut args, &arg)?);
                 continue;
             }
-            explicit_source |= matches!(
+            if matches!(
                 arg.as_str(),
-                "--demo" | "--replay" | "--replay-timed" | "--profile" | "ssh" | "--tab"
-            );
+                "--demo" | "--replay" | "--replay-timed" | "--profile" | "ssh"
+            ) {
+                primary_sources += 1;
+            }
             match arg.as_str() {
                 "--help" | "-h" => {
                     println!(
-                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-triage-comparison PATH\n  w11term --open-health-snapshot PATH [--compare-with PATH]\n  w11term --open-group-health-report PATH [--compare-with PATH]\n  w11term --open-group-health-rollout-setup PATH\n  w11term --open-group-health-check PATH [--compare-with PATH]\n  w11term --open-group-health-watch PATH [--compare-with PATH]\n  w11term --open-group-health-watch-comparison PATH\n  w11term --open-health-comparison PATH\n  w11term --open-health-history PATH [--compare-with PATH]\n  w11term --open-health-history-comparison PATH\n  w11term --open-health-oom-evidence PATH [--compare-with PATH]\n  w11term --open-health-handles PATH [--compare-with PATH]\n  w11term --open-health-process-memory PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history-comparison PATH\n  w11term --open-health-process-memory-comparison PATH\n  w11term --open-health-process-storage-history PATH [--compare-with PATH]\n  w11term --open-health-process-storage-comparison PATH\n  w11term --open-health-log PATH [--compare-with PATH | --line N | --at-time TIME]\n  w11term --open-health-log-comparison PATH [--side before|after [--line N | --at-time TIME]]\n  w11term --open-health-log-timeline PATH\n  w11term --open-file-comparison PATH\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
+                        "w11term — Rust / Reactor SSH terminal prototype\n\n  w11term [--demo]\n  w11term --directory PATH   (Windows PowerShell)\n  w11term --profile NAME --directory PATH [--tab NAME]\n  w11term ssh user@host --directory /absolute/path\n  w11term --profile root|play-6789|play-6792 [--cols 170 --rows 48]\n  w11term --profile root --tab play-6789 --tab play-6792\n  w11term --list-profiles [--profiles profiles.json]\n  w11term --workspace NAME [--profiles profiles.json]\n  w11term --switch-workspace NAME [--profiles profiles.json]\n  w11term --import-workspace PATH [--profiles profiles.json]\n  w11term --replay capture.vt\n  w11term --replay-timed capture.vt [--paused]\n  w11term --open-cpu-profile PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-triage-report PATH [--compare-with PATH]\n  w11term --open-triage-comparison PATH\n  w11term --open-health-snapshot PATH [--compare-with PATH]\n  w11term --open-group-health-report PATH [--compare-with PATH]\n  w11term --open-group-health-rollout-setup PATH\n  w11term --open-group-health-check PATH [--compare-with PATH]\n  w11term --open-group-health-watch PATH [--compare-with PATH]\n  w11term --open-group-health-watch-comparison PATH\n  w11term --open-health-comparison PATH\n  w11term --open-health-history PATH [--compare-with PATH]\n  w11term --open-health-history-comparison PATH\n  w11term --open-health-oom-evidence PATH [--compare-with PATH]\n  w11term --open-health-handles PATH [--compare-with PATH]\n  w11term --open-health-process-memory PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history PATH [--compare-with PATH]\n  w11term --open-health-process-memory-history-comparison PATH\n  w11term --open-health-process-memory-comparison PATH\n  w11term --open-health-process-storage-history PATH [--compare-with PATH]\n  w11term --open-health-process-storage-comparison PATH\n  w11term --open-health-log PATH [--compare-with PATH | --line N | --at-time TIME]\n  w11term --open-health-log-comparison PATH [--side before|after [--line N | --at-time TIME]]\n  w11term --open-health-log-timeline PATH\n  w11term --open-file-comparison PATH\n  w11term --open-packet-capture PATH [--compare-with PATH]\n      [--before-report PATH] [--after-report PATH]\n  w11term --open-packet-excerpts FOLDER\n  w11term --open-syscall-trace PATH [--open-syscall-trace PATH ...] [--compare-with PATH ...]\n      [--working-report PATH] [--failing-report PATH]\n  w11term ssh user@host[:port] [--port 22] [--identity KEY | --agent-key SHA256:... | --auth none|agent|password|keyboard-interactive] [--certificate FILE]\n      [--host-key SHA256:...] [--host-key-alias NAME] [--agent-pipe PIPE]\n  w11term --benchmark\n  w11term --smoke-seconds 5\n\nAutomation: w11term-cli --help (named pipe, JSON replies, no focus changes).\nProfiles load from %LOCALAPPDATA%\\w11term\\profiles.json, or --profiles PATH.\nRelative identity and certificate paths in profiles resolve beside that file.\nSSH verifies OpenSSH known_hosts, or an explicitly supplied fingerprint.\nSSH destinations also accept ssh://user@host[:port] and bracketed IPv6.\nAuthentication defaults to the Windows OpenSSH agent; --auth none sends no key.\nCtrl+Shift+V: paste; Shift+PageUp/PageDown: scrollback; F5: reload demo."
                     );
                     return Ok(None);
                 }
@@ -1726,6 +1730,10 @@ impl Options {
                     *report = Some(launch_file_path(&mut args, &arg)?);
                 }
                 "--profile" => profile = Some(value(&mut args, &arg)?),
+                "--directory" => {
+                    ensure!(directory.is_none(), "Specify --directory only once");
+                    directory = Some(value(&mut args, &arg)?);
+                }
                 "--import-workspace" => {
                     ensure!(workspace_import.is_none(), "Specify {arg} only once");
                     workspace_import = Some(launch_file_path(&mut args, &arg)?);
@@ -1858,6 +1866,17 @@ impl Options {
             "Choose a saved workspace or a workspace file to review"
         );
         let workspace_requested = workspace_launch || workspace_import.is_some();
+        let explicit_source =
+            primary_sources != 0 || !extra_profiles.is_empty() || directory.is_some();
+        ensure!(
+            directory.is_none()
+                || (primary_sources <= 1
+                    && !list_profiles
+                    && !benchmark
+                    && !workspace_requested
+                    && diagnostic.is_none()),
+            "--directory requires a single initial shell, optionally followed by --tab profiles"
+        );
         ensure!(
             diagnostic.is_none()
                 || !(explicit_source || workspace_requested || list_profiles || benchmark),
@@ -1931,6 +1950,13 @@ impl Options {
             source = load_profiles(&profiles_path)?
                 .source(&name)
                 .with_context(|| format!("unknown profile {name}; use --list-profiles"))?;
+        } else if directory.is_some() && primary_sources == 0 {
+            // An Explorer or command-line folder launch must never inherit an
+            // SSH startup profile or a similarly named user-defined profile.
+            source = Source::Local(
+                LocalOptions::windows_powershell()
+                    .context("Windows PowerShell is unavailable. Choose a local --profile.")?,
+            );
         } else if !explicit_source
             && !ssh_override
             && diagnostic.is_none()
@@ -1988,6 +2014,9 @@ impl Options {
                 !ssh_override,
                 "SSH options require ssh user@host or --profile NAME"
             );
+        }
+        if let Some(directory) = directory {
+            source = source.with_launch_directory(launch_directory::argument(directory)?)?;
         }
         if let Source::TimedReplay(path) | Source::PausedReplay(path) = &source {
             let size = crate::recorder::TimedReplay::read_initial_size(path)?;

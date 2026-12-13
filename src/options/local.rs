@@ -8,6 +8,20 @@ use std::{
 
 mod wsl;
 
+fn system_directory() -> Option<PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+
+    let capacity = unsafe { GetSystemDirectoryW(None) };
+    if capacity == 0 {
+        return None;
+    }
+    let mut directory = vec![0; capacity as usize];
+    let written = unsafe { GetSystemDirectoryW(Some(&mut directory)) };
+    (written > 0 && written < capacity)
+        .then(|| PathBuf::from(OsString::from_wide(&directory[..written as usize])))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalOptions {
     pub executable: PathBuf,
@@ -28,6 +42,11 @@ pub struct LocalOptions {
 }
 
 impl LocalOptions {
+    pub(super) fn windows_powershell() -> Option<Self> {
+        let exe = system_directory()?.join(r"WindowsPowerShell\v1.0\powershell.exe");
+        exe.is_file().then(|| Self::discovered(exe, Vec::new()))
+    }
+
     /// A named WSL launch that starts a shell with no command to replay.
     pub fn wsl_distribution(&self) -> Option<&str> {
         Some(wsl::interactive_shell(&self.executable, &self.args)?.distribution)

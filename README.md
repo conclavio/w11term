@@ -40,11 +40,18 @@ cargo run -- --profile play-6792
 cargo run -- --profile root --tab play-6789 --tab play-6792
 cargo run -- --workspace "Admin console"
 cargo run -- --profile "Windows PowerShell"
+cargo run -- --directory .
+cargo run -- --profile "PowerShell 7" --directory "C:\src\Team project"
+cargo run -- --profile root --directory /srv/app --tab "Windows PowerShell"
 cargo run -- --list-profiles
 cargo run -- ssh user@example.com --identity C:\path\to\id_ed25519
 cargo run -- ssh user@example.com --port 2222 --host-key SHA256:verified-fingerprint
 cargo run -- ssh play@conclav.io --port 6789 --auth none
 ```
+
+Use `w11term.exe --directory .` to start the system Windows PowerShell in the caller’s folder, even when a remote profile or workspace normally opens at startup. Choose `--profile NAME` for another shell. A Windows path can be absolute or relative to the caller. The folder applies only to the first shell. Additional `--tab` profiles and the saved catalog keep their settings.
+
+For a named interactive WSL profile or a direct SSH shell, give an absolute Linux path such as `/srv/app`. This also works with `w11term.exe ssh user@example.com --directory /srv/app`. SSH needs a POSIX shell and exec support. A missing remote folder is reported by the session. Durable and RustMUSH profiles manage their own starting location.
 
 Without a launch target, the app opens the **local terminal lab** until you choose a startup profile or workspace. The lab’s ANSI colors, Unicode text, and kitty image are actual VT traffic processed by the same engine used for SSH. Typing in the lab exercises local echo. Use `--demo` to open the lab directly.
 
