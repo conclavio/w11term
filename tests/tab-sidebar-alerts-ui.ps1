@@ -8,6 +8,7 @@ $keymap.shortcuts.split_right = 'F13'
 $keymap.shortcuts.mark_source_read = 'F14'
 $keymap.shortcuts.show_pane_alerts = 'F15'
 $keymap.shortcuts.find_tab = 'F16'
+$keymap.shortcuts.find_unread_panes = 'F17'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 $dot = " $([char]0xb7) "
 $esc = [string][char]27
@@ -60,6 +61,21 @@ try {
         !(Find-Element 'Search tabs') -and (Find-Element 'Attention inbox, 3 unread' $button)
     }
     Wait-Focus $localPane
+    Press-Key 0x80 # F17 opens the unread pane search.
+    $search = Wait-PickerEditor 'Find pane' 'shortcut opens unread panes'
+    $field = $search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($field.Current.Value.Trim() -cne 'is:unread') { throw 'Unread search was not prefilled' }
+    $field.SetValue('is:unread Tab 1')
+    $null = Wait-Until 'unread pane results separate the hidden pane from the zoomed pane' {
+        $hits = @(Get-PickerRows)
+        $hits.Count -eq 2 -and ($hits -like '*2 unread alerts*Tab 1 / pane 1') -and
+            ($hits -like '*1 unread alert*Tab 1 / pane 2')
+    }
+    Press-Key 27
+    $null = Wait-Until 'closing pane search keeps alerts unread' {
+        !(Find-Element 'Find pane') -and (Find-Element 'Attention inbox, 3 unread' $button)
+    }
+    Wait-Focus $localPane
     Expand-Panes 1
     $null = Wait-Badge $right 'Last focused, zoomed, 1 unread alert'
     $null = Wait-Badge $left '2 unread alerts'
@@ -108,6 +124,18 @@ try {
     Invoke-Button (Wait-Until 'mark the whole pane read' { Find-Element 'Mark pane read' $button -Visible })
     $null = Wait-Badge $left 'Last focused'
     $null = Wait-Until 'the other pane still has an unread alert' {
+        Find-Element 'Attention inbox, 1 unread' $button
+    }
+    Invoke-Button (Wait-Badge $left 'Last focused')
+    Wait-Focus $left
+    Run-Palette 'Find panes with unread alerts    F17' -Enter
+    $null = Wait-Until 'only the other pane is still unread after moving and marking the source read' {
+        $hits = @(Get-PickerRows)
+        $hits.Count -eq 1 -and $hits[0].Contains('1 unread alert') -and $hits[0].Contains('Tab 1 / pane 1')
+    }
+    Press-Key 13
+    Wait-Focus $right
+    $null = Wait-Until 'focusing the unread pane leaves the inbox untouched' {
         Find-Element 'Attention inbox, 1 unread' $button
     }
 } finally {

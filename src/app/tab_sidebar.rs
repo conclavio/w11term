@@ -805,8 +805,7 @@ fn pane_status(
         status.push("zoomed".to_owned());
     }
     if unread > 0 {
-        let noun = if unread == 1 { "alert" } else { "alerts" };
-        status.push(format!("{unread} unread {noun}"));
+        status.push(unread_alerts(unread));
     }
     if let Some(label) = activity {
         status.push(label.to_owned());

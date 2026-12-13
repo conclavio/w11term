@@ -1147,6 +1147,11 @@ fn tab_header_content(
     (unread_label(header, unread), name)
 }
 
+fn unread_alerts(unread: usize) -> String {
+    let noun = if unread == 1 { "alert" } else { "alerts" };
+    format!("{unread} unread {noun}")
+}
+
 fn unread_label(header: String, unread: usize) -> String {
     match unread {
         0 => header,
@@ -5027,8 +5032,7 @@ impl TerminalApp {
                     .tag(tab.id.to_string())
                     .is_closable(!pinned);
                 if unread > 0 {
-                    let noun = if unread == 1 { "alert" } else { "alerts" };
-                    let status = format!("{unread} unread {noun}");
+                    let status = unread_alerts(unread);
                     tooltip.push('\n');
                     tooltip.push_str(&status);
                     item = item.automation_item_status(status);
@@ -8159,6 +8163,7 @@ impl Component for TerminalApp {
                 Shortcut::PanePicker => self.open_picker("", context),
                 Shortcut::FindPaneActivity => self.open_picker("has:status ", context),
                 Shortcut::FindWaitingPanes => self.open_picker("is:waiting ", context),
+                Shortcut::FindUnreadPanes => self.open_picker("is:unread ", context),
                 Shortcut::FindSshConnections => self.open_picker("ssh:all ", context),
                 Shortcut::FindOfflineSsh => self.open_picker("ssh:offline ", context),
                 Shortcut::FindSshPrompts => self.open_picker("ssh:prompt ", context),

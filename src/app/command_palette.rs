@@ -1637,6 +1637,7 @@ impl TerminalApp {
                         Shortcut::FindUnsavedDrafts
                         | Shortcut::FindPaneActivity
                         | Shortcut::FindWaitingPanes
+                        | Shortcut::FindUnreadPanes
                         | Shortcut::FindSshConnections
                         | Shortcut::FindOfflineSsh
                         | Shortcut::FindSshPrompts

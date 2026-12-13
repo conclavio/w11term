@@ -299,6 +299,7 @@ pub enum Shortcut {
     PanePicker,
     FindPaneActivity,
     FindWaitingPanes,
+    FindUnreadPanes,
     FindSshConnections,
     FindOfflineSsh,
     FindSshPrompts,
@@ -2364,6 +2365,7 @@ impl State {
                             | Shortcut::PanePicker
                             | Shortcut::FindPaneActivity
                             | Shortcut::FindWaitingPanes
+                            | Shortcut::FindUnreadPanes
                             | Shortcut::FindSshConnections
                             | Shortcut::FindOfflineSsh
                             | Shortcut::FindSshPrompts
@@ -2396,6 +2398,7 @@ impl State {
                             Shortcut::PanePicker
                             | Shortcut::FindPaneActivity
                             | Shortcut::FindWaitingPanes
+                            | Shortcut::FindUnreadPanes
                             | Shortcut::FindSshConnections
                             | Shortcut::FindOfflineSsh
                             | Shortcut::FindSshPrompts => PickerStage::PaneSearch,
@@ -2780,6 +2783,7 @@ impl From<Action> for Shortcut {
             Action::PanePicker => Self::PanePicker,
             Action::FindPaneActivity => Self::FindPaneActivity,
             Action::FindWaitingPanes => Self::FindWaitingPanes,
+            Action::FindUnreadPanes => Self::FindUnreadPanes,
             Action::FindSshConnections => Self::FindSshConnections,
             Action::FindOfflineSsh => Self::FindOfflineSsh,
             Action::FindSshPrompts => Self::FindSshPrompts,
@@ -3152,6 +3156,7 @@ mod tests {
             Action::FindUnsavedDrafts,
             Action::FindPaneActivity,
             Action::FindWaitingPanes,
+            Action::FindUnreadPanes,
             Action::FindSshConnections,
             Action::FindOfflineSsh,
             Action::FindSshPrompts,
@@ -3188,6 +3193,7 @@ mod tests {
                 Action::FindUnsavedDrafts => PickerStage::SearchSyntax,
                 Action::FindPaneActivity
                 | Action::FindWaitingPanes
+                | Action::FindUnreadPanes
                 | Action::FindSshConnections
                 | Action::FindOfflineSsh
                 | Action::FindSshPrompts => PickerStage::PaneSearch,

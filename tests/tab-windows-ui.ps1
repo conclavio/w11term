@@ -3151,6 +3151,19 @@ try {
         $null = Wait-Until 'the sibling clearing its progress removes the match' {
             @(Get-PickerRows).Count -eq 0 -and (Find-Here $origin 'No matching panes')
         }
+        $filter.SetValue("is:unread Window $newOwner")
+        $null = Wait-Until 'no unread pane before a notice arrives' {
+            @(Get-PickerRows).Count -eq 0 -and (Find-Here $origin 'No matching panes')
+        }
+        foreach ($n in 1,2) {
+            $notice = "$([char]27)]99;i=test$n;Ping$([char]27)\"
+            $encoded = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($notice))
+            $null = Control @('send-text','--pane',"$($ssh.id)",'--no-paste','--base64',$encoded)
+            $null = Wait-Until "live unread count reaches $n in the background window" {
+                $hits = @(Get-PickerRows)
+                $hits.Count -eq 1 -and $hits[0].Contains("$n unread alert") -and $hits[0].Contains("Window $newOwner")
+            }
+        }
         $current = Control @('get-text','--pane',"$($ssh.id)")
         if ($current.cols -ne $grid.cols -or $current.rows -ne $grid.rows -or
             ![TabFixtureWindows]::IsIconic($destination)) { throw 'Preview changed the hidden pane or its window' }

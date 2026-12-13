@@ -201,6 +201,7 @@ fn preview_summary(frame: &Snapshot) -> String {
 #[derive(Clone, PartialEq, Eq)]
 struct Choice {
     read_only: bool,
+    unread: usize,
     watches: PaneWatches,
     activity: Option<taskbar::Activity>,
     connection: Option<ssh_status::Status>,
@@ -282,6 +283,11 @@ impl Choice {
             &self.title
         };
         let mut fields = vec![self.pane_name.as_deref().unwrap_or(title.as_str())];
+        let unread;
+        if self.unread > 0 {
+            unread = unread_alerts(self.unread);
+            fields.push(&unread);
+        }
         if self.read_only {
             fields.push("Read-only");
         }
@@ -551,8 +557,37 @@ impl StatusFilter {
     }
 }
 
-struct PaneQuery {
+#[derive(Default)]
+struct AlertFilters {
     watched: bool,
+    unread: bool,
+}
+
+impl AlertFilters {
+    fn parse(mode: Mode, mut text: &str) -> (Self, &str) {
+        let mut flags = Self::default();
+        if matches!(mode, Mode::Focus | Mode::Destination { .. }) {
+            loop {
+                let trimmed = text.trim_start();
+                let (word, rest) = trimmed
+                    .split_once(char::is_whitespace)
+                    .unwrap_or((trimmed, ""));
+                if word.eq_ignore_ascii_case("is:watched") {
+                    flags.watched = true;
+                } else if word.eq_ignore_ascii_case("is:unread") {
+                    flags.unread = true;
+                } else {
+                    break;
+                }
+                text = rest.trim_start();
+            }
+        }
+        (flags, text)
+    }
+}
+
+struct PaneQuery {
+    alerts: AlertFilters,
     status: Option<StatusFilter>,
     positions: command_palette::query::Positions,
     needle: String,
@@ -567,26 +602,20 @@ struct PaneSearchLayout {
 }
 
 impl PaneQuery {
-    fn watch_terms(mode: Mode, text: &str) -> Option<&str> {
-        if !matches!(mode, Mode::Focus | Mode::Destination { .. }) {
-            return None;
-        }
-        let text = text.trim_start();
-        let (first, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-        first
-            .eq_ignore_ascii_case("is:watched")
-            .then(|| rest.trim_start())
-    }
-
     fn uses_activity(mode: Mode, text: &str) -> bool {
         let (_, text) = Here::parse(mode, text);
-        StatusFilter::parse(mode, Self::watch_terms(mode, text).unwrap_or(text)).is_some()
+        let (_, text) = AlertFilters::parse(mode, text);
+        StatusFilter::parse(mode, text).is_some()
+    }
+
+    fn uses_alerts(mode: Mode, text: &str) -> bool {
+        let (flags, _) = AlertFilters::parse(mode, text);
+        flags.watched || flags.unread
     }
 
     fn new(mode: Mode, text: &str) -> Option<Self> {
         use command_palette::query::{Positions, Query, SearchLevel};
-        let watches = Self::watch_terms(mode, text);
-        let text = watches.unwrap_or(text);
+        let (alerts, text) = AlertFilters::parse(mode, text);
         let status = StatusFilter::parse(mode, text);
         let text = status.map_or(text, |(_, rest)| rest);
         let (positions, needle, terms) = match mode {
@@ -607,7 +636,7 @@ impl PaneQuery {
             _ => (Positions::default(), text.trim().to_lowercase(), None),
         };
         Some(Self {
-            watched: watches.is_some(),
+            alerts,
             status: status.map(|(filter, _)| filter),
             positions,
             needle,
@@ -824,7 +853,10 @@ impl Picker {
         let mut matches: Vec<_> = choices
             .into_iter()
             .filter_map(|mut choice| {
-                if query.watched && choice.watches == PaneWatches::default() {
+                if query.alerts.unread && choice.unread == 0 {
+                    return None;
+                }
+                if query.alerts.watched && choice.watches == PaneWatches::default() {
                     return None;
                 }
                 if let Some(filter) = query.status
@@ -855,7 +887,7 @@ impl Picker {
                             .chain(
                                 choice
                                     .watch_labels()
-                                    .filter(|_| query.watched)
+                                    .filter(|_| query.alerts.watched)
                                     .map(|label| (label, false)),
                             )
                             .chain(
@@ -1063,13 +1095,13 @@ impl Picker {
             (
                 "destination pane",
                 "Destination pane search syntax",
-                "Try cwd:here for this folder, ssh:here for this login, ssh:offline for ended sessions, is:watched for alerts or is:waiting for input.",
+                "Try cwd:here, ssh:here, ssh:offline, is:unread for alerts, is:watched for active watches or is:waiting for input.",
             )
         } else {
             (
                 "pane",
                 "Pane search syntax",
-                "Try cwd:here for this folder, ssh:here for this login, ssh:offline for ended sessions, is:watched for alerts or is:waiting for input.",
+                "Try cwd:here, ssh:here, ssh:offline, is:unread for alerts, is:watched for active watches or is:waiting for input.",
             )
         };
         let help_button = command_palette::search_help_button(
@@ -1318,6 +1350,7 @@ impl TerminalApp {
                         choices.push(SearchPane {
                             events: live.session.events.clone(),
                             choice: Choice {
+                                unread: 0,
                                 activity: None,
                                 connection: None,
                                 read_only: live.read_only.get(),
@@ -1401,6 +1434,13 @@ impl TerminalApp {
                         .filter(|entry| filter.includes(entry))
                         .map(|entry| entry.row(Some(window), name.as_ref(), &query)),
                 );
+            }
+        }
+        if query.alerts.unread {
+            let counts = self.unread_panes_by_window();
+            for row in &mut choices {
+                let key = (row.window.unwrap_or(local), row.pane);
+                row.unread = counts.get(&key).copied().unwrap_or_default();
             }
         }
         Picker::filter(choices, &query)
@@ -2927,7 +2967,7 @@ impl TerminalApp {
         if self.picker.as_ref().is_some_and(|picker| {
             picker.open_panes.is_some()
                 || Here::parse(picker.mode, &picker.query).0.active()
-                || PaneQuery::watch_terms(picker.mode, &picker.query).is_some()
+                || PaneQuery::uses_alerts(picker.mode, &picker.query)
                 || PaneQuery::uses_activity(picker.mode, &picker.query)
                 || picker
                     .matches
@@ -3119,6 +3159,7 @@ mod tests {
     pub(super) fn row(pane: u64, title: &str, label: &str, destination: &str) -> Choice {
         Choice {
             read_only: false,
+            unread: 0,
             watches: PaneWatches::default(),
             activity: None,
             connection: None,
@@ -3351,6 +3392,42 @@ mod tests {
     }
 
     #[test]
+    fn unread_filter_uses_source_counts_and_combines_with_watches_and_status() {
+        let plain = row(1, "is:unread", "Logs", "root@ops");
+        let mut watched = row(2, "Build", "prod", "root@ops");
+        watched.watches.command = true;
+        watched.unread = 2;
+        watched.pane_number = 2;
+        let mut local = row(3, "Windows PowerShell", "local", "powershell");
+        local.unread = 1;
+        assert!(watched.caption().contains("2 unread alerts"));
+        assert!(local.caption().contains("1 unread alert  ·"));
+        for mode in [Mode::Focus, Mode::Destination { source: 4 }] {
+            let search = |q| {
+                Picker::filter(
+                    vec![plain.clone(), watched.clone(), local.clone()],
+                    &PaneQuery::new(mode, q).unwrap(),
+                )
+                .into_iter()
+                .map(|c| c.pane)
+                .collect::<Vec<_>>()
+            };
+            assert_eq!(search(" IS:UNREAD  "), [2, 3]);
+            assert_eq!(search("is:unread Pane 2 prod"), [2]);
+            assert_eq!(search("is:unread is:watched"), [2]);
+            assert_eq!(search("is:watched is:unread command"), [2]);
+            assert_eq!(search("'is:unread"), [1]);
+            assert!(search("is:unread is:working").is_empty());
+            assert!(PaneQuery::uses_activity(
+                mode,
+                "ssh:here is:unread ssh:connected"
+            ));
+            assert!(!PaneQuery::uses_alerts(mode, "is:unread-count"));
+        }
+        assert!(!PaneQuery::uses_alerts(Mode::HostRoster(1), "is:unread"));
+    }
+
+    #[test]
     fn watched_pane_filter_uses_real_watches_and_keeps_position_and_profile_terms() {
         let plain = row(1, "is:watched", "test", "admin@ops");
         let mut ssh = row(2, "Logs", "west", "root@ops");
@@ -3376,8 +3453,8 @@ mod tests {
         assert_eq!(ids("is:watched quiet"), [2]);
         assert_eq!(ids("is:watched output"), [3]);
         assert_eq!(ids("'is:watched"), [1]);
-        assert!(PaneQuery::watch_terms(Mode::HostRoster(1), "is:watched").is_none());
-        assert!(PaneQuery::watch_terms(Mode::Focus, "is:watched-more").is_none());
+        assert!(!PaneQuery::uses_alerts(Mode::HostRoster(1), "is:watched"));
+        assert!(!PaneQuery::uses_alerts(Mode::Focus, "is:watched-more"));
         for label in ["Matching line", "Command finish", "Quiet 1m"] {
             assert!(ssh.caption().contains(label));
         }

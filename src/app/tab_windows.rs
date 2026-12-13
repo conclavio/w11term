@@ -46,6 +46,7 @@ struct WindowEndpoint {
     presentation: WindowPresentation,
     active_group: Option<TabId>,
     tabs: Rc<[command_palette::SearchTab]>,
+    unread_panes: BTreeMap<u64, usize>,
     panes: Rc<[pane_picker::SearchPane]>,
     search: Option<(SearchScope, std::sync::Weak<()>)>,
 }
@@ -223,14 +224,13 @@ fn windows_changed() {
 
 fn search_subscribers(
     windows: &BTreeMap<u64, WindowEndpoint>,
-    source: u64,
+    skip: Option<u64>,
     scope: SearchScope,
 ) -> Vec<LocalSender<Message>> {
     windows
         .iter()
         .filter(|(id, endpoint)| {
-            // A new unread alert can change a local tab match without a picker action.
-            (**id != source || scope == SearchScope::Tabs)
+            (Some(**id) != skip)
                 && endpoint
                     .search
                     .as_ref()
@@ -702,13 +702,14 @@ impl TerminalApp {
                     self.apply_launch_shortcut();
                     self.apply_launch_layout();
                     self.refresh_remote_clipboard_focus();
+                    let unread = self.unread_counts();
                     let tabs = self.tab_search_entries(
                         self.appearance
                             .read()
                             .unwrap()
                             .interaction
                             .application_tab_titles,
-                        &self.unread_counts(),
+                        &unread,
                     );
                     let active_group = self.tabs.active_group_id();
                     let presentation = self.window_presentation();
@@ -725,6 +726,7 @@ impl TerminalApp {
                                 presentation,
                                 active_group,
                                 tabs: tabs.into(),
+                                unread_panes: unread.panes,
                                 panes: self.pane_search_entries().into(),
                                 search: self.active_window_search(),
                             },
@@ -901,6 +903,30 @@ impl TerminalApp {
         }
     }
 
+    pub(super) fn unread_panes_by_window(&self) -> BTreeMap<(u64, u64), usize> {
+        let local = self.registry.window_id();
+        let mut counts = BTreeMap::new();
+        WINDOWS.with_borrow(|windows| {
+            for (&window, peer) in windows {
+                if window != local {
+                    counts.extend(
+                        peer.unread_panes
+                            .iter()
+                            .map(|(&pane, &n)| ((window, pane), n)),
+                    );
+                }
+            }
+        });
+        // Validate local choices against the inbox even before the next header render.
+        counts.extend(
+            self.unread_counts()
+                .panes
+                .into_iter()
+                .map(|(pane, n)| ((local, pane), n)),
+        );
+        counts
+    }
+
     pub(super) fn publish_tab_search_entries(
         &self,
         follow_titles: bool,
@@ -913,19 +939,28 @@ impl TerminalApp {
         let presentation = self.window_presentation();
         let Some(subscribers) = WINDOWS.with_borrow_mut(|windows| {
             let endpoint = windows.get_mut(&source)?;
-            if endpoint.tabs.as_ref() == entries
+            // Per-pane counts can change while the tab still has its unread marker.
+            let alerts_changed = endpoint.unread_panes != unread.panes;
+            if alerts_changed {
+                endpoint.unread_panes.clone_from(&unread.panes);
+            }
+            let tabs_changed = !(endpoint.tabs.as_ref() == entries
                 && endpoint.active_group == active_group
                 && endpoint.summon == summon
-                && endpoint.presentation == presentation
-            {
-                return None;
+                && endpoint.presentation == presentation);
+            if tabs_changed {
+                self.publish_control_window(&entries, active_group, presentation);
+                endpoint.summon = summon;
+                endpoint.presentation = presentation;
+                endpoint.tabs = entries.into();
+                endpoint.active_group = active_group;
             }
-            self.publish_control_window(&entries, active_group, presentation);
-            endpoint.summon = summon;
-            endpoint.presentation = presentation;
-            endpoint.tabs = entries.into();
-            endpoint.active_group = active_group;
-            Some(search_subscribers(windows, source, SearchScope::Tabs))
+            // Alert delivery is independent of picker actions, including in this window.
+            if alerts_changed {
+                Some(search_subscribers(windows, None, SearchScope::Panes))
+            } else {
+                tabs_changed.then(|| search_subscribers(windows, None, SearchScope::Tabs))
+            }
         }) else {
             return;
         };
@@ -1178,8 +1213,8 @@ impl TerminalApp {
     // and publishing the entire window's pane index on each percentage.
     pub(super) fn notify_activity_searches(&self) {
         let source = self.registry.window_id();
-        let subscribers =
-            WINDOWS.with_borrow(|windows| search_subscribers(windows, source, SearchScope::Panes));
+        let subscribers = WINDOWS
+            .with_borrow(|windows| search_subscribers(windows, Some(source), SearchScope::Panes));
         for sender in subscribers {
             sender.send(Message::PaneActivityChanged);
         }
@@ -1200,7 +1235,7 @@ impl TerminalApp {
             endpoint.panes = entries.into();
             Some((
                 availability_changed,
-                search_subscribers(windows, source, SearchScope::Panes),
+                search_subscribers(windows, Some(source), SearchScope::Panes),
             ))
         }) else {
             return;
