@@ -146,9 +146,24 @@ try {
         }
         $true
     }
+    $null = Wait-Until 'long command opens on page one without match controls' {
+        (Find-Element 'Output page 1 of 2') -and (Find-Element 'Next output page' $button -Visible) -and
+            !(Find-Element 'Previous output page' $button).Current.IsEnabled -and
+            !(Find-Element 'Return to output match' $button)
+    }
+    Click 'Next output page'
+    $null = Wait-Until 'the second page contains the final Unicode line without a search' {
+        (Find-Element 'Output page 2 of 2') -and !(Find-Element 'Next output page' $button).Current.IsEnabled -and
+            ((Get-NativeTextLabels) | Where-Object { $_.Contains("$word appears only in this output") })
+    }
+    Click 'Previous output page'
+    $null = Wait-Until 'previous restores the first page' { Find-Element 'Output page 1 of 2' }
+    Click 'Last output page'
+    $null = Wait-Until 'last jumps to the end again' { Find-Element 'Output page 2 of 2' }
     Change-Status 'All commands' 'Failed'
     $null = Wait-Until 'both failures visible and newest failure selected' {
         (Find-Element "Selected, $retry" $button) -and (Find-Element $old $button) -and
+            !(Find-Element 'Next output page' $button) -and
             !(Find-Element $recent $button) -and !(Find-Element $unknown $button)
     }
     Click $old

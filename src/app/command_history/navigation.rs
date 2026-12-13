@@ -345,6 +345,7 @@ impl TerminalApp {
             saved.remember_hit(pane, link, &hit);
         }
         page.output_hit = Some((link, Box::new(hit)));
+        page.output_page = None;
         page.feedback.clear();
     }
 }

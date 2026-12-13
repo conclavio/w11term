@@ -80,6 +80,20 @@ try {
         !(Picker-Search) -and ($labels -like 'Output match 2 of 2 *') -and
             ($labels | Where-Object { $_.Contains('TRACE-KEY second') -and !$_.StartsWith('Output match') -and !$_.Contains('trace-key first') })
     }
+    Click 'First output page'
+    $null = Wait-Until 'paging to the start leaves the later match selected' {
+        $labels = Get-NativeTextLabels
+        ($labels -like 'Output page 1 of *') -and ($labels -like 'Output match 2 of 2 *') -and
+            ($labels | Where-Object { $_.StartsWith('trace-key first') }) -and
+            (Find-Element 'Return to output match' $button).Current.IsEnabled
+    }
+    Click 'Return to output match'
+    $null = Wait-Until 'return to the selected match without advancing' {
+        $labels = Get-NativeTextLabels
+        ($labels -like 'Output match 2 of 2 *') -and
+            ($labels | Where-Object { $_.Contains('TRACE-KEY second') -and !$_.StartsWith('Output match') }) -and
+            !(Find-Element 'Return to output match' $button).Current.IsEnabled
+    }
     Invoke-NativeMenuAction 'Matching output options' 'Copy all matching output lines'
     $null = Wait-Until 'copy both scoped matches across the 9000-character gap' {
         (Read-ClipboardFixture) -ceq ('trace-key first' + [Environment]::NewLine + 'TRACE-KEY second') -and

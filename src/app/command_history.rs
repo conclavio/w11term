@@ -11,6 +11,7 @@ mod assistance;
 mod compare;
 mod matching_lines;
 pub(super) mod navigation;
+mod pages;
 pub use compare::Request as CompareRequest;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -31,6 +32,7 @@ pub(super) struct HistoryPage {
     search: HistorySearch,
     show_search_help: bool,
     output_hit: Option<(CommandLink, Box<OutputHit>)>,
+    output_page: Option<usize>,
     stepping: Option<navigation::Step>,
     window_search: Option<Box<pane_picker::WindowHistoryReturn>>,
     status: CommandStatus,
@@ -188,6 +190,7 @@ pub enum Action {
 
 pub enum HistoryAction {
     Preview(CommandLink, navigation::Request),
+    OutputPage(pages::Change),
     Search(String),
     Fuzzy(bool),
     IncludeOutput(bool),
@@ -703,24 +706,6 @@ fn command_directory(
     directory_split::Directory::reported(source, entry.reported_directory.as_deref()?)
 }
 
-fn output_preview(text: &str, hit: Option<Range<usize>>) -> String {
-    const PREVIEW_BYTES: usize = 8192;
-    const CONTEXT_BYTES: usize = 384;
-    let start = hit.map_or(0, |hit| {
-        text.ceil_char_boundary(hit.start.saturating_sub(CONTEXT_BYTES))
-    });
-    let end = text.floor_char_boundary(text.len().min(start + PREVIEW_BYTES));
-    let mut preview = String::new();
-    if start > 0 {
-        preview.push_str("…\r\n");
-    }
-    preview.push_str(&text[start..end]);
-    if start > 0 || end < text.len() {
-        preview.push_str("\r\n… Copy output for the full text.");
-    }
-    preview
-}
-
 fn selected_command(frame: &Snapshot, selected: Option<(u64, u64)>) -> Option<&CompletedCommand> {
     let (generation, id) = selected?;
     frame
@@ -1036,6 +1021,7 @@ impl TerminalApp {
             search,
             show_search_help: false,
             output_hit: target.zip(output_hit),
+            output_page: None,
             stepping: None,
             window_search: window_search.map(Box::new),
             status: CommandStatus::All,
@@ -1196,6 +1182,10 @@ impl TerminalApp {
             page.show_search_help = !page.show_search_help;
             return;
         }
+        if let HistoryAction::OutputPage(change) = action {
+            page.change_output_page(&frame, change);
+            return;
+        }
         if matches!(&action, HistoryAction::Status(status) if *status == page.status)
             || matches!(&action, HistoryAction::Order(order) if *order == page.order)
             || matches!(&action, HistoryAction::Fuzzy(enabled) if *enabled == page.search.fuzzy)
@@ -1215,10 +1205,13 @@ impl TerminalApp {
         ) {
             page.output_hit = None;
             page.stepping = None;
+            page.output_page = None;
         }
+        let previous_selection = page.selected;
         match action {
             HistoryAction::Compare(_)
             | HistoryAction::Preview(..)
+            | HistoryAction::OutputPage(..)
             | HistoryAction::ReturnToWindowSearch
             | HistoryAction::ToggleSearchHelp => unreachable!(),
             HistoryAction::Search(query) => {
@@ -1423,6 +1416,9 @@ impl TerminalApp {
                 return;
             }
         }
+        if page.selected != previous_selection {
+            page.output_page = None;
+        }
         if page
             .stepping
             .as_ref()
@@ -1523,10 +1519,12 @@ impl TerminalApp {
                 self.history_output_controls(page, &frame, entry, hit, ctx)
             });
         // Mount a fresh native scroll surface when the matching context moves.
-        let preview_key = selected.zip(preview_hit.as_ref()).map_or_else(
-            || "output".to_owned(),
-            |(entry, hit)| format!("{generation}/{}/{}", entry.id, hit.start),
+        let hit_start = preview_hit.map(|hit| hit.start);
+        let preview_key = format!(
+            "output/{:?}/{hit_start:?}/{:?}",
+            page.selected, page.output_page
         );
+        let mut paging = View::empty();
         let (heading, preview) = match selected {
             Some(entry) => {
                 let heading = entry
@@ -1536,7 +1534,18 @@ impl TerminalApp {
                 let preview = match &entry.output {
                     Err(why) => (*why).to_owned(),
                     Ok(text) if text.is_empty() => "No output".to_owned(),
-                    Ok(text) => output_preview(text, preview_hit),
+                    Ok(text) => {
+                        let view = pages::Preview::new(text, hit_start, page.output_page);
+                        paging = view.controls(
+                            pane,
+                            CommandLink {
+                                generation,
+                                id: entry.id,
+                            },
+                            ctx,
+                        );
+                        view.contents().to_owned()
+                    }
                 };
                 (heading, preview)
             }
@@ -1871,7 +1880,7 @@ impl TerminalApp {
                     .grid_row(2)
                     .grid_row_span(2)
                     .grid_column(1)
-                    .rows([GridLength::Auto, GridLength::STAR])
+                    .rows([GridLength::Auto, GridLength::STAR, GridLength::Auto])
                     .row_spacing(6.0)
                     .keyed_children([
                     KeyedView::new("tools", StackPanel::new().spacing(4.0).children((tools, save, navigation))),
@@ -1889,10 +1898,12 @@ impl TerminalApp {
                                 comparison,
                                 TextBlock::new()
                                     .text(preview)
+                                    .is_text_selection_enabled(true)
                                     .text_wrapping(TextWrapping::Wrap),
                             )),
                         ),
-                    )]),
+                    ),
+                    KeyedView::new("paging", paging)]),
             ))
     }
 }
@@ -1909,6 +1920,7 @@ mod tests {
             search: HistorySearch::default(),
             show_search_help: false,
             output_hit: None,
+            output_page: None,
             stepping: None,
             window_search: None,
             status: CommandStatus::All,
@@ -2109,8 +2121,16 @@ mod tests {
         assert!(search.output_match(&frame, 3).is_none());
         let hit = search.output_match(&frame, 1).unwrap();
         assert_eq!(&long[hit.clone()], "[Ångström.*]");
-        assert!(!output_preview(&long, None).contains(message));
-        assert!(output_preview(&long, Some(hit)).contains(message));
+        assert!(
+            !pages::Preview::new(&long, None, None)
+                .contents()
+                .contains(message)
+        );
+        assert!(
+            pages::Preview::new(&long, Some(hit.start), None)
+                .contents()
+                .contains(message)
+        );
 
         search.include_output = false;
         search.query = "out:".into();
