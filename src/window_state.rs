@@ -1,4 +1,5 @@
-//! Native window placement, borderless fullscreen and topmost state.
+//! Native window placement, temporary layouts and topmost state.
+mod presentation;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io::Write};
@@ -177,13 +178,8 @@ pub struct Windows {
     pub profiles: BTreeMap<String, Placement>,
     saved_profiles: BTreeMap<String, Placement>,
     pub grid: Option<(usize, usize)>,
-    fullscreen: Option<NormalWindow>,
+    temporary: Option<presentation::Temporary>,
     focus_mode: bool,
-}
-struct NormalWindow {
-    placement: WINDOWPLACEMENT,
-    style: isize,
-    grid: Option<(usize, usize)>,
 }
 
 fn is_topmost(hwnd: HWND) -> bool {
@@ -200,13 +196,10 @@ impl Windows {
             scope: crate::input::WindowScope::current(),
             saved_profiles: profiles.clone(),
             profiles,
-            fullscreen: None,
+            temporary: None,
             focus_mode: false,
             grid: None,
         }
-    }
-    pub fn fullscreen(&self) -> bool {
-        self.fullscreen.is_some()
     }
     pub fn focus_mode(&self) -> bool {
         self.focus_mode
@@ -217,7 +210,7 @@ impl Windows {
     }
     pub fn observe_grid(&mut self, grid: Option<(usize, usize)>) {
         // A compact viewport is larger than the one used by the next launch.
-        if !self.focus_mode {
+        if !self.focus_mode && !self.fixed_layout() {
             self.grid = grid;
         }
     }
@@ -256,12 +249,17 @@ impl Windows {
         Ok(())
     }
     pub fn remember(&mut self, name: &str) -> Result<()> {
+        // Entering drop-down mode saves the outgoing profile. Tabs visited
+        // while docked must retain their own normal placement and grid.
+        if self.using_drop_down() {
+            return Ok(());
+        }
         let hwnd = self.scope.hwnd().context("window is not ready")?;
         let grid = self
-            .fullscreen
+            .temporary
             .as_ref()
             .map_or(self.grid, |saved| saved.grid);
-        let placement = if let Some(saved) = &self.fullscreen {
+        let placement = if let Some(saved) = &self.temporary {
             saved.placement
         } else {
             let mut placement = WINDOWPLACEMENT {
@@ -331,7 +329,7 @@ impl Windows {
     }
     /// Apply the profile's saved placement; `false` means the window was left alone.
     pub fn restore(&self, name: &str) -> Result<bool> {
-        if self.fullscreen() {
+        if self.fixed_layout() {
             return Ok(false);
         }
         let Some(p) = self.profiles.get(name) else {
@@ -373,60 +371,6 @@ impl Windows {
             SetWindowPlacement(hwnd, &placement)?;
         }
         Ok(true)
-    }
-    pub fn toggle(&mut self) -> Result<()> {
-        let hwnd = self.scope.hwnd().context("window is not ready")?;
-        unsafe {
-            if let Some(NormalWindow {
-                placement,
-                style,
-                grid,
-            }) = self.fullscreen.take()
-            {
-                self.grid = grid;
-                SetWindowLongPtrW(hwnd, GWL_STYLE, style);
-                SetWindowPlacement(hwnd, &placement)?;
-                SetWindowPos(
-                    hwnd,
-                    None,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                )?;
-            } else {
-                let mut placement = WINDOWPLACEMENT {
-                    length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
-                    ..Default::default()
-                };
-                GetWindowPlacement(hwnd, &mut placement)?;
-                let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-                let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                let mut info = MONITORINFO {
-                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                    ..Default::default()
-                };
-                GetMonitorInfoW(monitor, &mut info).ok()?;
-                let r = info.rcMonitor;
-                SetWindowLongPtrW(hwnd, GWL_STYLE, style & !(WS_OVERLAPPEDWINDOW.0 as isize));
-                SetWindowPos(
-                    hwnd,
-                    None,
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                )?;
-                self.fullscreen = Some(NormalWindow {
-                    placement,
-                    style,
-                    grid: self.grid,
-                });
-            }
-        }
-        Ok(())
     }
 }
 

@@ -47,6 +47,7 @@ pub enum Action {
     MovePaneToExistingTab,
     CommandPalette,
     FocusMode,
+    DropDown,
     ToggleTabSidebar,
     ExpandSidebarTabs,
     CollapseSidebarTabs,
@@ -296,6 +297,13 @@ pub const BINDINGS: &[Binding] = &[
         CTRL_SHIFT,
     ),
     Binding::new(FocusMode, "focus_mode", "Toggle focus mode", 0, Mods::NONE),
+    Binding::new(
+        DropDown,
+        "drop_down",
+        "Toggle drop-down mode",
+        0,
+        Mods::NONE,
+    ),
     Binding::new(
         ToggleTabSidebar,
         "toggle_tab_sidebar",
@@ -888,6 +896,7 @@ mod tests {
         for (action, chord, key) in [
             (AlwaysOnTop, "F13", 0x7c),
             (FocusMode, "F14", 0x7d),
+            (DropDown, "F22", 0x85),
             (ToggleTabSidebar, "F15", 0x7e),
             (ExpandSidebarTabs, "F20", 0x83),
             (CollapseSidebarTabs, "F21", 0x84),

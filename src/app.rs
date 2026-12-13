@@ -3804,7 +3804,7 @@ impl TerminalApp {
         }
         if let Some(name) = &self.window_profile {
             let mut windows = self.windows.borrow_mut();
-            if windows.fullscreen() {
+            if windows.fixed_layout() {
                 return;
             }
             if matches!(windows.restore(name), Ok(true))
@@ -7308,6 +7308,10 @@ impl Component for TerminalApp {
                     let metrics = self.metrics.get();
                     let explicit_grid = cols.is_some() || rows.is_some();
                     anyhow::ensure!(
+                        !activate || !explicit_grid || !self.windows.borrow().drop_down(),
+                        "Exit drop-down mode before opening an active tab with a different grid"
+                    );
+                    anyhow::ensure!(
                         !activate || !explicit_grid || !self.windows.borrow().fullscreen(),
                         "Exit fullscreen before opening an active tab with a different grid; background open is available"
                     );
@@ -8264,9 +8268,23 @@ impl Component for TerminalApp {
                     Message::Workspace(workspace_view::WorkspaceAction::Show),
                     context,
                 ),
-                Shortcut::Fullscreen => {
-                    if let Err(error) = self.windows.borrow_mut().toggle() {
-                        log::warn!("Fullscreen: {error:#}");
+                Shortcut::Fullscreen | Shortcut::DropDown => {
+                    let mut windows = self.windows.borrow_mut();
+                    let result = if shortcut == Shortcut::Fullscreen {
+                        windows.toggle_fullscreen()
+                    } else {
+                        if !windows.fixed_layout()
+                            && let Some(name) = &self.window_profile
+                        {
+                            let _ = windows.remember(name);
+                        }
+                        windows.toggle_drop_down()
+                    };
+                    if let Err(error) = result {
+                        self.window_error =
+                            Some(format!("Couldn’t change the window layout. {error:#}"));
+                    } else {
+                        self.initial_grid.set(None);
                     }
                     self.invalidator.invalidate();
                 }
@@ -8300,11 +8318,17 @@ impl Component for TerminalApp {
                     self.taskbar.borrow_mut().shell_restarted();
                 }
                 Shortcut::CaretPresentationChanged => {
+                    if let Err(error) = self.windows.borrow().refresh_drop_down() {
+                        log::warn!("Drop-down placement: {error:#}");
+                    }
                     self.refresh_notification_visibility();
                     self.caret_interval = crate::cursor_blink::system_interval();
                 }
                 Shortcut::DrawerFocusChanged => {}
                 Shortcut::RememberWindow => {
+                    if let Err(error) = self.windows.borrow().refresh_drop_down() {
+                        log::warn!("Drop-down placement: {error:#}");
+                    }
                     if let Some(name) = &self.window_profile {
                         let _ = self.windows.borrow_mut().remember(name);
                     }

@@ -15,6 +15,7 @@ impl Row {
             CommandId::SshDisconnects(..) => Some((Kind::Menu, attention::SSH_DISCONNECTS)),
             CommandId::Shortcut(Shortcut::Fullscreen) => Some((Kind::Action, "fullscreen")),
             CommandId::Shortcut(Shortcut::FocusMode) => Some((Kind::Action, "focus_mode")),
+            CommandId::Shortcut(Shortcut::DropDown) => Some((Kind::Action, "drop_down")),
             CommandId::Shortcut(Shortcut::ToggleTabSidebar) => {
                 Some((Kind::Action, KeyAction::ToggleTabSidebar.binding().id))
             }

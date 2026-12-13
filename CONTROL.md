@@ -1287,6 +1287,8 @@ $screen = (& $ctl --pid 12345 get-text --pane $pane | ConvertFrom-Json).result
 
 `resize` accepts the launch grid ranges. In a visible split it adjusts available dividers to reach the requested cell grid. Unzoom the focused pane before resizing it. A dimension fixed by the tab bounds, or a grid that leaves too little space for a sibling, produces a geometry error. The command keeps keyboard focus on its current pane.
 
+Fullscreen and drop-down mode fix the outer window size. Exit that mode before resizing a visible single pane or using `open --activate` with an explicit grid. Split dividers and background panes remain available.
+
 For a single pane it resizes an active pane's window or a
 background pane's PTY without selecting the pane or activating the window. Changes
 to the active grid require leaving fullscreen first. A grid that cannot fit the

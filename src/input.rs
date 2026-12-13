@@ -227,6 +227,7 @@ pub enum TabSidebarWidth {
 pub enum Shortcut {
     Fullscreen,
     FocusMode,
+    DropDown,
     ToggleTabSidebar,
     ExpandSidebarTabs(bool),
     TabSidebarWidth(TabSidebarWidth),
@@ -1207,6 +1208,7 @@ unsafe extern "system" fn window_proc(
         message,
         WM_ACTIVATE
             | WM_HOTKEY
+            | WM_DISPLAYCHANGE
             | WM_SETTINGCHANGE
             | WM_SIZE
             | WM_WINDOWPOSCHANGED
@@ -1265,7 +1267,10 @@ unsafe extern "system" fn window_proc(
     let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
     let visibility_changed =
         matches!(message, WM_SIZE | WM_WINDOWPOSCHANGED) && scope.refresh_visibility(hwnd);
-    if taskbar_created || message == WM_SETTINGCHANGE || visibility_changed {
+    if taskbar_created
+        || matches!(message, WM_SETTINGCHANGE | WM_DISPLAYCHANGE)
+        || visibility_changed
+    {
         with_input(|s| {
             if let Ok(s) = s.try_borrow()
                 && let Some(s) = s.as_ref()
@@ -2748,6 +2753,7 @@ impl From<Action> for Shortcut {
             Action::Workspaces => Self::Workspaces,
             Action::CommandPalette => Self::CommandPalette,
             Action::FocusMode => Self::FocusMode,
+            Action::DropDown => Self::DropDown,
             Action::ToggleTabSidebar => Self::ToggleTabSidebar,
             Action::ExpandSidebarTabs => Self::ExpandSidebarTabs(true),
             Action::CollapseSidebarTabs => Self::ExpandSidebarTabs(false),

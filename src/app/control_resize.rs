@@ -110,6 +110,10 @@ impl TerminalApp {
                 None
             } else if visible {
                 anyhow::ensure!(
+                    !self.windows.borrow().drop_down(),
+                    "Exit drop-down mode before resizing the active window grid"
+                );
+                anyhow::ensure!(
                     !self.windows.borrow().fullscreen(),
                     "Exit fullscreen before resizing the active window grid"
                 );

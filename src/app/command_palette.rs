@@ -1071,6 +1071,17 @@ impl TerminalApp {
         let can_edit_summon = self.can_edit_summon();
         let mut rows = vec![
             Row {
+                id: CommandId::Shortcut(Shortcut::DropDown),
+                label: if self.windows.borrow().drop_down() {
+                    "Exit drop-down mode"
+                } else {
+                    "Enter drop-down mode"
+                }
+                .into(),
+                chord: String::new(),
+                enabled: self.native_bound,
+            },
+            Row {
                 id: CommandId::Menu(keyboard_settings::SUMMON_SETUP.into()),
                 label: keyboard_settings::SUMMON_SETUP.into(),
                 chord: if can_edit_summon {
