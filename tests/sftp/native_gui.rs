@@ -229,6 +229,18 @@ async fn native_folder_shortcuts_reopen_the_reported_shell_directories() {
     server.abort();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "chooses a local project from SSH, cancels, then opens a Windows PowerShell tab in the selected folder"]
+async fn native_powershell_folder_picker_keeps_the_existing_ssh_login() {
+    let (Source::Ssh(ssh), _remote, opens, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("powershell-folder-picker-ui.ps1", &ssh, state.path());
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
 #[test]
 #[ignore = "compares the read-only File Explorer setting with the offline CLI without installing a shell verb"]
 fn native_explorer_menu_settings_match_the_offline_cli() {

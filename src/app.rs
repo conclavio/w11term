@@ -1598,6 +1598,7 @@ pub struct TerminalApp {
     profile_error: Option<String>,
     profile_action_error: Option<String>,
     saving_profile_shortcut: bool,
+    choosing_powershell_folder: bool,
     profile_filter: String,
     profile_search_help: bool,
     settings_filter: String,
@@ -1797,6 +1798,7 @@ pub enum Message {
     WindowFocusFailed(&'static str),
     DismissWindowError,
     ProfileShortcutFinished(Result<(), String>),
+    PowerShellFolderPicked(Result<Option<Box<LocalOptions>>, String>),
     TransferRequest(u64, u64),
     TransferReady(u64),
     TransferClaim(u64),
@@ -2122,7 +2124,9 @@ impl TerminalApp {
         self.tabs.active_id()
     }
     fn can_open_window_dialog(&self) -> bool {
-        self.offline_copies.is_none()
+        !self.choosing_powershell_folder
+            && !self.saving_profile_shortcut
+            && self.offline_copies.is_none()
             && self.saved_file_comparison.is_none()
             && self.saved_folder_comparison.is_none()
             && self.title_editor.is_none()
@@ -6172,6 +6176,7 @@ impl Component for TerminalApp {
             profile_error,
             profile_action_error: None,
             saving_profile_shortcut: false,
+            choosing_powershell_folder: false,
             profile_filter: String::new(),
             profile_search_help: false,
             settings_filter: String::new(),
@@ -6555,6 +6560,7 @@ impl Component for TerminalApp {
                 }
             }
             Message::DismissWindowError => self.window_error = None,
+            Message::PowerShellFolderPicked(result) => self.open_powershell_folder(result, context),
             Message::ProfileShortcutFinished(result) => {
                 self.saving_profile_shortcut = false;
                 if let Err(error) = result {

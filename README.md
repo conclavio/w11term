@@ -51,6 +51,8 @@ cargo run -- ssh play@conclav.io --port 6789 --auth none
 
 Use `w11term.exe --directory .` to start the system Windows PowerShell in the caller’s folder, even when a remote profile or workspace normally opens at startup. Choose `--profile NAME` for another shell. A Windows path can be absolute or relative to the caller. The folder applies only to the first shell. Additional `--tab` profiles and the saved catalog keep their settings.
 
+In an existing window, choose **Open folder in Windows PowerShell…** in the command palette. Pick a folder on a local drive to open a new tab named after it. The picker starts in the current PowerShell folder when available. This uses the system shell even if a saved profile has the same name. Cancel to stay in the original tab.
+
 To add **Open w11term here**, open **Settings → Application → File Explorer menu** and choose **Add to File Explorer**. Right-click a folder, its background or a drive. On Windows 11, look under [Show more options](https://blogs.windows.com/blog/2021/07/19/extending-the-context-menu-and-share-dialog-in-windows-11/). The command opens Windows PowerShell in that folder in a new window.
 
 The menu is optional and applies to your Windows account. The setting shows the active copy of w11term. If you move the application, choose **Use this copy** from its new location. Use **Repair menu** to restore missing entries or **Remove menu** to turn it off. Scripts can run [`w11term-cli explorer-menu status`, `install` or `remove`](CONTROL.md#file-explorer-menu) without opening a window.

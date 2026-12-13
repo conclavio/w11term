@@ -42,7 +42,8 @@ pub struct LocalOptions {
 }
 
 impl LocalOptions {
-    pub(super) fn windows_powershell() -> Option<Self> {
+    /// The Windows installation's own shell, independent of PATH and saved profiles.
+    pub fn windows_powershell() -> Option<Self> {
         let exe = system_directory()?.join(r"WindowsPowerShell\v1.0\powershell.exe");
         exe.is_file().then(|| Self::discovered(exe, Vec::new()))
     }

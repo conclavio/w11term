@@ -297,6 +297,7 @@ pub enum CommandId {
     CompareDeploymentEvidence,
     OpenDeploymentComparisonBundle,
     FindProfileForShortcut,
+    ChoosePowerShellFolder,
     FindSavedSftpSearch(Option<clipboard_paste::Origin>),
     RunSavedSftpSearch(clipboard_paste::Origin, file_drawer::find::saved::Choice),
     Menu(String),
@@ -1411,6 +1412,12 @@ impl TerminalApp {
             enabled: self.can_open_window_dialog(),
         });
         rows.push(Row {
+            id: CommandId::ChoosePowerShellFolder,
+            label: "Open folder in Windows PowerShell…".into(),
+            chord: String::new(),
+            enabled: self.can_choose_powershell_folder(),
+        });
+        rows.push(Row {
             id: CommandId::FindProfileForShortcut,
             label: "Save Windows shortcut for profile…".into(),
             chord: String::new(),
@@ -2164,6 +2171,7 @@ impl TerminalApp {
             CommandId::FindProfileForShortcut => {
                 return self.start_profile_search(ProfileDestination::WindowsShortcut, ctx);
             }
+            CommandId::ChoosePowerShellFolder => return self.choose_powershell_folder(ctx),
             CommandId::FindSavedSftpSearch(Some(origin)) => {
                 return self.open_saved_sftp_search_picker(origin, ctx);
             }

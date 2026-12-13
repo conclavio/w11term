@@ -120,6 +120,7 @@ impl Row {
             CommandId::FindSavedManuals => "find_saved_manuals",
             CommandId::FindMatchingProfiles(_) => "find_matching_ssh_profiles",
             CommandId::FindProfileForShortcut => "save_profile_shortcut",
+            CommandId::ChoosePowerShellFolder => "choose_powershell_folder",
             CommandId::FindSavedDiagnostics => "find_saved_diagnostics",
             CommandId::CompareDiagnosticHistory => "compare_diagnostic_history",
             CommandId::FindSavedCommands(_) => "find_saved_commands",

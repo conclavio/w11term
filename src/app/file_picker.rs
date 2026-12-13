@@ -88,6 +88,7 @@ pub(super) enum Purpose {
         certificate: bool,
     },
     Folder,
+    PowerShellFolder,
     SftpStartFolder(SftpStartFolder),
     DownloadFolder,
     GroupTriageParent(PathBuf),
@@ -499,6 +500,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 | Purpose::OpenSshGroupDefinition
                 | Purpose::SshIdentity { .. }
                 | Purpose::Folder
+                | Purpose::PowerShellFolder
                 | Purpose::SftpStartFolder(_)
                 | Purpose::DownloadFolder
                 | Purpose::GroupTriageParent(_)
@@ -525,7 +527,10 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                     ..
                 }
         );
-        let setting_sftp_folder = matches!(purpose, Purpose::SftpStartFolder(_));
+        let require_local_folder = matches!(
+            purpose,
+            Purpose::SftpStartFolder(_) | Purpose::PowerShellFolder
+        );
         let choosing_group_triage_parent = matches!(purpose, Purpose::GroupTriageParent(_));
         let log_comparison = matches!(purpose, Purpose::SshLogComparison);
         let log_timeline_bundle = matches!(purpose, Purpose::SshLogTimelineBundle);
@@ -1486,6 +1491,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 None
             }
             Purpose::Folder
+            | Purpose::PowerShellFolder
             | Purpose::SftpStartFolder(_)
             | Purpose::DownloadFolder
             | Purpose::DeploymentEvidenceFolder
@@ -1493,6 +1499,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
             | Purpose::UploadFolder
             | Purpose::CompareLocalFolder => {
                 dialog.SetTitle(match purpose {
+                    Purpose::PowerShellFolder => w!("Choose a folder for Windows PowerShell"),
                     Purpose::SftpStartFolder(SftpStartFolder::Upload) => {
                         w!("Choose the default SFTP upload folder")
                     }
@@ -2418,7 +2425,7 @@ fn show(owner: usize, purpose: Purpose, initial_folder: Option<PathBuf>) -> Resu
                 .collect();
         }
         let path = shell_path(&dialog.GetResult()?)?;
-        if setting_sftp_folder {
+        if require_local_folder {
             anyhow::ensure!(
                 is_local_folder(&path),
                 "Choose a folder on a local Windows drive"

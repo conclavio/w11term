@@ -3,9 +3,7 @@ use crate::workspace_window::shortcut;
 
 impl TerminalApp {
     pub(super) fn can_save_profile_shortcut(&self) -> bool {
-        !self.saving_profile_shortcut
-            && self.profile_error.is_none()
-            && self.can_open_window_dialog()
+        self.profile_error.is_none() && self.can_open_window_dialog()
     }
 
     pub(super) fn save_profile_shortcut(
