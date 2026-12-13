@@ -38,6 +38,8 @@ impl Preview {
 
 pub struct Document(Vec<Node>);
 
+type CodeTool<'a> = dyn FnMut(&str) -> Option<View> + 'a;
+
 enum Node {
     Group(Tag<'static>, Vec<Node>),
     Leaf(Event<'static>),
@@ -52,7 +54,7 @@ pub(super) fn file_name(name: &str) -> bool {
 }
 
 impl Document {
-    pub(in crate::app) fn response(source: &str) -> Option<View> {
+    pub(in crate::app) fn response(source: &str, tool: &mut CodeTool<'_>) -> Option<View> {
         let mut doc = Self::parse(source, &TransferCancel::default()).ok()?;
         if let [Node::Group(Tag::Paragraph, children)] = doc.0.as_slice()
             && children
@@ -74,7 +76,7 @@ impl Document {
             }
         }
         disable_links(&mut doc.0);
-        Some(block_stack(render_blocks(&doc.0)))
+        Some(block_stack(render_blocks(&doc.0, tool)))
     }
 
     pub(super) fn parse(source: &str, cancel: &TransferCancel) -> Result<Self> {
@@ -113,7 +115,7 @@ impl Document {
         let blocks = if self.0.is_empty() {
             vec![TextBlock::new().text("Empty file").into()]
         } else {
-            render_blocks(&self.0)
+            render_blocks(&self.0, &mut |_| None)
         };
         ScrollViewer::new()
             .automation_name("Rendered Markdown")
@@ -124,11 +126,11 @@ impl Document {
     }
 }
 
-fn render_blocks(nodes: &[Node]) -> Vec<View> {
+fn render_blocks(nodes: &[Node], tool: &mut CodeTool<'_>) -> Vec<View> {
     let mut blocks = Vec::new();
     let mut start = 0;
     for (position, node) in nodes.iter().enumerate() {
-        if let Some(block) = render_block(node) {
+        if let Some(block) = render_block(node, tool) {
             if start < position {
                 blocks.push(
                     paragraph(
@@ -150,7 +152,7 @@ fn render_blocks(nodes: &[Node]) -> Vec<View> {
     blocks
 }
 
-fn render_block(node: &Node) -> Option<View> {
+fn render_block(node: &Node, tool: &mut CodeTool<'_>) -> Option<View> {
     if matches!(node, Node::Leaf(Event::Rule)) {
         return Some(
             Border::new()
@@ -178,15 +180,15 @@ fn render_block(node: &Node) -> Option<View> {
             .border_brush(Color::rgb(120, 120, 120))
             .border_thickness(Thickness::new(2.0, 0.0, 0.0, 0.0))
             .padding(Thickness::xy(10.0, 2.0))
-            .content(block_stack(render_blocks(nodes))),
-        Tag::CodeBlock(kind) => code_block(kind, nodes),
+            .content(block_stack(render_blocks(nodes, tool))),
+        Tag::CodeBlock(kind) => code_block(kind, nodes, tool),
         Tag::HtmlBlock => TextBlock::new()
             .text(plain(nodes))
             .text_wrapping(TextWrapping::Wrap)
             .is_text_selection_enabled(true)
             .automation_id("sftp-markdown-literal-html")
             .into(),
-        Tag::List(first) => list(*first, nodes),
+        Tag::List(first) => list(*first, nodes, tool),
         Tag::Table(columns) => table(columns.len(), nodes),
         _ => return None,
     })
@@ -201,21 +203,38 @@ fn block_stack(blocks: Vec<View>) -> View {
     )
 }
 
-fn code_block(kind: &CodeBlockKind<'_>, nodes: &[Node]) -> View {
+fn code_block(kind: &CodeBlockKind<'_>, nodes: &[Node], tool: &mut CodeTool<'_>) -> View {
     let mut blocks = Vec::with_capacity(2);
-    if let CodeBlockKind::Fenced(info) = kind
-        && let Some(language) = info.split_whitespace().next()
+    let language = match kind {
+        CodeBlockKind::Fenced(info) => info.split_whitespace().next(),
+        CodeBlockKind::Indented => None,
+    };
+    let text = plain(nodes);
+    let code = text.trim_end_matches(['\r', '\n']);
+    if !code.trim().is_empty()
+        && let Some(action) = tool(code)
     {
-        blocks.push(TextBlock::new().font_size(12.0).text(language).into());
+        blocks.push(
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((
+                    TextBlock::new()
+                        .font_size(12.0)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .text(language.unwrap_or_default()),
+                    StackPanel::new().grid_column(1).children((action,)),
+                )),
+        );
+    } else if let Some(label) = language {
+        blocks.push(TextBlock::new().font_size(12.0).text(label).into());
     }
-    let code = plain(nodes);
     blocks.push(
         ScrollViewer::new()
             .horizontal_scroll_bar_visibility(ScrollBarVisibility::Auto)
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Disabled)
             .content(
                 TextBlock::new()
-                    .text(code.trim_end_matches('\n'))
+                    .text(code)
                     .is_text_selection_enabled(true)
                     .automation_id("sftp-markdown-code"),
             ),
@@ -227,7 +246,7 @@ fn code_block(kind: &CodeBlockKind<'_>, nodes: &[Node]) -> View {
         .content(block_stack(blocks))
 }
 
-fn list(first: Option<u64>, nodes: &[Node]) -> View {
+fn list(first: Option<u64>, nodes: &[Node], tool: &mut CodeTool<'_>) -> View {
     let items = nodes.iter().filter_map(|node| {
         if let Node::Group(Tag::Item, item) = node {
             Some(item)
@@ -251,7 +270,7 @@ fn list(first: Option<u64>, nodes: &[Node]) -> View {
                         TextBlock::new().text(marker).min_width(14.0),
                         Grid::new()
                             .grid_column(1)
-                            .children((block_stack(render_blocks(item)),)),
+                            .children((block_stack(render_blocks(item, tool)),)),
                     ))
             })
             .collect(),
@@ -421,6 +440,26 @@ fn web_link(target: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn response_actions_receive_the_displayed_blocks_only() {
+        let mut snippets = vec![];
+        let source = concat!(
+            "Inline `example`.\n\n~~~bash\r\nfirst\r\n  second\r\n\r\n~~~\r\n\r\n",
+            "> ~~~\n> nested\n> ~~~\n\n",
+            "- item\n\n  ~~~text\n  last\n  ~~~\n\n",
+            "~~~\n  \n~~~\n",
+        );
+        assert!(
+            Document::response(source, &mut |code| {
+                snippets.push(code.to_owned());
+                Some(View::empty())
+            })
+            .is_some()
+        );
+        assert_eq!(snippets, ["first\n  second", "nested", "last"]);
+        assert!(Document::response("plain response", &mut |_| panic!()).is_none());
+    }
 
     #[test]
     fn markdown_uses_commonmark_blocks_and_limits_rendering_work() -> Result<()> {

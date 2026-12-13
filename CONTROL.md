@@ -4537,7 +4537,7 @@ When the preview contains recognizable IPv4 or IPv6 literals, **Mask IP addresse
 
 **Review OpenRouter request** shows the destination, model, privacy policy, evidence byte count and read-only text. Expand **Instructions to the model** to see the system message. Invisible formatting and literal backslashes appear as escapes. **Send reviewed request** submits that review. Changing the input, question, model or routing requires a new review. The evidence and each question can contain up to 16 KiB apiece.
 
-Replies render Markdown locally, including code, tables and lists. Links are inert and images are never fetched. **Copy response** copies the latest reply as Markdown. Token usage appears when available. **Stop waiting** discards the eventual response in w11term. A request already sent can still finish at OpenRouter.
+Replies render Markdown locally, including code, tables and lists. Links are inert and images are never fetched. Use the copy icon on a code block to copy just that block, without Markdown fences or a trailing line break. Internal line breaks stay intact, so review multi-line snippets before pasting into a shell. Copying writes to the clipboard only. **Copy response** copies the latest reply as Markdown. Token usage appears when available. **Stop waiting** discards the eventual response in w11term. A request already sent can still finish at OpenRouter.
 
 Use **Ask a follow-up** and **Review follow-up** to continue. Each reviewed request resends the frozen evidence and the previous questions and replies to the selected model. The app stops adding turns after 12 previous replies or 64 KiB of context. **Edit evidence and start over** creates a new draft from the same evidence.
 

@@ -53,6 +53,7 @@ pub enum Action {
     Send(TabId),
     Cancel(TabId),
     Copy(TabId),
+    CopyCode(TabId, Arc<str>),
     BackToSource(TabId),
     Ready(TabId, Arc<()>, Result<Outcome, String>),
 }
@@ -187,7 +188,12 @@ struct Turn {
     attachment: Option<String>,
     question: String,
     reply: Reply,
-    formatted: std::cell::OnceCell<View>,
+    formatted: std::cell::OnceCell<Formatted>,
+}
+
+struct Formatted {
+    view: View,
+    snippets: Vec<Arc<str>>,
 }
 
 impl Turn {
@@ -214,17 +220,37 @@ impl Turn {
             ])
     }
 
-    fn answer(&self) -> View {
+    fn answer(&self, id: TabId, ctx: &ViewContext<TerminalApp>) -> View {
         self.formatted
             .get_or_init(|| {
-                file_drawer::markdown::Document::response(&self.reply.text).unwrap_or_else(|| {
-                    TextBlock::new()
-                        .text(&self.reply.text)
-                        .is_text_selection_enabled(true)
-                        .text_wrapping(TextWrapping::Wrap)
-                        .into()
-                })
+                let mut snippets = Vec::new();
+                let view =
+                    file_drawer::markdown::Document::response(&self.reply.text, &mut |code| {
+                        let snippet = Arc::<str>::from(code);
+                        snippets.push(snippet.clone());
+                        let label = format!("Copy code block {}", snippets.len());
+                        Some(
+                            title_tools::button(&label)
+                                .on_click(ctx.callback(move |_| {
+                                    message(Action::CopyCode(id, snippet.clone()))
+                                }))
+                                .content(
+                                    FontIcon::new()
+                                        .glyph("\u{e8c8}")
+                                        .tooltip_with(title_tools::below("Copy code")),
+                                ),
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        TextBlock::new()
+                            .text(&self.reply.text)
+                            .is_text_selection_enabled(true)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .into()
+                    });
+                Formatted { view, snippets }
             })
+            .view
             .clone()
     }
 }
@@ -664,10 +690,13 @@ impl TerminalApp {
             | Action::Review(id)
             | Action::Send(id)
             | Action::Cancel(id)
+            | Action::CopyCode(id, _)
             | Action::Copy(id) => *id,
         };
-        if matches!(action, Action::Send(_) | Action::Library(..))
-            && self.tabs.active_id() != Some(id)
+        if matches!(
+            action,
+            Action::Send(_) | Action::Library(..) | Action::CopyCode(..) | Action::Copy(_)
+        ) && self.tabs.active_id() != Some(id)
         {
             return;
         }
@@ -689,6 +718,21 @@ impl TerminalApp {
                 page.library_action(id, change, ctx)
             }
             _ if !matches!(page.library, library::Panel::Closed) => (),
+            Action::CopyCode(_, code) => {
+                // A queued click from an archived/replaced reply cannot write
+                // to the clipboard, even if its text happens to match.
+                if page
+                    .turns
+                    .iter()
+                    .filter_map(|turn| turn.formatted.get())
+                    .any(|reply| reply.snippets.iter().any(|s| Arc::ptr_eq(s, &code)))
+                {
+                    page.status = Some(match w11term::clipboard::write(&display_safe(&code)) {
+                        Ok(()) => "Copied code block".into(),
+                        Err(error) => format!("{error:#}"),
+                    });
+                }
+            }
             Action::Cancel(_) => {
                 if let Some(cancel) = page
                     .pending
@@ -1355,7 +1399,7 @@ impl PageState {
                                         .font_weight(FontWeight::SEMI_BOLD)
                                         .text_wrapping(TextWrapping::Wrap),
                                     turn.attachment_view(),
-                                    turn.answer(),
+                                    turn.answer(id, ctx),
                                 )),
                             )
                         });
@@ -1389,7 +1433,7 @@ impl PageState {
                     |model| format!("Response from {}", display_safe(model)),
                 ),
             ));
-            let response = turn.answer();
+            let response = turn.answer(id, ctx);
             fields.push(KeyedView::new(
                 "reply",
                 Border::new()
