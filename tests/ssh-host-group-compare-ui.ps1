@@ -128,7 +128,55 @@ try {
     $null = Wait-Until 'return to the report' { !(Find-Element 'Close comparison' $button) }
     Click 'Compare again'
     $null = Wait-Until 'fresh read stays on reviewed connections' {
-        Find-Element "4 readable files match$($dot)1 unavailable"
+        (Find-Element "4 readable files match$($dot)1 unavailable") -and
+        (Find-Element "Version 1$dot$($targets['Audit West'])$($dot)12 bytes$($dot)Changed since first check") -and
+        (Find-Element "Version 1$dot$($targets['Audit East'])$($dot)12 bytes$($dot)Unchanged") -and
+        (Find-Element "Version 1$dot$($targets['Audit Missing'])$($dot)12 bytes$($dot)Now readable") -and
+        !(Find-Element 'View differences' $button)
+    }
+    Click "View change on $($targets['Audit West'])"
+    $null = Wait-Until 'same host before and after a rollout' {
+        (Find-Element "First check$dot$($targets['Audit West'])$($dot)/server.conf") -and
+        (Find-Element "Latest check$dot$($targets['Audit West'])$($dot)/server.conf") -and
+        (Text-In 'Text differences' 'mode=debug') -and (Text-In 'Text differences' 'mode=stable')
+    }
+    Click 'Close comparison'
+    $null = Wait-Until 'return to changes' { !(Find-Element 'Close comparison' $button) }
+    $east = [IO.File]::ReadAllText((Join-Path $State 'Audit East'))
+    $gate = Join-Path $east 'hold-transfer-read'
+    $traces = @{}
+    try {
+        foreach ($name in @('Audit East', 'Audit West', 'Audit North', 'Audit Missing')) {
+            $root = [IO.File]::ReadAllText((Join-Path $State $name))
+            $traces[$name] = Open-PeerTraceReader (Join-Path $root 'transfer-trace')
+        }
+        [IO.File]::WriteAllText($gate, '')
+        Click 'Compare again'
+        $null = Wait-Until 'one refresh read is held while the other hosts finish' {
+            foreach ($name in $traces.Keys) {
+                $trace = [Text.Encoding]::UTF8.GetString((Read-PeerTrace $traces[$name]))
+                if ($name -eq 'Audit East') {
+                    if ($trace -notmatch '(?m)OPEN /server\.conf\r?\nREAD 0\r?\nREAD 12\s*\z') { return }
+                } else {
+                    $expected = if ($name -eq 'Audit Missing') { 2 } else { 3 }
+                    if ([regex]::Matches($trace, '(?m)^CLOSE\r?$').Count -ne $expected) { return }
+                }
+            }
+            return $true
+        }
+        Click 'Cancel comparison'
+        $null = Wait-Until 'cancel keeps the last successful comparison' {
+            Find-Element "4 readable files match$($dot)1 unavailable"
+        }
+        [IO.File]::Delete($gate)
+        $null = Wait-Until 'cancelled handle closed and previous changes still available' {
+            $trace = [Text.Encoding]::UTF8.GetString((Read-PeerTrace $traces['Audit East']))
+            [regex]::Matches($trace, '(?m)^CLOSE\r?$').Count -eq 3 -and
+                (Find-Element "View change on $($targets['Audit West'])" $button)
+        }
+    } finally {
+        [IO.File]::Delete($gate)
+        foreach ($reader in $traces.Values) { $reader.Dispose() }
     }
     Click 'Back to host group'
     $null = Wait-CheckBox $targets['Audit East'] On

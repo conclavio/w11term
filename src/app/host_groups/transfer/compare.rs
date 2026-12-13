@@ -6,7 +6,8 @@ use w11term::{
     sftp::{Job, Operation, TransferCancel, validate_group_upload_path},
 };
 
-// One bounded text snapshot per host, at most 16 MiB before deduplication.
+// Up to 16 MiB per check before deduplication. Keep only the first and latest
+// completed checks. A new check can be cancelled without losing either one.
 const HOST_LIMIT: usize = 64;
 
 pub(in crate::app::host_groups) fn available(selected: &[Target]) -> bool {
@@ -27,6 +28,7 @@ pub enum Action {
     Read(String),
     Select { side: usize, row: usize },
     Inspect([usize; 2]),
+    InspectChange(usize),
     Back,
     Cancel,
     Finished(Result<Report, String>),
@@ -35,13 +37,9 @@ pub enum Action {
 pub(super) struct PageState {
     hosts: Vec<Offer>,
     path: String,
-    phase: Phase,
-}
-
-enum Phase {
-    Review,
-    Reading { _guard: InFlight },
-    Finished(Result<Report, String>),
+    reading: Option<InFlight>,
+    report: Option<Report>,
+    notice: Option<String>,
 }
 
 struct InFlight(TransferCancel);
@@ -56,6 +54,35 @@ pub struct Report {
     versions: Vec<Arc<str>>,
     rows: Vec<Result<usize, String>>,
     pair: Option<[usize; 2]>,
+    history: Option<History>,
+}
+
+type Baseline = Arc<[Option<Arc<str>>]>;
+
+struct History {
+    first: Baseline,
+    changes: Vec<Change>,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum Change {
+    Same,
+    Changed,
+    Recovered,
+    Lost,
+    Unavailable,
+}
+
+impl Change {
+    fn caption(self) -> &'static str {
+        match self {
+            Self::Same => " · Unchanged",
+            Self::Changed => " · Changed since first check",
+            Self::Recovered => " · Now readable",
+            Self::Lost => " · Previously readable",
+            Self::Unavailable => "",
+        }
+    }
 }
 
 impl Report {
@@ -83,7 +110,56 @@ impl Report {
             versions,
             rows,
             pair,
+            history: None,
         }
+    }
+
+    fn snapshot(&self, row: usize) -> Option<&Arc<str>> {
+        self.versions.get(*self.rows.get(row)?.as_ref().ok()?)
+    }
+
+    fn baseline(&self) -> Baseline {
+        if let Some(history) = &self.history {
+            return Arc::clone(&history.first);
+        }
+        (0..self.rows.len())
+            .map(|row| self.snapshot(row).cloned())
+            .collect()
+    }
+
+    fn compare_to_first(mut self, first: Option<Baseline>) -> Self {
+        if let Some(first) = first {
+            let changes = first
+                .iter()
+                .enumerate()
+                .map(|(row, original)| match (original, self.snapshot(row)) {
+                    (Some(before), Some(after)) if before == after => Change::Same,
+                    (Some(_), Some(_)) => Change::Changed,
+                    (None, Some(_)) => Change::Recovered,
+                    (Some(_), None) => Change::Lost,
+                    (None, None) => Change::Unavailable,
+                })
+                .collect();
+            self.history = Some(History { first, changes });
+        }
+        self
+    }
+
+    fn changed_pair(&self, row: usize, label: &str) -> Option<[(String, Arc<str>); 2]> {
+        let history = self.history.as_ref()?;
+        if history.changes.get(row) != Some(&Change::Changed) {
+            return None;
+        }
+        Some([
+            (
+                format!("First check · {label}"),
+                history.first[row].clone()?,
+            ),
+            (
+                format!("Latest check · {label}"),
+                self.snapshot(row)?.clone(),
+            ),
+        ])
     }
 
     fn select(&mut self, side: usize, row: usize) {
@@ -190,15 +266,15 @@ impl PageState {
             .iter()
             .filter(|host| host.generation.is_some())
             .count();
-        let reading = matches!(self.phase, Phase::Reading { .. });
-        let review = matches!(self.phase, Phase::Review);
-        let description = match &self.phase {
-            Phase::Review if !path.is_empty() && !valid_path(&path) =>
+        let reading = self.reading.is_some();
+        let report = self.report.as_ref().filter(|_| !reading);
+        let review = !reading && report.is_none();
+        let description = match report {
+            _ if reading => format!("Reading from {count} hosts…"),
+            None if !path.is_empty() && !valid_path(&path) =>
                 "Enter an absolute path with a filename, such as /etc/hosts.".into(),
-            Phase::Review => "Read one UTF-8 file up to 256 KiB per host over SFTP. Line endings count. No files are saved.".into(),
-            Phase::Reading { .. } => format!("Reading from {count} hosts…"),
-            Phase::Finished(Ok(report)) => report.summary(),
-            Phase::Finished(Err(error)) => error.clone(),
+            None => "Read one UTF-8 file up to 256 KiB per host over SFTP. Line endings count. No files are saved.".into(),
+            Some(report) => report.summary(),
         };
         let editor: View = if review {
             TextBox::new()
@@ -210,14 +286,13 @@ impl PageState {
         } else {
             context_label(approval_text(&path))
         };
-        let selectors = match &self.phase {
-            Phase::Finished(Ok(report)) => report.selectors(&self.hosts, send, ctx),
-            _ => View::empty(),
-        };
+        let selectors = report.map_or_else(View::empty, |report| {
+            report.selectors(&self.hosts, send, ctx)
+        });
         let rows = self.hosts.iter().enumerate().map(|(index, host)| {
             let name = &host.name;
-            let label = match &self.phase {
-                Phase::Finished(Ok(report)) => match &report.rows[index] {
+            let mut label = match report {
+                Some(report) => match &report.rows[index] {
                     Ok(version) => format!(
                         "Version {} · {name} · {} bytes",
                         version + 1,
@@ -228,7 +303,29 @@ impl PageState {
                 _ if host.generation.is_none() => format!("{name} · Unavailable"),
                 _ => name.clone(),
             };
-            KeyedView::new(host.pane.to_string(), context_label(label))
+            let change = report
+                .and_then(|report| report.history.as_ref())
+                .map(|history| history.changes[index]);
+            if let Some(change) = change {
+                label.push_str(change.caption());
+            }
+            let row = if change == Some(Change::Changed) {
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(8.0)
+                    .children((
+                        context_label(label),
+                        Button::new()
+                            .grid_column(1)
+                            .style(ButtonStyle::Subtle)
+                            .automation_name(format!("View change on {name}"))
+                            .on_click(ctx.callback(move |_| send(Action::InspectChange(index))))
+                            .content("View change"),
+                    ))
+            } else {
+                context_label(label)
+            };
+            KeyedView::new(host.pane.to_string(), row)
         });
         Grid::new()
             .margin(16.0)
@@ -241,6 +338,7 @@ impl PageState {
                         .text("Compare file across SSH hosts"),
                     editor,
                     context_label(description),
+                    self.notice.as_ref().map_or_else(View::empty, context_label),
                     selectors,
                     StackPanel::new()
                         .orientation(Orientation::Horizontal)
@@ -290,7 +388,9 @@ impl TerminalApp {
             page.transfer.view = Some(Current::Compare(PageState {
                 hosts,
                 path: String::new(),
-                phase: Phase::Review,
+                reading: None,
+                report: None,
+                notice: None,
             }));
         }
     }
@@ -316,21 +416,43 @@ impl TerminalApp {
         }
         match action {
             Action::Back => page.transfer.view = None,
-            Action::Path(path) if matches!(view.phase, Phase::Review) => view.path = path,
-            Action::Cancel if matches!(view.phase, Phase::Reading { .. }) => {
+            Action::Path(path) if view.reading.is_none() && view.report.is_none() => {
+                view.path = path;
+                view.notice = None;
+            }
+            Action::Cancel if view.reading.is_some() => {
                 page.transfer.revision += 1;
-                view.phase = Phase::Review;
+                view.reading = None;
             }
-            Action::Finished(result) if matches!(view.phase, Phase::Reading { .. }) => {
-                view.phase = Phase::Finished(result);
+            Action::Finished(result) if view.reading.is_some() => {
+                view.reading = None;
+                match result {
+                    Ok(report) => view.report = Some(report),
+                    Err(error) => view.notice = Some(error),
+                }
             }
-            Action::Select { side, row } => {
-                if let Phase::Finished(Ok(report)) = &mut view.phase {
+            Action::Select { side, row } if view.reading.is_none() => {
+                if let Some(report) = &mut view.report {
                     report.select(side, row);
                 }
             }
-            Action::Inspect(pair) => {
-                if let Phase::Finished(Ok(report)) = &view.phase
+            Action::InspectChange(row) if view.reading.is_none() => {
+                if let Some(report) = &view.report
+                    && let Some(host) = view.hosts.get(row)
+                    && let Some(pair) = report.changed_pair(
+                        row,
+                        &format!(
+                            "{} · {}",
+                            approval_text(&host.name),
+                            approval_text(&view.path)
+                        ),
+                    )
+                {
+                    self.inspect_group_snapshots(pair, ctx);
+                }
+            }
+            Action::Inspect(pair) if view.reading.is_none() => {
+                if let Some(report) = &view.report
                     && report.pair == Some(pair)
                 {
                     let snapshots = pair.map(|row| {
@@ -350,15 +472,13 @@ impl TerminalApp {
                 }
             }
             Action::Read(path)
-                if !matches!(view.phase, Phase::Reading { .. })
-                    && view.path == path
-                    && valid_path(&path) =>
+                if view.reading.is_none() && view.path == path && valid_path(&path) =>
             {
                 let hosts = view.hosts.clone();
                 let cancel = TransferCancel::default();
-                view.phase = Phase::Reading {
-                    _guard: InFlight(cancel.clone()),
-                };
+                let first = view.report.as_ref().map(Report::baseline);
+                view.reading = Some(InFlight(cancel.clone()));
+                view.notice = None;
                 page.transfer.revision += 1;
                 let revision = page.transfer.revision;
                 let roster = self.host_group_targets();
@@ -389,7 +509,8 @@ impl TerminalApp {
                         if stop.is_cancelled() {
                             cancel.cancel();
                         }
-                        let result = read_group(readers, path, cancel);
+                        let result = read_group(readers, path, cancel)
+                            .map(|report| report.compare_to_first(first));
                         message(id, revision, Action::Finished(result))
                     },
                     message(id, revision, Action::Finished(Err(failed.into()))),
@@ -489,6 +610,50 @@ mod tests {
         );
         assert_eq!(result.rows, [0, 1, 0, 2, 3, 4, 1].map(Ok));
         assert_eq!(result.summary(), "5 versions across 7 files");
+    }
+
+    #[test]
+    fn successive_checks_always_compare_each_pane_to_its_original_bytes() {
+        let run = |files: [Option<&str>; 5]| {
+            Report::from_reads(
+                files
+                    .into_iter()
+                    .map(|file| file.map(Arc::from).ok_or_else(|| "missing".into()))
+                    .collect(),
+            )
+        };
+        let a = Some("a");
+        let b = Some("b");
+        let original = run([a, b, None, b, None]);
+        let second = run([b, b, a, None, None]).compare_to_first(Some(original.baseline()));
+        assert_eq!(
+            second.history.as_ref().unwrap().changes,
+            [
+                Change::Changed,
+                Change::Same,
+                Change::Recovered,
+                Change::Lost,
+                Change::Unavailable
+            ]
+        );
+        let [before, after] = second.changed_pair(0, "east").unwrap();
+        assert_eq!(before.1.as_ref(), "a");
+        assert_eq!(after.1.as_ref(), "b");
+        for row in 1..6 {
+            assert!(second.changed_pair(row, "other").is_none());
+        }
+        let third = run([a, a, a, b, None]).compare_to_first(Some(second.baseline()));
+        assert_eq!(
+            third.history.as_ref().unwrap().changes,
+            [
+                Change::Same,
+                Change::Changed,
+                Change::Recovered,
+                Change::Same,
+                Change::Unavailable
+            ]
+        );
+        assert!(third.changed_pair(0, "east").is_none());
     }
 
     #[test]

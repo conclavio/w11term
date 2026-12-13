@@ -4519,7 +4519,7 @@ async fn native_ssh_host_group_compares_checked_text_snapshots() {
                 if name == "Witness" { 1 } else { 2 }
             );
         } else {
-            let reads = if name == "Audit Missing" { 1 } else { 2 };
+            let reads = if name == "Audit Missing" { 2 } else { 3 };
             assert_eq!(
                 trace.matches("OPEN /server.conf").count(),
                 reads,
