@@ -2,7 +2,7 @@ use super::*;
 mod wait;
 use crate::{
     diagnostic_text::approval_text_preview,
-    sftp::{ComparisonArchive, TransferCancel, comparison_lines, local_preview_text},
+    sftp::{ComparisonArchive, PaneTextSide, TransferCancel, comparison_lines, local_preview_text},
     ssh::triage::diagnostic_destination,
 };
 
@@ -16,6 +16,10 @@ pub enum PaneTextReference {
     },
     File {
         path: PathBuf,
+    },
+    Comparison {
+        path: PathBuf,
+        side: PaneTextSide,
     },
 }
 
@@ -81,6 +85,19 @@ impl Side {
         details["bytes"] = json!(self.text.len());
         details["lines"] = json!(comparison_lines(&self.text).count());
         details
+    }
+
+    fn saved(path: &Path, side: PaneTextSide) -> Result<Self> {
+        ensure!(path.is_absolute(), "The comparison path must be absolute");
+        let archive = ComparisonArchive::open(path)?;
+        let (label, text) = archive
+            .pane_reference(side, true)
+            .map_err(anyhow::Error::msg)?;
+        Ok(Self {
+            label,
+            text: text.to_owned(),
+            details: json!({"kind": "comparison", "side": side}),
+        })
     }
 }
 
@@ -174,6 +191,9 @@ impl Registry {
                 (Reference::Pane(reference, before.frame), after)
             }
             PaneTextReference::File { path } => (Reference::File(path), current.await?),
+            PaneTextReference::Comparison { path, side } => {
+                (Reference::Comparison(path, side), current.await?)
+            }
         };
         let Some(seconds) = wait_seconds else {
             return tokio::task::spawn_blocking(move || {
@@ -214,6 +234,7 @@ impl Registry {
 enum Reference {
     Pane(Pane, Arc<Snapshot>),
     File(PathBuf),
+    Comparison(PathBuf, PaneTextSide),
 }
 
 impl Reference {
@@ -221,6 +242,7 @@ impl Reference {
         let side = match self {
             Self::Pane(pane, frame) => Side::pane(&pane, &frame)?,
             Self::File(path) => Side::file(&path)?,
+            Self::Comparison(path, side) => Side::saved(&path, side)?,
         };
         ensure!(!side.text.is_empty(), "The reference has no visible text");
         Ok(side)
@@ -281,6 +303,39 @@ mod tests {
         assert!(saved.is_pane_text());
         assert_eq!(saved.before().1, "private\n");
         assert_eq!(saved.after().1, "private");
+    }
+
+    #[test]
+    fn saved_references_use_only_the_selected_pane_capture() -> Result<()> {
+        use PaneTextSide::{After, Before};
+        let files = tempfile::tempdir()?;
+        let path = files.path().join("pair.w11diff");
+        let write = |archive: ComparisonArchive| archive.write(std::fs::File::create(&path)?);
+        let first = (
+            "Reference · Saved · File · baseline".into(),
+            "before\r\n".into(),
+        );
+        let second = ("Current · Pane 4".into(), "after\n".into());
+        write(ComparisonArchive::pane_text(first.clone(), second.clone())?)?;
+        let before = Side::saved(&path, Before)?;
+        assert_eq!(before.label, "Saved · File · baseline");
+        assert_eq!(before.text, "before\r\n");
+        let after = Side::saved(&path, After)?;
+        assert_eq!(after.label, "Saved · Pane 4");
+        assert_eq!(after.text, "after\n");
+        assert_eq!(after.details, json!({"kind":"comparison","side":"after"}));
+        write(ComparisonArchive::new(first.clone(), second)?)?;
+        assert!(Side::saved(&path, Before).is_err());
+        write(ComparisonArchive::pane_text(
+            first,
+            ("Blank".into(), " \n".into()),
+        )?)?;
+        assert!(Side::saved(&path, After).is_err());
+        assert!(Side::saved(&path, Before).is_ok());
+        assert!(Side::saved(Path::new("pair.w11diff"), Before).is_err());
+        std::fs::write(&path, b"{}")?;
+        assert!(Side::saved(&path, After).is_err());
+        Ok(())
     }
 
     #[test]

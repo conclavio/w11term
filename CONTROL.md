@@ -325,15 +325,25 @@ earlier login in that pane.
 ## Compare pane text
 
 Use `compare-pane-text` to check the latest committed screen against another
-pane or a known-good UTF-8 file. The reference is `before` and the pane
-selected with `--pane` is `after`. Both panes must be in the same w11term
-process. They can be in separate windows. Neither pane receives input or focus.
+pane, a known-good UTF-8 file or a saved pane capture. The reference is
+`before` and the pane selected with `--pane` is `after`. Two live panes must
+be in the same w11term process. They can be in separate windows. The check
+leaves focus alone and sends no input.
 
 ```powershell
 & $ctl --pid 12345 save-text --pane 1 --screen .\expected.txt
 & $ctl --pid 12345 compare-pane-text --pane 2 --against-file .\expected.txt --ignore-line-endings --require-match
 & $ctl --pid 12345 compare-pane-text --pane 2 --against-pane 1 --connection-generation 4 --against-connection-generation 7 --save-comparison .\check.w11diff
+& $ctl --pid 12345 compare-pane-text --pane 3 --against-comparison .\check.w11diff --side after --wait 15
 ```
+
+With `--against-comparison`, choose `--side before` for the original reference
+or `--side after` for the original target. The last example waits for pane 3
+to match the saved text of pane 2. It works even if panes 1 and 2 have closed.
+Only the stored text is used. Labels never cause a file or session to reopen.
+An ordinary file comparison or a blank capture is rejected. The new report
+identifies the chosen reference with `before.kind` set to `comparison` and
+`before.side` set to the requested side.
 
 The default `--screen` ignores the reader's scroll position. Use `--viewport`
 to compare the rows in view. Both modes omit concealed characters and join soft
@@ -360,6 +370,7 @@ local to the CLI. Raw requests use absolute file paths.
 ```json
 {"verb":"compare-pane-text","pane":2,"against":{"kind":"pane","pane":1,"connection_generation":7},"connection_generation":4,"view":"screen"}
 {"verb":"compare-pane-text","pane":2,"against":{"kind":"file","path":"C:\\tests\\expected.txt"},"ignore_line_endings":true,"save_comparison":"C:\\tests\\check.w11diff"}
+{"verb":"compare-pane-text","pane":3,"against":{"kind":"comparison","path":"C:\\tests\\check.w11diff","side":"after"},"wait_seconds":15}
 ```
 
 ### Wait for a pane to match

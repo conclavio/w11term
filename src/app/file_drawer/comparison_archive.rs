@@ -1,7 +1,7 @@
 use super::*;
-use crate::app::pane_text::{Refresh, Side};
+use crate::app::pane_text::Refresh;
 use crate::app::text_diff::FileChanges;
-use w11term::sftp::ComparisonArchive;
+use w11term::sftp::{ComparisonArchive, PaneTextSide as Side};
 
 #[derive(Clone)]
 pub enum Action {
@@ -93,10 +93,10 @@ impl Review {
             };
             let pinned = panel.pinned == Some(side);
             let description = match (side, pinned) {
-                (Side::First, false) => "Use first capture as pane text reference",
-                (Side::Second, false) => "Use second capture as pane text reference",
-                (Side::First, true) => "First capture is the pane text reference",
-                (Side::Second, true) => "Second capture is the pane text reference",
+                (Side::Before, false) => "Use first capture as pane text reference",
+                (Side::After, false) => "Use second capture as pane text reference",
+                (Side::Before, true) => "First capture is the pane text reference",
+                (Side::After, true) => "Second capture is the pane text reference",
             };
             let ticket = panel.ticket.clone();
             Grid::new()
@@ -130,8 +130,8 @@ impl Review {
                 ))
         };
         let sources = StackPanel::new().spacing(6.0).children((
-            source(self.archive.before().0, Side::First),
-            source(self.archive.after().0, Side::Second),
+            source(self.archive.before().0, Side::Before),
+            source(self.archive.after().0, Side::After),
         ));
         let difference = self.changes(state);
         if difference.is_empty() {
@@ -280,7 +280,7 @@ impl Panel {
                 let current_only =
                     matches!(self.source, SourceKind::Pane(Some(Refresh::Current(..))));
                 // A pin stays on the original capture, never on its replacement.
-                if !current_only || self.pinned == Some(Side::Second) {
+                if !current_only || self.pinned == Some(Side::After) {
                     self.pinned = None;
                 }
                 self.review = Some(Ok(review));
@@ -651,7 +651,7 @@ mod tests {
             ticket: Arc::new(()),
             review: Some(Ok(prior.clone())),
             state: comparison_view::State::default(),
-            pinned: Some(Side::First),
+            pinned: Some(Side::Before),
             busy: true,
             status: None,
         };
@@ -660,7 +660,7 @@ mod tests {
         prior.inspect(&mut panel.state, filter.clone());
         let field = panel.keyboard_field().unwrap();
         panel.refreshed(Err("No visible text.".into()));
-        assert!(!panel.busy && panel.pinned == Some(Side::First));
+        assert!(!panel.busy && panel.pinned == Some(Side::Before));
         assert!(panel.state.ignore_endings);
         assert_eq!(panel.keyboard_field(), Some(field));
         assert!(Arc::ptr_eq(

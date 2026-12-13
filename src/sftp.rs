@@ -28,7 +28,7 @@ use tokio::{
 
 mod atomic_upload;
 mod comparison_archive;
-pub use comparison_archive::{ComparisonArchive, comparison_lines};
+pub use comparison_archive::{ComparisonArchive, PaneTextSide, comparison_lines};
 pub mod deployment_evidence;
 mod deployment_settings;
 pub use deployment_settings::bundle as deployment_settings_bundle;

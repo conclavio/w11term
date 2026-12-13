@@ -100,6 +100,19 @@ try {
         ($pairReport | ConvertTo-Json -Depth 8).Contains('changed-after-capture')) {
         throw 'Expected a difference on the original SSH and local logins without text in the reply'
     }
+    $reuse = @('compare-pane-text','--pane',"$local",'--against-comparison',$cliArchive)
+    $priorSsh = Control ($reuse + @('--side','before'))
+    $reusedArchive = Join-Path $State 'from saved.w11diff'
+    $priorLocal = Control ($reuse + @('--side','after','--wait','5','--save-comparison',$reusedArchive))
+    if ($priorSsh.matches -or !$priorLocal.matches -or $priorLocal.before.kind -ne 'comparison' -or
+        $priorLocal.before.side -ne 'after' -or $priorSsh.before.side -ne 'before') {
+        throw 'The CLI must compare against the requested side of the saved pair'
+    }
+    $savedPair = [IO.File]::ReadAllText($reusedArchive) | ConvertFrom-Json
+    if ($savedPair.before.text -cne $savedPair.after.text -or
+        $savedPair.before.label -cne "Reference$($dot)Saved$($dot)Pane $local$($dot)Palette PowerShell") {
+        throw 'The new comparison must keep the saved capture and identify its source'
+    }
     Wait-Focus $local
     # Compare the current pair directly, without replacing the earlier SSH reference.
     $pair = 'Compare selected pane with active pane'
@@ -153,6 +166,7 @@ try {
         !$data.before.label.Contains("Pane $ssh$dot") -or !$data.after.label.Contains("Pane $local$dot")) {
         throw 'The archive must contain the exact captured sides and their original pane labels'
     }
+    $null = Control @('compare-pane-text','--pane',"$local",'--against-comparison',$archive,'--side','after','--require-match')
     Click 'Close comparison'
     Run-PaletteAfterDialog 'Clear pane text reference'
     $null = Wait-Until 'reference cleared' { Find-Element 'Pane text reference cleared' }
@@ -250,6 +264,10 @@ try {
     [IO.File]::WriteAllText($unix, 'changed on disk')
     Send-Bytes $local ('"refreshed-" + "output"' + [char]13)
     $null = Control @('wait-for-text','--pane',"$local",'--regex','--timeout','15','refreshed-output *\r?\nPS fixture>')
+    $later = Control ($reuse + @('--side','after'))
+    if ($later.matches -or $later.before.bytes -ne $priorLocal.before.bytes) {
+        throw 'Reusing an archive must keep the original capture when the recorded pane changes'
+    }
     Click 'Refresh current pane'
     $null = Wait-Until 'only the local capture changed and the previous pin stays on its snapshot' {
         (Read-Differences).Contains('refreshed-output') -and

@@ -3,12 +3,13 @@ use std::num::NonZeroU64;
 use w11term::{
     control::{PaneTextComparison, PaneTextReference},
     session::TextView,
+    sftp::PaneTextSide,
 };
 
 pub(super) const VERB: &str = "compare-pane-text";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] compare-pane-text --pane ID [--connection-generation N] ",
-    "(--against-pane ID [--against-connection-generation N] | --against-file PATH) ",
+    "(--against-pane ID [--against-connection-generation N] | --against-file PATH | --against-comparison PATH --side before|after) ",
     "[--screen | --viewport] [--ignore-line-endings] [--save-comparison PATH] [--wait SECONDS] [--require-match]\n",
     "With --wait, freeze the reference and wait for the target to match. --wait implies --require-match. Differences exit 2 when a match is required. Errors exit 1."
 );
@@ -20,6 +21,8 @@ pub(super) fn parse(
     let mut pane = None;
     let mut reference = None;
     let mut file = None;
+    let mut archive = None;
+    let mut side = None;
     let mut connection_generation = None;
     let mut login = None;
     let mut view = None;
@@ -43,6 +46,16 @@ pub(super) fn parse(
             "--pane" if pane.is_none() => pane = Some(id()?),
             "--against-pane" if reference.is_none() => reference = Some(id()?),
             "--against-file" if file.is_none() => file = Some(std::path::absolute(value()?)?),
+            "--against-comparison" if archive.is_none() => {
+                archive = Some(std::path::absolute(value()?)?)
+            }
+            "--side" if side.is_none() => {
+                side = Some(match value()?.as_str() {
+                    "before" => PaneTextSide::Before,
+                    "after" => PaneTextSide::After,
+                    _ => bail!("--side requires before or after"),
+                })
+            }
             "--connection-generation" if connection_generation.is_none() => {
                 connection_generation = Some(id()?)
             }
@@ -63,22 +76,28 @@ pub(super) fn parse(
         }
     }
     let pane = pane.context("--pane is required")?;
-    let against = match (reference, file) {
-        (Some(id), None) => {
+    ensure!(
+        login.is_none() || reference.is_some(),
+        "--against-connection-generation requires --against-pane"
+    );
+    ensure!(
+        side.is_none() || archive.is_some(),
+        "--side requires --against-comparison"
+    );
+    let against = match (reference, file, archive) {
+        (Some(id), None, None) => {
             ensure!(id != pane, "Choose two different panes");
             PaneTextReference::Pane {
                 pane: id,
                 connection_generation: login,
             }
         }
-        (None, Some(path)) => {
-            ensure!(
-                login.is_none(),
-                "--against-connection-generation requires --against-pane"
-            );
-            PaneTextReference::File { path }
-        }
-        _ => bail!("Choose exactly one of --against-pane or --against-file"),
+        (None, Some(path), None) => PaneTextReference::File { path },
+        (None, None, Some(path)) => PaneTextReference::Comparison {
+            path,
+            side: side.context("--against-comparison requires --side before or after")?,
+        },
+        _ => bail!("Choose exactly one of --against-pane, --against-file or --against-comparison"),
     };
     let request = Request::ComparePaneText(PaneTextComparison {
         pane,
@@ -163,6 +182,51 @@ mod tests {
             &["--against-pane", "8", "--screen", "--viewport"],
             &["--against-file", "--require-match"],
             &["--against-file", "f", "--save-comparison", ""],
+        ] {
+            assert!(invoke(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn saved_comparisons_require_an_explicit_side_and_no_live_reference() {
+        for side in ["before", "after"] {
+            let call =
+                invoke(&["--against-comparison", "test pair.w11diff", "--side", side]).unwrap();
+            let wire = serde_json::to_value(call.request).unwrap();
+            assert_eq!(wire["against"]["kind"], "comparison");
+            assert_eq!(wire["against"]["side"], side);
+            assert!(std::path::Path::new(wire["against"]["path"].as_str().unwrap()).is_absolute());
+            assert!(serde_json::from_value::<Request>(wire).is_ok());
+        }
+        for args in [
+            &["--against-comparison", "a"][..],
+            &["--against-comparison", "a", "--side", "first"],
+            &[
+                "--against-comparison",
+                "a",
+                "--side",
+                "after",
+                "--side",
+                "before",
+            ],
+            &["--against-file", "f", "--side", "after"],
+            &["--against-pane", "2", "--side", "before"],
+            &[
+                "--against-comparison",
+                "a",
+                "--side",
+                "before",
+                "--against-file",
+                "b",
+            ],
+            &[
+                "--against-comparison",
+                "a",
+                "--side",
+                "after",
+                "--against-connection-generation",
+                "1",
+            ],
         ] {
             assert!(invoke(args).is_err(), "{args:?}");
         }

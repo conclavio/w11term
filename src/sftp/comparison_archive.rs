@@ -5,6 +5,14 @@ use std::io::Write;
 const FORMAT: &str = "w11term-file-comparison";
 const PANE_FORMAT: &str = "w11term-pane-comparison";
 const VERSION: u32 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PaneTextSide {
+    Before,
+    After,
+}
+
 const MAX_LABEL_BYTES: usize = 128 * 1024;
 // JSON can expand each byte by a factor of six when escaping a control character.
 const LIMIT: PreviewLimit = PreviewLimit {
@@ -88,6 +96,37 @@ impl ComparisonArchive {
 
     pub fn is_pane_text(&self) -> bool {
         self.format == PANE_FORMAT
+    }
+
+    /// Reuse a capture as text only. An imported label is untrusted display
+    /// text, never a pane ID or a file path to resolve.
+    pub fn pane_reference(
+        &self,
+        side: PaneTextSide,
+        saved: bool,
+    ) -> Result<(String, &str), &'static str> {
+        if !self.is_pane_text() {
+            return Err("Only pane comparisons can supply a pane text reference.");
+        }
+        let ((label, text), prefix) = match side {
+            PaneTextSide::Before => (self.before(), "Reference · "),
+            PaneTextSide::After => (self.after(), "Current · "),
+        };
+        if text.trim().is_empty() {
+            return Err("The capture contains no visible text.");
+        }
+        // Repeated use must not accumulate prefixes or double-escape labels.
+        let label = label.strip_prefix(prefix).unwrap_or(label);
+        let label = if saved {
+            let source = label.strip_prefix("Saved · ").unwrap_or(label);
+            format!(
+                "Saved · {}",
+                crate::diagnostic_text::path_preview(source, 160)
+            )
+        } else {
+            label.to_owned()
+        };
+        Ok((label, text))
     }
 
     pub fn before(&self) -> (&str, &str) {
