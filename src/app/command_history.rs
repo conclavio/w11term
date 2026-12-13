@@ -1429,15 +1429,65 @@ impl TerminalApp {
                 ctx.callback(move |_| action(HistoryAction::Save(target))),
                 ctx.callback(move |_| action(HistoryAction::CancelSave(target))),
             ),
-            (_, target) => Button::new()
+            _ => View::empty(),
+        };
+        let tool = |name: &'static str,
+                    glyph: &'static str,
+                    target: Option<(u64, u64)>,
+                    request: fn((u64, u64)) -> HistoryAction| {
+            title_tools::button(name)
+                .width(32.0)
+                .height(32.0)
                 .is_enabled(target.is_some())
                 .on_click(ctx.callback(move |_| {
-                    target.map_or(Message::ControlIdle, |target| {
-                        action(HistoryAction::BeginSave(target))
-                    })
+                    target.map_or(Message::ControlIdle, |target| action(request(target)))
                 }))
-                .content("Save as command…"),
+                .content(FontIcon::new().glyph(glyph))
+                .tooltip_with(title_tools::below(name))
         };
+        let group = |name: &'static str| {
+            TextBlock::new()
+                .vertical_alignment(VerticalAlignment::Center)
+                .font_size(12.0)
+                .text(name)
+        };
+        let tools = StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(4.0)
+            .children((
+                group("Command"),
+                tool(
+                    "Look up command manual",
+                    "\u{e82d}",
+                    manual_target,
+                    HistoryAction::LookUpManual,
+                ),
+                tool(
+                    "Insert command",
+                    "\u{e77f}",
+                    insert_target,
+                    HistoryAction::Insert,
+                ),
+                tool(
+                    "Save as command…",
+                    "\u{e734}",
+                    single_line_target.filter(|_| page.save.is_none()),
+                    HistoryAction::BeginSave,
+                ),
+                group("Output").margin(Thickness::new(10.0, 0.0, 0.0, 0.0)),
+                tool(
+                    "Show output in pane",
+                    "\u{e8a7}",
+                    show_target,
+                    HistoryAction::ShowOutput,
+                ),
+                tool(
+                    text_export::COMMAND_OUTPUT_LABEL,
+                    "\u{e74e}",
+                    export_target,
+                    HistoryAction::ExportOutput,
+                ),
+            ));
         Grid::new()
             .margin(16.0)
             .row_spacing(8.0)
@@ -1562,9 +1612,13 @@ impl TerminalApp {
                     .grid_row(2)
                     .grid_row_span(2)
                     .grid_column(1)
-                    .keyed_children([KeyedView::new(
+                    .rows([GridLength::Auto, GridLength::STAR])
+                    .row_spacing(6.0)
+                    .keyed_children([
+                    KeyedView::new("tools", StackPanel::new().spacing(4.0).children((tools, save))),
+                    KeyedView::new(
                         preview_key,
-                        ScrollViewer::new().content(
+                        ScrollViewer::new().grid_row(1).content(
                             StackPanel::new().spacing(8.0).children((
                                 TextBlock::new()
                                     .font_size(18.0)
@@ -1574,39 +1628,6 @@ impl TerminalApp {
                                 log_menu,
                                 directory,
                                 comparison,
-                                Button::new()
-                                    .is_enabled(manual_target.is_some())
-                                    .on_click(ctx.callback(move |_| {
-                                        manual_target.map_or(Message::ControlIdle, |target| {
-                                            action(HistoryAction::LookUpManual(target))
-                                        })
-                                    }))
-                                    .content("Look up command manual"),
-                                Button::new()
-                                    .is_enabled(insert_target.is_some())
-                                    .on_click(ctx.callback(move |_| {
-                                        insert_target.map_or(Message::ControlIdle, |target| {
-                                            action(HistoryAction::Insert(target))
-                                        })
-                                    }))
-                                    .content("Insert command"),
-                                save,
-                                Button::new()
-                                    .is_enabled(export_target.is_some())
-                                    .on_click(ctx.callback(move |_| {
-                                        export_target.map_or(Message::ControlIdle, |target| {
-                                            action(HistoryAction::ExportOutput(target))
-                                        })
-                                    }))
-                                    .content(text_export::COMMAND_OUTPUT_LABEL),
-                                Button::new()
-                                    .is_enabled(show_target.is_some())
-                                    .on_click(ctx.callback(move |_| {
-                                        show_target.map_or(Message::ControlIdle, |target| {
-                                            action(HistoryAction::ShowOutput(target))
-                                        })
-                                    }))
-                                    .content("Show output in pane"),
                                 TextBlock::new()
                                     .text(preview)
                                     .text_wrapping(TextWrapping::Wrap),

@@ -128,6 +128,19 @@ try {
     $retry = 'deploy retry' + $dot + 'exit 2'
     $unknown = 'deploy audit' + $dot + 'status unknown'
     $null = Wait-Until 'newest command selected' { Find-Element "Selected, $recent" $button }
+    $saveAs = 'Save as command' + [char]0x2026
+    $null = Wait-Until 'the labeled command and output tools share a single visible row' {
+        $previous = $null
+        foreach ($label in @('Look up command manual','Insert command',$saveAs,'Show output in pane',$saveOutput)) {
+            $tool = Find-Element $label $button -Visible
+            if (!$tool) { return }
+            $rect = $tool.Current.BoundingRectangle
+            if ($rect.Width -le 0 -or ($previous -and ($rect.Left -lt $previous.Right -or
+                [Math]::Abs($rect.Top - $previous.Top) -gt 2))) { return }
+            $previous = $rect
+        }
+        $true
+    }
     Change-Status 'All commands' 'Failed'
     $null = Wait-Until 'both failures visible and newest failure selected' {
         (Find-Element "Selected, $retry" $button) -and (Find-Element $old $button) -and
@@ -234,7 +247,6 @@ try {
         (Find-Element "Selected, $unknown" $button) -and (Find-Element $recent $button) -and
             (Find-Element $old $button) -and (Find-Element $retry $button)
     }
-    $saveAs = 'Save as command' + [char]0x2026
     Click $saveAs
     (Edit-Provider 'Saved command name').SetValue('Audit deployment')
     Click 'Cancel saving command'
