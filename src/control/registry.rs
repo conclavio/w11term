@@ -369,6 +369,20 @@ impl Registry {
             .context("Window's GUI control handler is unavailable")
     }
 
+    // Resolve once before dispatch. The registry never reuses IDs, so even
+    // closing a window and reusing its name cannot redirect a queued action.
+    pub(super) fn target_id(&self, target: WindowTarget) -> Result<WindowId> {
+        match target {
+            WindowTarget::Id(id) => Ok(id),
+            WindowTarget::Named { name } => self
+                .state
+                .lock()
+                .unwrap()
+                .named_window(name.as_str())?
+                .with_context(|| format!("no window named {:?}", name.as_str())),
+        }
+    }
+
     pub(super) fn window_ui(&self, id: WindowId) -> Result<UiHandler> {
         self.state
             .lock()
@@ -960,7 +974,12 @@ mod tests {
             activate: false,
         };
         assert_eq!(one.execute(open(None), capture()).await.unwrap(), 2);
-        assert_eq!(one.execute(open(Some(1)), capture()).await.unwrap(), 1);
+        assert_eq!(
+            one.execute(open(Some(WindowTarget::Id(1))), capture())
+                .await
+                .unwrap(),
+            1
+        );
         assert_eq!(one.execute(open(None), capture()).await.unwrap(), 2);
         assert_eq!(
             two.execute(
@@ -978,7 +997,7 @@ mod tests {
         two.unregister().unwrap();
         assert_eq!(two.execute(open(None), capture()).await.unwrap(), 1);
         assert_eq!(
-            two.execute(open(Some(2)), capture())
+            two.execute(open(Some(WindowTarget::Id(2))), capture())
                 .await
                 .unwrap_err()
                 .to_string(),
@@ -1053,6 +1072,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn named_destinations_never_fall_back_or_redirect_pending_actions() {
+        let first = Registry::default();
+        let second = first.register_window(2, None).unwrap();
+        first.set_ui(|_| panic!("request reached the foreground window"));
+        window_control(&second);
+        let open = || {
+            serde_json::from_value::<Request>(json!({
+                "verb": "open", "profile": "fixture", "window_id": {"name":"Ops"}
+            }))
+            .unwrap()
+        };
+        assert!(
+            first
+                .execute(open(), capture())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("no window named")
+        );
+        second.set_window_details(Some("Ops"), None, 1, None, WindowMode::Normal);
+        assert_eq!(first.execute(open(), capture()).await.unwrap(), 2);
+        let queued = first.target_id("@Ops".parse().unwrap()).unwrap();
+        first.set_window_details(Some("Ops"), None, 1, None, WindowMode::Normal);
+        assert!(
+            first
+                .execute(open(), capture())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("multiple windows")
+        );
+        second.unregister().unwrap();
+        assert!(first.window_ui(queued).is_err());
+        assert_eq!(first.target_id("@Ops".parse().unwrap()).unwrap(), 1);
+    }
+
+    #[tokio::test]
     async fn window_name_targets_an_inactive_window_and_never_falls_back_after_close() {
         let one = Registry::default();
         let two = one.register_window(2, None).unwrap();
@@ -1065,7 +1121,7 @@ mod tests {
         });
         one.activate();
         let request = || Request::RenameWindow {
-            window_id: 2,
+            window_id: WindowTarget::Id(2),
             name: Some(TabTitle::try_from("Night shift".to_string()).unwrap()),
         };
         assert_eq!(
@@ -1130,7 +1186,7 @@ mod tests {
         registry.set_ui(|_| panic!("invalid move was dispatched"));
         let request = Request::MoveTab {
             pane: 1,
-            window_id: Some(2),
+            window_id: Some(WindowTarget::Id(2)),
             window_name: Some(TabTitle::try_from("New".to_owned()).unwrap()),
             new_window: false,
             activate: false,

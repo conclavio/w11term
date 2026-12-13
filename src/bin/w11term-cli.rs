@@ -59,7 +59,7 @@ mod triage;
 #[path = "w11term-cli/workspace_file.rs"]
 mod workspace_file;
 
-const HELP: &str = "w11term-cli [--pid PID] list\nw11term-cli [--pid PID] list-windows\nw11term-cli [--pid PID] find-window --name NAME [--timeout SECONDS]\nw11term-cli [--pid PID] list-tabs --window ID\nw11term-cli [--pid PID] reorder-tabs --window ID --tab ID [--tab ID ...]\nw11term-cli [--pid PID] rename-window --window ID (--name NAME | --reset)\nw11term-cli [--pid PID] rename-tab --window ID --tab ID (--name NAME | --reset)\nw11term-cli [--pid PID] rename-pane --pane ID (--name NAME | --reset)\nw11term-cli [--pid PID] pin-tab --window ID --tab ID (--on | --off)\nw11term-cli [--pid PID] set-tab-color --window ID --tab ID (--color NAME | --reset)\nw11term-cli [--pid PID] list-profiles\nw11term-cli [--pid PID] list-workspaces\nw11term-cli [--pid PID] get-workspace --name NAME [--window ID]\nw11term-cli [--pid PID] rename-workspace --name OLD --to NEW\nw11term-cli [--pid PID] repair-workspace --window ID --name NAME --replace OLD NEW [--replace OLD NEW ...]\nw11term-cli [--pid PID] save-workspace --window ID --name NAME\nw11term-cli [--pid PID] open-workspace (--window ID [--activate] | --new-window [--window-name TITLE]) --name NAME\nw11term-cli [--pid PID] send-text --pane ID --no-paste [--connection-generation N] [TEXT | --base64 BASE64 | --file PATH | --stdin]\nw11term-cli [--pid PID] get-text --pane ID\nw11term-cli [--pid PID] screenshot --pane ID PATH\nw11term-cli instances\n\nTEXT is literal UTF-8 (no escape interpretation). Use --base64/--file/--stdin for arbitrary bytes.\nControl commands without --pid require exactly one live instance. No command starts a GUI or changes focus.";
+const HELP: &str = "w11term-cli [--pid PID] list\nw11term-cli [--pid PID] list-windows\nw11term-cli [--pid PID] find-window --name NAME [--timeout SECONDS]\nw11term-cli [--pid PID] list-tabs --window ID|@NAME\nw11term-cli [--pid PID] reorder-tabs --window ID|@NAME --tab ID [--tab ID ...]\nw11term-cli [--pid PID] rename-window --window ID|@NAME (--name NAME | --reset)\nw11term-cli [--pid PID] rename-tab --window ID|@NAME --tab ID (--name NAME | --reset)\nw11term-cli [--pid PID] rename-pane --pane ID (--name NAME | --reset)\nw11term-cli [--pid PID] pin-tab --window ID|@NAME --tab ID (--on | --off)\nw11term-cli [--pid PID] set-tab-color --window ID|@NAME --tab ID (--color NAME | --reset)\nw11term-cli [--pid PID] list-profiles\nw11term-cli [--pid PID] list-workspaces\nw11term-cli [--pid PID] get-workspace --name NAME [--window ID|@NAME]\nw11term-cli [--pid PID] rename-workspace --name OLD --to NEW\nw11term-cli [--pid PID] repair-workspace --window ID|@NAME --name NAME --replace OLD NEW [--replace OLD NEW ...]\nw11term-cli [--pid PID] save-workspace --window ID|@NAME --name NAME\nw11term-cli [--pid PID] open-workspace (--window ID|@NAME [--activate] | --new-window [--window-name TITLE]) --name NAME\nw11term-cli [--pid PID] send-text --pane ID --no-paste [--connection-generation N] [TEXT | --base64 BASE64 | --file PATH | --stdin]\nw11term-cli [--pid PID] get-text --pane ID\nw11term-cli [--pid PID] screenshot --pane ID PATH\nw11term-cli instances\n\nTEXT is literal UTF-8 (no escape interpretation). Use --base64/--file/--stdin for arbitrary bytes.\nControl commands without --pid require exactly one live instance. No command starts a GUI or changes focus.";
 
 #[derive(Debug)]
 struct Invocation {
@@ -1616,7 +1616,7 @@ mod tests {
         assert!(matches!(
             request,
             Request::Open {
-                window_id: Some(12),
+                window_id: Some(control::WindowTarget::Id(12)),
                 activate: true,
                 ..
             }
@@ -1783,6 +1783,59 @@ mod tests {
     }
 
     #[test]
+    fn existing_window_targets_support_exact_names_and_keep_numeric_ids() {
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        for command in [
+            "open --profile desk",
+            "move-tab --pane 1",
+            "list-tabs",
+            "reorder-tabs --tab 1",
+            "rename-window --reset",
+            "rename-tab --tab 1 --name Ops",
+            "pin-tab --tab 1 --on",
+            "set-tab-color --tab 1 --reset",
+            "get-workspace --name W",
+            "open-workspace --name W",
+            "repair-workspace --name W --replace A B",
+            "save-workspace --name W",
+        ] {
+            for (target, expected) in [
+                ("5", serde_json::json!(5)),
+                ("@5", serde_json::json!({"name":"5"})),
+                ("@@Build", serde_json::json!({"name":"@Build"})),
+            ] {
+                let (_, request) = parse_line(&format!("{command} --window {target}")).unwrap();
+                let wire = serde_json::to_value(request).unwrap();
+                assert_eq!(wire["window_id"], expected, "{command}");
+                serde_json::from_value::<Request>(wire).unwrap();
+            }
+        }
+        for malformed in [
+            "list-tabs --window @",
+            "list-tabs --window Ops",
+            "list-tabs --window 1 --window @Ops",
+            "open --profile desk --window @Ops --new-window",
+            "move-tab --pane 1 --window @Ops --new-window",
+            "rename-tab --window @Ops --tab @Ops --reset",
+            "get-ssh-group-roster --window @Ops --tab 1",
+        ] {
+            assert!(parse_line(malformed).is_err(), "{malformed}");
+        }
+        for bad in [
+            serde_json::json!({"name":"Ops","id":2}),
+            serde_json::json!({"name":""}),
+            serde_json::json!("Ops"),
+        ] {
+            assert!(
+                serde_json::from_value::<Request>(
+                    serde_json::json!({"verb":"list-tabs","window_id":bad})
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn finds_a_named_window_with_optional_bounded_wait() {
         let (_, request) =
             parse(["find-window", "--name", "Build logs"].map(str::to_owned)).unwrap();
@@ -1818,7 +1871,7 @@ mod tests {
             let wire = serde_json::json!({"verb":"rename-window","window_id":12,"name":name});
             assert_eq!(serde_json::to_value(request).unwrap(), wire);
             let Request::RenameWindow {
-                window_id: 12,
+                window_id: control::WindowTarget::Id(12),
                 name: parsed,
             } = serde_json::from_value(wire).unwrap()
             else {
@@ -1904,7 +1957,12 @@ mod tests {
         let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
         assert!(matches!(
             parse_line("--pid 7 list-tabs --window 12").unwrap(),
-            (Some(7), Request::ListTabs { window_id: 12 })
+            (
+                Some(7),
+                Request::ListTabs {
+                    window_id: control::WindowTarget::Id(12)
+                }
+            )
         ));
         let (_, request) = parse_line("reorder-tabs --window 12 --tab 14 --tab 2 --tab 6").unwrap();
         assert_eq!(

@@ -1069,7 +1069,7 @@ function Test-ExplicitControlWindow {
     }
     Expect-Focus $origin $ssh.id 'The source SSH pane is foreground for CLI tests' -PrepareWindow
 
-    $local = Control @('open','--window',"$targetId",'--profile','Destination PowerShell')
+    $local = Control @('open','--window','@Automation helper','--profile','Destination PowerShell')
     if ($local.window_id -ne $targetId -or $local.active) {
         throw 'The background open did not target the utility window without selecting the tab'
     }
@@ -1560,7 +1560,7 @@ function Test-ControlMoveTab {
     Expect-Focus $origin $ssh.id 'The original SSH pane has desktop focus before moving its tab' -PrepareWindow
     Type-In $origin 'before-tab/'
     Expect-Text $ssh.id 'before-tab/'
-    $other = Control @('open','--profile','Destination PowerShell','--new-window')
+    $other = Control @('open','--profile','Destination PowerShell','--new-window','--window-name','Split host')
     $otherWindow = Wait-DetachedWindow $origin
     $null = Control @('zoom-pane','--pane',"$($moved.id)",'--on')
     Expect-Focus $origin $moved.id 'PowerShell is the zoomed pane before transferring its tab'
@@ -1571,7 +1571,7 @@ function Test-ControlMoveTab {
     if ($LASTEXITCODE -eq 0 -or $failed.ok -or $failed.error -cne 'Choose a different destination window') {
         throw 'A move to the source window did not fail cleanly'
     }
-    $move = Control @('move-tab','--pane',"$($ssh.id)",'--window',"$($other.window_id)")
+    $move = Control @('move-tab','--pane',"$($ssh.id)",'--window','@Split host')
     if ($move.tab_id -ne $ssh.tab_id -or $move.window_id -ne $other.window_id -or $move.active -or
         ($move.panes -join ',') -cne "$($ssh.id),$($moved.id)") { throw 'The tab moved without its exact pane IDs and order' }
     $background = Control @('get-tab-layout','--pane',"$($ssh.id)")
@@ -1840,7 +1840,7 @@ function Test-ControlProfileWindows {
     $null = Wait-Until 'the renamed native caption includes the existing active tab' {
         [TabFixtureWindows]::Title($localWindow).Contains($name)
     }
-    $reset = Control @('rename-window','--window',$localId,'--reset')
+    $reset = Control @('rename-window','--window',('@' + $name),'--reset')
     if (!$reset.changed -or $null -ne $reset.name -or ![TabFixtureWindows]::IsIconic($localWindow)) {
         throw 'Resetting a name should leave the target minimized'
     }
@@ -1857,6 +1857,11 @@ function Test-ControlProfileWindows {
     $duplicate = & $Cli --pid $app.Id find-window --name $consoleName --timeout 3 | ConvertFrom-Json
     if ($LASTEXITCODE -eq 0 -or $duplicate.error -notlike '*multiple windows*') {
         throw 'find-window should reject duplicate names even with a timeout'
+    }
+    $ambiguous = & $Cli --pid $app.Id rename-window --window ('@' + $consoleName) --reset | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $ambiguous.error -notlike '*multiple windows*' -or
+        @((Control @('list-windows')).windows | Where-Object name -ceq $consoleName).Count -ne 2) {
+        throw 'An ambiguous name must never dispatch a rename'
     }
     $null = Control @('rename-window','--window',$localId,'--reset')
     $resolved = Control @('find-window','--name',$consoleName)
@@ -2177,7 +2182,8 @@ function Test-ControlWorkspace {
         throw 'The failed restore appended a partial layout'
     }
 
-    $restored = Control @('open-workspace','--window',"$targetId",'--name','two-windows')
+    $null = Control @('rename-window','--window',"$targetId",'--name','Workspace target')
+    $restored = Control @('open-workspace','--window','@Workspace target','--name','two-windows')
     $remote = $restored.tabs[0].panes[0]
     $local = $restored.tabs[0].panes[1]
     if ($restored.name -cne 'two-windows' -or $restored.window_id -ne $targetId -or $restored.active -or

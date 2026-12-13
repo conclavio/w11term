@@ -234,6 +234,30 @@ impl From<SshShellDirectory> for String {
     }
 }
 
+/// Existing window destinations accept either the original numeric ID or
+/// an explicit name. IDs in replies and requests to the UI remain numeric.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum WindowTarget {
+    Id(WindowId),
+    Named { name: TabTitle },
+}
+
+impl std::str::FromStr for WindowTarget {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        if let Some(name) = value.strip_prefix('@') {
+            let name = TabTitle::try_from(name.to_owned()).map_err(anyhow::Error::msg)?;
+            return Ok(Self::Named { name });
+        }
+        value
+            .parse::<NonZeroU64>()
+            .map(|id| Self::Id(id.get()))
+            .context("--window requires a positive integer or @NAME")
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "verb", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Request {
@@ -595,7 +619,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         directory: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        window_id: Option<WindowId>,
+        window_id: Option<WindowTarget>,
         cols: Option<usize>,
         rows: Option<usize>,
         #[serde(default)]
@@ -635,7 +659,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window_name: Option<TabTitle>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        window_id: Option<WindowId>,
+        window_id: Option<WindowTarget>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         new_window: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -652,12 +676,12 @@ pub enum Request {
         pane: u64,
     },
     RenameWindow {
-        window_id: WindowId,
+        window_id: WindowTarget,
         #[serde(deserialize_with = "Option::deserialize")]
         name: Option<TabTitle>,
     },
     RenameTab {
-        window_id: WindowId,
+        window_id: WindowTarget,
         tab_id: crate::tabs::TabId,
         #[serde(deserialize_with = "Option::deserialize")]
         name: Option<TabTitle>,
@@ -668,12 +692,12 @@ pub enum Request {
         name: Option<TabTitle>,
     },
     PinTab {
-        window_id: WindowId,
+        window_id: WindowTarget,
         tab_id: crate::tabs::TabId,
         pinned: bool,
     },
     SetTabColor {
-        window_id: WindowId,
+        window_id: WindowTarget,
         tab_id: crate::tabs::TabId,
         #[serde(deserialize_with = "Option::deserialize")]
         color: Option<TabColor>,
@@ -797,7 +821,7 @@ pub enum Request {
         timeout_seconds: Option<u64>,
     },
     ListTabs {
-        window_id: WindowId,
+        window_id: WindowTarget,
     },
     OpenCommandReference {
         query: String,
@@ -827,7 +851,7 @@ pub enum Request {
         after_report: Option<PathBuf>,
     },
     ReorderTabs {
-        window_id: WindowId,
+        window_id: WindowTarget,
         tab_ids: Vec<crate::tabs::TabId>,
     },
     ListProfiles,
@@ -846,23 +870,23 @@ pub enum Request {
     GetWorkspace {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        window_id: Option<WindowId>,
+        window_id: Option<WindowTarget>,
     },
     RenameWorkspace {
         name: String,
         new_name: String,
     },
     RepairWorkspace {
-        window_id: WindowId,
+        window_id: WindowTarget,
         name: String,
         replacements: Vec<WorkspaceProfileReplacement>,
     },
     SaveWorkspace {
-        window_id: WindowId,
+        window_id: WindowTarget,
         name: String,
     },
     OpenWorkspace {
-        window_id: WindowId,
+        window_id: WindowTarget,
         name: String,
         #[serde(default)]
         activate: bool,
@@ -1722,7 +1746,7 @@ impl Registry {
             } => {
                 validate_grid(cols.unwrap_or(120), rows.unwrap_or(32))?;
                 let ui = match window_id {
-                    Some(id) => self.window_ui(id)?,
+                    Some(id) => self.window_ui(self.target_id(id)?)?,
                     None => self.active_ui()?,
                 };
                 let (reply, response) = oneshot::channel();
@@ -1850,7 +1874,7 @@ impl Registry {
                     UiRequest::MoveTab {
                         pane,
                         window_name,
-                        window_id,
+                        window_id: window_id.map(|target| self.target_id(target)).transpose()?,
                         activate,
                         reply,
                     },
@@ -1873,7 +1897,7 @@ impl Registry {
                     .map_err(anyhow::Error::msg)
             }
             Request::RenameWindow { window_id, name } => {
-                let ui = self.window_ui(window_id)?;
+                let ui = self.window_ui(self.target_id(window_id)?)?;
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::RenameWindow { name, reply });
                 tokio::time::timeout(TIMEOUT, response)
@@ -1887,7 +1911,7 @@ impl Registry {
                 tab_id,
                 name,
             } => {
-                let ui = self.window_ui(window_id)?;
+                let ui = self.window_ui(self.target_id(window_id)?)?;
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::RenameTab {
                     tab_id,
@@ -1914,16 +1938,24 @@ impl Registry {
                 tab_id,
                 pinned,
             } => {
-                self.tab_appearance(window_id, tab_id, TabAppearanceChange::Pin(pinned))
-                    .await
+                self.tab_appearance(
+                    self.target_id(window_id)?,
+                    tab_id,
+                    TabAppearanceChange::Pin(pinned),
+                )
+                .await
             }
             Request::SetTabColor {
                 window_id,
                 tab_id,
                 color,
             } => {
-                self.tab_appearance(window_id, tab_id, TabAppearanceChange::Color(color))
-                    .await
+                self.tab_appearance(
+                    self.target_id(window_id)?,
+                    tab_id,
+                    TabAppearanceChange::Color(color),
+                )
+                .await
             }
             Request::ResizeSplit {
                 pane,
@@ -3105,7 +3137,9 @@ impl Registry {
                 name,
                 timeout_seconds,
             } => self.find_window(name.as_str(), timeout_seconds).await,
-            Request::ListTabs { window_id } => self.tab_order(window_id, None).await,
+            Request::ListTabs { window_id } => {
+                self.tab_order(self.target_id(window_id)?, None).await
+            }
             Request::OpenCommandReference {
                 query,
                 window_id,
@@ -3174,7 +3208,8 @@ impl Registry {
                     .map_err(anyhow::Error::msg)
             }
             Request::ReorderTabs { window_id, tab_ids } => {
-                self.tab_order(window_id, Some(tab_ids)).await
+                self.tab_order(self.target_id(window_id)?, Some(tab_ids))
+                    .await
             }
             Request::ListProfiles => {
                 let ui = self.active_ui()?;
@@ -3229,7 +3264,13 @@ impl Registry {
                     .collect();
                 Ok(json!({ "workspaces": workspaces }))
             }
-            Request::GetWorkspace { name, window_id } => self.get_workspace(&name, window_id).await,
+            Request::GetWorkspace { name, window_id } => {
+                self.get_workspace(
+                    &name,
+                    window_id.map(|target| self.target_id(target)).transpose()?,
+                )
+                .await
+            }
             Request::RenameWorkspace { name, new_name } => {
                 tokio::task::spawn_blocking(move || {
                     let store = crate::workspace::WorkspaceStore::open()?;
@@ -3245,7 +3286,7 @@ impl Registry {
                 replacements,
             } => {
                 let replacements = workspace_profile_replacements(&replacements)?;
-                let ui = self.window_ui(window_id)?;
+                let ui = self.window_ui(self.target_id(window_id)?)?;
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::RepairWorkspace {
                     name,
@@ -3261,7 +3302,7 @@ impl Registry {
                     .map_err(anyhow::Error::msg)
             }
             Request::SaveWorkspace { window_id, name } => {
-                let ui = self.window_ui(window_id)?;
+                let ui = self.window_ui(self.target_id(window_id)?)?;
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::SaveWorkspace { name, reply });
                 tokio::time::timeout(TIMEOUT, response)
@@ -3275,7 +3316,7 @@ impl Registry {
                 name,
                 activate,
             } => {
-                let ui = self.window_ui(window_id)?;
+                let ui = self.window_ui(self.target_id(window_id)?)?;
                 let (reply, response) = oneshot::channel();
                 ui(UiRequest::OpenWorkspace {
                     name,

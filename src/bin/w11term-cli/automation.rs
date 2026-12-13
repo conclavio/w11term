@@ -10,7 +10,7 @@ use w11term::options::TabColor;
 use w11term::pane_layout::{Axis, Direction};
 use w11term::session::{ReplayAction, TextView};
 use w11term::tabs::TabTitle;
-pub const HELP: &str = "w11term-cli [--pid PID] inspect --pane ID\nw11term-cli [--pid PID] get-running-output --pane ID --start-token TOKEN\nw11term-cli [--pid PID] interrupt-command --pane ID --start-token TOKEN\nw11term-cli [--pid PID] wait-running-output --pane ID --start-token TOKEN [--regex] [--match-case] [--timeout SECONDS] [--] TEXT\nw11term-cli [--pid PID] playback --pane ID [--pause | --resume | --step]\nw11term-cli [--pid PID] find-text (--pane ID | --all-panes) [--regex] [--match-case] [--occurrence N] [--] TEXT\nw11term-cli [--pid PID] wait-for-activity --pane ID [--state working|paused|waiting|done|error] [--request permission|question|auth] [--after-activity N] [--connection-generation N] [--timeout SECONDS]\nw11term-cli [--pid PID] wait-for-text --pane ID [--regex] [--timeout SECONDS] [--connection-generation N] [--after-frame N] [--screenshot PATH] [--] TEXT\nw11term-cli [--pid PID] wait-ssh-connected --pane ID [--after-generation N] [--timeout SECONDS]\nw11term-cli [--pid PID] wait-ssh-disconnected --pane ID --connection-generation N [--timeout SECONDS]\nw11term-cli [--pid PID] wait-pane-exit --pane ID [--after-exit-token N] [--timeout SECONDS]\nw11term-cli [--pid PID] events --pane ID [--since CURSOR] [--kind KIND] [--timeout SECONDS]\nw11term-cli [--pid PID] resize --pane ID --cols N --rows N\nw11term-cli [--pid PID] open --profile NAME [--directory PATH] [--window ID] [--cols N --rows N] [--activate]\nw11term-cli [--pid PID] open --profile NAME --new-window [--window-name TITLE] [--directory PATH] [--cols N --rows N]\nw11term-cli [--pid PID] close-pane --pane ID\nw11term-cli [--pid PID] split-pane --pane ID --profile NAME --axis columns|rows [--directory PATH] [--activate]\nw11term-cli [--pid PID] open-ssh-shell --pane ID --connection-generation N [--current-directory | --command-directory ID | --directory PATH] [--axis columns|rows] [--activate]\nw11term-cli [--pid PID] move-pane --pane ID --target-pane ID --direction left|right|up|down [--activate]\nw11term-cli [--pid PID] move-tab --pane ID (--window ID [--activate] | --new-window [--window-name TITLE])\nw11term-cli [--pid PID] focus-pane --pane ID\nw11term-cli [--pid PID] zoom-pane --pane ID (--on | --off)\nw11term-cli [--pid PID] get-tab-layout --pane ID\nw11term-cli [--pid PID] resize-split --pane ID --target-pane ID --percent N\nw11term-cli [--pid PID] record --pane ID ([--timed] PATH | --stop)\nw11term-cli [--pid PID] save-text --pane ID [--screen | --viewport] [--connection-generation N] PATH [--overwrite]\nw11term-cli [--pid PID] list-commands --pane ID [--status all|failed|succeeded|unknown]\nw11term-cli [--pid PID] get-command --pane ID --id ID --connection-generation N [--output-file PATH [--overwrite]]\nw11term-cli [--pid PID] wait-command --pane ID --after-id ID --connection-generation N [--timeout SECONDS] [--command TEXT] [--require-success] [--output-file PATH [--overwrite]]\nw11term-cli [--pid PID] wait-command --pane ID --start-token TOKEN [--timeout SECONDS] [--require-success] [--output-file PATH [--overwrite]]\nw11term-cli [--pid PID] list-ssh-groups\nw11term-cli [--pid PID] list-saved-ssh-groups --window ID\nw11term-cli [--pid PID] open-ssh-group --window ID --name NAME\nw11term-cli [--pid PID] get-ssh-group-roster --window ID --tab ID\nw11term-cli [--pid PID] wait-ssh-group-ready --window ID --tab ID [--pane ID ...] [--timeout SECONDS]\nw11term-cli [--pid PID] submit-ssh-group-command --window ID --tab ID --pane ID [--pane ID ...] [--dry-run] [--canary PANE] [--parallel N] [--interval-ms MS] [--queue-expiry-ms MS] [--on-failure stop|continue] [--expect-output TEXT [--regex] [--match-case]] [--record-output PATH [--record-max-bytes BYTES]] [--] COMMAND\nw11term-cli [--pid PID] get-ssh-group-run --window ID --tab ID --run ID\nw11term-cli [--pid PID] get-ssh-group-retry-plan --window ID --tab ID --run ID\nw11term-cli [--pid PID] retry-ssh-group-run --window ID --tab ID --run ID --pane ID [--pane ID ...]\nw11term-cli [--pid PID] interrupt-ssh-group-command --window ID --tab ID --run ID --pane ID\nw11term-cli [--pid PID] ssh-group-queue --window ID --tab ID --run ID pause|resume|stop\nw11term-cli [--pid PID] ssh-group-queue --window ID --tab ID --run ID approve-canary --pane ID\nw11term-cli [--pid PID] ssh-group-queue --window ID --tab ID --run ID skip --pane ID\nw11term-cli [--pid PID] save-ssh-group-report --window ID --tab ID --run ID [--format json|text] [--overwrite] [--] PATH\nw11term-cli [--pid PID] wait-ssh-group-run --window ID --tab ID --run ID [--timeout SECONDS] [--require-success]\nw11term-cli [--pid PID] wait-ssh-group-approval --window ID --tab ID --run ID [--timeout SECONDS]\nw11term-cli [--pid PID] get-ssh-group-output --window ID --tab ID --run ID [--pane ID] [--after-line ID] [--limit LINES]\nw11term-cli [--pid PID] wait-ssh-group-output --window ID --tab ID --run ID [--pane ID] [--after-line ID] [--regex] [--match-case] [--timeout SECONDS] [--] TEXT\nw11term-cli [--pid PID] follow-ssh-group-output --window ID --tab ID --run ID [--pane ID] [--after-line ID] [--timeout SECONDS]\nw11term-cli [--pid PID] restart --pane ID --exit-token TOKEN\nw11term-cli [--pid PID] stop-ssh-attempt --pane ID --attempt-token TOKEN\nw11term-cli [--pid PID] retry-ssh-now --pane ID --retry-token TOKEN\nw11term-cli [--pid PID] disconnect-ssh-shell --pane ID --connection-generation N";
+pub const HELP: &str = "w11term-cli [--pid PID] inspect --pane ID\nw11term-cli [--pid PID] get-running-output --pane ID --start-token TOKEN\nw11term-cli [--pid PID] interrupt-command --pane ID --start-token TOKEN\nw11term-cli [--pid PID] wait-running-output --pane ID --start-token TOKEN [--regex] [--match-case] [--timeout SECONDS] [--] TEXT\nw11term-cli [--pid PID] playback --pane ID [--pause | --resume | --step]\nw11term-cli [--pid PID] find-text (--pane ID | --all-panes) [--regex] [--match-case] [--occurrence N] [--] TEXT\nw11term-cli [--pid PID] wait-for-activity --pane ID [--state working|paused|waiting|done|error] [--request permission|question|auth] [--after-activity N] [--connection-generation N] [--timeout SECONDS]\nw11term-cli [--pid PID] wait-for-text --pane ID [--regex] [--timeout SECONDS] [--connection-generation N] [--after-frame N] [--screenshot PATH] [--] TEXT\nw11term-cli [--pid PID] wait-ssh-connected --pane ID [--after-generation N] [--timeout SECONDS]\nw11term-cli [--pid PID] wait-ssh-disconnected --pane ID --connection-generation N [--timeout SECONDS]\nw11term-cli [--pid PID] wait-pane-exit --pane ID [--after-exit-token N] [--timeout SECONDS]\nw11term-cli [--pid PID] events --pane ID [--since CURSOR] [--kind KIND] [--timeout SECONDS]\nw11term-cli [--pid PID] resize --pane ID --cols N --rows N\nw11term-cli [--pid PID] open --profile NAME [--directory PATH] [--window ID|@NAME] [--cols N --rows N] [--activate]\nw11term-cli [--pid PID] open --profile NAME --new-window [--window-name TITLE] [--directory PATH] [--cols N --rows N]\nw11term-cli [--pid PID] close-pane --pane ID\nw11term-cli [--pid PID] split-pane --pane ID --profile NAME --axis columns|rows [--directory PATH] [--activate]\nw11term-cli [--pid PID] open-ssh-shell --pane ID --connection-generation N [--current-directory | --command-directory ID | --directory PATH] [--axis columns|rows] [--activate]\nw11term-cli [--pid PID] move-pane --pane ID --target-pane ID --direction left|right|up|down [--activate]\nw11term-cli [--pid PID] move-tab --pane ID (--window ID|@NAME [--activate] | --new-window [--window-name TITLE])\nw11term-cli [--pid PID] focus-pane --pane ID\nw11term-cli [--pid PID] zoom-pane --pane ID (--on | --off)\nw11term-cli [--pid PID] get-tab-layout --pane ID\nw11term-cli [--pid PID] resize-split --pane ID --target-pane ID --percent N\nw11term-cli [--pid PID] record --pane ID ([--timed] PATH | --stop)\nw11term-cli [--pid PID] save-text --pane ID [--screen | --viewport] [--connection-generation N] PATH [--overwrite]\nw11term-cli [--pid PID] list-commands --pane ID [--status all|failed|succeeded|unknown]\nw11term-cli [--pid PID] get-command --pane ID --id ID --connection-generation N [--output-file PATH [--overwrite]]\nw11term-cli [--pid PID] wait-command --pane ID --after-id ID --connection-generation N [--timeout SECONDS] [--command TEXT] [--require-success] [--output-file PATH [--overwrite]]\nw11term-cli [--pid PID] wait-command --pane ID --start-token TOKEN [--timeout SECONDS] [--require-success] [--output-file PATH [--overwrite]]\nw11term-cli [--pid PID] list-ssh-groups\nw11term-cli [--pid PID] list-saved-ssh-groups --window ID\nw11term-cli [--pid PID] open-ssh-group --window ID --name NAME\nw11term-cli [--pid PID] get-ssh-group-roster --window ID --tab ID\nw11term-cli [--pid PID] wait-ssh-group-ready --window ID --tab ID [--pane ID ...] [--timeout SECONDS]\nw11term-cli [--pid PID] submit-ssh-group-command --window ID --tab ID --pane ID [--pane ID ...] [--dry-run] [--canary PANE] [--parallel N] [--interval-ms MS] [--queue-expiry-ms MS] [--on-failure stop|continue] [--expect-output TEXT [--regex] [--match-case]] [--record-output PATH [--record-max-bytes BYTES]] [--] COMMAND\nw11term-cli [--pid PID] get-ssh-group-run --window ID --tab ID --run ID\nw11term-cli [--pid PID] get-ssh-group-retry-plan --window ID --tab ID --run ID\nw11term-cli [--pid PID] retry-ssh-group-run --window ID --tab ID --run ID --pane ID [--pane ID ...]\nw11term-cli [--pid PID] interrupt-ssh-group-command --window ID --tab ID --run ID --pane ID\nw11term-cli [--pid PID] ssh-group-queue --window ID --tab ID --run ID pause|resume|stop\nw11term-cli [--pid PID] ssh-group-queue --window ID --tab ID --run ID approve-canary --pane ID\nw11term-cli [--pid PID] ssh-group-queue --window ID --tab ID --run ID skip --pane ID\nw11term-cli [--pid PID] save-ssh-group-report --window ID --tab ID --run ID [--format json|text] [--overwrite] [--] PATH\nw11term-cli [--pid PID] wait-ssh-group-run --window ID --tab ID --run ID [--timeout SECONDS] [--require-success]\nw11term-cli [--pid PID] wait-ssh-group-approval --window ID --tab ID --run ID [--timeout SECONDS]\nw11term-cli [--pid PID] get-ssh-group-output --window ID --tab ID --run ID [--pane ID] [--after-line ID] [--limit LINES]\nw11term-cli [--pid PID] wait-ssh-group-output --window ID --tab ID --run ID [--pane ID] [--after-line ID] [--regex] [--match-case] [--timeout SECONDS] [--] TEXT\nw11term-cli [--pid PID] follow-ssh-group-output --window ID --tab ID --run ID [--pane ID] [--after-line ID] [--timeout SECONDS]\nw11term-cli [--pid PID] restart --pane ID --exit-token TOKEN\nw11term-cli [--pid PID] stop-ssh-attempt --pane ID --attempt-token TOKEN\nw11term-cli [--pid PID] retry-ssh-now --pane ID --retry-token TOKEN\nw11term-cli [--pid PID] disconnect-ssh-shell --pane ID --connection-generation N";
 pub(super) fn parse(
     verb: &str,
     args: impl Iterator<Item = String>,
@@ -129,6 +129,7 @@ pub(super) fn parse(
     let mut status = None;
     let mut connection_generation = None;
     let mut window_id = None;
+    let mut group_window_id = None;
     let mut tab_id = None;
     let mut run_id = None;
     let mut pane_ids = Vec::new();
@@ -662,23 +663,31 @@ pub(super) fn parse(
                 );
                 connection_generation = Some(value(&mut args)?.parse()?);
             }
-            "--window" | "--tab" | "--run"
-                if (matches!(
+            "--window"
+                if matches!(
                     verb,
                     "open"
                         | "open-workspace"
                         | "save-workspace"
                         | "get-workspace"
                         | "repair-workspace"
-                        | "open-ssh-group"
-                        | "list-saved-ssh-groups"
                         | "move-tab"
                         | "list-tabs"
                         | "reorder-tabs"
                         | "rename-window"
-                ) && arg == "--window")
+                        | "rename-tab"
+                        | "pin-tab"
+                        | "set-tab-color"
+                ) =>
+            {
+                ensure!(window_id.is_none(), "specify --window only once");
+                window_id = Some(value(&mut args)?.parse()?);
+            }
+            "--window" | "--tab" | "--run"
+                if (matches!(verb, "open-ssh-group" | "list-saved-ssh-groups")
+                    && arg == "--window")
                     || (matches!(verb, "rename-tab" | "pin-tab" | "set-tab-color")
-                        && matches!(arg.as_str(), "--window" | "--tab"))
+                        && arg == "--tab")
                     || (group_health && arg != "--run")
                     || matches!(
                         verb,
@@ -712,7 +721,7 @@ pub(super) fn parse(
                     .with_context(|| format!("{arg} requires a positive integer"))?;
                 ensure!(id != 0, "{arg} requires a positive integer");
                 let slot = match arg.as_str() {
-                    "--window" => &mut window_id,
+                    "--window" => &mut group_window_id,
                     "--tab" => &mut tab_id,
                     _ => &mut run_id,
                 };
@@ -1138,7 +1147,7 @@ pub(super) fn parse(
             let timeout_seconds = timeout.unwrap_or_else(default_snapshot_timeout);
             validate_snapshot_timeout(timeout_seconds)?;
             Request::SshGroupHealthSnapshot {
-                window_id: window_id
+                window_id: group_window_id
                     .and_then(std::num::NonZeroU64::new)
                     .context("--window is required (from list-ssh-groups)")?,
                 tab_id: tab_id
@@ -1335,13 +1344,14 @@ pub(super) fn parse(
         }
         "list-ssh-groups" => Request::ListSshGroups,
         "list-saved-ssh-groups" => Request::ListSavedSshGroups {
-            window_id: window_id.context("--window is required (from list-ssh-groups)")?,
+            window_id: group_window_id.context("--window is required (from list-ssh-groups)")?,
         },
         "open-ssh-group" => {
             let name = name.context("--name is required")?;
             ensure!(!name.trim().is_empty(), "provide a saved SSH group name");
             Request::OpenSshGroup {
-                window_id: window_id.context("--window is required (from list-ssh-groups)")?,
+                window_id: group_window_id
+                    .context("--window is required (from list-ssh-groups)")?,
                 name,
             }
         }
@@ -1354,7 +1364,8 @@ pub(super) fn parse(
                 "--regex and --match-case require --expect-output for a group submission"
             );
             Request::SubmitSshGroupCommand {
-                window_id: window_id.context("--window is required (from list-ssh-groups)")?,
+                window_id: group_window_id
+                    .context("--window is required (from list-ssh-groups)")?,
                 tab_id: tab_id.context("--tab is required (from list-ssh-groups)")?,
                 pane_ids,
                 command,
@@ -1376,7 +1387,8 @@ pub(super) fn parse(
         "save-ssh-group-report" => {
             let path = text.context("save-ssh-group-report requires a destination path")?;
             Request::SaveSshGroupReport {
-                window_id: window_id.context("--window is required (from list-ssh-groups)")?,
+                window_id: group_window_id
+                    .context("--window is required (from list-ssh-groups)")?,
                 tab_id: tab_id.context("--tab is required (from list-ssh-groups)")?,
                 run_id: run_id.context("--run is required (from list-ssh-groups)")?,
                 path: std::path::absolute(path)?,
@@ -1387,14 +1399,15 @@ pub(super) fn parse(
         "retry-ssh-group-run" => {
             validate_group_panes(&pane_ids)?;
             Request::RetrySshGroupRun {
-                window_id: window_id.context("--window is required (from list-ssh-groups)")?,
+                window_id: group_window_id
+                    .context("--window is required (from list-ssh-groups)")?,
                 tab_id: tab_id.context("--tab is required (from list-ssh-groups)")?,
                 run_id: run_id.context("--run is required (from list-ssh-groups)")?,
                 pane_ids,
             }
         }
         "interrupt-ssh-group-command" => Request::InterruptSshGroupCommand {
-            window_id: window_id.context("--window is required (from list-ssh-groups)")?,
+            window_id: group_window_id.context("--window is required (from list-ssh-groups)")?,
             tab_id: tab_id.context("--tab is required (from list-ssh-groups)")?,
             run_id: run_id.context("--run is required (from list-ssh-groups)")?,
             pane_id: pane
@@ -1421,7 +1434,8 @@ pub(super) fn parse(
                 ),
             };
             Request::SshGroupQueue {
-                window_id: window_id.context("--window is required (from list-ssh-groups)")?,
+                window_id: group_window_id
+                    .context("--window is required (from list-ssh-groups)")?,
                 tab_id: tab_id.context("--tab is required (from list-ssh-groups)")?,
                 run_id: run_id.context("--run is required (from list-ssh-groups)")?,
                 action,
@@ -1436,7 +1450,8 @@ pub(super) fn parse(
         | "wait-ssh-group-approval"
         | "wait-ssh-group-output"
         | "wait-ssh-group-ready" => {
-            let window_id = window_id.context("--window is required (from list-ssh-groups)")?;
+            let window_id =
+                group_window_id.context("--window is required (from list-ssh-groups)")?;
             let tab_id = tab_id.context("--tab is required (from list-ssh-groups)")?;
             if verb == "get-ssh-group-roster" {
                 return Ok(Invocation::new(
@@ -1699,7 +1714,7 @@ mod tests {
                 parse_command_line(command).unwrap(),
                 Request::MoveTab {
                     pane: 9,
-                    window_id: Some(1),
+                    window_id: Some(w11term::control::WindowTarget::Id(1)),
                     ..
                 }
             ));
