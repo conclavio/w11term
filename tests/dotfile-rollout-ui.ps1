@@ -3,7 +3,6 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 
-$menu = [System.Windows.Automation.ControlType]::MenuItem
 $tab = [System.Windows.Automation.ControlType]::TabItem
 $edit = [System.Windows.Automation.ControlType]::Edit
 $value = [System.Windows.Automation.ValuePattern]::Pattern
@@ -39,8 +38,19 @@ function Save-ProfileDraft {
     })
 }
 function Select-Tab([string]$Name) {
-    $item = Wait-Until "open '$Name' tab" { Find-Element $Name $tab }
-    $item.GetCurrentPattern($selection).Select()
+    # Tab creation and selection can straddle a layout pass during shell startup.
+    # Reacquire the tab while it settles without invoking a menu command twice.
+    $null = Wait-Until "selected '$Name' tab" {
+        try {
+            $item = Find-Element $Name $tab
+            if (!$item) { return }
+            $provider = $item.GetCurrentPattern($selection)
+            if ($provider.Current.IsSelected) { return $true }
+            $provider.Select()
+        } catch {
+            if (!(Test-RetiredNativeProvider $_)) { throw }
+        }
+    }
 }
 function Wait-WestDraft([string]$ExpectedBundle) {
     $null = Wait-Until "the West draft keeps its scrollback edit and approval for '$ExpectedBundle'" {
@@ -77,8 +87,8 @@ function Confirm-RestoredPrompt {
 $app = Start-Process -FilePath $Gui -ArgumentList @('--profiles',('"' + $profiles + '"'),'--profile','"Fixture local"') -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $State 'gui.log')
 try {
     $window = Wait-InputWindow
-    Click 'Tab menu'
-    Click 'Settings' $menu
+    Invoke-TabMenuAction 'Settings'
+    Select-Tab 'Settings'
     Click 'Edit profile West'
     Set-NativeExpansion 'Terminal and appearance' $true
     $scrollback = Wait-Control 'Scrollback lines' $edit
