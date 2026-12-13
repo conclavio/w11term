@@ -4178,6 +4178,8 @@ The reply includes `pane`, `connection_generation`, `sampled_at`, and `stale`. I
 
 Each bucket keeps the largest measured read wait, write wait, and average queue depth for each block device in the optional `peaks.block_io.devices[].timing` object. The fields use the same units as snapshot timing. Missing readings remain gaps. Older history files open with the disk rates and busy time they captured.
 
+In **Inspect interval**, the CPU and RAM rows use the same 0–100% scale. Each column shows the two interval peaks. They can come from different samples in that interval. A dot means the reading is unavailable. A short bar on the bottom edge means zero. Hover to see both values and the local time of the last sample. Click either row or use the interval picker to select the column. The white underline marks the selection. **Use interval as baseline** adds a gold mark above that column and keeps it in place as you select another interval.
+
 In **Inspect interval**, **Logs around sample…** opens a five-minute window around the selected measurement on the matching SSH pane. System and service journals use the history's `boot_id` when it was recorded, and their saved log snapshots include that boot ID. Older histories use the time window across available boots. Docker logs use the same time window.
 
 **Service journal** lists exact service instances found in up to 2,048 available journal entries in the window. The picker shows when it reached that limit. **Current services** switches to the live inventory and keeps the original time and boot filters when you open a unit's journal.

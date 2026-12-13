@@ -597,7 +597,7 @@ try {
     $null = Control @('open-diagnostic','--window',"$windowId",'--kind','health-history','--file',$inspectionPath)
     Set-NativeExpansion 'Inspect interval' $true
     $null = Wait-Until 'interval inspection initially shows the latest readings' {
-        Find-Element "RAM used${dot}25%"
+        (Find-Element 'CPU and RAM interval history') -and (Find-Element "RAM used${dot}25%")
     }
     $selector = 'SSH Health history interval'
     $olderLabel = $olderTime.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz', $invariant)

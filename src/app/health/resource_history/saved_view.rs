@@ -18,6 +18,7 @@ mod interval;
 mod logs;
 pub(in crate::app::health) mod oom_budget;
 mod peaks;
+mod timeline;
 mod victims_view;
 pub(in crate::app::health) use logs::Request as LogRequest;
 

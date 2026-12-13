@@ -89,6 +89,7 @@ pub(super) fn view(
                 peaks::button(peaks, visit, ctx),
                 baseline_button(baseline.is_some(), current.is_some(), visit, ctx),
             )),
+        timeline::view(window, inspection, visit, ctx),
         baseline.map_or_else(View::empty, |_| {
             comparison_tools(changes_only, export_idle, visit, ctx)
         }),
