@@ -194,7 +194,7 @@ fn serve(listener: TcpListener, directory: &Path) {
     listener.set_nonblocking(true).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(90);
     let answer = "## Result\n\n**Exit status**\n\n| PID | RSS |\n|---|---|\n| 22 | 3 MiB |\n\n~~~text\nprobe failed\n~~~";
-    for index in 0..15 {
+    for index in 0..16 {
         let mut client = loop {
             match listener.accept() {
                 Ok((client, _)) => break client,
@@ -368,8 +368,22 @@ fn serve(listener: TcpListener, directory: &Path) {
                     messages[2],
                     json!({"role":"user","content":"Why did this retry fail?"})
                 );
-                if index == 14 {
-                    assert_eq!(messages.len(), 5);
+                if index >= 14 {
+                    assert_eq!(messages.len(), if index == 15 { 8 } else { 5 });
+                    if index == 15 {
+                        assert_eq!(
+                            messages[5],
+                            json!({"role":"assistant","content":"follow-up answered"})
+                        );
+                        let extra = messages[6]["content"].as_str().unwrap();
+                        assert!(extra.starts_with("Additional quoted terminal evidence"));
+                        assert!(extra.contains("exit 17") && extra.contains("[redacted]"));
+                        assert!(
+                            !extra.contains("shared context") && !extra.contains("private retry")
+                        );
+                        assert!(text.contains("shared context"));
+                        assert_eq!(messages[7]["content"], "What does the attached check show?");
+                    }
                     assert_eq!(messages[3], json!({"role":"assistant","content":answer}));
                     assert_eq!(
                         messages[4],
@@ -458,6 +472,10 @@ fn serve(listener: TcpListener, directory: &Path) {
             13 => (
                 "200 OK",
                 json!({"choices":[{"message":{"content":answer}}]}),
+            ),
+            15 => (
+                "200 OK",
+                json!({"choices":[{"message":{"content":"attachment reviewed"}}]}),
             ),
             14 => (
                 "200 OK",

@@ -1370,7 +1370,13 @@ impl TerminalApp {
                 {
                     let hit = page.preview_match(&frame, entry);
                     let text = assistance::excerpt(output, &command_status(entry), hit);
-                    self.review_command_output(Some(id), text, entry.command.as_deref(), ctx);
+                    self.review_command_output(
+                        Some(id),
+                        (pane, frame.connection_generation),
+                        text,
+                        entry.command.as_deref(),
+                        ctx,
+                    );
                 } else {
                     page.feedback = "No output available for this selection.".into();
                 }

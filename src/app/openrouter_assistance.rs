@@ -26,6 +26,8 @@ pub enum Action {
     ExplainViewport(clipboard_paste::Origin),
     ExplainLast(CommandTarget),
     InsertCommand(TabId),
+    Attach(TabId, u64, u64),
+    Detach(TabId),
     Question(TabId, String),
     Restart(TabId),
     History(TabId),
@@ -138,6 +140,7 @@ impl ModelPicker {
 enum Evidence {
     Text(String),
     Command {
+        pane: (u64, u64),
         source: Option<TabId>,
         text: String,
         command: Option<Zeroizing<String>>,
@@ -174,12 +177,36 @@ impl Evidence {
 }
 
 struct Turn {
+    attachment: Option<String>,
     question: String,
     reply: Reply,
     formatted: std::cell::OnceCell<View>,
 }
 
 impl Turn {
+    fn attachment_view(&self) -> View {
+        let Some(output) = &self.attachment else {
+            return View::empty();
+        };
+        Expander::new()
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .slots([
+                SlotView::new(
+                    ExpanderSlot::Header,
+                    TextBlock::new().text("Attached command output"),
+                ),
+                SlotView::new(
+                    ExpanderSlot::Content,
+                    ScrollViewer::new().max_height(200.0).content(
+                        TextBlock::new()
+                            .text(w11term::diagnostic_text::approval_multiline_text(output))
+                            .text_wrapping(TextWrapping::Wrap)
+                            .is_text_selection_enabled(true),
+                    ),
+                ),
+            ])
+    }
+
     fn answer(&self) -> View {
         self.formatted
             .get_or_init(|| {
@@ -196,6 +223,7 @@ impl Turn {
 }
 
 struct Analysis {
+    pane: Option<(u64, u64)>,
     id: u64,
     task: Task,
     source: Option<TabId>,
@@ -205,6 +233,8 @@ struct Analysis {
 
 #[derive(Default)]
 pub(super) struct PageState {
+    pane: Option<(u64, u64)>,
+    attachment: Option<String>,
     loaded: bool,
     task: Option<Task>,
     source_tab: Option<TabId>,
@@ -277,6 +307,7 @@ impl TerminalApp {
     pub(super) fn review_command_output(
         &mut self,
         source: Option<TabId>,
+        pane: (u64, u64),
         text: String,
         command: Option<&str>,
         ctx: &ComponentContext<Self>,
@@ -287,6 +318,7 @@ impl TerminalApp {
         self.show_openrouter(
             Task::CommandOutput,
             Evidence::Command {
+                pane,
                 source,
                 text,
                 command,
@@ -359,6 +391,14 @@ impl TerminalApp {
         mut evidence: Evidence,
         ctx: &ComponentContext<Self>,
     ) {
+        let pane = match &evidence {
+            Evidence::Command { pane, .. } => Some(*pane),
+            Evidence::Viewport(frame) => self
+                .paste_origin()
+                .map(|o| (o.pane, frame.connection_generation)),
+            Evidence::Selection(_) => self.paste_origin().map(|o| (o.pane, o.connection)),
+            _ => None,
+        };
         self.set_diagnostics_drawer(match task {
             Task::Triage | Task::TriageComparison => Some(diagnostics::Drawer::Triage),
             Task::CpuComparison => Some(diagnostics::Drawer::FlameGraph),
@@ -391,6 +431,7 @@ impl TerminalApp {
         };
         page.review = None;
         page.archive();
+        page.pane = pane;
         page.command = None;
         page.question.clear();
         page.show_history = false;
@@ -482,6 +523,55 @@ impl TerminalApp {
                 self.show_openrouter(*task, evidence, ctx);
                 return;
             }
+            Action::Attach(id, pane, generation) => {
+                if self.tabs.active_id() != Some(*id) {
+                    return;
+                }
+                let frame = self.tab_for_pane(*pane).and_then(|tab| {
+                    let Page::Terminal(live) = &self.tabs.get(tab)?.page else {
+                        return None;
+                    };
+                    let frame = live.session.frames.load();
+                    (frame.connection_generation == *generation
+                        && frame.prompt.is_none()
+                        && !live.device_busy
+                        && !live.browsing_sessions())
+                    .then_some(frame)
+                });
+                let Some(page) = self.openrouter_page(*id).filter(|p| {
+                    p.pending.is_none()
+                        && !p.turns.is_empty()
+                        && p.attachment.is_none()
+                        && p.pane == Some((*pane, *generation))
+                }) else {
+                    return;
+                };
+                page.review = None;
+                let Some(frame) = frame else {
+                    page.status = Some(
+                        "The original pane closed, reconnected or is busy. No output was added."
+                            .into(),
+                    );
+                    return;
+                };
+                if let Some(entry) = frame.command_history.back()
+                    && let Some(text) = command_history::analysis_excerpt(entry)
+                {
+                    page.command = entry
+                        .command
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| Zeroizing::new(display_safe(s)));
+                    page.attachment = Some(text.replace("\r\n", "\r").replace('\n', "\r"));
+                    page.status = None;
+                } else {
+                    page.status = Some(
+                        "No output for the last completed command. Shell integration is required."
+                            .into(),
+                    );
+                }
+                return;
+            }
             Action::ExplainLast((target, id)) => {
                 if let Some((_, frame)) = self
                     .openrouter_viewport()
@@ -489,7 +579,13 @@ impl TerminalApp {
                     && let Some(last) = frame.command_history.back().filter(|c| c.id == *id)
                     && let Some(text) = command_history::analysis_excerpt(last)
                 {
-                    self.review_command_output(None, text, last.command.as_deref(), ctx);
+                    self.review_command_output(
+                        None,
+                        (target.pane, target.connection),
+                        text,
+                        last.command.as_deref(),
+                        ctx,
+                    );
                 } else {
                     self.window_error = Some(
                         "The pane or completed command changed. Choose the command again.".into(),
@@ -525,6 +621,7 @@ impl TerminalApp {
             Action::Ready(id, ..)
             | Action::Question(id, _)
             | Action::InsertCommand(id)
+            | Action::Detach(id)
             | Action::Restart(id)
             | Action::Settings(id)
             | Action::History(id)
@@ -572,7 +669,24 @@ impl TerminalApp {
 }
 
 impl PageState {
+    fn editable(&self) -> bool {
+        self.turns.is_empty() || self.attachment.is_some()
+    }
+
+    fn draft_text(&self) -> &str {
+        self.attachment.as_deref().unwrap_or(&self.evidence)
+    }
+
+    fn detach(&mut self) {
+        self.attachment = None;
+        self.review = None;
+        self.redaction = None;
+        self.command = None;
+        self.status = None;
+    }
+
     fn archive(&mut self) {
+        self.detach();
         for turn in &mut self.turns {
             turn.formatted.take();
         }
@@ -583,6 +697,7 @@ impl PageState {
         self.recent.insert(
             0,
             Analysis {
+                pane: self.pane,
                 id: self.sequence,
                 task: self.task.unwrap_or(Task::Draft),
                 source: self.source_tab,
@@ -683,6 +798,10 @@ impl PageState {
                 self.show_settings = false;
                 reply.text = display_safe(&reply.text);
                 self.turns.push(Turn {
+                    attachment: self
+                        .attachment
+                        .take()
+                        .map(|text| text.replace("\r\n", "\n").replace('\r', "\n")),
                     formatted: Default::default(),
                     question: std::mem::take(&mut self.question)
                         .replace("\r\n", "\n")
@@ -769,6 +888,7 @@ impl PageState {
                 let saved = self.recent.remove(index);
                 self.archive();
                 self.task = Some(saved.task);
+                self.pane = saved.pane;
                 self.source_tab = saved.source;
                 self.evidence = saved.evidence;
                 self.command = None;
@@ -789,28 +909,30 @@ impl PageState {
                 self.question = question;
                 self.review = None;
             }
-            Action::InsertCommand(_) if self.turns.is_empty() => {
+            Action::Detach(_) if self.attachment.is_some() => self.detach(),
+            Action::InsertCommand(_) if self.editable() => {
                 if let Some(command) = self.command.take() {
                     self.review = None;
                     self.redaction = None;
-                    self.evidence = format!(
+                    let text = self.attachment.as_mut().unwrap_or(&mut self.evidence);
+                    *text = format!(
                         "Command line (quoted)\r{}\r{}",
                         command.as_str().replace("\r\n", "\r").replace('\n', "\r"),
-                        self.evidence
+                        text
                     );
                     self.status = Some(
                         "Command added locally. Remove sensitive arguments before sending.".into(),
                     );
                 }
             }
-            Action::Edit(_, evidence) if self.turns.is_empty() && self.evidence != evidence => {
+            Action::Edit(_, evidence) if self.editable() && self.draft_text() != evidence => {
                 self.review = None;
                 if let Some(editor) = &mut self.redaction {
                     editor.clear_undo();
                 }
-                self.evidence = evidence;
+                *self.attachment.as_mut().unwrap_or(&mut self.evidence) = evidence;
             }
-            Action::Redact(_, edit) if self.turns.is_empty() => self.redact(edit),
+            Action::Redact(_, edit) if self.editable() => self.redact(edit),
             Action::Review(_) if !self.redaction_pending() => {
                 self.redaction = None;
                 self.status = None;
@@ -822,10 +944,18 @@ impl PageState {
                 )
                 .and_then(|review| {
                     review.conversation(
-                        self.turns
-                            .iter()
-                            .map(|turn| (turn.question.as_str(), turn.reply.text.as_str())),
+                        self.turns.iter().map(|turn| {
+                            (
+                                turn.question.as_str(),
+                                turn.attachment.as_deref(),
+                                turn.reply.text.as_str(),
+                            )
+                        }),
                         &self.question.replace("\r\n", "\n").replace('\r', "\n"),
+                        self.attachment
+                            .as_ref()
+                            .map(|text| text.replace("\r\n", "\n").replace('\r', "\n"))
+                            .as_deref(),
                     )
                 });
                 match result {
@@ -1069,7 +1199,23 @@ impl PageState {
         fields: &mut Vec<KeyedView>,
     ) {
         let button = panel_button(id, ctx);
-        if self.turns.is_empty() {
+        if let Some((pane, generation)) = self.pane.filter(|_| !self.turns.is_empty()) {
+            let control = if self.attachment.is_some() {
+                button("Remove attached output", idle, Action::Detach)
+            } else {
+                Button::new()
+                    .is_enabled(idle)
+                    .on_click(ctx.callback(move |_| message(Action::Attach(id, pane, generation))))
+                    .content("Attach latest command output")
+            };
+            fields.push(KeyedView::new("attach", control));
+        }
+        if self.editable() {
+            let task = if self.attachment.is_some() {
+                Task::CommandOutput
+            } else {
+                self.task.unwrap_or(Task::Draft)
+            };
             if self.command.is_some() {
                 fields.push(KeyedView::new(
                     "include",
@@ -1084,7 +1230,7 @@ impl PageState {
             fields.extend([
                 line(
                     "task",
-                    match self.task.unwrap_or(Task::Draft) {
+                    match task {
                         Task::Viewport => "Explain visible terminal output",
                         Task::Explain => "Explain terminal output",
                         Task::CommandOutput => "Explain completed command output",
@@ -1107,12 +1253,12 @@ impl PageState {
                         .accepts_return(true)
                         .text_wrapping(TextWrapping::Wrap)
                         .is_enabled(idle)
-                        .text(&self.evidence)
+                        .text(self.draft_text())
                         .on_text_changed(ctx.callback(move |text| message(Action::Edit(id, text)))),
                 ),
             ]);
             if let Some(editor) = &self.redaction {
-                fields.push(editor.view(id, ctx, &self.evidence, idle));
+                fields.push(editor.view(id, ctx, self.draft_text(), idle));
             }
         }
     }
@@ -1169,6 +1315,7 @@ impl PageState {
                                         })
                                         .font_weight(FontWeight::SEMI_BOLD)
                                         .text_wrapping(TextWrapping::Wrap),
+                                    turn.attachment_view(),
                                     turn.answer(),
                                 )),
                             )
@@ -1191,6 +1338,9 @@ impl PageState {
             }
             if !question.is_empty() {
                 fields.push(line("asked", display_safe(question)));
+            }
+            if turn.attachment.is_some() {
+                fields.push(KeyedView::new("attached", turn.attachment_view()));
             }
 
             fields.push(line(
@@ -1278,7 +1428,7 @@ impl PageState {
             ));
         }
         if !self.turns.is_empty() {
-            fields.push(line("scope","Follow-ups include the reviewed capture and earlier turns. No new terminal text is read."));
+            fields.push(line("scope","Follow-ups include the original input, prior replies and any output you explicitly attach."));
         }
         let pending = self.redaction_pending();
         let redact = if pending {
@@ -1301,11 +1451,11 @@ impl PageState {
                             "Review follow-up"
                         },
                         idle && !pending
-                            && !self.evidence.trim().is_empty()
+                            && !self.draft_text().trim().is_empty()
                             && (self.turns.is_empty() || !self.question.trim().is_empty()),
                         Action::Review,
                     ),
-                    if self.turns.is_empty() {
+                    if self.editable() {
                         button(redact, idle, |id| {
                             Action::Redact(id, redaction::Edit::Toggle)
                         })
@@ -1436,8 +1586,8 @@ impl PageState {
         self.history_fields(id, ctx, idle, &mut fields);
         self.settings_fields(id, ctx, idle, &mut fields);
         fields.push(line("purpose", task.purpose()));
-        self.evidence_fields(id, ctx, idle, &mut fields);
         self.answer_fields(id, ctx, idle, &mut fields);
+        self.evidence_fields(id, ctx, idle, &mut fields);
         self.question_fields(id, ctx, idle, &mut fields);
         if self.source_tab.is_some() {
             let label = match self.task {
@@ -1453,10 +1603,10 @@ impl PageState {
                 ),
             );
         }
-        if self.turns.is_empty()
+        if self.editable()
             && (self.redaction.is_some()
-                || self.evidence.contains("[redacted]")
-                || self.evidence.contains("ip-"))
+                || self.draft_text().contains("[redacted]")
+                || self.draft_text().contains("ip-"))
         {
             fields.push(line("redaction-note","[redacted] hides text. ip-1, ip-2 and similar aliases replace addresses consistently. The model receives this explanation. Check your question for secrets too."));
         }

@@ -155,6 +155,25 @@ function Review-VisibleSshPane {
     [IO.File]::WriteAllText((Join-Path $State 'approved-viewport'), $approved)
     Click 'Send reviewed request'
     $null = Wait-Until 'reviewed viewport response' { Find-Element 'explained the reviewed viewport' }
+    Click 'Attach latest command output'
+    $null = Wait-Until 'the attached block belongs to the SSH source, omits its command and skips hidden cells' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('probe failed') -and $text -notmatch 'private|secret42|neighbor-private|ssh-visible-issue'
+        }
+    }
+    Set-Field 'Ask a follow-up' 'What changed?'
+    Click 'Review follow-up'
+    $null = Wait-Until 'original masked input is frozen' {
+        $field = Get-ReviewedInput
+        $field -and $field.Current.Name.Contains('ip-1')
+    }
+    Click 'Remove attached output'
+    $null = Wait-Until 'removal discards the attachment and its approval' {
+        !(Find-Element $preview $edit) -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Confirm-NoRequest 5
 }
 
 function Review-CommandOutput {
@@ -274,6 +293,28 @@ function Review-LastCommand {
     Confirm-NoRequest 14
     Click 'Send reviewed request'
     $null = Wait-Until 'second reply is displayed' { Find-Element 'follow-up answered' }
+    Click 'Attach latest command output'
+    Click ('Redact text' + [char]0x2026)
+    Set-Field 'Text to redact' 'shared context'
+    Click 'Replace all'
+    $null = Wait-Until 'attachment has its own redaction editor' {
+        (Find-Element $preview $edit).GetCurrentPattern($value).Current.Value.Contains('[redacted]')
+    }
+    Click 'Done redacting'
+    Set-Field 'Ask a follow-up' 'What does the attached check show?'
+    Click 'Review follow-up'
+    Confirm-NoRequest 15
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the model saw the edited attachment' {
+        (Find-Element 'attachment reviewed') -and (Find-Element 'Attached command output')
+    }
+    $null = Control @('close-pane','--pane',"$ssh")
+    Click 'Attach latest command output'
+    $null = Wait-Until 'a closed source cannot silently switch to the neighboring pane' {
+        (Find-Element 'The original pane closed, reconnected or is busy. No output was added.') -and
+            !(Find-Element $preview $edit) -and !(Find-Element 'Send reviewed request' $button)
+    }
+    Confirm-NoRequest 16
 }
 
 function Review-SyscallComparison {

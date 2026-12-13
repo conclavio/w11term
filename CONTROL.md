@@ -4539,7 +4539,9 @@ When the preview contains recognizable IPv4 or IPv6 literals, **Mask IP addresse
 
 Replies render Markdown locally, including code, tables and lists. Links are inert and images are never fetched. **Copy response** copies the latest reply as Markdown. Token usage appears when available. **Stop waiting** discards the eventual response in w11term. A request already sent can still finish at OpenRouter.
 
-Use **Ask a follow-up** and **Review follow-up** to continue. Each reviewed request resends the frozen evidence and the previous questions and replies to the selected model. It never reads new terminal output, executes suggestions or pastes them into the shell. The app stops adding turns after 12 previous replies or 64 KiB of context. **Edit evidence and start over** creates a new draft from the same evidence.
+Use **Ask a follow-up** and **Review follow-up** to continue. Each reviewed request resends the frozen evidence and the previous questions and replies to the selected model. The app stops adding turns after 12 previous replies or 64 KiB of context. **Edit evidence and start over** creates a new draft from the same evidence.
+
+To share a new result, run your check in the original terminal, return to the analysis tab and choose **Attach latest command output**. This reads the latest completed OSC 133 block from the same pane and connection. Check the exit status and output before sending, especially if you have run several commands. The command line is excluded unless you add it. Edit or redact the new capture separately. IP aliases are local to each capture. **Remove attached output** drops that draft and cancels its approval. The model has no shell access. A normal follow-up reads no new terminal text.
 
 **Recent analyses** keeps the eight most recent completed conversations in this tab’s memory. Opening one replaces the current draft and lets you continue using the current model and privacy settings. **Clear recent analyses** removes the saved list. Closing the tab discards the current conversation and that list. No transcript is saved to disk by w11term.
 
