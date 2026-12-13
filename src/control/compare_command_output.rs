@@ -10,6 +10,11 @@ use wezterm_term::CompletedCommand;
 pub enum CommandOutputReference {
     Previous,
     PreviousSuccess,
+    File {
+        path: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_exit_code: Option<i32>,
+    },
     Comparison {
         path: PathBuf,
         side: PaneTextSide,
@@ -66,6 +71,7 @@ impl Capture {
 enum Reference {
     Live(Capture),
     Saved(ComparisonArchive, PaneTextSide),
+    File(String, Option<i32>),
 }
 
 fn compare(
@@ -77,6 +83,17 @@ fn compare(
 ) -> Result<Value> {
     let right = after.output()?;
     let (left, details, same_exit) = match &before {
+        Reference::File(text, code) => {
+            let details = json!({
+                "kind": "file", "exit_code": code,
+                "bytes": text.len(), "lines": comparison_lines(text).count(),
+            });
+            (
+                text.as_str(),
+                details,
+                code.map(|expected| Some(expected) == after.entry.exit_code),
+            )
+        }
         Reference::Live(capture) => {
             let text = capture.output()?;
             (
@@ -121,6 +138,9 @@ fn compare(
                 current,
             )?,
             Reference::Saved(pair, side) => pair.compare_with_command(side, current)?,
+            Reference::File(text, code) => {
+                ComparisonArchive::command_with_file(text, code, current)?
+            }
         };
         archive.save_new(&path)?;
         report["saved_comparison"] = json!(path);
@@ -155,6 +175,24 @@ impl Registry {
         // Same-pane comparisons use one committed snapshot, even if the
         // selected command is about to roll out of the history ring.
         let before = match query.against {
+            CommandOutputReference::File {
+                path,
+                expected_exit_code,
+            } => {
+                ensure!(
+                    path.is_absolute(),
+                    "The reference file path must be absolute"
+                );
+                ensure!(
+                    query.output_only != expected_exit_code.is_some(),
+                    "For a file reference choose either --output-only or --expect-exit-code"
+                );
+                let text = tokio::task::spawn_blocking(move || {
+                    crate::sftp::local_preview_text(&path, &crate::sftp::TransferCancel::default())
+                })
+                .await??;
+                Reference::File(text, expected_exit_code)
+            }
             CommandOutputReference::Comparison { path, side } => {
                 ensure!(path.is_absolute(), "The comparison path must be absolute");
                 let pair =
@@ -184,7 +222,7 @@ impl Registry {
                     entry,
                 })
             }
-            kind => {
+            kind @ (CommandOutputReference::Previous | CommandOutputReference::PreviousSuccess) => {
                 let success = matches!(kind, CommandOutputReference::PreviousSuccess);
                 let entry = frame
                     .previous_command_run(selected, success)

@@ -858,6 +858,8 @@ Generation zero is valid. Pick one reference from the following options.
 | `--against-id ID` | Specific retained capture on the same pane and connection |
 | `--against-id ID --against-pane P --against-connection-generation N` | Specific retained capture from a separate listing, including a different host |
 | `--against-comparison PATH --side before\|after` | Reference or current capture in an existing command comparison, even after its pane closes |
+| `--against-file PATH --expect-exit-code N` | Local UTF-8 reference and the expected numeric shell exit code |
+| `--against-file PATH --output-only` | Local UTF-8 reference, comparing the text alone |
 
 For automatic selection, two missing directory reports match each other.
 The full command must be present, including its original case and whitespace.
@@ -870,6 +872,7 @@ $latest = $history.result.commands[0]
 if (!$latest) { throw 'No retained commands' }
 & $ctl --pid 12345 compare-command-output --pane 42 --id $latest.id --connection-generation $history.result.connection_generation --previous-success --require-match
 & $ctl --pid 12345 compare-command-output --pane 42 --id $latest.id --connection-generation $history.result.connection_generation --against-comparison .\known-good.w11diff --side after --require-match --save-comparison .\today.w11diff
+& $ctl --pid 12345 compare-command-output --pane 42 --id $latest.id --connection-generation $history.result.connection_generation --against-file .\expected.txt --expect-exit-code 0 --ignore-line-endings --require-match
 ```
 
 The JSON reply identifies live captures by pane, generation and command ID,
@@ -888,6 +891,15 @@ They require `--output-only`, report a null `exit_codes_match` and produce
 a text-only archive if saved again. File comparisons cannot supply command
 references. For pipe requests, use an absolute path and `"output_only":true`
 when appropriate.
+
+A local text reference must be a regular UTF-8 file of up to 256 KiB
+without NUL bytes. Empty files are allowed. Supply exactly one of
+`--expect-exit-code N` or `--output-only`. The reply identifies the
+reference with `before.kind` set to `file`, its byte and line counts and
+the expected exit code, or null for text alone. It omits the input path.
+An unknown shell status never matches a numeric expectation. If you save
+the comparison, it keeps the original file text and any explicit exit
+expectation for offline checks.
 
 With `--require-match`, a completed comparison exits 0 for a match or 2 for a
 difference. Without the flag, both results exit 0. An unavailable capture,
@@ -916,6 +928,7 @@ absent. In the latter case `exit_codes_match` is null.
 {"verb":"compare-command-output","pane":42,"connection_generation":2,"id":11,"against":{"kind":"previous-success"}}
 {"verb":"compare-command-output","pane":42,"connection_generation":2,"id":11,"against":{"kind":"capture","pane":7,"connection_generation":3,"id":5}}
 {"verb":"compare-command-output","pane":42,"connection_generation":2,"id":11,"against":{"kind":"comparison","path":"C:\\checks\\known-good.w11diff","side":"after"}}
+{"verb":"compare-command-output","pane":42,"connection_generation":2,"id":11,"against":{"kind":"file","path":"C:\\checks\\expected.txt","expected_exit_code":0}}
 ```
 
 ### Wait for a completed command

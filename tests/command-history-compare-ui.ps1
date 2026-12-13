@@ -7,6 +7,7 @@ Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_EXPORT_SMOKE_DIR = $State
+$env:W11TERM_SFTP_PICKER_SMOKE_DIR = $State
 $profiles = Join-Path $State 'profiles.json'
 $ellipsis = [char]0x2026
 $dot = ' ' + [char]0xb7 + ' '
@@ -211,8 +212,33 @@ try {
     if ($expired.Current.IsEnabled) { throw 'An expired reference was still comparable' }
     Click 'Clear reference'
     $null = Wait-Until 'clear the expired reference' { !(Find-Element 'The reference capture is no longer retained.') }
+    $expected = Join-Path $State 'private expected output.txt'
+    $currentText = ([IO.File]::ReadAllText($cliPair) | ConvertFrom-Json).after.text
+    [IO.File]::WriteAllText($expected, $currentText)
+    $againstFile = $compare + @('--against-file',$expected,'--require-match')
+    $exact = Control ($againstFile + @('--expect-exit-code','0'))
+    if (!$exact.matches -or !$exact.exit_codes_compared -or $exact.before.kind -ne 'file') {
+        throw 'The local reference and expected status did not match'
+    }
+    $mismatch = & $Cli --pid $app.Id @againstFile --expect-exit-code 7 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or !$mismatch.ok -or !$mismatch.result.output_matches -or
+        $mismatch.result.exit_codes_match -or ($mismatch.result | ConvertTo-Json -Depth 5) -match 'private expected|new result') {
+        throw 'A local reference with a different expected status should fail the check'
+    }
+    Invoke-NativeMenuAction 'Compare earlier runs' "Local text file$ellipsis"
+    $dialog = Wait-OwnedDialog 'Choose a local file to compare'
+    $null = Wait-Until 'enter the local file path' { [FixtureDialog]::SetCommonDialogFilename($dialog, $expected) }
+    $null = Wait-Until 'read the local reference file' { [FixtureDialog]::ClickButton($dialog, 1) }
+    Wait-ForHistoryText 'local file compares text only' {
+        (Find-Element 'Compare command with text file') -and (Find-Element 'The captured text is identical.') -and
+            (Find-Element "Reference$($dot)Local text file$($dot)text only") -and !(Find-Element 'Use first saved capture')
+    }
+    Click 'Close comparison'
+    Wait-ForHistoryText 'return after local file' {
+        (Find-Element "Selected, check result$($dot)exit 0" $button) -and !(Find-Element 'Close comparison' $button)
+    }
     Invoke-NativeMenuAction 'Compare earlier runs' "Saved comparison$ellipsis"
-    $dialog = Wait-Until 'open a saved command pair' { Find-OwnedDialog 'Open saved file comparison' }
+    $dialog = Wait-OwnedDialog 'Open saved file comparison'
     $null = Wait-Until 'choose the command archive' { [FixtureDialog]::SetCommonDialogFilename($dialog, $guiPair) }
     $null = Wait-Until 'load the command archive' { [FixtureDialog]::ClickButton($dialog, 1) }
     Wait-ForHistoryText 'the second saved capture matches by default' {
@@ -237,6 +263,14 @@ try {
     Wait-ForHistoryText 'return to the same command without a new live pin' {
         (Find-Element "Selected, check result$($dot)exit 0" $button) -and
             !(Find-Element 'Close comparison' $button) -and !(Find-Element 'Clear reference' $button)
+    }
+    Invoke-NativeMenuAction 'Compare earlier runs' "Local text file$ellipsis"
+    $dialog = Wait-OwnedDialog 'Choose a local file to compare'
+    $null = Wait-Until 'cancel the local reference picker' { [FixtureDialog]::ClickButton($dialog, 2) }
+    Wait-ForHistoryText 'cancel keeps the same command ready for another comparison' {
+        $menu = Find-Element 'Compare earlier runs' $button
+        !(Find-OwnedDialog 'Choose a local file to compare') -and $menu -and $menu.Current.IsEnabled -and
+            (Find-Element "Selected, check result$($dot)exit 0" $button) -and !(Find-Element 'Close comparison' $button)
     }
 } finally {
     Close-FixtureApp $app

@@ -6,9 +6,9 @@ use w11term::sftp::PaneTextSide;
 pub(super) const VERB: &str = "compare-command-output";
 pub(super) const HELP: &str = concat!(
     "w11term-cli [--pid PID] compare-command-output --pane ID --connection-generation N --id ID ",
-    "(--previous | --previous-success | --against-id ID [--against-pane ID --against-connection-generation N] | --against-comparison PATH --side before|after) ",
+    "(--previous | --previous-success | --against-id ID [--against-pane ID --against-connection-generation N] | --against-comparison PATH --side before|after | --against-file PATH [--expect-exit-code N]) ",
     "[--ignore-line-endings] [--output-only] [--save-comparison PATH] [--require-match]\n",
-    "Compare retained or saved captures without printing their contents. With --require-match a difference exits 2. Use --output-only to ignore exit codes."
+    "Compare retained or saved captures without printing their contents. With --require-match a difference exits 2. Use --output-only to ignore exit codes. For a text file choose --output-only or --expect-exit-code N."
 );
 
 pub(super) fn parse(
@@ -21,7 +21,9 @@ pub(super) fn parse(
     let mut against_pane = None;
     let mut against_generation = None;
     let mut against_id = None;
-    let mut previous = None;
+    let mut reference = None;
+    let mut file = None;
+    let mut expected_exit_code = None;
     let mut archive = None;
     let mut side = None;
     let mut output_only = false;
@@ -47,6 +49,14 @@ pub(super) fn parse(
                 generation = Some(value()?.parse()?)
             }
             "--against-id" if against_id.is_none() => against_id = Some(positive()?),
+            "--against-file" if file.is_none() => file = Some(std::path::absolute(value()?)?),
+            "--expect-exit-code" if expected_exit_code.is_none() => {
+                expected_exit_code = Some(
+                    value()?
+                        .parse::<i32>()
+                        .context("--expect-exit-code requires an integer")?,
+                );
+            }
             "--against-comparison" if archive.is_none() => {
                 archive = Some(std::path::absolute(value()?)?);
             }
@@ -62,9 +72,11 @@ pub(super) fn parse(
             "--against-connection-generation" if against_generation.is_none() => {
                 against_generation = Some(value()?.parse()?)
             }
-            "--previous" if previous.is_none() => previous = Some(CommandOutputReference::Previous),
-            "--previous-success" if previous.is_none() => {
-                previous = Some(CommandOutputReference::PreviousSuccess)
+            "--previous" if reference.is_none() => {
+                reference = Some(CommandOutputReference::Previous)
+            }
+            "--previous-success" if reference.is_none() => {
+                reference = Some(CommandOutputReference::PreviousSuccess)
             }
             "--ignore-line-endings" if !ignore_line_endings => ignore_line_endings = true,
             "--save-comparison" if save_comparison.is_none() => {
@@ -84,37 +96,55 @@ pub(super) fn parse(
         archive.is_some() || side.is_none(),
         "--side requires --against-comparison"
     );
-    let against = match (
-        previous,
-        against_id,
-        against_pane,
-        against_generation,
-        archive,
-    ) {
-        (Some(which), None, None, None, None) => which,
-        (None, None, None, None, Some(path)) => CommandOutputReference::Comparison {
+    ensure!(
+        file.is_some() || expected_exit_code.is_none(),
+        "--expect-exit-code requires --against-file"
+    );
+    let choices = [
+        reference.is_some(),
+        archive.is_some(),
+        file.is_some(),
+        against_id.is_some(),
+    ];
+    ensure!(
+        choices.into_iter().filter(|selected| *selected).count() == 1,
+        "choose one of --previous, --previous-success, --against-id, --against-comparison or --against-file"
+    );
+    ensure!(
+        against_id.is_some() || (against_pane.is_none() && against_generation.is_none()),
+        "--against-pane and --against-connection-generation require --against-id"
+    );
+    let against = if let Some(path) = file {
+        ensure!(
+            output_only != expected_exit_code.is_some(),
+            "For a file reference choose either --output-only or --expect-exit-code"
+        );
+        CommandOutputReference::File {
+            path,
+            expected_exit_code,
+        }
+    } else if let Some(path) = archive {
+        CommandOutputReference::Comparison {
             path,
             side: side.context("--against-comparison requires --side before or after")?,
-        },
-        (None, Some(other), target, login, None) => {
-            let (target, login) = match (target, login) {
-                (None, None) => (pane, connection_generation),
-                (Some(target), Some(login)) => (target, login),
-                _ => bail!("provide both --against-pane and --against-connection-generation"),
-            };
-            ensure!(
-                target != pane || other != id,
-                "choose two different captures"
-            );
-            CommandOutputReference::Capture {
-                pane: target,
-                connection_generation: login,
-                id: other,
-            }
         }
-        _ => bail!(
-            "choose one of --previous, --previous-success, --against-id or --against-comparison"
-        ),
+    } else if let Some(other) = against_id {
+        let (target, login) = match (against_pane, against_generation) {
+            (None, None) => (pane, connection_generation),
+            (Some(target), Some(login)) => (target, login),
+            _ => bail!("provide both --against-pane and --against-connection-generation"),
+        };
+        ensure!(
+            target != pane || other != id,
+            "choose two different captures"
+        );
+        CommandOutputReference::Capture {
+            pane: target,
+            connection_generation: login,
+            id: other,
+        }
+    } else {
+        reference.context("Choose a reference")?
     };
     let mut invocation = Invocation::new(
         pid,
@@ -142,6 +172,32 @@ mod tests {
                 .split_whitespace()
                 .map(String::from),
         )
+    }
+
+    #[test]
+    fn file_requires_one_explicit_exit_policy() {
+        let invocation =
+            call("--expect-exit-code -1 --against-file expected.txt --require-match").unwrap();
+        assert_eq!(invocation.success_check, Some(SuccessCheck::TextMatch));
+        let value = serde_json::to_value(invocation.request).unwrap();
+        assert_eq!(value["against"]["kind"], "file");
+        assert_eq!(value["against"]["expected_exit_code"], -1);
+        assert!(std::path::Path::new(value["against"]["path"].as_str().unwrap()).is_absolute());
+        assert!(call("--against-file expected.txt --output-only").is_ok());
+        for args in [
+            "--against-file x",
+            "--against-file x --expect-exit-code 0 --output-only",
+            "--against-file x --expect-exit-code bad",
+            "--against-file x --expect-exit-code 1 --expect-exit-code 2",
+            "--against-file x --output-only --against-file y",
+            "--against-file x --output-only --previous",
+            "--against-file x --output-only --against-pane 2",
+            "--against-file x --output-only --side after",
+            "--against-file x --output-only --against-comparison y --side before",
+            "--previous --expect-exit-code 0",
+        ] {
+            assert!(call(args).is_err(), "{args}");
+        }
     }
 
     #[test]

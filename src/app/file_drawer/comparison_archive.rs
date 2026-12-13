@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::command_history::OutputCapture;
+use crate::app::command_history::{OutputCapture, ReferenceFile};
 use crate::app::pane_text::Refresh;
 use comparison_view::Differences;
 use w11term::sftp::{ComparisonArchive, PaneTextSide as Side};
@@ -304,6 +304,7 @@ enum SourceKind {
     // Only an explicit Diagnostics open participates in Diagnostics history.
     Archive(Option<PathBuf>),
     Command,
+    CommandFile,
     HostGroup,
     Pane(Option<Refresh>),
 }
@@ -333,6 +334,7 @@ impl Panel {
             }
             SourceKind::Archive(_) => "Saved file comparison",
             SourceKind::Command => "Compare with saved command",
+            SourceKind::CommandFile => "Compare command with text file",
             SourceKind::HostGroup => "SSH file comparison",
             SourceKind::Pane(_) => "Pane text comparison",
         }
@@ -477,20 +479,39 @@ impl TerminalApp {
         &mut self,
         selected: OutputCapture,
         command: Arc<CompletedCommand>,
+        source: ReferenceFile,
         context: &ComponentContext<Self>,
     ) {
         let owner = crate::input::window().map(|window| window.0 as usize);
+        let (kind, purpose) = match source {
+            ReferenceFile::Comparison => (
+                SourceKind::Command,
+                file_picker::Purpose::FileComparisonArchive { save: false },
+            ),
+            ReferenceFile::Text => (
+                SourceKind::CommandFile,
+                file_picker::Purpose::CompareLocalFile,
+            ),
+        };
         self.start_file_comparison(
-            SourceKind::Command,
+            kind,
             move || {
                 let owner = owner.context("The window is unavailable")?;
-                let Some(file) = file_picker::pick(
-                    owner,
-                    file_picker::Purpose::FileComparisonArchive { save: false },
-                )?
-                else {
+                let Some(file) = file_picker::pick(owner, purpose)? else {
                     return Ok(None);
                 };
+                if source == ReferenceFile::Text {
+                    let text = w11term::sftp::local_preview_text(
+                        &file.path,
+                        &w11term::sftp::TransferCancel::default(),
+                    )?;
+                    let archive = ComparisonArchive::command_with_file(
+                        text,
+                        None,
+                        (selected.pane, selected.link.generation, &command),
+                    )?;
+                    return Ok(Some(Review::new(archive)));
+                }
                 let saved = SavedRun {
                     pair: Arc::new(ComparisonArchive::open(&file.path)?),
                     side: Side::After,

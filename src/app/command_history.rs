@@ -18,6 +18,12 @@ pub struct OutputCapture {
     pub(super) link: CommandLink,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum ReferenceFile {
+    Comparison,
+    Text,
+}
+
 pub(super) struct HistoryPage {
     pane: u64,
     selected: Option<(u64, u64)>, // Connection generation and command id.
@@ -49,6 +55,7 @@ enum MenuKind {
     Earlier {
         previous: Option<u64>,
         successful: Option<u64>,
+        available: bool,
     },
 }
 
@@ -101,9 +108,10 @@ impl Component for CommandMenuButton {
         if let MenuKind::Earlier {
             previous,
             successful,
+            available,
         } = kind
         {
-            return compare::earlier_menu(pane, link, previous, successful, sender);
+            return compare::earlier_menu(pane, link, previous, successful, available, sender);
         }
         if kind == MenuKind::Shell {
             return title_tools::button(SHELL_MENU)
@@ -1596,6 +1604,9 @@ impl TerminalApp {
                         kind: MenuKind::Earlier {
                             previous,
                             successful,
+                            // WinUI can remove the dialog's controls before
+                            // Closed restores the window's ability to open a picker.
+                            available: self.can_open_window_dialog(),
                         },
                         pane,
                         link,

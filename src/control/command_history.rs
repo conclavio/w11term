@@ -488,6 +488,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_expected_output_requires_an_exit_policy_and_never_discloses_input() {
+        let (registry, _session) = pane("\x1b]133;C\x07private output\x1b]133;D;7\x07");
+        let history = execute(&registry, json!({"verb":"list-commands","pane":23}))
+            .await
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("private reference.txt");
+        std::fs::write(&path, "private output\r\n").unwrap();
+        let mut request = json!({"verb":"compare-command-output","pane":23,"id":1,
+            "connection_generation":history["connection_generation"],
+            "against":{"kind":"file","path":path}});
+        assert!(execute(&registry, request.clone()).await.is_err());
+        request["output_only"] = json!(true);
+        let exact = execute(&registry, request.clone()).await.unwrap();
+        assert_eq!(exact["first_difference"]["reason"], "line-ending");
+        assert_eq!(exact["matches"], false);
+        assert!(exact["exit_codes_match"].is_null());
+        request["ignore_line_endings"] = json!(true);
+        let text = execute(&registry, request.clone()).await.unwrap();
+        assert_eq!(text["matches"], true);
+        assert_eq!(text["exit_codes_compared"], false);
+        assert!(!text.to_string().contains("private"));
+        request["against"]["expected_exit_code"] = json!(7);
+        assert!(execute(&registry, request.clone()).await.is_err());
+        request["output_only"] = json!(false);
+        assert_eq!(
+            execute(&registry, request.clone()).await.unwrap()["matches"],
+            true
+        );
+        request["against"]["expected_exit_code"] = json!(0);
+        let output = temp.path().join("check.w11diff");
+        request["save_comparison"] = json!(output);
+        let result = execute(&registry, request.clone()).await.unwrap();
+        assert_eq!(result["before"]["kind"], "file");
+        assert_eq!(result["output_matches"], true);
+        assert_eq!(result["exit_codes_match"], false);
+        assert_eq!(result["matches"], false);
+        assert!(!result.to_string().contains("private"));
+        let saved = crate::sftp::ComparisonArchive::open(&output).unwrap();
+        assert_eq!(saved.command_exit_codes(), Some([Some(0), Some(7)]));
+        assert_eq!(saved.before().1, "private output\r\n");
+        assert!(!saved.before().0.contains("private"));
+        request.as_object_mut().unwrap().remove("save_comparison");
+        for bytes in [vec![0], vec![255], vec![b'a'; 256 * 1024 + 1]] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(execute(&registry, request.clone()).await.is_err());
+        }
+        request["against"]["path"] = json!("relative.txt");
+        assert!(execute(&registry, request).await.is_err());
+    }
+
+    #[tokio::test]
     async fn output_search_pages_logical_lines_and_does_not_move_the_pane() {
         let (registry, _session) = pane(concat!(
             "\x1b]133;C\x07WARN.x WARN.X\n\n  warn.X older\x1b]133;D;7\x07\n",

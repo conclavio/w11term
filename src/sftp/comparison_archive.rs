@@ -217,6 +217,25 @@ impl ComparisonArchive {
         Ok(archive)
     }
 
+    /// A text file has no shell status. Only record a pair of statuses if
+    /// the caller supplied an explicit expectation for the reference.
+    pub fn command_with_file(
+        text: String,
+        expected_exit_code: Option<i32>,
+        after: (u64, u64, &wezterm_term::CompletedCommand),
+    ) -> Result<Self> {
+        let status = expected_exit_code.map_or_else(
+            || "text only".to_owned(),
+            |code| format!("expected exit {code}"),
+        );
+        let mut archive = Self::pane_text(
+            (format!("Reference · Local text file · {status}"), text),
+            Self::command_snapshot("Current", after)?,
+        )?;
+        archive.command_exit_codes = expected_exit_code.map(|code| [Some(code), after.2.exit_code]);
+        Ok(archive)
+    }
+
     pub fn command_exit_codes(&self) -> Option<[Option<i32>; 2]> {
         self.command_exit_codes
     }

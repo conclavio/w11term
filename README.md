@@ -2350,6 +2350,8 @@ To check a new command against a saved result, use `compare-command-output` with
 
 In **Command history**, select a command and choose **Compare earlier runs → Saved comparison…**. The viewer compares your selection to the second capture in the file. Choose **Use first capture** to switch to the original reference. Both sides stay available if the file changes while you review it. The viewer calls out changed exit codes even when the text matches. Close it to return to the same command.
 
+Choose **Compare earlier runs → Local text file…** to check a command against an expected UTF-8 file of up to 256 KiB. The viewer compares text alone. In scripts, use `--against-file expected.txt --expect-exit-code 0 --require-match` to require a successful command as well, or `--against-file expected.txt --output-only` to ignore the exit code.
+
 Choose **Show output in pane** to return to the source pane and scroll to where the selected command’s output began. The location follows the text when the pane is resized. If its start has left scrollback, history stays open and you can still copy or save the captured output.
 
 When the shell reports a working directory, history shows the path captured at the command’s start. **Open command directory** opens an SSH path in the original pane’s file drawer while its connection is available, or opens a supported local path in File Explorer. A later directory change leaves the saved path intact.
