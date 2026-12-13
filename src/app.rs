@@ -9396,6 +9396,7 @@ impl Component for TerminalApp {
                     keyboard_settings::keyboard_view(
                         page,
                         &self.appearance.read().unwrap().shortcuts,
+                        self.keyboard.summon_chord(),
                         self.settings_search_help,
                         context,
                     )

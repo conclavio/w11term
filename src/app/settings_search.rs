@@ -144,7 +144,12 @@ impl TerminalApp {
         let mut results = Vec::new();
 
         let mut tools = Section::new("Tools", &query);
-        if query.keyboard_section() || keyboard_settings::matches_any(&query, &appearance.shortcuts)
+        if query.keyboard_section()
+            || keyboard_settings::matches_any(
+                &query,
+                &appearance.shortcuts,
+                self.keyboard.summon_chord(),
+            )
         {
             tools.rows.push(KeyedView::new(
                 "Keyboard",

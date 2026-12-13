@@ -1206,6 +1206,7 @@ unsafe extern "system" fn window_proc(
     if !matches!(
         message,
         WM_ACTIVATE
+            | WM_HOTKEY
             | WM_SETTINGCHANGE
             | WM_SIZE
             | WM_WINDOWPOSCHANGED
@@ -1222,6 +1223,9 @@ unsafe extern "system" fn window_proc(
         return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
     };
     let _guard = scope.enter();
+    if message == WM_HOTKEY && scope.handle_summon(hwnd, wparam, lparam) {
+        return LRESULT(0);
+    }
     if message == WM_ACTIVATE {
         window::activated((wparam.0 & 0xffff) != WA_INACTIVE as usize);
     }

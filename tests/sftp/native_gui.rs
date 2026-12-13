@@ -194,6 +194,18 @@ fn native_reference_examples_save_offline_and_require_explicit_shell_submit() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "sets, fires and clears a window shortcut with a live SSH session"]
+async fn native_summon_window_shortcut_keeps_the_live_shell() {
+    let (Source::Ssh(ssh), _remote, opens, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("summon-window-ui.ps1", &ssh, state.path());
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "saves Windows profile shortcuts without connecting and starts the selected SSH and local profiles"]
 async fn native_profile_shortcuts_open_only_the_selected_shell() {
     let (Source::Ssh(ssh), _remote, opens, server) = fixture_connections(false, 1).await else {
