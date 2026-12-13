@@ -88,8 +88,9 @@ try {
     Invoke-Button (Find-Element 'Cancel' $button)
     $null = Wait-Until 'review closed independently' { !(Find-Element 'Quick connect review' $tab) }
     Run-Palette $quick
+    $null = Wait-PickerEditor 'SSH destination' 'original draft after closing the separate review'
     Wait-Destination 'unchanged@draft'
-    Invoke-Button (Get-NativeMenuAction 'Recent addresses' $finder -VisibleItem)
+    Invoke-NativeFlyoutAction 'Recent addresses' $finder 'Clear recent addresses' -VisibleItem
     $null = Wait-PickerEditor $search 'Quick Connect history menu'
     Press-Key 27
     $null = Wait-PickerEditor 'SSH destination' 'returning to original draft'

@@ -425,7 +425,7 @@ try {
     if (Find-Element 'Accept and save' $button) { throw 'The CLI launch did not reuse the verified host key' }
     Run-Palette $label
     if ((Address).Current.Value) { throw 'A new Quick Connect draft unexpectedly selected a destination' }
-    Invoke-Button (Get-NativeMenuAction 'Recent addresses' "ssh://$endpoint" -VisibleItem)
+    Invoke-NativeFlyoutAction 'Recent addresses' "ssh://$endpoint" 'Clear recent addresses' -VisibleItem
     Wait-RecentAddressMenuClosed
     $null = Wait-Until 'choosing history fills the native edit field' {
         $field = Find-Element 'SSH destination' $edit
@@ -465,7 +465,7 @@ try {
     if ((Address).Current.Value -cne "ssh://$endpoint" -or @((Sessions)).Count -ne 1) {
         throw 'Forgetting another recent address changed the draft or opened a new SSH connection'
     }
-    Invoke-Button (Get-NativeMenuAction 'Recent addresses' 'Clear recent addresses' -VisibleItem)
+    Invoke-NativeFlyoutAction 'Recent addresses' 'Clear recent addresses' 'Forget address' -VisibleItem
     $null = Wait-Until 'recent addresses are removed without editing the draft' {
         $saved = Read-AtomicFixtureJson $recentHistory
         $saved -and $saved.version -eq 1 -and $saved.addresses -is [array] -and

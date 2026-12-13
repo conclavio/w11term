@@ -328,15 +328,18 @@ function Invoke-Button($Element) {
     $Element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 function Invoke-TabMenuAction([string]$Name, [string]$Submenu) {
+    Invoke-NativeFlyoutAction 'Tab menu' $Name 'Settings' -Submenu $Submenu -VisibleItem:([bool]$Submenu)
+}
+function Invoke-NativeFlyoutAction([string]$TriggerName, [string]$Name, [string]$Anchor, [string]$Submenu, [switch]$VisibleItem) {
     $button = [System.Windows.Automation.ControlType]::Button
     $menu = [System.Windows.Automation.ControlType]::MenuItem
     $lastInvoke = [Diagnostics.Stopwatch]::new()
-    $path = if ($Submenu) { "Tab menu > $Submenu" } else { 'Tab menu' }
+    $path = if ($Submenu) { "$TriggerName > $Submenu" } else { $TriggerName }
     $probe = {
         try {
             # WinUI may scroll the root menu at high DPI. A direct item can
             # still be invoked through UIA outside the visible scroll area.
-            $item = Find-Element $Name $menu -Visible:([bool]$Submenu)
+            $item = Find-Element $Name $menu -Visible:$VisibleItem
             if ($item) {
                 if ($item.Current.IsEnabled) { return $item }
                 return
@@ -345,10 +348,10 @@ function Invoke-TabMenuAction([string]$Name, [string]$Submenu) {
             if ($category) {
                 $expand = $category.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
                 if ($expand.Current.ExpandCollapseState -eq 'Collapsed') { $expand.Expand() }
-            } elseif (!(Find-Element 'Settings' $menu -Visible) -and
+            } elseif (!(Find-Element $Anchor $menu -Visible) -and
                 (!$lastInvoke.IsRunning -or $lastInvoke.ElapsedMilliseconds -ge 500)) {
                 # WinUI can report the old menu hidden before its close animation releases the trigger.
-                $trigger = Find-Element 'Tab menu' $button -Visible
+                $trigger = Find-Element $TriggerName $button -Visible
                 if ($trigger -and $trigger.Current.IsEnabled) {
                     $lastInvoke.Restart()
                     Invoke-Button $trigger
@@ -361,7 +364,7 @@ function Invoke-TabMenuAction([string]$Name, [string]$Submenu) {
     try {
         $action = Wait-Until "'$Name' in $path" $probe
     } catch {
-        $trigger = Find-Element 'Tab menu' $button
+        $trigger = Find-Element $TriggerName $button
         $item = Find-Element $Name $menu
         throw "$_ Trigger enabled=$($trigger.Current.IsEnabled) Offscreen=$($trigger.Current.IsOffscreen) Item=$($item.Current.Name) Enabled=$($item.Current.IsEnabled) Offscreen=$($item.Current.IsOffscreen)"
     }
@@ -370,7 +373,7 @@ function Invoke-TabMenuAction([string]$Name, [string]$Submenu) {
     Invoke-Button $action
     $null = Wait-Until "the $path flyout closes after '$Name'" {
         !(Find-Element $Name $menu -Visible) -and (!$Submenu -or !(Find-Element $Submenu $menu -Visible)) -and
-            !(Find-Element 'Settings' $menu -Visible)
+            !(Find-Element $Anchor $menu -Visible)
     }
 }
 function Get-NativeMenuAction([string]$TriggerName, [string]$Name, [string]$Submenu, [switch]$AllowDisabled, [scriptblock]$Reveal, [switch]$VisibleItem) {
