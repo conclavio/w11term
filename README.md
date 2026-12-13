@@ -176,7 +176,9 @@ To widen a search you already have open, choose the panes icon beside the arrows
 
 With the Find bar closed, select a phrase and open **Find in all panes** to search for it literally. This works with mouse selections and keyboard copy mode and reads the text directly from the terminal. Soft wraps are fine. A selection with a hard line break, an oversized selection or no selection leaves the field empty. The wider search ignores options from a closed Find bar.
 
-Use the scope selector or press **F7** to cycle through **All windows**, **This window**, **This tab**, **This SSH login** and **This profile**. The search runs again with the same text and options. **This tab** includes every split, even when one pane is zoomed. A new search opens with **All windows** selected.
+Use the scope selector or press **F7** to cycle through **All windows**, **This window**, **This tab**, **This SSH login**, **This profile** and **This folder** when available. The search runs again with the same text and options. **This tab** includes every split, even when one pane is zoomed. A new search opens with **All windows** selected.
+
+**This folder** appears when the active shell reports a valid directory. It uses the same matching rules as `cwd:here` and searches the entire retained history of each matching pane, including output from before it entered that directory. If either shell changes folders, press **F5** to search again. Losing the active folder report leaves the scope selected and the search paused until you refresh or choose another scope.
 
 **This SSH login** searches the retained text of shells sharing your connection across tabs and windows. Separate logins to the same address stay out of the results. If a shell disconnects, its old match won’t switch you to a replacement session. Use **Refresh** to search the current set of shells.
 

@@ -555,6 +555,28 @@ function Test-ProfileInNewWindow {
     $null = Wait-Until 'close the destination search' { !(Find-Here $remoteWindow 'Find in scrollback') }
     Use-Window $origin
     $window = $origin
+    Report-TabFolder $ssh.id 'file:///srv/Build%20Logs' 'origin-folder/'
+    Report-TabFolder $remote.id 'file://127.0.0.1/srv/Build%20Logs/' 'peer-folder/'
+    Open-CrossWindowPaneSearch $origin "cwd:here Window $($remote.window_id)" "Window $($remote.window_id)"
+    Press-Key 27
+    $null = Wait-Until 'dismiss the cross-window folder picker' { !(Find-Here $origin 'Find pane') }
+    Press-Key 0x73
+    $field = Wait-PickerEditor 'Find in all panes' 'search the same folder across windows'
+    $field.GetCurrentPattern($value).SetValue('fresh-window/')
+    $null = Wait-Until 'the text is in both sibling windows before filtering' { @(Get-PickerRows).Count -eq 2 }
+    Select-NativeComboItem 'Pane search scope' 'This folder' -Close
+    $null = Wait-Until 'only SSH has the same folder as the original window' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like "Pane $($remote.id) *fresh-window/*"
+    }
+    Press-Key 13
+    Expect-Focus $remoteWindow $remote.id 'open the same-folder match in its original window'
+    $window = $remoteWindow
+    $null = Wait-PickerEditor 'Find in scrollback' 'destination search after a folder match'
+    Press-Key 27
+    $null = Wait-Until 'close the folder match' { !(Find-Here $remoteWindow 'Find in scrollback') }
+    Use-Window $origin
+    $window = $origin
     $original = (Control @('list')).sessions | Where-Object id -eq $ssh.id
     if ($original.tab_id -ne $ssh.tab_id -or $original.window_id -ne $ssh.window_id -or
         $original.connection_generation -ne $ssh.connection_generation -or

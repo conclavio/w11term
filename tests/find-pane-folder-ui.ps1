@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
 . (Join-Path $PSScriptRoot 'support/mixed-tab-layout.ps1')
 $keymap.shortcuts.find_tab = 'F13'
 $keymap.shortcuts.move_pane_to_existing_tab = 'F14'
+$keymap.shortcuts.find_all_panes = 'F16'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'picker-address.txt'
 $catalog = [IO.File]::ReadAllText($profiles) | ConvertFrom-Json
@@ -134,6 +135,49 @@ try {
     $null = Wait-Until 'the invalidated report drops out of the restored tab query' {
         $field.GetCurrentPattern($value).Current.Value -ceq 'cwd:here Tab 3' -and
             (Find-Element 'No matching tabs in the current folder')
+    }
+    Press-Key 27
+    Wait-Focus $ssh
+    $null = Control @('send-text','--pane',"$peer",'--no-paste','report-current-again')
+    Wait-Text $peer 'current-confirmed'
+    $command = "'current-' + 'confirmed'" + [char]13
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($command))
+    $null = Control @('send-text','--pane',"$local",'--no-paste','--base64',$encoded)
+    Wait-Text $local 'current-confirmed'
+    Press-Key 0x7f
+    $field = Wait-PickerEditor 'Find in all panes' 'search retained text by folder'
+    $field.GetCurrentPattern($value).SetValue('current-confirmed')
+    $null = Wait-Until 'all three panes have the same text' { @(Get-PickerRows).Count -eq 3 }
+    Select-NativeComboItem 'Pane search scope' 'This folder' -Close
+    $null = Wait-Until 'only the two SSH logins are in this folder' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 2 -and $rows[0] -like "Pane $ssh *" -and $rows[1] -like "Pane $peer *"
+    }
+    Press-Key 0x28
+    $null = Control @('send-text','--pane',"$peer",'--no-paste','nested-host')
+    Wait-Text $peer 'nested-host-seen'
+    Press-Key 13
+    $null = Wait-Until 'a stale folder result cannot switch to a nested host' {
+        Find-Element 'The match changed or the pane is unavailable. Refresh to search again.'
+    }
+    Wait-Focus $ssh
+    Report 'report-foreign' 'foreign-reported'
+    $null = Wait-Until 'the active pane loses its own directory report' {
+        (Find-Element 'Build' $tabItem).Current.HelpText -ceq $base
+    }
+    Press-Key 0x74
+    $null = Wait-Until 'F5 cannot broaden a search with a missing folder to every pane' {
+        (Find-Element 'No current folder reported. Refresh or choose another scope.') -and
+            @(Get-PickerRows).Count -eq 0
+    }
+    Report 'report-current' 'current-reported'
+    $null = Wait-Until 'the active pane reports the original folder again' {
+        (Find-Element 'Build' $tabItem).Current.HelpText -like "*/srv/Pilot's Work"
+    }
+    Press-Key 0x74
+    $null = Wait-Until 'F5 searches only the remaining shell in the same folder' {
+        $rows = @(Get-PickerRows)
+        $rows.Count -eq 1 -and $rows[0] -like "Pane $ssh *current-confirmed*"
     }
     Press-Key 27
     Wait-Focus $ssh

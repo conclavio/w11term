@@ -89,7 +89,10 @@ async fn native_find_window_preserves_the_current_tab_and_drops_closed_windows()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens fresh SSH and PowerShell profiles in new native windows on the same pipe"]
 async fn native_open_profiles_in_new_windows_preserves_the_original_sessions() {
-    run("ProfileWindow", b"fresh-window/source-window/").await;
+    run(
+        "ProfileWindow",
+        b"fresh-window/\x1b]7;file:///srv/Build%20Logs\x07origin-folder/\r\n\x1b]7;file://127.0.0.1/srv/Build%20Logs/\x07peer-folder/\r\nsource-window/",
+    ).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

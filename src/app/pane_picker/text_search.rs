@@ -21,24 +21,30 @@ pub enum Scope {
     Tab,
     Login,
     Profile,
+    Folder,
 }
 
-const SCOPES: [(Scope, &str); 5] = [
+const SCOPES: [(Scope, &str); 6] = [
     (Scope::All, "All windows"),
     (Scope::Window, "This window"),
     (Scope::Tab, "This tab"),
     (Scope::Login, "This SSH login"),
     (Scope::Profile, "This profile"),
+    (Scope::Folder, "This folder"),
 ];
 
 impl Scope {
     fn options(self, app: &TerminalApp) -> Vec<(Scope, &'static str)> {
         let tab = app.tabs.active();
         let ssh = matches!(tab.map(|t| &t.page), Some(Page::Terminal(t)) if matches!(t.source, Source::Ssh(_)));
-        self.available(ssh, tab.and_then(AppTab::profile_name).is_some())
+        self.available(
+            ssh,
+            tab.and_then(AppTab::profile_name).is_some(),
+            tab.is_some_and(here::FolderPanes::available),
+        )
     }
 
-    fn available(self, ssh: bool, named: bool) -> Vec<(Scope, &'static str)> {
+    fn available(self, ssh: bool, named: bool, folder: bool) -> Vec<(Scope, &'static str)> {
         // Keep an unavailable scope selected until the user changes it.
         // Removing a profile must never silently widen a search.
         SCOPES
@@ -46,6 +52,7 @@ impl Scope {
             .filter(|&(scope, _)| match scope {
                 Self::Login => ssh || self == scope,
                 Self::Profile => named || self == scope,
+                Self::Folder => folder || self == scope,
                 _ => true,
             })
             .collect()
@@ -75,6 +82,7 @@ enum SearchRange {
     All,
     Window,
     Tab(TabId),
+    Folder(Arc<here::FolderPanes>),
     Profile {
         name: String,
         endpoint: Option<String>,
@@ -100,18 +108,21 @@ impl SearchRange {
             Self::Profile { name, endpoint } => {
                 profile == Some((name.as_str(), endpoint.as_deref()))
             }
-            Self::Login { .. } => self.login_includes(pane),
+            Self::Login { .. } | Self::Folder(_) => self.still_in_scope(pane),
         }
     }
 
-    fn login_includes(&self, pane: u64) -> bool {
-        let Self::Login { origin, members } = self else {
-            return true;
-        };
-        let login = members.borrow();
-        members.has_changed().is_ok()
-            && login.pane_ids.contains(origin)
-            && login.pane_ids.contains(&pane)
+    fn still_in_scope(&self, pane: u64) -> bool {
+        match self {
+            Self::Login { origin, members } => {
+                let login = members.borrow();
+                members.has_changed().is_ok()
+                    && login.pane_ids.contains(origin)
+                    && login.pane_ids.contains(&pane)
+            }
+            Self::Folder(panes) => panes.includes(pane),
+            _ => true,
+        }
     }
 }
 
@@ -267,8 +278,8 @@ async fn scan(targets: Vec<Target>, query: PaneSearchQuery, range: SearchRange) 
             let Some(target) = remaining.next() else {
                 break;
             };
-            // A queued pane can disconnect while earlier panes are scanning.
-            if !range.login_includes(target.pane) {
+            // A queued pane can disconnect or change folders during earlier scans.
+            if !range.still_in_scope(target.pane) {
                 report.closed += 1;
                 continue;
             }
@@ -748,7 +759,7 @@ impl TerminalApp {
             return;
         };
         let local = row.window == self.registry.window_id();
-        if !range.login_includes(pane)
+        if !range.still_in_scope(pane)
             || (local && self.scoped_text_target(pane, range, true).is_none())
         {
             self.stale_text_result(pane);
@@ -982,6 +993,16 @@ impl TerminalApp {
                 let range = match picker.text.scope {
                     Scope::All => SearchRange::All,
                     Scope::Window => SearchRange::Window,
+                    Scope::Folder => {
+                        let Some(panes) = here::FolderPanes::capture(self) else {
+                            self.picker.as_mut().unwrap().text.status =
+                                "No current folder reported. Refresh or choose another scope."
+                                    .into();
+                            self.announce_text_selection();
+                            return;
+                        };
+                        SearchRange::Folder(Arc::new(panes))
+                    }
                     Scope::Tab => {
                         let Some(group) = self.tabs.active_group_id() else {
                             picker.text.status = "No active tab to search.".into();
@@ -1075,7 +1096,7 @@ impl TerminalApp {
                 picker.text.stop.take();
                 if let Some(range) = &picker.text.range {
                     let count = report.rows.len();
-                    report.rows.retain(|row| range.login_includes(row.pane));
+                    report.rows.retain(|row| range.still_in_scope(row.pane));
                     report.closed += count - report.rows.len();
                 }
                 picker.selected = picker.text.set_report(report);
@@ -1101,7 +1122,7 @@ impl TerminalApp {
                         .text
                         .range
                         .as_ref()
-                        .is_some_and(|r| r.login_includes(pane))
+                        .is_some_and(|r| r.still_in_scope(pane))
                     && let Some(row) = picker.text.rows.iter_mut().find(|row| row.pane == pane)
                 {
                     (row.excerpt, row.anchor) = *hit;
@@ -1477,12 +1498,16 @@ mod tests {
 
     #[test]
     fn search_scope_order_tracks_the_active_source_and_keeps_the_selected_scope() {
-        assert_eq!(Scope::All.available(false, false), SCOPES[..3]);
-        assert_eq!(Scope::All.available(true, false), SCOPES[..4]);
-        assert_eq!(Scope::All.available(true, true), SCOPES);
-        let local = Scope::All.available(false, true);
+        assert_eq!(Scope::All.available(false, false, false), SCOPES[..3]);
+        assert_eq!(Scope::All.available(true, false, false), SCOPES[..4]);
+        assert_eq!(Scope::All.available(true, true, false), SCOPES[..5]);
+        assert_eq!(Scope::All.available(true, true, true), SCOPES);
+        let local = Scope::All.available(false, true, false);
         assert_eq!(Scope::Profile.index(&local), 3);
-        assert_eq!(Scope::Profile.available(false, false), local);
+        assert_eq!(Scope::Profile.available(false, false, false), local);
+        let reported = Scope::All.available(false, false, true);
+        assert_eq!(Scope::Folder.index(&reported), 3);
+        assert_eq!(Scope::Folder.available(false, false, false), reported);
     }
 
     #[test]

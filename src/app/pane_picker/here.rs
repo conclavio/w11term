@@ -51,10 +51,7 @@ impl Here {
                 filter.login = Some(link.transport_changes().borrow().clone());
             }
             if self.folder {
-                let source = DirectorySource::from_source(&live.source)?;
-                let frame = live.session.frames.load();
-                let path = source.decode(current_report(&frame, &live.session.events)?)?;
-                filter.folder = Some(Folder { source, path });
+                filter.folder = Some(Folder::from_live(live)?);
             }
         }
         Some(filter)
@@ -73,6 +70,13 @@ struct Folder {
 }
 
 impl Folder {
+    fn from_live(live: &LiveTab) -> Option<Self> {
+        let source = DirectorySource::from_source(&live.source)?;
+        let frame = live.session.frames.load();
+        let path = source.decode(current_report(&frame, &live.session.events)?)?;
+        Some(Self { source, path })
+    }
+
     fn matches(&self, source: &DirectorySource, report: &str) -> bool {
         let same_source = match (&self.source, source) {
             (DirectorySource::Wsl(a), DirectorySource::Wsl(b)) => a.eq_ignore_ascii_case(b),
@@ -129,6 +133,76 @@ impl PaneFilter {
     }
 }
 
+struct FolderWatch {
+    frames: FrameStore,
+    events: Events,
+    generation: u64,
+    report: Option<Arc<str>>,
+}
+
+impl FolderWatch {
+    fn capture(pane: &SearchPane) -> Self {
+        let frame = pane.source.frames.load();
+        Self {
+            frames: pane.source.frames.clone(),
+            events: pane.events.clone(),
+            generation: frame.connection_generation,
+            report: current_report(&frame, &pane.events).cloned(),
+        }
+    }
+
+    fn unchanged(&self) -> bool {
+        let frame = self.frames.load();
+        self.generation == frame.connection_generation
+            && current_report(&frame, &self.events) == self.report.as_ref()
+    }
+}
+
+/// Text search scans a snapshot of the eligible panes. Recheck both ends
+/// before reading history, accepting scan results or revealing a match.
+pub(super) struct FolderPanes {
+    origin: u64,
+    panes: BTreeMap<u64, FolderWatch>,
+}
+
+impl FolderPanes {
+    pub(super) fn available(tab: &AppTab) -> bool {
+        matches!(&tab.page, Page::Terminal(live) if Folder::from_live(live).is_some())
+    }
+
+    pub(super) fn capture(app: &TerminalApp) -> Option<Self> {
+        let Page::Terminal(live) = &app.tabs.active()?.page else {
+            return None;
+        };
+        let folder = Folder::from_live(live)?;
+        let origin = live.session.pane_id;
+        let local = app.pane_search_entries();
+        let siblings = app.sibling_pane_search_entries();
+        let panes = local
+            .iter()
+            .chain(siblings.iter().flat_map(|w| w.entries.iter()))
+            .filter_map(|pane| {
+                let source = pane.directory_source.as_ref()?;
+                let watch = FolderWatch::capture(pane);
+                folder
+                    .matches(source, watch.report.as_deref()?)
+                    .then_some((pane.pane(), watch))
+            })
+            .collect();
+        let scope = Self { origin, panes };
+        scope.includes(origin).then_some(scope)
+    }
+
+    pub(super) fn includes(&self, pane: u64) -> bool {
+        self.panes.get(&pane).is_some_and(FolderWatch::unchanged)
+            && (pane == self.origin
+                || self
+                    .panes
+                    .get(&self.origin)
+                    .is_some_and(FolderWatch::unchanged))
+    }
+}
+
 impl TerminalApp {
     pub(super) fn watch_picker_scope(
         &self,
@@ -163,10 +237,7 @@ impl TerminalApp {
                 .chain(siblings.iter().flat_map(|w| w.entries.iter()))
             {
                 if pane.directory_source.is_some() {
-                    let frames = pane.source.frames.clone();
-                    let frame = frames.load();
-                    let report = current_report(&frame, &pane.events).cloned();
-                    folders.push((frames, pane.events.clone(), report));
+                    folders.push(FolderWatch::capture(pane));
                 }
             }
         }
@@ -179,9 +250,7 @@ impl TerminalApp {
                 || members
                     .as_ref()
                     .is_some_and(|watch| matches!(watch.has_changed(), Ok(true)))
-                || folders.iter().any(|(frames, events, report)| {
-                    current_report(&frames.load(), events) != report.as_ref()
-                })
+                || folders.iter().any(|watch| !watch.unchanged())
             {
                 sender.send(Message::WindowSearchChanged);
             }
