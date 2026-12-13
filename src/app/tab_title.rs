@@ -377,6 +377,25 @@ pub(super) fn append_connections(
 }
 
 impl TerminalApp {
+    pub(super) fn control_rename_window(
+        &mut self,
+        name: Option<TabTitle>,
+    ) -> anyhow::Result<serde_json::Value> {
+        let changed = self.window_name != name;
+        if changed {
+            anyhow::ensure!(
+                self.title_editor
+                    .as_ref()
+                    .is_none_or(|edit| edit.target != Target::Window),
+                "Finish the open window name edit first"
+            );
+            self.rename_window(name);
+        }
+        Ok(serde_json::json!({
+            "window_id": self.registry.window_id(), "name": self.window_name, "changed": changed,
+        }))
+    }
+
     pub(super) fn control_rename_tab(
         &mut self,
         tab_id: TabId,

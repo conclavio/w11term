@@ -649,6 +649,11 @@ pub enum Request {
     GetTabLayout {
         pane: u64,
     },
+    RenameWindow {
+        window_id: WindowId,
+        #[serde(deserialize_with = "Option::deserialize")]
+        name: Option<TabTitle>,
+    },
     RenameTab {
         window_id: WindowId,
         tab_id: crate::tabs::TabId,
@@ -1324,6 +1329,10 @@ pub enum UiRequest {
         pane: u64,
         reply: oneshot::Sender<Result<Value, String>>,
     },
+    RenameWindow {
+        name: Option<TabTitle>,
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
     RenameTab {
         tab_id: crate::tabs::TabId,
         name: Option<TabTitle>,
@@ -1358,6 +1367,7 @@ impl UiRequest {
             | Self::MoveTab { reply, .. }
             | Self::SelectPaneView { reply, .. }
             | Self::GetTabLayout { reply, .. }
+            | Self::RenameWindow { reply, .. }
             | Self::RenameTab { reply, .. }
             | Self::RenamePane { reply, .. }
             | Self::ResizeSplit { reply, .. }
@@ -1839,6 +1849,16 @@ impl Registry {
                 tokio::time::timeout(TIMEOUT, response)
                     .await
                     .context("reading the tab layout timed out")?
+                    .context("GUI is closed")?
+                    .map_err(anyhow::Error::msg)
+            }
+            Request::RenameWindow { window_id, name } => {
+                let ui = self.window_ui(window_id)?;
+                let (reply, response) = oneshot::channel();
+                ui(UiRequest::RenameWindow { name, reply });
+                tokio::time::timeout(TIMEOUT, response)
+                    .await
+                    .context("rename-window timed out; use list-windows to check the window name")?
                     .context("GUI is closed")?
                     .map_err(anyhow::Error::msg)
             }

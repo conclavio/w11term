@@ -316,6 +316,7 @@ pub(super) fn parse(
                         | "get-workspace"
                         | "rename-workspace"
                         | "repair-workspace"
+                        | "rename-window"
                         | "rename-tab"
                         | "rename-pane"
                 ) =>
@@ -337,7 +338,12 @@ pub(super) fn parse(
                     replacement,
                 });
             }
-            "--reset" if matches!(verb, "rename-tab" | "rename-pane" | "set-tab-color") => {
+            "--reset"
+                if matches!(
+                    verb,
+                    "rename-window" | "rename-tab" | "rename-pane" | "set-tab-color"
+                ) =>
+            {
                 ensure!(!reset, "specify --reset only once");
                 reset = true;
             }
@@ -658,6 +664,7 @@ pub(super) fn parse(
                         | "move-tab"
                         | "list-tabs"
                         | "reorder-tabs"
+                        | "rename-window"
                 ) && arg == "--window")
                     || (matches!(verb, "rename-tab" | "pin-tab" | "set-tab-color")
                         && matches!(arg.as_str(), "--window" | "--tab"))
@@ -911,7 +918,7 @@ pub(super) fn parse(
                 .context("provide a positive --pane ID")?,
             zoomed: enabled.context("specify --on or --off")?,
         },
-        "rename-tab" | "rename-pane" => {
+        "rename-window" | "rename-tab" | "rename-pane" => {
             ensure!(
                 reset != name.is_some(),
                 "provide exactly one of --name NAME or --reset"
@@ -919,7 +926,12 @@ pub(super) fn parse(
             let name = name
                 .map(|name| TabTitle::try_from(name).map_err(anyhow::Error::msg))
                 .transpose()?;
-            if verb == "rename-tab" {
+            if verb == "rename-window" {
+                Request::RenameWindow {
+                    window_id: window_id.context("--window is required (from list-windows)")?,
+                    name,
+                }
+            } else if verb == "rename-tab" {
                 Request::RenameTab {
                     window_id: window_id.context("--window is required (from list-windows)")?,
                     tab_id: tab_id.context("--tab is required (from list-tabs)")?,
@@ -1632,6 +1644,7 @@ mod tests {
                 "--window 1 --name Build --replace Old New",
             ),
             ("save-workspace", "--window 1 --name Build"),
+            ("rename-window", "--window 1 --name Build"),
             ("rename-tab", "--window 1 --tab 2 --name Build"),
             ("pin-tab", "--window 1 --tab 2 --on"),
             ("set-tab-color", "--window 1 --tab 2 --color blue"),

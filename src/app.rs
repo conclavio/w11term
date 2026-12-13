@@ -7527,6 +7527,12 @@ impl Component for TerminalApp {
                     let _ = reply.send(result.map_err(|error| format!("{error:#}")));
                 }
             }
+            Message::Control(w11term::control::UiRequest::RenameWindow { name, reply }) => {
+                if !reply.is_closed() {
+                    let result = self.control_rename_window(name);
+                    let _ = reply.send(result.map_err(|error| format!("{error:#}")));
+                }
+            }
             Message::Control(w11term::control::UiRequest::RenameTab {
                 tab_id,
                 name,

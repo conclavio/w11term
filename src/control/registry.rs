@@ -907,6 +907,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn window_name_targets_an_inactive_window_and_never_falls_back_after_close() {
+        let one = Registry::default();
+        let two = one.register_window(2, None).unwrap();
+        one.set_ui(|_| panic!("rename reached the active window"));
+        two.set_ui(|request| {
+            let UiRequest::RenameWindow { name, reply } = request else {
+                panic!("unexpected window request");
+            };
+            let _ = reply.send(Ok(json!(name)));
+        });
+        one.activate();
+        let request = || Request::RenameWindow {
+            window_id: 2,
+            name: Some(TabTitle::try_from("Night shift".to_string()).unwrap()),
+        };
+        assert_eq!(
+            one.execute(request(), capture()).await.unwrap(),
+            "Night shift"
+        );
+        two.unregister().unwrap();
+        let error = one.execute(request(), capture()).await.unwrap_err();
+        assert!(error.to_string().contains("unknown window 2"));
+    }
+
+    #[tokio::test]
     async fn window_listing_keeps_utility_only_windows_and_removes_closed_windows() {
         let one = Registry::default();
         let two = one.register_window(2, None).unwrap();

@@ -1799,6 +1799,31 @@ function Test-ControlProfileWindows {
         throw 'The new window did not create and select an independent PowerShell process'
     }
     Expect-Focus $origin $ssh.id 'Restoring saved profile geometry leaves desktop focus alone'
+    $localId = "$($local.window_id)"
+    $name = 'Background ' + [char]0x0394
+    $rename = @('rename-window','--window',$localId,'--name',$name)
+    $null = [TabFixtureWindows]::ShowWindowAsync($localWindow, 7)
+    $null = Wait-Until 'the PowerShell window is minimized' { [TabFixtureWindows]::IsIconic($localWindow) }
+    $beforeName = (Control @('list-windows')).windows | Where-Object window_id -eq $local.window_id
+    # Cover the delayed profile placement before testing changes sent over the pipe.
+    Start-Sleep -Milliseconds 600
+    if (![TabFixtureWindows]::IsIconic($localWindow)) { throw 'A delayed launch restored the window before the rename request' }
+    $named = Control $rename
+    if (!$named.changed -or $named.name -cne $name -or $named.window_id -ne $local.window_id -or
+        (Control $rename).changed) { throw 'The background window rename was not exact and idempotent' }
+    $listing = (Control @('list-windows')).windows | Where-Object name -ceq $name
+    if (!$listing.minimized -or $listing.active -or $listing.window_id -ne $local.window_id -or
+        $listing.active_tab_title -cne $beforeName.active_tab_title) {
+        throw "Unexpected change to minimized PowerShell. Before $($beforeName | ConvertTo-Json -Compress) after $($listing | ConvertTo-Json -Compress)"
+    }
+    $null = Wait-Until 'the renamed native caption includes the existing active tab' {
+        [TabFixtureWindows]::Title($localWindow).Contains($name)
+    }
+    $reset = Control @('rename-window','--window',$localId,'--reset')
+    if (!$reset.changed -or $null -ne $reset.name -or ![TabFixtureWindows]::IsIconic($localWindow)) {
+        throw 'Resetting a name should leave the target minimized'
+    }
+    Expect-Focus $origin $ssh.id 'Naming a background window keeps keyboard focus in the source'
 
     $remote = Control @('open','--profile','window-ssh','--new-window','--cols','88','--rows','27')
     $remoteWindow = Wait-Until 'a third same-process HWND for SSH' {
@@ -1834,6 +1859,9 @@ function Test-ControlProfileWindows {
         $windows = @((Control @('list-windows')).windows)
         $windows.Count -eq 1 -and $windows[0].window_id -eq $remote.window_id
     }
+    $failed = & $Cli --pid $app.Id rename-window --window $localId --name Stale | ConvertFrom-Json
+    if ($LASTEXITCODE -eq 0 -or $failed.ok -or $failed.error -notlike "*unknown window $localId*" -or
+        (Control @('list-windows')).windows.name -eq 'Stale') { throw 'A closed window ID changed a different window' }
     Close-FixtureWindow $remoteWindow
 }
 
@@ -3217,6 +3245,12 @@ try {
         $field = Wait-Until 'existing window name loads in the editor' {
             $entry = Find-Here $destination 'Window name'
             if ($entry -and $entry.GetCurrentPattern($valuePattern).Current.Value -ceq $name) { $entry }
+        }
+        $field.GetCurrentPattern($valuePattern).SetValue('In progress')
+        $blocked = & $Cli --pid $app.Id rename-window --window "$newOwner" --name Conflict | ConvertFrom-Json
+        if ($LASTEXITCODE -eq 0 -or $blocked.ok -or $blocked.error -notlike '*window name edit*' -or
+            (Find-Here $destination 'Window name').GetCurrentPattern($valuePattern).Current.Value -cne 'In progress') {
+            throw 'The pipe replaced the in-progress window name edit'
         }
         Invoke-Button (Wait-Until 'Use default window name' { Find-Here $destination 'Use default' })
         $null = Wait-Until 'native title returns to the active tab title' {

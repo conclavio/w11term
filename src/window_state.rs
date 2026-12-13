@@ -345,8 +345,9 @@ impl Windows {
         };
         let hwnd = self.scope.hwnd().context("window is not ready")?;
         unsafe {
-            // A maximized window keeps its state when another profile's tab is selected.
-            if IsZoomed(hwnd).as_bool() {
+            // A delayed startup restore can arrive after the user minimizes the
+            // window. SW_SHOWNOACTIVATE would bring it back onto the desktop.
+            if IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool() {
                 return Ok(false);
             }
             let desired = RECT {

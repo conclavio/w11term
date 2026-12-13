@@ -51,6 +51,8 @@ tabs, renaming or pinning a tab, changing its color, or managing a workspace.
 
 Direct pipe clients can send `{"verb":"list-tabs","window_id":2}` or `{"verb":"reorder-tabs","window_id":2,"tab_ids":[10,14,12]}`.
 
+`rename-window --window ID (--name NAME | --reset)` updates the name shown in the Windows caption, **Find window**, and `list-windows`. It preserves desktop focus, minimization, the active tab and all sessions. A closed ID or a conflicting edit in the Rename window dialog fails. The reply includes `window_id`, `name`, and `changed`. Repeating the same name returns `changed: false`. Direct clients must include the name, for example `{"verb":"rename-window","window_id":2,"name":"Build logs"}`. Use `null` to clear it. A name belongs to the live window and does not rename a workspace.
+
 `rename-tab --window ID --tab ID (--name NAME | --reset)` sets or clears the explicit title of a terminal tab. `rename-pane --pane ID (--name NAME | --reset)` sets or clears the name of one pane, including after it moves. The commands target hidden tabs and background panes without selecting them or changing desktop focus. Names can contain 1–128 characters, with no control characters or surrounding spaces.
 
 Replies include `window_id`, `tab_id`, the explicit `name` (null after reset), and `changed`. Pane replies also include `pane`. The names appear in later listings and workspace saves. Direct pipe clients must supply the `name` field. Send `{"verb":"rename-tab","window_id":2,"tab_id":10,"name":"Fleet Ops"}` or `{"verb":"rename-pane","pane":42,"name":null}` to reset a pane.
