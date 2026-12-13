@@ -88,6 +88,22 @@ try {
     $null = Wait-Until 'F1 explains the alert filters' { Find-Element 'Alert search syntax' }
     Press-Key 0x70
     $null = Wait-Until 'F1 closes alert help' { !(Find-Element 'Alert search syntax') }
+    Press-Key 0x75 # F6 marks Beta read and keeps the filter active.
+    $null = Wait-Until 'only the selected alert leaves the unread filter' {
+        $hits = @(Get-PickerRows '^(Unread|Read) .*Pane [0-9]+')
+        $hits.Count -eq 1 -and $hits[0].Contains('Alpha') -and
+            (Find-Element 'Attention inbox, 2 unread' $button)
+    }
+    Assert-UnreadCounts 1 1 2 0
+    $alertFilter.SetValue("is:read pane:$left")
+    $null = Wait-Until 'read alert can be selected again' {
+        $hits = @(Get-PickerRows '^Read .*Pane [0-9]+')
+        $hits.Count -eq 1 -and $hits[0].Contains('Beta')
+    }
+    Press-Key 0x75
+    $null = Wait-Until 'marking Beta unread restores badges without changing panes' {
+        (Find-Element 'No matching alerts') -and (Find-Element 'Attention inbox, 3 unread' $button)
+    }
     Press-Key 27
     $null = Wait-Until 'Escape dismisses alert search' { !(Find-Element 'Search alerts') }
     Wait-Focus $localPane

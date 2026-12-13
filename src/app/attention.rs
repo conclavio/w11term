@@ -111,6 +111,7 @@ pub enum Action {
         choice: NotificationChoice,
     },
     VisitGroup(NoticeTarget, Option<u64>),
+    CopyMessage(InboxScope, u64, NoticeTarget),
     SetUnread {
         scope: InboxScope,
         target: NoticeTarget,
@@ -157,6 +158,7 @@ pub(super) struct AttentionState {
 
 const MARK_READ: &str = "Mark as read";
 const MARK_UNREAD: &str = "Mark as unread";
+const COPY_MESSAGE: &str = "Copy message";
 
 impl AttentionState {
     fn row_menu(
@@ -173,6 +175,9 @@ impl AttentionState {
         let binding = menus.entry(arrival).or_insert_with(|| {
             ctx.callback(move |label: String| {
                 let unread = match label.as_str() {
+                    COPY_MESSAGE => {
+                        return Message::Attention(Action::CopyMessage(scope, arrival, target));
+                    }
                     MARK_READ => false,
                     MARK_UNREAD => true,
                     _ => return Message::ControlIdle,
@@ -186,10 +191,10 @@ impl AttentionState {
             })
         });
         Menu::new(
-            vec![MenuItem::item(
-                "read-status",
-                if unread { MARK_READ } else { MARK_UNREAD },
-            )],
+            vec![
+                MenuItem::item("read-status", if unread { MARK_READ } else { MARK_UNREAD }),
+                MenuItem::item("copy-message", COPY_MESSAGE),
+            ],
             binding.clone(),
         )
     }
@@ -234,6 +239,16 @@ impl TerminalApp {
                 self.tabs.group_focus(group).is_some()
                     && notice_tab(target, |pane| self.notice_pane_group(pane)) == Some(group)
             }
+        }
+    }
+
+    pub(super) fn copy_alert_message(&mut self, arrival: u64, target: NoticeTarget) {
+        if !self.clipboard.is_open()
+            && let Some(message) = self.inbox.arrival_message(arrival, target)
+            && let Err(error) =
+                w11term::clipboard::write(&w11term::diagnostic_text::approval_text(&message))
+        {
+            self.window_error = Some(format!("Could not copy alert message. {error:#}"));
         }
     }
 
@@ -379,6 +394,12 @@ impl TerminalApp {
                 {
                     self.find(true, None, ctx);
                 }
+            }
+            Action::CopyMessage(scope, arrival, target) => {
+                if self.active_inbox_scope() == Some(scope) && self.inbox_includes(scope, target) {
+                    self.copy_alert_message(arrival, target);
+                }
+                return;
             }
             Action::SetUnread {
                 scope,

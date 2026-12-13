@@ -8264,6 +8264,12 @@ impl Component for TerminalApp {
                 Shortcut::PickerTextScope => self.cycle_text_scope(context),
                 Shortcut::PickerTextRefresh => self.refresh_text_search(context),
                 Shortcut::PickerCopyMatch => self.copy_text_match(None, context),
+                Shortcut::PickerCopyAlert => {
+                    self.accept_picker(pane_picker::CommandAction::CopyAlert, context)
+                }
+                Shortcut::PickerToggleAlertRead => {
+                    self.accept_picker(pane_picker::CommandAction::ToggleAlertRead, context)
+                }
                 Shortcut::PickerTextStep { previous } => self.step_text_search(previous, context),
                 Shortcut::PickerSaveHistory => self.save_window_history(context),
                 Shortcut::PickerToggleFuzzy => self.toggle_picker_fuzzy(context),

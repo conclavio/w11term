@@ -30,6 +30,8 @@ pub(super) const FIND_TEXT_LABEL: &str = "Find in all panes…";
 pub enum CommandAction {
     Run,
     CopySftpPath,
+    CopyAlert,
+    ToggleAlertRead,
     FolderShell(directory_split::Destination),
     FollowLog,
     EditProfile,
@@ -456,6 +458,9 @@ impl Mode {
     fn supports_action(self, action: CommandAction) -> bool {
         match action {
             CommandAction::Run => true,
+            CommandAction::CopyAlert | CommandAction::ToggleAlertRead => {
+                self == Self::Commands(Search::Alerts)
+            }
             CommandAction::CopySftpPath => matches!(self, Self::Commands(Search::SftpFolders(..))),
             CommandAction::FolderShell(_) => matches!(
                 self,
@@ -2350,6 +2355,27 @@ impl TerminalApp {
             return;
         }
         if let Some(row) = commands.rows.iter().find(|row| row.id == id && row.enabled) {
+            if matches!(
+                action,
+                CommandAction::CopyAlert | CommandAction::ToggleAlertRead
+            ) {
+                // A delayed button click must never act on the replacement at the same index.
+                if let command_palette::CommandId::FocusAlert(arrival, target) = id
+                    && picker
+                        .commands
+                        .rows
+                        .get(picker.selected)
+                        .is_some_and(|current| current.id == id)
+                {
+                    if action == CommandAction::CopyAlert {
+                        self.copy_alert_message(arrival, target);
+                    } else if self.inbox.toggle_arrival_unread(arrival, target) {
+                        self.refresh_open_commands();
+                    }
+                }
+                self.focus_picker_input(0, ctx);
+                return;
+            }
             if let command_palette::CommandId::OpenSftpFolder(origin, source, path) = &row.id
                 && action != CommandAction::Run
             {
@@ -2719,6 +2745,7 @@ impl TerminalApp {
             Mode::Commands(Search::ClosedTabs | Search::ClosedPanes) => PickerStage::ClosedHistory,
             Mode::Commands(Search::Profiles(_) | Search::RecentAddresses) => PickerStage::Profiles,
             Mode::Commands(Search::Windows | Search::Tabs) => PickerStage::WindowsOrTabs,
+            Mode::Commands(Search::Alerts) => PickerStage::Alerts,
             Mode::Commands(command_palette::Search::CommandHistory) => PickerStage::CommandHistory,
             Mode::Commands(command_palette::Search::RunningCommands) => {
                 PickerStage::RunningCommands

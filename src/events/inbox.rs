@@ -780,9 +780,33 @@ impl Inbox {
         Some(row.message.clone())
     }
 
+    /// Return just the retained summary, even if another row now has the same target.
+    pub fn arrival_message(&self, arrival: u64, target: NoticeTarget) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap()
+            .rows
+            .iter()
+            .find(|row| row.arrival == arrival && row.target == target)
+            .map(|row| row.message.clone())
+    }
+
     /// Set one inbox row's state from the UI without firing its actions or
     /// replaying any transient effects. Returns false if the row has retired.
     pub fn set_arrival_unread(&self, arrival: u64, target: NoticeTarget, unread: bool) -> bool {
+        self.change_arrival_unread(arrival, target, |_| unread)
+    }
+
+    pub fn toggle_arrival_unread(&self, arrival: u64, target: NoticeTarget) -> bool {
+        self.change_arrival_unread(arrival, target, |unread| !unread)
+    }
+
+    fn change_arrival_unread(
+        &self,
+        arrival: u64,
+        target: NoticeTarget,
+        change: impl FnOnce(bool) -> bool,
+    ) -> bool {
         let mut state = self.state.lock().unwrap();
         let Some(row) = state
             .rows
@@ -791,7 +815,7 @@ impl Inbox {
         else {
             return false;
         };
-        row.unread = unread;
+        row.unread = change(row.unread);
         self.notify_change();
         true
     }
@@ -885,6 +909,29 @@ impl Inbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copying_and_toggling_follow_an_arrival_through_reused_targets() {
+        let inbox = Inbox::new(|| {});
+        inbox.group_health_watch_needs_attention(9, 7, "Fleet", "First");
+        let first = inbox.rows().pop().unwrap();
+        let id = first.arrival_id();
+        inbox.group_health_watch_needs_attention(9, 7, "Fleet", "Second");
+        assert_eq!(
+            inbox.arrival_message(id, first.target).as_ref(),
+            Some(&first.message)
+        );
+        assert_eq!(inbox.unread_count(), 2);
+        assert!(inbox.toggle_arrival_unread(id, first.target));
+        assert!(inbox.rows()[0].unread && !inbox.rows()[1].unread);
+        assert!(inbox.toggle_arrival_unread(id, first.target));
+        assert_eq!(inbox.unread_count(), 2);
+        inbox.clear();
+        inbox.group_health_watch_needs_attention(9, 7, "Fleet", "Third");
+        assert_eq!(inbox.arrival_message(id, first.target), None);
+        assert!(!inbox.toggle_arrival_unread(id, first.target));
+        assert_eq!(inbox.unread_count(), 1);
+    }
 
     #[test]
     fn one_alert_can_be_flagged_again_without_replaying_its_actions() {

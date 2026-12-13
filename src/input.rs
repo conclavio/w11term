@@ -41,6 +41,7 @@ pub enum PickerStage {
     Palette,
     Profiles,
     WindowsOrTabs,
+    Alerts,
     SearchSyntax,
     SftpFolders,
     RecentSftpFiles,
@@ -346,6 +347,8 @@ pub enum Shortcut {
     PickerTextScope,
     PickerTextRefresh,
     PickerCopyMatch,
+    PickerCopyAlert,
+    PickerToggleAlertRead,
     PickerTextStep { previous: bool },
     PickerSaveHistory,
     PickerToggleFuzzy,
@@ -1956,10 +1959,19 @@ impl State {
                 let repeat = message.lParam.0 & (1 << 30) != 0;
                 let action = match (stage, vk) {
                     (_, 0x1b) => Shortcut::PickerCancel,
+                    (PickerStage::Alerts, 0x75) if modifiers().is_empty() => {
+                        Shortcut::PickerToggleAlertRead
+                    }
+                    (PickerStage::Alerts, 0x43)
+                        if modifiers() == (KeyModifiers::CTRL | KeyModifiers::SHIFT) =>
+                    {
+                        Shortcut::PickerCopyAlert
+                    }
                     (
                         PickerStage::Palette
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
+                        | PickerStage::Alerts
                         | PickerStage::SearchSyntax
                         | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
@@ -2055,6 +2067,7 @@ impl State {
                         PickerStage::Palette
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
+                        | PickerStage::Alerts
                         | PickerStage::SearchSyntax
                         | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
@@ -2077,6 +2090,7 @@ impl State {
                         | PickerStage::Palette
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
+                        | PickerStage::Alerts
                         | PickerStage::SearchSyntax
                         | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
@@ -2095,6 +2109,7 @@ impl State {
                         | PickerStage::Palette
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
+                        | PickerStage::Alerts
                         | PickerStage::SearchSyntax
                         | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
@@ -2113,6 +2128,7 @@ impl State {
                         | PickerStage::Palette
                         | PickerStage::Profiles
                         | PickerStage::WindowsOrTabs
+                        | PickerStage::Alerts
                         | PickerStage::SearchSyntax
                         | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
@@ -2406,9 +2422,10 @@ impl State {
                             | Shortcut::FindSshPrompts => PickerStage::PaneSearch,
                             Shortcut::MovePaneToExistingTab => PickerStage::PaneDestination,
                             Shortcut::FindTab | Shortcut::FindWindow => PickerStage::WindowsOrTabs,
-                            Shortcut::FindWorkspace
-                            | Shortcut::FindUnsavedDrafts
-                            | Shortcut::FindAlert => PickerStage::SearchSyntax,
+                            Shortcut::FindWorkspace | Shortcut::FindUnsavedDrafts => {
+                                PickerStage::SearchSyntax
+                            }
+                            Shortcut::FindAlert => PickerStage::Alerts,
                             _ => PickerStage::TextSearch,
                         });
                         self.local_held.insert(slot, false);
@@ -3194,7 +3211,8 @@ mod tests {
                 continue;
             }
             let stage = match action {
-                Action::FindUnsavedDrafts | Action::FindAlert => PickerStage::SearchSyntax,
+                Action::FindUnsavedDrafts => PickerStage::SearchSyntax,
+                Action::FindAlert => PickerStage::Alerts,
                 Action::FindPaneActivity
                 | Action::FindWaitingPanes
                 | Action::FindUnreadPanes
@@ -3342,6 +3360,10 @@ mod tests {
         assert!(state.handle(&c(WM_KEYDOWN, false)));
         assert!(state.handle(&c(WM_KEYDOWN, true)));
         assert!(state.handle(&c(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::Alerts);
+        assert!(state.handle(&c(WM_KEYDOWN, false)));
+        assert!(state.handle(&c(WM_KEYDOWN, true)));
+        assert!(state.handle(&c(WM_KEYUP, false)));
         keys[VK_SHIFT.0 as usize] = 0;
         unsafe { SetKeyboardState(&keys).unwrap() };
         assert!(!state.handle(&c(WM_KEYDOWN, false)));
@@ -3356,9 +3378,29 @@ mod tests {
                 Shortcut::PickerCopyProfileAddress,
                 Shortcut::PickerCopyTabAddress,
                 Shortcut::PickerCopyPaneAddress,
-                Shortcut::PickerCopyMatch
+                Shortcut::PickerCopyMatch,
+                Shortcut::PickerCopyAlert,
             ]
         );
+    }
+
+    #[test]
+    fn holding_f6_in_alert_search_toggles_only_one_row() {
+        let _keys = preserve_keyboard_state();
+        let actions = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = actions.clone();
+        let mut state = State {
+            picker: Some(PickerStage::Alerts),
+            ..State::new(move |s| seen.borrow_mut().push(s))
+        };
+        unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+        let f6 = |msg, repeat| find_key(msg, 0x75, 0x40, repeat);
+        assert!(state.handle(&f6(WM_KEYDOWN, false)));
+        assert!(state.handle(&f6(WM_KEYDOWN, true)));
+        assert!(state.handle(&f6(WM_KEYUP, false)));
+        state.picker = Some(PickerStage::SearchSyntax);
+        assert!(!state.handle(&f6(WM_KEYDOWN, false)));
+        assert_eq!(actions.take(), [Shortcut::PickerToggleAlertRead]);
     }
 
     #[test]

@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/cursor-cell.ps1')
 . (Join-Path $PSScriptRoot 'support/tab-context.ps1')
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
+$env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-alert.txt'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, '{"shortcuts":{"split_right":"F8","command_palette":"F7","focus_next_unread":"F6","focus_previous_unread":"F4","mark_source_read":"F2","find_alert":"F13"}}')
 $profiles = Join-Path $State 'profiles.json'
@@ -103,6 +104,13 @@ try {
         $hits = @(Get-PickerRows '^(Unread|Read) .*Pane [0-9]+')
         $hits.Count -eq 1 -and $hits[0].Contains('Left') -and $hits[0].Contains("Pane $left")
     }
+    $summary = @('Left; build',"Done $snow") -join $dot
+    Invoke-Button (Wait-Until 'copy the selected alert' { Find-Element 'Copy selected alert message' $button -Visible })
+    $null = Wait-Until 'copy only the summary and return to the same filter' {
+        (Read-ClipboardFixture) -ceq $summary -and $editor.Current.HasKeyboardFocus -and
+            $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq "pane:$left type:notification"
+    }
+    Wait-Focus $local
     Press-Key 13
     Wait-Focus $left
     Wait-TabAlerts 'palette-ssh' '2 unread alerts'
@@ -132,6 +140,12 @@ try {
     Open-Inbox 2
     $leftLabel = @('Unread','palette-ssh',"Pane $left",'Left; build',"Done $snow") -join $dot
     $null = Wait-Until 'assembled left notification' { Find-Element $leftLabel $button -Visible }
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'before-copy')
+    Invoke-Button (Open-Context $leftLabel 'Copy message' -SidebarButton)
+    $null = Wait-Until 'inbox copy uses the same summary without changing read state' {
+        (Read-ClipboardFixture) -ceq $summary -and (Find-Element $leftLabel $button -Visible) -and
+            (Find-Element 'Attention inbox, 2 unread' $button)
+    }
     $readLabel = @('Read','palette-ssh',"Pane $left",'Left; build',"Done $snow") -join $dot
     Invoke-Button (Open-Context $leftLabel 'Mark as read' -SidebarButton)
     $null = Wait-Until 'only the left alert changes to read in place' {

@@ -2545,11 +2545,11 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::Alerts => (
             "Alert search syntax",
             [
-                "Search messages and open sources in this window. Newest first.",
+                "Search open sources by message or name. Newest first.",
                 "Try is:unread type:ssh or type:command !staging.",
-                "Use pane:17 or run:3 for an exact pane or SSH group run.",
-                "Use on:2026-12-13, before: or after: for local dates.",
-                "Enter focuses the source and keeps the alert unread. Esc goes back.",
+                "Filter by pane:17, run:3 or local date with on:2026-12-13, before: or after:.",
+                "F6 marks read or unread. Ctrl+Shift+C copies the message.",
+                "Enter focuses the source without marking it read. Esc goes back.",
             ],
         ),
         Search::ReviewedDrafts => (
@@ -3039,7 +3039,22 @@ pub(super) fn view(
     } else {
         View::empty()
     };
-    let selection_action = if matches!(mode, Search::SftpFolders(..)) {
+    let selection_action = if mode == Search::Alerts {
+        let offered = rows
+            .get(selected)
+            .filter(|r| r.enabled)
+            .map(|r| r.id.clone());
+        copy_selection_button(
+            "Copy selected alert message",
+            "Copy message · Ctrl+Shift+C".into(),
+            offered.is_some(),
+            ctx.callback(move |_| {
+                offered.clone().map_or(Message::ControlIdle, |id| {
+                    Message::PaletteChoose(id, pane_picker::CommandAction::CopyAlert)
+                })
+            }),
+        )
+    } else if matches!(mode, Search::SftpFolders(..)) {
         let offered = rows
             .get(selected)
             .filter(|r| r.enabled)
@@ -3148,7 +3163,7 @@ pub(super) fn view(
                         .as_deref()
                         .unwrap_or("Search by profile name or SSH address"),
                     Search::Workspaces => "Name, tab, pane, profile or SSH host",
-                    Search::Alerts => "Search messages and sources, e.g. is:unread type:ssh",
+                    Search::Alerts => "Search messages and sources · F6 marks read or unread",
                     Search::Tabs => tab_hint
                         .as_deref()
                         .unwrap_or("Search tabs by title, pane, folder, profile or SSH host"),
