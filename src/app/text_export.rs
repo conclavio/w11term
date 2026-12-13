@@ -74,6 +74,7 @@ pub enum Subject {
     DockerUsageArchive,
     DockerUsageComparisonMarkdown,
     Scrollback(u64),
+    MatchingLines(clipboard_paste::Origin, u64),
     PaneImage(u64),
     PaneText(u64),
     PaneSelection(u64),
@@ -188,6 +189,7 @@ impl Subject {
             Self::DockerUsageArchive => "Docker usage comparison archive".into(),
             Self::DockerUsageComparisonMarkdown => "Docker usage comparison Markdown".into(),
             Self::Scrollback(pane) => format!("scrollback for pane {pane}"),
+            Self::MatchingLines(origin, _) => format!("matching lines from pane {}", origin.pane),
             Self::PaneImage(pane) => format!("image of pane {pane}"),
             Self::PaneText(pane) => format!("visible text from pane {pane}"),
             Self::PaneSelection(pane) => format!("selection from pane {pane}"),
@@ -319,6 +321,9 @@ impl Subject {
                 file_picker::Purpose::DockerUsageComparisonMarkdown
             }
             Self::Scrollback(_) => file_picker::Purpose::Scrollback,
+            Self::MatchingLines(origin, _) => {
+                file_picker::Purpose::MatchingLines(format!("pane-{}-matches.txt", origin.pane))
+            }
             Self::PaneImage(_) => file_picker::Purpose::PaneImage,
             Self::PaneText(_) => file_picker::Purpose::PaneText,
             Self::PaneSelection(_) => file_picker::Purpose::PaneSelection,
@@ -646,7 +651,10 @@ impl TerminalApp {
                         move |file, _| file.write_all(text.as_bytes()),
                         context,
                     ),
-                    Err(error) => self.export.finish(subject, Err(error)),
+                    Err(error) => {
+                        self.restore_find_after_export(subject, context);
+                        self.export.finish(subject, Err(error));
+                    }
                 }
             }
             Action::Finished(subject, result) if self.export.pending == Some(subject) => {
@@ -697,6 +705,7 @@ impl TerminalApp {
                 if let (Some(kind), Ok(Some(saved))) = (artifact, &result) {
                     self.remember_diagnostic(kind, [saved.path.clone()], context);
                 }
+                self.restore_find_after_export(subject, context);
                 self.export.finish(subject, result);
                 if let Subject::SftpLog {
                     pane,
@@ -882,6 +891,15 @@ impl TerminalApp {
             },
             context,
         );
+    }
+
+    fn restore_find_after_export(&self, subject: Subject, context: &ComponentContext<Self>) {
+        if let Subject::MatchingLines(origin, epoch) = subject
+            && self.paste_origin() == Some(origin)
+            && let Some(id) = self.tabs.active_id()
+        {
+            context.sender().send(Message::FindFocus(id, epoch, 0));
+        }
     }
 
     // Finish reading before opening the Save dialog so changes to the

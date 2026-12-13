@@ -2302,7 +2302,9 @@ To browse matches in one pane, click the match count in **Find in scrollback** o
 
 In **Find in scrollback**, choose **Copy current match** or press **Ctrl+Shift+C** to copy the selected occurrence as plain text. For example, searching for `id=[0-9]+` with Regex on and Match case off can copy `ID=123`. Soft wraps add no newlines. Concealed cells contribute spaces. Matches larger than 64 KiB leave the clipboard unchanged. **Ctrl+C** copies selected text in the search field.
 
-Open the arrow beside the copy icon for **Copy current line** or **Copy all matching lines**. Each log entry appears once in screen order even if it wraps or contains several matches. Repeated entries on separate lines stay separate. Copying masks concealed text and trims trailing spaces. If the complete result exceeds 1 MiB, or the search omitted matches, the clipboard stays unchanged. Narrow the query or copy one line instead.
+Open the arrow beside the copy icon for **Copy current line**, **Copy all matching lines** or **Save all matching lines…**. Each log entry appears once in screen order even if it wraps or contains several matches. Repeated entries on separate lines stay separate. Both routes mask concealed text and trim trailing spaces.
+
+Copying and saving all matches cover the entire retained buffer, even beyond the 10,000 matches available for navigation. The clipboard holds up to 1 MiB. Saving captures up to 32 MiB as UTF-8 before the dialog opens and leaves the clipboard alone. If a regex skips a long line, or the text exceeds the chosen limit, the operation stops without writing a partial result.
 
 While **Find in scrollback** is open, the star beside the bell marks the start of the selected match. A filled star removes the line’s bookmark. The shortcut assigned to **Toggle scrollback bookmark** does the same while Find has focus. Your search and scroll position stay in place. If resizing puts several marks on one row, use bookmark search to edit them separately.
 

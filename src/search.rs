@@ -9,7 +9,7 @@ pub use bookmark::MatchBookmark;
 mod copy_match;
 pub use copy_match::MatchText;
 mod copy_lines;
-pub use copy_lines::{CopyLines, LineTarget};
+pub use copy_lines::{LineRequest, LineTarget};
 mod line_watch;
 pub use line_watch::MatchLocation;
 mod literal;

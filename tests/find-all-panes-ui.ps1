@@ -3,6 +3,8 @@ param([Parameter(Mandatory)][string]$Gui, [Parameter(Mandatory)][string]$Cli,
       [Parameter(Mandatory)][string]$State)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'support/native-ui.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'support/save-dialog.cs')
+$env:W11TERM_EXPORT_SMOKE_DIR = $State
 $env:W11TERM_DATA_DIR = Join-Path $State 'data'
 $env:W11TERM_SETTINGS_PATH = Join-Path $State 'appearance.json'
 $env:W11TERM_TEST_COPY_FILE = Join-Path $State 'copied-match.txt'
@@ -318,6 +320,22 @@ try {
     $expectedLines = 'ssh-first Fleet.Target north' + [char]13 + [char]10 + 'ssh-second FLEET.TARGET south'
     if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $expectedLines) {
         throw 'Copy matching lines missed an offscreen hit or included an unrelated line'
+    }
+    [IO.File]::WriteAllText($env:W11TERM_TEST_COPY_FILE, 'clipboard is independent')
+    $saveAction = 'Save all matching lines' + [char]0x2026
+    Invoke-NativeMenuAction 'Find copy options' $saveAction
+    $dialog = Wait-OwnedDialog 'Save matching lines'
+    $null = Wait-Until 'cancel matching lines export' { [FixtureDialog]::ClickButton($dialog, 2) }
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    $saved = Join-Path $State "pane-$remote-matches.txt"
+    if (Test-Path -LiteralPath $saved) { throw 'Cancelling the export wrote a file' }
+    Invoke-NativeMenuAction 'Find copy options' $saveAction
+    $dialog = Wait-OwnedDialog 'Save matching lines'
+    $null = Wait-Until 'save the SSH matching lines' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'matching lines file is published' { [IO.File]::Exists($saved) }
+    if ([IO.File]::ReadAllText($saved) -cne $expectedLines -or
+        [IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'clipboard is independent') {
+        throw 'Saving a filtered log changed the clipboard or included unrelated lines'
     }
     Wait-Focus $remote
     Assert-Query (Find-Edit 'Find in scrollback') $regex
