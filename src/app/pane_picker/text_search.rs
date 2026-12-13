@@ -160,7 +160,8 @@ pub enum Action {
     Invalid(u64, String),
     Choose(u64, u64, usize),
     Copy(u64, u64, usize),
-    CopyContext(u64, u64, usize, String),
+    CopyContext(u64, u64, usize, u8, String),
+    ContextSize(u64, u8),
     Revealed(u64, u64, ScreenId, bool),
     RemoteFinished(u64, u64, bool),
     Unavailable(u64),
@@ -412,6 +413,7 @@ pub(super) struct Results {
     initial_match: Option<usize>,
     newest_first: bool,
     show_context: bool,
+    context_radius: u8,
     reopen_list: Option<u64>,
     range: Option<SearchRange>,
     pub(super) seeded: bool,
@@ -438,6 +440,7 @@ impl Default for Results {
             initial_match: None,
             newest_first: false,
             show_context: false,
+            context_radius: 2,
             reopen_list: None,
             range: None,
             seeded: false,
@@ -1142,6 +1145,7 @@ impl TerminalApp {
             | Action::ToggleList(e, ..)
             | Action::Copy(e, ..)
             | Action::CopyContext(e, ..)
+            | Action::ContextSize(e, _)
             | Action::Revealed(e, ..)
             | Action::RemoteFinished(e, ..) => *e == epoch,
         };
@@ -1415,8 +1419,10 @@ impl TerminalApp {
                 }
             }
             Action::Copy(_, pane, index) => self.copy_text_match(Some((pane, index)), ctx),
-            Action::CopyContext(_, pane, index, text) => {
+            Action::ContextSize(_, radius) => self.resize_text_context(Some(radius), ctx),
+            Action::CopyContext(_, pane, index, radius, text) => {
                 if !picker.text.show_context
+                    || picker.text.context_radius != radius
                     || picker.text.task.is_some()
                     || picker.text.revealing
                     || !picker

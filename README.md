@@ -197,7 +197,7 @@ Choose **More → Find in all panes…** to search terminal text across tabs and
 
 Press **F3** or **Shift+F3** to preview the next or previous match in the highlighted pane. The excerpt and position update without scrolling the terminal. Navigation wraps at either end. Press **Enter** to open that exact occurrence.
 
-Press **F4** or select **Show surrounding lines** to see up to two lines before and after the highlighted match. The preview joins soft wraps, masks concealed text, and highlights the matching line. Use **Up** and **Down** to change results or **F3** to step through hits in the same pane. **Esc** or **F4** returns to the list at the same hit. **Enter** opens the match. Use **F5** to refresh if the terminal rewrote the matching row.
+Press **F4** or select **Show surrounding lines** to preview the highlighted match. The **±2** menu sets how many lines to show on each side. Choose zero for the matching line alone, one, two (the default) or five. **Shift+F4** cycles these sizes for the current search. The preview joins soft wraps, masks concealed text, and highlights the matching line. Use **Up** and **Down** to change results or **F3** to step through hits in the same pane. **Esc** or **F4** returns to the list at the same hit. **Enter** opens the match. Use **F5** to refresh if the terminal rewrote the matching row.
 
 Choose **Copy surrounding lines** inside the preview to copy the match line and its neighbors as plain text. The copy includes complete lines even if the preview shortens them, preserves blank lines and omits line numbers. **Ctrl+Shift+C** still copies just the match.
 

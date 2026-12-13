@@ -151,12 +151,16 @@ impl PaneSearchAnchor {
         &self,
         terminal: &Terminal,
         origin: &Arc<()>,
+        radius: u8,
         cancelled: impl Fn() -> bool,
     ) -> Result<Vec<super::ContextLine>, &'static str> {
+        if radius > 5 {
+            return Err("Pane preview supports up to five lines per side.");
+        }
         if cancelled() || !self.current(terminal, origin) {
             return Err("The match changed. Refresh to search again.");
         }
-        super::context::collect(terminal, [self], 2, cancelled)
+        super::context::collect(terminal, [self], radius.into(), cancelled)
             .map_err(|_| "Surrounding lines are unavailable or too long to preview.")
     }
 

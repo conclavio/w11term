@@ -95,11 +95,18 @@ async fn pane_search_previews_and_failed_or_cancelled_choices_preserve_find_and_
     assert_eq!(before.search.as_ref().unwrap().total, 1);
     let anchor = preview(&pane, "hit").await.first.unwrap().1;
     let wrong = preview(&other, "hit").await.first.unwrap().1;
-    for (source, correct) in [(&anchor, true), (&wrong, false)] {
+    for (source, radius, correct) in [
+        (&anchor, 0, true),
+        (&anchor, 2, true),
+        (&anchor, 5, true),
+        (&anchor, 6, false),
+        (&wrong, 2, false),
+    ] {
         let (reply, response) = oneshot::channel();
         pane.input
             .send(Command::SearchPreviewContext {
                 anchor: source.clone(),
+                radius,
                 reply,
             })
             .unwrap();
@@ -111,8 +118,15 @@ async fn pane_search_previews_and_failed_or_cancelled_choices_preserve_find_and_
                 .position(|line| !line.occurrences.is_empty())
                 .unwrap();
             assert!(lines[row].text.contains("hit here"));
-            assert_eq!(lines[row + 1].text, "second");
-            assert_eq!(lines[row + 2].text, "third");
+            if radius == 0 {
+                assert_eq!(lines.len(), 1);
+            } else {
+                assert_eq!(lines[row + 1].text, "second");
+                assert_eq!(lines[row + 2].text, "third");
+                if radius == 5 {
+                    assert_eq!(lines[row + 3].text, "fourth");
+                }
+            }
         } else {
             assert!(lines.is_err());
         }

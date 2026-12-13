@@ -8464,6 +8464,7 @@ impl Component for TerminalApp {
                 Shortcut::PickerTextScope => self.cycle_text_scope(context),
                 Shortcut::PickerTextOrder => self.toggle_text_order(context),
                 Shortcut::PickerTextContext => self.toggle_text_context(context),
+                Shortcut::PickerTextContextSize => self.resize_text_context(None, context),
                 Shortcut::PickerTextRefresh => self.refresh_text_search(context),
                 Shortcut::PickerCopyMatch => self.copy_text_match(None, context),
                 Shortcut::PickerCopyAlert => {

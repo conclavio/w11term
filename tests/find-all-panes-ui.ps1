@@ -80,10 +80,10 @@ function Preview-SecondSshMatch {
     }
     Wait-Focus $local
 }
-function Wait-ContextLines([string]$Pattern) {
+function Wait-ContextLines([string]$Pattern, [string]$Absent = '') {
     $null = Wait-Until "selection context contains $Pattern" {
         $text = Read-NativeDocumentText (Find-Element 'Surrounding lines')
-        $text -and $text -clike $Pattern
+        $text -and $text -clike $Pattern -and (!$Absent -or !$text.Contains($Absent))
     }
     Wait-Focus $local
     $null = Find-Edit 'Find in all panes'
@@ -208,6 +208,17 @@ try {
     }
     Wait-Focus $local
     Copy-PreviewMatch 'FLEET.TARGET' $query
+    Invoke-NativeMenuAction 'Surrounding line count' 'Matching line only'
+    Wait-ContextLines '*ssh-second FLEET.TARGET south*' 'SSH history row'
+    Invoke-Button (Find-Element 'Copy surrounding lines' $buttonType -Visible)
+    Wait-CopyNotice 'Surrounding lines copied'
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'ssh-second FLEET.TARGET south') {
+        throw 'Expected only the selected matching line'
+    }
+    Invoke-NativeMenuAction 'Surrounding line count' '5 lines on each side'
+    Wait-ContextLines '*SSH history row 100*ssh-second FLEET.TARGET south*SSH history row 110*'
+    Invoke-NativeMenuAction 'Surrounding line count' '2 lines on each side'
+    Wait-ContextLines '*SSH history row 103*ssh-second FLEET.TARGET south*SSH history row 107*' 'SSH history row 102'
     Press-Key 40
     Wait-ContextLines '*local-only Fleet.Target east*local old 1*'
     Press-Key 38

@@ -278,6 +278,7 @@ pub enum Command {
     },
     SearchPreviewContext {
         anchor: crate::search::PaneSearchAnchor,
+        radius: u8,
         reply: tokio::sync::oneshot::Sender<Result<Vec<crate::search::ContextLine>, &'static str>>,
     },
     SearchPreviewPage {
@@ -2105,8 +2106,8 @@ async fn run(
                         let _ = reply.send(hit);
                         Ok(())
                     }
-                    Some(Command::SearchPreviewContext { anchor, reply }) => {
-                        let lines = anchor.context_lines(&terminal, &search_origin, || reply.is_closed());
+                    Some(Command::SearchPreviewContext { anchor, radius, reply }) => {
+                        let lines = anchor.context_lines(&terminal, &search_origin, radius, || reply.is_closed());
                         let _ = reply.send(lines);
                         Ok(())
                     }

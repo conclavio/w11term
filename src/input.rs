@@ -389,6 +389,7 @@ pub enum Shortcut {
     PickerTextScope,
     PickerTextOrder,
     PickerTextContext,
+    PickerTextContextSize,
     PickerTextRefresh,
     PickerCopyMatch,
     PickerCopyAlert,
@@ -2275,6 +2276,9 @@ impl State {
                     }
                     (PickerStage::TextSearch, 0x73) if modifiers().is_empty() => {
                         Shortcut::PickerTextContext
+                    }
+                    (PickerStage::TextSearch, 0x73) if modifiers() == KeyModifiers::SHIFT => {
+                        Shortcut::PickerTextContextSize
                     }
                     (PickerStage::TextSearch, 0x74) if modifiers().is_empty() => {
                         Shortcut::PickerTextRefresh
