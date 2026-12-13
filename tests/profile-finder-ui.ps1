@@ -149,9 +149,10 @@ try {
     }
     $catalog.profiles.'Fleet North'.auth = 'none'
     [IO.File]::WriteAllBytes($profiles, $original)
-    Press-Key 13
+    Invoke-Button (Wait-Until 'test the selected SSH profile' { Find-Element 'Test saved SSH connection' $button -Visible })
     $null = Wait-Until 'the restored authentication method refreshes without connecting' {
-        Find-Element "Destination   test@127.0.0.1:${port}${dot}No authentication${dot}Pinned host key"
+        (Find-Element 'Saved settings changed. Review the profile before testing.') -and
+            (Find-Element "Destination   test@127.0.0.1:${port}${dot}No authentication${dot}Pinned host key")
     }
     Press-Key 0x75 # F6
     $field = Wait-Until 'pin the selected SSH profile and retain focus' {
@@ -233,8 +234,10 @@ try {
     $field = Wait-PickerEditor 'Search profiles' 'profile details retain keyboard focus'
     $field.GetCurrentPattern($value).SetValue($query)
     $null = Wait-Until 'details follow the local profile match' {
-        (Find-Element "Profile details${dot}Palette PowerShell") -and (Find-Element 'Local shell   powershell.exe')
+        (Find-Element "Profile details${dot}Palette PowerShell") -and (Find-Element 'Local shell   powershell.exe') -and
+            !(Find-Element 'Test saved SSH connection' $button)
     }
+    Press-Key 0x74 # F5 is inert on a local profile
     Press-Key 0x70
     $null = Wait-Until 'profile syntax help retains the current fuzzy result' {
         $entry = Find-Element $copy $button -Visible
@@ -359,6 +362,19 @@ try {
     Wait-Focus $below
     if (@((Control @('list')).sessions).Count -ne $ids.Count) { throw 'Viewing open panes launched a session' }
 
+    $field = Open-ProfileFinder
+    $field.GetCurrentPattern($value).SetValue('fltnrth')
+    $null = Wait-Until 'saved SSH result for F5' { Find-Element $north $button -Visible }
+    Press-Key 0x74
+    $null = Wait-Until 'F5 checks the saved SSH login in its editor' {
+        (Find-Element "SSH login succeeded for test@127.0.0.1 on port $port.") -and
+            !(Find-Element 'Search profiles' $edit)
+    }
+    $null = Wait-Field 'Profile name' 'Fleet North'
+    if (@((Control @('list')).sessions).Count -ne $ids.Count) { throw 'The saved login test started a session' }
+    Cancel-Draft
+    Wait-Focus $below
+
     Run-Palette 'Settings'
     $filter = Wait-Until 'profile filter in Settings' { Find-Element 'Filter profiles' $edit -Visible }
     $filter.SetFocus()
@@ -419,6 +435,12 @@ try {
     $null = Wait-Field 'Executable' 'draft.exe'
     $field = Open-ProfileFinder
     $field.GetCurrentPattern($value).SetValue('fltnrth')
+    $null = Wait-Until 'same profile with an unsaved draft' { Find-Element $north $button -Visible }
+    Press-Key 0x74
+    $null = Wait-Until 'F5 refuses to use an existing unsaved draft' {
+        (Find-Element 'An editor is open for this profile. Press Ctrl+Enter to review it before testing.') -and
+            (Find-Element 'Search profiles' $edit).Current.HasKeyboardFocus
+    }
     Edit-SearchResult 'Fleet North'
     $null = Wait-Field 'Profile name' 'Unsaved north'
     $null = Wait-Field 'Port' "$port"

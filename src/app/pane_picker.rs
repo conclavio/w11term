@@ -11,6 +11,7 @@ mod here;
 pub(super) use here::{Here, PaneFilter};
 mod open_panes;
 mod open_tabs;
+mod profile_test;
 mod recent_addresses;
 mod running_commands;
 mod running_interrupt;
@@ -675,7 +676,7 @@ pub(super) struct Picker {
     palette_pin: std::cell::OnceCell<Callback<()>>,
     pub(super) palette_search_help: bool,
     pub(super) profile_details: ProfileDetails,
-    pub(super) profile_pin_status: Option<String>,
+    pub(super) profile_action_status: Option<String>,
     bookmarks: Option<Result<Vec<BookmarkEntry>, &'static str>>,
     sftp_folders: Option<Result<SftpFolders, String>>,
     saved_sftp_searches: Option<Result<SftpSearchEntries, String>>,
@@ -959,6 +960,7 @@ impl Picker {
             return;
         }
         self.text.copy_notice = None;
+        self.profile_action_status = None;
         self.selected = self
             .selected
             .saturating_add_signed(amount)
@@ -2335,7 +2337,7 @@ impl TerminalApp {
             }
         };
         if let Some(picker) = &mut self.picker {
-            picker.profile_pin_status = Some(status);
+            picker.profile_action_status = Some(status);
         }
         self.refresh_open_commands();
         self.focus_picker_input(0, ctx);
@@ -2819,7 +2821,7 @@ impl TerminalApp {
             palette_pin: std::cell::OnceCell::new(),
             palette_search_help: false,
             profile_details: ProfileDetails::Hidden,
-            profile_pin_status: None,
+            profile_action_status: None,
             bookmarks: None,
             sftp_folders: None,
             saved_sftp_searches: None,
@@ -2915,7 +2917,7 @@ impl TerminalApp {
             picker._scope_timer = timer;
             picker.commands = rows;
             picker.query = query;
-            picker.profile_pin_status = None;
+            picker.profile_action_status = None;
             picker.selected = 0;
             self.refresh_running_command_output(false);
             return;

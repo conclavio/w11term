@@ -264,7 +264,7 @@ impl ProfileDraft {
         }
     }
 
-    // Only used on close. Never validate, load a credential or touch the
+    // Never validate, load a credential or touch the
     // filesystem just to decide whether a half-entered value needs protection.
     pub(super) fn has_changes(&self) -> bool {
         if self.pending_edit().is_some() || self.generating {

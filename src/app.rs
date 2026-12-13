@@ -1739,6 +1739,7 @@ pub enum Message {
     PaletteChoose(command_palette::CommandId, pane_picker::CommandAction),
     PaletteTogglePin(Arc<()>),
     PickerProfilePin(Arc<()>, command_palette::CommandId, bool),
+    PickerTestProfile(Arc<()>, command_palette::CommandId),
     ToggleSftpPin(Arc<()>, command_palette::CommandId),
     PaletteAvailable(Arc<()>, bool),
     PickerQuery(String),
@@ -4446,17 +4447,40 @@ impl TerminalApp {
         self.activate(context);
     }
 
-    fn edit_profile(&mut self, name: String, context: &ComponentContext<Self>) {
-        if let Some(id) = self
-            .tabs
+    fn profile_editor(&self, name: &str) -> Option<(TabId, &ProfileDraft)> {
+        self.tabs
             .entries()
             .iter()
-            .find(|tab| {
-                matches!(&tab.value.page,
-            Page::NewProfile(draft) if draft.origin.editing().is_some_and(|base| base.name==name))
+            .find_map(|tab| match &tab.value.page {
+                Page::NewProfile(draft)
+                    if draft.origin.editing().is_some_and(|base| base.name == name) =>
+                {
+                    Some((tab.id, draft.as_ref()))
+                }
+                _ => None,
             })
-            .map(|tab| tab.id)
-        {
+    }
+
+    fn insert_profile_editor(
+        &mut self,
+        base: ProfileSnapshot,
+        context: &ComponentContext<Self>,
+    ) -> TabId {
+        let draft = ProfileDraft::from_options(base.name.clone(), &base.options);
+        let id = self.tabs.insert(AppTab {
+            label: format!("Edit {}", base.name),
+            page: Page::NewProfile(Box::new(ProfileDraft {
+                origin: DraftOrigin::Edit(base),
+                ..draft
+            })),
+        });
+        self.sync_selection(context);
+        self.activate(context);
+        id
+    }
+
+    fn edit_profile(&mut self, name: String, context: &ComponentContext<Self>) {
+        if let Some((id, _)) = self.profile_editor(&name) {
             self.tabs.select(id);
             self.activate(context);
             return;
@@ -4465,15 +4489,7 @@ impl TerminalApp {
             Ok((catalog, base)) => {
                 self.catalog = catalog;
                 self.profile_error = None;
-                self.tabs.insert(AppTab {
-                    label: format!("Edit {name}"),
-                    page: Page::NewProfile(Box::new(ProfileDraft {
-                        origin: DraftOrigin::Edit(base.clone()),
-                        ..ProfileDraft::from_options(name, &base.options)
-                    })),
-                });
-                self.sync_selection(context);
-                self.activate(context);
+                self.insert_profile_editor(base, context);
             }
             Err(error) => {
                 self.profile_error = Some(format!("{error:#}"));
@@ -6816,6 +6832,9 @@ impl Component for TerminalApp {
             Message::HostGroup(action) => self.handle_host_group(action, context),
             Message::PaletteChoose(id, action) => self.choose_command(id, action, context),
             Message::PaletteTogglePin(launch) => self.toggle_palette_pin(Some(&launch), context),
+            Message::PickerTestProfile(launch, id) => {
+                self.test_picker_profile(Some((&launch, &id)), context)
+            }
             Message::PickerProfilePin(launch, id, pinned) => {
                 self.toggle_picker_profile_pin(Some((&launch, &id, pinned)), context)
             }
@@ -8277,6 +8296,7 @@ impl Component for TerminalApp {
                 Shortcut::PickerCopyTabAddress => self.copy_tab_address(None, context),
                 Shortcut::PickerSearchHelp => self.toggle_palette_search_help(context),
                 Shortcut::PickerProfileDetails => self.toggle_profile_details(context),
+                Shortcut::PickerTestProfile => self.test_picker_profile(None, context),
                 Shortcut::PickerProfilePin => self.toggle_picker_profile_pin(None, context),
                 Shortcut::PickerPinAction => self.toggle_palette_pin(None, context),
                 Shortcut::PickerReopenSeparately => {

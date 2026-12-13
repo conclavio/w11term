@@ -2505,7 +2505,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::Profiles(_) => (
             "Profile search syntax",
             [
-                "F2 shows details. F4 finds open panes. F6 toggles a New Tab pin. Ctrl+Shift+C copies the SSH address. Ctrl+Enter edits.",
+                "F2 shows details. F4 finds open panes. F5 tests SSH sign-in. F6 toggles a New Tab pin. Ctrl+Shift+C copies the SSH address. Ctrl+Enter edits.",
                 "Try is:open, is:multiple, is:pinned, is:startup, type:ssh, type:local, has:jump or color:blue.",
                 "Try auth:key, auth:agent, auth:certificate, auth:password, auth:vault, auth:interactive or auth:none.",
                 "^fleet :2222$ !staging matches Fleet names on port 2222 and excludes staging.",
@@ -2916,7 +2916,7 @@ pub(super) fn page_layout<'a>(
         Search::Profiles(_) => app
             .picker
             .as_ref()
-            .and_then(|p| p.profile_pin_status.as_deref()),
+            .and_then(|p| p.profile_action_status.as_deref()),
         _ => None,
     };
     let workspace_status = app

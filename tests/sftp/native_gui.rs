@@ -3147,7 +3147,7 @@ async fn native_profile_order_survives_restart_and_launches_the_selected_backend
 async fn native_profile_finder_matches_address_and_opens_ssh_and_powershell() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let (Source::Ssh(ssh), _remote, channels, server) =
-        fixture_counting_accepts(false, 2, accepted.clone()).await
+        fixture_counting_accepts(false, 4, accepted.clone()).await
     else {
         unreachable!()
     };
@@ -3177,7 +3177,11 @@ async fn native_profile_finder_matches_address_and_opens_ssh_and_powershell() {
         2,
         "only the two selected SSH shells"
     );
-    assert_eq!(accepted.load(Ordering::Relaxed), 2, "each SSH login");
+    assert_eq!(
+        accepted.load(Ordering::Relaxed),
+        3,
+        "two shells and one saved SSH sign-in test"
+    );
     server.abort();
 }
 

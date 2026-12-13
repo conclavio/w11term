@@ -122,12 +122,28 @@ pub(super) fn view(
     let heading = format!("{label} · {}", approval_text_preview(name, 120));
     let pinned = app.catalog.pinned_profiles.contains(name);
     let (action, glyph) = profile_pin_action(name, pinned);
+    let test = if address.is_some() {
+        title_tools::button("Test saved SSH connection")
+            .grid_column(1)
+            .vertical_alignment(VerticalAlignment::Top)
+            .width(32.0)
+            .height(32.0)
+            .is_enabled(row.enabled && app.profile_error.is_none())
+            .on_click(picker.test_profile_callback(ctx, row.id.clone()))
+            .content(FontIcon::new().glyph("\u{e968}"))
+            .tooltip_with(title_tools::below(
+                "Test saved SSH connection in the editor · F5",
+            ))
+    } else {
+        View::empty()
+    };
     Grid::new()
-        .columns([GridLength::STAR, GridLength::Auto])
+        .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
         .children((
             guide_lines(height, &heading, lines.iter().map(String::as_str)),
+            test,
             title_tools::button(&action)
-                .grid_column(1)
+                .grid_column(2)
                 .vertical_alignment(VerticalAlignment::Top)
                 .width(32.0)
                 .height(32.0)

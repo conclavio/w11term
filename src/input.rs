@@ -331,6 +331,7 @@ pub enum Shortcut {
     PickerEditProfile,
     PickerBrowse,
     PickerProfileDetails,
+    PickerTestProfile,
     PickerProfilePin,
     PickerMatchingProfiles,
     PickerCopyProfileAddress,
@@ -2024,6 +2025,9 @@ impl State {
                     (PickerStage::Profiles, 0x71) if modifiers().is_empty() => {
                         Shortcut::PickerProfileDetails
                     }
+                    (PickerStage::Profiles, 0x74) if modifiers().is_empty() => {
+                        Shortcut::PickerTestProfile
+                    }
                     (PickerStage::Profiles, 0x75) if modifiers().is_empty() => {
                         Shortcut::PickerProfilePin
                     }
@@ -3283,6 +3287,14 @@ mod tests {
         assert!(state.handle(&f2(WM_KEYDOWN, true)));
         assert!(state.handle(&f2(WM_KEYUP, false)));
         assert_eq!(actions.take(), [Shortcut::PickerProfileDetails]);
+        let f5 = |msg, repeat| find_key(msg, 0x74, 0x3f, repeat);
+        assert!(state.handle(&f5(WM_KEYDOWN, false)));
+        // The first press can already have replaced the picker with an editor.
+        state.picker = None;
+        assert!(state.handle(&f5(WM_KEYDOWN, true)));
+        assert!(state.handle(&f5(WM_KEYUP, false)));
+        assert_eq!(actions.take(), [Shortcut::PickerTestProfile]);
+        state.picker = Some(PickerStage::Profiles);
         let f6 = |msg, repeat| find_key(msg, 0x75, 0x40, repeat);
         assert!(state.handle(&f6(WM_KEYDOWN, false)));
         assert!(state.handle(&f6(WM_KEYDOWN, true)));
