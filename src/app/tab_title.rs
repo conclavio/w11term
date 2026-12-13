@@ -13,7 +13,7 @@ pub enum Action {
     ShowWindow,
     ShowGroup(TabId),
     ShowPane(u64, TabId),
-    SaveProfile(clipboard_paste::Origin),
+    SaveProfile(live_profile::Target),
     Edit(u64, String),
     Finish(u64, ContentDialogResult),
 }
@@ -37,7 +37,7 @@ enum Target {
         group: TabId,
         leaf: TabId,
     },
-    Profile(clipboard_paste::Origin),
+    Profile(live_profile::Target),
 }
 
 impl Target {
@@ -58,7 +58,9 @@ impl Target {
             Self::Pane { pane, group } | Self::ListedPane { pane, group, .. } => {
                 pane == actual_pane && group == actual_group
             }
-            Self::Profile(origin) => origin.pane == actual_pane && origin.group == actual_group,
+            Self::Profile(target) => {
+                target.origin.pane == actual_pane && target.origin.group == actual_group
+            }
         }
     }
 
@@ -121,8 +123,8 @@ impl Editor {
                 "Use the default pane name",
             ),
             Target::ListedPane { .. } => ("Rename pane", "Pane name", "Use the default pane name"),
-            Target::Profile(_) => (
-                "Save SSH connection as profile",
+            Target::Profile(target) => (
+                target.kind.label().trim_end_matches('…'),
                 "Profile name",
                 "Profile name",
             ),
@@ -489,7 +491,7 @@ impl TerminalApp {
         };
         let group = self.tabs.group_id(id).expect("pane has a tab");
         if !target.matches_terminal(live.session.pane_id, group)
-            || matches!(target, Target::Profile(origin) if self.saveable_ssh_origin() != Some(origin))
+            || matches!(target, Target::Profile(profile) if self.saveable_profile_origin(profile.kind) != Some(profile.origin))
             || blocked(live)
         {
             return;
@@ -528,7 +530,7 @@ impl TerminalApp {
             Action::ShowWindow => self.show_title_editor(Target::Window),
             Action::ShowGroup(group) => self.show_title_editor(Target::Group(group)),
             Action::ShowPane(pane, group) => self.show_title_editor(Target::Pane { pane, group }),
-            Action::SaveProfile(origin) => self.show_title_editor(Target::Profile(origin)),
+            Action::SaveProfile(profile) => self.show_title_editor(Target::Profile(profile)),
             Action::Edit(serial, text) => {
                 if let Some(editor) = &mut self.title_editor
                     && editor.serial == serial
@@ -542,11 +544,14 @@ impl TerminalApp {
                 let Some(mut editor) = self.title_editor.take_if(|e| e.serial == serial) else {
                     return;
                 };
-                if let Target::Profile(origin) = editor.target {
+                if let Target::Profile(profile) = editor.target {
                     if result == ContentDialogResult::Primary {
-                        match self.save_live_ssh_profile(origin, editor.text.trim(), context) {
+                        match self.save_live_profile(profile, editor.text.trim(), context) {
                             Ok(()) => return,
-                            Err(error) if self.saveable_ssh_origin() == Some(origin) => {
+                            Err(error)
+                                if self.saveable_profile_origin(profile.kind)
+                                    == Some(profile.origin) =>
+                            {
                                 self.name_edit_serial = self.name_edit_serial.wrapping_add(1);
                                 editor.serial = self.name_edit_serial;
                                 editor.error = Some(format!("{error:#}"));

@@ -305,7 +305,7 @@ pub enum CommandId {
     MovePaneToNewWindow(Option<u64>),
     BroadcastTyping(pane_broadcast::Action),
     RenamePane(Option<(u64, TabId)>),
-    SaveLiveProfile(Option<clipboard_paste::Origin>),
+    SaveLiveProfile(live_profile::Kind, Option<clipboard_paste::Origin>),
     CopySshAddress(Option<clipboard_paste::Origin>),
     CopySshRoute(ssh_report::Target),
     QuickConnectSelection(Option<clipboard_paste::Origin>),
@@ -1179,8 +1179,10 @@ impl TerminalApp {
             {
                 row.id = CommandId::Recording(recordings.target(label));
             }
-            if matches!(&row.id, CommandId::Menu(label) if label == live_profile::SAVE) {
-                row.id = CommandId::SaveLiveProfile(self.saveable_ssh_origin());
+            if let CommandId::Menu(label) = &row.id
+                && let Some(kind) = live_profile::Kind::from_label(label)
+            {
+                row.id = CommandId::SaveLiveProfile(kind, self.saveable_profile_origin(kind));
             }
             if matches!(&row.id, CommandId::Menu(label) if label == quick_connect::FROM_SELECTION) {
                 row.id = CommandId::QuickConnectSelection(origin);
@@ -1935,7 +1937,7 @@ impl TerminalApp {
                 return;
             }
             CommandId::RenamePane(target) => tab_title::show_pane(target),
-            CommandId::SaveLiveProfile(origin) => live_profile::open(origin),
+            CommandId::SaveLiveProfile(kind, origin) => live_profile::open(kind, origin),
             CommandId::CopySshAddress(origin) => return self.copy_ssh_address(origin),
             CommandId::CopySshRoute(target) => return self.copy_ssh_route(target),
             CommandId::QuickConnectSelection(origin) => {

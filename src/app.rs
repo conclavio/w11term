@@ -4709,7 +4709,9 @@ impl TerminalApp {
                 .map_or(Message::ControlIdle, |id| {
                     Message::SetTitleFiles(id, label == title_tools::SHOW_FILES)
                 }),
-            live_profile::SAVE => live_profile::open(paste),
+            label if let Some(kind) = live_profile::Kind::from_label(label) => {
+                live_profile::open(kind, paste)
+            }
             directory_split::OPEN_EXPLORER => {
                 directory_split::explorer_message(split_target.as_ref())
             }
@@ -5198,6 +5200,12 @@ impl TerminalApp {
             Page::Terminal(live) => Some(live.session.player.read().unwrap().clone()),
             _ => None,
         });
+        let save_kind = match self.tabs.active().map(|tab| &tab.page) {
+            Some(Page::Terminal(live)) if matches!(live.source, Source::Local(_)) => {
+                live_profile::Kind::Local
+            }
+            _ => live_profile::Kind::Ssh,
+        };
         let can_edit = self.tabs.active().is_some_and(|tab| {
             tab.profile_name().is_some_and(|name| {
                 self.catalog.profiles.contains_key(name) || self.catalog.local.contains_key(name)
@@ -5418,9 +5426,9 @@ impl TerminalApp {
                 MenuItem::disabled("edit-profile", "Edit current profile…")
             },
             command_menu_item(
-                "save-live-ssh-profile",
-                live_profile::SAVE,
-                self.saveable_ssh_origin().is_some(),
+                "save-live-profile",
+                save_kind.label(),
+                self.saveable_profile_origin(save_kind).is_some(),
             ),
             command_menu_item(
                 "enroll",

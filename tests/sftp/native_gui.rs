@@ -2915,6 +2915,14 @@ async fn native_local_path_hint_selects_the_file_in_explorer() {
 }
 
 #[test]
+#[ignore = "saves a live Windows PowerShell project, preserves its PID and reopens its original folder"]
+fn native_saving_a_local_project_profile_keeps_the_running_shell() {
+    let state = tempfile::tempdir().unwrap();
+    fs::write(state.path().join("profiles.json"), br#"{"profiles":{}}"#).unwrap();
+    drive_gui("save-live-local-profile-ui.ps1", state.path());
+}
+
+#[test]
 #[ignore = "checks local shell launch fields, validation, cancel and the fixed save bar at a small window size"]
 fn native_local_profile_setup_keeps_save_and_feedback_visible() {
     let state = tempfile::tempdir().unwrap();

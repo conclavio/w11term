@@ -796,7 +796,15 @@ impl ProfileStore {
         name: &str,
         shell: &crate::options::LocalOptions,
     ) -> Result<()> {
-        self.write_local(original, name, shell, false)
+        self.write_local(original, name, shell, false).map(|_| ())
+    }
+
+    pub fn add_local_to_catalog(
+        &self,
+        name: &str,
+        shell: &crate::options::LocalOptions,
+    ) -> Result<Profiles> {
+        self.write_local(None, name, shell, false)
     }
 
     pub fn duplicate_local(
@@ -806,6 +814,7 @@ impl ProfileStore {
         shell: &crate::options::LocalOptions,
     ) -> Result<()> {
         self.write_local(Some(source), name, shell, true)
+            .map(|_| ())
     }
 
     pub fn remove_local(&self, base: &LocalProfileSnapshot) -> Result<Profiles> {
@@ -835,7 +844,7 @@ impl ProfileStore {
         name: &str,
         shell: &crate::options::LocalOptions,
         copy: bool,
-    ) -> Result<()> {
+    ) -> Result<Profiles> {
         ensure!(
             !name.is_empty() && name == name.trim() && !name.chars().any(char::is_control),
             "Enter a local profile name"
@@ -912,7 +921,6 @@ impl ProfileStore {
                 Some(name),
             ))
         })
-        .map(|_| ())
     }
 
     /// Both the editor and the conflict check use the same read of profiles.json.

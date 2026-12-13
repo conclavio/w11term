@@ -1267,6 +1267,8 @@ Once a one-off SSH pane is connected, choose **Save SSH connection as profile…
 
 If you chose a starting directory in Quick Connect, a directory split or a directory-only workspace, the new profile remembers that folder. Changing folders in the shell leaves this setting alone. Workspace commands and their working directories stay in the workspace.
 
+In a one-off interactive PowerShell or named WSL pane, choose **Save local shell as profile…** in the More menu or command palette. Pick a new name to keep the launch settings and original starting folder. The running process stays in its current directory. This also works after opening a project from File Explorer or the Windows folder picker. The action is unavailable on an already named profile or a shell launched to run a command.
+
 The same destinations work with `w11term ssh`. The optional `--port` flag takes precedence over a port in the address.
 
 In a local shell profile editor, **Duplicate saved profile…** copies the saved executable, arguments, starting directory and scrollback settings. Change the name or settings and select **Save copy**. **Delete profile…** removes a custom profile after confirmation and leaves open shells running. If you customized an automatically discovered PowerShell profile, **Restore defaults…** removes its saved overrides and keeps the installed shell in the menu.
