@@ -326,6 +326,7 @@ pub enum Shortcut {
     FindCopy,
     FindList,
     FindPrevious,
+    FindEdge { newest: bool },
     FindHistory { older: bool },
     FindClose,
     CommandPalette,
@@ -2457,6 +2458,9 @@ impl State {
                             (true, 0x26 | 0x28, KeyModifiers::NONE) => {
                                 Some(Shortcut::FindHistory { older: vk == 0x26 })
                             }
+                            (true, 0x26 | 0x28, KeyModifiers::CTRL) if !right_alt => {
+                                Some(Shortcut::FindEdge { newest: vk == 0x28 })
+                            }
                             _ => None,
                         }),
                 }
@@ -2501,6 +2505,7 @@ impl State {
                         | Shortcut::FindList
                         | Shortcut::FindNext
                         | Shortcut::FindPrevious
+                        | Shortcut::FindEdge { .. }
                         | Shortcut::FindHistory { .. }
                         | Shortcut::FindClose
                 ) {
@@ -3839,7 +3844,7 @@ mod tests {
     }
 
     #[test]
-    fn history_arrows_only_belong_to_the_focused_find_edit_and_never_reach_the_pty() {
+    fn history_and_edge_arrows_only_belong_to_the_focused_find_edit_and_never_reach_the_pty() {
         let _keys = preserve_keyboard_state();
         unsafe { SetKeyboardState(&[0; 256]).unwrap() };
         let pane = Session::start(Source::Demo);
@@ -3854,21 +3859,28 @@ mod tests {
             }),
             ..State::new(move |s| seen.borrow_mut().push(s))
         };
-        for (vk, scan) in [(0x26, 0x48), (0x28, 0x50)] {
-            let arrow = |msg, repeat| find_key(msg, vk, scan, repeat);
-            state.find_field_focused = false;
-            assert!(!state.handle(&arrow(WM_KEYDOWN, false)));
-            assert!(!state.handle(&arrow(WM_KEYUP, false)));
-            state.find_field_focused = true;
-            assert!(state.handle(&arrow(WM_KEYDOWN, false)));
-            assert!(state.handle(&arrow(WM_KEYDOWN, true)));
-            assert!(state.handle(&arrow(WM_KEYUP, false)));
+        for ctrl in [0, 0x80] {
+            let mut keys = [0; 256];
+            keys[VK_CONTROL.0 as usize] = ctrl;
+            unsafe { SetKeyboardState(&keys).unwrap() };
+            for (vk, scan) in [(0x26, 0x48), (0x28, 0x50)] {
+                let arrow = |msg, repeat| find_key(msg, vk, scan, repeat);
+                state.find_field_focused = false;
+                assert!(!state.handle(&arrow(WM_KEYDOWN, false)));
+                assert!(!state.handle(&arrow(WM_KEYUP, false)));
+                state.find_field_focused = true;
+                assert!(state.handle(&arrow(WM_KEYDOWN, false)));
+                assert!(state.handle(&arrow(WM_KEYDOWN, true)));
+                assert!(state.handle(&arrow(WM_KEYUP, false)));
+            }
         }
         assert_eq!(
             *actions.borrow(),
             [
                 Shortcut::FindHistory { older: true },
-                Shortcut::FindHistory { older: false }
+                Shortcut::FindHistory { older: false },
+                Shortcut::FindEdge { newest: false },
+                Shortcut::FindEdge { newest: true }
             ]
         );
         assert!(input.try_recv().is_err());

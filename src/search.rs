@@ -348,6 +348,19 @@ impl Search {
         }
         self.reveal(terminal, offset)
     }
+    pub fn jump_to_edge(&mut self, newest: bool, terminal: &Terminal, offset: usize) -> usize {
+        // A capped search may have discarded the requested edge. Rebuild
+        // only when the retained range does not contain it.
+        if self.truncated && self.newest_window != newest {
+            self.newest_window = newest;
+            self.refresh(terminal, offset);
+        }
+        if !self.matches.is_empty() {
+            self.selected = Some(if newest { self.matches.len() - 1 } else { 0 });
+            self.capture_match_text(terminal);
+        }
+        self.reveal(terminal, offset)
+    }
     fn reveal(&self, terminal: &Terminal, offset: usize) -> usize {
         if terminal.is_alt_screen_active() {
             return offset;
@@ -780,6 +793,34 @@ mod tests {
         search.configure("z".into(), true, &term, 0);
         assert_eq!(search.matches.len(), LIMIT);
         assert!(search.truncated);
+    }
+    #[test]
+    fn find_edges_switch_capped_ranges_and_keep_copy_and_marks_in_screen_order() {
+        let text = format!("Hit\r\n{}\r\nHIT", "hit ".repeat(LIMIT + 1));
+        let term = screen(100, 4, &text);
+        for regex in [false, true] {
+            let mut search = Search::default();
+            search.configure_with_mode("hit".into(), false, regex, &term, 0);
+            assert!(search.truncated && !search.newest_window);
+            let oldest = search.jump_to_edge(false, &term, 0);
+            assert!(oldest > 0);
+            for (newest, expected, index) in [(true, "HIT", LIMIT - 1), (false, "Hit", 0)] {
+                let offset = search.jump_to_edge(newest, &term, if newest { oldest } else { 0 });
+                assert_eq!(offset, if newest { 0 } else { oldest });
+                assert_eq!(search.newest_window, newest);
+                assert_eq!(search.selected, Some(index));
+                assert_eq!(
+                    search.matched_text,
+                    Some(MatchText::Complete(expected.into()))
+                );
+                assert!(search.match_rows.windows(2).all(|w| w[0] < w[1]));
+            }
+            search.jump_to_edge(true, &term, oldest);
+            search.configure("absent".into(), true, &term, oldest);
+            assert!(!search.newest_window);
+            assert_eq!(search.jump_to_edge(true, &term, oldest), oldest);
+            assert!(search.selected.is_none() && search.matched_text.is_none());
+        }
     }
     fn screen(cols: usize, rows: usize, text: &str) -> Terminal {
         let (tx, _rx) = mpsc::unbounded_channel();

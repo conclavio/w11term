@@ -21,6 +21,46 @@ async fn barrier(pane: &Session) {
 }
 
 #[tokio::test]
+async fn find_edges_reveal_and_copy_the_first_and_last_hits_in_a_read_only_pane() {
+    let pane = Session::start_sized(
+        Source::Demo,
+        TerminalSize {
+            cols: 40,
+            rows: 2,
+            ..Default::default()
+        },
+    );
+    pane.input
+        .send(Command::Paste(
+            "edge-one\nsecond\nedge-two\nfourth\nedge-three".into(),
+        ))
+        .unwrap();
+    pane.input.send(Command::SetReadOnly(true)).unwrap();
+    pane.input
+        .send(Command::Search {
+            query: "edge-[a-z]+".into(),
+            sensitive: true,
+            regex: true,
+            whole_word: false,
+        })
+        .unwrap();
+    for (newest, index, text) in [(false, 0, "edge-one"), (true, 2, "edge-three")] {
+        pane.input.send(Command::SearchEdge { newest }).unwrap();
+        barrier(&pane).await;
+        let frame = pane.frames.load();
+        let found = frame.search.as_ref().unwrap();
+        assert_eq!(found.total, 3);
+        assert_eq!(found.selected, Some(index));
+        assert_eq!(frame.scroll_offset == 0, newest);
+        assert!(found.visible.iter().any(|(selected, _)| *selected));
+        assert_eq!(
+            found.matched_text,
+            Some(crate::search::MatchText::Complete(text.into()))
+        );
+    }
+}
+
+#[tokio::test]
 async fn pane_search_previews_and_failed_or_cancelled_choices_preserve_find_and_view() {
     let size = TerminalSize {
         cols: 24,

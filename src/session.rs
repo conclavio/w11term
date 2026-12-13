@@ -254,6 +254,9 @@ pub enum Command {
         whole_word: bool,
     },
     SearchNavigate(isize),
+    SearchEdge {
+        newest: bool,
+    },
     FindSelection(
         std::sync::Arc<crate::interaction::FindSelection>,
         tokio::sync::oneshot::Sender<Option<String>>,
@@ -1463,7 +1466,7 @@ async fn run(
                 }
                 let mut changes_screen = matches!(&command,Some(Command::Resize(_) | Command::Key {..} | Command::DetailedKey {..} | Command::Paste(_) | Command::Text(_) | Command::Composed(_) | Command::ReloadDemo));
                 let old_offset=scroll_offset;
-                presentation.dirty|=matches!(&command,Some(Command::Scroll(_) | Command::ScrollEdge(_) | Command::Wheel(..) | Command::Prompt(_) | Command::Search{..} | Command::SearchNavigate(_) | Command::SearchClose | Command::ReloadDemo)) || (is_demo && changes_screen);
+                presentation.dirty|=matches!(&command,Some(Command::Scroll(_) | Command::ScrollEdge(_) | Command::Wheel(..) | Command::Prompt(_) | Command::Search{..} | Command::SearchNavigate(_) | Command::SearchEdge { .. } | Command::SearchClose | Command::ReloadDemo)) || (is_demo && changes_screen);
                 let result = match command {
                     Some(Command::MirroredKeyboard(_)) => unreachable!("mirrored input was unwrapped above"),
                     Some(Command::SetGroupPrompt { expected, replacement, reply }) => {
@@ -2070,6 +2073,10 @@ async fn run(
                     Some(Command::SearchNavigate(direction)) => {
                         if search_dirty {search.refresh(&terminal,scroll_offset);search_dirty=false;}
                         scroll_offset=search.navigate(direction,&terminal,scroll_offset);Ok(())
+                    }
+                    Some(Command::SearchEdge { newest }) => {
+                        if search_dirty {search.refresh(&terminal,scroll_offset);search_dirty=false;}
+                        scroll_offset=search.jump_to_edge(newest,&terminal,scroll_offset);Ok(())
                     }
                     Some(Command::SearchClose) => {search.open=false;Ok(())}
                     Some(Command::SearchPreview { query, reply }) => {

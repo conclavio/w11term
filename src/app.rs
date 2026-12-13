@@ -228,6 +228,10 @@ struct Find {
     input: ElementRef<TextBox>,
     focused: bool,
 }
+enum FindMove {
+    Step(isize),
+    Edge { newest: bool },
+}
 #[derive(Clone, Copy)]
 pub enum FindOption {
     Case,
@@ -2501,7 +2505,7 @@ impl TerminalApp {
             .find_target(&tab.session.frames.load())
     }
 
-    fn find(&mut self, close: bool, direction: Option<isize>, context: &ComponentContext<Self>) {
+    fn find(&mut self, close: bool, direction: Option<FindMove>, context: &ComponentContext<Self>) {
         let opening = !close
             && direction.is_none()
             && matches!(self.tabs.active(), Some(AppTab { page: Page::Terminal(tab), .. }) if !tab.find.open);
@@ -2515,7 +2519,7 @@ impl TerminalApp {
     fn show_find(
         &mut self,
         close: bool,
-        direction: Option<isize>,
+        direction: Option<FindMove>,
         selection: Option<w11term::interaction::FindSelection>,
         context: &ComponentContext<Self>,
     ) {
@@ -2567,7 +2571,11 @@ impl TerminalApp {
                 tab.find.apply(&tab.session);
             }
             if let Some(direction) = direction {
-                let _ = tab.session.input.send(Command::SearchNavigate(direction));
+                let command = match direction {
+                    FindMove::Step(n) => Command::SearchNavigate(n),
+                    FindMove::Edge { newest } => Command::SearchEdge { newest },
+                };
+                let _ = tab.session.input.send(command);
             }
             let epoch = tab.find.epoch;
             context.spawn_background(move |_| {
@@ -2663,7 +2671,10 @@ impl TerminalApp {
                             .on_click(context.callback(move |_| {
                                 Message::PaneFind(origin, Shortcut::FindPrevious)
                             }))
-                            .content(TextBlock::new().text("↑")),
+                            .content(TextBlock::new().text("↑"))
+                            .tooltip_with(title_tools::below(
+                                "Previous match · Shift+Enter\nOldest match · Ctrl+Up",
+                            )),
                         Button::new()
                             .grid_column(2)
                             .style(ButtonStyle::Subtle)
@@ -2673,7 +2684,10 @@ impl TerminalApp {
                                     Message::PaneFind(origin, Shortcut::FindNext)
                                 }),
                             )
-                            .content(TextBlock::new().text("↓")),
+                            .content(TextBlock::new().text("↓"))
+                            .tooltip_with(title_tools::below(
+                                "Next match · Enter\nNewest match · Ctrl+Down",
+                            )),
                         title_tools::button("Search this query in all panes")
                             .grid_column(3)
                             .height(32.0)
@@ -6119,6 +6133,7 @@ impl Component for TerminalApp {
                 | Shortcut::FindList
                 | Shortcut::FindNext
                 | Shortcut::FindPrevious
+                | Shortcut::FindEdge { .. }
                 | Shortcut::FindHistory { .. }
                 | Shortcut::FindClose => Message::PaneFind(paste_origin.get(), shortcut),
                 Shortcut::FindAllPanes if paste_origin.get().is_some() => {
@@ -8630,8 +8645,11 @@ impl Component for TerminalApp {
                 Shortcut::FindMark => self.bookmark_find(None, context),
                 Shortcut::FindCopy => self.copy_find_match(None, context),
                 Shortcut::FindList => self.open_find_list(context),
-                Shortcut::FindNext => self.find(false, Some(1), context),
-                Shortcut::FindPrevious => self.find(false, Some(-1), context),
+                Shortcut::FindNext => self.find(false, Some(FindMove::Step(1)), context),
+                Shortcut::FindPrevious => self.find(false, Some(FindMove::Step(-1)), context),
+                Shortcut::FindEdge { newest } => {
+                    self.find(false, Some(FindMove::Edge { newest }), context)
+                }
                 Shortcut::FindHistory { older } => {
                     if let Some(id) = self.tabs.active_id()
                         && let Some(AppTab {
@@ -10746,7 +10764,7 @@ impl TerminalApp {
                 let frame = tab.session.frames.load();
                 assert_eq!(frame.search.as_ref().unwrap().total, 80);
                 assert_eq!(frame.search.as_ref().unwrap().selected, Some(0));
-                self.find(false, Some(1), context);
+                self.find(false, Some(FindMove::Step(1)), context);
             }
             6 => {
                 let Page::Terminal(tab) = &self.tabs.get(1).unwrap().page else {
