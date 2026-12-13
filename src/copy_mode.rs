@@ -28,6 +28,7 @@ pub enum CopyKey {
     Copy,
     PinText,
     CompareText,
+    SaveText,
     Cancel,
 }
 
@@ -70,6 +71,7 @@ impl CopyKey {
             0x52 if !shift => Block,
             0x50 if !shift => PinText,
             0x44 if !shift => CompareText,
+            0x53 if !shift => SaveText,
             0x0d | 0x59 => Copy,
             0x1b => Cancel,
             _ => return None,
@@ -84,6 +86,7 @@ impl CopyKey {
                 | Self::Copy
                 | Self::PinText
                 | Self::CompareText
+                | Self::SaveText
                 | Self::Cancel
         )
     }
@@ -228,22 +231,22 @@ impl CopyMode {
     pub fn instructions(&self) -> &'static str {
         match self.anchor {
             Some((_, Shape::All { .. })) if self.screen.alternate => {
-                "Copy mode · Alternate screen text selected · y or Enter copy · p pin · d compare · Esc cancel"
+                "Copy mode · Alternate screen text selected · y/Enter copy · s save · p pin · d compare · Esc cancel"
             }
             Some((_, Shape::All { .. })) => {
-                "Copy mode · All retained text selected · y or Enter copy · p pin · d compare · Esc cancel"
+                "Copy mode · All retained text selected · y/Enter copy · s save · p pin · d compare · Esc cancel"
             }
             None => {
                 "Copy mode · Arrows or hjkl move · w/b/e words · v character · Shift+V line · Ctrl+V or r block · Esc exit"
             }
             Some((_, Shape::Character)) => {
-                "Copy mode · Character selection · y or Enter copy · p pin · d compare · Esc cancel"
+                "Copy mode · Character selection · y/Enter copy · s save · p pin · d compare · Esc cancel"
             }
             Some((_, Shape::Line)) => {
-                "Copy mode · Line selection · y or Enter copy · p pin · d compare · Esc cancel"
+                "Copy mode · Line selection · y/Enter copy · s save · p pin · d compare · Esc cancel"
             }
             Some((_, Shape::Block)) => {
-                "Copy mode · Rectangular selection · y or Enter copy · p pin · d compare · Esc cancel"
+                "Copy mode · Rectangular selection · y/Enter copy · s save · p pin · d compare · Esc cancel"
             }
         }
     }
@@ -297,7 +300,7 @@ impl CopyMode {
             Character => self.toggle_shape(Shape::Character),
             Line => self.toggle_shape(Shape::Line),
             Block => self.toggle_shape(Shape::Block),
-            Word(_) | Copy | PinText | CompareText | Cancel => return,
+            Word(_) | Copy | PinText | CompareText | SaveText | Cancel => return,
         }
         self.move_to(self.cursor, frame);
     }
@@ -772,8 +775,8 @@ mod tests {
     }
 
     #[test]
-    fn comparison_keys_are_explicit_single_presses() {
-        for (key, action) in [(0x50, PinText), (0x44, CompareText)] {
+    fn selection_capture_keys_are_explicit_single_presses() {
+        for (key, action) in [(0x50, PinText), (0x44, CompareText), (0x53, SaveText)] {
             assert_eq!(CopyKey::from_vk(key, Mods::empty()), Some(action));
             assert!(!action.repeats());
             for modifier in [Mods::SHIFT, Mods::CTRL, Mods::ALT, Mods::SUPER] {

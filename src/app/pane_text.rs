@@ -189,20 +189,23 @@ impl State {
     pub(super) fn selection_request(
         &self,
         origin: Origin,
-        compare: bool,
+        key: w11term::copy_mode::CopyKey,
     ) -> Result<Request, &'static str> {
+        use w11term::copy_mode::CopyKey;
         if self.pending {
             return Err("Waiting for the pane text reference. Try again.");
         }
-        if compare && self.reference.is_none() {
-            return Err("No pane text reference. Press p to pin this selection first.");
-        }
+        let operation = match key {
+            CopyKey::PinText => Operation::UseSelection,
+            CopyKey::SaveText => Operation::SaveSelection,
+            CopyKey::CompareText if self.reference.is_some() => Operation::CompareSelection,
+            CopyKey::CompareText => {
+                return Err("No pane text reference. Press p to pin this selection first.");
+            }
+            _ => return Err("Choose a selection action."),
+        };
         Ok(Request {
-            operation: if compare {
-                Operation::CompareSelection
-            } else {
-                Operation::UseSelection
-            },
+            operation,
             origin: Some(origin),
             revision: self.revision,
         })

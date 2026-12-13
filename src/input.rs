@@ -4523,6 +4523,11 @@ mod tests {
             key(WM_KEYDOWN, 0x26, false),
             key(WM_KEYDOWN, 0x26, true),
             key(WM_KEYUP, 0x26, false),
+            key(WM_KEYDOWN, 0x53, false),
+            key(WM_CHAR, 0x73, false),
+            key(WM_KEYDOWN, 0x53, true),
+            key(WM_CHAR, 0x73, true),
+            key(WM_KEYUP, 0x53, false),
             key(WM_CHAR, 0x71, false),
             key(WM_KEYDOWN, 0x1b, false),
         ] {
@@ -4546,6 +4551,7 @@ mod tests {
             [
                 Shortcut::CopyKey(CopyKey::Up),
                 Shortcut::CopyKey(CopyKey::Up),
+                Shortcut::CopyKey(CopyKey::SaveText),
                 Shortcut::CopyKey(CopyKey::Cancel),
                 Shortcut::CommandPalette,
             ]

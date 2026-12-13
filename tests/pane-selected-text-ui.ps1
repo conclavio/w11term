@@ -64,6 +64,17 @@ try {
     $null = Wait-Until 'reference cleared' { Find-Element 'Pane text reference cleared' }
     Press-Key 0x75 # F6 selects the entire retained screen, including the offscreen rows.
     $null = Wait-Until 'retained text selection' { Copy-ModeOpen }
+    Press-Key 0x53 # s saves the selected range locally.
+    $textFile = Join-Path $State 'retained.txt'
+    $dialog = Wait-OwnedDialog 'Save selection as text'
+    Enter-OpenDialogPath $dialog $textFile
+    $null = Wait-Until 'confirm selection export' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'selection saved and copy mode closed' {
+        !(Copy-ModeOpen) -and ((Get-NativeTextLabels) -join ' | ').Contains("Saved selection from pane $remote to ")
+    }
+    $retained = [IO.File]::ReadAllText($textFile)
+    Press-Key 0x75
+    $null = Wait-Until 'select the same retained text for comparison' { Copy-ModeOpen }
     Press-Key 0x50 # p
     Wait-Reference
     Press-Key 0x78 # F9 opens keyboard copy mode
@@ -82,6 +93,7 @@ try {
     $null = Wait-Until 'confirm export' { [FixtureDialog]::ClickButton($dialog, 1) }
     $null = Wait-Until 'selection comparison saved' { ((Get-NativeTextLabels) -join ' | ').Contains('Saved comparison to ') }
     $data = [IO.File]::ReadAllText($archive) | ConvertFrom-Json
+    if ($retained -cne $data.before.text) { throw 'Saving and pinning the same selection returned different text' }
     if (!$data.before.text.Contains('first-retained') -or !$data.before.text.Contains('retained row 36') -or
         !$data.before.text.Contains('selected-ready') -or $data.before.text.Contains('concealed-field') -or
         $data.after.text -cne 'first') { throw 'Incorrect selected text in archive' }

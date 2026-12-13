@@ -398,7 +398,7 @@ impl TerminalApp {
                     );
                     break;
                 }
-                CopyKey::PinText | CopyKey::CompareText => {
+                CopyKey::PinText | CopyKey::CompareText | CopyKey::SaveText => {
                     if mode.state.selection().is_none() {
                         mode.error = Some("Select text with v, Shift+V or r first.".into());
                         continue;
@@ -406,16 +406,18 @@ impl TerminalApp {
                     if self.tabs.active_id() != Some(pane) {
                         return;
                     }
+                    if self.export.pending.is_some() {
+                        mode.error =
+                            Some("An export is in progress. Try again when it finishes.".into());
+                        continue;
+                    }
                     let Some(origin) = self
                         .paste_origin()
                         .filter(|origin| origin.connection == frame.connection_generation)
                     else {
                         return;
                     };
-                    match self
-                        .pane_text
-                        .selection_request(origin, key == CopyKey::CompareText)
-                    {
+                    match self.pane_text.selection_request(origin, key) {
                         Ok(request) => {
                             drop(active);
                             self.capture_pane_text_action(request, ctx);
