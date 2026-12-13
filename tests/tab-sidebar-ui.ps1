@@ -206,15 +206,26 @@ try {
         (Find-Element $localName ([System.Windows.Automation.ControlType]::Text) -Visible) -and
             (Find-Element $localRow $button -Visible).Current.ItemStatus -ceq 'Selected'
     }
-    $transform.Resize(820 * $scale, $height)
-    $null = Wait-Until 'the narrow fallback restores the second tab as selected' {
-        $header = Find-Element $localName $tab -Visible
-        $header -and $header.GetCurrentPattern($selection).Current.IsSelected -and !(Find-Element $localRow $button)
-    }
-    Wait-Focus $localPane
-    $transform.Resize(1130 * $scale, $height)
-    $null = Wait-Until 'widening restores vertical tabs without a second strip' {
-        (Find-Element $localRow $button -Visible) -and !(Find-Element $localName $tab)
+    foreach ($pass in 1..3) {
+        $transform.Resize(820 * $scale, $height)
+        try {
+            $null = Wait-Until "the narrow fallback restores the second tab as selected (pass $pass)" {
+                $header = Find-Element $localName $tab -Visible
+                $header -and $header.GetCurrentPattern($selection).Current.IsSelected -and !(Find-Element $localRow $button)
+            }
+        } catch {
+            $active = @((Control @('list')).sessions | Where-Object active)
+            $header = Find-Element $localName $tab
+            $selected = $header -and $header.GetCurrentPattern($selection).Current.IsSelected
+            throw "$_ Width $($root.Current.BoundingRectangle.Width), scale $scale, active pane $($active.id), expected $localPane, header present $([bool]$header), selected $selected"
+        }
+        Wait-Focus $localPane
+        $transform.Resize(1130 * $scale, $height)
+        $null = Wait-Until "widening restores vertical tabs without a second strip (pass $pass)" {
+            $row = Find-Element $localRow $button -Visible
+            $row -and $row.Current.ItemStatus -ceq 'Selected' -and !(Find-Element $localName $tab)
+        }
+        Wait-Focus $localPane
     }
     Press-Key 0x7e
     $null = Wait-Until 'hiding the sidebar returns the active tab to the top' {

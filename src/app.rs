@@ -3452,15 +3452,11 @@ impl TerminalApp {
         }
         self.publish_pane_search_entries();
         self.watch_automatic_forwards(context);
-        // Native collection resets select the first item after Reactor's property pass.
-        // Reapply our selected index after mounting, and ignore intermediate reset events.
+        // Native collection resets can select the first item during mounting.
+        // Render the pending callbacks even if this message normally reuses the header.
+        self.header.borrow_mut().take();
         self.selection_pending = true;
         self.selection_epoch += 1;
-        let epoch = self.selection_epoch;
-        context.spawn_background(move |_| {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            Message::SyncSelection(epoch)
-        });
     }
 
     fn change_pointer_pane(&mut self, next: Option<TabId>) {
@@ -9517,6 +9513,17 @@ impl Component for TerminalApp {
                 }),
         );
         context.on_window_size(context.callback(Message::WindowSize));
+        // Reapply the selected index only after the pending tree (and its
+        // native TabItems) has been published. Multiple updates may share a
+        // render, so only schedule the most recent selection epoch.
+        if self.selection_pending {
+            let epoch = self.selection_epoch;
+            let sender = context.sender();
+            context.use_effect("restore tab selection", epoch, move || {
+                sender.send(Message::SyncSelection(epoch));
+                None
+            });
+        }
         let cached_header = self.header.borrow().clone();
         let CachedHeader {
             bar: header,
