@@ -29,8 +29,18 @@ impl PageState {
         if self.reading.is_some() || report.verify.pending() {
             return None;
         }
-        let rows = self
-            .hosts
+        Some(Export::capture(
+            &self.hosts,
+            self.path.clone(),
+            self.mode,
+            report,
+        ))
+    }
+}
+
+impl Export {
+    pub(super) fn capture(hosts: &[Offer], path: String, mode: Mode, report: &Report) -> Self {
+        let rows = hosts
             .iter()
             .enumerate()
             .map(|(index, host)| Row {
@@ -44,15 +54,15 @@ impl PageState {
                     .map(|history| history.changes[index]),
             })
             .collect();
-        Some(Export {
-            path: self.path.clone(),
-            mode: self.mode,
+        Export {
+            path,
+            mode,
             completed_at: report.completed_at.clone(),
             expected: report.verify.expected().map(str::to_owned),
             versions: report.versions.len(),
             first: report.history.as_ref().map(|history| history.first.clone()),
             rows,
-        })
+        }
     }
 }
 
@@ -69,6 +79,11 @@ fn fingerprint(file: &Snapshot) -> Value {
 
 impl Export {
     pub(super) fn write_json(self, mut output: impl Write) -> io::Result<()> {
+        serde_json::to_writer_pretty(&mut output, &self.document())?;
+        output.write_all(b"\n")
+    }
+
+    pub(super) fn document(self) -> Value {
         let mut readable = 0;
         let hosts: Vec<_> = self
             .rows
@@ -105,7 +120,7 @@ impl Export {
                 })
             })
             .collect();
-        let document = json!({
+        json!({
             "schema_version": 1,
             "kind": "ssh-group-file-comparison",
             "remote_path": self.path,
@@ -120,9 +135,7 @@ impl Export {
                 "versions": self.versions,
             },
             "hosts": hosts,
-        });
-        serde_json::to_writer_pretty(&mut output, &document)?;
-        output.write_all(b"\n")
+        })
     }
 }
 

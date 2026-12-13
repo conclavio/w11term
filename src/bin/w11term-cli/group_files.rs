@@ -1,4 +1,6 @@
 use super::offline::write_report;
+#[path = "group_files/live.rs"]
+pub(super) mod live;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, io::Write, path, process::ExitCode};

@@ -532,9 +532,12 @@ To follow up on a subset, filter the comparison and choose **Select only these â
 
 From the results dropdown, choose **Save full report as JSONâ€¦** to record every reviewed host, including rows hidden by a results filter. The file contains the remote path, pane names and addresses, reviewed connection generations, file sizes, SHA-256 digests, version numbers and availability. Text comparisons hash the exact captured UTF-8 bytes at export. Repeated checks include first and current fingerprints, completion times in the client's time zone and per-host changes. An expected digest, if set, is included with the match result for each readable host. The export omits file contents, raw server errors and the local comparison file path. Treat host details and digests as sensitive.
 
+Capture the same SHA-256 report from a running window with `ssh-group-file-snapshot`. It reads the checked, shown hosts even when another tab is active. [Capture options and limits](CONTROL.md#capture-one-file-across-an-ssh-group)
+
 Check the saved JSON offline with `w11term-cli check-ssh-group-files`. For example, a deployment job can require two specific hosts and compare every captured file with a Windows build.
 
 ```powershell
+w11term-cli --pid 12345 ssh-group-file-snapshot --window 1 --tab 9 --path /opt/app --output-file .\ssh-group-files.json
 w11term-cli check-ssh-group-files .\ssh-group-files.json --require-path /opt/app --require-address ops@east:22 --require-address ops@west:22 --local-file .\build\app
 ```
 

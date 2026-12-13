@@ -1527,6 +1527,21 @@ Direct pipe clients send
 `{"verb":"cancel-sftp-transfer","transfer_id":"7:2:11"}`. To wait, send
 `{"verb":"wait-sftp-transfer","transfer_id":"7:2:11","timeout_seconds":30}`.
 
+### Capture one file across an SSH group
+
+Use `list-ssh-groups` to find a window and group tab, then `get-ssh-group-roster` to review the selection. Capture the same absolute file path on 2–64 checked, shown SSH hosts.
+
+```powershell
+w11term-cli --pid 12345 ssh-group-file-snapshot --window 1 --tab 9 --path /opt/app --timeout 60 --output-file .\snapshot.json
+w11term-cli check-ssh-group-files .\snapshot.json --local-file .\build\app --require-address ops@east:22
+```
+
+The capture pins the pane senders and SSH connection generations together, without activating the tab, editing the group, or sending shell input. It streams up to 64 MiB per host over SFTP with four reads at a time. A missing, oversized, disconnected or replaced file source appears as `unavailable`. The group timeout is 1–3600 seconds, default 600, with a separate 600-second limit per read. A group timeout fails the request and cancels pending reads.
+
+Without `--output-file`, `result.snapshot` contains the same SHA-256 report as **Save full report as JSON**. With a new file path the reply identifies `result.snapshot_path`. A successful capture can contain differing versions and unavailable hosts. Use `check-ssh-group-files` for a pass or fail decision. The report includes host identities, the remote path and digests. Keep it private.
+
+Direct pipe clients send `{"verb":"ssh-group-file-snapshot","window_id":1,"tab_id":9,"path":"/opt/app"}`. Optional fields are `timeout_seconds` and an absolute local `output_file`.
+
 ### Check a saved SFTP folder comparison
 
 Export a folder comparison with **Save comparison as JSON…** in Files or capture one with [`compare-sftp-folders`](#capture-a-live-sftp-folder-comparison). Run a check against that file from Windows PowerShell or another shell. The command reads the captured report offline.

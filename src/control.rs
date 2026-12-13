@@ -33,6 +33,7 @@ use windows::Win32::{
 };
 mod command_history;
 mod find;
+mod group_files;
 mod local_forwards;
 mod registry;
 pub(crate) mod security;
@@ -48,6 +49,7 @@ pub use crate::ssh::triage::cpu_profile::{
 pub use crate::ssh::triage::packet_capture::PacketCaptureOptions;
 pub use crate::ssh::triage::syscall_capture::{SyscallFilter, SyscallOptions};
 pub use command_history::{CommandOutputFile, CommandStatus};
+pub use group_files::GroupFileCapture;
 pub use local_forwards::{LocalForwardOperation, LocalForwardReply, LocalForwardTarget};
 pub use registry::{PaneTransfer, Registry, WindowId, native_window_matches};
 use security::PipeSecurity;
@@ -661,6 +663,15 @@ pub enum Request {
         timeout_seconds: u64,
         operation: crate::sftp::Operation,
     },
+    SshGroupFileSnapshot {
+        window_id: NonZeroU64,
+        tab_id: NonZeroU64,
+        path: String,
+        #[serde(default = "sftp_default_timeout")]
+        timeout_seconds: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_file: Option<PathBuf>,
+    },
     CompareSftpFolders {
         reference: SftpFolderReference,
         current: SftpFolderSelection,
@@ -1168,6 +1179,11 @@ pub enum UiRequest {
         readiness: Option<SshGroupReadiness>,
         reply: oneshot::Sender<Result<Value, String>>,
     },
+    PrepareSshGroupFileSnapshot {
+        tab_id: u64,
+        path: String,
+        reply: oneshot::Sender<Result<GroupFileCapture, String>>,
+    },
     GetSftpDeploymentRoster {
         tab_id: u64,
         reply: oneshot::Sender<Result<SftpRosterSnapshot, String>>,
@@ -1350,6 +1366,10 @@ impl UiRequest {
                 return;
             }
             Self::CheckWorkspaceProfiles { reply, .. } => {
+                let _ = reply.send(Err(message.into()));
+                return;
+            }
+            Self::PrepareSshGroupFileSnapshot { reply, .. } => {
                 let _ = reply.send(Err(message.into()));
                 return;
             }
@@ -2672,6 +2692,22 @@ impl Registry {
                 )
                 .await
             }
+            Request::SshGroupFileSnapshot {
+                window_id,
+                tab_id,
+                path,
+                timeout_seconds,
+                output_file,
+            } => {
+                self.ssh_group_file_snapshot(
+                    window_id.get(),
+                    tab_id.get(),
+                    path,
+                    timeout_seconds,
+                    output_file,
+                )
+                .await
+            }
             Request::CheckSshGroupDeployments {
                 reference_file,
                 policy_file,
@@ -3725,6 +3761,7 @@ async fn serve(
                         | Request::CompareSshWatchJournals(_)
                         | Request::CompareSshDockerPeakEvidence(_)
                         | Request::CompareSshServiceRuns { .. }
+                        | Request::SshGroupFileSnapshot { .. }
                         | Request::CompareSftpFolders { .. }
                         | Request::SaveSftpFolderReference { .. }
                         | Request::CheckSftpDeployment { .. }
@@ -4219,6 +4256,9 @@ async fn call_on(mut pipe: NamedPipeClient, request: &Request) -> Result<Reply> 
                 timeout_seconds, ..
             } => (*timeout_seconds).clamp(1, 3600) + 5,
             Request::CheckSftpDeployment {
+                timeout_seconds, ..
+            }
+            | Request::SshGroupFileSnapshot {
                 timeout_seconds, ..
             } => (*timeout_seconds).clamp(1, 3600) + 15,
             Request::CheckSftpDeployments {

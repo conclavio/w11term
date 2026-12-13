@@ -199,6 +199,18 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
                 );
                 return automation::parse(&arg, args, pid, pane);
             }
+            group_files::live::SNAPSHOT if verb.is_none() => {
+                ensure!(
+                    !repeated_pid
+                        && pane.is_none()
+                        && payload.is_none()
+                        && path.is_none()
+                        && !no_paste
+                        && connection_generation.is_none(),
+                    "{arg} accepts only one --pid before the command"
+                );
+                return Ok(Invocation::new(pid, group_files::live::parse(args)?));
+            }
             triage::MANY_VERB if verb.is_none() => {
                 ensure!(
                     pane.is_none()
@@ -655,6 +667,7 @@ async fn main() -> ExitCode {
         println!("{}", deployment_evidence::EXTRACT_RUN_HELP);
         println!("{}", deployment_evidence::COMPARE_HELP);
         println!("{}", sftp_folder_check::HELP);
+        println!("{}", group_files::live::HELP);
         println!("{}", group_files::HELP);
         println!("{}", sftp_folder_check::SAVE_POLICY_HELP);
         println!("{}", triage::COMPARE_HELP);
@@ -785,6 +798,12 @@ async fn main() -> ExitCode {
         || args == [command_reference::OPEN_VERB, "-h"]
     {
         println!("{}", command_reference::OPEN_HELP);
+        return ExitCode::SUCCESS;
+    }
+    if args == [group_files::live::SNAPSHOT, "--help"]
+        || args == [group_files::live::SNAPSHOT, "-h"]
+    {
+        println!("{}", group_files::live::HELP);
         return ExitCode::SUCCESS;
     }
     let live_group = match args.as_slice() {

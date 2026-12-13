@@ -142,35 +142,42 @@ pub(super) fn read_group(
         .enable_time()
         .build()
         .map_err(|_| "Could not start file comparison.")?;
-    runtime.block_on(async {
-        let mut active = JoinSet::new();
-        let mut reads = vec![Err("Read interrupted".to_owned()); readers.len()];
-        let mut pending = readers.into_iter().enumerate();
-        loop {
-            while active.len() < run::PARALLEL_HOSTS
-                && let Some((index, reader)) = pending.next()
-            {
-                if cancel.is_cancelled() {
-                    return Err("Cancelled".into());
-                }
-                match reader {
-                    Err(reason) => reads[index] = Err(reason.to_owned()),
-                    Ok(reader) => {
-                        let path = path.clone();
-                        let cancel = cancel.clone();
-                        active.spawn(async move { (index, reader.read(path, mode, cancel).await) });
-                    }
-                }
+    runtime.block_on(collect_group(readers, path, mode, cancel))
+}
+
+pub(super) async fn collect_group(
+    readers: Vec<Result<Reader, &'static str>>,
+    path: String,
+    mode: Mode,
+    cancel: TransferCancel,
+) -> Result<Report, String> {
+    let mut active = JoinSet::new();
+    let mut reads = vec![Err("Read interrupted".to_owned()); readers.len()];
+    let mut pending = readers.into_iter().enumerate();
+    loop {
+        while active.len() < run::PARALLEL_HOSTS
+            && let Some((index, reader)) = pending.next()
+        {
+            if cancel.is_cancelled() {
+                return Err("Cancelled".into());
             }
-            let Some(result) = active.join_next().await else {
-                break;
-            };
-            if let Ok((index, read)) = result {
-                reads[index] = read;
+            match reader {
+                Err(reason) => reads[index] = Err(reason.to_owned()),
+                Ok(reader) => {
+                    let path = path.clone();
+                    let cancel = cancel.clone();
+                    active.spawn(async move { (index, reader.read(path, mode, cancel).await) });
+                }
             }
         }
-        Ok(Report::from_reads(reads))
-    })
+        let Some(result) = active.join_next().await else {
+            break;
+        };
+        if let Ok((index, read)) = result {
+            reads[index] = read;
+        }
+    }
+    Ok(Report::from_reads(reads))
 }
 
 #[cfg(test)]

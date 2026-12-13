@@ -7095,6 +7095,15 @@ impl Component for TerminalApp {
                     }
                 }
             }
+            Message::Control(w11term::control::UiRequest::PrepareSshGroupFileSnapshot {
+                tab_id,
+                path,
+                reply,
+            }) => {
+                if !reply.is_closed() {
+                    let _ = reply.send(self.control_group_file_snapshot(tab_id, path));
+                }
+            }
             Message::Control(w11term::control::UiRequest::GetSftpDeploymentRoster {
                 tab_id,
                 reply,

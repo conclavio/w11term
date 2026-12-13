@@ -4525,12 +4525,27 @@ async fn native_ssh_host_group_compares_binary_versions() {
     let pinned = check(&["--local-file", &east, "--require-path", "/build.bin"], 1);
     assert_eq!(pinned["status"], "inconclusive");
     assert_eq!(pinned["hosts"][0]["matches_expected"], true);
+    let live = std::process::Command::new(env!("CARGO_BIN_EXE_w11term-cli"))
+        .current_dir(state.path())
+        .env_remove("LOCALAPPDATA")
+        .args([
+            "check-ssh-group-files",
+            "live comparison.json",
+            "--local-file",
+            &east,
+        ])
+        .output()
+        .unwrap();
+    assert!(live.status.success(), "{live:?}");
+    let verdict: serde_json::Value = serde_json::from_slice(&live.stdout).unwrap();
+    assert_eq!(verdict["status"], "passed");
+    assert_eq!(verdict["hosts"].as_array().unwrap().len(), 2);
     for (name, root, server) in peers {
         let trace = fs::read_to_string(root.path().join("transfer-trace")).unwrap();
-        let reads = if matches!(name, "Missing" | "Oversized") {
-            0
-        } else {
-            2
+        let reads = match name {
+            "Missing" | "Oversized" => 0,
+            "North" => 3,
+            _ => 4,
         };
         assert_eq!(
             trace.matches("OPEN /build.bin").count(),

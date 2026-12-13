@@ -463,6 +463,53 @@ impl PageState {
 }
 
 impl TerminalApp {
+    pub(in crate::app) fn control_group_file_snapshot(
+        &self,
+        id: TabId,
+        path: String,
+    ) -> Result<w11term::control::GroupFileCapture, String> {
+        let Some(AppTab {
+            page: Page::HostGroup(page),
+            ..
+        }) = self.tabs.get(id)
+        else {
+            return Err(format!("Unknown SSH group tab {id} in this window"));
+        };
+        let roster = self.host_group_targets();
+        let selected = page.selected_shown(&roster);
+        if !(2..=HOST_LIMIT).contains(&selected.len()) {
+            return Err(format!("Choose 2 to {HOST_LIMIT} checked, shown SSH hosts"));
+        }
+        // Resolve each sender and generation together. Never reacquire a pane by ID
+        // after a slot in the read queue becomes available.
+        let (hosts, readers): (Vec<_>, Vec<_>) = roster
+            .into_iter()
+            .filter(|target| selected.contains(&target.pane))
+            .map(|target| {
+                let reader = self
+                    .group_transfer_connection(target.pane, Direction::Download)
+                    .map(|(session, generation)| Reader {
+                        generation,
+                        input: session.input.clone(),
+                    });
+                let host = Offer {
+                    pane: target.pane,
+                    name: target.name,
+                    address: target.names.address().to_owned(),
+                    generation: reader.as_ref().map(|reader| reader.generation),
+                };
+                (host, reader.ok_or("Unavailable at review"))
+            })
+            .unzip();
+        Ok(w11term::control::GroupFileCapture::new(async move {
+            let guard = InFlight(TransferCancel::default());
+            let mode = Mode::Sha256;
+            let report =
+                capture::collect_group(readers, path.clone(), mode, guard.0.clone()).await?;
+            Ok(export::Export::capture(&hosts, path, mode, &report).document())
+        }))
+    }
+
     pub(super) fn review_group_file(&mut self, id: TabId, checked: BTreeSet<u64>) {
         let hosts = self.group_transfer_offers(id, Direction::Download, Some(&checked));
         if hosts.len() <= HOST_LIMIT

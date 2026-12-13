@@ -168,6 +168,44 @@ try {
     $null = Wait-CheckBox $targets['Oversized'] Off
     Click 'Restore draft'
     foreach ($target in $targets.Values) { $null = Wait-CheckBox $target On }
+    $owner = (Control @('list-ssh-groups')).windows | Where-Object { $_.groups.Count -eq 1 }
+    $scope = @('--window', "$($owner.window_id)", '--tab', "$($owner.groups[0].tab_id)")
+    $capture = @('ssh-group-file-snapshot') + $scope + @('--path', '/build.bin', '--timeout', '15')
+    $full = (Control $capture).snapshot
+    if ($full.counts.hosts -ne 5 -or $full.counts.unavailable -ne 2 -or
+        $full.counts.readable -ne 3 -or $full.counts.versions -ne 1 -or $full.expected_sha256) {
+        throw 'The live capture dropped unavailable hosts or reused an earlier expectation'
+    }
+    (Wait-CheckBox 'Use wildcards' Off).Toggle()
+    $null = Wait-CheckBox 'Use wildcards' On
+    Set-Field 'Host filter' 'East, West'
+    $null = Wait-Until 'only East and West are checked and shown' {
+        $roster = (Control (@('get-ssh-group-roster') + $scope)).roster
+        $roster.counts.checked -eq 5 -and $roster.counts.checked_shown -eq 2
+    }
+    $north = ($sessions | Where-Object label -eq 'North').id
+    $null = Control @('focus-pane', '--pane', "$north")
+    $before = ((Control @('list-windows')).windows | Where-Object window_id -eq $owner.window_id).active_tab_title
+    $destination = Join-Path $State 'live comparison.json'
+    $save = $capture + @('--output-file', $destination)
+    $receipt = Control $save
+    $raw = [IO.File]::ReadAllText($destination)
+    $snapshot = $raw | ConvertFrom-Json
+    $names = ($snapshot.hosts.display_name | Sort-Object) -join ','
+    if ($receipt.snapshot_path -ne $destination -or $names -ne "$($targets['East']),$($targets['West'])" -or
+        $snapshot.hosts[0].current.sha256 -cne $stable -or !$snapshot.hosts[0].reviewed_generation -or
+        $snapshot.hosts[1].current.sha256 -cne $stable -or !$snapshot.hosts[1].reviewed_generation) {
+        throw "Inactive roster snapshot had the wrong hosts or contents: $raw"
+    }
+    $duplicate = & $Cli --pid $app.Id @save | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 1 -or $duplicate.ok -or [IO.File]::ReadAllText($destination) -cne $raw) {
+        throw 'The capture must reject existing output before reading remote files'
+    }
+    $after = ((Control @('list-windows')).windows | Where-Object window_id -eq $owner.window_id).active_tab_title
+    $roster = (Control (@('get-ssh-group-roster') + $scope)).roster
+    if (!$before -or $before -ne $after -or $roster.counts.checked -ne 5 -or $roster.counts.checked_shown -ne 2) {
+        throw 'The CLI changed the active tab or the group selection'
+    }
 } catch {
     $message = $_.Exception.Message + [Environment]::NewLine + $_.ScriptStackTrace
     try { $message += [Environment]::NewLine + ((Get-NativeTextLabels) -join ' | ') } catch {}
