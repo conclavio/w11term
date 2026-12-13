@@ -8,6 +8,8 @@ mod bookmark;
 pub use bookmark::MatchBookmark;
 mod copy_match;
 pub use copy_match::MatchText;
+mod copy_lines;
+pub use copy_lines::{CopyLines, LineTarget};
 mod line_watch;
 pub use line_watch::MatchLocation;
 mod literal;
@@ -91,6 +93,7 @@ pub struct SearchSnapshot {
     pub selected_row: Option<isize>,
     pub bookmark: Option<MatchBookmark>,
     pub matched_text: Option<MatchText>,
+    pub line_target: Option<LineTarget>,
     pub truncated: bool,
     pub newest_window: bool,
     pub visible: Vec<(bool, Match)>,
@@ -392,6 +395,7 @@ impl Search {
             result.selected_row = None;
         } else {
             result.matched_text = self.current_match_text(terminal);
+            result.line_target = self.line_target(terminal);
             if let Some(screen) = frame.bookmark_screen() {
                 result.bookmark =
                     self.match_bookmark(terminal, screen, frame.connection_generation);
@@ -426,6 +430,7 @@ impl Search {
             selected_row: self.selected.map(|i| self.matches[i].start().row),
             bookmark: None,
             matched_text: None,
+            line_target: None,
             truncated: self.truncated,
             newest_window: self.newest_window,
             visible: visible
@@ -822,7 +827,7 @@ mod tests {
             assert!(search.selected.is_none() && search.matched_text.is_none());
         }
     }
-    fn screen(cols: usize, rows: usize, text: &str) -> Terminal {
+    pub(super) fn screen(cols: usize, rows: usize, text: &str) -> Terminal {
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut term = terminal::create(
             TerminalSize {

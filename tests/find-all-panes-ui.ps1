@@ -307,6 +307,19 @@ try {
     if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'FLEET.TARGET south') {
         throw 'Focused Find did not copy the original spelling of the second match'
     }
+    Invoke-NativeMenuAction 'Find copy options' 'Copy current line'
+    Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Line copied')
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne 'ssh-second FLEET.TARGET south') {
+        throw 'The full current SSH line was not copied'
+    }
+    Assert-Query (Find-Edit 'Find in scrollback') $regex
+    Invoke-NativeMenuAction 'Find copy options' 'Copy all matching lines'
+    Wait-LocalStatus ('2 / 2 ' + [char]0xb7 + ' Matching lines copied')
+    $expectedLines = 'ssh-first Fleet.Target north' + [char]13 + [char]10 + 'ssh-second FLEET.TARGET south'
+    if ([IO.File]::ReadAllText($env:W11TERM_TEST_COPY_FILE) -cne $expectedLines) {
+        throw 'Copy matching lines missed an offscreen hit or included an unrelated line'
+    }
+    Wait-Focus $remote
     Assert-Query (Find-Edit 'Find in scrollback') $regex
     Press-Key 13
     Wait-LocalStatus '1 / 2'

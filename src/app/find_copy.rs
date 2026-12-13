@@ -1,8 +1,143 @@
 use super::*;
-use w11term::search::MatchText;
+use w11term::search::{CopyLines, LineTarget, MatchText};
 use w11term::terminal::Snapshot;
 
+#[derive(Clone, Copy, PartialEq)]
+pub struct Offer {
+    origin: clipboard_paste::Origin,
+    epoch: u64,
+    target: LineTarget,
+}
+
+pub enum Action {
+    Request(Offer, CopyLines),
+    Ready(Offer, CopyLines, u64, Result<String, &'static str>),
+}
+
+#[derive(Clone)]
+struct MenuInput {
+    offer: Option<Offer>,
+    sender: LocalSender<Message>,
+}
+
+impl PartialEq for MenuInput {
+    fn eq(&self, other: &Self) -> bool {
+        self.offer == other.offer
+    }
+}
+
+// Keep the native flyout mounted when unrelated panes repaint.
+struct LineMenu;
+
+impl Component for LineMenu {
+    type Input = MenuInput;
+    type Message = ();
+
+    fn create(_: &Self::Input, _: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn view(&self, input: &MenuInput, _: &mut ViewContext<Self>) -> View {
+        const LINE: &str = "Copy current line";
+        const ALL: &str = "Copy all matching lines";
+        let offer = input.offer;
+        title_tools::button("Find copy options")
+            .width(20.0)
+            .height(32.0)
+            .is_enabled(offer.is_some())
+            .content(
+                TextBlock::new()
+                    .text("▾")
+                    .tooltip_with(title_tools::below("Copy complete lines")),
+            )
+            .menu(Menu::new(
+                [MenuItem::item("line", LINE), MenuItem::item("all", ALL)],
+                input.sender.callback(move |label: String| {
+                    let Some(offer) = offer else {
+                        return Message::ControlIdle;
+                    };
+                    let scope = match label.as_str() {
+                        LINE => CopyLines::Current,
+                        ALL => CopyLines::All,
+                        _ => return Message::ControlIdle,
+                    };
+                    Message::CopyFindLines(Action::Request(offer, scope))
+                }),
+            ))
+    }
+}
+
 impl TerminalApp {
+    pub(super) fn copy_find_lines(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        let offer = match &action {
+            Action::Request(offer, _) | Action::Ready(offer, ..) => *offer,
+        };
+        if self.picker.is_some() || self.paste_origin() != Some(offer.origin) {
+            return;
+        }
+        let Some(id) = self.tabs.active_id() else {
+            return;
+        };
+        let Some(AppTab {
+            page: Page::Terminal(tab),
+            ..
+        }) = self.tabs.get_mut(id)
+        else {
+            return;
+        };
+        if !tab.find.open
+            || tab.find.pending
+            || tab.find.epoch != offer.epoch
+            || !tab.find_available()
+        {
+            return;
+        }
+        let frame = tab.session.frames.load();
+        let Some(result) = frame.search.as_ref().filter(|s| tab.find.matches(s)) else {
+            return;
+        };
+        let changed = "Results changed. Try copying again.";
+        let notice = match action {
+            Action::Ready(_, _, serial, _) if serial != tab.find.copy_serial => return,
+            _ if result.line_target != Some(offer.target) => changed,
+            Action::Request(_, scope) => {
+                tab.find.copy_serial += 1;
+                let serial = tab.find.copy_serial;
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                if tab
+                    .session
+                    .input
+                    .send(Command::SearchCopyLines {
+                        target: offer.target,
+                        scope,
+                        reply,
+                    })
+                    .is_ok()
+                {
+                    ctx.spawn_background(move |_| {
+                        let text = rx.blocking_recv().unwrap_or(Err("Pane closed"));
+                        Message::CopyFindLines(Action::Ready(offer, scope, serial, text))
+                    });
+                    return;
+                }
+                "Pane closed"
+            }
+            Action::Ready(_, _, _, Err(reason)) => reason,
+            Action::Ready(_, scope, _, Ok(text)) => {
+                if w11term::clipboard::write(&text).is_err() {
+                    "Could not copy lines"
+                } else {
+                    match scope {
+                        CopyLines::Current => "Line copied",
+                        CopyLines::All => "Matching lines copied",
+                    }
+                }
+            }
+        };
+        tab.find.copy_notice = Some((tab.find.epoch, result.selected, notice));
+        ctx.sender().send(Message::FindFocus(id, tab.find.epoch, 0));
+    }
+
     pub(super) fn copy_find_match(
         &mut self,
         clicked: Option<(u64, Arc<str>)>,
@@ -35,6 +170,7 @@ impl TerminalApp {
         {
             return;
         }
+        tab.find.copy_serial += 1;
         let notice = if w11term::clipboard::write(text).is_ok() {
             "Match copied"
         } else {
@@ -54,16 +190,21 @@ impl TerminalApp {
     ) -> View {
         let epoch = tab.find.epoch;
         let origin = self.paste_origin();
-        let text = frame
-            .search
-            .as_ref()
-            .filter(|s| tab.find.matches(s))
-            .and_then(|s| s.matched_text.as_ref());
+        let result = frame.search.as_ref().filter(|s| tab.find.matches(s));
+        let text = result.and_then(|s| s.matched_text.as_ref());
         let offered = match text {
             Some(MatchText::Complete(text)) => Some(text.clone()),
             _ => None,
         };
-        title_tools::button("Copy current match")
+        let offer = origin.and_then(|origin| {
+            Some(Offer {
+                origin,
+                epoch,
+                target: result?.line_target?,
+            })
+        });
+        let primary = title_tools::button("Copy current match")
+            .width(28.0)
             .height(32.0)
             .is_enabled(offered.is_some())
             .on_click(ctx.callback(move |_| {
@@ -72,6 +213,15 @@ impl TerminalApp {
                 })
             }))
             .content(FontIcon::new().glyph("\u{e8c8}"))
-            .tooltip_with(title_tools::below("Copy current match · Ctrl+Shift+C"))
+            .tooltip_with(title_tools::below("Copy current match · Ctrl+Shift+C"));
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .children((
+                primary,
+                View::component::<LineMenu>(MenuInput {
+                    offer,
+                    sender: ctx.sender(),
+                }),
+            ))
     }
 }

@@ -218,6 +218,7 @@ struct LiveTab {
 struct Find {
     open: bool,
     copy_notice: Option<(u64, Option<usize>, &'static str)>,
+    copy_serial: u64,
     query: String,
     history: find_history::History,
     sensitive: bool,
@@ -373,6 +374,7 @@ impl Default for Find {
         Self {
             open: false,
             copy_notice: None,
+            copy_serial: 0,
             query: String::new(),
             history: Default::default(),
             sensitive: false,
@@ -475,18 +477,18 @@ impl Find {
         if result.incomplete {
             count.push_str(" · Some long lines were skipped");
         }
-        if matches!(
-            result.matched_text,
-            Some(w11term::search::MatchText::TooLong)
-        ) {
-            count.push_str(" · Match exceeds the 64 KiB copy limit");
-        } else if let Some((epoch, selected, notice)) = self.copy_notice
+        if let Some((epoch, selected, notice)) = self.copy_notice
             && epoch == self.epoch
             && selected == result.selected
             && result.matched_text.is_some()
         {
             count.push_str(" · ");
             count.push_str(notice);
+        } else if matches!(
+            result.matched_text,
+            Some(w11term::search::MatchText::TooLong)
+        ) {
+            count.push_str(" · Match exceeds the 64 KiB copy limit");
         }
         count
     }
@@ -1983,6 +1985,7 @@ pub enum Message {
     SelectAll(Option<clipboard_paste::Origin>),
     PaneFind(Option<clipboard_paste::Origin>, Shortcut),
     CopyFind(Option<clipboard_paste::Origin>, u64, Arc<str>),
+    CopyFindLines(find_copy::Action),
     BookmarkFind(
         Option<clipboard_paste::Origin>,
         u64,
@@ -2603,9 +2606,9 @@ impl TerminalApp {
             .as_ref()
             .and_then(text_size::Monitor::current)
             .unwrap_or(1.0);
-        let width = (self.width - 16.0).clamp(300.0, 600.0);
-        let wrap_flags = width < 490.0 * scale;
-        let wrap_status = width < 590.0 * scale;
+        let width = (self.width - 16.0).clamp(300.0, 612.0);
+        let wrap_flags = width < 502.0 * scale;
+        let wrap_status = width < 602.0 * scale;
         let origin = self.paste_origin();
         let status = tab.find.status(frame.search.as_ref());
         let list_matches = frame
@@ -8961,6 +8964,7 @@ impl Component for TerminalApp {
                     self.copy_find_match(Some((epoch, text)), context);
                 }
             }
+            Message::CopyFindLines(action) => self.copy_find_lines(action, context),
             Message::BookmarkFind(origin, epoch, target) => {
                 if Find::same_origin(origin, self.paste_origin()) {
                     self.bookmark_find(Some((epoch, target)), context);

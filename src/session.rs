@@ -262,6 +262,11 @@ pub enum Command {
         tokio::sync::oneshot::Sender<Option<String>>,
     ),
     SearchClose,
+    SearchCopyLines {
+        target: crate::search::LineTarget,
+        scope: crate::search::CopyLines,
+        reply: tokio::sync::oneshot::Sender<Result<String, &'static str>>,
+    },
     SearchPreview {
         query: crate::search::PaneSearchQuery,
         reply: tokio::sync::oneshot::Sender<crate::search::PaneSearchPreview>,
@@ -2079,6 +2084,12 @@ async fn run(
                         scroll_offset=search.jump_to_edge(newest,&terminal,scroll_offset);Ok(())
                     }
                     Some(Command::SearchClose) => {search.open=false;Ok(())}
+                    Some(Command::SearchCopyLines { target, scope, reply }) => {
+                        if !reply.is_closed() {
+                            let _ = reply.send(search.copy_lines(&terminal, target, scope));
+                        }
+                        Ok(())
+                    }
                     Some(Command::SearchPreview { query, reply }) => {
                         let preview = crate::search::PaneSearchPreview::scan(&terminal, &search_origin, query, || reply.is_closed());
                         let _ = reply.send(preview);

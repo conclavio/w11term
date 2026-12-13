@@ -2302,6 +2302,8 @@ To browse matches in one pane, click the match count in **Find in scrollback** o
 
 In **Find in scrollback**, choose **Copy current match** or press **Ctrl+Shift+C** to copy the selected occurrence as plain text. For example, searching for `id=[0-9]+` with Regex on and Match case off can copy `ID=123`. Soft wraps add no newlines. Concealed cells contribute spaces. Matches larger than 64 KiB leave the clipboard unchanged. **Ctrl+C** copies selected text in the search field.
 
+Open the arrow beside the copy icon for **Copy current line** or **Copy all matching lines**. Each log entry appears once in screen order even if it wraps or contains several matches. Repeated entries on separate lines stay separate. Copying masks concealed text and trims trailing spaces. If the complete result exceeds 1 MiB, or the search omitted matches, the clipboard stays unchanged. Narrow the query or copy one line instead.
+
 While **Find in scrollback** is open, the star beside the bell marks the start of the selected match. A filled star removes the line’s bookmark. The shortcut assigned to **Toggle scrollback bookmark** does the same while Find has focus. Your search and scroll position stay in place. If resizing puts several marks on one row, use bookmark search to edit them separately.
 
 Use **Toggle scrollback bookmark** in the command palette to mark the current cursor row or, while viewing history, the top visible row. Click a blue mark at the outer edge of the scrollbar, or use **Previous bookmark** and **Next bookmark**. Run the toggle again at the row to remove the bookmark. Each pane holds up to 256 marks and keeps them with retained text as the window resizes. They expire when their rows are discarded or when the terminal connection resets.
