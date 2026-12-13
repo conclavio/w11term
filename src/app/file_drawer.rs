@@ -4492,7 +4492,7 @@ impl TerminalApp {
                             files.check_bookmark(&self.store, &profile, &peer, &path)?;
                             "bookmark"
                         }
-                        FolderSource::Visited => {
+                        FolderSource::Visited { .. } => {
                             ensure!(
                                 files.history.visited().any(|visited| visited == path),
                                 "The folder is no longer in this connection's history"

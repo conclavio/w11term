@@ -43,7 +43,10 @@ impl Scope {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FolderSource {
     Bookmark(String),
-    Visited,
+    Visited {
+        profile: Option<String>,
+        bookmarked: bool,
+    },
     RecentFile(Option<String>),
     PinnedFile(String, SftpFilePin),
     RecentLog(Option<String>),
@@ -53,9 +56,20 @@ impl FolderSource {
     pub(in crate::app) fn scope(&self) -> Scope {
         match self {
             Self::Bookmark(_) => Scope::Bookmarks,
-            Self::Visited => Scope::Visited,
+            Self::Visited { .. } => Scope::Visited,
             Self::RecentLog(_) | Self::PinnedFile(_, SftpFilePin::Log) => Scope::RecentLogs,
             Self::RecentFile(_) | Self::PinnedFile(..) => Scope::RecentFiles,
+        }
+    }
+
+    pub(in crate::app) fn bookmark(&self) -> Option<(&str, bool)> {
+        match self {
+            Self::Bookmark(profile) => Some((profile, true)),
+            Self::Visited {
+                profile: Some(profile),
+                bookmarked,
+            } => Some((profile, *bookmarked)),
+            _ => None,
         }
     }
 
@@ -65,12 +79,21 @@ impl FolderSource {
             Self::RecentLog(Some(_)) => Some("Pin log to profile"),
             Self::PinnedFile(_, SftpFilePin::Log) => Some("Unpin log"),
             Self::PinnedFile(..) => Some("Unpin file"),
-            _ => None,
+            _ => self.bookmark().map(|(_, saved)| {
+                if saved {
+                    "Remove folder bookmark"
+                } else {
+                    "Bookmark folder"
+                }
+            }),
         }
     }
 
     fn detail(&self) -> String {
         match self {
+            Self::Visited {
+                bookmarked: true, ..
+            } => "Bookmarked".into(),
             Self::PinnedFile(_, SftpFilePin::Text { line: Some(line) }) => {
                 format!("Pinned · Line {line}")
             }
@@ -90,6 +113,23 @@ impl Folders {
             paths: paths
                 .into_iter()
                 .map(|path| (path, source.clone()))
+                .collect(),
+        }
+    }
+
+    fn visited(history: &FolderHistory, profile: Option<&str>, bookmarks: &[String]) -> Self {
+        Self {
+            paths: history
+                .visited()
+                .map(|path| {
+                    let source = FolderSource::Visited {
+                        profile: profile.map(str::to_owned),
+                        bookmarked: bookmarks
+                            .binary_search_by(|item| item.as_str().cmp(path))
+                            .is_ok(),
+                    };
+                    (path.to_owned(), source)
+                })
                 .collect(),
         }
     }
@@ -191,7 +231,7 @@ impl TerminalApp {
             .sftp_folder_context()
             .filter(|(tab, current)| *current == origin && scope.available(tab, origin.connection))
             .context("The SSH connection or SFTP path list has changed")?;
-        let (source, paths) = match scope {
+        match scope {
             Scope::RecentFiles | Scope::RecentLogs => {
                 let history =
                     (tab.files.generation == origin.connection).then_some(&tab.files.history);
@@ -232,28 +272,37 @@ impl TerminalApp {
                         Err(_) => {}
                     }
                 }
-                return Ok(Folders::recent(list, None, Default::default(), recent));
+                Ok(Folders::recent(list, None, Default::default(), recent))
             }
-            Scope::Visited => (
-                FolderSource::Visited,
-                tab.files.history.visited().map(str::to_owned).collect(),
-            ),
-            Scope::Bookmarks => {
-                let profile = tab
-                    .profile_name
-                    .clone()
-                    .context("Bookmarks require a saved SSH profile")?;
-                let connection = tab
-                    .session
-                    .ssh_connection_at(origin.connection)
-                    .context("The SSH connection has changed")?;
-                let paths = self
-                    .store
-                    .list_bookmarks(&profile, &BookmarkPeer::from_connection(&connection))?;
-                (FolderSource::Bookmark(profile), paths)
+            Scope::Bookmarks | Scope::Visited => {
+                let saved = || -> Result<_> {
+                    let profile = tab
+                        .profile_name
+                        .as_deref()
+                        .context("Bookmarks require a saved SSH profile")?;
+                    let connection = tab
+                        .session
+                        .ssh_connection_at(origin.connection)
+                        .context("The SSH connection has changed")?;
+                    let paths = self
+                        .store
+                        .list_bookmarks(profile, &BookmarkPeer::from_connection(&connection))?;
+                    Ok((profile, paths))
+                };
+                if scope == Scope::Bookmarks {
+                    let (profile, paths) = saved()?;
+                    Ok(Folders::new(FolderSource::Bookmark(profile.into()), paths))
+                } else {
+                    // One-off and changed profiles can still browse their connection history.
+                    Ok(match saved() {
+                        Ok((profile, paths)) => {
+                            Folders::visited(&tab.files.history, Some(profile), &paths)
+                        }
+                        Err(_) => Folders::visited(&tab.files.history, None, &[]),
+                    })
+                }
             }
-        };
-        Ok(Folders::new(source, paths))
+        }
     }
 
     pub(in crate::app) fn check_sftp_shell_folder(
@@ -263,25 +312,36 @@ impl TerminalApp {
         path: &str,
     ) -> Result<()> {
         ensure!(
-            matches!(source, FolderSource::Bookmark(_) | FolderSource::Visited)
-                && w11term::profiles::bookmark_directory(path) == Some(path),
+            matches!(
+                source,
+                FolderSource::Bookmark(_) | FolderSource::Visited { .. }
+            ) && w11term::profiles::bookmark_directory(path) == Some(path),
             "Choose an absolute SFTP folder."
         );
         // The picker caches search rows. Re-read the exact bookmark for the
         // authenticated peer or the visited list for this connection.
-        let folders = self.sftp_picker_folders(origin, source.scope())?;
-        ensure!(
-            folders
+        let present = if matches!(source, FolderSource::Visited { .. }) {
+            // Toggling a bookmark elsewhere does not invalidate a visit.
+            self.sftp_folder_context().is_some_and(|(tab, current)| {
+                current == origin
+                    && tab.files.generation == origin.connection
+                    && tab.files.history.visited().any(|p| p == path)
+            })
+        } else {
+            self.sftp_picker_folders(origin, Scope::Bookmarks)?
                 .paths
                 .iter()
-                .any(|(folder, kind)| folder == path && kind == source),
+                .any(|(folder, kind)| folder == path && kind == source)
+        };
+        ensure!(
+            present,
             "This folder is no longer in the list. Reopen the search."
         );
         Ok(())
     }
 
-    pub(in crate::app) fn toggle_sftp_file_pin(
-        &self,
+    pub(in crate::app) fn toggle_sftp_pin(
+        &mut self,
         origin: clipboard_paste::Origin,
         source: &FolderSource,
         path: &str,
@@ -290,6 +350,44 @@ impl TerminalApp {
             .sftp_folder_context()
             .filter(|(_, current)| *current == origin)
             .context("The SSH connection has changed")?;
+        if let Some((profile, bookmarked)) = source.bookmark() {
+            ensure!(
+                tab.profile_name.as_deref() == Some(profile),
+                "The active SSH profile changed"
+            );
+            let connection = tab
+                .session
+                .ssh_connection_at(origin.connection)
+                .context("The SSH connection has changed")?;
+            let peer = BookmarkPeer::from_connection(&connection);
+            if matches!(source, FolderSource::Visited { .. }) {
+                ensure!(
+                    tab.files.generation == origin.connection
+                        && tab.files.history.visited().any(|p| p == path),
+                    "The folder is no longer in this connection's history"
+                );
+            }
+            let paths = if bookmarked {
+                self.store.remove_bookmark(profile, &peer, path)?
+            } else {
+                self.store.add_bookmark(profile, &peer, path)?
+            };
+            let folders = match source {
+                FolderSource::Visited { .. } => {
+                    Folders::visited(&tab.files.history, Some(profile), &paths)
+                }
+                _ => Folders::new(source.clone(), paths.clone()),
+            };
+            if let Some(id) = self.tabs.active_id()
+                && let Some(AppTab {
+                    page: Page::Terminal(tab),
+                    ..
+                }) = self.tabs.get_mut(id)
+            {
+                tab.files.refresh_bookmarks(profile, paths);
+            }
+            return Ok(folders);
+        }
         let (profile, pin, save) = match source {
             FolderSource::RecentFile(Some(profile))
                 if tab.files.generation == origin.connection =>
@@ -333,6 +431,28 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visited_folders_keep_recency_and_exact_case_when_showing_bookmarks() {
+        let mut history = FolderHistory::default();
+        history.listed("/Work", None);
+        history.listed("/work", None);
+        let origin = clipboard_paste::Origin {
+            pane: 3,
+            group: 1,
+            connection: 2,
+        };
+        let list = Folders::visited(&history, Some("Ops"), &["/".into(), "/Work".into()]);
+        let rows = list.search_rows(origin, "");
+        assert_eq!(rows[0].label, "/work");
+        assert_eq!(rows[0].chord, "");
+        assert_eq!(rows[1].chord, "Bookmarked");
+        assert_eq!(list.paths[0].1.pin_action(), Some("Bookmark folder"));
+        assert_eq!(list.paths[1].1.pin_action(), Some("Remove folder bookmark"));
+        let no_profile = Folders::visited(&history, None, &[]);
+        assert_eq!(no_profile.paths[0].1.pin_action(), None);
+        assert_eq!(no_profile.search_rows(origin, "wrk").len(), 2);
+    }
 
     #[test]
     fn pinned_locations_precede_recent_files_without_duplicates_or_changing_history() {

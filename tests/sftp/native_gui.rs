@@ -8363,6 +8363,25 @@ async fn native_sftp_opens_a_shell_in_the_bookmarked_directory_on_the_original_t
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "bookmarks and removes visited folders from search while leaving the SFTP drawer in place"]
+async fn native_sftp_picker_bookmarks_update_the_saved_profile_and_open_drawer() {
+    let (Source::Ssh(ssh), remote, channels, server) = fixture_connections(false, 1).await else {
+        unreachable!()
+    };
+    let target = remote.path().join("Pilot's Work");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("listing.txt"), []).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    drive_mixed_gui("sftp-picker-bookmarks-ui.ps1", &ssh, state.path());
+    assert_eq!(
+        channels.load(Ordering::Relaxed),
+        2,
+        "original shell and SFTP subsystem"
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opens bookmarked and visited SFTP folders on one SSH login without changing the listing"]
 async fn native_sftp_picker_shells_preserve_the_drawer_and_recheck_bookmarks() {
     let accepted = Arc::new(AtomicUsize::new(0));

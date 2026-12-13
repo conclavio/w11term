@@ -2511,7 +2511,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
                     _ => "Visited SFTP folder search syntax",
                 },
                 [
-                    "bldout matches build-output by letters in the folder name.",
+                    "bldout matches build-output by letters in the folder name. Ctrl+Enter toggles its bookmark.",
                     "'build matches a literal substring. 'logs' matches a whole word.",
                     "^/srv/ limits matches to paths under /srv. logs$ matches a path ending in logs.",
                     r"!archive excludes a term. logs | work matches either. Use \ to escape a space or operator.",
@@ -3477,15 +3477,25 @@ pub(super) fn view(
         && let CommandId::OpenSftpFolder(_, source, _) = &row.id
     {
         let pin = source.pin_action().map_or_else(View::empty, |label| {
+            let callback = picker.sftp_pin_callback(ctx, row.id.clone());
+            if let Some((_, saved)) = source.bookmark() {
+                let glyph = if saved { "\u{e735}" } else { "\u{e734}" };
+                return title_tools::button(label)
+                    .on_click(callback)
+                    .content(FontIcon::new().glyph(glyph))
+                    .tooltip_with(title_tools::below(format!("{label} (Ctrl+Enter)")));
+            }
             Button::new()
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .style(ButtonStyle::Subtle)
                 .automation_name(label)
-                .on_click(picker.file_pin_callback(ctx, row.id.clone()))
+                .on_click(callback)
                 .content(format!("{label}  Ctrl+Enter"))
         });
-        if matches!(source, FolderSource::Bookmark(_) | FolderSource::Visited)
-            && app.shared_ssh_origin().is_some()
+        if matches!(
+            source,
+            FolderSource::Bookmark(_) | FolderSource::Visited { .. }
+        ) && app.shared_ssh_origin().is_some()
         {
             use directory_split::Destination;
             let shell = |label, destination| {
@@ -3516,6 +3526,7 @@ pub(super) fn view(
                     shell("Open folder in lower split", Destination::Split(Axis::Rows))
                         .content(FontIcon::new().glyph("\u{e74b}"))
                         .tooltip_with(title_tools::below("Split below (Alt+Down)")),
+                    pin,
                 ))
         } else if source.scope() == SftpFolderScope::RecentLogs {
             let id = row.id.clone();

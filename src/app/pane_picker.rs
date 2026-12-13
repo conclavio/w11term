@@ -684,13 +684,13 @@ impl Picker {
             .clone()
     }
 
-    pub(super) fn file_pin_callback(
+    pub(super) fn sftp_pin_callback(
         &self,
         ctx: &ViewContext<TerminalApp>,
         id: command_palette::CommandId,
     ) -> Callback<()> {
         let launch = self.launch.clone();
-        ctx.callback(move |_| Message::ToggleSftpFilePin(launch.clone(), id.clone()))
+        ctx.callback(move |_| Message::ToggleSftpPin(launch.clone(), id.clone()))
     }
 
     pub(super) fn palette_availability_control(
@@ -2101,7 +2101,7 @@ impl TerminalApp {
         self.focus_picker_input(0, ctx);
     }
 
-    pub(super) fn pin_picker_file(
+    pub(super) fn pin_picker_path(
         &mut self,
         offer: Option<(&Arc<()>, &command_palette::CommandId)>,
         ctx: &ComponentContext<Self>,
@@ -2110,11 +2110,7 @@ impl TerminalApp {
         let Some(picker) = self.picker.as_ref() else {
             return;
         };
-        let Mode::Commands(Search::SftpFolders(
-            origin,
-            scope @ (SftpFolderScope::RecentFiles | SftpFolderScope::RecentLogs),
-        )) = picker.mode
-        else {
+        let Mode::Commands(Search::SftpFolders(origin, scope)) = picker.mode else {
             return;
         };
         let Some(row) = picker.commands.rows.get(picker.selected) else {
@@ -2132,10 +2128,11 @@ impl TerminalApp {
         {
             return;
         }
-        let folders = self
-            .toggle_sftp_file_pin(origin, source, path)
-            .map_err(|error| format!("{error:#}"));
         let path = path.clone();
+        let source = source.clone();
+        let folders = self
+            .toggle_sftp_pin(origin, &source, &path)
+            .map_err(|error| format!("{error:#}"));
         self.picker.as_mut().unwrap().sftp_folders = Some(folders);
         self.refresh_open_commands();
         let picker = self.picker.as_mut().unwrap();
@@ -2157,16 +2154,10 @@ impl TerminalApp {
     ) {
         if launch.is_none()
             && self.picker.as_ref().is_some_and(|picker| {
-                matches!(
-                    picker.mode,
-                    Mode::Commands(Search::SftpFolders(
-                        _,
-                        SftpFolderScope::RecentFiles | SftpFolderScope::RecentLogs
-                    ))
-                )
+                matches!(picker.mode, Mode::Commands(Search::SftpFolders(..)))
             })
         {
-            return self.pin_picker_file(None, ctx);
+            return self.pin_picker_path(None, ctx);
         }
         let Some(picker) = self.picker.as_ref().filter(|picker| {
             picker.mode == Mode::Commands(command_palette::Search::Window)

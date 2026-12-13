@@ -1960,6 +1960,7 @@ impl State {
                     }
                     (
                         PickerStage::Palette
+                        | PickerStage::SftpFolders
                         | PickerStage::RecentSftpFiles
                         | PickerStage::RecentSftpLogs,
                         0x0d,
@@ -3297,6 +3298,7 @@ mod tests {
 
     #[test]
     fn file_picker_ctrl_enter_pins_once_and_plain_enter_still_opens() {
+        assert_picker_ctrl_enter(PickerStage::SftpFolders, Shortcut::PickerPinAction);
         assert_picker_ctrl_enter(PickerStage::RecentSftpFiles, Shortcut::PickerPinAction);
         assert_picker_ctrl_enter(PickerStage::RecentSftpLogs, Shortcut::PickerPinAction);
     }

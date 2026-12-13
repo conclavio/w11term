@@ -15,7 +15,8 @@ function Find-Project([switch]$Visited) {
     Run-Palette ($action + [char]0x2026) -Enter
     $box = Wait-PickerEditor $field 'find the project'
     $box.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('^/ pltwrk')
-    $null = Wait-Until 'selected project' { Find-Element $project $button -Visible }
+    $caption = if ($Visited) { "$project    Bookmarked" } else { $project }
+    $null = Wait-Until 'selected project' { Find-Element $caption $button -Visible }
 }
 function Confirm-Root {
     $null = Wait-Until 'root folder listing' { Find-Element "Pilot's Work/" $button -Visible }
