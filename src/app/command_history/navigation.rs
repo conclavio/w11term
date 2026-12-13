@@ -1,5 +1,24 @@
 use super::*;
 
+fn single_line_hit(output: &str, hit: &Range<usize>) -> bool {
+    output
+        .get(hit.clone())
+        .is_some_and(|matched| !matched.is_empty() && !matched.contains(['\r', '\n']))
+}
+
+// Read the retained line, including its original spacing. The excerpt can be
+// escaped or clipped and the preview may start partway through a long line.
+pub(super) fn matching_line(output: &str, hit: Range<usize>) -> Option<&str> {
+    if !single_line_hit(output, &hit) {
+        return None;
+    }
+    let start = output[..hit.start].rfind(['\r', '\n']).map_or(0, |i| i + 1);
+    let end = output[hit.end..]
+        .find(['\r', '\n'])
+        .map_or(output.len(), |i| hit.end + i);
+    Some(&output[start..end])
+}
+
 // Dense queries can match every byte in a capture. Count in the worker and
 // retain just the neighbors, not a list proportional to the output size.
 pub(in crate::app) fn adjacent(
@@ -113,8 +132,18 @@ impl TerminalApp {
             .preview_hit(frame, entry)
             .and_then(|hit| hit.position)
             .map_or_else(String::new, |(index, total)| format!(" {index} of {total}"));
+        let copy = CopyPart::MatchingLine {
+            start: range.start,
+            end: range.end,
+        };
+        let can_copy = page.stepping.is_none() && single_line_hit(text, range);
         Grid::new()
-            .columns([GridLength::Auto, GridLength::Auto, GridLength::STAR])
+            .columns([
+                GridLength::Auto,
+                GridLength::Auto,
+                GridLength::STAR,
+                GridLength::Auto,
+            ])
             .column_spacing(4.0)
             .children((
                 step("Previous output match", "\u{e70e}", KeyAction::FindPrevious),
@@ -127,6 +156,17 @@ impl TerminalApp {
                         output_excerpt(text, range)
                     ))
                     .text_trimming(TextTrimming::CharacterEllipsis),
+                title_tools::button("Copy matching output line")
+                    .grid_column(3)
+                    .is_enabled(can_copy)
+                    .on_click(ctx.callback(move |_| {
+                        Message::History(Action::InPane(
+                            pane,
+                            HistoryAction::Copy(link.generation, link.id, copy),
+                        ))
+                    }))
+                    .content(FontIcon::new().glyph("\u{e8c8}"))
+                    .tooltip_with(title_tools::below("Copy matching output line")),
             ))
     }
 
@@ -254,6 +294,28 @@ impl TerminalApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copies_the_whole_original_line_without_its_terminator_or_neighboring_lines() {
+        let long = format!("\t{} 雪 \t tail  ", "a".repeat(10_000));
+        for separator in ["\r\n", "\n", "\r"] {
+            let text = format!("first{separator}{long}{separator}last");
+            let start = text.find('雪').unwrap();
+            assert_eq!(matching_line(&text, start..start + 3), Some(long.as_str()));
+            assert_eq!(matching_line(&text, 0..5), Some("first"));
+            assert_eq!(
+                matching_line(&text, text.len() - 4..text.len()),
+                Some("last")
+            );
+        }
+    }
+
+    #[test]
+    fn skips_empty_invalid_and_multiline_copy_targets() {
+        for range in [0..0, 0..1, 0..99, 0..6, 3..5] {
+            assert_eq!(matching_line("雪\r\nabc", range), None);
+        }
+    }
 
     #[test]
     fn steps_literal_unicode_matches_with_wraparound_and_original_byte_offsets() {

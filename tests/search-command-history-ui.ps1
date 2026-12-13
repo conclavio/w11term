@@ -226,6 +226,21 @@ try {
     $null = Wait-Until 'per-pane history counts repeated output matches' {
         (Get-NativeTextLabels) -like 'Output match 2 of 150 *'
     }
+    $copyLine = 'Copy matching output line'
+    $null = Wait-Until 'copy a matching line is available beside the arrows' {
+        $copy = Find-Element $copyLine $button -Visible
+        $next = Find-Element 'Next output match' $button -Visible
+        $copy -and $copy.Current.IsEnabled -and $next -and
+            $copy.Current.BoundingRectangle.Left -gt $next.Current.BoundingRectangle.Right -and
+            [math]::Abs($copy.Current.BoundingRectangle.Top - $next.Current.BoundingRectangle.Top) -lt 3
+    }
+    if ($verifyClipboard) {
+        $before = [FixtureClipboard]::GetClipboardSequenceNumber()
+        Click $copyLine
+        $null = Wait-Until 'the clipboard holds one complete matching line without a line ending' {
+            [FixtureClipboard]::ContainsNewText($before, 'progress details for finding the final line beyond the preview')
+        }
+    }
     Click 'Previous output match'
     $null = Wait-Until 'per-pane history steps back to the first match' {
         (Get-NativeTextLabels) -like 'Output match 1 of 150 *'
@@ -234,11 +249,18 @@ try {
     $null = Wait-Until 'changing the query clears the old count' {
         (Get-NativeTextLabels) -like ('Output match' + $dot + '*appears only in this output*')
     }
+    if ($verifyClipboard) {
+        $before = [FixtureClipboard]::GetClipboardSequenceNumber()
+        Click $copyLine
+        $null = Wait-Until 'the clipboard follows the new Unicode match beyond the preview limit' {
+            [FixtureClipboard]::ContainsNewText($before, "$word appears only in this output")
+        }
+    }
     (Wait-CheckBox $fuzzy Off).Toggle()
     $null = Wait-Until 'fuzzy search suspends output-only matches' {
         $outputOption = Find-Element $includeOutput ([System.Windows.Automation.ControlType]::CheckBox)
         (Find-Element 'No matching commands') -and $outputOption -and !$outputOption.Current.IsEnabled -and
-            !(Find-Element 'Next output match' $button)
+            !(Find-Element 'Next output match' $button) -and !(Find-Element $copyLine $button)
     }
     Search 'ckst ^check-status$ !retry'
     $null = Wait-Until 'fuzzy command search keeps the successful status filter' {

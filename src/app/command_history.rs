@@ -205,6 +205,7 @@ enum DirectoryNavigation {
 pub enum CopyPart {
     Command,
     Output,
+    MatchingLine { start: usize, end: usize },
 }
 
 impl CopyPart {
@@ -212,6 +213,9 @@ impl CopyPart {
         match self {
             Self::Command => entry.command.as_deref(),
             Self::Output => entry.output.as_ref().ok().map(String::as_str),
+            Self::MatchingLine { start, end } => {
+                navigation::matching_line(entry.output.as_deref().ok()?, start..end)
+            }
         }
     }
 }
@@ -1122,10 +1126,18 @@ impl TerminalApp {
                     && let Some(entry) = selected_command(&frame, key)
                     && let Some(text) = part.text(entry)
                 {
+                    if let CopyPart::MatchingLine { start, end } = part
+                        && (page.stepping.is_some()
+                            || page.comparison.is_some()
+                            || page.preview_match(&frame, entry) != Some(start..end))
+                    {
+                        return;
+                    }
                     page.feedback = match w11term::clipboard::write(text) {
                         Ok(()) => match part {
                             CopyPart::Command => "Copied command".into(),
                             CopyPart::Output => "Copied output".into(),
+                            CopyPart::MatchingLine { .. } => "Copied matching line".into(),
                         },
                         Err(error) => format!("Could not copy to clipboard · {error}"),
                     };
