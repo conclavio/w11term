@@ -268,8 +268,9 @@ try {
     if ($LASTEXITCODE -ne 1 -or $duplicate.ok -or [IO.File]::ReadAllText($destination) -cne $raw) {
         throw 'The capture must reject existing output before reading remote files'
     }
-    $paired = & $Cli --pid $app.Id @check --baseline $destination | ConvertFrom-Json
+    $paired = & $Cli --pid $app.Id @check --baseline $destination --attempts 3 --interval 1 | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$paired.complete -or $paired.status -ne 'passed' -or
+        $paired.attempts.Count -ne 1 -or $paired.attempt_limit -ne 3 -or
         $paired.expectation_source -ne 'baseline' -or $paired.hosts[0].change_since_baseline -ne 'unchanged') {
         throw 'The pinned two-host baseline should pass'
     }
@@ -281,12 +282,14 @@ try {
         throw 'The live build verification did not check both expected binaries'
     }
     $verdictFile = Join-Path $State 'live verdict.json'
-    $receipt = & $Cli --pid $app.Id @check --expected-sha256 $other --output-file $verdictFile | ConvertFrom-Json
+    $retry = @('--attempts','2','--interval','1','--exact-roster','--require-address',$eastAddress,'--require-address',$westAddress)
+    $receipt = & $Cli --pid $app.Id @check @retry --expected-sha256 $other --output-file $verdictFile | ConvertFrom-Json
     if ($LASTEXITCODE -ne 2 -or !$receipt.ok -or $receipt.result.path -ne $verdictFile) {
         throw 'A confirmed mismatch should save its verdict and exit 2'
     }
     $verdict = [IO.File]::ReadAllText($verdictFile) | ConvertFrom-Json
-    if (!$verdict.complete -or $verdict.status -ne 'failed' -or $verdict.hosts[0].matches_expected -ne $false) {
+    if (!$verdict.complete -or $verdict.status -ne 'failed' -or $verdict.hosts[0].matches_expected -ne $false -or
+        $verdict.attempts.Count -ne 2 -or $verdict.attempts[0].status -ne 'failed' -or $verdict.attempts[1].status -ne 'failed') {
         throw 'Host agreement masked the wrong deployed build'
     }
     $after = ((Control @('list-windows')).windows | Where-Object window_id -eq $owner.window_id).active_tab_title

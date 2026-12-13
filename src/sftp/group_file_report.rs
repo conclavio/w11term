@@ -64,7 +64,7 @@ pub struct Host {
     change: Option<String>,
 }
 
-#[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
 pub struct Fingerprint {
     pub bytes: u64,
@@ -111,15 +111,15 @@ impl FileChange {
 }
 
 impl Report {
-    pub fn into_baseline(self, remote_path: &str, addresses: &[String]) -> Result<FileBaseline> {
+    pub fn baseline_for(&self, remote_path: &str, addresses: &[String]) -> Result<FileBaseline> {
         ensure!(
             self.remote_path == remote_path,
             "The saved report is for a different remote file"
         );
         let mut saved = BTreeMap::new();
-        for host in self.hosts {
+        for host in &self.hosts {
             ensure!(
-                saved.insert(host.address, host.current).is_none(),
+                saved.insert(&host.address, &host.current).is_none(),
                 "The saved report repeats an SSH address"
             );
         }
@@ -131,10 +131,10 @@ impl Report {
         ensure!(saved.len() == addresses.len(), "{mismatch}");
         let files = addresses
             .iter()
-            .map(|address| saved.remove(address).context(mismatch))
+            .map(|address| saved.remove(address).cloned().context(mismatch))
             .collect::<Result<_>>()?;
         Ok(FileBaseline {
-            completed_at: self.completed_at,
+            completed_at: self.completed_at.clone(),
             files,
         })
     }

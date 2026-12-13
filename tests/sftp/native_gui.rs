@@ -4545,7 +4545,7 @@ async fn native_ssh_host_group_compares_binary_versions() {
         let reads = match name {
             "Missing" | "Oversized" => 0,
             "North" => 6,
-            _ => 10,
+            _ => 11,
         };
         assert_eq!(
             trace.matches("OPEN /build.bin").count(),

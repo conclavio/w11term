@@ -112,7 +112,8 @@ pub(super) fn check(args: &[String], stdout: &mut dyn Write) -> Result<ExitCode>
     let options = Options::parse(args)?;
     let report = Report::open(&path::absolute(input)?)?;
     let expectation = expectation(&options, report.expected_sha256.as_deref())?;
-    write_verdict(report, options, expectation, stdout)
+    let (result, code) = evaluate(report, &options, &expectation)?;
+    write_verdict(result, code, options.output, stdout)
 }
 
 enum Expectation {
@@ -138,15 +139,14 @@ fn expectation(options: &Options<'_>, recorded: Option<&str>) -> Result<Expectat
     })
 }
 
-fn write_verdict(
+fn evaluate(
     report: Report,
-    options: Options<'_>,
-    expectation: Expectation,
-    stdout: &mut dyn Write,
-) -> Result<ExitCode> {
+    options: &Options<'_>,
+    expectation: &Expectation,
+) -> Result<(Value, ExitCode)> {
     options.validate_roster(&report)?;
     let (expected, source, baseline) = match expectation {
-        Expectation::Digest(digest, source) => (Some(digest), source, None),
+        Expectation::Digest(digest, source) => (Some(digest.as_str()), *source, None),
         Expectation::Agreement => (None, "host_agreement", None),
         Expectation::Baseline(saved) => {
             let addresses = report
@@ -154,7 +154,7 @@ fn write_verdict(
                 .iter()
                 .map(|host| host.address.clone())
                 .collect::<Vec<_>>();
-            let previous = saved.into_baseline(&report.remote_path, &addresses)?;
+            let previous = saved.baseline_for(&report.remote_path, &addresses)?;
             (None, "baseline", Some(previous))
         }
     };
@@ -196,8 +196,8 @@ fn write_verdict(
                     None
                 }
                 None => current
-                    .zip(expected.as_ref())
-                    .map(|(file, digest)| file.sha256 == *digest),
+                    .zip(expected)
+                    .map(|(file, digest)| file.sha256 == digest),
             };
             let unchanged = current
                 .zip(host.first.as_ref())
@@ -253,7 +253,16 @@ fn write_verdict(
         result["exact_roster"] = json!(true);
         result["required_addresses"] = json!(options.required);
     }
-    write_report(stdout, options.output, |output| {
+    Ok((result, code))
+}
+
+fn write_verdict(
+    result: Value,
+    code: ExitCode,
+    destination: Option<&str>,
+    stdout: &mut dyn Write,
+) -> Result<ExitCode> {
+    write_report(stdout, destination, |output| {
         serde_json::to_writer_pretty(&mut *output, &result)?;
         writeln!(output)
     })?;

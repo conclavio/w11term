@@ -52,7 +52,7 @@ fn a_saved_baseline_follows_unique_addresses_and_the_latest_file_not_the_pane() 
     data["counts"]["versions"] = json!(2);
     let open = |data: &Value| Report::parse(&serde_json::to_vec(data).unwrap()).unwrap();
     let hosts = ["dev@host2:22".to_string(), "dev@host1:22".to_string()];
-    let baseline = open(&data).into_baseline("/opt/app", &hosts).unwrap();
+    let baseline = open(&data).baseline_for("/opt/app", &hosts).unwrap();
     let before = baseline.files[0].as_ref();
     assert_eq!(
         FileChange::between(before, Some((3, OTHER))),
@@ -72,14 +72,14 @@ fn a_saved_baseline_follows_unique_addresses_and_the_latest_file_not_the_pane() 
         FileChange::Recovered
     );
     assert_eq!(FileChange::between(None, None), FileChange::Unavailable);
-    assert!(open(&data).into_baseline("/other", &hosts).is_err());
-    assert!(open(&data).into_baseline("/opt/app", &hosts[..1]).is_err());
+    assert!(open(&data).baseline_for("/other", &hosts).is_err());
+    assert!(open(&data).baseline_for("/opt/app", &hosts[..1]).is_err());
     for second in ["dev@host2:22", "dev@host1:23", "ops@host1:22"] {
         let wrong = [hosts[0].clone(), second.to_owned()];
-        assert!(open(&data).into_baseline("/opt/app", &wrong).is_err());
+        assert!(open(&data).baseline_for("/opt/app", &wrong).is_err());
     }
     data["hosts"][1]["address"] = json!("dev@host1:22");
-    assert!(open(&data).into_baseline("/opt/app", &hosts).is_err());
+    assert!(open(&data).baseline_for("/opt/app", &hosts).is_err());
 }
 
 #[test]
@@ -302,6 +302,17 @@ fn live_file_checks_validate_criteria_and_local_inputs_before_connecting() {
             "at least two",
         ),
         ("--exact-roster --exact-roster", "Repeated"),
+        ("--attempts 0", "1..=20"),
+        ("--attempts 21", "1..=20"),
+        ("--attempts 2 --attempts 3", "repeated"),
+        ("--interval 0", "1..=300"),
+        ("--interval 301", "1..=300"),
+        ("--interval 5", "at least two attempts"),
+        ("--attempts 2", "Repeated checks need"),
+        (
+            &format!("--attempts 2 --expected-sha256 {ABC}"),
+            "need --exact-roster",
+        ),
         ("--require-address --exact-roster", "requires a value"),
         ("--path", "--path requires a value"),
         ("--output-file taken", "already exists"),

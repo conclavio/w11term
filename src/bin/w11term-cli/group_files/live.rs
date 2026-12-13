@@ -1,4 +1,6 @@
 use super::*;
+#[path = "attempts.rs"]
+mod attempts;
 use w11term::{
     control::{self, Reply, Request},
     sftp::{DEFAULT_TIMEOUT, valid_deployment_timeout},
@@ -9,7 +11,8 @@ pub(crate) const CHECK: &str = "check-live-ssh-group-files";
 pub(crate) const CHECK_HELP: &str = concat!(
     "w11term-cli [--pid PID] check-live-ssh-group-files --window ID --tab ID --path /absolute/file ",
     "[--timeout SECONDS] [--expected-sha256 DIGEST | --local-file PATH | --baseline REPORT] ",
-    "[--require-address USER@HOST:PORT]... [--exact-roster] [--output-file PATH]\n",
+    "[--require-address USER@HOST:PORT]... [--exact-roster] [--attempts N [--interval SECONDS]] [--output-file PATH]\n",
+    "Use 2 to 20 attempts with a baseline or an exact roster and build. Wait 1 to 300 seconds between checks (default 5).\n",
     "Check all shown, checked hosts. --exact-roster or a baseline requires an exact address match before SFTP reads.\n",
     "Exit 0 for a complete match, 2 for a difference, 1 for invalid or incomplete evidence."
 );
@@ -103,29 +106,35 @@ async fn check_live(pid: Option<&str>, flags: &[String]) -> Result<ExitCode> {
         .map(std::num::NonZeroU32::get);
     let mut capture = Vec::new();
     let mut criteria = Vec::new();
+    let mut attempts = attempts::Attempts::default();
     let mut flags = flags.iter();
     while let Some(flag) = flags.next() {
-        let group = match flag.as_str() {
-            "--exact-roster" => {
-                criteria.push(flag.clone());
-                continue;
-            }
-            "--window" | "--tab" | "--path" | "--timeout" => &mut capture,
-            "--expected-sha256" | "--local-file" | "--baseline" | "--require-address"
-            | "--output-file" => &mut criteria,
-            _ => bail!("Unknown live check option {flag}. {CHECK_HELP}"),
+        if flag == "--exact-roster" {
+            criteria.push(flag.clone());
+            continue;
+        }
+        let mut value = || {
+            flags
+                .next()
+                .filter(|value| !value.starts_with("--") && !value.is_empty())
+                .with_context(|| format!("{flag} requires a value. {CHECK_HELP}"))
         };
-        let value = flags
-            .next()
-            .filter(|value| !value.starts_with("--") && !value.is_empty())
-            .with_context(|| format!("{flag} requires a value. {CHECK_HELP}"))?;
-        group.extend([flag.clone(), value.clone()]);
+        match flag.as_str() {
+            "--attempts" | "--interval" => attempts.parse(flag, value()?)?,
+            "--window" | "--tab" | "--path" | "--timeout" => {
+                capture.extend([flag.clone(), value()?.clone()])
+            }
+            "--expected-sha256" | "--local-file" | "--baseline" | "--require-address"
+            | "--output-file" => criteria.extend([flag.clone(), value()?.clone()]),
+            _ => bail!("Unknown live check option {flag}. {CHECK_HELP}"),
+        }
     }
     let mut request = parse(capture.into_iter())?;
     let mut options = Options::parse(&criteria)?;
     // Capture the local expectation before starting any remote work. The local
     // build path, digest and verdict destination never go through the pipe.
     let expected = expectation(&options, None)?;
+    attempts.validate(&options, &expected)?;
     if let Request::SshGroupFileSnapshot {
         path,
         expected_addresses,
@@ -167,8 +176,15 @@ async fn check_live(pid: Option<&str>, flags: &[String]) -> Result<ExitCode> {
             "The verdict file already exists"
         );
     }
-    let report = read_snapshot(&request, control::call(pid, &request).await?)?;
-    write_verdict(report, options, expected, &mut std::io::stdout().lock())
+    // Resolve once. A second GUI appearing while we wait cannot redirect the next check.
+    let pid = control::resolve_pid(pid).await?;
+    let (verdict, code) = attempts
+        .run(|| async {
+            let report = read_snapshot(&request, control::call(Some(pid), &request).await?)?;
+            evaluate(report, &options, &expected)
+        })
+        .await?;
+    write_verdict(verdict, code, options.output, &mut std::io::stdout().lock())
 }
 
 pub(crate) async fn run_check(pid: Option<&str>, flags: &[String]) -> ExitCode {

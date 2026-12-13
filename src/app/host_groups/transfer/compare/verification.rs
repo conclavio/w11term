@@ -172,7 +172,7 @@ impl Verification {
                     if let Input::Saved(scope) = input {
                         let report = SavedReport::open(&selected.path)?;
                         return Ok(Some(Reference::Saved(
-                            report.into_baseline(&scope.path, &scope.addresses)?,
+                            report.baseline_for(&scope.path, &scope.addresses)?,
                         )));
                     }
                     if matches!(input, Input::Text) {

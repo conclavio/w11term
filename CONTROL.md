@@ -1558,6 +1558,20 @@ The same option works offline with `check-ssh-group-files`. A roster mismatch le
 
 The CLI writes a JSON verdict to stdout or a new `--output-file PATH`. A successful check exits 0. A confirmed difference exits 2 even if coverage is incomplete. Incomplete evidence without a confirmed difference exits 1, as do invalid options and capture errors. Check `complete`, `missing_addresses` and the per-host results before treating a failed rollout as fully inventoried. A saved verdict is separate from a snapshot that can be checked again.
 
+### Wait for a rollout
+
+`check-live-ssh-group-files` runs once by default. Use `--attempts` to wait for a known build on a fixed set of hosts.
+
+```powershell
+w11term-cli --pid 12345 check-live-ssh-group-files --window 1 --tab 9 --path /opt/app --local-file .\build\app --exact-roster --require-address ops@east:22 --require-address ops@west:22 --attempts 6 --interval 10
+```
+
+This makes up to six checks, waiting ten seconds after each unsuccessful check. The local build is hashed once. Alternatively, use `--expected-sha256` with the exact roster or a `--baseline` that contains a readable file for every host. The checker resolves the GUI process once and checks the SSH address list before each round. A changed roster, malformed reply, timeout or control error stops the command with exit 1.
+
+The limit is 20 attempts. The interval defaults to five seconds and accepts 1 to 300 seconds. Each round has its own `--timeout` and reads the file again on every host, up to 64 MiB per host per round. A file difference or incomplete reading allows another round. The first complete match ends the wait.
+
+With multiple attempts the final verdict includes `attempt_limit`, `interval_seconds` and an `attempts` array with each round's completion time, status, completeness and number of versions. Host details and the exit code describe the last round. Only the final verdict is written to `--output-file`.
+
 ### Check files against a per-host baseline
 
 Use `--baseline` with a trusted snapshot when hosts have different configurations. For example, capture a known-good configuration, then check it against the running group or another snapshot.
