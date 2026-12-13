@@ -4,6 +4,21 @@ use self::fuzzy::Label;
 use std::{cmp::Reverse, ops::Range};
 
 mod fuzzy;
+mod tab;
+pub use tab::TabState;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Syntax {
+    Text,
+    Runs,
+    Tabs,
+}
+
+#[derive(Clone, Copy)]
+enum Subject {
+    Run(u64),
+    Tab(TabState),
+}
 
 type Rank = (usize, Reverse<i64>);
 type Highlights = [Vec<Range<usize>>; 2];
@@ -43,6 +58,7 @@ enum MatchMode {
     Suffix,
     Whole,
     RunId(u64),
+    Tab(tab::Filter),
 }
 
 #[derive(Clone, Copy)]
@@ -83,7 +99,7 @@ impl<'a> Field<'a> {
 impl Query {
     pub fn new(input: &str) -> Self {
         let folded = input.to_lowercase();
-        Self::from_tokens(tokenize(&folded), |_| true, false)
+        Self::from_tokens(tokenize(&folded), |_| true, Syntax::Text)
     }
 
     pub fn within_window(input: &str) -> Option<(Option<u64>, String, Self)> {
@@ -132,26 +148,34 @@ impl Query {
         Some((
             positions,
             ranking,
-            Self::from_tokens(terms.into_iter(), fuzzy::can_abbreviate_name, false),
+            Self::from_tokens(
+                terms.into_iter(),
+                fuzzy::can_abbreviate_name,
+                if level == SearchLevel::Tab {
+                    Syntax::Tabs
+                } else {
+                    Syntax::Text
+                },
+            ),
         ))
     }
 
     fn from_tokens(
         tokens: impl Iterator<Item = Token>,
         can_fuzz: fn(&str) -> bool,
-        run_ids: bool,
+        syntax: Syntax,
     ) -> Self {
         let mut tokens = tokens.peekable();
         let is_bar = |token: &Token| token.as_slice() == [('|', false)];
         let mut groups = Vec::new();
         while let Some(first) = tokens.next() {
-            let mut group = vec![Term::new(&first, run_ids)];
+            let mut group = vec![Term::new(&first, syntax)];
             // A standalone bar joins its neighboring terms into one alternative group.
             while tokens.next_if(is_bar).is_some() {
                 let Some(next) = tokens.next_if(|token| !is_bar(token)) else {
                     break;
                 };
-                group.push(Term::new(&next, run_ids));
+                group.push(Term::new(&next, syntax));
             }
             groups.push(group);
         }
@@ -167,7 +191,7 @@ impl Query {
 
     pub fn group_runs(input: &str) -> Self {
         let folded = input.to_lowercase();
-        Self::from_tokens(tokenize(&folded), fuzzy::can_abbreviate_name, true)
+        Self::from_tokens(tokenize(&folded), fuzzy::can_abbreviate_name, Syntax::Runs)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -195,8 +219,7 @@ impl Query {
         &self,
         fields: impl Iterator<Item = (T, bool)>,
     ) -> Option<Rank> {
-        self.rank_fields_with_run(fields, None)
-            .map(|(rank, _)| rank)
+        self.rank_scoped_fields(fields, None).map(|(rank, _)| rank)
     }
 
     /// Include a literal detail in filtering. Return whether a positive term
@@ -206,7 +229,7 @@ impl Query {
         fields: impl Iterator<Item = (&'a str, bool)>,
         detail: &'a str,
     ) -> Option<(Rank, bool)> {
-        self.rank_fields_with_run(fields.chain(std::iter::once((detail, false))), None)
+        self.rank_scoped_fields(fields.chain(std::iter::once((detail, false))), None)
     }
 
     pub fn rank_group_run<const N: usize>(
@@ -214,14 +237,14 @@ impl Query {
         run: u64,
         fields: [(&str, bool); N],
     ) -> Option<Rank> {
-        self.rank_fields_with_run(fields.into_iter(), Some(run))
+        self.rank_scoped_fields(fields.into_iter(), Some(Subject::Run(run)))
             .map(|(rank, _)| rank)
     }
 
-    fn rank_fields_with_run<T: AsRef<str>>(
+    fn rank_scoped_fields<T: AsRef<str>>(
         &self,
         fields: impl Iterator<Item = (T, bool)>,
-        run: Option<u64>,
+        subject: Option<Subject>,
     ) -> Option<(Rank, bool)> {
         if self.is_empty() {
             return Some(Default::default());
@@ -236,7 +259,7 @@ impl Query {
             .iter()
             .map(|(text, folded, abbreviate)| Field::new(text.as_ref(), folded, *abbreviate))
             .collect();
-        self.match_fields(&mut fields, None, run)
+        self.match_fields(&mut fields, None, subject)
     }
 
     pub fn highlights(&self, label: &str, chord: &str) -> Highlights {
@@ -265,7 +288,7 @@ impl Query {
         &self,
         fields: &mut [Field<'_>],
         mut ranges: Option<&mut [Vec<Range<usize>>]>,
-        run: Option<u64>,
+        subject: Option<Subject>,
     ) -> Option<(Rank, bool)> {
         let mut fuzzy_terms = 0;
         let mut total_score = 0;
@@ -274,7 +297,10 @@ impl Query {
             let (term, matched) = group
                 .iter()
                 .filter_map(|term| {
-                    Some((term, term.find(fields, (self.can_fuzz)(&term.text), run)?))
+                    Some((
+                        term,
+                        term.find(fields, (self.can_fuzz)(&term.text), subject)?,
+                    ))
                 })
                 .min_by_key(|(_, matched)| match matched {
                     Match::Literal { .. } => (0, Reverse(0)),
@@ -321,13 +347,27 @@ fn numeric_id(token: &[(char, bool)]) -> Option<u64> {
 }
 
 impl Term {
-    fn new(original: &[(char, bool)], run_ids: bool) -> Self {
+    fn new(original: &[(char, bool)], syntax: Syntax) -> Self {
         let excluded = original.starts_with(&[('!', false)]);
         let token = if excluded { &original[1..] } else { original };
-        if run_ids && let Some(id) = token.strip_prefix(&[('#', false)]).and_then(numeric_id) {
+        if syntax == Syntax::Runs
+            && let Some(id) = token.strip_prefix(&[('#', false)]).and_then(numeric_id)
+        {
             return Self {
                 text: String::new(),
                 mode: MatchMode::RunId(id),
+                excluded,
+            };
+        }
+        if syntax == Syntax::Tabs
+            && token.contains(&(':', false))
+            && !token.iter().any(|(_, escaped)| *escaped)
+            && let Some(filter) =
+                tab::Filter::parse(&token.iter().map(|&(c, _)| c).collect::<String>())
+        {
+            return Self {
+                text: String::new(),
+                mode: MatchMode::Tab(filter),
                 excluded,
             };
         }
@@ -365,9 +405,20 @@ impl Term {
         }
     }
 
-    fn find(&self, fields: &mut [Field<'_>], can_fuzz: bool, run: Option<u64>) -> Option<Match> {
+    fn find(
+        &self,
+        fields: &mut [Field<'_>],
+        can_fuzz: bool,
+        subject: Option<Subject>,
+    ) -> Option<Match> {
         if let MatchMode::RunId(id) = self.mode {
-            return ((run == Some(id)) != self.excluded).then_some(Match::Constraint);
+            return (matches!(subject,Some(Subject::Run(run)) if run == id) != self.excluded)
+                .then_some(Match::Constraint);
+        }
+        if let MatchMode::Tab(filter) = self.mode {
+            return (matches!(subject,Some(Subject::Tab(tab)) if filter.matches(tab))
+                != self.excluded)
+                .then_some(Match::Constraint);
         }
         let literal = fields.iter().enumerate().find_map(|(column, field)| {
             let start = self.mode.literal(field.folded, &self.text)?;
@@ -401,7 +452,7 @@ impl MatchMode {
             Self::Prefix => field.starts_with(text).then_some(0),
             Self::Suffix => field.strip_suffix(text).map(str::len),
             Self::Whole => (field == text).then_some(0),
-            Self::RunId(_) => None,
+            Self::RunId(_) | Self::Tab(_) => None,
             Self::Word => field.match_indices(text).find_map(|(start, matched)| {
                 let end = start + matched.len();
                 let word = |c: char| c.is_alphanumeric() || c == '_';

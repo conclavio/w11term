@@ -281,6 +281,8 @@ Choose **Move tab to position…** in the palette or right-click a tab in the st
 
 Choose **More → Find tab…** or search for **Find tab** in the command palette. Search by title, tab position, window name, pane name, profile, SSH address or reported folder across this w11term instance, including tabs beyond the visible strip. A query like `Window 2 ops@conclav.dev /srv/logs` finds a connection even if you renamed the tab. The profile, address and folder must match the same pane. Each tab appears once, with the folder shown when it explains the match.
 
+Filter **Find tab** by `is:pinned`, `is:unread`, `is:split`, `is:zoomed` or a color such as `color:blue`. The color follows the tab’s displayed marker, including profile defaults and `color:none`. Try `is:unread !is:pinned` for unread work outside your pins or `Window 2 is:split color:red | color:orange` for red or orange splits. Positive filters show their matches beside the tab number. Use `'is:pinned` to search for that literal text in a title.
+
 In **Find tab**, type `Tab 10` to jump to the tenth position, even beyond the visible strip. In **Find pane** and the move destination picker, combine positions such as `Window 2 Tab 3 Pane 1` with names or addresses. These are one-based positions in each window and tab. Filtering keeps the original positions. To search for the phrase “Tab 1” in a title, escape the space as `Tab\ 1`.
 
 **Find tab** also matches the address in an open SSH profile editor or Quick Connect form. Look for **Draft** beside the address. Hover over the tab or use **Ctrl+Tab** to see the destination. Selecting a draft takes you back to the form without connecting.

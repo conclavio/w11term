@@ -768,6 +768,7 @@ pub(super) fn profile_search_rows(
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct SearchTab {
     pub(super) group: TabId,
+    state: query::TabState,
     focused: Option<u64>,
     pub(super) title: String,
     draft: Option<tab_title::DraftDestination>,
@@ -837,7 +838,9 @@ fn search_tabs(
                 .draft
                 .iter()
                 .flat_map(|draft| [(draft.address.as_str(), false), (draft.label, false)]);
-            let direct = pattern.rank_text_fields(fields.into_iter().chain(draft_fields));
+            let direct = pattern
+                .rank_tab(tab.state, fields.into_iter().chain(draft_fields), None)
+                .map(|(rank, _)| rank);
             let mut label = tab.title.clone();
             let mut preview = tab.focused;
             let rank = if let Some(panes) = panes
@@ -850,13 +853,14 @@ fn search_tabs(
                     .filter_map(|(id, connection, folder, _)| {
                         let [pane, profile, address] = *connection;
                         let folder = folder.as_deref().unwrap_or_default();
-                        let (rank, show_folder) = pattern.rank_with_detail(
+                        let (rank, show_folder) = pattern.rank_tab(
+                            tab.state,
                             fields.into_iter().chain([
                                 (pane, true),
                                 (profile, true),
                                 (address, false),
                             ]),
-                            folder,
+                            Some(folder),
                         )?;
                         Some((
                             rank,
@@ -911,6 +915,11 @@ fn search_tabs(
                         changes_focus: tab.focused != Some(preview),
                     },
                 );
+            }
+            let mut position = position;
+            for detail in pattern.tab_labels(tab.state) {
+                position.push_str(" · ");
+                position.push_str(detail);
             }
             matches.push((
                 (
@@ -1011,12 +1020,26 @@ impl TerminalApp {
         matches.into_iter().map(|(_, row)| row).collect()
     }
 
-    pub(super) fn tab_search_entries(&self, follow_titles: bool) -> Vec<SearchTab> {
+    pub(super) fn tab_search_entries(
+        &self,
+        follow_titles: bool,
+        unread: &attention::UnreadCounts,
+    ) -> Vec<SearchTab> {
         self.tabs
             .headers()
             .into_iter()
             .map(|tab| SearchTab {
                 group: tab.group_id(),
+                state: query::TabState {
+                    pinned: self.tabs.group_is_pinned(tab.group_id()),
+                    split: matches!(
+                        self.tabs.group_layout(tab.group_id()),
+                        Some(w11term::pane_layout::Layout::Split { .. })
+                    ),
+                    zoomed: self.tabs.group_zoomed(tab.group_id()),
+                    unread: unread.tabs.contains_key(&tab.group_id()),
+                    color: self.effective_tab_color(tab.group_id(), &tab.value.page),
+                },
                 focused: tab.value.pane_id(),
                 title: self.tab_label(tab.id, follow_titles).into_owned(),
                 draft: tab_title::draft_destination(&tab.value),
@@ -1043,7 +1066,9 @@ impl TerminalApp {
         let local = tab_windows::WindowEntries {
             window: source,
             name: self.window_name.clone(),
-            entries: self.tab_search_entries(follow_titles).into(),
+            entries: self
+                .tab_search_entries(follow_titles, &self.unread_counts())
+                .into(),
         };
         // Derive the count and preview from the same snapshots as the visible
         // results. An empty query needs no folder lookups.
@@ -2439,7 +2464,7 @@ pub(super) fn search_help(height: f64, mode: Search) -> View {
         Search::Tabs => (
             "Tab search syntax",
             [
-                "Search titles, names, profiles, folders or user@host:port. Try ckpttls for Cockpit tools.",
+                "Search titles, profiles, folders or user@host:port. Try is:pinned, is:unread, is:split, is:zoomed or color:blue.",
                 "'cockpit matches a literal substring. 'tools' matches a whole word.",
                 r"Tab 2 selects exactly the second position. Tab\ 2 searches for the phrase.",
                 "!logs excludes a term. tools | build matches either term.",
@@ -3741,6 +3766,7 @@ mod tests {
             name: None,
             entries: (1..=12)
                 .map(|position| SearchTab {
+                    state: query::TabState::default(),
                     group: position + 100,
                     focused: None,
                     title: if position == 8 {
@@ -3784,6 +3810,7 @@ mod tests {
             search_tabs(q, source, active, windows, &TabConnections::new(), false).rows
         };
         let tab = |group, title: &str| SearchTab {
+            state: query::TabState::default(),
             group,
             focused: None,
             title: title.into(),
@@ -3847,6 +3874,7 @@ mod tests {
             window: 2,
             name: None,
             entries: [SearchTab {
+                state: query::TabState::default(),
                 group: 7,
                 focused: None,
                 title: "New · Build farm".into(),
@@ -3909,18 +3937,21 @@ mod tests {
             name: Some("West".to_owned().try_into().unwrap()),
             entries: [
                 SearchTab {
+                    state: query::TabState::default(),
                     group: 8,
                     focused: Some(81),
                     title: "Cockpit".into(),
                     draft: None,
                 },
                 SearchTab {
+                    state: query::TabState::default(),
                     group: 9,
                     focused: Some(91),
                     title: "Tools".into(),
                     draft: None,
                 },
                 SearchTab {
+                    state: query::TabState::default(),
                     group: 10,
                     focused: None,
                     title: "Fleet notes".into(),
@@ -4033,6 +4064,7 @@ mod tests {
             name: None,
             entries: [1, 2, 3]
                 .map(|group| SearchTab {
+                    state: query::TabState::default(),
                     group,
                     focused: Some(99),
                     title: "Build".into(),
@@ -4079,12 +4111,14 @@ mod tests {
             name: None,
             entries: [
                 SearchTab {
+                    state: query::TabState::default(),
                     group: 8,
                     focused: None,
                     title: "Build logs".into(),
                     draft: None,
                 },
                 SearchTab {
+                    state: query::TabState::default(),
                     group: 9,
                     focused: None,
                     title: "Last blg".into(),

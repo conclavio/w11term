@@ -229,7 +229,8 @@ fn search_subscribers(
     windows
         .iter()
         .filter(|(id, endpoint)| {
-            **id != source
+            // A new unread alert can change a local tab match without a picker action.
+            (**id != source || scope == SearchScope::Tabs)
                 && endpoint
                     .search
                     .as_ref()
@@ -707,6 +708,7 @@ impl TerminalApp {
                             .unwrap()
                             .interaction
                             .application_tab_titles,
+                        &self.unread_counts(),
                     );
                     let active_group = self.tabs.active_group_id();
                     let presentation = self.window_presentation();
@@ -899,9 +901,13 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn publish_tab_search_entries(&self, follow_titles: bool) {
+    pub(super) fn publish_tab_search_entries(
+        &self,
+        follow_titles: bool,
+        unread: &attention::UnreadCounts,
+    ) {
         let source = self.registry.window_id();
-        let entries = self.tab_search_entries(follow_titles);
+        let entries = self.tab_search_entries(follow_titles, unread);
         let active_group = self.tabs.active_group_id();
         let summon = self.keyboard.summon_chord();
         let presentation = self.window_presentation();

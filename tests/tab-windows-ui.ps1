@@ -3321,6 +3321,23 @@ try {
         $last = $origin
     } elseif ($FirstClose -eq 'Search') {
         $join = [char]0x00b7
+        $window = $origin
+        $peer = (Control @('list')).sessions | Where-Object id -eq $ssh.id
+        $targetTab = @('--window',"$newOwner",'--tab',"$($peer.tab_id)")
+        $null = Control (@('pin-tab') + $targetTab + @('--on'))
+        $null = Control (@('set-tab-color') + $targetTab + @('--color','blue'))
+        $colored = "Cockpit tools    Window $newOwner $join Tab 1 $join Pinned $join Split $join Blue"
+        Open-TabSearch $origin "Window $newOwner is:pinned is:split color:blue cockpit" $colored
+        $null = Control (@('set-tab-color') + $targetTab + @('--color','none'))
+        $null = Wait-Until 'changing a color in a minimized sibling refreshes the open picker' {
+            (Find-Here $origin 'No matching tabs') -and !(Find-Here $origin $colored)
+        }
+        $null = Control (@('set-tab-color') + $targetTab + @('--reset'))
+        $null = Control (@('pin-tab') + $targetTab + @('--off'))
+        Press-Key 27
+        $null = Wait-Until 'close the filtered tab search' { !(Find-Here $origin 'Search tabs') }
+        Expect-Focus $origin $anchor.id 'Inspecting the pinned split leaves the source selected'
+        if (![TabFixtureWindows]::IsIconic($destination)) { throw 'Tab filters restored the destination' }
         $splitQuery = 'Window {0} ^cockpit CkptTls ^tab\ 1$ !powershell' -f $newOwner
         $splitResult = "Cockpit tools    Window $newOwner $join Tab 1"
         Open-TabSearch $origin $splitQuery $splitResult

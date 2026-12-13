@@ -7,6 +7,7 @@ $keymap.interaction = @{tabSidebar=$true; restoreWindowOnTabSwitch=$false}
 $keymap.shortcuts.split_right = 'F13'
 $keymap.shortcuts.mark_source_read = 'F14'
 $keymap.shortcuts.show_pane_alerts = 'F15'
+$keymap.shortcuts.find_tab = 'F16'
 [IO.File]::WriteAllText($env:W11TERM_SETTINGS_PATH, ($keymap | ConvertTo-Json))
 $dot = " $([char]0xb7) "
 $esc = [string][char]27
@@ -43,9 +44,22 @@ try {
     $null = Control @('zoom-pane','--pane',"$right",'--on')
     $localPane = (Control @('open','--profile','Palette PowerShell','--activate')).pane
     Wait-Focus $localPane
+    Press-Key 0x7f
+    $query = Wait-PickerEditor 'Search tabs' 'find an unread background split'
+    $value = $query.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $value.SetValue('is:unread is:split is:zoomed !is:pinned')
+    $null = Wait-Until 'no unread tabs before the first notice' { Find-Element 'No matching tabs' }
     Send-Notices $left "$esc]99;i=one:a=report;Alpha$esc\$esc]99;i=two:a=report;Beta$esc\"
     Send-Notices $right "$esc]99;i=one:a=report;Gamma$esc\"
-    $null = Wait-Until 'three notices in the inbox' { Find-Element 'Attention inbox, 3 unread' $button }
+    $match = 'palette-ssh    Tab 1' + $dot + 'Unread' + $dot + 'Split' + $dot + 'Zoomed'
+    $null = Wait-Until 'unread split search reports the zoomed SSH group' { Find-Element $match $button }
+    $value.SetValue('is:unread !is:zoomed')
+    $null = Wait-Until 'excluding the zoomed tab removes the only unread match' { Find-Element 'No matching tabs' }
+    Press-Key 27
+    $null = Wait-Until 'tab search leaves all alerts unread' {
+        !(Find-Element 'Search tabs') -and (Find-Element 'Attention inbox, 3 unread' $button)
+    }
+    Wait-Focus $localPane
     Expand-Panes 1
     $null = Wait-Badge $right 'Last focused, zoomed, 1 unread alert'
     $null = Wait-Badge $left '2 unread alerts'

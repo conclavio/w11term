@@ -4875,8 +4875,8 @@ impl TerminalApp {
         application_titles: bool,
         active_title: &str,
     ) -> CachedHeader {
-        self.publish_tab_search_entries(application_titles);
         let unread_counts = self.unread_counts();
+        self.publish_tab_search_entries(application_titles, &unread_counts);
         let mut indicators = self.tab_sidebar.indicators(&unread_counts.panes);
         let mut connections = ssh_status::Summaries::default();
         let mut progress = BTreeMap::new();
