@@ -123,6 +123,19 @@ try {
     $localStamp = $stamp.ToString('yyyy-MM-dd HH:mm:ss.fff zzz', [Globalization.CultureInfo]::InvariantCulture)
     $help = (Find-Element $beta $button).Current.HelpText
     if ($help -cne "Received $localStamp") { throw "Expected local time $localStamp, got '$help'" }
+    $field = Find-Element 'Filter alerts' ([System.Windows.Automation.ControlType]::Edit)
+    $query = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $query.SetValue("pane:$left type:bell")
+    $null = Wait-Until 'Kitty notifications are excluded from bell results' { Find-Element 'No matching alerts' }
+    $query.SetValue("pane:$left type:notification on:$($localStamp.Substring(0,10)) is:unread Beta")
+    $null = Wait-Until 'an exact pane and local date can be combined with text' {
+        (Find-Element $beta $button) -and !(Find-Element $gamma $button) -and !(Find-Element $alpha $button)
+    }
+    $query.SetValue('type:notification !pane:' + $left)
+    $null = Wait-Until 'excluding one split keeps its sibling alert' {
+        (Find-Element $gamma $button) -and !(Find-Element $alpha $button) -and !(Find-Element $beta $button)
+    }
+    $query.SetValue('')
     Invoke-Button (Wait-Badge $left '2 unread alerts')
     Wait-Focus $left
     $null = Wait-Badge $left 'Selected, zoomed, 2 unread alerts'
@@ -149,8 +162,13 @@ try {
         (Find-Element $alpha $button) -and (Find-Element $beta $button) -and !(Find-Element $gamma $button)
     }
     $filter = Find-Element 'Filter alerts' ([System.Windows.Automation.ControlType]::Edit)
-    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Alpha')
+    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('is:unread type:notification Alpha')
+    $null = Wait-Until 'one match before marking read' { (Find-Element $alpha $button) -and !(Find-Element $beta $button) }
     Invoke-Button (Wait-Until 'mark one filtered notice read' { Find-Element 'Mark matches read' $button -Visible })
+    $null = Wait-Until 'marking the match removes it from unread results' { Find-Element 'No matching alerts' }
+    $filter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('is:read')
+    $alphaRead = @('Read','palette-ssh',"Pane $left",'Alpha') -join $dot
+    $null = Wait-Until 'filter for already read notices' { (Find-Element $alphaRead $button) -and !(Find-Element $beta $button) }
     Invoke-Button (Wait-Badge $left 'Last focused, 1 unread alert')
     Wait-Focus $left
     Press-Key 0x7e # Show pane alerts.

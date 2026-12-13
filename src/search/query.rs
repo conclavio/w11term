@@ -3,6 +3,7 @@
 use self::fuzzy::Label;
 use std::{cmp::Reverse, ops::Range};
 
+mod alert;
 mod fuzzy;
 mod tab;
 pub use tab::TabState;
@@ -12,12 +13,14 @@ enum Syntax {
     Text,
     Runs,
     Tabs,
+    Alerts,
 }
 
 #[derive(Clone, Copy)]
-enum Subject {
+enum Subject<'a> {
     Run(u64),
     Tab(TabState),
+    Alert(&'a crate::events::Notice),
 }
 
 type Rank = (usize, Reverse<i64>);
@@ -59,6 +62,7 @@ enum MatchMode {
     Whole,
     RunId(u64),
     Tab(tab::Filter),
+    Alert(alert::Filter),
 }
 
 #[derive(Clone, Copy)]
@@ -244,7 +248,7 @@ impl Query {
     fn rank_scoped_fields<T: AsRef<str>>(
         &self,
         fields: impl Iterator<Item = (T, bool)>,
-        subject: Option<Subject>,
+        subject: Option<Subject<'_>>,
     ) -> Option<(Rank, bool)> {
         if self.is_empty() {
             return Some(Default::default());
@@ -288,7 +292,7 @@ impl Query {
         &self,
         fields: &mut [Field<'_>],
         mut ranges: Option<&mut [Vec<Range<usize>>]>,
-        subject: Option<Subject>,
+        subject: Option<Subject<'_>>,
     ) -> Option<(Rank, bool)> {
         let mut fuzzy_terms = 0;
         let mut total_score = 0;
@@ -359,17 +363,23 @@ impl Term {
                 excluded,
             };
         }
-        if syntax == Syntax::Tabs
+        if matches!(syntax, Syntax::Tabs | Syntax::Alerts)
             && token.contains(&(':', false))
             && !token.iter().any(|(_, escaped)| *escaped)
-            && let Some(filter) =
-                tab::Filter::parse(&token.iter().map(|&(c, _)| c).collect::<String>())
         {
-            return Self {
-                text: String::new(),
-                mode: MatchMode::Tab(filter),
-                excluded,
+            let text = token.iter().map(|&(c, _)| c).collect::<String>();
+            let mode = match syntax {
+                Syntax::Tabs => tab::Filter::parse(&text).map(MatchMode::Tab),
+                Syntax::Alerts => alert::Filter::parse(&text).map(MatchMode::Alert),
+                _ => None,
             };
+            if let Some(mode) = mode {
+                return Self {
+                    text: String::new(),
+                    mode,
+                    excluded,
+                };
+            }
         }
         let (mode, text) = if let Some(quoted) = token.strip_prefix(&[('\'', false)]) {
             if let Some(word) = quoted.strip_suffix(&[('\'', false)]) {
@@ -409,7 +419,7 @@ impl Term {
         &self,
         fields: &mut [Field<'_>],
         can_fuzz: bool,
-        subject: Option<Subject>,
+        subject: Option<Subject<'_>>,
     ) -> Option<Match> {
         if let MatchMode::RunId(id) = self.mode {
             return (matches!(subject,Some(Subject::Run(run)) if run == id) != self.excluded)
@@ -417,6 +427,11 @@ impl Term {
         }
         if let MatchMode::Tab(filter) = self.mode {
             return (matches!(subject,Some(Subject::Tab(tab)) if filter.matches(tab))
+                != self.excluded)
+                .then_some(Match::Constraint);
+        }
+        if let MatchMode::Alert(filter) = self.mode {
+            return (matches!(subject,Some(Subject::Alert(row)) if filter.matches(row))
                 != self.excluded)
                 .then_some(Match::Constraint);
         }
@@ -452,7 +467,7 @@ impl MatchMode {
             Self::Prefix => field.starts_with(text).then_some(0),
             Self::Suffix => field.strip_suffix(text).map(str::len),
             Self::Whole => (field == text).then_some(0),
-            Self::RunId(_) | Self::Tab(_) => None,
+            Self::RunId(_) | Self::Tab(_) | Self::Alert(_) => None,
             Self::Word => field.match_indices(text).find_map(|(start, matched)| {
                 let end = start + matched.len();
                 let word = |c: char| c.is_alphanumeric() || c == '_';

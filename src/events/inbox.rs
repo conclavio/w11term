@@ -80,12 +80,29 @@ pub struct SshLoginResult {
     pub outcome: SshAttemptOutcome,
 }
 
+/// Filter by the source event, independently of its display text or language.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoticeCategory {
+    Bell,
+    Notification,
+    Command,
+    Ssh,
+    Sftp,
+    Output,
+    Program,
+    Recording,
+    #[default]
+    Group,
+}
+
 #[derive(Clone, Debug)]
 pub struct Notice {
     arrival: u64,
     /// Original client event time. Ordering and identity use arrival IDs
     /// independently of clock changes and equal timestamps.
     pub received_at: chrono::DateTime<chrono::Utc>,
+    pub category: NoticeCategory,
     effect: Effect,
     eviction: Option<Arc<Notify>>,
     pub target: NoticeTarget,
@@ -107,6 +124,7 @@ impl Notice {
 
 #[derive(Default)]
 struct NoticeDetails {
+    category: NoticeCategory,
     received_at: Option<chrono::DateTime<chrono::Utc>>,
     matched_line: Option<(u64, crate::search::MatchLocation)>,
     command: Option<CommandLink>,
@@ -195,59 +213,80 @@ impl Inbox {
     }
 
     pub(super) fn receive(&self, pane: u64, source: &Arc<str>, event: &Event, live: bool) {
-        let message = match event.kind.as_str() {
-            "bell" => "Bell".to_owned(),
-            "ssh-connection" => match event.data["alert"].as_str() {
-                Some("disconnected") => "SSH disconnected",
-                Some("restored") => "SSH connection restored",
-                _ => return,
-            }
-            .to_owned(),
-            "pane-output" => "New terminal output".to_owned(),
-            "pane-program" => match event.data["status"].as_str().unwrap_or_default() {
-                "needs-approval" => "Program needs approval",
-                "needs-answer" => "Program needs an answer",
-                "needs-sign-in" => "Program needs sign-in",
-                "waiting" => "Program needs input",
-                "done" => "Program finished",
-                "error" => "Program reported an error",
-                _ => return,
-            }
-            .to_owned(),
-            "pane-match" => "Matching terminal line".to_owned(),
+        let (category, message) = match event.kind.as_str() {
+            "bell" => (NoticeCategory::Bell, "Bell".to_owned()),
+            "ssh-connection" => (
+                NoticeCategory::Ssh,
+                match event.data["alert"].as_str() {
+                    Some("disconnected") => "SSH disconnected",
+                    Some("restored") => "SSH connection restored",
+                    _ => return,
+                }
+                .to_owned(),
+            ),
+            "pane-output" => (NoticeCategory::Output, "New terminal output".to_owned()),
+            "pane-program" => (
+                NoticeCategory::Program,
+                match event.data["status"].as_str().unwrap_or_default() {
+                    "needs-approval" => "Program needs approval",
+                    "needs-answer" => "Program needs an answer",
+                    "needs-sign-in" => "Program needs sign-in",
+                    "waiting" => "Program needs input",
+                    "done" => "Program finished",
+                    "error" => "Program reported an error",
+                    _ => return,
+                }
+                .to_owned(),
+            ),
+            "pane-match" => (NoticeCategory::Output, "Matching terminal line".to_owned()),
             "pane-quiet" => {
                 let Some(seconds) = event.data["seconds"].as_u64() else {
                     return;
                 };
-                format!("No terminal output for {seconds} seconds")
+                (
+                    NoticeCategory::Output,
+                    format!("No terminal output for {seconds} seconds"),
+                )
             }
             "recording-error" => {
                 let Some(error) = event.data["error"].as_str() else {
                     return;
                 };
                 let reason = display_field(error);
-                if reason.is_empty() {
-                    "Recording failed".into()
-                } else {
-                    format!("Recording failed · {reason}")
-                        .chars()
-                        .take(200)
-                        .collect()
-                }
+                (
+                    NoticeCategory::Recording,
+                    if reason.is_empty() {
+                        "Recording failed".into()
+                    } else {
+                        format!("Recording failed · {reason}")
+                            .chars()
+                            .take(200)
+                            .collect()
+                    },
+                )
             }
             "sftp-transfer" if event.data["background"] == true => {
                 let Some(message) = event.data["message"].as_str() else {
                     return;
                 };
-                format!("SFTP transfer · {}", sftp_transfer_text(message))
+                (
+                    NoticeCategory::Sftp,
+                    format!("SFTP transfer · {}", sftp_transfer_text(message)),
+                )
             }
-            "command-finished" => event.data["exit_code"].as_i64().map_or_else(
-                || "Command finished · exit status unavailable".into(),
-                |code| format!("Command finished · exit code {code}"),
+            "command-finished" => (
+                NoticeCategory::Command,
+                event.data["exit_code"].as_i64().map_or_else(
+                    || "Command finished · exit status unavailable".into(),
+                    |code| format!("Command finished · exit code {code}"),
+                ),
             ),
-            "notification" => event.data["summary"]
-                .as_str()
-                .map_or_else(|| notification_text(&event.data), str::to_owned),
+            "notification" => (
+                NoticeCategory::Notification,
+                event.data["summary"]
+                    .as_str()
+                    .map_or_else(|| notification_text(&event.data), str::to_owned),
+            ),
             _ => return,
         };
         let target = if event.kind == "sftp-transfer" {
@@ -266,6 +305,7 @@ impl Inbox {
             source.clone(),
             message,
             NoticeDetails {
+                category,
                 received_at: i64::try_from(event.timestamp_ms)
                     .ok()
                     .and_then(chrono::DateTime::from_timestamp_millis),
@@ -494,6 +534,7 @@ impl Inbox {
             eviction.notify_one();
         }
         state.rows.push_back(Notice {
+            category: details.category,
             received_at: details.received_at.unwrap_or_else(chrono::Utc::now),
             arrival: {
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

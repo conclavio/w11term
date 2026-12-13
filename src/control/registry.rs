@@ -1269,6 +1269,9 @@ mod tests {
                 .all(|row| row.get("source").is_none() && row.get("message").is_none())
         );
         assert_eq!(rows[0]["arrival_id"], inbox.rows()[0].arrival_id());
+        assert_eq!(rows[0]["category"], "notification");
+        assert_eq!(rows[1]["category"], "group");
+        assert_eq!(rows[2]["category"], "bell");
         for row in rows {
             let local =
                 chrono::DateTime::parse_from_rfc3339(row["received_at"].as_str().unwrap()).unwrap();

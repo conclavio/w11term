@@ -589,16 +589,11 @@ impl TerminalApp {
         let total = rows.len();
         let filtered = state.filter.active();
         if filtered {
-            let query = command_palette::query::Query::names_and_details(&state.filter.query);
+            let query = command_palette::query::Query::alerts(&state.filter.query);
             rows.retain(|row| {
                 (!state.filter.unread_only || row.unread)
                     && (query.is_empty()
-                        || filter::matches(
-                            &query,
-                            row.target,
-                            self.alert_source(row.target, &row.source),
-                            &row.message,
-                        ))
+                        || query.matches_alert(row, self.alert_source(row.target, &row.source)))
             });
         }
         let visible: std::collections::BTreeSet<_> =

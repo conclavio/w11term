@@ -67,6 +67,7 @@ impl Registry {
             }
             let mut row = route(notice.target);
             row["arrival_id"] = notice.arrival_id().into();
+            row["category"] = json!(notice.category);
             row["timestamp_ms"] = notice.received_at.timestamp_millis().into();
             row["received_at"] = notice
                 .received_at

@@ -1,5 +1,5 @@
 use super::*;
-use command_palette::query::Query;
+const HELP: &str = "Search source or message, or try pane:17, run:3, is:read or is:unread.\nFilter by type:bell, type:notification, type:ssh, type:sftp, type:command, type:program, type:output, type:recording or type:group.\nUse on:, before: or after: with a local date such as 2026-12-13.";
 
 #[derive(Default)]
 pub(super) struct Filter {
@@ -20,11 +20,13 @@ impl Filter {
             .children((
                 TextBox::new()
                     .automation_name("Filter alerts")
-                    .placeholder_text("Filter by source, message, pane or run")
+                    .automation_help_text(HELP)
+                    .placeholder_text("Filter alerts, e.g. type:ssh or pane:17")
                     .text(&self.query)
                     .on_text_changed(
                         ctx.callback(move |text| Message::Attention(Action::Filter(scope, text))),
-                    ),
+                    )
+                    .tooltip_with(title_tools::below(HELP)),
                 CheckBox::new()
                     .grid_column(1)
                     .min_width(0.0)
@@ -55,54 +57,5 @@ impl TerminalApp {
         let id = notice_tab(target, |pane| self.tab_for_pane(pane));
         id.and_then(|id| self.tabs.get(id))
             .map_or(fallback, |tab| tab.label.as_str())
-    }
-}
-
-pub(super) fn matches(query: &Query, target: NoticeTarget, source: &str, message: &str) -> bool {
-    let position = match target {
-        NoticeTarget::Pane { pane, .. } | NoticeTarget::SftpTransfer { pane, .. } => {
-            format!("Pane {pane}")
-        }
-        NoticeTarget::GroupRun { submission, .. }
-        | NoticeTarget::GroupCanary { submission, .. }
-        | NoticeTarget::GroupOutput { submission, .. }
-        | NoticeTarget::GroupOutputMissing { submission, .. } => format!("Run {submission}"),
-        NoticeTarget::GroupLogins { .. } | NoticeTarget::GroupHealthWatch { .. } => String::new(),
-    };
-    query
-        .rank_text_fields([(source, true), (message, true), (&position, false)].into_iter())
-        .is_some()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn searches_source_and_text_together_without_mixing_pane_and_run_numbers() {
-        let pane = NoticeTarget::SftpTransfer {
-            pane: 17,
-            sequence: 21,
-        };
-        let run = NoticeTarget::GroupOutput {
-            tab: 7,
-            submission: 17,
-            pane: 5,
-            line_id: 31,
-        };
-        let found = |s, target| {
-            matches(
-                &Query::names_and_details(s),
-                target,
-                "West Cluster",
-                "Build finished · 雪",
-            )
-        };
-        assert!(found("wstcl bldfn 雪 !east", pane));
-        assert!(!found("wstcl !finished", pane));
-        assert!(found(r"^pane\ 17$", pane));
-        assert!(!found(r"^pane\ 17$", run));
-        assert!(found(r"^run\ 17$", run));
-        assert!(!found("31", run));
     }
 }
