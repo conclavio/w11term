@@ -168,6 +168,11 @@ struct SaveDraft {
 
 pub enum Action {
     Open,
+    AttachOutput {
+        page: TabId,
+        target: openrouter_assistance::FollowUpTarget,
+        hit: Option<Range<usize>>,
+    },
     InView(InView, Option<(clipboard_paste::Origin, CommandLink)>),
     InPane(u64, HistoryAction),
     PreviewReady {
@@ -660,9 +665,12 @@ fn command_name(entry: &CompletedCommand) -> String {
     )
 }
 
-pub(super) fn analysis_excerpt(entry: &CompletedCommand) -> Option<String> {
+pub(super) fn analysis_excerpt(
+    entry: &CompletedCommand,
+    hit: Option<Range<usize>>,
+) -> Option<String> {
     let output = entry.output.as_ref().ok()?;
-    (!output.trim().is_empty()).then(|| assistance::excerpt(output, &command_status(entry), None))
+    (!output.trim().is_empty()).then(|| assistance::excerpt(output, &command_status(entry), hit))
 }
 
 fn command_status(entry: &CompletedCommand) -> String {
@@ -987,6 +995,24 @@ impl TerminalApp {
         }
     }
 
+    fn history_tab_for_pane(&self, pane: u64) -> Option<TabId> {
+        self.tabs.entries().iter().find_map(|tab| {
+            matches!(&tab.value.page, Page::CommandHistory(page) if page.pane == pane)
+                .then_some(tab.id)
+        })
+    }
+
+    pub(super) fn choose_history_output(&mut self, pane: u64, ctx: &ComponentContext<Self>) {
+        // Preserve any open search, comparison, or unsaved command in this tab.
+        if let Some(id) = self.history_tab_for_pane(pane) {
+            self.tabs.select(id);
+            self.sync_selection(ctx);
+            self.activate(ctx);
+        } else {
+            self.open_command_history(pane, None, ctx);
+        }
+    }
+
     pub(super) fn open_command_history(
         &mut self,
         pane: u64,
@@ -1017,12 +1043,7 @@ impl TerminalApp {
             Some(_) => return false,
             None => first_matching(&frame, &search, CommandStatus::All, HistoryOrder::Newest),
         };
-        let existing = self
-            .tabs
-            .entries()
-            .iter()
-            .find(|tab| matches!(&tab.value.page, Page::CommandHistory(page) if page.pane == pane))
-            .map(|tab| tab.id);
+        let existing = self.history_tab_for_pane(pane);
         let page = Page::CommandHistory(HistoryPage {
             pane,
             selected,
@@ -1052,6 +1073,30 @@ impl TerminalApp {
     }
 
     pub(super) fn handle_history(&mut self, action: Action, ctx: &ComponentContext<Self>) {
+        if let Action::AttachOutput { page, target, hit } = action {
+            if self.tabs.active_id() != Some(page) {
+                return;
+            }
+            let Some(AppTab {
+                page: Page::CommandHistory(history),
+                ..
+            }) = self.tabs.get(page)
+            else {
+                return;
+            };
+            let staged = self
+                .history_attachment(history)
+                .filter(|(current, _, current_hit)| *current == target && *current_hit == hit)
+                .is_some_and(|(_, entry, _)| self.attach_to_follow_up(target, &entry, hit, ctx));
+            if !staged
+                && let Some(Page::CommandHistory(view)) =
+                    self.tabs.get_mut(page).map(|tab| &mut tab.page)
+            {
+                view.feedback =
+                    "The selected output or conversation changed. Choose the output again.".into();
+            }
+            return;
+        }
         if let Action::InView(operation, target) = action {
             if let Some((origin, link)) = target
                 && self.paste_origin() == Some(origin)
@@ -1457,6 +1502,30 @@ impl TerminalApp {
         }
     }
 
+    fn history_attachment(
+        &self,
+        page: &HistoryPage,
+    ) -> Option<(
+        openrouter_assistance::FollowUpTarget,
+        Arc<CompletedCommand>,
+        Option<Range<usize>>,
+    )> {
+        if page.comparison.is_some() || page.stepping.is_some() {
+            return None;
+        }
+        let (generation, id) = page.selected?;
+        let (origin, frame) = self.analysis_source(page.pane, generation)?;
+        let target = self.follow_up_target(Some((origin, id)))?;
+        let entry = frame.command_for_link(CommandLink { generation, id })?;
+        if !page.search.includes(&frame, entry, page.status)
+            || !entry.output.as_ref().is_ok_and(|s| !s.trim().is_empty())
+        {
+            return None;
+        }
+        let hit = page.preview_match(&frame, entry);
+        Some((target, entry.clone(), hit))
+    }
+
     pub(super) fn history_view(&self, page: &HistoryPage, ctx: &ViewContext<Self>) -> View {
         if let Some(comparison) = &page.comparison {
             return self.history_comparison_view(page, comparison, ctx);
@@ -1774,6 +1843,25 @@ impl TerminalApp {
                         .map(|entry| (generation, entry.id)),
                     HistoryAction::ExplainOutput,
                 ),
+                if let Some((target, _, hit)) = self.history_attachment(page)
+                    && let Some(page) = self.tabs.active_id()
+                {
+                    let name = "Attach output to OpenRouter follow-up…";
+                    title_tools::button(name)
+                        .width(32.0)
+                        .height(32.0)
+                        .on_click(ctx.callback(move |_| {
+                            Message::History(Action::AttachOutput {
+                                page,
+                                target,
+                                hit: hit.clone(),
+                            })
+                        }))
+                        .content(FontIcon::new().glyph("\u{e723}"))
+                        .tooltip_with(title_tools::below(name))
+                } else {
+                    View::empty()
+                },
                 earlier,
             ));
         let (preview_key, body, paging) = if let Some(browser) = &page.browser

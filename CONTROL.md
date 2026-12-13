@@ -4553,7 +4553,9 @@ Use **Ask a follow-up** and **Review follow-up** to continue. Each reviewed requ
 
 After running a check, choose **More → OpenRouter → Attach last command output to OpenRouter follow-up** or find it in the command palette. This returns you to the existing conversation and keeps your unsent question. The shortcut requires the same pane and connection, a completed reply and room for an attachment. If the command or conversation changes while you choose it, try again. You can also switch to the analysis tab and choose **Attach latest command output**.
 
-Both actions prepare the latest completed OSC 133 output as a separate editable draft. Check the exit status and output before sending, especially if you ran several commands. The command line stays local unless you choose **Include command line**. Edit or redact the new capture separately. IP aliases are local to each capture. **Remove attached output** drops that draft and cancels its approval. The model has no shell access. A normal follow-up reads no new terminal text.
+For an earlier result, use **Choose output from command history** beside **Attach latest command output**. Search or select a capture and choose the paperclip, **Attach output to OpenRouter follow-up…**. Reopening history keeps your search and selection. For long output the excerpt includes the search match when available and the end of the capture. **Explain output with OpenRouter…** starts a new analysis.
+
+Each attachment opens as a separate editable draft with its exit status. Verify the result, especially if you ran several commands. The command line stays local unless you choose **Include command line**. Edit or redact the new capture separately. IP aliases are local to each capture. **Remove attached output** drops that draft and cancels its approval. The model has no shell access. A normal follow-up reads no new terminal text.
 
 **Recent analyses** keeps the eight most recent completed conversations in this tab’s memory. **Clear recent analyses** clears that list. Closing the tab discards the current conversation and the list.
 

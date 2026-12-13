@@ -12,7 +12,9 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
     fs::write(
         remote.path().join("copy-history.vt"),
         concat!(
-            "\x1b[?2004h\x1b]133;A\x07$ \x1b]133;B\x07report\r\n\x1b]133;C\x07",
+            "\x1b[?2004h\x1b]133;A\x07$ \x1b]133;B\x07baseline private-argument\r\n",
+            "\x1b]133;C\x07original measurement\r\n\x1b]133;D;7\x07",
+            "\x1b]133;A\x07$ \x1b]133;B\x07report\r\n\x1b]133;C\x07",
             "sample data\r\n\x1b]133;D;0\x07\x1b]133;A\x07check-one$ \x1b]133;B\x07",
         ),
     )
@@ -43,9 +45,11 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
     )
     .unwrap();
     let approval = dir.join("result-approved");
+    let history_approval = dir.join("earlier-approved");
     let suggestion = "~~~text\nlog data\n~~~\n\n~~~bash\nuptime\n~~~\n\n~~~sh\none\ntwo\n~~~";
     let service = std::thread::spawn(move || {
-        for response in [suggestion, "Attached result received"] {
+        let earlier = "Earlier output received";
+        for response in [suggestion, "Attached result received", earlier] {
             let (mut client, _) = listener.accept().unwrap();
             client
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -60,13 +64,17 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
                     .contains("sample data")
             );
             assert!(request.get("tools").is_none());
+            assert!(!request.to_string().contains("private-argument"));
+            if response != earlier {
+                assert!(!request.to_string().contains("original measurement"));
+            }
             if response != suggestion {
                 assert!(
                     approval.is_file(),
                     "Sent the result before the operator approved"
                 );
                 let messages = request["messages"].as_array().unwrap();
-                assert_eq!(messages.len(), 5);
+                assert_eq!(messages.len(), if response == earlier { 8 } else { 5 });
                 assert_eq!(
                     messages[2],
                     json!({"role":"assistant","content":suggestion})
@@ -83,6 +91,14 @@ async fn native_suggested_command_requires_approval_and_does_not_press_enter() {
                     messages[4],
                     json!({"role":"user","content":"lifetime of the task?"})
                 );
+                if response == earlier {
+                    assert!(history_approval.is_file());
+                    assert_eq!(messages[5]["content"], "Attached result received");
+                    let old = messages[6]["content"].as_str().unwrap();
+                    assert!(old.contains("original measurement") && old.contains("exit 7"));
+                    assert!(!old.contains("fixture-operator") && !old.contains("sample data"));
+                    assert_eq!(messages[7]["content"], "Compare to this older result");
+                }
             }
             let reply = json!({"choices":[{"message":{"content":response}}]}).to_string();
             write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).unwrap();

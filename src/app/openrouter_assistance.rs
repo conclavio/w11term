@@ -50,6 +50,7 @@ pub enum Action {
     ExplainViewport(clipboard_paste::Origin),
     ExplainLast(CommandTarget),
     AttachLast(FollowUpTarget),
+    ChooseOutput(TabId, u64, u64),
     InsertCommand(TabId),
     Attach(TabId, u64, u64),
     Detach(TabId),
@@ -413,21 +414,36 @@ impl TerminalApp {
                 else {
                     return false;
                 };
-                self.openrouter_page(target.analysis)
-                    .filter(|page| {
-                        page.follow_up_target(target.analysis, target.command) == Some(target)
-                    })
-                    .is_some_and(|page| page.attach_output(last))
+                self.attach_to_follow_up(target, last, None, ctx)
             });
         if !staged {
             self.window_error = Some("The command or conversation changed. Check the latest output and choose the follow-up again.".into());
-            return;
+        }
+    }
+
+    pub(super) fn attach_to_follow_up(
+        &mut self,
+        target: FollowUpTarget,
+        entry: &wezterm_term::CompletedCommand,
+        hit: Option<std::ops::Range<usize>>,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        if entry.id != target.command.1
+            || !self
+                .openrouter_page(target.analysis)
+                .filter(|page| {
+                    page.follow_up_target(target.analysis, target.command) == Some(target)
+                })
+                .is_some_and(|page| page.attach_output(entry, hit))
+        {
+            return false;
         }
         self.set_diagnostics_drawer(None);
         self.command_reference.close();
         self.tabs.select(target.analysis);
         self.sync_selection(ctx);
         self.activate(ctx);
+        true
     }
 
     pub(super) fn review_command_output(
@@ -652,6 +668,32 @@ impl TerminalApp {
         Some((origin, frame))
     }
 
+    pub(super) fn analysis_source(
+        &self,
+        pane: u64,
+        generation: u64,
+    ) -> Option<(clipboard_paste::Origin, Arc<Snapshot>)> {
+        let tab = self.tab_for_pane(pane)?;
+        let Page::Terminal(live) = &self.tabs.get(tab)?.page else {
+            return None;
+        };
+        let frame = live.session.frames.load();
+        let group = self.tabs.group_id(tab)?;
+        (frame.connection_generation == generation
+            && frame.prompt.is_none()
+            && live.session.prompts.current().is_none()
+            && !live.device_busy
+            && !live.browsing_sessions())
+        .then_some((
+            clipboard_paste::Origin {
+                pane,
+                group,
+                connection: generation,
+            },
+            frame,
+        ))
+    }
+
     fn openrouter_page(&mut self, id: TabId) -> Option<&mut PageState> {
         match &mut self.tabs.get_mut(id)?.page {
             Page::OpenRouter(page) => Some(page),
@@ -685,22 +727,11 @@ impl TerminalApp {
                 self.attach_from_terminal(*target, ctx);
                 return;
             }
-            Action::Attach(id, pane, generation) => {
+            Action::Attach(id, pane, generation) | Action::ChooseOutput(id, pane, generation) => {
                 if self.tabs.active_id() != Some(*id) {
                     return;
                 }
-                let frame = self.tab_for_pane(*pane).and_then(|tab| {
-                    let Page::Terminal(live) = &self.tabs.get(tab)?.page else {
-                        return None;
-                    };
-                    let frame = live.session.frames.load();
-                    (frame.connection_generation == *generation
-                        && frame.prompt.is_none()
-                        && live.session.prompts.current().is_none()
-                        && !live.device_busy
-                        && !live.browsing_sessions())
-                    .then_some(frame)
-                });
+                let frame = self.analysis_source(*pane, *generation);
                 let Some(page) = self
                     .openrouter_page(*id)
                     .filter(|p| p.can_attach(*pane, *generation))
@@ -708,17 +739,29 @@ impl TerminalApp {
                     return;
                 };
                 page.review = None;
-                let Some(frame) = frame else {
+                let Some((_, frame)) = frame else {
                     page.status = Some(
                         "The original pane closed, reconnected or is busy. No output was added."
                             .into(),
                     );
                     return;
                 };
+                if matches!(action, Action::ChooseOutput(..)) {
+                    if frame.command_history.is_empty() {
+                        page.status = Some(
+                            "No completed commands available. Shell integration is required."
+                                .into(),
+                        );
+                        return;
+                    }
+                    page.status = None;
+                    self.choose_history_output(*pane, ctx);
+                    return;
+                }
                 if !frame
                     .command_history
                     .back()
-                    .is_some_and(|entry| page.attach_output(entry))
+                    .is_some_and(|entry| page.attach_output(entry, None))
                 {
                     page.status = Some(
                         "No output for the last completed command. Shell integration is required."
@@ -732,7 +775,7 @@ impl TerminalApp {
                     .openrouter_viewport()
                     .filter(|(origin, _)| origin == target)
                     && let Some(last) = frame.command_history.back().filter(|c| c.id == *id)
-                    && let Some(text) = command_history::analysis_excerpt(last)
+                    && let Some(text) = command_history::analysis_excerpt(last, None)
                 {
                     self.review_command_output(
                         None,
@@ -919,8 +962,12 @@ impl PageState {
             })
     }
 
-    fn attach_output(&mut self, entry: &wezterm_term::CompletedCommand) -> bool {
-        let Some(text) = command_history::analysis_excerpt(entry) else {
+    fn attach_output(
+        &mut self,
+        entry: &wezterm_term::CompletedCommand,
+        hit: Option<std::ops::Range<usize>>,
+    ) -> bool {
+        let Some(text) = command_history::analysis_excerpt(entry, hit) else {
             return false;
         };
         self.review = None;
@@ -1491,14 +1538,33 @@ impl PageState {
     ) {
         let button = panel_button(id, ctx);
         if let Some((pane, generation)) = self.pane.filter(|_| !self.turns.is_empty()) {
-            let control = if self.attachment.is_some() {
-                button("Remove attached output", idle, Action::Detach)
-            } else {
-                Button::new()
-                    .is_enabled(idle)
-                    .on_click(ctx.callback(move |_| message(Action::Attach(id, pane, generation))))
-                    .content("Attach latest command output")
-            };
+            let control =
+                if self.attachment.is_some() {
+                    button("Remove attached output", idle, Action::Detach)
+                } else {
+                    let choose = "Choose output from command history";
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(4.0)
+                        .children((
+                            Button::new()
+                                .is_enabled(idle)
+                                .on_click(ctx.callback(move |_| {
+                                    message(Action::Attach(id, pane, generation))
+                                }))
+                                .content("Attach latest command output"),
+                            title_tools::button(choose)
+                                .is_enabled(idle)
+                                .on_click(ctx.callback(move |_| {
+                                    message(Action::ChooseOutput(id, pane, generation))
+                                }))
+                                .content(
+                                    FontIcon::new()
+                                        .glyph("\u{e81c}")
+                                        .tooltip_with(title_tools::below(choose)),
+                                ),
+                        ))
+                };
             fields.push(KeyedView::new("attach", control));
         }
         if self.editable() {

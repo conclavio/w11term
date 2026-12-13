@@ -104,6 +104,37 @@ try {
     $null = Wait-Until 'the model received the existing conversation and the reviewed result' {
         Find-Element 'Attached result received'
     }
+    Set-Field 'Ask a follow-up' 'Compare to this older result'
+    Click 'Review follow-up'
+    $null = Wait-Until 'question only review' { Find-Element 'Send reviewed request' $button }
+    $choose = 'Choose output from command history'
+    $attachEarlier = 'Attach output to OpenRouter follow-up' + [char]0x2026
+    Click $choose
+    Set-Field 'Search command history' 'baseline'
+    $baseline = 'Selected, baseline private-argument ' + [char]0xb7 + ' exit 7'
+    $null = Wait-Until 'baseline output selected' { Find-Element $baseline $button }
+    Click $attachEarlier
+    $null = Wait-Until 'the selected earlier capture has its own review and excludes arguments' {
+        $field = Find-Element $preview $edit
+        if ($field) {
+            $text = $field.GetCurrentPattern($value).Current.Value
+            $text.Contains('original measurement') -and $text.Contains('exit 7') -and
+                $text -notmatch 'private-argument|fixture-operator|sample data' -and
+                !(Find-Element 'Send reviewed request' $button) -and !(Find-Element $choose $button)
+        }
+    }
+    Click 'Remove attached output'
+    Click $choose
+    $null = Wait-Until 'the original search is preserved' {
+        (Find-Element $baseline $button) -and
+            (Find-Element 'Search command history' $edit).GetCurrentPattern($value).Current.Value -ceq 'baseline'
+    }
+    Click $attachEarlier
+    Click 'Review follow-up'
+    $null = Wait-Until 'the older output awaits approval' { Find-Element 'Send reviewed request' $button }
+    [IO.File]::WriteAllText((Join-Path $State 'earlier-approved'), 'approved')
+    Click 'Send reviewed request'
+    $null = Wait-Until 'the model received only the intended extra evidence' { Find-Element 'Earlier output received' }
 } finally {
     Close-FixtureApp $app
 }
