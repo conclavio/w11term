@@ -130,7 +130,8 @@ impl Report {
             choices,
             current: self.show,
             local_text: self.verify.local_text.is_some(),
-            baseline: (mode == Mode::Sha256).then_some(self.verify.saved.is_some()),
+            mode,
+            baseline: self.verify.saved.is_some(),
             can_export: !self.verify.pending(),
             sender: ctx.sender(),
         });
@@ -155,7 +156,8 @@ struct MenuInput {
     choices: Vec<(Show, String)>,
     current: Show,
     local_text: bool,
-    baseline: Option<bool>,
+    mode: Mode,
+    baseline: bool,
     can_export: bool,
     sender: LocalSender<Message>,
 }
@@ -165,6 +167,7 @@ impl PartialEq for MenuInput {
         self.id == other.id
             && self.revision == other.revision
             && self.current == other.current
+            && self.mode == other.mode
             && self.local_text == other.local_text
             && self.baseline == other.baseline
             && self.can_export == other.can_export
@@ -196,9 +199,7 @@ impl Component for ResultsMenu {
             .map(|(choice, label)| MenuItem::item(choice.label(), label.clone()))
             .chain([MenuItem::separator("filter-end")])
             .chain(
-                input
-                    .baseline
-                    .is_none()
+                (input.mode == Mode::Text)
                     .then(|| command_menu_item("local-text", LOCAL_TEXT, input.can_export)),
             )
             .chain(
@@ -206,13 +207,14 @@ impl Component for ResultsMenu {
                     .local_text
                     .then(|| command_menu_item("clear-text", CLEAR_TEXT, input.can_export)),
             )
+            .chain([command_menu_item(
+                "compare-saved",
+                OPEN_BASELINE,
+                input.can_export,
+            )])
             .chain(
                 input
                     .baseline
-                    .map(|_| command_menu_item("compare-saved", OPEN_BASELINE, input.can_export)),
-            )
-            .chain(
-                (input.baseline == Some(true))
                     .then(|| command_menu_item("clear-saved", CLEAR_BASELINE, input.can_export)),
             )
             .chain([command_menu_item("save-json", SAVE_JSON, input.can_export)]);

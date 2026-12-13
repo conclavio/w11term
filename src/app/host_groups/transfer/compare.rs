@@ -36,7 +36,7 @@ pub enum Action {
     Select { side: usize, row: usize },
     Inspect([usize; 2]),
     InspectLocal(usize),
-    InspectChange(usize),
+    InspectChange { row: usize, saved: bool },
     Show(Show),
     UseHosts(BTreeSet<u64>),
     SaveJson,
@@ -395,6 +395,8 @@ impl PageState {
                         None => {}
                     }
                 }
+                let saved = mode == Mode::Text
+                    && report.is_some_and(|report| report.show == Show::SavedChanges);
                 let row = if let Some(report) = report
                     && let Some(digest) = report.snapshot(index).and_then(Snapshot::hash_only)
                 {
@@ -424,7 +426,14 @@ impl PageState {
                         .is_text_selection_enabled(true)
                         .text_wrapping(TextWrapping::Wrap)
                         .into()
-                } else if change == Some(Change::Changed) {
+                } else if saved && report.and_then(|report| report.saved_text(index)).is_none() {
+                    context_label(format!("{label} · No captured text matches the saved file"))
+                } else if saved || change == Some(Change::Changed) {
+                    let action = if saved {
+                        "View saved change"
+                    } else {
+                        "View change"
+                    };
                     Grid::new()
                         .columns([GridLength::STAR, GridLength::Auto])
                         .column_spacing(8.0)
@@ -433,9 +442,11 @@ impl PageState {
                             Button::new()
                                 .grid_column(1)
                                 .style(ButtonStyle::Subtle)
-                                .automation_name(format!("View change on {name}"))
-                                .on_click(ctx.callback(move |_| send(Action::InspectChange(index))))
-                                .content("View change"),
+                                .automation_name(format!("{action} on {name}"))
+                                .on_click(ctx.callback(move |_| {
+                                    send(Action::InspectChange { row: index, saved })
+                                }))
+                                .content(action),
                         ))
                 } else {
                     context_label(label)
@@ -642,7 +653,10 @@ impl TerminalApp {
                 use verification::Action as Verify;
                 let allowed = match &event {
                     Verify::PickText | Verify::ClearText => view.mode == Mode::Text,
-                    Verify::Cancel | Verify::Loaded(..) => true,
+                    Verify::PickSaved
+                    | Verify::ClearSaved
+                    | Verify::Cancel
+                    | Verify::Loaded(..) => true,
                     _ => view.mode == Mode::Sha256,
                 };
                 if !allowed {
@@ -697,19 +711,34 @@ impl TerminalApp {
                     self.inspect_group_snapshots([(label, text), (target, remote)], ctx);
                 }
             }
-            Action::InspectChange(row) if view.reading.is_none() => {
+            Action::InspectChange { row, saved } if view.reading.is_none() => {
                 if let Some(report) = &view.report
+                    && !report.verify.pending()
+                    && saved == (report.show == Show::SavedChanges)
                     && let Some(host) = view.hosts.get(row)
-                    && let Some(pair) = report.changed_pair(
-                        row,
-                        &format!(
-                            "{} · {}",
-                            approval_text(&host.name),
-                            approval_text(&view.path)
-                        ),
-                    )
+                    && report.visible(row)
                 {
-                    self.inspect_group_snapshots(pair, ctx);
+                    let label = format!(
+                        "{} · {}",
+                        approval_text(&host.name),
+                        approval_text(&view.path)
+                    );
+                    let pair = if saved {
+                        report
+                            .saved_text(row)
+                            .zip(report.snapshot(row).and_then(Snapshot::text))
+                            .map(|(before, after)| {
+                                [
+                                    (format!("Matches saved version · {label}"), before),
+                                    (format!("Latest check · {label}"), after),
+                                ]
+                            })
+                    } else {
+                        report.changed_pair(row, &label)
+                    };
+                    if let Some(pair) = pair {
+                        self.inspect_group_snapshots(pair, ctx);
+                    }
                 }
             }
             Action::Inspect(pair) if view.reading.is_none() => {

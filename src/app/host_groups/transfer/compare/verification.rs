@@ -303,6 +303,29 @@ impl Report {
         ))
     }
 
+    // Reports contain metadata only. A saved digest can identify bytes already
+    // in this review, never a path to open or a host to contact.
+    pub(super) fn saved_text(&self, row: usize) -> Option<Arc<str>> {
+        let saved = self.verify.saved.as_ref()?.files.get(row)?.as_ref()?;
+        if self.saved_change(row) != Some(FileChange::Changed) {
+            return None;
+        }
+        let first = self
+            .history
+            .iter()
+            .flat_map(|history| history.first.files.iter().flatten());
+        self.versions
+            .iter()
+            .chain(first)
+            .find(|file| file.bytes() == saved.bytes && file.sha256() == saved.sha256)
+            .and_then(Snapshot::text)
+            .or_else(|| {
+                let local = self.verify.local_text.as_ref()?;
+                (local.len() as u64 == saved.bytes && self.verify.expected()? == saved.sha256)
+                    .then(|| local.clone())
+            })
+    }
+
     pub(super) fn describe_saved(&self, row: usize, label: &mut String) {
         label.push_str(match self.saved_change(row) {
             Some(FileChange::Same) => " · Matches saved file",
@@ -412,6 +435,51 @@ mod tests {
         refreshed.verify.set(String::new(), None);
         assert!(!Show::Mismatch.available(&refreshed));
         assert_eq!(refreshed.local_target(), None);
+    }
+
+    #[test]
+    fn saved_text_uses_only_exact_bytes_already_in_the_review() {
+        use w11term::sftp::group_file_report::Fingerprint;
+        let saved = |text: &str| {
+            Some(Fingerprint {
+                bytes: text.len() as u64,
+                sha256: capture::text_digest(text),
+            })
+        };
+        let old = Report::from_reads(vec![Ok("old".into()); 5]);
+        let mut report = Report::from_reads(vec![
+            Ok("one".into()),
+            Ok("two".into()),
+            Ok("three".into()),
+            Ok("four".into()),
+            Ok("five".into()),
+        ])
+        .compare_to_first(Some(old.baseline()));
+        report.verify.saved = Some(FileBaseline {
+            completed_at: old.completed_at.to_string(),
+            files: vec![
+                saved("old"),
+                saved("three"),
+                saved("four\n"),
+                saved("local"),
+                saved("five"),
+            ],
+        });
+        assert_eq!(report.saved_text(0).as_deref(), Some("old"));
+        assert_eq!(report.saved_text(1).as_deref(), Some("three"));
+        assert!(report.saved_text(2).is_none());
+        assert!(report.saved_text(3).is_none());
+        assert!(report.saved_text(4).is_none());
+        report
+            .verify
+            .set(capture::text_digest("local"), Some("local.txt".into()));
+        report.verify.local_text = Some("local".into());
+        assert_eq!(report.saved_text(3).as_deref(), Some("local"));
+        report.verify.saved.as_mut().unwrap().files[3]
+            .as_mut()
+            .unwrap()
+            .bytes += 1;
+        assert!(report.saved_text(3).is_none());
     }
 
     #[test]

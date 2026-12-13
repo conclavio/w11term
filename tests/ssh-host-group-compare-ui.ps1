@@ -231,7 +231,32 @@ try {
     }
     Click 'Close comparison'
     $null = Wait-Until 'return to matching hosts' { !(Find-Element 'Close comparison' $button) }
+    Invoke-NativeMenuAction 'Show comparison results' "Compare with saved report$ellipsis"
+    $dialog = Wait-OwnedDialog 'Choose a saved SSH group file report'
+    $null = Wait-Until 'choose the original metadata' { [FixtureDialog]::SetFilename($dialog, $json, '') }
+    $null = Wait-Until 'accept the original metadata' { [FixtureDialog]::ClickButton($dialog, 1) }
+    $null = Wait-Until 'saved fingerprints and a local reference stay independent' {
+        $labels = (Get-NativeTextLabels) -join ' | '
+        $labels.Contains("2 unchanged$($dot)1 changed$($dot)2 unverified") -and
+        $labels.Contains("0 match local file$($dot)4 different$($dot)1 unavailable")
+    }
     Invoke-NativeMenuAction 'Show comparison results' 'Clear local reference'
+    Invoke-NativeMenuAction 'Show comparison results' 'Changed since saved report (1)'
+    Click "View saved change on $($targets['Audit West'])"
+    $null = Wait-Until 'inspect the saved version using only retained text' {
+        (Find-Element "Matches saved version$dot$($targets['Audit West'])$($dot)/server.conf") -and
+        (Find-Element "Latest check$dot$($targets['Audit West'])$($dot)/server.conf") -and
+        (Text-In 'Text differences' 'mode=debug') -and (Text-In 'Text differences' 'mode=stable')
+    }
+    Click 'Close comparison'
+    $null = Wait-Until 'return to the saved baseline' { !(Find-Element 'Close comparison' $button) }
+    Invoke-NativeMenuAction 'Show comparison results' 'Unverified against saved report (2)'
+    $null = Wait-Until 'the recovered host lacks a historical reading' {
+        $labels = (Get-NativeTextLabels) -join ' | '
+        $labels.Contains('Only readable now') -and $labels.Contains('Unavailable in both reports') -and
+        !$labels.Contains('Differs from saved file')
+    }
+    Invoke-NativeMenuAction 'Show comparison results' 'Clear saved baseline'
     Invoke-NativeMenuAction 'Show comparison results' 'Changed since first check (2)'
     $null = Wait-Until 'the changed and newly readable files remain visible' {
         !(Find-Element "Version 1$dot$($targets['Audit East'])$($dot)12 bytes$($dot)Unchanged") -and
