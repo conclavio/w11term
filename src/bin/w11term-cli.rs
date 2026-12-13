@@ -59,7 +59,7 @@ mod triage;
 #[path = "w11term-cli/workspace_file.rs"]
 mod workspace_file;
 
-const HELP: &str = "w11term-cli [--pid PID] list\nw11term-cli [--pid PID] list-windows\nw11term-cli [--pid PID] find-window --name NAME [--timeout SECONDS]\nw11term-cli [--pid PID] list-tabs --window ID|@NAME\nw11term-cli [--pid PID] reorder-tabs --window ID|@NAME --tab ID [--tab ID ...]\nw11term-cli [--pid PID] rename-window --window ID|@NAME (--name NAME | --reset)\nw11term-cli [--pid PID] rename-tab --window ID|@NAME --tab ID (--name NAME | --reset)\nw11term-cli [--pid PID] rename-pane --pane ID (--name NAME | --reset)\nw11term-cli [--pid PID] pin-tab --window ID|@NAME --tab ID (--on | --off)\nw11term-cli [--pid PID] set-tab-color --window ID|@NAME --tab ID (--color NAME | --reset)\nw11term-cli [--pid PID] list-profiles\nw11term-cli [--pid PID] list-workspaces\nw11term-cli [--pid PID] get-workspace --name NAME [--window ID|@NAME]\nw11term-cli [--pid PID] rename-workspace --name OLD --to NEW\nw11term-cli [--pid PID] repair-workspace --window ID|@NAME --name NAME --replace OLD NEW [--replace OLD NEW ...]\nw11term-cli [--pid PID] save-workspace --window ID|@NAME --name NAME\nw11term-cli [--pid PID] open-workspace (--window ID|@NAME [--activate] | --new-window [--window-name TITLE]) --name NAME\nw11term-cli [--pid PID] send-text --pane ID --no-paste [--connection-generation N] [TEXT | --base64 BASE64 | --file PATH | --stdin]\nw11term-cli [--pid PID] get-text --pane ID\nw11term-cli [--pid PID] screenshot --pane ID PATH\nw11term-cli instances\n\nTEXT is literal UTF-8 (no escape interpretation). Use --base64/--file/--stdin for arbitrary bytes.\nControl commands without --pid require exactly one live instance. No command starts a GUI or changes focus.";
+const HELP: &str = "w11term-cli [--pid PID] list\nw11term-cli [--pid PID] list-windows\nw11term-cli [--pid PID] find-window --name NAME [--timeout SECONDS]\nw11term-cli [--pid PID] list-tabs --window ID|@NAME\nw11term-cli [--pid PID] set-tab-position --window ID|@NAME --tab ID --position N|first|last\nw11term-cli [--pid PID] reorder-tabs --window ID|@NAME --tab ID [--tab ID ...]\nw11term-cli [--pid PID] rename-window --window ID|@NAME (--name NAME | --reset)\nw11term-cli [--pid PID] rename-tab --window ID|@NAME --tab ID (--name NAME | --reset)\nw11term-cli [--pid PID] rename-pane --pane ID (--name NAME | --reset)\nw11term-cli [--pid PID] pin-tab --window ID|@NAME --tab ID (--on | --off)\nw11term-cli [--pid PID] set-tab-color --window ID|@NAME --tab ID (--color NAME | --reset)\nw11term-cli [--pid PID] list-profiles\nw11term-cli [--pid PID] list-workspaces\nw11term-cli [--pid PID] get-workspace --name NAME [--window ID|@NAME]\nw11term-cli [--pid PID] rename-workspace --name OLD --to NEW\nw11term-cli [--pid PID] repair-workspace --window ID|@NAME --name NAME --replace OLD NEW [--replace OLD NEW ...]\nw11term-cli [--pid PID] save-workspace --window ID|@NAME --name NAME\nw11term-cli [--pid PID] open-workspace (--window ID|@NAME [--activate] | --new-window [--window-name TITLE]) --name NAME\nw11term-cli [--pid PID] send-text --pane ID --no-paste [--connection-generation N] [TEXT | --base64 BASE64 | --file PATH | --stdin]\nw11term-cli [--pid PID] get-text --pane ID\nw11term-cli [--pid PID] screenshot --pane ID PATH\nw11term-cli instances\n\nTEXT is literal UTF-8 (no escape interpretation). Use --base64/--file/--stdin for arbitrary bytes.\nControl commands without --pid require exactly one live instance. No command starts a GUI or changes focus.";
 
 #[derive(Debug)]
 struct Invocation {
@@ -151,6 +151,7 @@ fn parse_invocation(args: impl IntoIterator<Item = String>) -> Result<Invocation
             | "find-window"
             | "list-tabs"
             | "reorder-tabs"
+            | "set-tab-position"
             | "rename-window"
             | "rename-tab"
             | "rename-pane"
@@ -1790,6 +1791,7 @@ mod tests {
             "move-tab --pane 1",
             "list-tabs",
             "reorder-tabs --tab 1",
+            "set-tab-position --tab 1 --position last",
             "rename-window --reset",
             "rename-tab --tab 1 --name Ops",
             "pin-tab --tab 1 --on",
@@ -1949,6 +1951,48 @@ mod tests {
             serde_json::json!({"verb":"rename-pane","pane":42,"name":"invalid\nname"}),
         ] {
             assert!(serde_json::from_value::<Request>(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn single_tab_position_requires_a_unique_target_and_one_based_position_or_edge() {
+        let parse_line = |command: &str| parse(command.split_whitespace().map(str::to_owned));
+        let command = "set-tab-position --window 12 --tab 14";
+        for (arg, position) in [
+            ("3", serde_json::json!(3)),
+            ("FIRST", serde_json::json!("first")),
+            ("last", serde_json::json!("last")),
+        ] {
+            let (_, request) = parse_line(&format!("{command} --position {arg}")).unwrap();
+            let wire = serde_json::to_value(request).unwrap();
+            assert_eq!(
+                wire,
+                serde_json::json!({"verb":"set-tab-position","window_id":12,"tab_id":14,"position":position})
+            );
+            serde_json::from_value::<Request>(wire).unwrap();
+        }
+        for invalid in [
+            command,
+            "set-tab-position --window 12 --position 1",
+            "set-tab-position --tab 14 --position 1",
+            "set-tab-position --window 12 --tab 14 --position 0",
+            "set-tab-position --window 12 --tab 14 --position -1",
+            "set-tab-position --window 12 --tab 14 --position middle",
+            "set-tab-position --window 12 --tab 14 --position 1 --position last",
+            "set-tab-position --window 12 --tab 14 --position 1 --tab 15",
+            "reorder-tabs --window 12 --tab 14 --position 1",
+        ] {
+            assert!(parse_line(invalid).is_err(), "{invalid}");
+        }
+        for position in serde_json::json!([0, -1, 1.5, "1", "middle", null])
+            .as_array()
+            .unwrap()
+        {
+            let wire = serde_json::json!({"verb":"set-tab-position","window_id":12,"tab_id":14,"position":position});
+            assert!(
+                serde_json::from_value::<Request>(wire).is_err(),
+                "{position}"
+            );
         }
     }
 

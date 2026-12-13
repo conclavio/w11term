@@ -154,6 +154,7 @@ pub(super) fn parse(
     let mut enabled = None;
     let mut percent = None;
     let mut ordered_tabs = Vec::new();
+    let mut tab_position = None;
     let mut reset = false;
     let mut color = None;
     let mut workspace_replacements = Vec::new();
@@ -674,6 +675,7 @@ pub(super) fn parse(
                         | "move-tab"
                         | "list-tabs"
                         | "reorder-tabs"
+                        | "set-tab-position"
                         | "rename-window"
                         | "rename-tab"
                         | "pin-tab"
@@ -686,8 +688,10 @@ pub(super) fn parse(
             "--window" | "--tab" | "--run"
                 if (matches!(verb, "open-ssh-group" | "list-saved-ssh-groups")
                     && arg == "--window")
-                    || (matches!(verb, "rename-tab" | "pin-tab" | "set-tab-color")
-                        && arg == "--tab")
+                    || (matches!(
+                        verb,
+                        "rename-tab" | "pin-tab" | "set-tab-color" | "set-tab-position"
+                    ) && arg == "--tab")
                     || (group_health && arg != "--run")
                     || matches!(
                         verb,
@@ -726,6 +730,10 @@ pub(super) fn parse(
                     _ => &mut run_id,
                 };
                 ensure!(slot.replace(id).is_none(), "specify {arg} only once");
+            }
+            "--position" if verb == "set-tab-position" => {
+                ensure!(tab_position.is_none(), "specify --position only once");
+                tab_position = Some(value(&mut args)?.parse()?);
             }
             "--tab" if verb == "reorder-tabs" => {
                 let id: u64 = value(&mut args)?
@@ -824,6 +832,11 @@ pub(super) fn parse(
         }
         "list-tabs" => Request::ListTabs {
             window_id: window_id.context("--window is required (from list-windows)")?,
+        },
+        "set-tab-position" => Request::SetTabPosition {
+            window_id: window_id.context("--window is required (from list-windows)")?,
+            tab_id: tab_id.context("--tab is required (from list-tabs)")?,
+            position: tab_position.context("--position is required")?,
         },
         "reorder-tabs" => {
             ensure!(
@@ -1681,6 +1694,7 @@ mod tests {
         for (verb, args) in [
             ("list-tabs", "--window 1"),
             ("reorder-tabs", "--window 1 --tab 2 --tab 3"),
+            ("set-tab-position", "--window 1 --tab 2 --position first"),
             ("get-workspace", "--name Build"),
             (
                 "repair-workspace",

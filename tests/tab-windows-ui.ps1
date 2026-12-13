@@ -1511,6 +1511,43 @@ function Test-ControlTabOrder {
         ($order.tab_ids -join ',') -cne ($expected -join ',') -or (Control $arguments).changed) {
         throw 'The absolute order was not applied idempotently'
     }
+    $null = Control @('rename-window','--window',$sourceId,'--name','Tab strip')
+    $before = (Control @('list-tabs','--window',$sourceId)).tabs
+    $savedPosition = ($before | Where-Object tab_id -eq $settings.tab_id).position
+    if (($before.position -join ',') -cne '1,2,3,4' -or $savedPosition -ne 3) {
+        throw 'list-tabs did not return one-based positions across the pin boundary'
+    }
+    $moveSettings = @('set-tab-position','--window','@Tab strip','--tab',"$($settings.tab_id)",'--position')
+    $first = Control ($moveSettings + 'first')
+    $again = Control ($moveSettings + 'first')
+    $after = (Control @('list-tabs','--window',$sourceId)).tabs
+    if (!$first.changed -or $first.window_id -ne $ssh.window_id -or $first.tab_id -ne $settings.tab_id -or
+        $first.previous_position -ne 3 -or $first.position -ne 2 -or $again.changed -or
+        $again.previous_position -ne 2 -or $after[1].tab_id -ne $settings.tab_id -or !$after[3].selected) {
+        throw 'Moving Settings to the first unpinned slot changed the pin or selection'
+    }
+    $last = Control ($moveSettings + 'last')
+    $after = (Control @('list-tabs','--window',$sourceId)).tabs
+    if ($last.position -ne 4 -or $after[3].tab_id -ne $settings.tab_id -or !$after[2].selected) {
+        throw 'Moving Settings past the selected terminal lost its focus'
+    }
+    $restore = Control ($moveSettings + "$savedPosition")
+    if ($restore.previous_position -ne 4 -or $restore.position -ne 3 -or !$restore.changed) {
+        throw 'Moving one tab back to its numbered slot failed'
+    }
+    foreach ($invalid in @(
+        @{ tab = $settings.tab_id; position = 1; error = '*positions 2 through 4*' },
+        @{ tab = $ssh.tab_id; position = 2; error = '*only valid position for pinned tab*is 1' },
+        @{ tab = $anchor.tab_id; position = 5; error = '*positions 2 through 4*' },
+        @{ tab = $otherTab.tab_id; position = 2; error = '*unknown tab*' }
+    )) {
+        $failed = & $Cli --pid $app.Id set-tab-position --window $sourceId --tab $invalid.tab --position $invalid.position | ConvertFrom-Json
+        if ($LASTEXITCODE -eq 0 -or $failed.ok -or $failed.error -notlike $invalid.error) {
+            throw "Accepted the wrong position for tab $($invalid.tab) or returned the wrong error"
+        }
+    }
+    Expect-Focus $otherWindow $other.pane 'Moving a background tab preserves desktop focus'
+    $null = Control @('rename-window','--window',$sourceId,'--reset')
     foreach ($invalid in @(
         @{ tabs = @($anchor.tab_id,$ssh.tab_id,$spareTab.tab_id,$settings.tab_id); error = '*Pinned tabs*' },
         @{ tabs = @($ssh.tab_id,$spareTab.tab_id,$spareTab.tab_id,$anchor.tab_id); error = '*exactly once*' },

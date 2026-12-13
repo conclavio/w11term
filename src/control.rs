@@ -856,6 +856,11 @@ pub enum Request {
         window_id: WindowTarget,
         tab_ids: Vec<crate::tabs::TabId>,
     },
+    SetTabPosition {
+        window_id: WindowTarget,
+        tab_id: crate::tabs::TabId,
+        position: TabPosition,
+    },
     ListProfiles,
     OpenProfileWindow {
         profile: String,
@@ -1220,7 +1225,7 @@ pub enum UiRequest {
         reply: oneshot::Sender<Result<Value, String>>,
     },
     TabOrder {
-        order: Option<Vec<crate::tabs::TabId>>,
+        order: TabOrder,
         reply: oneshot::Sender<Result<Value, String>>,
     },
     OpenCommandReference {
@@ -1533,6 +1538,42 @@ pub struct HealthRecordingResult {
     pub frozen_history: Option<Vec<u8>>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged, expecting = "a positive position, first or last")]
+pub enum TabPosition {
+    Number(std::num::NonZeroUsize),
+    Edge(TabEdge),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TabEdge {
+    First,
+    Last,
+}
+
+impl std::str::FromStr for TabPosition {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "first" => Ok(Self::Edge(TabEdge::First)),
+            "last" => Ok(Self::Edge(TabEdge::Last)),
+            _ => value
+                .parse()
+                .map(Self::Number)
+                .context("--position requires a positive integer, first or last"),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum TabOrder {
+    List,
+    Reorder(Vec<crate::tabs::TabId>),
+    Place(crate::tabs::TabId, TabPosition),
+}
+
 #[derive(Debug)]
 pub enum TabAppearanceChange {
     Pin(bool),
@@ -1649,11 +1690,7 @@ impl Registry {
             .map_err(anyhow::Error::msg)
     }
 
-    async fn tab_order(
-        &self,
-        window_id: WindowId,
-        order: Option<Vec<crate::tabs::TabId>>,
-    ) -> Result<Value> {
+    async fn tab_order(&self, window_id: WindowId, order: TabOrder) -> Result<Value> {
         let ui = self.window_ui(window_id)?;
         let (reply, response) = oneshot::channel();
         ui(UiRequest::TabOrder { order, reply });
@@ -3140,7 +3177,8 @@ impl Registry {
                 timeout_seconds,
             } => self.find_window(name.as_str(), timeout_seconds).await,
             Request::ListTabs { window_id } => {
-                self.tab_order(self.target_id(window_id)?, None).await
+                self.tab_order(self.target_id(window_id)?, TabOrder::List)
+                    .await
             }
             Request::OpenCommandReference {
                 query,
@@ -3210,8 +3248,19 @@ impl Registry {
                     .map_err(anyhow::Error::msg)
             }
             Request::ReorderTabs { window_id, tab_ids } => {
-                self.tab_order(self.target_id(window_id)?, Some(tab_ids))
+                self.tab_order(self.target_id(window_id)?, TabOrder::Reorder(tab_ids))
                     .await
+            }
+            Request::SetTabPosition {
+                window_id,
+                tab_id,
+                position,
+            } => {
+                self.tab_order(
+                    self.target_id(window_id)?,
+                    TabOrder::Place(tab_id, position),
+                )
+                .await
             }
             Request::ListProfiles => {
                 let ui = self.active_ui()?;

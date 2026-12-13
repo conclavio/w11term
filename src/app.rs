@@ -6702,10 +6702,7 @@ impl Component for TerminalApp {
             Message::ReopenClosedPane(None) => {}
             Message::ChooseTabPosition(group) => self.open_tab_positions(group, context),
             Message::PlaceTab(choice) => {
-                if self.tabs.place_tab(choice) {
-                    self.sync_selection(context);
-                    self.refresh_open_commands();
-                }
+                self.place_tab(choice, context);
             }
             Message::MoveTab(group, direction) => {
                 if self.tabs.active_group_id() == Some(group)
@@ -7450,10 +7447,7 @@ impl Component for TerminalApp {
             }
             Message::Control(w11term::control::UiRequest::TabOrder { order, reply }) => {
                 if !reply.is_closed() {
-                    let result = match order {
-                        Some(order) => self.control_reorder_tabs(&order, context),
-                        None => Ok(self.control_list_tabs()),
-                    };
+                    let result = self.control_tab_order(order, context);
                     let _ = reply.send(result.map_err(|error| format!("{error:#}")));
                 }
             }

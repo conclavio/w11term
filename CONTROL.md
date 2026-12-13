@@ -38,13 +38,15 @@ Each pane also has an `activity_id`, even when idle. Use it with [wait-for-activ
 
 `find-window --name "Build logs" [--timeout SECONDS]` returns one `list-windows` entry directly as `result`, without activating or restoring the window. It matches the exact, case-sensitive window name, ignoring tab titles. An absent name fails immediately unless you specify a timeout of 1 to 3600 seconds to wait for a window to open or be renamed in the running instance. Duplicate names always fail immediately. Use `list-windows` and a numeric ID to disambiguate. A missing GUI still fails immediately. Direct clients can send `{"verb":"find-window","name":"Build logs","timeout_seconds":3}`.
 
-Use `--window "@Build logs"` in place of `--window ID` with `open`, `move-tab`, `list-tabs`, `reorder-tabs`, `rename-window`, `rename-tab`, `pin-tab`, `set-tab-color`, `get-workspace`, `save-workspace`, `repair-workspace` and `open-workspace`. Quote the selector in PowerShell. `"@5"` selects the name `5`, `5` selects ID 5 and `"@@Ops"` selects the name `@Ops`. The name must match exactly one window at dispatch. Missing or ambiguous names fail without falling back to the active window. Use `--window-name` with `--new-window` to create a named window.
+Use `--window "@Build logs"` in place of `--window ID` with `open`, `move-tab`, `list-tabs`, `set-tab-position`, `reorder-tabs`, `rename-window`, `rename-tab`, `pin-tab`, `set-tab-color`, `get-workspace`, `save-workspace`, `repair-workspace` and `open-workspace`. Quote the selector in PowerShell. `"@5"` selects the name `5`, `5` selects ID 5 and `"@@Ops"` selects the name `@Ops`. The name must match exactly one window at dispatch. Missing or ambiguous names fail without falling back to the active window. Use `--window-name` with `--new-window` to create a named window.
 
 Direct clients can send `{"verb":"list-tabs","window_id":{"name":"Build logs"}}`. Replies keep numeric IDs. Each request resolves its destination once. To keep targeting the same window across several commands, save the numeric ID from `find-window` and keep using the same `--pid`.
 
-`list-tabs --window ID` returns `window_id` and the left-to-right `tabs` array for that window. Each item gives its `tab_id`, displayed `title`, `selected`, `pinned`, `zoomed`, `pane_count`, and remembered `focused_pane`. The effective `color` and explicit `color_override` use the named tab palette. A null override follows the focused pane's profile. A utility tab such as Settings has zero panes and a null `focused_pane`.
+`list-tabs --window ID` returns `window_id` and the left-to-right `tabs` array for that window. Each item gives its `tab_id`, one-based `position`, displayed `title`, `selected`, `pinned`, `zoomed`, `pane_count`, and remembered `focused_pane`. The effective `color` and explicit `color_override` use the named tab palette. A null override follows the focused pane's profile. A utility tab such as Settings has zero panes and a null `focused_pane`.
 
-`reorder-tabs --window ID --tab ID [--tab ID ...]` sets the entire strip order, including utility tabs. Provide every current tab ID once and keep pinned tabs before unpinned tabs. Invalid orders leave the strip intact. The reply gives `window_id`, ordered `tab_ids`, and `changed`. Both commands preserve tab selection and desktop focus, including in a background window.
+`reorder-tabs --window ID --tab ID [--tab ID ...]` sets the entire strip order, including utility tabs. Provide every current tab ID once and keep pinned tabs before unpinned tabs. Invalid orders leave the strip intact. The reply gives `window_id`, ordered `tab_ids`, and `changed`. These commands preserve tab selection and desktop focus, including in a background window.
+
+`set-tab-position --window ID --tab ID --position N|first|last` moves one tab, including Settings or another utility tab. Numbers count from 1 across the whole strip. `first` and `last` mean the ends of the tab’s own pinned or unpinned section. For example, with two pins the first unpinned slot is 3. A missing tab, out-of-range number or move across the pin boundary fails without reordering. The reply gives `window_id`, `tab_id`, `previous_position`, `position` and `changed`. Repeating the same move returns `changed: false`.
 
 The CLI rejects `--pane` for commands that do not use a pane target. For
 example, use the documented window and tab IDs when listing or reordering
@@ -52,10 +54,11 @@ tabs, renaming or pinning a tab, changing its color, or managing a workspace.
 
 ```powershell
 & $ctl --pid 12345 list-tabs --window 2
+& $ctl --pid 12345 set-tab-position --window 2 --tab 14 --position first
 & $ctl --pid 12345 reorder-tabs --window 2 --tab 10 --tab 14 --tab 12
 ```
 
-Direct pipe clients can send `{"verb":"list-tabs","window_id":2}` or `{"verb":"reorder-tabs","window_id":2,"tab_ids":[10,14,12]}`.
+Direct pipe clients can send `{"verb":"list-tabs","window_id":2}`, `{"verb":"set-tab-position","window_id":2,"tab_id":14,"position":2}` or `{"verb":"reorder-tabs","window_id":2,"tab_ids":[10,14,12]}`. Use a JSON number for a numbered slot, or the string `"first"` or `"last"`.
 
 `rename-window --window ID (--name NAME | --reset)` updates the name shown in the Windows caption, **Find window**, and `list-windows`. It preserves desktop focus, minimization, the active tab and all sessions. A closed ID or a conflicting edit in the Rename window dialog fails. The reply includes `window_id`, `name`, and `changed`. Repeating the same name returns `changed: false`. Direct clients must include the name, for example `{"verb":"rename-window","window_id":2,"name":"Build logs"}`. Use `null` to clear it. A name belongs to the live window and does not rename a workspace.
 

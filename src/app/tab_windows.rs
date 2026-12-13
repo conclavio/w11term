@@ -934,7 +934,66 @@ impl TerminalApp {
         }
     }
 
-    pub(super) fn control_list_tabs(&self) -> serde_json::Value {
+    pub(super) fn place_tab(
+        &mut self,
+        choice: w11term::tabs::TabMove,
+        ctx: &ComponentContext<Self>,
+    ) -> bool {
+        let changed = self.tabs.place_tab(choice);
+        if changed {
+            self.sync_selection(ctx);
+            self.refresh_open_commands();
+        }
+        changed
+    }
+
+    pub(super) fn control_tab_order(
+        &mut self,
+        order: w11term::control::TabOrder,
+        ctx: &ComponentContext<Self>,
+    ) -> anyhow::Result<serde_json::Value> {
+        use w11term::control::{TabEdge, TabOrder, TabPosition};
+
+        if !matches!(order, TabOrder::List) {
+            anyhow::ensure!(
+                self.incoming.is_none() && self.outgoing.is_none(),
+                "This window is busy moving a tab or pane"
+            );
+        }
+        match order {
+            TabOrder::List => Ok(self.control_list_tabs()),
+            TabOrder::Reorder(ids) => self.control_reorder_tabs(&ids, ctx),
+            TabOrder::Place(tab_id, position) => {
+                let window_id = self.registry.window_id();
+                let moves = self.tabs.tab_positions(tab_id);
+                let (Some(first), Some(last)) = (moves.first(), moves.last()) else {
+                    anyhow::bail!("unknown tab {tab_id} in window {window_id}");
+                };
+                let choice = match position {
+                    TabPosition::Edge(TabEdge::First) => first,
+                    TabPosition::Edge(TabEdge::Last) => last,
+                    TabPosition::Number(n) => moves.iter().find(|m| m.to + 1 == n.get())
+                        .with_context(|| {
+                            let kind = if self.tabs.group_is_pinned(tab_id) { "pinned" } else { "unpinned" };
+                            let start = first.to + 1;
+                            let end = last.to + 1;
+                            if start == end {
+                                format!("The only valid position for {kind} tab {tab_id} is {start}")
+                            } else {
+                                format!("Choose one of positions {start} through {end} for {kind} tab {tab_id}")
+                            }
+                        })?,
+                };
+                let changed = self.place_tab(*choice, ctx);
+                Ok(serde_json::json!({
+                    "window_id": window_id, "tab_id": tab_id, "changed": changed,
+                    "previous_position": choice.from + 1, "position": choice.to + 1
+                }))
+            }
+        }
+    }
+
+    fn control_list_tabs(&self) -> serde_json::Value {
         let follow_titles = self
             .appearance
             .read()
@@ -946,7 +1005,8 @@ impl TerminalApp {
             .tabs
             .headers()
             .into_iter()
-            .map(|header| {
+            .enumerate()
+            .map(|(index, header)| {
                 let tab_id = header.group_id();
                 let focused_pane = header.value.pane_id();
                 let pane_count = if focused_pane.is_some() {
@@ -960,6 +1020,7 @@ impl TerminalApp {
                 };
                 serde_json::json!({
                     "tab_id": tab_id,
+                    "position": index + 1,
                     "title": self.tab_label(header.id, follow_titles),
                     "selected": active_group == Some(tab_id),
                     "pinned": self.tabs.group_is_pinned(tab_id),
@@ -974,15 +1035,11 @@ impl TerminalApp {
         serde_json::json!({ "window_id": self.registry.window_id(), "tabs": tabs })
     }
 
-    pub(super) fn control_reorder_tabs(
+    fn control_reorder_tabs(
         &mut self,
         order: &[TabId],
         ctx: &ComponentContext<Self>,
     ) -> anyhow::Result<serde_json::Value> {
-        anyhow::ensure!(
-            self.incoming.is_none() && self.outgoing.is_none(),
-            "This window is busy moving a tab or pane"
-        );
         let current: Vec<_> = self
             .tabs
             .headers()
